@@ -1,0 +1,658 @@
+use crate::config::Config;
+use crate::ipc::{self, ControlCommand};
+use crate::subscribe;
+use anyhow::{Context, Result};
+use clap::{Parser, Subcommand};
+use std::cmp::Ordering;
+use std::io::{self, Write};
+use std::path::PathBuf;
+use std::process::Command as ProcessCommand;
+use std::time::{Duration, Instant};
+
+#[derive(Parser)]
+#[command(version, about)]
+struct Cli {
+    #[arg(long, global = true)]
+    config: Option<PathBuf>,
+    /// Raise daemon log verbosity: -v logs debug, -vv logs trace.
+    /// A set RUST_LOG always wins over this flag.
+    #[arg(short = 'v', long = "verbose", action = clap::ArgAction::Count, global = true)]
+    verbose: u8,
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    Daemon,
+    /// Launch the native configuration studio.
+    Gui,
+    Show,
+    Hide,
+    Toggle,
+    Status,
+    Snapshot {
+        #[arg(long)]
+        output: Option<String>,
+    },
+    FocusWindow {
+        #[arg(long)]
+        window_id: u64,
+    },
+    FocusWorkspace {
+        #[arg(long)]
+        workspace_id: u64,
+    },
+    CycleWorkspace {
+        #[arg(long)]
+        output: String,
+        #[arg(long, allow_negative_numbers = true)]
+        delta: i32,
+    },
+    CycleWindow {
+        #[arg(long)]
+        output: String,
+        #[arg(long, allow_negative_numbers = true)]
+        delta: i32,
+    },
+    Drop {
+        #[arg(long)]
+        source_window_id: u64,
+        #[arg(long)]
+        target_workspace_id: u64,
+        #[arg(long)]
+        target_window_id: Option<u64>,
+        #[arg(long, default_value_t = 0.5)]
+        fraction: f32,
+        #[arg(long)]
+        cursor_x: Option<f64>,
+        #[arg(long)]
+        cursor_y: Option<f64>,
+    },
+    Quit,
+    /// Validate the config, gracefully stop the daemon, and relaunch through Niri.
+    Restart,
+    /// Download, verify, and install a prebuilt release.
+    Update {
+        /// Install this release tag instead of the latest release.
+        #[arg(long)]
+        version: Option<String>,
+        /// Install the update without restarting the daemon.
+        #[arg(long)]
+        no_restart: bool,
+        /// Install without asking for confirmation.
+        #[arg(short, long)]
+        yes: bool,
+        /// Install the requested version even if it is older than the running binary.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Print the fully commented configuration template.
+    PrintDefaultConfig,
+    /// Validate a config file with the daemon's loader without restarting it.
+    ConfigCheck,
+    /// Print the loaded config as JSON, including defaults and theme merge.
+    ConfigJson,
+    /// Stream daemon state as NDJSON frames until interrupted.
+    Subscribe,
+}
+
+pub fn run() -> Result<()> {
+    let cli = Cli::parse();
+    let filter = match effective_rust_log(std::env::var("RUST_LOG").ok().as_deref()) {
+        Some(explicit) => tracing_subscriber::EnvFilter::try_new(explicit)
+            .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(log_filter(cli.verbose))),
+        None => tracing_subscriber::EnvFilter::new(log_filter(cli.verbose)),
+    };
+    tracing_subscriber::fmt().with_env_filter(filter).init();
+
+    match cli.command.unwrap_or(Command::Daemon) {
+        Command::Daemon => crate::run_daemon(cli.config.unwrap_or_else(Config::default_path)),
+        Command::Gui => launch_gui(cli.config),
+        Command::Show => print_control(ControlCommand::Show),
+        Command::Hide => print_control(ControlCommand::Hide),
+        Command::Toggle => print_control(ControlCommand::Toggle),
+        Command::Status => print_control(ControlCommand::Status),
+        Command::Snapshot { output } => print_control(ControlCommand::Snapshot { output }),
+        Command::FocusWindow { window_id } => {
+            print_control(ControlCommand::FocusWindow { window_id })
+        }
+        Command::FocusWorkspace { workspace_id } => {
+            print_control(ControlCommand::FocusWorkspace { workspace_id })
+        }
+        Command::CycleWorkspace { output, delta } => {
+            print_control(ControlCommand::CycleWorkspace { output, delta })
+        }
+        Command::CycleWindow { output, delta } => {
+            print_control(ControlCommand::CycleWindow { output, delta })
+        }
+        Command::Drop {
+            source_window_id,
+            target_workspace_id,
+            target_window_id,
+            fraction,
+            cursor_x,
+            cursor_y,
+        } => print_control(ControlCommand::Drop {
+            source_window_id,
+            target_workspace_id,
+            target_window_id,
+            fraction: fraction.clamp(0.0, 1.0),
+            cursor_x,
+            cursor_y,
+        }),
+        Command::Quit => print_control(ControlCommand::Quit),
+        Command::ConfigCheck => {
+            let path = cli.config.unwrap_or_else(Config::default_path);
+            Config::load(&path)?;
+            println!("config valid: {}", path.display());
+            Ok(())
+        }
+        Command::ConfigJson => {
+            let path = cli.config.unwrap_or_else(Config::default_path);
+            let config = Config::load(&path)?;
+            println!("{}", serde_json::to_string_pretty(&config)?);
+            Ok(())
+        }
+        Command::Restart => {
+            restart_daemon(cli.config.unwrap_or_else(Config::default_path), cli.verbose)
+        }
+        Command::Update {
+            version,
+            no_restart,
+            yes,
+            force,
+        } => update_binary(
+            version.as_deref(),
+            no_restart,
+            yes,
+            force,
+            cli.config.unwrap_or_else(Config::default_path),
+            cli.verbose,
+        ),
+        Command::Subscribe => {
+            subscribe::run_subscribe_client();
+        }
+        Command::PrintDefaultConfig => {
+            print!("{}", include_str!("../../../config/niri-xmb.toml.example"));
+            Ok(())
+        }
+    }
+}
+
+fn print_control(command: ControlCommand) -> Result<()> {
+    print!("{}", ipc::send(command)?);
+    Ok(())
+}
+
+fn launch_gui(config: Option<PathBuf>) -> Result<()> {
+    let executable = std::env::current_exe().context("failed to locate niri-xmb executable")?;
+    let studio_name = "niri-xmb-config-studio";
+    let studio = executable
+        .parent()
+        .into_iter()
+        .flat_map(|directory| {
+            [
+                directory.join(studio_name),
+                directory.join("bin").join(studio_name),
+                directory
+                    .parent()
+                    .map(|parent| parent.join(studio_name))
+                    .unwrap_or_default(),
+            ]
+        })
+        .find(|path| path.is_file())
+        .unwrap_or_else(|| PathBuf::from(studio_name));
+    let mut command = ProcessCommand::new(&studio);
+    if let Some(config) = config {
+        command.args(["--config", &config.to_string_lossy()]);
+    }
+    command.arg("--niri-xmb").arg(executable);
+    let status = command
+        .status()
+        .with_context(|| format!("failed to launch {}", studio.display()))?;
+    if status.success() {
+        Ok(())
+    } else {
+        anyhow::bail!("config studio exited with {status}");
+    }
+}
+
+/// The log filter a daemon runs at for the given `-v` count. A set RUST_LOG
+/// overrides this, so the mapping only has to cover the flag's own levels.
+fn log_filter(verbosity: u8) -> String {
+    let level = match verbosity {
+        0 => "info",
+        1 => "debug",
+        _ => "trace",
+    };
+    format!("niri_xmb={level}")
+}
+
+/// An explicit RUST_LOG value, or None when it is unset or blank.
+///
+/// A blank-but-set RUST_LOG parses as an empty filter and silences every
+/// level, so an environment that clears the variable must not also defeat
+/// `-v`/`-vv`.
+fn effective_rust_log(rust_log: Option<&str>) -> Option<String> {
+    rust_log
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
+/// Arguments for the daemon Niri is asked to spawn.
+///
+/// Verbosity must travel with the restart, or the replacement daemon silently
+/// drops back to info no matter how the old one was running.
+fn daemon_spawn_args(config_path: &std::path::Path, verbosity: u8) -> Vec<String> {
+    let mut args = vec!["--config".to_string(), config_path.display().to_string()];
+    for _ in 0..verbosity.min(2) {
+        args.push("-v".to_string());
+    }
+    args.push("daemon".to_string());
+    args
+}
+
+fn restart_daemon(config_path: PathBuf, verbosity: u8) -> Result<()> {
+    let config_path = if config_path.is_absolute() {
+        config_path
+    } else {
+        std::env::current_dir()
+            .context("failed to resolve the config path")?
+            .join(config_path)
+    };
+
+    Config::load(&config_path)
+        .with_context(|| "config validation failed; the running daemon was not stopped")?;
+    println!("config valid: {}", config_path.display());
+
+    if daemon_status().is_some() {
+        let response = ipc::send(ControlCommand::Quit).context("failed to stop the daemon")?;
+        if response.trim() != "ok" {
+            anyhow::bail!("daemon rejected restart: {}", response.trim());
+        }
+        if wait_for_daemon(false, Duration::from_secs(3)).is_none() {
+            anyhow::bail!("daemon did not stop within 3 seconds");
+        }
+        println!("daemon stopped");
+    } else {
+        println!("daemon was not running");
+    }
+
+    let executable = std::env::current_exe().context("failed to locate niri-xmb executable")?;
+    let output = ProcessCommand::new("niri")
+        .args(["msg", "action", "spawn", "--"])
+        .arg(&executable)
+        .args(daemon_spawn_args(&config_path, verbosity))
+        .output()
+        .context("failed to ask Niri to launch the daemon")?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        anyhow::bail!("Niri rejected daemon launch: {}", stderr.trim());
+    }
+
+    let Some(status) = wait_for_daemon(true, Duration::from_secs(5)) else {
+        anyhow::bail!("daemon did not become ready within 5 seconds");
+    };
+    println!("daemon started");
+    println!("{}", status.trim());
+    Ok(())
+}
+
+fn update_binary(
+    version: Option<&str>,
+    no_restart: bool,
+    yes: bool,
+    force: bool,
+    config_path: PathBuf,
+    verbosity: u8,
+) -> Result<()> {
+    let target_version = match version {
+        Some(version) => version.to_string(),
+        None => latest_release_version()?,
+    };
+    let current_version = env!("CARGO_PKG_VERSION");
+    match plan_update(current_version, &target_version, force)? {
+        UpdatePlan::AlreadyCurrent => {
+            println!("niri-xmb {current_version} is already up to date");
+            return Ok(());
+        }
+        UpdatePlan::Upgrade => println!(
+            "New niri-xmb version available: {current_version} -> {}",
+            normalized_version(&target_version)
+        ),
+        UpdatePlan::ForcedDowngrade => println!(
+            "Downgrading niri-xmb: {current_version} -> {}",
+            normalized_version(&target_version)
+        ),
+    }
+    if !yes {
+        print!("Install update? [y/N] ");
+        io::stdout()
+            .flush()
+            .context("failed to show update prompt")?;
+        let mut answer = String::new();
+        io::stdin()
+            .read_line(&mut answer)
+            .context("failed to read update confirmation")?;
+        if !confirmation_is_yes(&answer) {
+            println!("update canceled");
+            return Ok(());
+        }
+    }
+
+    let executable = std::env::current_exe().context("failed to locate niri-xmb executable")?;
+    let install_dir = executable
+        .parent()
+        .context("niri-xmb executable has no parent directory")?;
+    let custom_setup_url = std::env::var("NIRI_XMB_SETUP_URL").ok();
+    let setup_url = custom_setup_url
+        .as_deref()
+        .unwrap_or("https://raw.githubusercontent.com/amarinne/niri-xmb/main/setup.sh");
+    let setup_path = std::env::temp_dir().join(format!("niri-xmb-setup-{}.sh", std::process::id()));
+
+    let mut curl = ProcessCommand::new("curl");
+    curl.args(["--fail", "--location", "--silent", "--show-error"]);
+    if custom_setup_url.is_none() {
+        curl.args(["--proto", "=https", "--tlsv1.2"]);
+    }
+    let download = curl
+        .arg("--output")
+        .arg(&setup_path)
+        .arg(setup_url)
+        .status()
+        .context("failed to run curl; install curl before updating")?;
+    if !download.success() {
+        let _ = std::fs::remove_file(&setup_path);
+        anyhow::bail!("failed to download update setup script");
+    }
+
+    let mut setup = ProcessCommand::new("sh");
+    setup
+        .arg(&setup_path)
+        .args(["install", "--install-dir"])
+        .arg(install_dir)
+        .args(["--no-niri-config", "--no-service"]);
+    setup.args(["--version", &target_version]);
+    let install = setup.status();
+    let _ = std::fs::remove_file(&setup_path);
+    let install = install.context("failed to run update setup script")?;
+    if !install.success() {
+        anyhow::bail!("update setup script failed");
+    }
+
+    println!("update installed: {}", executable.display());
+    if no_restart {
+        println!("daemon restart skipped");
+        return Ok(());
+    }
+    let mut restart = ProcessCommand::new(&executable);
+    restart.arg("--config").arg(config_path);
+    for _ in 0..verbosity.min(2) {
+        restart.arg("-v");
+    }
+    let status = restart
+        .arg("restart")
+        .status()
+        .context("failed to restart the updated daemon")?;
+    if !status.success() {
+        anyhow::bail!("updated binary could not restart the daemon");
+    }
+    Ok(())
+}
+
+fn latest_release_version() -> Result<String> {
+    if let Ok(version) = std::env::var("NIRI_XMB_LATEST_VERSION") {
+        let version = version.trim();
+        if !version.is_empty() {
+            return Ok(version.to_string());
+        }
+    }
+
+    let output = ProcessCommand::new("curl")
+        .args([
+            "--fail",
+            "--location",
+            "--silent",
+            "--show-error",
+            "--proto",
+            "=https",
+            "--tlsv1.2",
+            "--output",
+            "/dev/null",
+            "--write-out",
+            "%{url_effective}",
+            "https://github.com/amarinne/niri-xmb/releases/latest",
+        ])
+        .output()
+        .context("failed to run curl; install curl before updating")?;
+    if !output.status.success() {
+        anyhow::bail!("failed to check the latest niri-xmb release");
+    }
+    let url = String::from_utf8(output.stdout).context("latest release URL was not UTF-8")?;
+    let version = url
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .filter(|version| !version.is_empty())
+        .context("latest release URL had no version tag")?;
+    Ok(version.to_string())
+}
+
+fn normalized_version(version: &str) -> &str {
+    version.trim().strip_prefix('v').unwrap_or(version.trim())
+}
+
+/// What `update` should do about a requested target version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UpdatePlan {
+    /// The target is the version already running; nothing to install.
+    AlreadyCurrent,
+    /// The target is newer than the running binary.
+    Upgrade,
+    /// The target is older, and the user asked for it explicitly.
+    ForcedDowngrade,
+}
+
+/// Order the running version against a requested release tag. Refuses to
+/// go backwards unless `force` is set, so a mistyped `--version` cannot
+/// silently replace a newer build with an older one.
+fn plan_update(current: &str, target: &str, force: bool) -> Result<UpdatePlan> {
+    let running = semver::Version::parse(normalized_version(current))
+        .with_context(|| format!("could not parse the running version {current:?}"))?;
+    let requested = semver::Version::parse(normalized_version(target))
+        .with_context(|| format!("could not parse the requested version {target:?}"))?;
+    match requested.cmp(&running) {
+        Ordering::Equal => Ok(UpdatePlan::AlreadyCurrent),
+        Ordering::Greater => Ok(UpdatePlan::Upgrade),
+        Ordering::Less if force => Ok(UpdatePlan::ForcedDowngrade),
+        Ordering::Less => anyhow::bail!(
+            "refusing to install {} over the running {}; pass --force to downgrade",
+            normalized_version(target),
+            normalized_version(current)
+        ),
+    }
+}
+
+fn confirmation_is_yes(answer: &str) -> bool {
+    matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+}
+
+/// Wait for the control socket to enter the requested state. When waiting for
+/// startup, return the first healthy status response. When waiting for
+/// shutdown, return a marker once no healthy daemon answers.
+fn wait_for_daemon(running: bool, timeout: Duration) -> Option<String> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let status = daemon_status();
+        if running {
+            if status.is_some() {
+                return status;
+            }
+        } else if status.is_none() {
+            return Some(String::new());
+        }
+        if Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+fn daemon_status() -> Option<String> {
+    ipc::send(ControlCommand::Status)
+        .ok()
+        .filter(|response| !response.trim_start().starts_with("error:"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_check_and_json_are_cli_subcommands() {
+        assert!(matches!(
+            Cli::try_parse_from(["niri-xmb", "config-check"])
+                .unwrap()
+                .command,
+            Some(Command::ConfigCheck)
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["niri-xmb", "config-json"])
+                .unwrap()
+                .command,
+            Some(Command::ConfigJson)
+        ));
+    }
+
+    #[test]
+    fn gui_is_available_as_a_cli_subcommand() {
+        let cli = Cli::try_parse_from(["niri-xmb", "gui"]).unwrap();
+        assert!(matches!(cli.command, Some(Command::Gui)));
+
+        let cli =
+            Cli::try_parse_from(["niri-xmb", "gui", "--config", "/tmp/niri-xmb.toml"]).unwrap();
+        assert!(matches!(cli.command, Some(Command::Gui)));
+        assert_eq!(cli.config, Some(PathBuf::from("/tmp/niri-xmb.toml")));
+    }
+
+    #[test]
+    fn restart_is_available_as_a_cli_subcommand() {
+        let cli = Cli::try_parse_from(["niri-xmb", "restart"]).unwrap();
+        assert!(matches!(cli.command, Some(Command::Restart)));
+    }
+
+    #[test]
+    fn update_parses_version_restart_policy_and_confirmation() {
+        let cli = Cli::try_parse_from([
+            "niri-xmb",
+            "update",
+            "--version",
+            "v0.2.0",
+            "--no-restart",
+            "--yes",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(Command::Update {
+                version: Some(ref version),
+                no_restart: true,
+                yes: true,
+                force: false,
+            }) if version == "v0.2.0"
+        ));
+    }
+
+    #[test]
+    fn update_version_comparison_accepts_v_prefix() {
+        assert_eq!(
+            plan_update("0.1.2", "v0.1.2", false).unwrap(),
+            UpdatePlan::AlreadyCurrent
+        );
+        assert_eq!(
+            plan_update("0.1.2", "0.1.2", false).unwrap(),
+            UpdatePlan::AlreadyCurrent
+        );
+        assert_eq!(
+            plan_update("0.1.1", "v0.1.2", false).unwrap(),
+            UpdatePlan::Upgrade
+        );
+    }
+
+    #[test]
+    fn update_refuses_downgrade() {
+        let error = plan_update("0.1.2", "v0.1.1", false)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("--force"), "unexpected error: {error}");
+        assert_eq!(
+            plan_update("0.1.2", "v0.1.1", true).unwrap(),
+            UpdatePlan::ForcedDowngrade
+        );
+        // Ordering is numeric, not lexicographic: 0.1.10 is newer than 0.1.9.
+        assert_eq!(
+            plan_update("0.1.9", "v0.1.10", false).unwrap(),
+            UpdatePlan::Upgrade
+        );
+        assert!(plan_update("0.1.2", "not-a-version", false).is_err());
+    }
+
+    #[test]
+    fn update_confirmation_accepts_only_explicit_yes() {
+        assert!(confirmation_is_yes("y"));
+        assert!(confirmation_is_yes(" YES \n"));
+        assert!(!confirmation_is_yes(""));
+        assert!(!confirmation_is_yes("no"));
+    }
+
+    #[test]
+    fn verbosity_count_maps_to_log_filters() {
+        assert_eq!(log_filter(0), "niri_xmb=info");
+        assert_eq!(log_filter(1), "niri_xmb=debug");
+        assert_eq!(log_filter(2), "niri_xmb=trace");
+        assert_eq!(log_filter(9), "niri_xmb=trace");
+    }
+
+    #[test]
+    fn only_a_non_empty_rust_log_overrides_verbosity() {
+        assert_eq!(effective_rust_log(Some("trace")), Some("trace".into()));
+        assert_eq!(
+            effective_rust_log(Some("  niri_xmb=debug  ")),
+            Some("niri_xmb=debug".into())
+        );
+        assert_eq!(effective_rust_log(None), None);
+        assert_eq!(effective_rust_log(Some("")), None);
+        assert_eq!(effective_rust_log(Some("   ")), None);
+    }
+
+    #[test]
+    fn cli_parses_repeated_verbosity_before_and_after_the_subcommand() {
+        let cli = Cli::try_parse_from(["niri-xmb", "-vv", "restart"]).unwrap();
+        assert_eq!(cli.verbose, 2);
+        let cli = Cli::try_parse_from(["niri-xmb", "restart", "-v"]).unwrap();
+        assert_eq!(cli.verbose, 1);
+        let cli = Cli::try_parse_from(["niri-xmb"]).unwrap();
+        assert_eq!(cli.verbose, 0);
+    }
+
+    #[test]
+    fn restart_arguments_carry_config_and_verbosity_to_the_daemon() {
+        let path = std::path::Path::new("/tmp/niri-xmb.toml");
+        assert_eq!(
+            daemon_spawn_args(path, 0),
+            vec!["--config", "/tmp/niri-xmb.toml", "daemon"]
+        );
+        assert_eq!(
+            daemon_spawn_args(path, 1),
+            vec!["--config", "/tmp/niri-xmb.toml", "-v", "daemon"]
+        );
+        // Levels past trace collapse so a long flag chain cannot grow the
+        // spawned command line without bound.
+        assert_eq!(
+            daemon_spawn_args(path, 7),
+            vec!["--config", "/tmp/niri-xmb.toml", "-v", "-v", "daemon"]
+        );
+    }
+}
