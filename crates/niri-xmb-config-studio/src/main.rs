@@ -1196,6 +1196,7 @@ struct StudioApp {
     preview_texture: Option<TextureHandle>,
     preview_frame: Option<PreviewFrame>,
     preview_key: String,
+    preview_texture_generation: u64,
     preview_hover: Option<PreviewTarget>,
     preview_selection: Option<PreviewSelection>,
     preview_selection_at: Instant,
@@ -1576,6 +1577,7 @@ impl StudioApp {
             preview_texture: None,
             preview_frame: None,
             preview_key: String::new(),
+            preview_texture_generation: 0,
             preview_hover: None,
             preview_selection: None,
             preview_selection_at: Instant::now(),
@@ -1614,6 +1616,7 @@ impl StudioApp {
             self.model = Value::Null;
             self.loaded = Value::Null;
             self.sha256.clear();
+            self.numeric_text.clear();
             self.candidate.clear();
             self.error = result["error"]
                 .as_str()
@@ -1634,6 +1637,7 @@ impl StudioApp {
             .unwrap_or(&self.config_path)
             .to_string();
         self.error.clear();
+        self.numeric_text.clear();
         self.candidate.clear();
         self.show_changes = false;
         self.show_candidate = false;
@@ -1660,6 +1664,13 @@ impl StudioApp {
                 path: "theme".to_string(),
                 message,
             });
+        }
+        // Field errors are rendered beside their inputs. Do not repeat them
+        // in the global banner, which is reserved for unattributed failures.
+        if let Some(error) = self.field_errors.iter().find(|error| error.path.is_empty()) {
+            self.error = error.message.clone();
+        } else if !self.field_errors.is_empty() {
+            self.error.clear();
         }
     }
 
@@ -1772,8 +1783,7 @@ impl StudioApp {
         if self.model == Value::Null {
             return;
         }
-        if let Some(error) = self.inline_error() {
-            self.error = error;
+        if self.inline_error().is_some() {
             return;
         }
         if let Some(error) = self.trigger_points_error() {
@@ -1811,8 +1821,7 @@ impl StudioApp {
         if self.model == Value::Null {
             return;
         }
-        if let Some(error) = self.inline_error() {
-            self.error = error;
+        if self.inline_error().is_some() {
             return;
         }
         if let Some(error) = self.trigger_points_error() {
@@ -2251,15 +2260,6 @@ impl StudioApp {
                 .size(10.0)
                 .color(dot),
             );
-            if is_connected && (view.vendor != 0 || view.product != 0) {
-                ui.add_space(2.0);
-                ui.label(
-                    RichText::new(format!("[{:04x}:{:04x}]", view.vendor, view.product))
-                        .monospace()
-                        .size(9.5)
-                        .color(TEXT_DIM),
-                );
-            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 for template in [Template::Ds4, Template::Xbox] {
                     if ui
@@ -5032,14 +5032,14 @@ impl StudioApp {
                     "Position",
                     &["cursor", "fixed", "center", "anchored"],
                 );
-                self.length_field(&mut cols[0], "popup.width", "Width");
+                self.length_field(&mut cols[0], "popup.width", "Panel width");
                 self.length_field(&mut cols[0], "popup.height", "Height");
                 self.slider_u64_field(
                     &mut cols[0],
                     "popup.follow_delay_ms",
-                    "Follow delay ms",
+                    "Follow delay",
                     0,
-                    1000,
+                    500,
                     10,
                     " ms",
                 );
@@ -5048,15 +5048,17 @@ impl StudioApp {
                 self.length_field(&mut cols[1], "popup.fixed_y", "Fixed Y");
                 cols[1].label(
                     RichText::new(if combined {
-                        "Combined canvas dimensions"
+                        "Combined output canvas"
                     } else {
-                        "Canvas dimensions are inactive for this output mode"
+                        "Combined output canvas (inactive for focused/all)"
                     })
                     .size(10.0)
                     .color(TEXT_DIM),
                 );
-                self.length_field(&mut cols[1], "popup.canvas_width", "Canvas width");
-                self.length_field(&mut cols[1], "popup.canvas_height", "Canvas height");
+                cols[1].add_enabled_ui(combined, |ui| {
+                    self.length_field(ui, "popup.canvas_width", "Canvas width");
+                    self.length_field(ui, "popup.canvas_height", "Canvas height");
+                });
                 self.bool_field(&mut cols[1], "popup.show_labels", "Labels");
                 self.bool_field(&mut cols[1], "popup.show_titles", "Titles");
             });
@@ -5079,27 +5081,29 @@ impl StudioApp {
                 "Position",
                 &["cursor", "fixed", "center", "anchored"],
             );
-            self.length_field(ui, "popup.width", "Width");
+            self.length_field(ui, "popup.width", "Panel width");
             self.length_field(ui, "popup.height", "Height");
             self.length_field(ui, "popup.fixed_x", "Fixed X");
             self.length_field(ui, "popup.fixed_y", "Fixed Y");
             ui.label(
                 RichText::new(if combined {
-                    "Combined canvas dimensions"
+                    "Combined output canvas"
                 } else {
-                    "Canvas dimensions are inactive for this output mode"
+                    "Combined output canvas (inactive for focused/all)"
                 })
                 .size(10.0)
                 .color(TEXT_DIM),
             );
-            self.length_field(ui, "popup.canvas_width", "Canvas width");
-            self.length_field(ui, "popup.canvas_height", "Canvas height");
+            ui.add_enabled_ui(combined, |ui| {
+                self.length_field(ui, "popup.canvas_width", "Canvas width");
+                self.length_field(ui, "popup.canvas_height", "Canvas height");
+            });
             self.slider_u64_field(
                 ui,
                 "popup.follow_delay_ms",
-                "Follow delay ms",
+                "Follow delay",
                 0,
-                5000,
+                500,
                 10,
                 " ms",
             );
@@ -5115,10 +5119,10 @@ impl StudioApp {
                 self.slider_u64_field(
                     &mut cols[0],
                     "peek.duration_ms",
-                    "Duration ms",
+                    "Peek linger",
                     0,
-                    5000,
-                    10,
+                    2000,
+                    25,
                     " ms",
                 );
                 self.bool_field(&mut cols[0], "peek.pointer_promote", "Pointer promote");
@@ -5126,29 +5130,29 @@ impl StudioApp {
                 self.slider_u64_field(
                     &mut cols[1],
                     "peek.arm_grace_ms",
-                    "Arm grace ms",
+                    "Arm grace",
                     0,
-                    5000,
+                    500,
                     10,
                     " ms",
                 );
                 self.slider_u64_field(
                     &mut cols[1],
                     "peek.demote_ms",
-                    "Demote ms",
+                    "Demote linger",
                     0,
-                    5000,
+                    1000,
                     10,
                     " ms",
                 );
             });
         } else {
             self.bool_field(ui, "peek.enabled", "Enabled");
-            self.slider_u64_field(ui, "peek.duration_ms", "Duration ms", 0, 5000, 10, " ms");
+            self.slider_u64_field(ui, "peek.duration_ms", "Peek linger", 0, 2000, 25, " ms");
             self.bool_field(ui, "peek.pointer_promote", "Pointer promote");
             self.bool_field(ui, "peek.move_popup", "Border move");
-            self.slider_u64_field(ui, "peek.arm_grace_ms", "Arm grace ms", 0, 5000, 10, " ms");
-            self.slider_u64_field(ui, "peek.demote_ms", "Demote ms", 0, 5000, 10, " ms");
+            self.slider_u64_field(ui, "peek.arm_grace_ms", "Arm grace", 0, 500, 10, " ms");
+            self.slider_u64_field(ui, "peek.demote_ms", "Demote linger", 0, 1000, 10, " ms");
         }
     }
 
@@ -5159,28 +5163,28 @@ impl StudioApp {
                 self.slider_f32_field(
                     &mut cols[0],
                     "animation.panel_ms",
-                    "Panel ms",
+                    "Panel transition",
                     0.0,
-                    1000.0,
-                    1.0,
+                    500.0,
+                    5.0,
                     " ms",
                 );
                 self.slider_f32_field(
                     &mut cols[0],
                     "animation.emphasis_ms",
-                    "Emphasis ms",
+                    "Selection emphasis",
                     0.0,
-                    1000.0,
-                    1.0,
+                    500.0,
+                    5.0,
                     " ms",
                 );
                 self.slider_f32_field(
                     &mut cols[1],
                     "animation.scroll_ms",
-                    "Scroll ms",
+                    "Canvas scroll",
                     0.0,
-                    1000.0,
-                    1.0,
+                    500.0,
+                    5.0,
                     " ms",
                 );
                 self.slider_f32_field(
@@ -5198,28 +5202,28 @@ impl StudioApp {
             self.slider_f32_field(
                 ui,
                 "animation.panel_ms",
-                "Panel ms",
+                "Panel transition",
                 0.0,
-                1000.0,
-                1.0,
+                500.0,
+                5.0,
                 " ms",
             );
             self.slider_f32_field(
                 ui,
                 "animation.emphasis_ms",
-                "Emphasis ms",
+                "Selection emphasis",
                 0.0,
-                1000.0,
-                1.0,
+                500.0,
+                5.0,
                 " ms",
             );
             self.slider_f32_field(
                 ui,
                 "animation.scroll_ms",
-                "Scroll ms",
+                "Canvas scroll",
                 0.0,
-                1000.0,
-                1.0,
+                500.0,
+                5.0,
                 " ms",
             );
             self.slider_f32_field(
@@ -6013,9 +6017,16 @@ impl StudioApp {
                     let (min, max) = length_slider_bounds(bounds, unit);
                     changed = numeric_editor_f64(ui, &mut text, min, max, 1.0, "");
                 } else {
-                    changed = ui
-                        .add(egui::TextEdit::singleline(&mut text).desired_width(120.0))
-                        .changed();
+                    let response =
+                        ui.add(egui::TextEdit::singleline(&mut text).desired_width(120.0));
+                    if !is_intermediate_numeric(&text) {
+                        paint_invalid_border(
+                            ui,
+                            response.rect,
+                            text.trim().parse::<f64>().is_err(),
+                        );
+                    }
+                    changed = response.changed();
                 }
                 let next = match unit {
                     LengthUnit::Pixels => LengthUnit::Percent,
@@ -6628,8 +6639,8 @@ impl StudioApp {
         let mode = live.status["mode"].as_str().unwrap_or("hidden");
         let input_active = matches!(mode, "manual" | "peek_armed");
         let key = format!(
-            "{}\n{}\n{:?}\n{}\n{input_active}\nurgent={}",
-            self.model, live.snapshot, selection, mode, self.preview_urgent
+            "{}\n{}\n{:?}\n{}\n{input_active}\nurgent={}\nstage={:.0}x{:.0}",
+            self.model, live.snapshot, selection, mode, self.preview_urgent, max.x, max.y
         );
         if self.preview.is_none() {
             self.preview = Some(PopupPreview::new());
@@ -6646,6 +6657,7 @@ impl StudioApp {
         };
         if key != self.preview_key || self.preview_texture.is_none() {
             self.preview_key = key;
+            self.invalidate_preview();
             self.render_live_preview(ui.ctx(), &config, &render_snapshot, selection.as_ref());
         }
         let Some(frame) = self.preview_frame.as_ref() else {
@@ -6657,13 +6669,10 @@ impl StudioApp {
             return;
         };
         let image_size = Vec2::new(frame.width.max(1) as f32, frame.height.max(1) as f32);
-        let scale = (max.x / image_size.x).min(max.y / image_size.y).min(1.0);
-        if scale <= 0.0 {
+        let Some(size) = preview_image_size(max, image_size) else {
             return;
-        }
-        let size = image_size * scale;
-        let stage = Vec2::new(max.x.max(size.x), max.y.max(size.y + 8.0));
-        let (stage_rect, response) = ui.allocate_exact_size(stage, Sense::click());
+        };
+        let (stage_rect, response) = ui.allocate_exact_size(max, Sense::click());
         let rect = Rect::from_center_size(stage_rect.center(), size);
 
         let pointer = response.hover_pos().and_then(|pos| {
@@ -6693,8 +6702,15 @@ impl StudioApp {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
 
+        let frame_rect = stage_rect.shrink(1.0);
+        ui.painter().rect_stroke(
+            frame_rect,
+            5.0,
+            Stroke::new(1.0_f32, BORDER),
+            StrokeKind::Inside,
+        );
         if let Some(texture) = self.preview_texture.clone() {
-            ui.painter().image(
+            ui.painter().with_clip_rect(frame_rect).image(
                 texture.id(),
                 rect,
                 Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
@@ -6743,9 +6759,24 @@ impl StudioApp {
             [frame.width as usize, frame.height as usize],
             &frame.rgba,
         );
-        self.preview_texture =
-            Some(ctx.load_texture("xmb-popup-preview", image, TextureOptions::LINEAR));
+        self.preview_texture = Some(ctx.load_texture(
+            format!("xmb-popup-preview-{}", self.preview_texture_generation),
+            image,
+            TextureOptions::LINEAR,
+        ));
         self.preview_frame = Some(frame);
+    }
+
+    /// Drop the persistent renderer and image together. The shared renderer
+    /// reuses a monitor-sized canvas, so a changed panel size or preview scale
+    /// must start from a blank canvas or old pixels can survive outside the new
+    /// damage rectangle.
+    fn invalidate_preview(&mut self) {
+        self.preview = Some(PopupPreview::new());
+        self.preview_texture = None;
+        self.preview_frame = None;
+        self.preview_hover = None;
+        self.preview_texture_generation = self.preview_texture_generation.wrapping_add(1);
     }
 
     fn preview_click(&mut self, target: PreviewTarget, output: Option<String>) {
@@ -7892,7 +7923,11 @@ fn numeric_editor_f64(
     suffix: &str,
 ) -> bool {
     let before = text.clone();
-    let parsed = text.trim().parse::<f64>().ok();
+    let parsed = text
+        .trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|value| value.is_finite());
     ui.horizontal(|ui| {
         let width = numeric_slider_width(ui, suffix);
         let mut slider_value = parsed.unwrap_or(min).clamp(min, max);
@@ -7906,9 +7941,14 @@ fn numeric_editor_f64(
         if slider_changed {
             *text = slider_value.to_string();
         }
-        ui.add_sized(
+        let response = ui.add_sized(
             [64.0, 20.0],
             egui::TextEdit::singleline(text).horizontal_align(egui::Align::RIGHT),
+        );
+        paint_invalid_border(
+            ui,
+            response.rect,
+            !is_intermediate_numeric(text) && parsed.is_none(),
         );
         static_unit_label(ui, suffix);
     });
@@ -7919,6 +7959,27 @@ fn parse_number_value(text: &str) -> Value {
     text.trim()
         .parse::<f64>()
         .map_or_else(|_| Value::String(text.to_string()), |value| json!(value))
+}
+
+fn preview_image_size(max: Vec2, image: Vec2) -> Option<Vec2> {
+    let inner = max - Vec2::splat(2.0);
+    let scale = (inner.x / image.x).min(inner.y / image.y).min(1.0);
+    (scale > 0.0).then_some(image * scale)
+}
+
+fn is_intermediate_numeric(text: &str) -> bool {
+    matches!(text.trim(), "" | "." | "-" | "+" | "-.")
+}
+
+fn paint_invalid_border(ui: &mut Ui, rect: Rect, invalid: bool) {
+    if invalid {
+        ui.painter().rect_stroke(
+            rect.expand(1.0),
+            3.0,
+            Stroke::new(1.0_f32, ERROR),
+            StrokeKind::Outside,
+        );
+    }
 }
 
 fn numeric_editor_u64(
@@ -7944,7 +8005,12 @@ fn numeric_editor_u64(
         if changed {
             *text = slider_value.to_string();
         }
-        ui.add_sized([64.0, 20.0], egui::TextEdit::singleline(text));
+        let response = ui.add_sized([64.0, 20.0], egui::TextEdit::singleline(text));
+        paint_invalid_border(
+            ui,
+            response.rect,
+            !is_intermediate_numeric(text) && parsed.is_none(),
+        );
         static_unit_label(ui, suffix);
     });
     *text != before
@@ -7973,7 +8039,12 @@ fn numeric_editor_i64(
         if changed {
             *text = slider_value.to_string();
         }
-        ui.add_sized([64.0, 20.0], egui::TextEdit::singleline(text));
+        let response = ui.add_sized([64.0, 20.0], egui::TextEdit::singleline(text));
+        paint_invalid_border(
+            ui,
+            response.rect,
+            !is_intermediate_numeric(text) && parsed.is_none(),
+        );
         static_unit_label(ui, suffix);
     });
     *text != before
@@ -8008,11 +8079,7 @@ fn numeric_slider_f32(
                 .step_by(step)
                 .show_value(false),
         );
-        ui.add(
-            egui::DragValue::new(value)
-                .speed(step)
-                .clamp_existing_to_range(false),
-        );
+        ui.add(egui::DragValue::new(value).speed(step).range(min..=max));
         static_unit_label(ui, suffix);
     });
     *value != before
@@ -9672,6 +9739,22 @@ mod tests {
         assert_eq!(parse_number_value("not-a-number"), json!("not-a-number"));
         assert_eq!(parse_unsigned_value("-1"), json!("-1"));
         assert_eq!(parse_signed_value("-1"), json!(-1));
+    }
+
+    #[test]
+    fn numeric_editor_preserves_intermediate_decimal_text() {
+        assert_eq!(parse_number_value("."), json!("."));
+        assert_eq!(parse_number_value("1."), json!(1.0));
+        assert!(is_intermediate_numeric("."));
+        assert!(!is_intermediate_numeric(".1"));
+    }
+
+    #[test]
+    fn preview_image_stays_inside_a_large_stage() {
+        let size = preview_image_size(Vec2::new(1600.0, 900.0), Vec2::new(640.0, 240.0))
+            .expect("large preview stage should have room");
+        assert!(size.x <= 1598.0 && size.y <= 898.0);
+        assert!((size.x / size.y - 640.0 / 240.0).abs() < 0.01);
     }
 
     #[test]

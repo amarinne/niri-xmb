@@ -239,6 +239,34 @@ pub fn field_errors(model: &Value) -> Vec<FieldError> {
             push_unique(&mut errors, FieldError::new(*path, message));
         }
     }
+
+    // Preserve typed numeric text in the model so it remains visible while
+    // editing, but attribute parse and range failures to the exact field.
+    // This keeps the global banner for model-wide failures only.
+    for (path, kind, min, max) in NUMERIC_RANGES {
+        let Some(value) = get(model, path) else {
+            continue;
+        };
+        let Some(text) = value.as_str() else { continue };
+        let parsed = match kind {
+            NumericKind::Unsigned => text.trim().parse::<u64>().ok().map(|n| n as f64),
+            NumericKind::Float => text.trim().parse::<f64>().ok(),
+        };
+        match parsed {
+            Some(number) if number.is_finite() && (*min..=*max).contains(&number) => {}
+            Some(number) => push_unique(
+                &mut errors,
+                FieldError::new(
+                    *path,
+                    format!("{path} must be between {min} and {max}; got {number}"),
+                ),
+            ),
+            None => push_unique(
+                &mut errors,
+                FieldError::new(*path, format!("{path} must be a number; got {text:?}")),
+            ),
+        }
+    }
     if let Some(items) = get(model, "popup.placements").and_then(Value::as_array) {
         for index in 0..items.len() {
             let path = format!("popup.placements.{index}.margin");
@@ -366,6 +394,28 @@ fn is_axis_name(text: &str) -> bool {
     }
     text.parse::<u16>().is_ok()
 }
+
+#[derive(Clone, Copy)]
+enum NumericKind {
+    Unsigned,
+    Float,
+}
+
+const NUMERIC_RANGES: &[(&str, NumericKind, f64, f64)] = &[
+    (
+        "popup.follow_delay_ms",
+        NumericKind::Unsigned,
+        0.0,
+        60_000.0,
+    ),
+    ("peek.duration_ms", NumericKind::Unsigned, 0.0, 60_000.0),
+    ("peek.arm_grace_ms", NumericKind::Unsigned, 0.0, 60_000.0),
+    ("peek.demote_ms", NumericKind::Unsigned, 0.0, 60_000.0),
+    ("animation.panel_ms", NumericKind::Float, 0.0, 60_000.0),
+    ("animation.emphasis_ms", NumericKind::Float, 0.0, 60_000.0),
+    ("animation.scroll_ms", NumericKind::Float, 0.0, 60_000.0),
+    ("animation.open_scale", NumericKind::Float, 0.1, 2.0),
+];
 
 const COLOR_PATHS: &[&str] = &[
     "style.background",
@@ -542,6 +592,20 @@ mod tests {
         assert!(!paths(&errors).contains(&"popup.fixed_x"), "{errors:?}");
         assert!(
             paths(&errors).contains(&"popup.placements.0.margin"),
+            "{errors:?}"
+        );
+    }
+
+    #[test]
+    fn typed_numeric_text_is_reported_on_its_field() {
+        let errors = errors_for(json!({
+            "animation": {"panel_ms": "."},
+            "peek": {"duration_ms": "70000"}
+        }));
+        assert!(paths(&errors).contains(&"animation.panel_ms"), "{errors:?}");
+        assert!(paths(&errors).contains(&"peek.duration_ms"), "{errors:?}");
+        assert!(
+            errors.iter().all(|error| !error.path.is_empty()),
             "{errors:?}"
         );
     }
