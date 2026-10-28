@@ -58,6 +58,15 @@ const OK: Color32 = Color32::from_rgb(118, 196, 146);
 const WARN: Color32 = Color32::from_rgb(230, 170, 70);
 const ERROR: Color32 = Color32::from_rgb(232, 112, 112);
 
+// Keep the common snappy setup easy to reach. Paired text editors still
+// accept every value permitted by the daemon validator.
+const TIMING_SLIDER_MIN_MS: u64 = 25;
+const TIMING_SLIDER_MAX_MS: u64 = 300;
+const TIMING_SLIDER_STEP_MS: u64 = 5;
+const ANIMATION_SLIDER_MIN_MS: f64 = TIMING_SLIDER_MIN_MS as f64;
+const ANIMATION_SLIDER_MAX_MS: f64 = TIMING_SLIDER_MAX_MS as f64;
+const ANIMATION_SLIDER_STEP_MS: f64 = TIMING_SLIDER_STEP_MS as f64;
+
 const ACTIONS: &[&str] = &[
     "pointer.left",
     "pointer.right",
@@ -253,7 +262,7 @@ fn parse_length_value(value: &Value) -> (LengthUnit, String, Option<f64>) {
             )
         }
         Value::Number(number) => {
-            let number = number.to_string();
+            let number = format_numeric_number(number);
             (LengthUnit::Pixels, number.clone(), number.parse().ok())
         }
         _ => (LengthUnit::Pixels, String::new(), None),
@@ -267,6 +276,38 @@ fn format_length_value(unit: LengthUnit, number: &str) -> Value {
             .parse::<f64>()
             .map_or_else(|_| Value::String(number.to_string()), |value| json!(value)),
         LengthUnit::Percent => Value::String(format!("{}%", number.trim())),
+    }
+}
+
+fn format_numeric_number(number: &serde_json::Number) -> String {
+    if let Some(integer) = number.as_i64() {
+        return integer.to_string();
+    }
+    if let Some(integer) = number.as_u64() {
+        return integer.to_string();
+    }
+    if let Some(value) = number.as_f64()
+        && value.is_finite()
+        && value.fract() == 0.0
+    {
+        return format!("{value:.0}");
+    }
+    number.to_string()
+}
+
+fn numeric_value_text(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Number(number) => format_numeric_number(number),
+        _ => "0".to_string(),
+    }
+}
+
+fn format_f64_editor_value(value: f64) -> String {
+    if value.is_finite() && value.fract() == 0.0 {
+        format!("{value:.0}")
+    } else {
+        value.to_string()
     }
 }
 
@@ -5038,9 +5079,9 @@ impl StudioApp {
                     &mut cols[0],
                     "popup.follow_delay_ms",
                     "Follow delay",
-                    0,
-                    500,
-                    10,
+                    TIMING_SLIDER_MIN_MS,
+                    TIMING_SLIDER_MAX_MS,
+                    TIMING_SLIDER_STEP_MS,
                     " ms",
                 );
                 mini_heading(&mut cols[1], "Placement and canvas");
@@ -5102,9 +5143,9 @@ impl StudioApp {
                 ui,
                 "popup.follow_delay_ms",
                 "Follow delay",
-                0,
-                500,
-                10,
+                TIMING_SLIDER_MIN_MS,
+                TIMING_SLIDER_MAX_MS,
+                TIMING_SLIDER_STEP_MS,
                 " ms",
             );
             self.bool_field(ui, "popup.show_labels", "Labels");
@@ -5131,18 +5172,18 @@ impl StudioApp {
                     &mut cols[1],
                     "peek.arm_grace_ms",
                     "Arm grace",
-                    0,
-                    500,
-                    10,
+                    TIMING_SLIDER_MIN_MS,
+                    TIMING_SLIDER_MAX_MS,
+                    TIMING_SLIDER_STEP_MS,
                     " ms",
                 );
                 self.slider_u64_field(
                     &mut cols[1],
                     "peek.demote_ms",
                     "Demote linger",
-                    0,
-                    1000,
-                    10,
+                    TIMING_SLIDER_MIN_MS,
+                    500,
+                    25,
                     " ms",
                 );
             });
@@ -5151,8 +5192,24 @@ impl StudioApp {
             self.slider_u64_field(ui, "peek.duration_ms", "Peek linger", 0, 2000, 25, " ms");
             self.bool_field(ui, "peek.pointer_promote", "Pointer promote");
             self.bool_field(ui, "peek.move_popup", "Border move");
-            self.slider_u64_field(ui, "peek.arm_grace_ms", "Arm grace", 0, 500, 10, " ms");
-            self.slider_u64_field(ui, "peek.demote_ms", "Demote linger", 0, 1000, 10, " ms");
+            self.slider_u64_field(
+                ui,
+                "peek.arm_grace_ms",
+                "Arm grace",
+                TIMING_SLIDER_MIN_MS,
+                TIMING_SLIDER_MAX_MS,
+                TIMING_SLIDER_STEP_MS,
+                " ms",
+            );
+            self.slider_u64_field(
+                ui,
+                "peek.demote_ms",
+                "Demote linger",
+                TIMING_SLIDER_MIN_MS,
+                500,
+                25,
+                " ms",
+            );
         }
     }
 
@@ -5164,27 +5221,27 @@ impl StudioApp {
                     &mut cols[0],
                     "animation.panel_ms",
                     "Panel transition",
-                    0.0,
-                    500.0,
-                    5.0,
+                    ANIMATION_SLIDER_MIN_MS,
+                    ANIMATION_SLIDER_MAX_MS,
+                    ANIMATION_SLIDER_STEP_MS,
                     " ms",
                 );
                 self.slider_f32_field(
                     &mut cols[0],
                     "animation.emphasis_ms",
                     "Selection emphasis",
-                    0.0,
-                    500.0,
-                    5.0,
+                    ANIMATION_SLIDER_MIN_MS,
+                    ANIMATION_SLIDER_MAX_MS,
+                    ANIMATION_SLIDER_STEP_MS,
                     " ms",
                 );
                 self.slider_f32_field(
                     &mut cols[1],
                     "animation.scroll_ms",
                     "Canvas scroll",
-                    0.0,
-                    500.0,
-                    5.0,
+                    ANIMATION_SLIDER_MIN_MS,
+                    ANIMATION_SLIDER_MAX_MS,
+                    ANIMATION_SLIDER_STEP_MS,
                     " ms",
                 );
                 self.slider_f32_field(
@@ -5203,27 +5260,27 @@ impl StudioApp {
                 ui,
                 "animation.panel_ms",
                 "Panel transition",
-                0.0,
-                500.0,
-                5.0,
+                ANIMATION_SLIDER_MIN_MS,
+                ANIMATION_SLIDER_MAX_MS,
+                ANIMATION_SLIDER_STEP_MS,
                 " ms",
             );
             self.slider_f32_field(
                 ui,
                 "animation.emphasis_ms",
                 "Selection emphasis",
-                0.0,
-                500.0,
-                5.0,
+                ANIMATION_SLIDER_MIN_MS,
+                ANIMATION_SLIDER_MAX_MS,
+                ANIMATION_SLIDER_STEP_MS,
                 " ms",
             );
             self.slider_f32_field(
                 ui,
                 "animation.scroll_ms",
                 "Canvas scroll",
-                0.0,
-                500.0,
-                5.0,
+                ANIMATION_SLIDER_MIN_MS,
+                ANIMATION_SLIDER_MAX_MS,
+                ANIMATION_SLIDER_STEP_MS,
                 " ms",
             );
             self.slider_f32_field(
@@ -5749,14 +5806,8 @@ impl StudioApp {
     }
 
     fn f32_field(&mut self, ui: &mut Ui, path: &str, label: &str, min: f64, max: f64, speed: f64) {
-        let initial = get_path(&self.model, path).map_or_else(
-            || "0".to_string(),
-            |value| match value {
-                Value::String(text) => text.clone(),
-                Value::Number(number) => number.to_string(),
-                _ => "0".to_string(),
-            },
-        );
+        let initial =
+            get_path(&self.model, path).map_or_else(|| "0".to_string(), numeric_value_text);
         let mut text = self.numeric_text.get(path).cloned().unwrap_or(initial);
         let changed = field_row_path(ui, Some(path), label, |ui| {
             numeric_editor_f64(ui, &mut text, min, max, speed, "")
@@ -5779,14 +5830,8 @@ impl StudioApp {
         step: f64,
         suffix: &str,
     ) {
-        let initial = get_path(&self.model, path).map_or_else(
-            || "0".to_string(),
-            |value| match value {
-                Value::String(text) => text.clone(),
-                Value::Number(number) => number.to_string(),
-                _ => "0".to_string(),
-            },
-        );
+        let initial =
+            get_path(&self.model, path).map_or_else(|| "0".to_string(), numeric_value_text);
         let mut text = self.numeric_text.get(path).cloned().unwrap_or(initial);
         let changed = field_row_path(ui, Some(path), label, |ui| {
             numeric_editor_f64(ui, &mut text, min, max, step, suffix)
@@ -5799,14 +5844,8 @@ impl StudioApp {
     }
 
     fn u64_field(&mut self, ui: &mut Ui, path: &str, label: &str, min: u64, max: u64) {
-        let initial = get_path(&self.model, path).map_or_else(
-            || "0".to_string(),
-            |value| match value {
-                Value::String(text) => text.clone(),
-                Value::Number(number) => number.to_string(),
-                _ => "0".to_string(),
-            },
-        );
+        let initial =
+            get_path(&self.model, path).map_or_else(|| "0".to_string(), numeric_value_text);
         let mut text = self.numeric_text.get(path).cloned().unwrap_or(initial);
         let changed = field_row_path(ui, Some(path), label, |ui| {
             numeric_editor_u64(ui, &mut text, min, max, 1.0, "")
@@ -5829,14 +5868,8 @@ impl StudioApp {
         step: u64,
         suffix: &str,
     ) {
-        let initial = get_path(&self.model, path).map_or_else(
-            || "0".to_string(),
-            |value| match value {
-                Value::String(text) => text.clone(),
-                Value::Number(number) => number.to_string(),
-                _ => "0".to_string(),
-            },
-        );
+        let initial =
+            get_path(&self.model, path).map_or_else(|| "0".to_string(), numeric_value_text);
         let mut text = self.numeric_text.get(path).cloned().unwrap_or(initial);
         let changed = field_row_path(ui, Some(path), label, |ui| {
             numeric_editor_u64(ui, &mut text, min, max, step as f64, suffix)
@@ -5849,14 +5882,8 @@ impl StudioApp {
     }
 
     fn i64_field(&mut self, ui: &mut Ui, path: &str, label: &str, min: i64, max: i64) {
-        let initial = get_path(&self.model, path).map_or_else(
-            || "0".to_string(),
-            |value| match value {
-                Value::String(text) => text.clone(),
-                Value::Number(number) => number.to_string(),
-                _ => "0".to_string(),
-            },
-        );
+        let initial =
+            get_path(&self.model, path).map_or_else(|| "0".to_string(), numeric_value_text);
         let mut text = self.numeric_text.get(path).cloned().unwrap_or(initial);
         let changed = field_row_path(ui, Some(path), label, |ui| {
             numeric_editor_i64(ui, &mut text, min, max, 1.0, "")
@@ -6041,7 +6068,7 @@ impl StudioApp {
                         let (next_unit, converted) =
                             toggle_length_value(unit, number, reference_extent, bounds);
                         unit = next_unit;
-                        text = converted.to_string();
+                        text = format_f64_editor_value(converted);
                     } else {
                         unit = next;
                     }
@@ -7939,7 +7966,7 @@ fn numeric_editor_f64(
             .inner
             .changed();
         if slider_changed {
-            *text = slider_value.to_string();
+            *text = format_f64_editor_value(slider_value);
         }
         let response = ui.add_sized(
             [64.0, 20.0],
@@ -9742,10 +9769,29 @@ mod tests {
     }
 
     #[test]
+    fn numeric_model_and_slider_values_use_compact_integer_text() {
+        assert_eq!(numeric_value_text(&json!(1.0)), "1");
+        assert_eq!(numeric_value_text(&json!(1)), "1");
+        assert_eq!(numeric_value_text(&json!(1.25)), "1.25");
+        assert_eq!(format_f64_editor_value(1.0), "1");
+        assert_eq!(format_f64_editor_value(1.25), "1.25");
+    }
+
+    #[test]
+    fn timing_sliders_cover_the_everyday_snappy_band() {
+        assert_eq!((TIMING_SLIDER_MIN_MS, TIMING_SLIDER_MAX_MS), (25, 300));
+        assert!(TIMING_SLIDER_MIN_MS <= 50);
+        assert!(TIMING_SLIDER_MAX_MS >= 200);
+        assert_eq!(ANIMATION_SLIDER_STEP_MS, 5.0);
+    }
+
+    #[test]
     fn numeric_editor_preserves_intermediate_decimal_text() {
         assert_eq!(parse_number_value("."), json!("."));
         assert_eq!(parse_number_value("1."), json!(1.0));
+        assert_eq!(numeric_value_text(&Value::String("1.".into())), "1.");
         assert!(is_intermediate_numeric("."));
+        assert!(!is_intermediate_numeric("1."));
         assert!(!is_intermediate_numeric(".1"));
     }
 
