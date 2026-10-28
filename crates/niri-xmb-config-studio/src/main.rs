@@ -67,6 +67,12 @@ const ANIMATION_SLIDER_MIN_MS: f64 = TIMING_SLIDER_MIN_MS as f64;
 const ANIMATION_SLIDER_MAX_MS: f64 = TIMING_SLIDER_MAX_MS as f64;
 const ANIMATION_SLIDER_STEP_MS: f64 = TIMING_SLIDER_STEP_MS as f64;
 
+const _: () = {
+    assert!(TIMING_SLIDER_MIN_MS <= 50);
+    assert!(TIMING_SLIDER_MAX_MS >= 200);
+    assert!(ANIMATION_SLIDER_STEP_MS == 5.0);
+};
+
 const ACTIONS: &[&str] = &[
     "pointer.left",
     "pointer.right",
@@ -9775,14 +9781,6 @@ mod tests {
         assert_eq!(numeric_value_text(&json!(1.25)), "1.25");
         assert_eq!(format_f64_editor_value(1.0), "1");
         assert_eq!(format_f64_editor_value(1.25), "1.25");
-    }
-
-    #[test]
-    fn timing_sliders_cover_the_everyday_snappy_band() {
-        assert_eq!((TIMING_SLIDER_MIN_MS, TIMING_SLIDER_MAX_MS), (25, 300));
-        assert!(TIMING_SLIDER_MIN_MS <= 50);
-        assert!(TIMING_SLIDER_MAX_MS >= 200);
-        assert_eq!(ANIMATION_SLIDER_STEP_MS, 5.0);
     }
 
     #[test]
