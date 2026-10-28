@@ -3,8 +3,8 @@
   "locale": "en",
   "messages": {
     "animation.emphasis_ms": {
-      "description": "Hover/selection emphasis animation duration in milliseconds.",
-      "label": "Emphasis ms"
+      "description": "Hover/selection emphasis duration; the slider is centered on a snappy 50–200 ms range and typed values use daemon limits.",
+      "label": "Selection emphasis"
     },
     "animation.enabled": {
       "description": "Animate popup open, close, and movement.",
@@ -15,12 +15,12 @@
       "label": "Open scale"
     },
     "animation.panel_ms": {
-      "description": "Panel open/close animation duration in milliseconds.",
-      "label": "Panel ms"
+      "description": "Panel open/close duration; the slider is centered on a snappy 50–200 ms range and typed values use daemon limits.",
+      "label": "Panel transition"
     },
     "animation.scroll_ms": {
-      "description": "Popup scroll animation duration in milliseconds.",
-      "label": "Scroll ms"
+      "description": "Popup scroll duration; the slider is centered on a snappy 50–200 ms range and typed values use daemon limits.",
+      "label": "Canvas scroll"
     },
     "bars.*.align": {
       "description": "Alignment of the bar contents along its edge: start, center, or end.",
@@ -283,16 +283,16 @@
       "label": "Preset"
     },
     "peek.arm_grace_ms": {
-      "description": "How long peek stays click-through after appearing, in milliseconds, so a click already travelling underneath still lands there.",
-      "label": "Arm grace ms"
+      "description": "How long peek stays click-through after appearing; the slider keeps the common 50–200 ms range easy to reach.",
+      "label": "Arm grace"
     },
     "peek.demote_ms": {
-      "description": "How long peek lingers after the pointer leaves it, in milliseconds. Shorter than Duration on purpose: moving away means you declined it.",
-      "label": "Demote ms"
+      "description": "How long peek lingers after the pointer leaves it; a short 50–200 ms delay keeps pointer promotion responsive.",
+      "label": "Demote linger"
     },
     "peek.duration_ms": {
-      "description": "How long peek lingers after the last focus change, in milliseconds. Each further change restarts the countdown.",
-      "label": "Duration ms"
+      "description": "How long peek lingers after the last focus change; the slider is tuned for a snappy 50–200 ms setup and typed values use daemon limits.",
+      "label": "Peek linger"
     },
     "peek.enabled": {
       "description": "Show the passive peek overlay while navigating with Niri keybinds. It mirrors focus, takes no input, and hides when navigation stops.",
@@ -307,11 +307,11 @@
       "label": "Pointer promote"
     },
     "popup.canvas_height": {
-      "description": "Height of the combined canvas in logical pixels when Outputs is combined.",
+      "description": "Height of each output canvas in logical pixels; active only when Outputs is Combined.",
       "label": "Canvas height"
     },
     "popup.canvas_width": {
-      "description": "Width of the combined canvas in logical pixels when Outputs is combined.",
+      "description": "Width of each output canvas in logical pixels; active only when Outputs is Combined.",
       "label": "Canvas width"
     },
     "popup.fixed_x": {
@@ -323,8 +323,8 @@
       "label": "Fixed Y"
     },
     "popup.follow_delay_ms": {
-      "description": "Delay in milliseconds before a follow_active surface moves to the newly active output.",
-      "label": "Follow delay ms"
+      "description": "Delay before a follow_active surface moves to the newly active output; the slider is tuned for 50–200 ms and typed values use daemon limits.",
+      "label": "Follow delay"
     },
     "popup.height": {
       "description": "Popup height in logical pixels, or a percentage such as 80%.",
@@ -367,8 +367,8 @@
       "label": "Surface"
     },
     "popup.width": {
-      "description": "Popup width in logical pixels, or a percentage such as 80%.",
-      "label": "Width"
+      "description": "Width of the popup panel in logical pixels, or a percentage such as 80%.",
+      "label": "Panel width"
     },
     "style.accent": {
       "description": "Accent colour for selection and active indicators.",

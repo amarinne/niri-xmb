@@ -306,8 +306,8 @@ pub static CATALOG: &[Entry] = &[
     ),
     e!(
         "popup.width",
-        "Width",
-        "Popup width in logical pixels, or a percentage such as 80%."
+        "Panel width",
+        "Width of the popup panel in logical pixels, or a percentage such as 80%."
     ),
     e!(
         "popup.height",
@@ -316,8 +316,8 @@ pub static CATALOG: &[Entry] = &[
     ),
     e!(
         "popup.follow_delay_ms",
-        "Follow delay ms",
-        "Delay in milliseconds before a follow_active surface moves to the newly active output."
+        "Follow delay",
+        "Delay before a follow_active surface moves to the newly active output; the slider is tuned for 50–200 ms and typed values use daemon limits."
     ),
     e!(
         "popup.fixed_x",
@@ -332,12 +332,12 @@ pub static CATALOG: &[Entry] = &[
     e!(
         "popup.canvas_width",
         "Canvas width",
-        "Width of the combined canvas in logical pixels when Outputs is combined."
+        "Width of each output canvas in logical pixels; active only when Outputs is Combined."
     ),
     e!(
         "popup.canvas_height",
         "Canvas height",
-        "Height of the combined canvas in logical pixels when Outputs is combined."
+        "Height of each output canvas in logical pixels; active only when Outputs is Combined."
     ),
     e!(
         "popup.show_labels",
@@ -377,8 +377,8 @@ pub static CATALOG: &[Entry] = &[
     ),
     e!(
         "peek.duration_ms",
-        "Duration ms",
-        "How long peek lingers after the last focus change, in milliseconds. Each further change restarts the countdown."
+        "Peek linger",
+        "How long peek lingers after the last focus change; the slider is tuned for a snappy 50–200 ms setup and typed values use daemon limits."
     ),
     e!(
         "peek.pointer_promote",
@@ -392,13 +392,13 @@ pub static CATALOG: &[Entry] = &[
     ),
     e!(
         "peek.arm_grace_ms",
-        "Arm grace ms",
-        "How long peek stays click-through after appearing, in milliseconds, so a click already travelling underneath still lands there."
+        "Arm grace",
+        "How long peek stays click-through after appearing; the slider keeps the common 50–200 ms range easy to reach."
     ),
     e!(
         "peek.demote_ms",
-        "Demote ms",
-        "How long peek lingers after the pointer leaves it, in milliseconds. Shorter than Duration on purpose: moving away means you declined it."
+        "Demote linger",
+        "How long peek lingers after the pointer leaves it; a short 50–200 ms delay keeps pointer promotion responsive."
     ),
     // -- Popup: animation ---------------------------------------------------------
     e!(
@@ -408,18 +408,18 @@ pub static CATALOG: &[Entry] = &[
     ),
     e!(
         "animation.panel_ms",
-        "Panel ms",
-        "Panel open/close animation duration in milliseconds."
+        "Panel transition",
+        "Panel open/close duration; the slider is centered on a snappy 50–200 ms range and typed values use daemon limits."
     ),
     e!(
         "animation.emphasis_ms",
-        "Emphasis ms",
-        "Hover/selection emphasis animation duration in milliseconds."
+        "Selection emphasis",
+        "Hover/selection emphasis duration; the slider is centered on a snappy 50–200 ms range and typed values use daemon limits."
     ),
     e!(
         "animation.scroll_ms",
-        "Scroll ms",
-        "Popup scroll animation duration in milliseconds."
+        "Canvas scroll",
+        "Popup scroll duration; the slider is centered on a snappy 50–200 ms range and typed values use daemon limits."
     ),
     e!(
         "animation.open_scale",

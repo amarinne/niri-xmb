@@ -41,7 +41,7 @@ entry appears as **niri-xmb Config**.
   card.
 - **Trigger Lab:** Response (graphs, presets, point inspector) beside Tune
   (pedals, speed multipliers, deadzone/curve/SOCD, pointer/scroll accel).
-- **Popup:** pinnable live preview, panel, placements, behavior grouped into
+- **Popup:** always-docked live preview beside the editor, panel, placements, behavior grouped into
   Input / Close when / Drop behavior, peek, animation, then theme (dropdown
   when several theme files exist, plus `+ New theme`), colors, geometry, and
   bar configuration.
