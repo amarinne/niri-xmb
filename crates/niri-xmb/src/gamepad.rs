@@ -435,30 +435,15 @@ pub struct NodeId {
     pub sysfs: PathBuf,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct ControllerId(pub String);
-
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct Capabilities {
-    pub ev: std::collections::BTreeSet<u16>,
-    pub key: std::collections::BTreeSet<u16>,
-    pub abs: std::collections::BTreeSet<u16>,
-}
-
 #[derive(Debug, Clone)]
-#[allow(dead_code)]
 pub struct SysfsMetadata {
     pub sysfs_path: PathBuf,
     pub dev: String,
     pub name: String,
     pub phys: String,
-    pub uniq: String,
     pub properties: String,
     pub properties_bits: std::collections::BTreeSet<u16>,
     pub bustype: u16,
-    pub vendor: u16,
-    pub product: u16,
-    pub version: u16,
     pub ev: std::collections::BTreeSet<u16>,
     pub key: std::collections::BTreeSet<u16>,
     pub abs: std::collections::BTreeSet<u16>,
@@ -466,14 +451,9 @@ pub struct SysfsMetadata {
 }
 
 #[derive(Debug, Clone)]
-#[allow(dead_code)]
 pub struct DeviceCandidate {
     pub node: NodeId,
-    pub controller: Option<ControllerId>,
-    pub path: PathBuf,
     pub display_path: PathBuf,
-    pub name: String,
-    pub capabilities: Capabilities,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1931,13 +1911,9 @@ fn read_sysfs_metadata(node_path: &Path) -> Result<SysfsMetadata, String> {
     let dev = read("dev");
     let devname = read("name");
     let phys = read("phys");
-    let uniq = read("uniq");
     let properties = read("properties");
     let properties_bits = parse_hex_bits(&properties);
     let bustype = parse_u16_hex_or_dec(&read("id/bustype"));
-    let vendor = parse_u16_hex_or_dec(&read("id/vendor"));
-    let product = parse_u16_hex_or_dec(&read("id/product"));
-    let version = parse_u16_hex_or_dec(&read("id/version"));
     let ev = parse_hex_bits(&read("capabilities/ev"));
     let key = parse_hex_bits(&read("capabilities/key"));
     let abs = parse_hex_bits(&read("capabilities/abs"));
@@ -1950,13 +1926,9 @@ fn read_sysfs_metadata(node_path: &Path) -> Result<SysfsMetadata, String> {
         dev,
         name: if devname.is_empty() { name } else { devname },
         phys,
-        uniq,
         properties,
         properties_bits,
         bustype,
-        vendor,
-        product,
-        version,
         ev,
         key,
         abs,
@@ -2015,19 +1987,6 @@ pub fn is_accepted_capability(meta: &SysfsMetadata) -> bool {
     true
 }
 
-pub fn controller_id_from(meta: &SysfsMetadata) -> Option<ControllerId> {
-    if !meta.uniq.is_empty() {
-        return Some(ControllerId(meta.uniq.clone()));
-    }
-    if !meta.phys.is_empty() {
-        return Some(ControllerId(format!(
-            "{}:{}:{}:{}:{}",
-            meta.phys, meta.bustype, meta.vendor, meta.product, meta.version
-        )));
-    }
-    None
-}
-
 pub fn discover_automatic() -> DiscoverySnapshot {
     let start = std::time::Instant::now();
     let mut candidates = Vec::new();
@@ -2054,21 +2013,8 @@ pub fn discover_automatic() -> DiscoverySnapshot {
                         dev: meta.dev.clone(),
                         sysfs: meta.sysfs_path.clone(),
                     };
-                    let controller = controller_id_from(&meta);
                     let display_path = meta.by_id_path.clone().unwrap_or_else(|| node_path.clone());
-                    let caps = Capabilities {
-                        ev: meta.ev.clone(),
-                        key: meta.key.clone(),
-                        abs: meta.abs.clone(),
-                    };
-                    candidates.push(DeviceCandidate {
-                        node,
-                        controller,
-                        path: node_path,
-                        display_path,
-                        name: meta.name.clone(),
-                        capabilities: caps,
-                    });
+                    candidates.push(DeviceCandidate { node, display_path });
                 } else {
                     rejected += 1;
                 }
@@ -2090,23 +2036,11 @@ pub fn discover_automatic() -> DiscoverySnapshot {
     }
 }
 
-/// Stable by-id paths when no explicit list is configured.
+/// Candidates for the supervisor loop: explicit configured paths or a scan.
 ///
-/// Configured paths are trimmed and deduplicated by their canonical device
-/// node. Prefer `/dev/input/by-id/...` so a reconnect keeps the same path;
-/// `/dev/input/eventN` is accepted for tests and unusual setups.
-#[cfg(test)]
-fn discover_devices(configured: &[String]) -> Vec<PathBuf> {
-    if !configured.is_empty() {
-        return dedupe_paths(configured.iter().map(|path| PathBuf::from(path.trim())));
-    }
-    discover_automatic()
-        .candidates
-        .into_iter()
-        .map(|c| c.path)
-        .collect()
-}
-
+/// Configured paths are trimmed. Prefer `/dev/input/by-id/...` so a reconnect
+/// keeps the same path; `/dev/input/eventN` is accepted for tests and unusual
+/// setups.
 pub fn discover_snapshot(configured: &[String]) -> DiscoverySnapshot {
     if !configured.is_empty() {
         let candidates: Vec<DeviceCandidate> = configured
@@ -2119,11 +2053,7 @@ pub fn discover_snapshot(configured: &[String]) -> DiscoverySnapshot {
                         dev: String::new(),
                         sysfs: PathBuf::new(),
                     },
-                    controller: None,
-                    path: path.clone(),
-                    display_path: path.clone(),
-                    name: String::new(),
-                    capabilities: Capabilities::default(),
+                    display_path: path,
                 }
             })
             .collect();
@@ -2137,30 +2067,19 @@ pub fn discover_snapshot(configured: &[String]) -> DiscoverySnapshot {
     discover_automatic()
 }
 
-#[cfg(test)]
-fn dedupe_paths(paths: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
-    let mut seen = HashSet::new();
-    let mut unique = Vec::new();
-    for path in paths {
-        let identity = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-        if seen.insert(identity) {
-            unique.push(path);
-        }
-    }
-    unique
-}
-
-#[cfg(test)]
-fn hotplug_diff(desired: &[PathBuf], active: &HashSet<PathBuf>) -> (Vec<PathBuf>, Vec<PathBuf>) {
-    let desired_set: HashSet<&PathBuf> = desired.iter().collect();
+fn hotplug_diff<T: Clone + Eq + std::hash::Hash>(
+    desired: &[T],
+    active: &HashSet<T>,
+) -> (Vec<T>, Vec<T>) {
+    let desired_set: HashSet<&T> = desired.iter().collect();
     let start = desired
         .iter()
-        .filter(|path| !active.contains(*path))
+        .filter(|item| !active.contains(*item))
         .cloned()
         .collect();
     let stop = active
         .iter()
-        .filter(|path| !desired_set.contains(path))
+        .filter(|item| !desired_set.contains(item))
         .cloned()
         .collect();
     (start, stop)
@@ -2254,10 +2173,12 @@ fn supervisor_loop(
             }
         }
 
+        let desired_nodes: Vec<NodeId> =
+            desired_candidates.iter().map(|c| c.node.clone()).collect();
         let active_nodes: HashSet<NodeId> = active.keys().cloned().collect();
+        let (start_nodes, stale_nodes) = hotplug_diff(&desired_nodes, &active_nodes);
         // stale removal
-        let stale: Vec<NodeId> = active_nodes.difference(&desired_set).cloned().collect();
-        for node in stale {
+        for node in stale_nodes {
             if let Some(reader) = active.remove(&node) {
                 reader.stop.store(true, Ordering::Relaxed);
                 let _ = reader.handle.join();
@@ -2271,7 +2192,7 @@ fn supervisor_loop(
         // start new
         for cand in &desired_candidates {
             let node = &cand.node;
-            if active.contains_key(node) {
+            if !start_nodes.contains(node) {
                 continue;
             }
             if skipped.contains(node) {
@@ -3403,8 +3324,13 @@ mod tests {
 
     #[test]
     fn configured_device_paths_are_trimmed_and_used() {
-        let devices = discover_devices(&[" /dev/input/event0 ".into()]);
-        assert_eq!(devices, vec![PathBuf::from("/dev/input/event0")]);
+        let snapshot = discover_snapshot(&[" /dev/input/event0 ".into()]);
+        let paths: Vec<&Path> = snapshot
+            .candidates
+            .iter()
+            .map(|candidate| candidate.display_path.as_path())
+            .collect();
+        assert_eq!(paths, vec![Path::new("/dev/input/event0")]);
     }
 
     #[test]
@@ -3447,12 +3373,8 @@ mod tests {
             dev: "13:64".into(),
             name: "test".into(),
             phys: "usb-phys".into(),
-            uniq: String::new(),
             properties: props.into(),
             bustype: 3,
-            vendor: 1,
-            product: 1,
-            version: 1,
             ev: [0, 1, 3].into_iter().collect(),
             key: key.iter().copied().collect(),
             abs: abs.iter().copied().collect(),
