@@ -847,49 +847,6 @@ struct LiveState {
     reconnects: u64,
 }
 
-/// Controller telemetry as the studio actually knows it.
-///
-/// An idle desktop pushes no gamepad frames, so a connected controller with
-/// no recent input is `Idle`, not stale. Only a dead stream with a seeded
-/// status is `Reconnecting`, and only a dead stream with no status at all
-/// is `Offline`.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-#[allow(dead_code)]
-enum TelemetryState {
-    Offline,
-    Reconnecting,
-    NoController,
-    Idle,
-    Live,
-}
-
-/// Classify controller telemetry without timers or polling: the stream
-/// thread owns `stream_alive`, the daemon owns the device list, and frame
-/// age only separates recent input (`Live`) from a connected-but-quiet
-/// controller (`Idle`).
-#[allow(dead_code)]
-fn telemetry_state(
-    status_seeded: bool,
-    stream_alive: bool,
-    connected: usize,
-    gamepad_age_ms: Option<u128>,
-    has_input_channels: bool,
-) -> TelemetryState {
-    if !status_seeded && !stream_alive {
-        return TelemetryState::Offline;
-    }
-    if !stream_alive {
-        return TelemetryState::Reconnecting;
-    }
-    if connected == 0 {
-        return TelemetryState::NoController;
-    }
-    if has_input_channels && gamepad_age_ms.is_some_and(|age| age < 750) {
-        return TelemetryState::Live;
-    }
-    TelemetryState::Idle
-}
-
 /// One request/response round-trip on the control socket (no subprocess).
 fn socket_request(socket: &Path, request: &str) -> Option<Value> {
     let mut stream = UnixStream::connect(socket).ok()?;
@@ -1109,20 +1066,10 @@ struct StudioApp {
     error: String,
     candidate: String,
     hot_save: bool,
-    /// The live telemetry disclosure is user-controlled and must not change
-    /// when pushed controller frames or window resizing cause a redraw.
-    #[allow(dead_code)]
-    controller_telemetry_expanded: bool,
-    /// Pointer and trigger tuning disclosures, user-owned like telemetry so
-    /// redraws never collapse or expand them behind the user's back.
+    /// Pointer and trigger tuning disclosures are user-owned so redraws
+    /// never collapse or expand them behind the user's back.
     controller_pointer_expanded: bool,
     controller_trigger_expanded: bool,
-    #[allow(dead_code)]
-    display_pointer_multiplier: f32,
-    #[allow(dead_code)]
-    display_scroll_multiplier: f32,
-    #[allow(dead_code)]
-    display_multiplier_at: Instant,
     selected_point: Option<usize>,
     live: Arc<Mutex<LiveState>>,
     live_stop: Arc<AtomicBool>,
@@ -1196,12 +1143,6 @@ impl DpadVectorArtwork {
             fill_color,
             arrow_color,
         }
-    }
-
-    #[allow(dead_code)]
-    fn palette() -> (Color32, Color32, f32) {
-        let art = Self::global();
-        (art.stroke_color, art.fill_color, art.stroke_width)
     }
 
     fn polygon_for(
@@ -1496,14 +1437,8 @@ impl StudioApp {
             error: String::new(),
             candidate: String::new(),
             hot_save: false,
-            // Keep the high-volume diagnostic readout out of the way until
-            // the user explicitly opens it from the chevron header.
-            controller_telemetry_expanded: false,
             controller_pointer_expanded: true,
             controller_trigger_expanded: true,
-            display_pointer_multiplier: 1.0,
-            display_scroll_multiplier: 1.0,
-            display_multiplier_at: Instant::now(),
             selected_point: None,
             live: Arc::new(Mutex::new(LiveState::default())),
             live_stop: Arc::new(AtomicBool::new(false)),
@@ -8643,186 +8578,6 @@ fn paint_handle(painter: &egui::Painter, center: Pos2, color: Color32, active: b
     );
 }
 
-#[allow(dead_code)]
-fn multiplier_pair_row(ui: &mut Ui, label: &str, target: f32, actual: f32, enabled: bool) {
-    ui.horizontal(|ui| {
-        ui.label(
-            RichText::new(format!("{label} speed"))
-                .size(11.0)
-                .color(TEXT_MUTED),
-        );
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.label(
-                RichText::new(format!("actual {actual:.2}× · target {target:.2}×"))
-                    .monospace()
-                    .size(12.0)
-                    .color(if enabled { TEXT } else { TEXT_DIM }),
-            );
-            if !enabled {
-                ui.label(RichText::new("off").size(10.0).color(WARN));
-            }
-        });
-    });
-}
-
-#[allow(dead_code)]
-fn smooth_display_multiplier(previous: f32, target: f32, smoothing_ms: f32, dt: f32) -> f32 {
-    if smoothing_ms <= 0.0 || dt <= 0.0 {
-        target
-    } else {
-        let tau = smoothing_ms / 1000.0;
-        let alpha = 1.0 - (-dt / tau).exp();
-        previous + (target - previous) * alpha
-    }
-}
-
-#[allow(dead_code)]
-fn live_pedal_meter(
-    ui: &mut Ui,
-    label: &str,
-    raw: f32,
-    deadzone: f32,
-    curve: f32,
-    points: &[CurvePoint],
-    color: Color32,
-) {
-    let shaped = trigger_shape(raw, deadzone, curve, points);
-    ui.vertical(|ui| {
-        ui.label(RichText::new(label).size(11.0).color(TEXT));
-        let (rect, _) =
-            ui.allocate_exact_size(Vec2::new(ui.available_width(), 18.0), Sense::hover());
-        let painter = ui.painter();
-        painter.rect_filled(rect, 4.0, FIELD_BG);
-        painter.rect_stroke(rect, 4.0, Stroke::new(1.0_f32, BORDER), StrokeKind::Inside);
-        let raw_rect = Rect::from_min_max(
-            rect.min,
-            Pos2::new(rect.min.x + rect.width() * raw, rect.max.y),
-        );
-        painter.rect_filled(raw_rect, 4.0, color.gamma_multiply(0.25));
-        let shaped_rect = Rect::from_min_max(
-            rect.min,
-            Pos2::new(rect.min.x + rect.width() * shaped, rect.max.y),
-        );
-        painter.rect_filled(shaped_rect, 4.0, color);
-        let dz_x = rect.min.x + rect.width() * deadzone;
-        painter.line_segment(
-            [
-                Pos2::new(dz_x, rect.min.y - 3.0),
-                Pos2::new(dz_x, rect.max.y + 3.0),
-            ],
-            Stroke::new(1.0_f32, TEXT_MUTED),
-        );
-        ui.label(
-            RichText::new(format!(
-                "raw {:.0}%  →  shaped {:.0}%  · deadzone {:.0}%",
-                raw * 100.0,
-                shaped * 100.0,
-                deadzone * 100.0
-            ))
-            .monospace()
-            .size(9.0)
-            .color(TEXT_DIM),
-        );
-    });
-}
-
-#[allow(dead_code, clippy::too_many_arguments)]
-fn live_stick_summary(
-    ui: &mut Ui,
-    label: &str,
-    coordinate: (f32, f32),
-    deadzone: f32,
-    curve: f32,
-    speed: f32,
-    units: &str,
-    multiplier: f32,
-    scroll_axis: bool,
-    live: bool,
-) {
-    let (x, y) = coordinate;
-    let magnitude = (x * x + y * y).sqrt().min(1.0);
-    let (effective_x, effective_y) = if !live {
-        (0.0, 0.0)
-    } else if scroll_axis {
-        let value = y.abs();
-        (
-            x,
-            if value <= deadzone {
-                0.0
-            } else {
-                y.signum() * ((value - deadzone) / (1.0 - deadzone).max(0.001))
-            },
-        )
-    } else if magnitude <= deadzone {
-        (0.0, 0.0)
-    } else {
-        let scaled = ((magnitude - deadzone) / (1.0 - deadzone).max(0.001)).min(1.0);
-        (x / magnitude * scaled, y / magnitude * scaled)
-    };
-    let shaped_x = effective_x.signum() * effective_x.abs().powf(curve.max(0.05));
-    let shaped_y = effective_y.signum() * effective_y.abs().powf(curve.max(0.05));
-    let base_speed = if scroll_axis {
-        shaped_y.abs() * speed
-    } else {
-        (shaped_x * shaped_x + shaped_y * shaped_y).sqrt() * speed
-    };
-    let effective_speed = base_speed * multiplier;
-    ui.horizontal(|ui| {
-        let (rect, _) = ui.allocate_exact_size(Vec2::splat(86.0), Sense::hover());
-        let painter = ui.painter();
-        painter.rect_filled(rect, 5.0, FIELD_BG);
-        painter.rect_stroke(rect, 5.0, Stroke::new(1.0_f32, BORDER), StrokeKind::Inside);
-        let center = rect.center();
-        let radius = rect.width().min(rect.height()) * 0.36;
-        painter.circle_stroke(center, radius, Stroke::new(1.0_f32, TEXT_DIM));
-        painter.circle_stroke(center, radius * deadzone, Stroke::new(1.0_f32, BORDER));
-        painter.line_segment(
-            [
-                Pos2::new(center.x - radius, center.y),
-                Pos2::new(center.x + radius, center.y),
-            ],
-            Stroke::new(1.0_f32, BORDER),
-        );
-        painter.line_segment(
-            [
-                Pos2::new(center.x, center.y - radius),
-                Pos2::new(center.x, center.y + radius),
-            ],
-            Stroke::new(1.0_f32, BORDER),
-        );
-        let point = Pos2::new(
-            center.x + effective_x * radius,
-            center.y + effective_y * radius,
-        );
-        painter.line_segment([center, point], Stroke::new(1.5_f32, ACCENT));
-        painter.circle_filled(point, 4.0, if live { ACCENT } else { TEXT_DIM });
-        ui.vertical(|ui| {
-            ui.label(RichText::new(label).size(11.0).color(TEXT));
-            ui.label(
-                RichText::new(if live {
-                    format!("x {x:+.2}  y {y:+.2}")
-                } else {
-                    "no live signal".to_string()
-                })
-                .monospace()
-                .size(9.0)
-                .color(TEXT_MUTED),
-            );
-            ui.label(
-                RichText::new(format!(
-                    "magnitude {:.0}% · base {:.1} · output {:.1} {units}",
-                    magnitude * 100.0,
-                    base_speed,
-                    effective_speed,
-                ))
-                .monospace()
-                .size(9.0)
-                .color(TEXT_DIM),
-            );
-        });
-    });
-}
-
 fn nav_item(ui: &mut Ui, selected: bool, label: &str) -> egui::Response {
     let width = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 34.0), Sense::click());
@@ -8900,20 +8655,6 @@ fn trigger_shape(value: f32, deadzone: f32, curve: f32, points: &[CurvePoint]) -
     }
     let span = (1.0 - previous_pull).max(0.001);
     previous_output + (1.0 - previous_output) * ((value - previous_pull) / span).clamp(0.0, 1.0)
-}
-
-#[allow(dead_code)]
-fn trigger_multiplier(
-    decel_floor: f32,
-    boost_cap: f32,
-    lt: f32,
-    rt: f32,
-    deadzone: f32,
-    curve: f32,
-    points: &[CurvePoint],
-) -> f32 {
-    decel_floor.powf(trigger_shape(lt, deadzone, curve, points))
-        * boost_cap.powf(trigger_shape(rt, deadzone, curve, points))
 }
 
 fn style_color(value: &str) -> Color32 {
@@ -9031,44 +8772,6 @@ mod tests {
         assert!(view.dpad("down"));
         assert!(!view.dpad("up"));
         assert!(!view.dpad("right"));
-    }
-
-    #[test]
-    fn telemetry_state_reports_stream_health_not_frame_age() {
-        // An idle desktop pushes no gamepad frames: a connected controller
-        // with old frames is idle, never stale.
-        assert_eq!(
-            telemetry_state(true, true, 1, Some(100), true),
-            TelemetryState::Live
-        );
-        assert_eq!(
-            telemetry_state(true, true, 1, Some(5_000), true),
-            TelemetryState::Idle
-        );
-        assert_eq!(
-            telemetry_state(true, true, 1, None, false),
-            TelemetryState::Idle
-        );
-        // Buttons without axes are still input channels when recent.
-        assert_eq!(
-            telemetry_state(true, true, 1, Some(10), true),
-            TelemetryState::Live
-        );
-        // No controller is its own state while the stream is alive.
-        assert_eq!(
-            telemetry_state(true, true, 0, None, false),
-            TelemetryState::NoController
-        );
-        // A dead stream reports reconnecting when a status was seeded,
-        // offline when nothing was ever received.
-        assert_eq!(
-            telemetry_state(true, false, 1, Some(10), true),
-            TelemetryState::Reconnecting
-        );
-        assert_eq!(
-            telemetry_state(false, false, 0, None, false),
-            TelemetryState::Offline
-        );
     }
 
     #[test]
@@ -9341,15 +9044,6 @@ mod tests {
     }
 
     #[test]
-    fn display_multiplier_smoothing_is_instant_or_exponential() {
-        assert_eq!(smooth_display_multiplier(1.0, 2.5, 0.0, 0.01), 2.5);
-        let first = smooth_display_multiplier(1.0, 2.5, 100.0, 0.1);
-        assert!((first - 1.94818).abs() < 1e-4);
-        let settled = smooth_display_multiplier(first, 2.5, 100.0, 1.0);
-        assert!((settled - 2.49993).abs() < 1e-4);
-    }
-
-    #[test]
     fn color_hex_round_trips_through_picker_format() {
         // Opaque `#RRGGBB` parses to full alpha and writes back explicitly.
         assert_eq!(color_to_hex(style_color("#E9E1E0")), "#FFE9E1E0");
@@ -9488,16 +9182,6 @@ mod tests {
         assert!((trigger_shape(0.75, 0.08, 1.0, &points) - 0.70).abs() < 1e-6);
         assert!((trigger_shape(1.0, 0.08, 1.0, &points) - 1.0).abs() < 1e-6);
         assert!((trigger_shape(0.50, 0.08, 3.0, &[]) - (0.42_f32 / 0.92).powf(3.0)).abs() < 1e-6);
-    }
-
-    #[test]
-    fn trigger_multiplier_matches_daemon_targets() {
-        let multiplier = |lt, rt| trigger_multiplier(0.3, 2.5, lt, rt, 0.08, 1.0, &[]);
-        assert!((multiplier(0.0, 0.0) - 1.0).abs() < 1e-5);
-        assert!((multiplier(1.0, 0.0) - 0.3).abs() < 1e-5);
-        assert!((multiplier(0.0, 1.0) - 2.5).abs() < 1e-5);
-        assert!((multiplier(1.0, 1.0) - 0.75).abs() < 1e-5);
-        assert!((multiplier(0.08, 0.0) - 1.0).abs() < 1e-5);
     }
 
     #[test]
@@ -9706,14 +9390,12 @@ mod tests {
     fn dpad_polygon_matches_vector_artwork_geometry_and_palette() {
         let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(441.0, 403.0));
 
-        let (stroke, fill, stroke_width) = DpadVectorArtwork::palette();
+        let art = DpadVectorArtwork::global();
+        let (stroke, fill, stroke_width) = (art.stroke_color, art.fill_color, art.stroke_width);
         assert_eq!(stroke, Color32::from_rgb(193, 215, 238));
         assert_eq!(fill, Color32::from_rgba_unmultiplied(193, 215, 238, 46));
         assert!((stroke_width - 2.0).abs() < 1e-4);
-        assert_eq!(
-            DpadVectorArtwork::global().arrow_color,
-            Color32::from_rgb(193, 215, 238)
-        );
+        assert_eq!(art.arrow_color, Color32::from_rgb(193, 215, 238));
 
         for shape in [
             HotspotShape::DpadUp,
