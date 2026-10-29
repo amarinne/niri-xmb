@@ -1762,10 +1762,11 @@ impl NaviTracker {
                 scroll_y = -scroll_y;
             }
             let scroll = apply_deadzone(scroll_y, self.navi.pointer.scroll_deadzone);
-            let scroll_multiplier = self
-                .scroll_accel
-                .step(lt, rt, trigger_deadzone, trigger_curve, dt);
-            self.scroll_remainder += scroll * self.navi.pointer.scroll_speed * scroll_multiplier * dt;
+            let scroll_multiplier =
+                self.scroll_accel
+                    .step(lt, rt, trigger_deadzone, trigger_curve, dt);
+            self.scroll_remainder +=
+                scroll * self.navi.pointer.scroll_speed * scroll_multiplier * dt;
             if self.scroll_remainder.abs() >= 0.01 {
                 events.push(GamepadEvent::PointerScroll {
                     steps: self.scroll_remainder,
