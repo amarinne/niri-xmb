@@ -228,12 +228,17 @@ enum HotspotShape {
 
 use live::{GamepadLiveView, LiveState, axes_list, spawn_live};
 use model::{
-    COLOR_FIELDS, Patch, array_len, binding_path, compute_patch, default_niri_xmb, defaults,
-    ensure_object_path, expand_home, get_path, load_config, map_len, remove_map_key, restart,
-    set_json_path, set_map_value, validate_patch,
+    COLOR_FIELDS, ConflictSeverity, Consumer, ConsumerSource, DirectionBind, Patch,
+    apply_consumer_source, array_len, binding_path, clear_cross_map_direction_binds, compute_patch,
+    consumer_conflicts, consumer_source, cross_map_direction_binds, default_niri_xmb, defaults,
+    direction_binds, direction_replacements, effective_source, ensure_object_path, expand_home,
+    get_path, load_config, map_len, populate_direction_binds, remove_map_key,
+    reset_consumer as reset_consumer_model, restart, set_consumer_source, set_json_path,
+    set_map_value, validate_patch,
 };
 use widgets::{
-    NumericSpec, field_label, field_row_path, input_width, numeric_slider, section_card,
+    BannerSeverity, NumericSpec, conflict_banner, field_label, field_row_path, input_width,
+    numeric_slider, section_card, source_selector,
 };
 
 struct Hotspot {
@@ -745,7 +750,6 @@ impl Section {
 enum ControllerTab {
     #[default]
     Bindings,
-    Curves,
     Diagnostics,
     Device,
 }
@@ -754,7 +758,6 @@ impl ControllerTab {
     fn label(self) -> &'static str {
         match self {
             Self::Bindings => "Bindings & Layers",
-            Self::Curves => "Analog & Curves",
             Self::Diagnostics => "Diagnostics",
             Self::Device => "Device Settings",
         }
@@ -763,7 +766,6 @@ impl ControllerTab {
     fn icon(self) -> &'static str {
         match self {
             Self::Bindings => "⌨",
-            Self::Curves => "∿",
             Self::Diagnostics => "⏱",
             Self::Device => "⚙",
         }
@@ -797,23 +799,37 @@ impl PopupTab {
     }
 }
 
+/// Picker option for a consumer source; stick options carry the stick value.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum ControlSource {
-    LeftStick,
-    RightStick,
+enum SourceChoice {
+    Auto,
+    Stick(&'static str),
     Dpad,
-    Other,
 }
 
-impl ControlSource {
+impl SourceChoice {
     fn label(self) -> &'static str {
         match self {
-            Self::LeftStick => "Left Stick",
-            Self::RightStick => "Right Stick",
+            Self::Auto => "Automatic (legacy)",
+            Self::Stick("left") => "Left Stick",
+            Self::Stick(_) => "Right Stick",
             Self::Dpad => "D-pad",
-            Self::Other => "Other",
         }
     }
+}
+
+/// A source change waiting for the user to confirm replacing bindings that
+/// already hold unrelated actions, or removing binds from other Navi maps.
+#[derive(Clone, Debug)]
+struct SourcePrompt {
+    consumer: Consumer,
+    source: ConsumerSource,
+    stick: Option<&'static str>,
+    map_path: String,
+    /// Codes in the active map that would be overwritten and their actions.
+    replacements: Vec<DirectionBind>,
+    /// Direction binds in other Navi maps (base + layers).
+    cross: Vec<DirectionBind>,
 }
 
 impl Drop for StudioApp {
@@ -842,15 +858,14 @@ struct StudioApp {
     context: String,
     controller_tab: ControllerTab,
     popup_tab: PopupTab,
-    pointer_source: Option<ControlSource>,
-    scroll_source: Option<ControlSource>,
+    source_prompt: Option<SourcePrompt>,
+    /// Conflicts dismissed for this session ("Keep additive" on C1).
+    dismissed_conflicts: BTreeSet<String>,
+    /// Consumer whose trigger speed range the meter previews.
+    meter_consumer: Consumer,
     error: String,
     candidate: String,
     hot_save: bool,
-    /// Pointer and trigger tuning disclosures are user-owned so redraws
-    /// never collapse or expand them behind the user's back.
-    controller_pointer_expanded: bool,
-    controller_trigger_expanded: bool,
     selected_point: Option<usize>,
     live: Arc<Mutex<LiveState>>,
     live_stop: Arc<AtomicBool>,
@@ -1213,13 +1228,12 @@ impl StudioApp {
             context: "base".to_string(),
             controller_tab: ControllerTab::Bindings,
             popup_tab: PopupTab::PanelPlacements,
-            pointer_source: None,
-            scroll_source: None,
+            source_prompt: None,
+            dismissed_conflicts: BTreeSet::new(),
+            meter_consumer: Consumer::Pointer,
             error: String::new(),
             candidate: String::new(),
             hot_save: false,
-            controller_pointer_expanded: true,
-            controller_trigger_expanded: true,
             selected_point: None,
             live: Arc::new(Mutex::new(LiveState::default())),
             live_stop: Arc::new(AtomicBool::new(false)),
@@ -1264,6 +1278,8 @@ impl StudioApp {
     }
 
     fn load(&mut self) {
+        self.source_prompt = None;
+        self.dismissed_conflicts.clear();
         let result = load_config(&self.niri_xmb, &json!({"path": self.config_path}));
         if result["ok"] != true {
             self.model = Value::Null;
@@ -1834,6 +1850,9 @@ impl StudioApp {
                     card(ui, |ui| {
                         hotspot = self.controller_stage(ui, &live, &view);
                     });
+                    card(ui, |ui| {
+                        self.analog_response_panel(ui, &view);
+                    });
                 });
                 ui.add_space(8.0);
                 ui.vertical(|ui| {
@@ -1853,6 +1872,10 @@ impl StudioApp {
             let mut row = None;
             card(ui, |ui| {
                 hotspot = self.controller_stage(ui, &live, &view);
+            });
+            ui.add_space(4.0);
+            card(ui, |ui| {
+                self.analog_response_panel(ui, &view);
             });
             ui.add_space(4.0);
             card(ui, |ui| {
@@ -1976,7 +1999,6 @@ impl StudioApp {
             ui.spacing_mut().item_spacing.x = 6.0;
             for tab in [
                 ControllerTab::Bindings,
-                ControllerTab::Curves,
                 ControllerTab::Diagnostics,
                 ControllerTab::Device,
             ] {
@@ -1989,15 +2011,11 @@ impl StudioApp {
 
         match self.controller_tab {
             ControllerTab::Bindings => {
-                let nav_rect = self.pointer_scroll_navigation_pods(ui);
+                let control_rect = self.merged_consumer_controls(ui);
                 ui.add_space(8.0);
                 ui.separator();
                 ui.add_space(6.0);
-                let bindings_rect = self.merged_bindings(ui);
-                row = nav_rect.or(bindings_rect);
-            }
-            ControllerTab::Curves => {
-                self.controller_curves_body(ui);
+                row = control_rect.or(self.merged_bindings(ui));
             }
             ControllerTab::Diagnostics => {
                 self.gamepad_diagnostics_body(ui, live, view);
@@ -2019,672 +2037,6 @@ impl StudioApp {
 
     fn select_stick(&mut self, stick: &str) {
         self.selected = stick_control_for_template(self.template, stick);
-    }
-
-    fn buttons_for_action(&self, context: &str, action: &str) -> Vec<String> {
-        let path = if context == "xmb" {
-            "gamepad.navi.bindings".to_string()
-        } else {
-            binding_path(context)
-        };
-        get_path(&self.model, &path)
-            .and_then(Value::as_object)
-            .map(|map| {
-                map.iter()
-                    .filter(|(_, act)| act.as_str() == Some(action))
-                    .map(|(code, _)| code.clone())
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-
-    fn control_name_for_code(&self, code: &str) -> &'static str {
-        control_name_for_code_and_template(self.template, code)
-    }
-
-    /// Two side-by-side cards at the top of the Bindings tab:
-    /// Left: Pointer (Cursor), Right: Scroll Wheel.
-    /// Returns the target Rect when the selected controller element (stick or button)
-    /// maps to pointer or scroll, enabling bezier line connection.
-    fn pointer_scroll_navigation_pods(&mut self, ui: &mut Ui) -> Option<Rect> {
-        let width = ui.available_width();
-        let mut target_rect = None;
-        if width >= 480.0 {
-            ui.columns(2, |cols| {
-                let p_rect = self.pointer_pod_ui(&mut cols[0]);
-                let s_rect = self.scroll_pod_ui(&mut cols[1]);
-                target_rect = p_rect.or(s_rect);
-            });
-        } else {
-            let p_rect = self.pointer_pod_ui(ui);
-            ui.add_space(6.0);
-            let s_rect = self.scroll_pod_ui(ui);
-            target_rect = p_rect.or(s_rect);
-        }
-        target_rect
-    }
-
-    fn pointer_control_source(&self) -> ControlSource {
-        if let Some(src) = self.pointer_source {
-            return src;
-        }
-        let map_path = binding_path(&self.context);
-        let bindings = get_path(&self.model, &map_path).and_then(Value::as_object);
-        let has_dpad_move = bindings.is_some_and(|map| {
-            map.get("BTN_DPAD_UP").and_then(Value::as_str) == Some("pointer.move-up")
-        });
-        if has_dpad_move {
-            return ControlSource::Dpad;
-        }
-        let has_other_move = bindings.is_some_and(|map| {
-            map.values().any(|v| {
-                v.as_str().is_some_and(|s| {
-                    matches!(
-                        s,
-                        "pointer.move-up"
-                            | "pointer.move-down"
-                            | "pointer.move-left"
-                            | "pointer.move-right"
-                    )
-                })
-            })
-        });
-        if has_other_move {
-            return ControlSource::Other;
-        }
-        let stick = get_path(&self.model, "gamepad.navi.pointer.stick")
-            .and_then(Value::as_str)
-            .unwrap_or("left");
-        if stick == "right" {
-            ControlSource::RightStick
-        } else {
-            ControlSource::LeftStick
-        }
-    }
-
-    fn set_pointer_control_source(&mut self, src: ControlSource) {
-        self.pointer_source = Some(src);
-        match src {
-            ControlSource::LeftStick => {
-                set_json_path(
-                    &mut self.model,
-                    "gamepad.navi.pointer.stick",
-                    Value::String("left".to_string()),
-                );
-                self.select_stick("left");
-            }
-            ControlSource::RightStick => {
-                set_json_path(
-                    &mut self.model,
-                    "gamepad.navi.pointer.stick",
-                    Value::String("right".to_string()),
-                );
-                self.select_stick("right");
-            }
-            ControlSource::Dpad => {
-                let map_path = if self.context == "xmb" {
-                    "gamepad.navi.bindings".to_string()
-                } else {
-                    binding_path(&self.context)
-                };
-                set_map_value(&mut self.model, &map_path, "BTN_DPAD_UP", "pointer.move-up");
-                set_map_value(
-                    &mut self.model,
-                    &map_path,
-                    "BTN_DPAD_DOWN",
-                    "pointer.move-down",
-                );
-                set_map_value(
-                    &mut self.model,
-                    &map_path,
-                    "BTN_DPAD_LEFT",
-                    "pointer.move-left",
-                );
-                set_map_value(
-                    &mut self.model,
-                    &map_path,
-                    "BTN_DPAD_RIGHT",
-                    "pointer.move-right",
-                );
-                self.selected = "D-pad up";
-            }
-            ControlSource::Other => {}
-        }
-    }
-
-    fn scroll_control_source(&self) -> ControlSource {
-        if let Some(src) = self.scroll_source {
-            return src;
-        }
-        let map_path = binding_path(&self.context);
-        let bindings = get_path(&self.model, &map_path).and_then(Value::as_object);
-        let has_dpad_scroll = bindings.is_some_and(|map| {
-            map.get("BTN_DPAD_UP").and_then(Value::as_str) == Some("pointer.scroll-up")
-        });
-        if has_dpad_scroll {
-            return ControlSource::Dpad;
-        }
-        let has_other_scroll = bindings.is_some_and(|map| {
-            map.values().any(|v| {
-                v.as_str()
-                    .is_some_and(|s| matches!(s, "pointer.scroll-up" | "pointer.scroll-down"))
-            })
-        });
-        if has_other_scroll {
-            return ControlSource::Other;
-        }
-        let stick = get_path(&self.model, "gamepad.navi.pointer.scroll_stick")
-            .and_then(Value::as_str)
-            .unwrap_or("right");
-        if stick == "left" {
-            ControlSource::LeftStick
-        } else {
-            ControlSource::RightStick
-        }
-    }
-
-    fn set_scroll_control_source(&mut self, src: ControlSource) {
-        self.scroll_source = Some(src);
-        match src {
-            ControlSource::LeftStick => {
-                set_json_path(
-                    &mut self.model,
-                    "gamepad.navi.pointer.scroll_stick",
-                    Value::String("left".to_string()),
-                );
-                self.select_stick("left");
-            }
-            ControlSource::RightStick => {
-                set_json_path(
-                    &mut self.model,
-                    "gamepad.navi.pointer.scroll_stick",
-                    Value::String("right".to_string()),
-                );
-                self.select_stick("right");
-            }
-            ControlSource::Dpad => {
-                let map_path = if self.context == "xmb" {
-                    "gamepad.navi.bindings".to_string()
-                } else {
-                    binding_path(&self.context)
-                };
-                set_map_value(
-                    &mut self.model,
-                    &map_path,
-                    "BTN_DPAD_UP",
-                    "pointer.scroll-up",
-                );
-                set_map_value(
-                    &mut self.model,
-                    &map_path,
-                    "BTN_DPAD_DOWN",
-                    "pointer.scroll-down",
-                );
-                self.selected = "D-pad up";
-            }
-            ControlSource::Other => {}
-        }
-    }
-
-    fn pointer_pod_ui(&mut self, ui: &mut Ui) -> Option<Rect> {
-        let current_source = self.pointer_control_source();
-        let stick_selected = match current_source {
-            ControlSource::LeftStick => self.is_left_stick_selected(),
-            ControlSource::RightStick => self.is_right_stick_selected(),
-            _ => false,
-        };
-
-        let selected_code = self.selected_code().map(str::to_string);
-        let mut target_rect = None;
-
-        let selected_action = selected_code.as_deref().and_then(|code| {
-            let map_path = binding_path(&self.context);
-            get_path(&self.model, &map_path)
-                .and_then(Value::as_object)
-                .and_then(|map| map.get(code))
-                .and_then(Value::as_str)
-        });
-        let click_matches = matches!(
-            selected_action,
-            Some(
-                "pointer.left"
-                    | "pointer.right"
-                    | "pointer.middle"
-                    | "pointer.back"
-                    | "pointer.forward"
-            )
-        );
-        let motion_matches = (current_source == ControlSource::Dpad
-            || current_source == ControlSource::Other)
-            && matches!(
-                selected_action,
-                Some(
-                    "pointer.move-up"
-                        | "pointer.move-down"
-                        | "pointer.move-left"
-                        | "pointer.move-right"
-                )
-            );
-        let is_active = stick_selected || click_matches || motion_matches;
-
-        let frame = egui::Frame::new()
-            .fill(FIELD_BG)
-            .stroke(Stroke::new(
-                if is_active { 1.5_f32 } else { 1.0_f32 },
-                if is_active { ACCENT } else { BORDER },
-            ))
-            .corner_radius(6.0)
-            .inner_margin(egui::Margin::same(8));
-
-        frame.show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            // Header: Cursor icon, title, Enabled checkbox, Curves jump
-            ui.horizontal(|ui| {
-                let (icon_rect, _) = ui.allocate_exact_size(Vec2::new(18.0, 18.0), Sense::hover());
-                draw_cursor_icon(
-                    ui.painter(),
-                    icon_rect,
-                    if is_active { ACCENT } else { TEXT },
-                );
-                ui.add_space(2.0);
-                ui.label(RichText::new("Pointer").size(12.5).strong());
-
-                let mut enabled = get_path(&self.model, "gamepad.navi.pointer.enabled")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(true);
-                if ui
-                    .checkbox(&mut enabled, "")
-                    .on_hover_text("Enable analog stick or digital mouse cursor")
-                    .changed()
-                {
-                    set_json_path(
-                        &mut self.model,
-                        "gamepad.navi.pointer.enabled",
-                        Value::Bool(enabled),
-                    );
-                }
-
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui
-                        .small_button("∿ Curves")
-                        .on_hover_text("Open analog response curves & deadzones")
-                        .clicked()
-                    {
-                        self.controller_tab = ControllerTab::Curves;
-                    }
-                });
-            });
-
-            ui.add_space(4.0);
-
-            // Source dropdown & Invert Y
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Source:").size(10.5).color(TEXT_MUTED));
-                let mut chosen_source = current_source;
-                let combo = ComboBox::from_id_salt("pointer-source-dropdown")
-                    .width(105.0)
-                    .selected_text(current_source.label())
-                    .show_ui(ui, |ui| {
-                        for src in [
-                            ControlSource::LeftStick,
-                            ControlSource::RightStick,
-                            ControlSource::Dpad,
-                            ControlSource::Other,
-                        ] {
-                            if ui
-                                .selectable_value(&mut chosen_source, src, src.label())
-                                .clicked()
-                            {
-                                self.set_pointer_control_source(src);
-                            }
-                        }
-                    });
-                if stick_selected {
-                    target_rect = Some(combo.response.rect);
-                }
-
-                ui.add_space(6.0);
-                let mut invert_y = get_path(&self.model, "gamepad.navi.pointer.invert_y")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                if ui
-                    .checkbox(&mut invert_y, "Invert Y")
-                    .on_hover_text("Invert pointer vertical axis")
-                    .changed()
-                {
-                    set_json_path(
-                        &mut self.model,
-                        "gamepad.navi.pointer.invert_y",
-                        Value::Bool(invert_y),
-                    );
-                }
-            });
-
-            // Motion row if D-pad or Other
-            if current_source == ControlSource::Dpad || current_source == ControlSource::Other {
-                ui.add_space(4.0);
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("Motion:").size(10.5).color(TEXT_MUTED));
-                    for (act, act_label) in [
-                        ("pointer.move-up", "Up"),
-                        ("pointer.move-down", "Down"),
-                        ("pointer.move-left", "Left"),
-                        ("pointer.move-right", "Right"),
-                    ] {
-                        let bound = self.buttons_for_action(&self.context, act);
-                        if bound.is_empty() {
-                            let text = RichText::new(format!("+ {act_label}"))
-                                .size(9.5)
-                                .color(TEXT_DIM);
-                            let btn = egui::Button::new(text)
-                                .fill(CARD)
-                                .stroke(Stroke::new(1.0_f32, BORDER))
-                                .corner_radius(3.0);
-                            let mut pill_resp = ui.add(btn);
-                            if let Some(code) = &selected_code {
-                                pill_resp =
-                                    pill_resp.on_hover_text(format!("Bind {code} to {act_label}"));
-                            }
-                            if pill_resp.clicked()
-                                && let Some(code) = self.selected_code()
-                            {
-                                let map_path = if self.context == "xmb" {
-                                    "gamepad.navi.bindings".to_string()
-                                } else {
-                                    binding_path(&self.context)
-                                };
-                                set_map_value(&mut self.model, &map_path, code, act);
-                            }
-                        } else {
-                            for code in &bound {
-                                let ctrl = self.control_name_for_code(code);
-                                let is_sel = self.selected == ctrl
-                                    || selected_code.as_deref() == Some(code.as_str());
-                                let text = RichText::new(format!("{act_label}: {ctrl}"))
-                                    .size(9.5)
-                                    .color(if is_sel { Color32::WHITE } else { TEXT_MUTED });
-                                let btn = egui::Button::new(text)
-                                    .fill(if is_sel {
-                                        Color32::from_rgba_unmultiplied(116, 162, 255, 50)
-                                    } else {
-                                        CARD
-                                    })
-                                    .stroke(if is_sel {
-                                        Stroke::new(1.5_f32, ACCENT)
-                                    } else {
-                                        Stroke::new(1.0_f32, BORDER)
-                                    })
-                                    .corner_radius(3.0);
-                                let pill_resp = ui.add(btn);
-                                if is_sel {
-                                    target_rect = Some(pill_resp.rect);
-                                }
-                                if pill_resp.clicked() {
-                                    self.selected = ctrl;
-                                }
-                            }
-                        }
-                    }
-                });
-            }
-
-            ui.add_space(4.0);
-
-            // Clicks row (Occupying buttons)
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("Clicks:").size(10.5).color(TEXT_MUTED));
-                for (act, act_label) in [
-                    ("pointer.left", "L-Click"),
-                    ("pointer.right", "R-Click"),
-                    ("pointer.middle", "M-Click"),
-                    ("pointer.back", "M4"),
-                    ("pointer.forward", "M5"),
-                ] {
-                    let bound = self.buttons_for_action(&self.context, act);
-                    if bound.is_empty() {
-                        let text = RichText::new(format!("+ {act_label}"))
-                            .size(9.5)
-                            .color(TEXT_DIM);
-                        let btn = egui::Button::new(text)
-                            .fill(CARD)
-                            .stroke(Stroke::new(1.0_f32, BORDER))
-                            .corner_radius(3.0);
-                        let mut pill_resp = ui.add(btn);
-                        if let Some(code) = &selected_code {
-                            pill_resp =
-                                pill_resp.on_hover_text(format!("Bind {code} to {act_label}"));
-                        }
-                        if pill_resp.clicked()
-                            && let Some(code) = self.selected_code()
-                        {
-                            let map_path = if self.context == "xmb" {
-                                "gamepad.navi.bindings".to_string()
-                            } else {
-                                binding_path(&self.context)
-                            };
-                            set_map_value(&mut self.model, &map_path, code, act);
-                        }
-                    } else {
-                        for code in &bound {
-                            let ctrl = self.control_name_for_code(code);
-                            let is_sel = self.selected == ctrl
-                                || selected_code.as_deref() == Some(code.as_str());
-                            let text = RichText::new(format!("{act_label}: {ctrl}"))
-                                .size(9.5)
-                                .color(if is_sel { Color32::WHITE } else { TEXT_MUTED });
-                            let btn = egui::Button::new(text)
-                                .fill(if is_sel {
-                                    Color32::from_rgba_unmultiplied(116, 162, 255, 50)
-                                } else {
-                                    CARD
-                                })
-                                .stroke(if is_sel {
-                                    Stroke::new(1.5_f32, ACCENT)
-                                } else {
-                                    Stroke::new(1.0_f32, BORDER)
-                                })
-                                .corner_radius(3.0);
-                            let pill_resp = ui.add(btn);
-                            if is_sel {
-                                target_rect = Some(pill_resp.rect);
-                            }
-                            if pill_resp.clicked() {
-                                self.selected = ctrl;
-                            }
-                        }
-                    }
-                }
-            });
-        });
-
-        target_rect
-    }
-
-    fn scroll_pod_ui(&mut self, ui: &mut Ui) -> Option<Rect> {
-        let current_source = self.scroll_control_source();
-        let stick_selected = match current_source {
-            ControlSource::LeftStick => self.is_left_stick_selected(),
-            ControlSource::RightStick => self.is_right_stick_selected(),
-            _ => false,
-        };
-
-        let selected_code = self.selected_code().map(str::to_string);
-        let mut target_rect = None;
-
-        let selected_action = selected_code.as_deref().and_then(|code| {
-            let map_path = binding_path(&self.context);
-            get_path(&self.model, &map_path)
-                .and_then(Value::as_object)
-                .and_then(|map| map.get(code))
-                .and_then(Value::as_str)
-        });
-        let button_matches = matches!(
-            selected_action,
-            Some("pointer.scroll-up" | "pointer.scroll-down")
-        );
-        let is_active = stick_selected || button_matches;
-
-        let frame = egui::Frame::new()
-            .fill(FIELD_BG)
-            .stroke(Stroke::new(
-                if is_active { 1.5_f32 } else { 1.0_f32 },
-                if is_active { ACCENT } else { BORDER },
-            ))
-            .corner_radius(6.0)
-            .inner_margin(egui::Margin::same(8));
-
-        frame.show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            // Header: Scroll wheel icon, title, Enabled checkbox, Curves jump
-            ui.horizontal(|ui| {
-                let (icon_rect, _) = ui.allocate_exact_size(Vec2::new(18.0, 18.0), Sense::hover());
-                draw_scroll_wheel_icon(
-                    ui.painter(),
-                    icon_rect,
-                    if is_active { ACCENT } else { TEXT },
-                );
-                ui.add_space(2.0);
-                ui.label(RichText::new("Scroll Wheel").size(12.5).strong());
-
-                let mut enabled = get_path(&self.model, "gamepad.navi.pointer.scroll_enabled")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(true);
-                if ui
-                    .checkbox(&mut enabled, "")
-                    .on_hover_text("Enable scroll wheel")
-                    .changed()
-                {
-                    set_json_path(
-                        &mut self.model,
-                        "gamepad.navi.pointer.scroll_enabled",
-                        Value::Bool(enabled),
-                    );
-                }
-
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui
-                        .small_button("∿ Curves")
-                        .on_hover_text("Open analog response curves & deadzones")
-                        .clicked()
-                    {
-                        self.controller_tab = ControllerTab::Curves;
-                    }
-                });
-            });
-
-            ui.add_space(4.0);
-
-            // Source dropdown & Invert Y
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Source:").size(10.5).color(TEXT_MUTED));
-                let mut chosen_source = current_source;
-                let combo = ComboBox::from_id_salt("scroll-source-dropdown")
-                    .width(105.0)
-                    .selected_text(current_source.label())
-                    .show_ui(ui, |ui| {
-                        for src in [
-                            ControlSource::RightStick,
-                            ControlSource::LeftStick,
-                            ControlSource::Dpad,
-                            ControlSource::Other,
-                        ] {
-                            if ui
-                                .selectable_value(&mut chosen_source, src, src.label())
-                                .clicked()
-                            {
-                                self.set_scroll_control_source(src);
-                            }
-                        }
-                    });
-                if stick_selected {
-                    target_rect = Some(combo.response.rect);
-                }
-
-                ui.add_space(6.0);
-                let mut scroll_invert_y =
-                    get_path(&self.model, "gamepad.navi.pointer.scroll_invert_y")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false);
-                if ui
-                    .checkbox(&mut scroll_invert_y, "Invert Y")
-                    .on_hover_text("Invert scroll wheel direction")
-                    .changed()
-                {
-                    set_json_path(
-                        &mut self.model,
-                        "gamepad.navi.pointer.scroll_invert_y",
-                        Value::Bool(scroll_invert_y),
-                    );
-                }
-            });
-
-            ui.add_space(4.0);
-
-            // Ticks row (Occupying buttons)
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("Ticks:").size(10.5).color(TEXT_MUTED));
-                for (act, act_label) in [
-                    ("pointer.scroll-up", "Scroll ▲"),
-                    ("pointer.scroll-down", "Scroll ▼"),
-                ] {
-                    let bound = self.buttons_for_action(&self.context, act);
-                    if bound.is_empty() {
-                        let text = RichText::new(format!("+ {act_label}"))
-                            .size(9.5)
-                            .color(TEXT_DIM);
-                        let btn = egui::Button::new(text)
-                            .fill(CARD)
-                            .stroke(Stroke::new(1.0_f32, BORDER))
-                            .corner_radius(3.0);
-                        let mut pill_resp = ui.add(btn);
-                        if let Some(code) = &selected_code {
-                            pill_resp =
-                                pill_resp.on_hover_text(format!("Bind {code} to {act_label}"));
-                        }
-                        if pill_resp.clicked()
-                            && let Some(code) = self.selected_code()
-                        {
-                            let map_path = if self.context == "xmb" {
-                                "gamepad.navi.bindings".to_string()
-                            } else {
-                                binding_path(&self.context)
-                            };
-                            set_map_value(&mut self.model, &map_path, code, act);
-                        }
-                    } else {
-                        for code in &bound {
-                            let ctrl = self.control_name_for_code(code);
-                            let is_sel = self.selected == ctrl
-                                || selected_code.as_deref() == Some(code.as_str());
-                            let text = RichText::new(format!("{act_label}: {ctrl}"))
-                                .size(9.5)
-                                .color(if is_sel { Color32::WHITE } else { TEXT_MUTED });
-                            let btn = egui::Button::new(text)
-                                .fill(if is_sel {
-                                    Color32::from_rgba_unmultiplied(116, 162, 255, 50)
-                                } else {
-                                    CARD
-                                })
-                                .stroke(if is_sel {
-                                    Stroke::new(1.5_f32, ACCENT)
-                                } else {
-                                    Stroke::new(1.0_f32, BORDER)
-                                })
-                                .corner_radius(3.0);
-                            let pill_resp = ui.add(btn);
-                            if is_sel {
-                                target_rect = Some(pill_resp.rect);
-                            }
-                            if pill_resp.clicked() {
-                                self.selected = ctrl;
-                            }
-                        }
-                    }
-                }
-            });
-        });
-
-        target_rect
     }
 
     fn controller_tab_button(&mut self, ui: &mut Ui, tab: ControllerTab) {
@@ -2716,37 +2068,975 @@ impl StudioApp {
         }
     }
 
-    fn controller_curves_body(&mut self, ui: &mut Ui) {
-        ui.label(
-            RichText::new("Analog sticks motion, scrolling, and trigger response curves.")
-                .size(11.0)
-                .color(TEXT_DIM),
-        );
-        ui.add_space(6.0);
-        if collapsible_heading(
-            ui,
-            "Pointer from analog sticks",
-            self.controller_pointer_expanded,
-        ) {
-            self.controller_pointer_expanded = !self.controller_pointer_expanded;
+    // -- Navi source flow --------------------------------------------------
+    /// Map the source selector edits. The XMB map holds popup actions only,
+    /// so a Navi pointer/scroll source change is never written there.
+    fn active_navi_map(&self) -> Option<String> {
+        navi_map_for_context(&self.context)
+    }
+
+    fn source_choice(&self, consumer: Consumer) -> SourceChoice {
+        match consumer_source(&self.model, consumer) {
+            ConsumerSource::Auto => SourceChoice::Auto,
+            ConsumerSource::Dpad => SourceChoice::Dpad,
+            ConsumerSource::Stick => {
+                let stick = get_path(&self.model, consumer.stick_path())
+                    .and_then(Value::as_str)
+                    .unwrap_or("left");
+                if stick == "right" {
+                    SourceChoice::Stick("right")
+                } else {
+                    SourceChoice::Stick("left")
+                }
+            }
         }
-        if self.controller_pointer_expanded {
-            self.pointer_fields(ui);
-            ui.add_space(10.0);
-            ui.separator();
+    }
+
+    fn source_choice_at(index: usize) -> SourceChoice {
+        match index {
+            0 => SourceChoice::Auto,
+            1 => SourceChoice::Stick("left"),
+            2 => SourceChoice::Stick("right"),
+            _ => SourceChoice::Dpad,
+        }
+    }
+
+    fn source_choice_index(choice: SourceChoice) -> usize {
+        match choice {
+            SourceChoice::Auto => 0,
+            SourceChoice::Stick("left") => 1,
+            SourceChoice::Stick(_) => 2,
+            SourceChoice::Dpad => 3,
+        }
+    }
+
+    /// Start a source change. Writes that only touch this consumer's own
+    /// direction binds happen immediately (one model mutation = one undo
+    /// step); anything that overwrites unrelated actions or touches another
+    /// Navi map waits for an explicit Replace/Remove confirmation.
+    fn choose_source(&mut self, consumer: Consumer, choice: SourceChoice) {
+        let (source, stick) = match choice {
+            SourceChoice::Auto => (ConsumerSource::Auto, None),
+            SourceChoice::Stick(stick) => (ConsumerSource::Stick, Some(stick)),
+            SourceChoice::Dpad => (ConsumerSource::Dpad, None),
+        };
+        let Some(map_path) = self.active_navi_map() else {
+            return;
+        };
+        let (replacements, cross) = match source {
+            ConsumerSource::Dpad => (
+                direction_replacements(&self.model, &map_path, consumer),
+                Vec::new(),
+            ),
+            ConsumerSource::Stick => {
+                // Standard D-pad codes are the consumer's own contract and
+                // clear silently; a direction action on any other code is a
+                // custom mapping that needs an explicit Replace.
+                let custom = direction_binds(&self.model, &map_path, consumer)
+                    .into_iter()
+                    .filter(|bind| {
+                        !consumer
+                            .directions()
+                            .iter()
+                            .any(|(code, _)| *code == bind.code)
+                    })
+                    .collect::<Vec<_>>();
+                (
+                    custom,
+                    cross_map_direction_binds(&self.model, consumer, &map_path),
+                )
+            }
+            ConsumerSource::Auto => (Vec::new(), Vec::new()),
+        };
+        if replacements.is_empty() && cross.is_empty() {
+            self.apply_source(consumer, source, stick, &map_path, false);
+        } else {
+            self.source_prompt = Some(SourcePrompt {
+                consumer,
+                source,
+                stick,
+                map_path,
+                replacements,
+                cross,
+            });
+        }
+    }
+
+    fn apply_source(
+        &mut self,
+        consumer: Consumer,
+        source: ConsumerSource,
+        stick: Option<&'static str>,
+        map_path: &str,
+        remove_cross: bool,
+    ) {
+        let prefix = format!("{consumer:?}:");
+        self.dismissed_conflicts
+            .retain(|key| !key.starts_with(&prefix));
+        apply_consumer_source(
+            &mut self.model,
+            consumer,
+            source,
+            stick,
+            Some(map_path),
+            remove_cross,
+        );
+        if let Some(stick) = stick {
+            self.select_stick(stick);
+        }
+        if source == ConsumerSource::Dpad {
+            self.selected = "D-pad up";
+        }
+    }
+
+    fn commit_source_prompt(&mut self, remove_cross: bool) {
+        if let Some(prompt) = self.source_prompt.take() {
+            self.apply_source(
+                prompt.consumer,
+                prompt.source,
+                prompt.stick,
+                &prompt.map_path,
+                remove_cross,
+            );
+        }
+    }
+
+    fn map_label(path: &str) -> String {
+        if path == "gamepad.navi.bindings" {
+            "Navi base".to_string()
+        } else if let Some(name) = path
+            .strip_prefix("gamepad.navi.layers.")
+            .and_then(|rest| rest.strip_suffix(".bindings"))
+        {
+            format!("Layer {name}")
+        } else {
+            path.to_string()
+        }
+    }
+
+    fn conflict_keys(binds: &[DirectionBind]) -> Vec<String> {
+        binds
+            .iter()
+            .map(|bind| format!("{}.{}", bind.map_path, bind.code))
+            .collect()
+    }
+
+    /// Confirmation banner for a pending source change. Returns true when it
+    /// drew anything.
+    fn source_prompt_ui(&mut self, ui: &mut Ui) -> bool {
+        let Some(prompt) = self.source_prompt.clone() else {
+            return false;
+        };
+        let map = Self::map_label(&prompt.map_path);
+        let has_replacements = !prompt.replacements.is_empty();
+        let binds = prompt
+            .replacements
+            .iter()
+            .chain(prompt.cross.iter())
+            .cloned()
+            .collect::<Vec<_>>();
+        let (title, details, actions): (String, String, &[&str]) = if has_replacements {
+            (
+                format!(
+                    "Replace {} binding{} in {map}?",
+                    binds.len(),
+                    if binds.len() == 1 { "" } else { "s" }
+                ),
+                format!(
+                    "Choosing {} rewrites or removes these codes so the old actions no longer run.",
+                    prompt.source.label()
+                ),
+                &["Replace", "Cancel"],
+            )
+        } else {
+            (
+                format!(
+                    "{} also drives {} in {} other map{}",
+                    prompt.consumer.label(),
+                    prompt.consumer.label().to_lowercase(),
+                    prompt.cross.len(),
+                    if prompt.cross.len() == 1 { "" } else { "s" }
+                ),
+                "Choosing a stick leaves these layer binds inert unless they are removed now."
+                    .to_string(),
+                &["Remove them", "Keep them", "Cancel"],
+            )
+        };
+        let keys = Self::conflict_keys(&binds);
+        match conflict_banner(
+            ui,
+            BannerSeverity::Warning,
+            &title,
+            &details,
+            &keys,
+            actions,
+        ) {
+            Some(0) => self.commit_source_prompt(true),
+            Some(1) if !has_replacements => self.commit_source_prompt(false),
+            Some(1) | Some(2) => self.source_prompt = None,
+            _ => {}
+        }
+        true
+    }
+
+    fn handle_conflict_action(
+        &mut self,
+        consumer: Consumer,
+        conflict: &str,
+        action: usize,
+        map_path: &str,
+    ) {
+        match (conflict, action) {
+            ("C1", 0) => self.choose_source(consumer, SourceChoice::Dpad),
+            ("C1", 1) => {
+                let choice = self.source_choice(consumer);
+                let stick = match choice {
+                    SourceChoice::Stick(stick) => stick,
+                    _ => get_path(&self.model, consumer.stick_path())
+                        .and_then(Value::as_str)
+                        .map(|stick| if stick == "right" { "right" } else { "left" })
+                        .unwrap_or("left"),
+                };
+                self.choose_source(consumer, SourceChoice::Stick(stick));
+            }
+            ("C1", 2) => {
+                set_consumer_source(&mut self.model, consumer, ConsumerSource::Auto);
+                self.dismissed_conflicts.insert(format!("{consumer:?}:C1"));
+            }
+            ("C2", 0) => {
+                clear_cross_map_direction_binds(&mut self.model, consumer, "");
+                self.source_prompt = None;
+            }
+            ("C2", 1) => self.choose_source(consumer, SourceChoice::Dpad),
+            ("C3", 0) => populate_direction_binds(&mut self.model, map_path, consumer),
+            ("C4", 0) => {
+                let pointer = get_path(&self.model, "gamepad.navi.pointer.stick")
+                    .and_then(Value::as_str)
+                    .unwrap_or("left");
+                let other = if pointer == "right" { "left" } else { "right" };
+                set_json_path(
+                    &mut self.model,
+                    "gamepad.navi.pointer.scroll_stick",
+                    Value::String(other.to_string()),
+                );
+            }
+            ("C4", 1) => set_json_path(
+                &mut self.model,
+                "gamepad.navi.pointer.scroll_enabled",
+                Value::Bool(false),
+            ),
+            _ => {}
+        }
+    }
+
+    fn consumer_conflict_banners(&mut self, ui: &mut Ui, consumer: Consumer) {
+        let Some(map_path) = self.active_navi_map() else {
+            return;
+        };
+        let conflicts = consumer_conflicts(&self.model, consumer, &map_path);
+        for conflict in conflicts {
+            if self
+                .dismissed_conflicts
+                .contains(&format!("{consumer:?}:{}", conflict.id))
+            {
+                continue;
+            }
+            if matches!(conflict.id, "C5" | "C6") {
+                ui.label(
+                    RichText::new(format!("· {}", conflict.summary))
+                        .size(9.5)
+                        .color(TEXT_DIM),
+                );
+                continue;
+            }
+            let actions: &[&str] = match conflict.id {
+                "C1" => &["Use D-pad", "Use stick", "Keep additive"],
+                "C2" => &["Clear binds", "Switch to D-pad"],
+                "C3" => &["Populate binds"],
+                "C4" => &["Move scroll", "Disable scroll"],
+                _ => &[],
+            };
+            let severity = match conflict.severity {
+                ConflictSeverity::Error => BannerSeverity::Error,
+                ConflictSeverity::Warning => BannerSeverity::Warning,
+                ConflictSeverity::Info => BannerSeverity::Info,
+            };
+            let mut actions = actions.to_vec();
+            actions.push("Review binds");
+            if let Some(index) = conflict_banner(
+                ui,
+                severity,
+                &conflict.summary,
+                "The daemon gates the source, so both inputs can never run at once.",
+                &conflict.keys,
+                &actions,
+            ) {
+                if index == actions.len() - 1 {
+                    self.context = "base".to_string();
+                    self.controller_tab = ControllerTab::Bindings;
+                } else {
+                    self.handle_conflict_action(consumer, conflict.id, index, &map_path);
+                }
+            }
+        }
+    }
+
+    fn consumer_is_active(&self, consumer: Consumer) -> bool {
+        let map_path = binding_path(&self.context);
+        let action = self.selected_code().and_then(|code| {
+            get_path(&self.model, &map_path)
+                .and_then(Value::as_object)
+                .and_then(|map| map.get(code))
+                .and_then(Value::as_str)
+        });
+        let source = consumer_source(&self.model, consumer);
+        match consumer {
+            Consumer::Pointer => {
+                if matches!(
+                    action,
+                    Some(
+                        "pointer.left"
+                            | "pointer.right"
+                            | "pointer.middle"
+                            | "pointer.back"
+                            | "pointer.forward"
+                            | "pointer.move-up"
+                            | "pointer.move-down"
+                            | "pointer.move-left"
+                            | "pointer.move-right"
+                    )
+                ) {
+                    return true;
+                }
+                source != ConsumerSource::Dpad
+                    && get_path(&self.model, consumer.stick_path())
+                        .and_then(Value::as_str)
+                        .is_some_and(|stick| {
+                            (stick == "left" && self.is_left_stick_selected())
+                                || (stick == "right" && self.is_right_stick_selected())
+                        })
+            }
+            Consumer::Scroll => {
+                if matches!(action, Some("pointer.scroll-up" | "pointer.scroll-down")) {
+                    return true;
+                }
+                source != ConsumerSource::Dpad
+                    && get_path(&self.model, consumer.stick_path())
+                        .and_then(Value::as_str)
+                        .is_some_and(|stick| {
+                            (stick == "left" && self.is_left_stick_selected())
+                                || (stick == "right" && self.is_right_stick_selected())
+                        })
+            }
+        }
+    }
+
+    /// One merged control area: a Pointer group and a Scroll group, each with
+    /// source, stick, knobs, and its own trigger speed range. No fields are
+    /// rendered anywhere else.
+    fn merged_consumer_controls(&mut self, ui: &mut Ui) -> Option<Rect> {
+        let mut target = None;
+        let prompt = self.source_prompt_ui(ui);
+        if prompt {
             ui.add_space(4.0);
         }
-        if collapsible_heading(
+        let width = ui.available_width();
+        if width >= 520.0 {
+            ui.columns(2, |cols| {
+                let pointer = self.consumer_group(&mut cols[0], Consumer::Pointer);
+                let scroll = self.consumer_group(&mut cols[1], Consumer::Scroll);
+                target = pointer.or(scroll);
+            });
+        } else {
+            let pointer = self.consumer_group(ui, Consumer::Pointer);
+            ui.add_space(6.0);
+            let scroll = self.consumer_group(ui, Consumer::Scroll);
+            target = pointer.or(scroll);
+        }
+        ui.add_space(8.0);
+        ui.separator();
+        ui.add_space(6.0);
+        self.trigger_controls(ui);
+        target
+    }
+
+    fn consumer_group(&mut self, ui: &mut Ui, consumer: Consumer) -> Option<Rect> {
+        let is_pointer = consumer == Consumer::Pointer;
+        let icon_color = if self.consumer_is_active(consumer) {
+            ACCENT
+        } else {
+            TEXT
+        };
+        let mut target = None;
+        let enabled_path = if is_pointer {
+            "gamepad.navi.pointer.enabled"
+        } else {
+            "gamepad.navi.pointer.scroll_enabled"
+        };
+        let mut enabled = get_path(&self.model, enabled_path)
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let frame = egui::Frame::new()
+            .fill(FIELD_BG)
+            .stroke(Stroke::new(
+                1.0_f32,
+                if self.consumer_is_active(consumer) {
+                    ACCENT
+                } else {
+                    BORDER
+                },
+            ))
+            .corner_radius(6.0)
+            .inner_margin(egui::Margin::same(8));
+        frame.show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let (icon_rect, _) = ui.allocate_exact_size(Vec2::new(18.0, 18.0), Sense::hover());
+                if is_pointer {
+                    draw_cursor_icon(ui.painter(), icon_rect, icon_color);
+                } else {
+                    draw_scroll_wheel_icon(ui.painter(), icon_rect, icon_color);
+                }
+                ui.add_space(2.0);
+                let title = ui.label(
+                    RichText::new(if is_pointer {
+                        "Pointer"
+                    } else {
+                        "Scroll Wheel"
+                    })
+                    .size(12.5)
+                    .strong(),
+                );
+                tt(
+                    title,
+                    if is_pointer {
+                        "ui.card.pointer"
+                    } else {
+                        "ui.card.scroll"
+                    },
+                );
+                if ui.checkbox(&mut enabled, "").changed() {
+                    set_json_path(&mut self.model, enabled_path, Value::Bool(enabled));
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let reset = ui.small_button("Reset").on_hover_text(format!(
+                        "Restore {} defaults, keeping the chosen source",
+                        consumer.label().to_lowercase()
+                    ));
+                    let clicked = reset.clicked();
+                    tt(reset, "ui.action.reset_consumer");
+                    if clicked {
+                        reset_consumer_model(&mut self.model, consumer);
+                        self.source_prompt = None;
+                    }
+                    let map_path = navi_map_for_context(&self.context)
+                        .unwrap_or_else(|| "gamepad.navi.bindings".to_string());
+                    ui.label(
+                        RichText::new(format!(
+                            "effective: {}",
+                            effective_source(&self.model, consumer, &map_path).label()
+                        ))
+                        .size(9.0)
+                        .color(TEXT_DIM),
+                    );
+                });
+            });
+
+            ui.add_space(2.0);
+            let choice = self.source_choice(consumer);
+            ui.horizontal(|ui| {
+                let source_label = ui.label(
+                    RichText::new(i18n::label_for_path(consumer.source_path(), "Source"))
+                        .size(10.5)
+                        .color(TEXT_MUTED),
+                );
+                if let Some(hover) = i18n::hover_for(Some(consumer.source_path()), "Source") {
+                    source_label.on_hover_text(hover);
+                }
+                let options = ["Automatic (legacy)", "Left Stick", "Right Stick", "D-pad"];
+                let response = source_selector(
+                    ui,
+                    if is_pointer {
+                        "pointer-source-dropdown"
+                    } else {
+                        "scroll-source-dropdown"
+                    },
+                    choice.label(),
+                    &options,
+                    Self::source_choice_index(choice),
+                    self.context != "xmb",
+                );
+                if self.consumer_is_active(consumer) {
+                    target = Some(ui.min_rect());
+                }
+                if let Some(index) = response {
+                    self.choose_source(consumer, Self::source_choice_at(index));
+                }
+            });
+            if self.context == "xmb" {
+                ui.label(
+                    RichText::new("Navi source applies on the desktop map, not the XMB map.")
+                        .size(9.5)
+                        .color(TEXT_DIM),
+                );
+            }
+
+            if consumer_source(&self.model, consumer) == ConsumerSource::Dpad {
+                ui.label(
+                    RichText::new("Stick parked while D-pad is the source")
+                        .size(9.5)
+                        .color(TEXT_DIM),
+                );
+            } else if is_pointer {
+                self.combo_field(
+                    ui,
+                    "gamepad.navi.pointer.stick",
+                    "Stick",
+                    &["left", "right"],
+                );
+            } else {
+                self.combo_field(
+                    ui,
+                    "gamepad.navi.pointer.scroll_stick",
+                    "Stick",
+                    &["left", "right"],
+                );
+            }
+
+            if is_pointer {
+                self.f32_field(
+                    ui,
+                    "gamepad.navi.pointer.deadzone",
+                    "Deadzone",
+                    0.0,
+                    1.0,
+                    0.005,
+                );
+                self.f32_field(ui, "gamepad.navi.pointer.curve", "Curve", 0.25, 3.0, 0.05);
+                self.f32_field(ui, "gamepad.navi.pointer.speed", "Speed", 0.0, 2400.0, 10.0);
+                self.f32_field(
+                    ui,
+                    "gamepad.navi.pointer.max_step",
+                    "Max step",
+                    1.0,
+                    96.0,
+                    1.0,
+                );
+                self.bool_field(ui, "gamepad.navi.pointer.invert_y", "Invert Y");
+                self.accel_settings_group(
+                    ui,
+                    "gamepad.navi.pointer.accel",
+                    "Trigger speed (LT brake / RT gas)",
+                );
+            } else {
+                self.f32_field(
+                    ui,
+                    "gamepad.navi.pointer.scroll_deadzone",
+                    "Deadzone",
+                    0.0,
+                    1.0,
+                    0.005,
+                );
+                self.f32_field(
+                    ui,
+                    "gamepad.navi.pointer.scroll_curve",
+                    "Curve",
+                    0.05,
+                    5.0,
+                    0.05,
+                );
+                self.f32_field(
+                    ui,
+                    "gamepad.navi.pointer.scroll_speed",
+                    "Full-stick speed",
+                    0.0,
+                    30.0,
+                    1.0,
+                );
+                self.bool_field(ui, "gamepad.navi.pointer.scroll_invert_y", "Invert Y");
+                self.accel_settings_group(
+                    ui,
+                    "gamepad.navi.pointer.scroll_accel",
+                    "Trigger speed (LT brake / RT gas)",
+                );
+            }
+            ui.add_space(4.0);
+            self.consumer_conflict_banners(ui, consumer);
+        });
+        target
+    }
+
+    /// Shared trigger shaping and preset editing. Curves and the point
+    /// inspector live in the left Analog Response panel.
+    fn trigger_controls(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            let title = ui.label(RichText::new("Trigger").size(11.0).strong());
+            tt(title, "ui.card.trigger");
+        });
+        let socd = get_path(&self.model, "gamepad.navi.pointer.speed_socd")
+            .and_then(Value::as_str)
+            .unwrap_or("multiply");
+        let socd_label = match socd {
+            "last" => "last pressed wins",
+            "first" => "first held wins",
+            "cancel" => "both cancel",
+            "prio_decel" => "brake wins",
+            "prio_accel" => "gas wins",
+            _ => "brake × gas",
+        };
+        ui.label(
+            RichText::new(format!("Shared LT/RT shape · {socd_label}"))
+                .size(9.5)
+                .color(TEXT_DIM),
+        );
+        self.trigger_presets(ui);
+        self.trigger_deadzone_field(ui);
+        self.f32_field(
             ui,
-            "Trigger speed: brake / gas",
-            self.controller_trigger_expanded,
-        ) {
-            self.controller_trigger_expanded = !self.controller_trigger_expanded;
+            "gamepad.navi.pointer.trigger_curve",
+            "Shape curve",
+            0.05,
+            5.0,
+            0.05,
+        );
+        self.combo_field(
+            ui,
+            "gamepad.navi.pointer.speed_socd",
+            "Speed SOCD",
+            &[
+                "last",
+                "first",
+                "cancel",
+                "multiply",
+                "prio_decel",
+                "prio_accel",
+            ],
+        );
+        self.f32_field(
+            ui,
+            "gamepad.navi.pointer.trigger_threshold",
+            "Layer threshold",
+            0.0,
+            1.0,
+            0.01,
+        );
+        let points = self.trigger_points();
+        if points.is_empty() {
+            ui.label(
+                RichText::new("No custom points: the shape curve is used")
+                    .size(9.5)
+                    .color(TEXT_DIM),
+            );
+        } else {
+            for (index, point) in points.iter().enumerate() {
+                ui.label(
+                    RichText::new(format!(
+                        "P{}  {:.0}% pull → {:.0}% shape",
+                        index + 1,
+                        point.pull * 100.0,
+                        point.output * 100.0
+                    ))
+                    .monospace()
+                    .size(9.5)
+                    .color(TEXT_MUTED),
+                );
+            }
         }
-        if self.controller_trigger_expanded {
-            self.trigger_response(ui);
-            self.accel_fields(ui);
+    }
+
+    /// Left-hand panel: trigger speed meter, pointer/scroll transfer graphs,
+    /// shared trigger graphs and the point inspector.
+    fn analog_response_panel(&mut self, ui: &mut Ui, view: &GamepadLiveView) {
+        ui.horizontal(|ui| {
+            let (icon_rect, _) = ui.allocate_exact_size(Vec2::new(16.0, 16.0), Sense::hover());
+            draw_cursor_icon(ui.painter(), icon_rect, ACCENT);
+            ui.add_space(2.0);
+            let title = ui.label(RichText::new("Analog Response").size(13.0).strong());
+            tt(title, "ui.card.analog_response");
+            ui.label(
+                RichText::new("deadzones · curves · live markers")
+                    .size(9.5)
+                    .color(TEXT_DIM),
+            );
+        });
+        ui.add_space(6.0);
+        self.speed_meter(ui, view);
+        ui.add_space(6.0);
+        ui.separator();
+        ui.add_space(6.0);
+        if ui.available_width() >= 480.0 {
+            ui.columns(2, |cols| {
+                self.response_graph(&mut cols[0], Consumer::Pointer, view);
+                self.response_graph(&mut cols[1], Consumer::Scroll, view);
+            });
+        } else {
+            self.response_graph(ui, Consumer::Pointer, view);
+            ui.add_space(6.0);
+            self.response_graph(ui, Consumer::Scroll, view);
         }
+        ui.add_space(6.0);
+        ui.separator();
+        ui.add_space(6.0);
+        self.trigger_response(ui);
+    }
+
+    fn speed_meter(&mut self, ui: &mut Ui, view: &GamepadLiveView) {
+        let pointer = "gamepad.navi.pointer";
+        let accel_path = match self.meter_consumer {
+            Consumer::Pointer => format!("{pointer}.accel"),
+            Consumer::Scroll => format!("{pointer}.scroll_accel"),
+        };
+        let floor = get_path(&self.model, &format!("{accel_path}.decel_floor"))
+            .and_then(Value::as_f64)
+            .unwrap_or(0.3) as f32;
+        let cap = get_path(&self.model, &format!("{accel_path}.boost_cap"))
+            .and_then(Value::as_f64)
+            .unwrap_or(2.5) as f32;
+        let enabled = get_path(&self.model, &format!("{accel_path}.enabled"))
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let deadzone = get_path(&self.model, &format!("{pointer}.trigger_deadzone"))
+            .and_then(Value::as_f64)
+            .unwrap_or_else(defaults::trigger_deadzone) as f32;
+        let curve = get_path(&self.model, &format!("{pointer}.trigger_curve"))
+            .and_then(Value::as_f64)
+            .unwrap_or_else(defaults::trigger_curve) as f32;
+        let points = self.trigger_points();
+        let lt = view.trigger("ABS_Z", "BTN_TL2");
+        let rt = view.trigger("ABS_RZ", "BTN_TR2");
+        let lt_shape = trigger_shape(lt, deadzone, curve, &points);
+        let rt_shape = trigger_shape(rt, deadzone, curve, &points);
+        let net = if enabled {
+            floor.powf(lt_shape) * cap.powf(rt_shape)
+        } else {
+            1.0
+        };
+
+        egui::Frame::new()
+            .fill(CARD)
+            .stroke(Stroke::new(1.0_f32, BORDER))
+            .corner_radius(5.0)
+            .inner_margin(egui::Margin::same(7))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Trigger Speed Dynamics").size(11.5).strong());
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        for consumer in Consumer::ALL.into_iter().rev() {
+                            if ui
+                                .selectable_label(self.meter_consumer == consumer, consumer.label())
+                                .clicked()
+                            {
+                                self.meter_consumer = consumer;
+                            }
+                        }
+                        ui.label(RichText::new("Meter:").size(9.5).color(TEXT_DIM));
+                    });
+                });
+                Self::meter_row(ui, "LT brake", lt, lt_shape, floor, WARN);
+                Self::meter_row(ui, "RT gas", rt, rt_shape, cap, OK);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!("Net multiplier {net:.2}×"))
+                            .monospace()
+                            .size(10.0)
+                            .color(if (net - 1.0).abs() > 0.01 {
+                                ACCENT
+                            } else {
+                                TEXT_DIM
+                            }),
+                    );
+                    if !enabled {
+                        ui.label(RichText::new("(off)").size(9.5).color(WARN));
+                    }
+                });
+            });
+    }
+
+    fn meter_row(ui: &mut Ui, label: &str, pull: f32, shape: f32, multiplier: f32, color: Color32) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(label).size(9.5).color(TEXT_MUTED));
+            let width = (ui.available_width() - 150.0).clamp(60.0, 220.0);
+            let (bar, _) = ui.allocate_exact_size(Vec2::new(width, 7.0), Sense::hover());
+            ui.painter().rect_filled(bar, 3.0, FIELD_BG);
+            let filled = Rect::from_min_size(
+                bar.min,
+                Vec2::new(bar.width() * pull.clamp(0.0, 1.0), bar.height()),
+            );
+            ui.painter().rect_filled(filled, 3.0, color);
+            let base_x = bar.min.x + bar.width() * 0.5;
+            ui.painter().line_segment(
+                [Pos2::new(base_x, bar.min.y), Pos2::new(base_x, bar.max.y)],
+                Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 90)),
+            );
+            ui.label(
+                RichText::new(format!(
+                    "{:.0}% → {:.2}× ({:.0}%)",
+                    pull * 100.0,
+                    multiplier,
+                    multiplier * 100.0
+                ))
+                .monospace()
+                .size(9.0)
+                .color(TEXT_DIM),
+            );
+            ui.label(
+                RichText::new(format!("shape {:.0}%", shape * 100.0))
+                    .monospace()
+                    .size(9.0)
+                    .color(TEXT_DIM),
+            );
+        });
+    }
+
+    fn response_graph(&self, ui: &mut Ui, consumer: Consumer, view: &GamepadLiveView) {
+        let pointer = "gamepad.navi.pointer";
+        let (deadzone, curve, speed, stick_path, icon_pointer) = match consumer {
+            Consumer::Pointer => (
+                get_path(&self.model, &format!("{pointer}.deadzone"))
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.15) as f32,
+                get_path(&self.model, &format!("{pointer}.curve"))
+                    .and_then(Value::as_f64)
+                    .unwrap_or(1.6) as f32,
+                get_path(&self.model, &format!("{pointer}.speed"))
+                    .and_then(Value::as_f64)
+                    .unwrap_or(1200.0) as f32,
+                format!("{pointer}.stick"),
+                true,
+            ),
+            Consumer::Scroll => (
+                get_path(&self.model, &format!("{pointer}.scroll_deadzone"))
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.2) as f32,
+                get_path(&self.model, &format!("{pointer}.scroll_curve"))
+                    .and_then(Value::as_f64)
+                    .unwrap_or(1.0) as f32,
+                get_path(&self.model, &format!("{pointer}.scroll_speed"))
+                    .and_then(Value::as_f64)
+                    .unwrap_or(6.0) as f32,
+                format!("{pointer}.scroll_stick"),
+                false,
+            ),
+        };
+        let stick = get_path(&self.model, &stick_path)
+            .and_then(Value::as_str)
+            .unwrap_or("left");
+        let left = stick != "right";
+        let (x, y) = view.stick(left);
+        let input = if icon_pointer {
+            (x * x + y * y).sqrt()
+        } else {
+            y.abs()
+        }
+        .clamp(0.0, 1.0);
+        let output = axis_shape(input, deadzone, curve);
+
+        ui.horizontal(|ui| {
+            let (icon_rect, _) = ui.allocate_exact_size(Vec2::new(13.0, 13.0), Sense::hover());
+            if icon_pointer {
+                draw_cursor_icon(ui.painter(), icon_rect, ACCENT);
+            } else {
+                draw_scroll_wheel_icon(ui.painter(), icon_rect, OK);
+            }
+            ui.label(
+                RichText::new(format!(
+                    "{} · {} Stick",
+                    consumer.label(),
+                    if left { "Left" } else { "Right" }
+                ))
+                .size(10.5)
+                .strong(),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(
+                    RichText::new(format!("curve {curve:.2}"))
+                        .monospace()
+                        .size(9.0)
+                        .color(TEXT_DIM),
+                );
+            });
+        });
+        let width = ui.available_width();
+        let height = 108.0;
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+        let plot = Rect::from_min_max(
+            Pos2::new(rect.min.x + 24.0, rect.min.y + 4.0),
+            Pos2::new(rect.max.x - 6.0, rect.max.y - 18.0),
+        );
+        let painter = ui.painter().clone();
+        painter.rect_filled(plot, 4.0, FIELD_BG);
+        for fraction in [0.25_f32, 0.5, 0.75] {
+            painter.line_segment(
+                [
+                    Pos2::new(plot.min.x, plot.min.y + plot.height() * fraction),
+                    Pos2::new(plot.max.x, plot.min.y + plot.height() * fraction),
+                ],
+                Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 18)),
+            );
+        }
+        let deadzone_x = plot.min.x + plot.width() * deadzone.clamp(0.0, 1.0);
+        painter.rect_filled(
+            Rect::from_min_max(plot.min, Pos2::new(deadzone_x, plot.max.y)),
+            0.0,
+            Color32::from_rgba_unmultiplied(WARN.r(), WARN.g(), WARN.b(), 22),
+        );
+        let color = if icon_pointer { ACCENT } else { OK };
+        let curve_points = (0..=64)
+            .map(|index| {
+                let value = index as f32 / 64.0;
+                Pos2::new(
+                    plot.min.x + value * plot.width(),
+                    plot.max.y - axis_shape(value, deadzone, curve) * plot.height(),
+                )
+            })
+            .collect::<Vec<_>>();
+        painter.add(egui::Shape::line(curve_points, Stroke::new(2.0_f32, color)));
+        let marker = Pos2::new(
+            plot.min.x + input * plot.width(),
+            plot.max.y - output * plot.height(),
+        );
+        painter.circle_filled(marker, 4.0, Color32::from_rgb(236, 72, 153));
+        painter.circle_stroke(marker, 6.0, Stroke::new(1.0_f32, color));
+        painter.text(
+            Pos2::new(plot.min.x, plot.max.y + 3.0),
+            Align2::LEFT_TOP,
+            "0%",
+            FontId::monospace(8.0),
+            TEXT_DIM,
+        );
+        painter.text(
+            Pos2::new(plot.max.x, plot.max.y + 3.0),
+            Align2::RIGHT_TOP,
+            "100%",
+            FontId::monospace(8.0),
+            TEXT_DIM,
+        );
+        painter.rect_stroke(plot, 4.0, Stroke::new(1.0_f32, BORDER), StrokeKind::Inside);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new(format!("In {:.0}%", input * 100.0))
+                    .monospace()
+                    .size(9.0)
+                    .color(TEXT_MUTED),
+            );
+            ui.label(
+                RichText::new(format!("Out {:.0}%", output * 100.0))
+                    .monospace()
+                    .size(9.0)
+                    .color(color),
+            );
+            ui.label(
+                RichText::new(if icon_pointer {
+                    format!("Speed {:.0} px/s", output * speed)
+                } else {
+                    format!("Rate {:.1} steps/s", output * speed)
+                })
+                .monospace()
+                .size(9.0)
+                .color(TEXT_DIM),
+            );
+        });
     }
 
     /// Tester-style live readout: device identity, every button value,
@@ -3444,77 +3734,6 @@ impl StudioApp {
         );
     }
 
-    fn pointer_fields(&mut self, ui: &mut Ui) {
-        let wide = ui.available_width() >= 480.0;
-        if wide {
-            // The headings only exist in the two-column layout; the narrow
-            // stack relies on the Scroll-prefixed labels below.
-            ui.columns(2, |cols| {
-                mini_heading(&mut cols[0], "Motion");
-                self.pointer_motion(&mut cols[0]);
-                mini_heading(&mut cols[1], "Scroll");
-                self.pointer_scroll(&mut cols[1]);
-            });
-        } else {
-            self.pointer_motion(ui);
-            self.pointer_scroll(ui);
-        }
-    }
-
-    fn pointer_motion(&mut self, ui: &mut Ui) {
-        self.bool_field(ui, "gamepad.navi.pointer.enabled", "Enabled");
-        self.combo_field(
-            ui,
-            "gamepad.navi.pointer.stick",
-            "Stick",
-            &["left", "right"],
-        );
-        self.f32_field(
-            ui,
-            "gamepad.navi.pointer.deadzone",
-            "Deadzone",
-            0.0,
-            1.0,
-            0.005,
-        );
-        self.f32_field(ui, "gamepad.navi.pointer.curve", "Curve", 0.25, 3.0, 0.05);
-        self.f32_field(ui, "gamepad.navi.pointer.speed", "Speed", 0.0, 2400.0, 10.0);
-        self.f32_field(
-            ui,
-            "gamepad.navi.pointer.max_step",
-            "Max step",
-            1.0,
-            96.0,
-            1.0,
-        );
-        self.bool_field(ui, "gamepad.navi.pointer.invert_y", "Invert Y");
-    }
-
-    fn pointer_scroll(&mut self, ui: &mut Ui) {
-        self.combo_field(
-            ui,
-            "gamepad.navi.pointer.scroll_stick",
-            "Scroll stick",
-            &["left", "right"],
-        );
-        self.f32_field(
-            ui,
-            "gamepad.navi.pointer.scroll_deadzone",
-            "Scroll deadzone",
-            0.0,
-            1.0,
-            0.005,
-        );
-        self.f32_field(
-            ui,
-            "gamepad.navi.pointer.scroll_speed",
-            "Full-stick speed",
-            0.0,
-            30.0,
-            1.0,
-        );
-    }
-
     fn trigger_points_error(&self) -> Option<String> {
         let deadzone = get_path(&self.model, "gamepad.navi.pointer.trigger_deadzone")
             .and_then(Value::as_f64)
@@ -3853,28 +4072,11 @@ impl StudioApp {
 
     fn trigger_response(&mut self, ui: &mut Ui) {
         ui.label(
-            RichText::new("LT brake (decel) · RT gas (accel) · 1.0× baseline")
+            RichText::new("Shared trigger shape · LT brake · RT gas · 1.0× baseline")
                 .size(10.0)
                 .color(TEXT_DIM),
         );
-        let socd = get_path(&self.model, "gamepad.navi.pointer.speed_socd")
-            .and_then(Value::as_str)
-            .unwrap_or("multiply");
-        let socd_label = match socd {
-            "last" => "last pressed wins",
-            "first" => "first held wins",
-            "cancel" => "both cancel",
-            "prio_decel" => "brake wins",
-            "prio_accel" => "gas wins",
-            _ => "brake × gas",
-        };
-        ui.label(
-            RichText::new(format!("Speed conflict: {socd_label}"))
-                .size(10.0)
-                .color(TEXT_DIM),
-        );
-        self.trigger_presets(ui);
-        ui.add_space(6.0);
+        ui.add_space(4.0);
         let pointer_cap = get_path(&self.model, "gamepad.navi.pointer.accel.boost_cap")
             .and_then(Value::as_f64)
             .unwrap_or_else(|| f64::from(defaults::pointer_accel().boost_cap))
@@ -4382,66 +4584,6 @@ impl StudioApp {
             0.0,
             500.0,
             1.0,
-        );
-    }
-
-    fn accel_fields(&mut self, ui: &mut Ui) {
-        let pointer = "gamepad.navi.pointer";
-        if ui.available_width() >= 660.0 {
-            ui.columns(3, |cols| {
-                self.response_shape_fields(&mut cols[0]);
-                self.accel_settings_group(
-                    &mut cols[1],
-                    &format!("{pointer}.accel"),
-                    "Pointer speed range",
-                );
-                self.accel_settings_group(
-                    &mut cols[2],
-                    &format!("{pointer}.scroll_accel"),
-                    "Scroll speed range",
-                );
-            });
-        } else {
-            self.response_shape_fields(ui);
-            ui.add_space(4.0);
-            self.accel_settings_group(ui, &format!("{pointer}.accel"), "Pointer speed range");
-            ui.add_space(4.0);
-            self.accel_settings_group(ui, &format!("{pointer}.scroll_accel"), "Scroll speed range");
-        }
-    }
-
-    fn response_shape_fields(&mut self, ui: &mut Ui) {
-        let pointer = "gamepad.navi.pointer";
-        mini_heading(ui, "Response shape & trigger conflict");
-        self.trigger_deadzone_field(ui);
-        self.f32_field(
-            ui,
-            &format!("{pointer}.trigger_curve"),
-            "Response curve",
-            0.25,
-            3.0,
-            0.05,
-        );
-        self.combo_field(
-            ui,
-            &format!("{pointer}.speed_socd"),
-            "When LT + RT are held",
-            &[
-                "last",
-                "first",
-                "cancel",
-                "multiply",
-                "prio_decel",
-                "prio_accel",
-            ],
-        );
-        self.f32_field(
-            ui,
-            &format!("{pointer}.trigger_threshold"),
-            "Layer shift threshold (not speed)",
-            0.0,
-            1.0,
-            0.01,
         );
     }
 
@@ -7050,6 +7192,13 @@ fn default_action_for_code<'a>(path: &str, actions: &[&'a str], code: &str) -> &
     }
 }
 
+/// Map the source selector may edit for a studio context. XMB edits popup
+/// actions only, so a Navi source change must never fall back to the Navi
+/// base map there.
+fn navi_map_for_context(context: &str) -> Option<String> {
+    (context != "xmb").then(|| binding_path(context))
+}
+
 fn is_left_stick(control: &str) -> bool {
     matches!(control, "L STICK" | "L3")
 }
@@ -7068,6 +7217,7 @@ fn stick_control_for_template(template: Template, stick: &str) -> &'static str {
     }
 }
 
+#[cfg(test)]
 fn control_name_for_code_and_template(template: Template, code: &str) -> &'static str {
     if let Some(control) = template
         .hotspots()
@@ -7290,46 +7440,6 @@ fn mini_heading(ui: &mut Ui, text: &str) {
 /// Clickable disclosure heading with the same vector chevron the telemetry
 /// header uses. Returns true exactly once per click so the caller can flip its
 /// own state field.
-fn collapsible_heading(ui: &mut Ui, text: &str, expanded: bool) -> bool {
-    let mut toggle = false;
-    ui.horizontal(|ui| {
-        let (chevron_rect, chevron) = ui.allocate_exact_size(Vec2::new(24.0, 22.0), Sense::click());
-        let center = chevron_rect.center();
-        let (p, a, b) = if expanded {
-            (
-                center,
-                Pos2::new(center.x - 5.0, center.y - 2.0),
-                Pos2::new(center.x + 5.0, center.y - 2.0),
-            )
-        } else {
-            (
-                Pos2::new(center.x + 1.5, center.y),
-                Pos2::new(center.x - 3.5, center.y - 5.0),
-                Pos2::new(center.x - 3.5, center.y + 5.0),
-            )
-        };
-        let stroke = Stroke::new(
-            1.8_f32,
-            if chevron.hovered() {
-                ACCENT
-            } else {
-                TEXT_MUTED
-            },
-        );
-        ui.painter().line_segment([a, p], stroke);
-        ui.painter().line_segment([p, b], stroke);
-        let label =
-            ui.add(egui::Label::new(RichText::new(text).size(12.0).strong()).sense(Sense::click()));
-        let label = if let Some(hover) = i18n::hover_for(None, text) {
-            label.on_hover_text(hover)
-        } else {
-            label
-        };
-        toggle = chevron.clicked() || label.clicked();
-    });
-    toggle
-}
-
 fn paint_handle(painter: &egui::Painter, center: Pos2, color: Color32, active: bool) {
     let radius = if active { 6.5 } else { 5.0 };
     painter.circle_filled(center, radius, color);
@@ -7417,6 +7527,18 @@ fn trigger_shape(value: f32, deadzone: f32, curve: f32, points: &[CurvePoint]) -
     }
     let span = (1.0 - previous_pull).max(0.001);
     previous_output + (1.0 - previous_output) * ((value - previous_pull) / span).clamp(0.0, 1.0)
+}
+
+/// Deadzone then shape for one normalized axis/cursor magnitude. Matches the
+/// daemon's pointer (`apply_radial_deadzone` + `shape`) and scroll
+/// (`apply_deadzone` + `shape(scroll_curve)`) math for a single value.
+fn axis_shape(input: f32, deadzone: f32, curve: f32) -> f32 {
+    let input = input.clamp(0.0, 1.0);
+    if input <= deadzone {
+        return 0.0;
+    }
+    let normalized = ((input - deadzone) / (1.0 - deadzone).max(0.001)).clamp(0.0, 1.0);
+    normalized.powf(curve.max(0.05))
 }
 
 fn style_color(value: &str) -> Color32 {
@@ -8131,9 +8253,18 @@ mod tests {
     fn controller_tab_navigation_and_quick_map_actions() {
         assert_eq!(ControllerTab::default(), ControllerTab::Bindings);
         assert_eq!(ControllerTab::Bindings.label(), "Bindings & Layers");
-        assert_eq!(ControllerTab::Curves.label(), "Analog & Curves");
         assert_eq!(ControllerTab::Diagnostics.label(), "Diagnostics");
         assert_eq!(ControllerTab::Device.label(), "Device Settings");
+        assert_eq!(
+            [
+                ControllerTab::Bindings,
+                ControllerTab::Diagnostics,
+                ControllerTab::Device
+            ]
+            .len(),
+            3,
+            "the separate Analog & Curves tab is merged into the panels"
+        );
 
         // Discrete mouse and scroll actions must all be valid in ACTIONS
         for mouse_action in [
@@ -8167,6 +8298,22 @@ mod tests {
     }
 
     #[test]
+    fn xmb_source_switch_writes_gamepad_buttons() {
+        // XMB edits popup actions; the source selector must not fall back to
+        // the Navi base map from that context.
+        assert_eq!(navi_map_for_context("xmb"), None);
+        assert_eq!(
+            navi_map_for_context("base").as_deref(),
+            Some("gamepad.navi.bindings")
+        );
+        assert_eq!(
+            navi_map_for_context("workspace").as_deref(),
+            Some("gamepad.navi.layers.workspace.bindings")
+        );
+        assert_eq!(binding_path("xmb"), "gamepad.buttons");
+    }
+
+    #[test]
     fn pointer_and_scroll_navigation_pods_and_stick_controls() {
         // Stick detection on Xbox
         assert!(is_left_stick("L STICK"));
@@ -8195,10 +8342,13 @@ mod tests {
         );
 
         // Control source labels
-        assert_eq!(ControlSource::LeftStick.label(), "Left Stick");
-        assert_eq!(ControlSource::RightStick.label(), "Right Stick");
-        assert_eq!(ControlSource::Dpad.label(), "D-pad");
-        assert_eq!(ControlSource::Other.label(), "Other");
+        assert_eq!(ConsumerSource::Auto.label(), "Automatic (legacy)");
+        assert_eq!(ConsumerSource::Stick.label(), "Stick");
+        assert_eq!(ConsumerSource::Dpad.label(), "D-pad");
+        assert_eq!(Consumer::Pointer.label(), "Pointer");
+        assert_eq!(Consumer::Scroll.label(), "Scroll");
+        assert_eq!(SourceChoice::Stick("left").label(), "Left Stick");
+        assert_eq!(SourceChoice::Dpad.label(), "D-pad");
 
         // Control name for code
         assert_eq!(

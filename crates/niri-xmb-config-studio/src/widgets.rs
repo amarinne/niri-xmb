@@ -45,6 +45,109 @@ pub(super) fn section_card(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) 
 /// Labels are right-aligned in a fixed-width box so the inputs of
 /// consecutive rows start at the same x position. (`Ui::add_sized` centers
 /// its content, which leaves both label edges ragged.)
+/// Source picker used by the pointer and scroll groups. Returns the chosen
+/// option index so the caller maps it to a persisted source value.
+pub(super) fn source_selector(
+    ui: &mut Ui,
+    id_salt: &str,
+    display: &str,
+    options: &[&str],
+    selected: usize,
+    enabled: bool,
+) -> Option<usize> {
+    let mut chosen = None;
+    ui.add_enabled_ui(enabled, |ui| {
+        ComboBox::from_id_salt(id_salt)
+            .width(170.0)
+            .selected_text(display)
+            .show_ui(ui, |ui| {
+                for (index, option) in options.iter().enumerate() {
+                    if ui.selectable_label(index == selected, *option).clicked() {
+                        chosen = Some(index);
+                    }
+                }
+            });
+    });
+    chosen
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum BannerSeverity {
+    Error,
+    Warning,
+    Info,
+}
+
+impl BannerSeverity {
+    fn color(self) -> egui::Color32 {
+        match self {
+            Self::Error => crate::ERROR,
+            Self::Warning => crate::WARN,
+            Self::Info => crate::TEXT_MUTED,
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::Error | Self::Warning => "Conflict",
+            Self::Info => "Note",
+        }
+    }
+}
+
+/// Inline conflict banner: cause, the concrete keys a fix touches, and at
+/// most a short row of actions. Returns the clicked action index.
+pub(super) fn conflict_banner(
+    ui: &mut Ui,
+    severity: BannerSeverity,
+    title: &str,
+    details: &str,
+    keys: &[String],
+    actions: &[&str],
+) -> Option<usize> {
+    let color = severity.color();
+    let mut clicked = None;
+    egui::Frame::new()
+        .fill(egui::Color32::from_rgba_unmultiplied(
+            color.r(),
+            color.g(),
+            color.b(),
+            22,
+        ))
+        .stroke(Stroke::new(1.0_f32, color))
+        .corner_radius(6.0)
+        .inner_margin(egui::Margin::same(8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(format!("{} {title}", severity.title()))
+                        .size(11.0)
+                        .strong()
+                        .color(color),
+                );
+            });
+            ui.label(RichText::new(details).size(10.5).color(crate::TEXT));
+            if !keys.is_empty() {
+                ui.label(
+                    RichText::new(keys.join("  ·  "))
+                        .monospace()
+                        .size(9.0)
+                        .color(crate::TEXT_DIM),
+                );
+            }
+            ui.horizontal_wrapped(|ui| {
+                for (index, action) in actions.iter().enumerate() {
+                    if ui.small_button(*action).clicked() {
+                        clicked = Some(index);
+                    }
+                }
+            });
+        });
+    ui.add_space(6.0);
+    clicked
+}
+
 pub(super) fn field_row_path(
     ui: &mut Ui,
     path: Option<&str>,

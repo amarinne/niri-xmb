@@ -1172,6 +1172,21 @@ pub enum GamepadPointerStick {
     Right,
 }
 
+/// Which input drives a pointer or scroll consumer.
+///
+/// `auto` is the legacy additive behaviour: the configured stick and any
+/// `pointer.move-*` / `pointer.scroll-*` bindings both contribute. `stick`
+/// disables the digital bindings and `dpad` parks the stick, so an explicit
+/// choice can never leave two sources moving the same consumer.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PointerSource {
+    #[default]
+    Auto,
+    Stick,
+    Dpad,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PointerButton {
     Left,
@@ -1461,6 +1476,11 @@ pub struct GamepadPointerConfig {
     pub enabled: bool,
     #[serde(default = "default_true")]
     pub scroll_enabled: bool,
+    /// Explicit input source for pointer motion. `auto` keeps the legacy
+    /// additive stick + `pointer.move-*` behaviour.
+    pub source: PointerSource,
+    /// Explicit input source for scrolling, same table as [`Self::source`].
+    pub scroll_source: PointerSource,
     pub stick: GamepadPointerStick,
     pub deadzone: f32,
     /// Response exponent; 1.0 is linear.
@@ -1472,6 +1492,8 @@ pub struct GamepadPointerConfig {
     pub invert_y: bool,
     pub scroll_stick: GamepadPointerStick,
     pub scroll_deadzone: f32,
+    /// Response exponent for the deadzoned scroll axis; 1.0 is linear.
+    pub scroll_curve: f32,
     /// Wheel steps per second at full deflection.
     pub scroll_speed: f32,
     pub scroll_invert_y: bool,
@@ -1498,6 +1520,8 @@ impl Default for GamepadPointerConfig {
         Self {
             enabled: true,
             scroll_enabled: true,
+            source: PointerSource::Auto,
+            scroll_source: PointerSource::Auto,
             stick: GamepadPointerStick::Left,
             deadzone: 0.15,
             curve: 1.6,
@@ -1506,6 +1530,7 @@ impl Default for GamepadPointerConfig {
             invert_y: false,
             scroll_stick: GamepadPointerStick::Right,
             scroll_deadzone: 0.20,
+            scroll_curve: 1.0,
             scroll_speed: 6.0,
             scroll_invert_y: false,
             trigger_threshold: 0.35,
@@ -1758,6 +1783,10 @@ impl GamepadNaviConfig {
             errors.push(
                 "gamepad.navi.pointer.trigger_curve must be between 0.05 and 5.0".to_string(),
             );
+        }
+        if !pointer.scroll_curve.is_finite() || !(0.05..=5.0).contains(&pointer.scroll_curve) {
+            errors
+                .push("gamepad.navi.pointer.scroll_curve must be between 0.05 and 5.0".to_string());
         }
         if pointer.trigger_points.len() > 5 {
             errors.push(
@@ -2693,6 +2722,57 @@ mod tests {
         assert!(config.gamepad.navi.bindings.contains_key("BTN_SOUTH"));
         assert!(config.gamepad.navi.layers.contains_key("workspace"));
         config.validate().unwrap();
+    }
+
+    #[test]
+    fn pointer_source_defaults_to_auto() {
+        let pointer = GamepadPointerConfig::default();
+        assert_eq!(pointer.source, PointerSource::Auto);
+        assert_eq!(pointer.scroll_source, PointerSource::Auto);
+        assert_eq!(pointer.scroll_curve, 1.0);
+
+        let parsed = toml::from_str::<Config>("[gamepad.navi.pointer]\nenabled = true\n").unwrap();
+        assert_eq!(parsed.gamepad.navi.pointer.source, PointerSource::Auto);
+        assert_eq!(
+            parsed.gamepad.navi.pointer.scroll_source,
+            PointerSource::Auto
+        );
+        assert_eq!(parsed.gamepad.navi.pointer.scroll_curve, 1.0);
+    }
+
+    #[test]
+    fn pointer_source_parses_explicit_values_and_rejects_unknown() {
+        let parsed = toml::from_str::<Config>(
+            r#"
+            [gamepad.navi.pointer]
+            source = "dpad"
+            scroll_source = "stick"
+            "#,
+        )
+        .unwrap();
+        assert_eq!(parsed.gamepad.navi.pointer.source, PointerSource::Dpad);
+        assert_eq!(
+            parsed.gamepad.navi.pointer.scroll_source,
+            PointerSource::Stick
+        );
+        assert!(toml::from_str::<Config>("[gamepad.navi.pointer]\nsource = \"both\"\n").is_err());
+    }
+
+    #[test]
+    fn scroll_curve_range_is_validated() {
+        let mut config = Config::default();
+        assert!(config.validate().is_ok());
+        for value in [0.0_f32, 0.01, 5.1, f32::NAN] {
+            config.gamepad.navi.pointer.scroll_curve = value;
+            assert!(
+                config.validate().is_err(),
+                "scroll_curve {value} must be rejected"
+            );
+        }
+        for value in [0.05_f32, 1.0, 5.0] {
+            config.gamepad.navi.pointer.scroll_curve = value;
+            config.validate().unwrap();
+        }
     }
 
     #[test]

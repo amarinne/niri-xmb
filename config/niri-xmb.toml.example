@@ -173,6 +173,13 @@ reset_on_disconnect = true
 # XMB; while the XMB is open, [gamepad.buttons] takes precedence.
 [gamepad.navi.pointer]
 enabled = true
+# Explicit input source for pointer motion: "auto" | "stick" | "dpad".
+# "auto" keeps the legacy additive behaviour where the stick and any
+# pointer.move-* bindings both contribute. "stick" ignores the digital
+# bindings; "dpad" parks the stick.
+source = "auto"
+# Same table for scrolling, with the scroll stick and pointer.scroll-up/down.
+scroll_source = "auto"
 stick = "left"
 deadzone = 0.15
 curve = 1.6
@@ -181,6 +188,7 @@ max_step = 48.0
 invert_y = false
 scroll_stick = "right"
 scroll_deadzone = 0.20
+scroll_curve = 1.0      # 0.05-5.0; 1.0 is linear and preserves legacy feel
 scroll_speed = 6.0
 trigger_threshold = 0.35  # layer hold_axes only
 trigger_deadzone = 0.08   # analog trigger speed curve
