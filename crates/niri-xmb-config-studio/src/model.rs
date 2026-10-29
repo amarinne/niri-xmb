@@ -132,7 +132,7 @@ pub(super) fn length_slider_bounds(bounds: ConfigLengthBounds, unit: LengthUnit)
 #[cfg(test)]
 mod tests {
     use super::*;
-    use niri_xmb::config::config_length_bounds;
+    use niri_xmb::config::ConfigLengthKind;
     #[test]
     fn length_values_parse_pixels_and_percent() {
         assert_eq!(
@@ -153,7 +153,7 @@ mod tests {
 
     #[test]
     fn length_unit_toggle_round_trips_with_live_extent() {
-        let bounds = config_length_bounds("popup.width").unwrap();
+        let bounds = ConfigLengthKind::Dimension.bounds();
         let (unit, percent) = toggle_length_value(LengthUnit::Pixels, 960.0, Some(1920.0), bounds);
         assert_eq!(unit, LengthUnit::Percent);
         assert!((percent - 50.0).abs() < f64::EPSILON);
@@ -164,7 +164,7 @@ mod tests {
 
     #[test]
     fn length_unit_toggle_without_extent_keeps_the_magnitude() {
-        let bounds = config_length_bounds("popup.width").unwrap();
+        let bounds = ConfigLengthKind::Dimension.bounds();
         let (unit, value) = toggle_length_value(LengthUnit::Pixels, 320.0, None, bounds);
         assert_eq!(unit, LengthUnit::Percent);
         assert_eq!(value, 320.0);

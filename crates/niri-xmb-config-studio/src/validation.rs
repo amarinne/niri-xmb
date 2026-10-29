@@ -9,7 +9,9 @@
 //! failure in one field never hides an error in another.
 
 use crate::model::{COLOR_FIELDS, defaults, get_path as get};
-use niri_xmb::config::Config;
+use niri_xmb::config::{
+    Config, ConfigLengthKind, MAX_BAR_THICKNESS_PX, MAX_DURATION_MS, MAX_LOGICAL_DIMENSION_PX,
+};
 use niri_xmb::draw::StyleColor;
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -31,19 +33,17 @@ impl FieldError {
     }
 }
 
-/// Length fields and the daemon ranges for them: `(pixels, percent)`.
-fn length_range(path: &str) -> ((f64, f64), (f64, f64)) {
-    if path == "popup.fixed_x" || path == "popup.fixed_y" {
-        ((-8192.0, 8192.0), (-100.0, 100.0))
-    } else if path.ends_with(".margin") {
-        ((0.0, 8192.0), (0.0, 100.0))
-    } else {
-        ((1.0, 8192.0), (0.1, 100.0))
-    }
+/// Daemon length bounds as `(pixels, percent)` for a field kind.
+fn length_range(kind: ConfigLengthKind) -> ((f64, f64), (f64, f64)) {
+    let bounds = kind.bounds();
+    (
+        (bounds.min_pixels as f64, bounds.max_pixels as f64),
+        (bounds.min_percent as f64, bounds.max_percent as f64),
+    )
 }
 
-fn length_error(path: &str, value: &Value) -> Option<String> {
-    let (pixels, percent) = length_range(path);
+fn length_error(path: &str, kind: ConfigLengthKind, value: &Value) -> Option<String> {
+    let (pixels, percent) = length_range(kind);
     match value {
         Value::Number(number) => {
             let value = number.as_f64()?;
@@ -151,8 +151,16 @@ pub fn field_errors(model: &Value) -> Vec<FieldError> {
                 bar.get("edge").and_then(Value::as_str),
                 Some("top" | "bottom")
             );
-            let width_max = if horizontal { 8192.0 } else { 512.0 };
-            let height_max = if horizontal { 512.0 } else { 8192.0 };
+            let width_max = if horizontal {
+                MAX_LOGICAL_DIMENSION_PX as f64
+            } else {
+                MAX_BAR_THICKNESS_PX as f64
+            };
+            let height_max = if horizontal {
+                MAX_BAR_THICKNESS_PX as f64
+            } else {
+                MAX_LOGICAL_DIMENSION_PX as f64
+            };
             for (field, min, max) in [("width", 1.0, width_max), ("height", 1.0, height_max)] {
                 if let Some(value) = bar.get(field).and_then(Value::as_f64)
                     && (!value.is_finite() || !(min..=max).contains(&value))
@@ -168,7 +176,14 @@ pub fn field_errors(model: &Value) -> Vec<FieldError> {
                     );
                 }
             }
-            for (field, min, max) in [("margin", 0.0, 8192.0), ("offset", -8192.0, 8192.0)] {
+            for (field, min, max) in [
+                ("margin", 0.0, MAX_LOGICAL_DIMENSION_PX as f64),
+                (
+                    "offset",
+                    -(MAX_LOGICAL_DIMENSION_PX as f64),
+                    MAX_LOGICAL_DIMENSION_PX as f64,
+                ),
+            ] {
                 if let Some(value) = bar.get(field).and_then(Value::as_f64)
                     && (!value.is_finite() || !(min..=max).contains(&value))
                 {
@@ -221,9 +236,9 @@ pub fn field_errors(model: &Value) -> Vec<FieldError> {
     }
 
     // Lengths.
-    for path in LENGTH_PATHS {
+    for (path, kind) in LENGTH_PATHS {
         if let Some(value) = get(model, path)
-            && let Some(message) = length_error(path, value)
+            && let Some(message) = length_error(path, *kind, value)
         {
             push_unique(&mut errors, FieldError::new(*path, message));
         }
@@ -260,7 +275,7 @@ pub fn field_errors(model: &Value) -> Vec<FieldError> {
         for index in 0..items.len() {
             let path = format!("popup.placements.{index}.margin");
             if let Some(value) = get(model, &path)
-                && let Some(message) = length_error(&path, value)
+                && let Some(message) = length_error(&path, ConfigLengthKind::Margin, value)
             {
                 push_unique(&mut errors, FieldError::new(path, message));
             }
@@ -390,29 +405,61 @@ enum NumericKind {
     Float,
 }
 
+const MAX_DURATION_MS_F64: f64 = MAX_DURATION_MS as f64;
+
 const NUMERIC_RANGES: &[(&str, NumericKind, f64, f64)] = &[
     (
         "popup.follow_delay_ms",
         NumericKind::Unsigned,
         0.0,
-        60_000.0,
+        MAX_DURATION_MS_F64,
     ),
-    ("peek.duration_ms", NumericKind::Unsigned, 0.0, 60_000.0),
-    ("peek.arm_grace_ms", NumericKind::Unsigned, 0.0, 60_000.0),
-    ("peek.demote_ms", NumericKind::Unsigned, 0.0, 60_000.0),
-    ("animation.panel_ms", NumericKind::Float, 0.0, 60_000.0),
-    ("animation.emphasis_ms", NumericKind::Float, 0.0, 60_000.0),
-    ("animation.scroll_ms", NumericKind::Float, 0.0, 60_000.0),
+    (
+        "peek.duration_ms",
+        NumericKind::Unsigned,
+        0.0,
+        MAX_DURATION_MS_F64,
+    ),
+    (
+        "peek.arm_grace_ms",
+        NumericKind::Unsigned,
+        0.0,
+        MAX_DURATION_MS_F64,
+    ),
+    (
+        "peek.demote_ms",
+        NumericKind::Unsigned,
+        0.0,
+        MAX_DURATION_MS_F64,
+    ),
+    (
+        "animation.panel_ms",
+        NumericKind::Float,
+        0.0,
+        MAX_DURATION_MS_F64,
+    ),
+    (
+        "animation.emphasis_ms",
+        NumericKind::Float,
+        0.0,
+        MAX_DURATION_MS_F64,
+    ),
+    (
+        "animation.scroll_ms",
+        NumericKind::Float,
+        0.0,
+        MAX_DURATION_MS_F64,
+    ),
     ("animation.open_scale", NumericKind::Float, 0.1, 2.0),
 ];
 
-const LENGTH_PATHS: &[&str] = &[
-    "popup.width",
-    "popup.height",
-    "popup.canvas_width",
-    "popup.canvas_height",
-    "popup.fixed_x",
-    "popup.fixed_y",
+const LENGTH_PATHS: &[(&str, ConfigLengthKind)] = &[
+    ("popup.width", ConfigLengthKind::Dimension),
+    ("popup.height", ConfigLengthKind::Dimension),
+    ("popup.canvas_width", ConfigLengthKind::Dimension),
+    ("popup.canvas_height", ConfigLengthKind::Dimension),
+    ("popup.fixed_x", ConfigLengthKind::Offset),
+    ("popup.fixed_y", ConfigLengthKind::Offset),
 ];
 
 /// First live output not already used, else the first unused conventional

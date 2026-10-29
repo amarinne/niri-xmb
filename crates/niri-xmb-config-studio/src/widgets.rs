@@ -13,7 +13,7 @@ use crate::{
 };
 use eframe::egui;
 use egui::{Align2, ComboBox, FontId, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
-use niri_xmb::config::config_length_bounds;
+use niri_xmb::config::ConfigLengthKind;
 use niri_xmb::preview::snapshot_from_json;
 use serde_json::{Value, json};
 
@@ -552,8 +552,14 @@ impl StudioApp {
         }
     }
 
-    pub(super) fn length_field(&mut self, ui: &mut Ui, path: &str, label: &str) {
-        let bounds = config_length_bounds(path).expect("length editor path has daemon bounds");
+    pub(super) fn length_field(
+        &mut self,
+        ui: &mut Ui,
+        path: &str,
+        kind: ConfigLengthKind,
+        label: &str,
+    ) {
+        let bounds = kind.bounds();
         let source = get_path(&self.model, path).unwrap_or(&Value::Null);
         let (mut unit, initial_text, _parsed) = parse_length_value(source);
         let mut text = self.numeric_text.get(path).cloned().unwrap_or(initial_text);

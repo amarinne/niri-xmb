@@ -6,11 +6,21 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-const MAX_LOGICAL_DIMENSION: f32 = 8192.0;
-const MAX_OFFSET: f32 = 8192.0;
-const MAX_DURATION_MS: u64 = 60_000;
+/// Largest logical-pixel length accepted for popup dimensions and bar lengths.
+pub const MAX_LOGICAL_DIMENSION_PX: u32 = 8192;
+/// Largest size in logical pixels for compact elements such as bar thickness
+/// and font sizes.
+const MAX_COMPACT_SIZE_PX: u32 = 512;
+/// Largest thickness accepted across a bar that runs along a screen edge.
+pub const MAX_BAR_THICKNESS_PX: u32 = MAX_COMPACT_SIZE_PX;
+/// Longest timeout, in milliseconds, accepted for delays and animations.
+pub const MAX_DURATION_MS: u64 = 60_000;
+
+const MAX_LOGICAL_DIMENSION: f32 = MAX_LOGICAL_DIMENSION_PX as f32;
+const MAX_OFFSET: f32 = MAX_LOGICAL_DIMENSION;
+const MAX_ANIMATION_MS: f32 = MAX_DURATION_MS as f32;
 const MAX_STYLE_LENGTH: f32 = 2048.0;
-const MAX_FONT_SIZE: f32 = 512.0;
+const MAX_FONT_SIZE: f32 = MAX_COMPACT_SIZE_PX as f32;
 const MAX_ICON_SIZE: u32 = 1024;
 
 /// Valid ranges for a [`ConfigLength`] field. The studio uses this same
@@ -23,47 +33,41 @@ pub struct ConfigLengthBounds {
     pub max_percent: f32,
 }
 
-/// Return the daemon-owned bounds for a config path that stores a length.
-pub fn config_length_bounds(field: &str) -> Option<ConfigLengthBounds> {
-    match field {
-        "popup.width" | "popup.height" | "popup.canvas_width" | "popup.canvas_height" => {
-            Some(ConfigLengthBounds {
+/// The kind of value a [`ConfigLength`] field holds, which selects its
+/// daemon-owned validation bounds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfigLengthKind {
+    /// A positive panel or canvas dimension.
+    Dimension,
+    /// A position that may sit on either side of the output's origin.
+    Offset,
+    /// A nonnegative gap between an edge and the panel.
+    Margin,
+}
+
+impl ConfigLengthKind {
+    /// Bounds the daemon applies to this kind of length.
+    pub const fn bounds(self) -> ConfigLengthBounds {
+        match self {
+            Self::Dimension => ConfigLengthBounds {
                 min_pixels: 1.0,
                 max_pixels: MAX_LOGICAL_DIMENSION,
                 min_percent: 0.1,
                 max_percent: 100.0,
-            })
-        }
-        "popup.fixed_x" | "popup.fixed_y" => Some(ConfigLengthBounds {
-            min_pixels: -MAX_OFFSET,
-            max_pixels: MAX_OFFSET,
-            min_percent: -100.0,
-            max_percent: 100.0,
-        }),
-        field
-            if (field.starts_with("popup.placements[")
-                || field.starts_with("popup.placements."))
-                && field.ends_with(".margin") =>
-        {
-            Some(ConfigLengthBounds {
+            },
+            Self::Offset => ConfigLengthBounds {
+                min_pixels: -MAX_OFFSET,
+                max_pixels: MAX_OFFSET,
+                min_percent: -100.0,
+                max_percent: 100.0,
+            },
+            Self::Margin => ConfigLengthBounds {
                 min_pixels: 0.0,
                 max_pixels: MAX_OFFSET,
                 min_percent: 0.0,
                 max_percent: 100.0,
-            })
+            },
         }
-        field
-            if (field.starts_with("bars[") || field.starts_with("bars."))
-                && field.ends_with(".margin") =>
-        {
-            Some(ConfigLengthBounds {
-                min_pixels: 0.0,
-                max_pixels: MAX_OFFSET,
-                min_percent: 0.0,
-                max_percent: 100.0,
-            })
-        }
-        _ => None,
     }
 }
 
@@ -99,12 +103,8 @@ impl Config {
     /// Validate a referenced theme with the same parser and semantic checks
     /// used while loading the daemon configuration.
     pub fn validate_theme_reference(theme: &str, config_path: &Path) -> Result<()> {
-        if theme.trim().is_empty() {
-            anyhow::bail!("theme must not be empty");
-        }
         let config_dir = config_path.parent().unwrap_or_else(|| Path::new("."));
-        let (resolved, value) = load_theme(theme, config_dir)?;
-        validate_theme(&value, &resolved)
+        load_validated_theme(theme, config_dir).map(|_| ())
     }
 
     pub fn load(path: &Path) -> Result<Self> {
@@ -123,13 +123,8 @@ impl Config {
             .and_then(toml::Value::as_str)
             .map(str::to_owned);
         if let Some(theme) = theme_path {
-            if theme.trim().is_empty() {
-                anyhow::bail!("theme must not be empty");
-            }
             let config_dir = path.parent().unwrap_or_else(|| Path::new("."));
-            let (resolved, theme_value) = load_theme(&theme, config_dir)?;
-
-            validate_theme(&theme_value, &resolved)?;
+            let (_resolved, theme_value) = load_validated_theme(&theme, config_dir)?;
 
             let table = value
                 .as_table_mut()
@@ -201,20 +196,20 @@ impl Config {
                 ));
             }
             let (max_width, max_height) = match bar.edge {
-                Edge::Top | Edge::Bottom => (8192, 512),
-                Edge::Left | Edge::Right => (512, 8192),
+                Edge::Top | Edge::Bottom => (MAX_LOGICAL_DIMENSION_PX, MAX_BAR_THICKNESS_PX),
+                Edge::Left | Edge::Right => (MAX_BAR_THICKNESS_PX, MAX_LOGICAL_DIMENSION_PX),
             };
             collect(
                 &mut errors,
-                validate_u32_range(&format!("bars[{index}].width"), bar.width, 1, max_width),
+                validate_range(&format!("bars[{index}].width"), bar.width, 1, max_width),
             );
             collect(
                 &mut errors,
-                validate_u32_range(&format!("bars[{index}].height"), bar.height, 1, max_height),
+                validate_range(&format!("bars[{index}].height"), bar.height, 1, max_height),
             );
             collect(
                 &mut errors,
-                validate_i32_range(
+                validate_range(
                     &format!("bars[{index}].margin"),
                     bar.margin,
                     0,
@@ -223,7 +218,7 @@ impl Config {
             );
             collect(
                 &mut errors,
-                validate_i32_range(
+                validate_range(
                     &format!("bars[{index}].offset"),
                     bar.offset,
                     -(MAX_OFFSET as i32),
@@ -232,7 +227,7 @@ impl Config {
             );
             collect(
                 &mut errors,
-                validate_u64_range(
+                validate_range(
                     &format!("bars[{index}].scroll_repeat_ms"),
                     bar.scroll_repeat_ms,
                     0,
@@ -241,46 +236,45 @@ impl Config {
             );
         }
 
-        for result in [
-            validate_length(
-                "popup.width",
-                self.popup.width,
-                config_length_bounds("popup.width").expect("known length field"),
-            ),
-            validate_length(
+        for (field, value, kind) in [
+            ("popup.width", self.popup.width, ConfigLengthKind::Dimension),
+            (
                 "popup.height",
                 self.popup.height,
-                config_length_bounds("popup.height").expect("known length field"),
+                ConfigLengthKind::Dimension,
             ),
-            validate_length(
+            (
                 "popup.canvas_width",
                 self.popup.canvas_width,
-                config_length_bounds("popup.canvas_width").expect("known length field"),
+                ConfigLengthKind::Dimension,
             ),
-            validate_length(
+            (
                 "popup.canvas_height",
                 self.popup.canvas_height,
-                config_length_bounds("popup.canvas_height").expect("known length field"),
+                ConfigLengthKind::Dimension,
             ),
-            validate_length(
+            (
                 "popup.fixed_x",
                 self.popup.fixed_x,
-                config_length_bounds("popup.fixed_x").expect("known length field"),
+                ConfigLengthKind::Offset,
             ),
-            validate_length(
+            (
                 "popup.fixed_y",
                 self.popup.fixed_y,
-                config_length_bounds("popup.fixed_y").expect("known length field"),
+                ConfigLengthKind::Offset,
             ),
-            validate_u64_range(
+        ] {
+            collect(&mut errors, validate_length(field, value, kind.bounds()));
+        }
+        collect(
+            &mut errors,
+            validate_range(
                 "popup.follow_delay_ms",
                 self.popup.follow_delay_ms,
                 0,
                 MAX_DURATION_MS,
             ),
-        ] {
-            collect(&mut errors, result);
-        }
+        );
 
         let mut placement_outputs = HashSet::new();
         for (index, placement) in self.popup.placements.iter().enumerate() {
@@ -302,8 +296,7 @@ impl Config {
                 validate_length(
                     &format!("popup.placements[{index}].margin"),
                     placement.margin,
-                    config_length_bounds(&format!("popup.placements[{index}].margin"))
-                        .expect("known length field"),
+                    ConfigLengthKind::Margin.bounds(),
                 ),
             );
         }
@@ -315,31 +308,36 @@ impl Config {
         ] {
             collect(
                 &mut errors,
-                validate_u64_range(field, value, 0, MAX_DURATION_MS),
+                validate_range(field, value, 0, MAX_DURATION_MS),
             );
         }
         for result in [
-            validate_f32_range("animation.panel_ms", self.animation.panel_ms, 0.0, 60_000.0),
-            validate_f32_range(
+            validate_range(
+                "animation.panel_ms",
+                self.animation.panel_ms,
+                0.0,
+                MAX_ANIMATION_MS,
+            ),
+            validate_range(
                 "animation.emphasis_ms",
                 self.animation.emphasis_ms,
                 0.0,
-                60_000.0,
+                MAX_ANIMATION_MS,
             ),
-            validate_f32_range(
+            validate_range(
                 "animation.scroll_ms",
                 self.animation.scroll_ms,
                 0.0,
-                60_000.0,
+                MAX_ANIMATION_MS,
             ),
-            validate_f32_range("animation.open_scale", self.animation.open_scale, 0.1, 2.0),
-            validate_f64_range(
+            validate_range("animation.open_scale", self.animation.open_scale, 0.1, 2.0),
+            validate_range(
                 "behavior.drag_threshold",
                 self.behavior.drag_threshold,
                 0.0,
                 MAX_LOGICAL_DIMENSION as f64,
             ),
-            validate_f64_range(
+            validate_range(
                 "behavior.popup_grab_region",
                 self.behavior.popup_grab_region,
                 0.0,
@@ -350,12 +348,8 @@ impl Config {
         }
         errors.extend(self.gamepad.validate_all());
         errors.extend(self.style.validate_all());
-        if self
-            .theme
-            .as_ref()
-            .is_some_and(|theme| theme.trim().is_empty())
-        {
-            errors.push("theme must not be empty".to_string());
+        if let Some(theme) = &self.theme {
+            collect(&mut errors, check_theme_reference(theme));
         }
         errors
     }
@@ -401,6 +395,22 @@ fn resolve_theme_path(theme: &str, config_dir: &Path) -> PathBuf {
     } else {
         config_dir.join(candidate)
     }
+}
+
+/// Reject an empty theme reference before touching the filesystem.
+fn check_theme_reference(theme: &str) -> Result<()> {
+    if theme.trim().is_empty() {
+        anyhow::bail!("theme must not be empty");
+    }
+    Ok(())
+}
+
+/// Resolve, load, and semantically validate a theme reference.
+fn load_validated_theme(theme: &str, config_dir: &Path) -> Result<(PathBuf, toml::Value)> {
+    check_theme_reference(theme)?;
+    let (resolved, value) = load_theme(theme, config_dir)?;
+    validate_theme(&value, &resolved)?;
+    Ok((resolved, value))
 }
 
 fn load_theme(theme: &str, config_dir: &Path) -> Result<(PathBuf, toml::Value)> {
@@ -481,44 +491,60 @@ fn validate_output_name(value: &str, field: &str) -> Result<()> {
 fn validate_length(field: &str, value: ConfigLength, bounds: ConfigLengthBounds) -> Result<()> {
     match value {
         ConfigLength::Pixels(value) => {
-            validate_f32_range(field, value, bounds.min_pixels, bounds.max_pixels)
+            validate_range(field, value, bounds.min_pixels, bounds.max_pixels)
         }
         ConfigLength::Percent(value) => {
-            validate_f32_range(field, value, bounds.min_percent, bounds.max_percent)
+            validate_range(field, value, bounds.min_percent, bounds.max_percent)
         }
     }
 }
 
-fn validate_f32_range(field: &str, value: f32, min: f32, max: f32) -> Result<()> {
-    if !value.is_finite() || value < min || value > max {
-        anyhow::bail!("{field} must be finite and between {min} and {max}; got {value}");
-    }
-    Ok(())
+/// A number that a validation range can be expressed over.
+trait RangeValue: Copy + PartialOrd + std::fmt::Display {
+    /// Whether the type can hold non-finite values; floats must also reject
+    /// them, and their message says so.
+    const FLOAT: bool;
+
+    fn is_finite_value(self) -> bool;
 }
 
-fn validate_f64_range(field: &str, value: f64, min: f64, max: f64) -> Result<()> {
-    if !value.is_finite() || value < min || value > max {
-        anyhow::bail!("{field} must be finite and between {min} and {max}; got {value}");
-    }
-    Ok(())
+macro_rules! integer_range_value {
+    ($($ty:ty),* $(,)?) => {
+        $(
+            impl RangeValue for $ty {
+                const FLOAT: bool = false;
+
+                fn is_finite_value(self) -> bool {
+                    true
+                }
+            }
+        )*
+    };
 }
 
-fn validate_u32_range(field: &str, value: u32, min: u32, max: u32) -> Result<()> {
-    if value < min || value > max {
-        anyhow::bail!("{field} must be between {min} and {max}; got {value}");
+integer_range_value!(i32, u32, u64);
+
+impl RangeValue for f32 {
+    const FLOAT: bool = true;
+
+    fn is_finite_value(self) -> bool {
+        self.is_finite()
     }
-    Ok(())
 }
 
-fn validate_i32_range(field: &str, value: i32, min: i32, max: i32) -> Result<()> {
-    if value < min || value > max {
-        anyhow::bail!("{field} must be between {min} and {max}; got {value}");
+impl RangeValue for f64 {
+    const FLOAT: bool = true;
+
+    fn is_finite_value(self) -> bool {
+        self.is_finite()
     }
-    Ok(())
 }
 
-fn validate_u64_range(field: &str, value: u64, min: u64, max: u64) -> Result<()> {
-    if value < min || value > max {
+fn validate_range<T: RangeValue>(field: &str, value: T, min: T, max: T) -> Result<()> {
+    if !value.is_finite_value() || value < min || value > max {
+        if T::FLOAT {
+            anyhow::bail!("{field} must be finite and between {min} and {max}; got {value}");
+        }
         anyhow::bail!("{field} must be between {min} and {max}; got {value}");
     }
     Ok(())
@@ -938,32 +964,32 @@ impl StyleConfig {
         ] {
             collect(
                 &mut errors,
-                validate_f32_range(field, value, 0.0, MAX_STYLE_LENGTH),
+                validate_range(field, value, 0.0, MAX_STYLE_LENGTH),
             );
         }
         for result in [
-            validate_f32_range(
+            validate_range(
                 "style.shadow_offset",
                 self.shadow_offset,
                 -MAX_STYLE_LENGTH,
                 MAX_STYLE_LENGTH,
             ),
-            validate_f32_range("style.dim_alpha", self.dim_alpha, 0.0, 1.0),
-            validate_f32_range("style.urgent_glow_alpha", self.urgent_glow_alpha, 0.0, 1.0),
-            validate_f32_range(
+            validate_range("style.dim_alpha", self.dim_alpha, 0.0, 1.0),
+            validate_range("style.urgent_glow_alpha", self.urgent_glow_alpha, 0.0, 1.0),
+            validate_range(
                 "style.label_font_size",
                 self.label_font_size,
                 1.0,
                 MAX_FONT_SIZE,
             ),
-            validate_f32_range(
+            validate_range(
                 "style.title_font_size",
                 self.title_font_size,
                 1.0,
                 MAX_FONT_SIZE,
             ),
-            validate_u32_range("style.icon_size", self.icon_size, 1, MAX_ICON_SIZE),
-            validate_u32_range(
+            validate_range("style.icon_size", self.icon_size, 1, MAX_ICON_SIZE),
+            validate_range(
                 "style.icon_size_focused",
                 self.icon_size_focused,
                 1,
@@ -1873,22 +1899,275 @@ mod tests {
     use super::*;
 
     #[test]
-    fn config_length_bounds_cover_all_editor_units() {
-        let width = config_length_bounds("popup.width").unwrap();
-        assert_eq!((width.min_pixels, width.max_pixels), (1.0, 8192.0));
-        assert_eq!((width.min_percent, width.max_percent), (0.1, 100.0));
-        let margin = config_length_bounds("bars.0.margin").unwrap();
-        assert_eq!((margin.min_pixels, margin.max_pixels), (0.0, 8192.0));
-        assert_eq!((margin.min_percent, margin.max_percent), (0.0, 100.0));
+    fn length_kinds_accept_and_reject_their_boundaries() {
+        let cases = [
+            (ConfigLengthKind::Dimension, ConfigLength::pixels(1.0), true),
+            (
+                ConfigLengthKind::Dimension,
+                ConfigLength::pixels(0.9),
+                false,
+            ),
+            (
+                ConfigLengthKind::Dimension,
+                ConfigLength::pixels(MAX_LOGICAL_DIMENSION),
+                true,
+            ),
+            (
+                ConfigLengthKind::Dimension,
+                ConfigLength::pixels(MAX_LOGICAL_DIMENSION + 0.5),
+                false,
+            ),
+            (
+                ConfigLengthKind::Dimension,
+                ConfigLength::Percent(0.1),
+                true,
+            ),
+            (
+                ConfigLengthKind::Dimension,
+                ConfigLength::Percent(0.09),
+                false,
+            ),
+            (
+                ConfigLengthKind::Dimension,
+                ConfigLength::Percent(100.0),
+                true,
+            ),
+            (
+                ConfigLengthKind::Dimension,
+                ConfigLength::Percent(100.1),
+                false,
+            ),
+            (
+                ConfigLengthKind::Dimension,
+                ConfigLength::Percent(f32::NAN),
+                false,
+            ),
+            (
+                ConfigLengthKind::Offset,
+                ConfigLength::pixels(-MAX_OFFSET),
+                true,
+            ),
+            (
+                ConfigLengthKind::Offset,
+                ConfigLength::pixels(-MAX_OFFSET - 0.5),
+                false,
+            ),
+            (
+                ConfigLengthKind::Offset,
+                ConfigLength::pixels(MAX_OFFSET),
+                true,
+            ),
+            (
+                ConfigLengthKind::Offset,
+                ConfigLength::pixels(MAX_OFFSET + 0.5),
+                false,
+            ),
+            (
+                ConfigLengthKind::Offset,
+                ConfigLength::Percent(-100.0),
+                true,
+            ),
+            (
+                ConfigLengthKind::Offset,
+                ConfigLength::Percent(-100.1),
+                false,
+            ),
+            (ConfigLengthKind::Offset, ConfigLength::Percent(100.0), true),
+            (
+                ConfigLengthKind::Offset,
+                ConfigLength::Percent(100.1),
+                false,
+            ),
+            (ConfigLengthKind::Margin, ConfigLength::pixels(0.0), true),
+            (ConfigLengthKind::Margin, ConfigLength::pixels(-0.5), false),
+            (
+                ConfigLengthKind::Margin,
+                ConfigLength::pixels(MAX_OFFSET),
+                true,
+            ),
+            (
+                ConfigLengthKind::Margin,
+                ConfigLength::pixels(MAX_OFFSET + 0.5),
+                false,
+            ),
+            (ConfigLengthKind::Margin, ConfigLength::Percent(0.0), true),
+            (ConfigLengthKind::Margin, ConfigLength::Percent(-0.1), false),
+            (ConfigLengthKind::Margin, ConfigLength::Percent(100.0), true),
+            (
+                ConfigLengthKind::Margin,
+                ConfigLength::Percent(100.1),
+                false,
+            ),
+        ];
+        for (kind, value, accepted) in cases {
+            assert_eq!(
+                validate_length("field", value, kind.bounds()).is_ok(),
+                accepted,
+                "{kind:?} should {} {value:?}",
+                if accepted { "accept" } else { "reject" }
+            );
+        }
+    }
+
+    #[test]
+    fn bar_margin_accepts_only_its_daemon_range() {
+        for (margin, accepted) in [(-1, false), (0, true), (8192, true), (8193, false)] {
+            let config = Config {
+                bars: vec![BarConfig {
+                    output: "eDP-1".to_string(),
+                    margin,
+                    ..BarConfig::default()
+                }],
+                ..Config::default()
+            };
+            assert_eq!(config.validate().is_ok(), accepted, "margin {margin}");
+        }
+    }
+
+    #[test]
+    fn range_validation_pins_integer_and_float_boundaries() {
+        for (value, accepted) in [(0_u32, true), (10, true), (11, false)] {
+            assert_eq!(
+                validate_range("field", value, 0, 10).is_ok(),
+                accepted,
+                "u32 {value}"
+            );
+        }
+        for (value, accepted) in [(0_u64, true), (10, true), (11, false)] {
+            assert_eq!(
+                validate_range("field", value, 0, 10).is_ok(),
+                accepted,
+                "u64 {value}"
+            );
+        }
+        for (value, accepted) in [(-1_i32, false), (0, true), (10, true), (11, false)] {
+            assert_eq!(
+                validate_range("field", value, 0, 10).is_ok(),
+                accepted,
+                "i32 {value}"
+            );
+        }
+        for value in [0.0_f32, 10.0] {
+            assert!(validate_range("field", value, 0.0, 10.0).is_ok());
+        }
+        for value in [-0.1_f32, 10.1, f32::NAN, f32::INFINITY] {
+            assert!(validate_range("field", value, 0.0, 10.0).is_err());
+        }
+        for value in [0.0_f64, 10.0] {
+            assert!(validate_range("field", value, 0.0, 10.0).is_ok());
+        }
+        for value in [-0.1_f64, 10.1, f64::NAN, f64::INFINITY] {
+            assert!(validate_range("field", value, 0.0, 10.0).is_err());
+        }
+
         assert_eq!(
-            config_length_bounds("popup.placements.0.margin"),
-            Some(margin)
+            validate_range("field", 11_u32, 0, 10)
+                .unwrap_err()
+                .to_string(),
+            "field must be between 0 and 10; got 11"
         );
         assert_eq!(
-            config_length_bounds("popup.placements[0].margin"),
-            Some(margin)
+            validate_range("field", f32::NAN, 0.0, 10.0)
+                .unwrap_err()
+                .to_string(),
+            "field must be finite and between 0 and 10; got NaN"
         );
-        assert!(config_length_bounds("animation.panel_ms").is_none());
+    }
+
+    /// Format a TOML number without float width or precision noise, so a
+    /// default such as `0.94` matches the example's `0.94`.
+    fn number_text(value: f64) -> String {
+        let rounded = (value * 1_000_000.0).round() / 1_000_000.0;
+        if rounded == 0.0 {
+            "0".to_string()
+        } else {
+            format!("{rounded}")
+        }
+    }
+
+    fn flatten_toml(value: &toml::Value, prefix: &str, out: &mut BTreeMap<String, String>) {
+        match value {
+            toml::Value::Table(table) => {
+                for (key, value) in table {
+                    let path = if prefix.is_empty() {
+                        key.clone()
+                    } else {
+                        format!("{prefix}.{key}")
+                    };
+                    flatten_toml(value, &path, out);
+                }
+            }
+            toml::Value::Array(items) if items.is_empty() => {
+                out.insert(prefix.to_string(), "[]".to_string());
+            }
+            toml::Value::Array(items) => {
+                for (index, item) in items.iter().enumerate() {
+                    flatten_toml(item, &format!("{prefix}.{index}"), out);
+                }
+            }
+            toml::Value::String(text) if text.starts_with('#') => {
+                // Colours are case-insensitive; the parser normalises them.
+                out.insert(prefix.to_string(), text.to_ascii_uppercase());
+            }
+            toml::Value::String(text) => {
+                out.insert(prefix.to_string(), text.clone());
+            }
+            toml::Value::Integer(value) => {
+                out.insert(prefix.to_string(), number_text(*value as f64));
+            }
+            toml::Value::Float(value) => {
+                out.insert(prefix.to_string(), number_text(*value));
+            }
+            other => {
+                out.insert(prefix.to_string(), other.to_string());
+            }
+        }
+    }
+
+    /// Fields the shipped example deliberately sets away from
+    /// [`Config::default`], as `(path, example value, default value)`.
+    const EXAMPLE_DIFFERENCES: &[(&str, &str, &str)] = &[
+        ("gamepad.open_combo.0", "BTN_SELECT", "<unset>"),
+        ("gamepad.open_combo.1", "BTN_START", "<unset>"),
+        ("gamepad.preset", "auto", "none"),
+        ("popup.height", "850", "250"),
+        ("popup.outputs", "combined", "focused"),
+        ("popup.placements.0.margin", "48", "<unset>"),
+        ("popup.placements.0.output", "HDMI-A-1", "<unset>"),
+        ("popup.placements.0.x", "right", "<unset>"),
+        ("popup.placements.0.y", "center", "<unset>"),
+        ("popup.placements.1.margin", "48", "<unset>"),
+        ("popup.placements.1.output", "HDMI-A-2", "<unset>"),
+        ("popup.placements.1.x", "left", "<unset>"),
+        ("popup.placements.1.y", "center", "<unset>"),
+        ("popup.position", "anchored", "cursor"),
+        ("popup.width", "1600", "920"),
+    ];
+
+    #[test]
+    fn shipped_example_config_matches_defaults_except_documented_fields() {
+        let source = include_str!("../../../config/niri-xmb.toml.example");
+        let example: toml::Value = toml::from_str(source).unwrap();
+        let defaults = toml::Value::try_from(Config::default()).unwrap();
+        let mut example_fields = BTreeMap::new();
+        flatten_toml(&example, "", &mut example_fields);
+        let mut default_fields = BTreeMap::new();
+        flatten_toml(&defaults, "", &mut default_fields);
+
+        let differences = example_fields
+            .iter()
+            .filter_map(|(path, value)| {
+                let default = default_fields
+                    .get(path)
+                    .map(String::as_str)
+                    .unwrap_or("<unset>");
+                (default != value).then_some((path.as_str(), value.as_str(), default))
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            differences, EXAMPLE_DIFFERENCES,
+            "shipped example drifted from Config::default; update the example or its documented differences"
+        );
     }
 
     fn load_source(config_source: &str, theme_source: Option<&str>) -> Result<Config> {
