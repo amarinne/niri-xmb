@@ -52,3 +52,6 @@ HANDOVER.md
 
 # Private development deployment helper
 /scripts/deploy-dev.local.sh
+
+# Local scratch: review artifacts, dashboards, release staging (not tracked)
+/local/
