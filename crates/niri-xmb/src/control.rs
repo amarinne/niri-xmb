@@ -280,12 +280,7 @@ impl DaemonState {
         let request = DropRequest {
             source_window_id,
             target,
-            policy: DropPolicy {
-                allow_column_join,
-                empty_drop_floats: config.behavior.empty_drop_floats,
-                floating_drop_tiles: config.behavior.floating_drop_tiles,
-                focus_after_drop: config.behavior.focus_after_drop,
-            },
+            policy: drop_policy(config, allow_column_join),
             preserved_focus,
             restore_cursor,
         };
@@ -322,6 +317,17 @@ impl DaemonState {
             let _ = reply.send(response.clone());
         }
         outcome.is_ok()
+    }
+}
+
+/// The planner policy for a drop. The drag preview and the commit share it,
+/// so what the preview shows is what a release plans.
+pub(super) fn drop_policy(config: &Config, allow_column_join: bool) -> DropPolicy {
+    DropPolicy {
+        allow_column_join,
+        empty_drop_floats: config.behavior.empty_drop_floats,
+        floating_drop_tiles: config.behavior.floating_drop_tiles,
+        focus_after_drop: config.behavior.focus_after_drop,
     }
 }
 

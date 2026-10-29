@@ -88,6 +88,35 @@ impl DaemonState {
         Ok(())
     }
 
+    /// What releasing the dragged window at `pointer` would do, for the live
+    /// preview. See [`drag_preview::preview_for`].
+    fn drag_preview_at(
+        &self,
+        renderer: &Renderer,
+        surfaces: &SurfaceManager,
+        config: &Config,
+        window_id: u64,
+        pointer: (f64, f64),
+        previous: Option<&drag_preview::DragPreview>,
+    ) -> Option<drag_preview::DragPreview> {
+        let infos = surfaces.surfaces();
+        let (_, target, local_x, local_y) =
+            renderer.hit_test_global(&infos, pointer.0, pointer.1)?;
+        let (target, allow_column_join) =
+            drop_target_from_hit(target, local_x, local_y, &self.snapshot, config);
+        drag_preview::preview_for(
+            &self.snapshot,
+            DropRequest {
+                source_window_id: window_id,
+                target,
+                policy: control::drop_policy(config, allow_column_join),
+                preserved_focus: None,
+                restore_cursor: None,
+            },
+            previous,
+        )
+    }
+
     /// Turn one UI event into panel, renderer and Niri actions.
     fn handle_panel_event(
         &mut self,
@@ -123,6 +152,7 @@ impl DaemonState {
                                     current_x: event.global_x,
                                     current_y: event.global_y,
                                     dragging: false,
+                                    preview: None,
                                 });
                             }
                         }
@@ -165,6 +195,7 @@ impl DaemonState {
                                     current_x: event.global_x,
                                     current_y: event.global_y,
                                     dragging: false,
+                                    preview: None,
                                 });
                             }
                         }
@@ -202,6 +233,14 @@ impl DaemonState {
                     ) {
                         press.dragging = true;
                     }
+                    let drag = (press.dragging && !press.popup_move()).then(|| {
+                        (
+                            press.window_id,
+                            press.current_x,
+                            press.current_y,
+                            press.preview.take(),
+                        )
+                    });
                     if press.dragging && press.popup_move() {
                         let moved_x = if was_dragging {
                             event.global_x - previous_x
@@ -214,6 +253,19 @@ impl DaemonState {
                             dy
                         };
                         renderer.move_popup(&press.app_id, moved_x, moved_y);
+                    }
+                    if let Some((window_id, x, y, previous)) = drag {
+                        let preview = self.drag_preview_at(
+                            renderer,
+                            surfaces,
+                            config,
+                            window_id,
+                            (x, y),
+                            previous.as_ref(),
+                        );
+                        if let Some(press) = self.panel.press_mut() {
+                            press.preview = preview;
+                        }
                     }
                     return Ok(true);
                 }
@@ -237,8 +289,16 @@ impl DaemonState {
                         released.current_y,
                     ) {
                         let is_open = self.panel.is_open();
-                        let (drop_target, allow_column_join) =
-                            drop_target_from_hit(target, local_x, local_y, &self.snapshot, config);
+                        let (drop_target, allow_column_join) = match &released.preview {
+                            Some(preview) => (preview.target.clone(), preview.allow_column_join),
+                            None => drop_target_from_hit(
+                                target,
+                                local_x,
+                                local_y,
+                                &self.snapshot,
+                                config,
+                            ),
+                        };
                         let dropped = self.dispatch_drop(
                             config,
                             niri_tx,
@@ -261,6 +321,9 @@ impl DaemonState {
                         if dropped && config.behavior.close_on_drop && self.panel.is_open() {
                             surfaces.hide_all_popups()?;
                             self.panel.outputs_mut().clear();
+                        } else if dropped {
+                            // Keep showing the move until Niri confirms it.
+                            self.pinned_preview = released.preview.clone();
                         }
                     }
                 } else {
@@ -1227,6 +1290,7 @@ mod tests {
             current_x: 30.0,
             current_y: 30.0,
             dragging: true,
+            preview: None,
         };
         assert!(press.popup_move());
     }

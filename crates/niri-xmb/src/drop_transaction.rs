@@ -91,6 +91,11 @@ impl DropTransactionState {
         Ok(request_id)
     }
 
+    /// Whether a drop is still waiting for Niri to confirm it.
+    pub(crate) fn is_active(&self) -> bool {
+        self.pending.is_some()
+    }
+
     pub(crate) fn record_action_result(&mut self, result: ActionTransactionResult, now: Instant) {
         let Some(pending) = self.pending.as_mut() else {
             tracing::warn!(

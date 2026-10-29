@@ -96,7 +96,20 @@ pub struct Animator {
     rows: HashMap<u64, Track>,
     /// Vertical offset inside a workspace's selected Niri column.
     stacks: HashMap<u64, Track>,
+    /// Where each window sits inside its workspace row, in pixels from the
+    /// row origin. A window whose slot changes slides there instead of
+    /// jumping, which is what makes a drag preview open a gap rather than
+    /// teleport its neighbours.
+    slots: HashMap<u64, Slot>,
     last_tick: Option<Instant>,
+}
+
+/// One window's animated position inside its workspace row.
+#[derive(Debug, Clone, Copy)]
+struct Slot {
+    workspace: u64,
+    x: Track,
+    y: Track,
 }
 
 impl Animator {
@@ -206,6 +219,45 @@ impl Animator {
             .map_or(0.0, |track| track.current)
     }
 
+    /// Set where a window sits in its workspace row.
+    ///
+    /// A window seen for the first time, or one that changed workspace, snaps
+    /// into place: a slide across rows would read as the wrong motion.
+    pub fn set_window_slot(&mut self, window: u64, workspace: u64, x: f32, y: f32) {
+        let fresh = Slot {
+            workspace,
+            x: Track {
+                current: x,
+                target: x,
+            },
+            y: Track {
+                current: y,
+                target: y,
+            },
+        };
+        match self.slots.get_mut(&window) {
+            Some(slot) if slot.workspace == workspace => {
+                slot.x.target = x;
+                slot.y.target = y;
+            }
+            _ => {
+                self.slots.insert(window, fresh);
+            }
+        }
+    }
+
+    /// The window's current offset in its row, if it has been placed.
+    pub fn window_slot(&self, window: u64) -> Option<(f32, f32)> {
+        self.slots
+            .get(&window)
+            .map(|slot| (slot.x.current, slot.y.current))
+    }
+
+    /// Forget slots of windows that no longer exist.
+    pub fn retain_slots(&mut self, live: impl Fn(u64) -> bool) {
+        self.slots.retain(|window, _| live(*window));
+    }
+
     /// Drop scroll state for outputs and workspaces that no longer exist.
     pub fn retain_scrolls(
         &mut self,
@@ -258,6 +310,10 @@ impl Animator {
         for track in self.stacks.values_mut() {
             moving |= track.advance(dt, timing.scroll);
         }
+        for slot in self.slots.values_mut() {
+            moving |= slot.x.advance(dt, timing.scroll);
+            moving |= slot.y.advance(dt, timing.scroll);
+        }
         self.panels.retain(|_, track| !track.settled_off());
         self.windows.retain(|_, track| !track.settled_off());
         self.workspaces.retain(|_, track| !track.settled_off());
@@ -272,6 +328,10 @@ impl Animator {
             || self.columns.values().any(moving)
             || self.rows.values().any(moving)
             || self.stacks.values().any(moving)
+            || self
+                .slots
+                .values()
+                .any(|slot| moving(&slot.x) || moving(&slot.y))
     }
 
     /// Panel presence for an output, 0.0 (hidden) to 1.0 (fully open).
@@ -427,6 +487,43 @@ mod tests {
             b.advance(0.008, slow.panel);
         }
         assert!(a.current > b.current, "{} !> {}", a.current, b.current);
+    }
+
+    #[test]
+    fn a_window_slides_to_a_new_slot_and_snaps_across_workspaces() {
+        let mut animator = Animator::new();
+        animator.set_window_slot(5, 1, 0.0, 0.0);
+        assert_eq!(
+            animator.window_slot(5),
+            Some((0.0, 0.0)),
+            "first sight snaps"
+        );
+
+        animator.set_window_slot(5, 1, 60.0, 0.0);
+        assert_eq!(
+            animator.window_slot(5),
+            Some((0.0, 0.0)),
+            "a target change starts from where the window is"
+        );
+        assert!(run(&mut animator, 1), "the slide asks for frames");
+        let mid = animator.window_slot(5).unwrap().0;
+        assert!(mid > 0.0 && mid < 60.0, "{mid} is mid slide");
+        run(&mut animator, 200);
+        assert_eq!(animator.window_slot(5), Some((60.0, 0.0)));
+        assert!(
+            !animator.in_motion(),
+            "a settled slide stops requesting frames"
+        );
+
+        animator.set_window_slot(5, 2, 0.0, 0.0);
+        assert_eq!(
+            animator.window_slot(5),
+            Some((0.0, 0.0)),
+            "a window that changed workspace does not slide across rows"
+        );
+
+        animator.retain_slots(|_| false);
+        assert_eq!(animator.window_slot(5), None);
     }
 
     #[test]
