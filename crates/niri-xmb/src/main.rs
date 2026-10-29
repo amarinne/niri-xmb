@@ -3,7 +3,7 @@ mod control;
 mod drop_plan;
 mod drop_transaction;
 mod focus;
-mod gamepad;
+pub mod gamepad;
 mod input;
 mod ipc;
 mod mirror;
