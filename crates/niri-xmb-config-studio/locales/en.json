@@ -231,7 +231,7 @@
       "label": "Smoothing ms"
     },
     "gamepad.navi.pointer.scroll_curve": {
-      "description": "Scroll response exponent applied after the deadzone. 1.0 is linear and preserves the legacy feel; higher keeps small tilts slower.",
+      "description": "Scroll response exponent applied after the deadzone. 1.0 is linear; higher keeps small tilts slower.",
       "label": "Curve"
     },
     "gamepad.navi.pointer.scroll_deadzone": {
@@ -247,7 +247,7 @@
       "label": "Invert Y"
     },
     "gamepad.navi.pointer.scroll_source": {
-      "description": "What drives scrolling: automatic (legacy stick + pointer.scroll-* bindings), a stick, or the D-pad. An explicit source makes the daemon ignore the other input.",
+      "description": "What drives scrolling: the left stick, the right stick, or the D-pad. The daemon ignores the other input.",
       "label": "Source"
     },
     "gamepad.navi.pointer.scroll_speed": {
@@ -259,7 +259,7 @@
       "label": "Scroll stick"
     },
     "gamepad.navi.pointer.source": {
-      "description": "What drives pointer motion: automatic (legacy stick + pointer.move-* bindings), a stick, or the D-pad. An explicit source makes the daemon ignore the other input.",
+      "description": "What drives pointer motion: the left stick, the right stick, or the D-pad. The daemon ignores the other input.",
       "label": "Source"
     },
     "gamepad.navi.pointer.speed": {

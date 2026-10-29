@@ -98,7 +98,7 @@ pub static CATALOG: &[Entry] = &[
     e!(
         "gamepad.navi.pointer.source",
         "Source",
-        "What drives pointer motion: automatic (legacy stick + pointer.move-* bindings), a stick, or the D-pad. An explicit source makes the daemon ignore the other input."
+        "What drives pointer motion: the left stick, the right stick, or the D-pad. The daemon ignores the other input."
     ),
     e!(
         "gamepad.navi.pointer.stick",
@@ -139,7 +139,7 @@ pub static CATALOG: &[Entry] = &[
     e!(
         "gamepad.navi.pointer.scroll_source",
         "Source",
-        "What drives scrolling: automatic (legacy stick + pointer.scroll-* bindings), a stick, or the D-pad. An explicit source makes the daemon ignore the other input."
+        "What drives scrolling: the left stick, the right stick, or the D-pad. The daemon ignores the other input."
     ),
     e!(
         "gamepad.navi.pointer.scroll_invert_y",
@@ -164,7 +164,7 @@ pub static CATALOG: &[Entry] = &[
     e!(
         "gamepad.navi.pointer.scroll_curve",
         "Curve",
-        "Scroll response exponent applied after the deadzone. 1.0 is linear and preserves the legacy feel; higher keeps small tilts slower."
+        "Scroll response exponent applied after the deadzone. 1.0 is linear; higher keeps small tilts slower."
     ),
     // -- Trigger Lab ----------------------------------------------------------
     e!(

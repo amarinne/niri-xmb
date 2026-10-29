@@ -513,28 +513,8 @@ impl ConsumerSource {
 
     pub(super) fn label(self) -> &'static str {
         match self {
-            Self::Auto => "Automatic (legacy)",
-            Self::Stick => "Stick",
+            Self::Auto | Self::Stick => "Stick",
             Self::Dpad => "D-pad",
-        }
-    }
-}
-
-/// What the persisted source resolves to for the active map.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum EffectiveSource {
-    Stick,
-    Dpad,
-    /// Legacy `auto` with digital binds present: both sources are live.
-    Mixed,
-}
-
-impl EffectiveSource {
-    pub(super) fn label(self) -> &'static str {
-        match self {
-            Self::Stick => "Stick",
-            Self::Dpad => "D-pad",
-            Self::Mixed => "Mixed (legacy)",
         }
     }
 }
@@ -600,10 +580,6 @@ pub(super) fn direction_binds(
                 .collect()
         })
         .unwrap_or_default()
-}
-
-pub(super) fn map_has_direction_binds(model: &Value, map_path: &str, consumer: Consumer) -> bool {
-    !direction_binds(model, map_path, consumer).is_empty()
 }
 
 /// Navi maps that can hold pointer/scroll direction actions: the base map and
@@ -692,21 +668,6 @@ pub(super) fn clear_cross_map_direction_binds(
     binds
 }
 
-pub(super) fn effective_source(
-    model: &Value,
-    consumer: Consumer,
-    map_path: &str,
-) -> EffectiveSource {
-    match consumer_source(model, consumer) {
-        ConsumerSource::Dpad => EffectiveSource::Dpad,
-        ConsumerSource::Stick => EffectiveSource::Stick,
-        ConsumerSource::Auto if map_has_direction_binds(model, map_path, consumer) => {
-            EffectiveSource::Mixed
-        }
-        ConsumerSource::Auto => EffectiveSource::Stick,
-    }
-}
-
 fn source_stick(model: &Value, consumer: Consumer) -> String {
     get_path(model, consumer.stick_path())
         .and_then(Value::as_str)
@@ -736,7 +697,7 @@ pub(super) fn consumer_conflicts(
             id: "C1",
             severity: ConflictSeverity::Warning,
             summary: format!(
-                "{} uses the stick and {} digital bind{} at the same time (legacy auto).",
+                "{} uses the stick and {} digital bind{} at the same time.",
                 consumer.label(),
                 base_binds.len(),
                 if base_binds.len() == 1 { "" } else { "s" }
@@ -1585,10 +1546,6 @@ mod source_tests {
             true,
         );
         let reloaded = model.clone();
-        assert_eq!(
-            effective_source(&reloaded, Consumer::Pointer, "gamepad.navi.bindings"),
-            EffectiveSource::Stick
-        );
         let conflicts = consumer_conflicts(&reloaded, Consumer::Pointer, "gamepad.navi.bindings")
             .into_iter()
             .filter(|conflict| conflict.severity != ConflictSeverity::Info)

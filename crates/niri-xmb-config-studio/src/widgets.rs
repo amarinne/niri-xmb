@@ -66,46 +66,23 @@ pub(super) fn source_selector(
                         chosen = Some(index);
                     }
                 }
-            });
+            })
+            .response
+            .on_disabled_hover_text("Desktop map only");
     });
     chosen
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum BannerSeverity {
-    Error,
-    Warning,
-    Info,
-}
-
-impl BannerSeverity {
-    fn color(self) -> egui::Color32 {
-        match self {
-            Self::Error => crate::ERROR,
-            Self::Warning => crate::WARN,
-            Self::Info => crate::TEXT_MUTED,
-        }
-    }
-
-    fn title(self) -> &'static str {
-        match self {
-            Self::Error | Self::Warning => "Conflict",
-            Self::Info => "Note",
-        }
-    }
 }
 
 /// Inline conflict banner: cause, the concrete keys a fix touches, and at
 /// most a short row of actions. Returns the clicked action index.
 pub(super) fn conflict_banner(
     ui: &mut Ui,
-    severity: BannerSeverity,
     title: &str,
     details: &str,
     keys: &[String],
     actions: &[&str],
 ) -> Option<usize> {
-    let color = severity.color();
+    let color = WARN;
     let mut clicked = None;
     egui::Frame::new()
         .fill(egui::Color32::from_rgba_unmultiplied(
@@ -120,12 +97,7 @@ pub(super) fn conflict_banner(
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(format!("{} {title}", severity.title()))
-                        .size(11.0)
-                        .strong()
-                        .color(color),
-                );
+                ui.label(RichText::new(title).size(11.0).strong().color(color));
             });
             ui.label(RichText::new(details).size(10.5).color(crate::TEXT));
             if !keys.is_empty() {
@@ -255,6 +227,27 @@ impl<T> NumericSpec<T> {
     }
 }
 
+/// Snap `value` to the multiples of `step` and trim float noise, so a drag
+/// yields 0.1 instead of 0.0999999. Bounds win over the grid, and are
+/// trimmed the same way.
+fn snap_to_step<T: NumericValue>(value: T, spec: NumericSpec<T>) -> T {
+    if spec.step <= 0.0 {
+        return value;
+    }
+    let decimals = (0..=6)
+        .find(|decimals| {
+            let scaled = spec.step * 10f64.powi(*decimals);
+            (scaled - scaled.round()).abs() < 1e-9
+        })
+        .unwrap_or(6);
+    let trim = |raw: f64| {
+        let scale = 10f64.powi(decimals);
+        T::from_f64((raw * scale).round() / scale)
+    };
+    let snapped = trim((value.to_f64() / spec.step).round() * spec.step);
+    trim(clamp(snapped, spec.min, spec.max).to_f64())
+}
+
 fn clamp<T: PartialOrd + Copy>(value: T, min: T, max: T) -> T {
     if value < min {
         min
@@ -286,7 +279,7 @@ pub(super) fn numeric_editor<T: NumericValue>(
             .inner
             .changed();
         if slider_changed {
-            *text = slider_value.editor_text();
+            *text = snap_to_step(slider_value, spec).editor_text();
         }
         let mut edit = egui::TextEdit::singleline(text);
         if T::RIGHT_ALIGNED {
@@ -337,6 +330,7 @@ pub(super) fn numeric_slider<T: NumericValue>(
         );
         static_unit_label(ui, spec.suffix);
     });
+    *value = snap_to_step(*value, spec);
     *value != before
 }
 
@@ -752,6 +746,18 @@ impl StudioApp {
 mod tests {
     use super::*;
     use crate::{COLOR_FIELDS, i18n};
+
+    #[test]
+    fn slider_values_snap_to_clean_steps() {
+        let spec = NumericSpec::new(0.01, 1.0, 0.01, "");
+        assert_eq!(snap_to_step(0.099_999_9, spec).editor_text(), "0.1");
+        assert_eq!(snap_to_step(0.30000000000000004, spec).editor_text(), "0.3");
+        assert_eq!(snap_to_step(5.0, spec).editor_text(), "1");
+        let coarse = NumericSpec::new(1.0, 10.0, 0.05, "");
+        assert_eq!(snap_to_step(2.199_999_8, coarse).editor_text(), "2.2");
+        let whole = NumericSpec::new(0u64, 500, 1.0, "");
+        assert_eq!(snap_to_step(100u64, whole), 100);
+    }
 
     #[test]
     fn numeric_values_keep_typed_text_and_compact_integers() {
