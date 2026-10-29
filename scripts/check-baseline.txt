@@ -1,3 +1,3 @@
 # Ratchet baselines for scripts/check.sh. Lower these as allows are removed.
 too_many_arguments=25
-dead_code=15
+dead_code=12
