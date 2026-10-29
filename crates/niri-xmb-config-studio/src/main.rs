@@ -229,16 +229,15 @@ enum HotspotShape {
 use live::{GamepadLiveView, LiveState, axes_list, spawn_live};
 use model::{
     COLOR_FIELDS, ConflictSeverity, Consumer, ConsumerSource, DirectionBind, Patch,
-    apply_consumer_source, array_len, binding_path, clear_cross_map_direction_binds, compute_patch,
-    consumer_conflicts, consumer_source, cross_map_direction_binds, default_niri_xmb, defaults,
-    direction_binds, direction_replacements, effective_source, ensure_object_path, expand_home,
-    get_path, load_config, map_len, populate_direction_binds, remove_map_key,
-    reset_consumer as reset_consumer_model, restart, set_consumer_source, set_json_path,
-    set_map_value, validate_patch,
+    apply_consumer_source, array_len, binding_path, compute_patch, consumer_conflicts,
+    consumer_source, cross_map_direction_binds, default_niri_xmb, defaults, direction_binds,
+    direction_replacements, ensure_object_path, expand_home, get_path, load_config, map_len,
+    remove_map_key, reset_consumer as reset_consumer_model, restart, set_json_path, set_map_value,
+    validate_patch,
 };
 use widgets::{
-    BannerSeverity, NumericSpec, conflict_banner, field_label, field_row_path, input_width,
-    numeric_slider, section_card, source_selector,
+    NumericSpec, conflict_banner, field_label, field_row_path, input_width, numeric_slider,
+    paint_invalid_border, section_card, source_selector,
 };
 
 struct Hotspot {
@@ -802,7 +801,6 @@ impl PopupTab {
 /// Picker option for a consumer source; stick options carry the stick value.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum SourceChoice {
-    Auto,
     Stick(&'static str),
     Dpad,
 }
@@ -810,7 +808,6 @@ enum SourceChoice {
 impl SourceChoice {
     fn label(self) -> &'static str {
         match self {
-            Self::Auto => "Automatic (legacy)",
             Self::Stick("left") => "Left Stick",
             Self::Stick(_) => "Right Stick",
             Self::Dpad => "D-pad",
@@ -859,10 +856,6 @@ struct StudioApp {
     controller_tab: ControllerTab,
     popup_tab: PopupTab,
     source_prompt: Option<SourcePrompt>,
-    /// Conflicts dismissed for this session ("Keep additive" on C1).
-    dismissed_conflicts: BTreeSet<String>,
-    /// Consumer whose trigger speed range the meter previews.
-    meter_consumer: Consumer,
     error: String,
     candidate: String,
     hot_save: bool,
@@ -1229,8 +1222,6 @@ impl StudioApp {
             controller_tab: ControllerTab::Bindings,
             popup_tab: PopupTab::PanelPlacements,
             source_prompt: None,
-            dismissed_conflicts: BTreeSet::new(),
-            meter_consumer: Consumer::Pointer,
             error: String::new(),
             candidate: String::new(),
             hot_save: false,
@@ -1279,7 +1270,6 @@ impl StudioApp {
 
     fn load(&mut self) {
         self.source_prompt = None;
-        self.dismissed_conflicts.clear();
         let result = load_config(&self.niri_xmb, &json!({"path": self.config_path}));
         if result["ok"] != true {
             self.model = Value::Null;
@@ -2077,9 +2067,10 @@ impl StudioApp {
 
     fn source_choice(&self, consumer: Consumer) -> SourceChoice {
         match consumer_source(&self.model, consumer) {
-            ConsumerSource::Auto => SourceChoice::Auto,
             ConsumerSource::Dpad => SourceChoice::Dpad,
-            ConsumerSource::Stick => {
+            // Legacy `auto` configs show as their stick; the conflict border
+            // flags it when digital binds are still live.
+            ConsumerSource::Auto | ConsumerSource::Stick => {
                 let stick = get_path(&self.model, consumer.stick_path())
                     .and_then(Value::as_str)
                     .unwrap_or("left");
@@ -2094,19 +2085,17 @@ impl StudioApp {
 
     fn source_choice_at(index: usize) -> SourceChoice {
         match index {
-            0 => SourceChoice::Auto,
-            1 => SourceChoice::Stick("left"),
-            2 => SourceChoice::Stick("right"),
+            0 => SourceChoice::Stick("left"),
+            1 => SourceChoice::Stick("right"),
             _ => SourceChoice::Dpad,
         }
     }
 
     fn source_choice_index(choice: SourceChoice) -> usize {
         match choice {
-            SourceChoice::Auto => 0,
-            SourceChoice::Stick("left") => 1,
-            SourceChoice::Stick(_) => 2,
-            SourceChoice::Dpad => 3,
+            SourceChoice::Stick("left") => 0,
+            SourceChoice::Stick(_) => 1,
+            SourceChoice::Dpad => 2,
         }
     }
 
@@ -2116,7 +2105,6 @@ impl StudioApp {
     /// Navi map waits for an explicit Replace/Remove confirmation.
     fn choose_source(&mut self, consumer: Consumer, choice: SourceChoice) {
         let (source, stick) = match choice {
-            SourceChoice::Auto => (ConsumerSource::Auto, None),
             SourceChoice::Stick(stick) => (ConsumerSource::Stick, Some(stick)),
             SourceChoice::Dpad => (ConsumerSource::Dpad, None),
         };
@@ -2170,9 +2158,6 @@ impl StudioApp {
         map_path: &str,
         remove_cross: bool,
     ) {
-        let prefix = format!("{consumer:?}:");
-        self.dismissed_conflicts
-            .retain(|key| !key.starts_with(&prefix));
         apply_consumer_source(
             &mut self.model,
             consumer,
@@ -2263,14 +2248,7 @@ impl StudioApp {
             )
         };
         let keys = Self::conflict_keys(&binds);
-        match conflict_banner(
-            ui,
-            BannerSeverity::Warning,
-            &title,
-            &details,
-            &keys,
-            actions,
-        ) {
+        match conflict_banner(ui, &title, &details, &keys, actions) {
             Some(0) => self.commit_source_prompt(true),
             Some(1) if !has_replacements => self.commit_source_prompt(false),
             Some(1) | Some(2) => self.source_prompt = None,
@@ -2279,105 +2257,25 @@ impl StudioApp {
         true
     }
 
-    fn handle_conflict_action(
-        &mut self,
-        consumer: Consumer,
-        conflict: &str,
-        action: usize,
-        map_path: &str,
-    ) {
-        match (conflict, action) {
-            ("C1", 0) => self.choose_source(consumer, SourceChoice::Dpad),
-            ("C1", 1) => {
-                let choice = self.source_choice(consumer);
-                let stick = match choice {
-                    SourceChoice::Stick(stick) => stick,
-                    _ => get_path(&self.model, consumer.stick_path())
-                        .and_then(Value::as_str)
-                        .map(|stick| if stick == "right" { "right" } else { "left" })
-                        .unwrap_or("left"),
-                };
-                self.choose_source(consumer, SourceChoice::Stick(stick));
-            }
-            ("C1", 2) => {
-                set_consumer_source(&mut self.model, consumer, ConsumerSource::Auto);
-                self.dismissed_conflicts.insert(format!("{consumer:?}:C1"));
-            }
-            ("C2", 0) => {
-                clear_cross_map_direction_binds(&mut self.model, consumer, "");
-                self.source_prompt = None;
-            }
-            ("C2", 1) => self.choose_source(consumer, SourceChoice::Dpad),
-            ("C3", 0) => populate_direction_binds(&mut self.model, map_path, consumer),
-            ("C4", 0) => {
-                let pointer = get_path(&self.model, "gamepad.navi.pointer.stick")
-                    .and_then(Value::as_str)
-                    .unwrap_or("left");
-                let other = if pointer == "right" { "left" } else { "right" };
-                set_json_path(
-                    &mut self.model,
-                    "gamepad.navi.pointer.scroll_stick",
-                    Value::String(other.to_string()),
-                );
-            }
-            ("C4", 1) => set_json_path(
-                &mut self.model,
-                "gamepad.navi.pointer.scroll_enabled",
-                Value::Bool(false),
-            ),
-            _ => {}
-        }
+    /// Hover text for the conflicts that draw a red border on `ids`.
+    fn conflict_hint(&self, consumer: Consumer, ids: &[&str]) -> Option<String> {
+        let map_path = self.active_navi_map()?;
+        let hints = consumer_conflicts(&self.model, consumer, &map_path)
+            .into_iter()
+            .filter(|conflict| {
+                conflict.severity != ConflictSeverity::Info && ids.contains(&conflict.id)
+            })
+            .map(|conflict| conflict.summary)
+            .collect::<Vec<_>>();
+        (!hints.is_empty()).then(|| hints.join("\n"))
     }
 
-    fn consumer_conflict_banners(&mut self, ui: &mut Ui, consumer: Consumer) {
-        let Some(map_path) = self.active_navi_map() else {
-            return;
-        };
-        let conflicts = consumer_conflicts(&self.model, consumer, &map_path);
-        for conflict in conflicts {
-            if self
-                .dismissed_conflicts
-                .contains(&format!("{consumer:?}:{}", conflict.id))
-            {
-                continue;
-            }
-            if matches!(conflict.id, "C5" | "C6") {
-                ui.label(
-                    RichText::new(format!("· {}", conflict.summary))
-                        .size(9.5)
-                        .color(TEXT_DIM),
-                );
-                continue;
-            }
-            let actions: &[&str] = match conflict.id {
-                "C1" => &["Use D-pad", "Use stick", "Keep additive"],
-                "C2" => &["Clear binds", "Switch to D-pad"],
-                "C3" => &["Populate binds"],
-                "C4" => &["Move scroll", "Disable scroll"],
-                _ => &[],
-            };
-            let severity = match conflict.severity {
-                ConflictSeverity::Error => BannerSeverity::Error,
-                ConflictSeverity::Warning => BannerSeverity::Warning,
-                ConflictSeverity::Info => BannerSeverity::Info,
-            };
-            let mut actions = actions.to_vec();
-            actions.push("Review binds");
-            if let Some(index) = conflict_banner(
-                ui,
-                severity,
-                &conflict.summary,
-                "The daemon gates the source, so both inputs can never run at once.",
-                &conflict.keys,
-                &actions,
-            ) {
-                if index == actions.len() - 1 {
-                    self.context = "base".to_string();
-                    self.controller_tab = ControllerTab::Bindings;
-                } else {
-                    self.handle_conflict_action(consumer, conflict.id, index, &map_path);
-                }
-            }
+    /// Red-border `add`'s row when `hint` is set; the hint is the hover text.
+    fn conflict_marked(ui: &mut Ui, hint: Option<String>, add: impl FnOnce(&mut Ui)) {
+        let response = ui.scope(add).response;
+        if let Some(hint) = hint {
+            paint_invalid_border(ui, response.rect, true);
+            response.on_hover_text(hint);
         }
     }
 
@@ -2519,7 +2417,7 @@ impl StudioApp {
                     set_json_path(&mut self.model, enabled_path, Value::Bool(enabled));
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let reset = ui.small_button("Reset").on_hover_text(format!(
+                    let reset = ui.small_button("↺").on_hover_text(format!(
                         "Restore {} defaults, keeping the chosen source",
                         consumer.label().to_lowercase()
                     ));
@@ -2529,43 +2427,29 @@ impl StudioApp {
                         reset_consumer_model(&mut self.model, consumer);
                         self.source_prompt = None;
                     }
-                    let map_path = navi_map_for_context(&self.context)
-                        .unwrap_or_else(|| "gamepad.navi.bindings".to_string());
-                    ui.label(
-                        RichText::new(format!(
-                            "effective: {}",
-                            effective_source(&self.model, consumer, &map_path).label()
-                        ))
-                        .size(9.0)
-                        .color(TEXT_DIM),
-                    );
                 });
             });
 
             ui.add_space(2.0);
             let choice = self.source_choice(consumer);
             ui.horizontal(|ui| {
-                let source_label = ui.label(
-                    RichText::new(i18n::label_for_path(consumer.source_path(), "Source"))
-                        .size(10.5)
-                        .color(TEXT_MUTED),
-                );
-                if let Some(hover) = i18n::hover_for(Some(consumer.source_path()), "Source") {
-                    source_label.on_hover_text(hover);
-                }
-                let options = ["Automatic (legacy)", "Left Stick", "Right Stick", "D-pad"];
-                let response = source_selector(
-                    ui,
-                    if is_pointer {
-                        "pointer-source-dropdown"
-                    } else {
-                        "scroll-source-dropdown"
-                    },
-                    choice.label(),
-                    &options,
-                    Self::source_choice_index(choice),
-                    self.context != "xmb",
-                );
+                let options = ["Left Stick", "Right Stick", "D-pad"];
+                let hint = self.conflict_hint(consumer, &["C1", "C2", "C3"]);
+                let mut response = None;
+                Self::conflict_marked(ui, hint, |ui| {
+                    response = source_selector(
+                        ui,
+                        if is_pointer {
+                            "pointer-source-dropdown"
+                        } else {
+                            "scroll-source-dropdown"
+                        },
+                        choice.label(),
+                        &options,
+                        Self::source_choice_index(choice),
+                        self.context != "xmb",
+                    );
+                });
                 if self.consumer_is_active(consumer) {
                     target = Some(ui.min_rect());
                 }
@@ -2573,34 +2457,18 @@ impl StudioApp {
                     self.choose_source(consumer, Self::source_choice_at(index));
                 }
             });
-            if self.context == "xmb" {
-                ui.label(
-                    RichText::new("Navi source applies on the desktop map, not the XMB map.")
-                        .size(9.5)
-                        .color(TEXT_DIM),
-                );
-            }
 
-            if consumer_source(&self.model, consumer) == ConsumerSource::Dpad {
-                ui.label(
-                    RichText::new("Stick parked while D-pad is the source")
-                        .size(9.5)
-                        .color(TEXT_DIM),
-                );
-            } else if is_pointer {
-                self.combo_field(
-                    ui,
-                    "gamepad.navi.pointer.stick",
-                    "Stick",
-                    &["left", "right"],
-                );
-            } else {
-                self.combo_field(
-                    ui,
-                    "gamepad.navi.pointer.scroll_stick",
-                    "Stick",
-                    &["left", "right"],
-                );
+            // The stick is parked while the D-pad is the source.
+            if consumer_source(&self.model, consumer) != ConsumerSource::Dpad {
+                let stick_path = if is_pointer {
+                    "gamepad.navi.pointer.stick"
+                } else {
+                    "gamepad.navi.pointer.scroll_stick"
+                };
+                let hint = self.conflict_hint(consumer, &["C4"]);
+                Self::conflict_marked(ui, hint, |ui| {
+                    self.combo_field(ui, stick_path, "Stick", &["left", "right"]);
+                });
             }
 
             if is_pointer {
@@ -2610,7 +2478,7 @@ impl StudioApp {
                     "Deadzone",
                     0.0,
                     1.0,
-                    0.005,
+                    0.01,
                 );
                 self.f32_field(ui, "gamepad.navi.pointer.curve", "Curve", 0.25, 3.0, 0.05);
                 self.f32_field(ui, "gamepad.navi.pointer.speed", "Speed", 0.0, 2400.0, 10.0);
@@ -2623,11 +2491,7 @@ impl StudioApp {
                     1.0,
                 );
                 self.bool_field(ui, "gamepad.navi.pointer.invert_y", "Invert Y");
-                self.accel_settings_group(
-                    ui,
-                    "gamepad.navi.pointer.accel",
-                    "Trigger speed (LT brake / RT gas)",
-                );
+                self.accel_settings_group(ui, "gamepad.navi.pointer.accel", "LT brake · RT gas");
             } else {
                 self.f32_field(
                     ui,
@@ -2635,7 +2499,7 @@ impl StudioApp {
                     "Deadzone",
                     0.0,
                     1.0,
-                    0.005,
+                    0.01,
                 );
                 self.f32_field(
                     ui,
@@ -2657,11 +2521,9 @@ impl StudioApp {
                 self.accel_settings_group(
                     ui,
                     "gamepad.navi.pointer.scroll_accel",
-                    "Trigger speed (LT brake / RT gas)",
+                    "LT brake · RT gas",
                 );
             }
-            ui.add_space(4.0);
-            self.consumer_conflict_banners(ui, consumer);
         });
         target
     }
@@ -2673,22 +2535,6 @@ impl StudioApp {
             let title = ui.label(RichText::new("Trigger").size(11.0).strong());
             tt(title, "ui.card.trigger");
         });
-        let socd = get_path(&self.model, "gamepad.navi.pointer.speed_socd")
-            .and_then(Value::as_str)
-            .unwrap_or("multiply");
-        let socd_label = match socd {
-            "last" => "last pressed wins",
-            "first" => "first held wins",
-            "cancel" => "both cancel",
-            "prio_decel" => "brake wins",
-            "prio_accel" => "gas wins",
-            _ => "brake × gas",
-        };
-        ui.label(
-            RichText::new(format!("Shared LT/RT shape · {socd_label}"))
-                .size(9.5)
-                .color(TEXT_DIM),
-        );
         self.trigger_presets(ui);
         self.trigger_deadzone_field(ui);
         self.f32_field(
@@ -2721,26 +2567,18 @@ impl StudioApp {
             0.01,
         );
         let points = self.trigger_points();
-        if points.is_empty() {
+        for (index, point) in points.iter().enumerate() {
             ui.label(
-                RichText::new("No custom points: the shape curve is used")
-                    .size(9.5)
-                    .color(TEXT_DIM),
+                RichText::new(format!(
+                    "P{}  {:.0}% → {:.0}%",
+                    index + 1,
+                    point.pull * 100.0,
+                    point.output * 100.0
+                ))
+                .monospace()
+                .size(9.5)
+                .color(TEXT_MUTED),
             );
-        } else {
-            for (index, point) in points.iter().enumerate() {
-                ui.label(
-                    RichText::new(format!(
-                        "P{}  {:.0}% pull → {:.0}% shape",
-                        index + 1,
-                        point.pull * 100.0,
-                        point.output * 100.0
-                    ))
-                    .monospace()
-                    .size(9.5)
-                    .color(TEXT_MUTED),
-                );
-            }
         }
     }
 
@@ -2753,11 +2591,6 @@ impl StudioApp {
             ui.add_space(2.0);
             let title = ui.label(RichText::new("Analog Response").size(13.0).strong());
             tt(title, "ui.card.analog_response");
-            ui.label(
-                RichText::new("deadzones · curves · live markers")
-                    .size(9.5)
-                    .color(TEXT_DIM),
-            );
         });
         ui.add_space(6.0);
         self.speed_meter(ui, view);
@@ -2780,21 +2613,40 @@ impl StudioApp {
         self.trigger_response(ui);
     }
 
+    /// Speed in the daemon's own unit (pointer px/s, scroll steps/s) at the
+    /// live stick deflection, before trigger modulation.
+    fn consumer_base_rate(&self, consumer: Consumer, view: &GamepadLiveView) -> f32 {
+        let pointer = "gamepad.navi.pointer";
+        let read = |key: &str, default: f32| {
+            get_path(&self.model, &format!("{pointer}.{key}"))
+                .and_then(Value::as_f64)
+                .map_or(default, |value| value as f32)
+        };
+        let (deadzone, curve, speed, stick_path) = match consumer {
+            Consumer::Pointer => (
+                read("deadzone", 0.15),
+                read("curve", 1.6),
+                read("speed", 1200.0),
+                format!("{pointer}.stick"),
+            ),
+            Consumer::Scroll => (
+                read("scroll_deadzone", 0.2),
+                read("scroll_curve", 1.0),
+                read("scroll_speed", 6.0),
+                format!("{pointer}.scroll_stick"),
+            ),
+        };
+        let left = get_path(&self.model, &stick_path).and_then(Value::as_str) != Some("right");
+        let (x, y) = view.stick(left);
+        let input = match consumer {
+            Consumer::Pointer => (x * x + y * y).sqrt(),
+            Consumer::Scroll => y.abs(),
+        };
+        speed * axis_shape(input, deadzone, curve)
+    }
+
     fn speed_meter(&mut self, ui: &mut Ui, view: &GamepadLiveView) {
         let pointer = "gamepad.navi.pointer";
-        let accel_path = match self.meter_consumer {
-            Consumer::Pointer => format!("{pointer}.accel"),
-            Consumer::Scroll => format!("{pointer}.scroll_accel"),
-        };
-        let floor = get_path(&self.model, &format!("{accel_path}.decel_floor"))
-            .and_then(Value::as_f64)
-            .unwrap_or(0.3) as f32;
-        let cap = get_path(&self.model, &format!("{accel_path}.boost_cap"))
-            .and_then(Value::as_f64)
-            .unwrap_or(2.5) as f32;
-        let enabled = get_path(&self.model, &format!("{accel_path}.enabled"))
-            .and_then(Value::as_bool)
-            .unwrap_or(true);
         let deadzone = get_path(&self.model, &format!("{pointer}.trigger_deadzone"))
             .and_then(Value::as_f64)
             .unwrap_or_else(defaults::trigger_deadzone) as f32;
@@ -2806,11 +2658,7 @@ impl StudioApp {
         let rt = view.trigger("ABS_RZ", "BTN_TR2");
         let lt_shape = trigger_shape(lt, deadzone, curve, &points);
         let rt_shape = trigger_shape(rt, deadzone, curve, &points);
-        let net = if enabled {
-            floor.powf(lt_shape) * cap.powf(rt_shape)
-        } else {
-            1.0
-        };
+        let bar_width = (ui.available_width() - 160.0).clamp(60.0, 260.0);
 
         egui::Frame::new()
             .fill(CARD)
@@ -2819,74 +2667,92 @@ impl StudioApp {
             .inner_margin(egui::Margin::same(7))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Trigger Speed Dynamics").size(11.5).strong());
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        for consumer in Consumer::ALL.into_iter().rev() {
-                            if ui
-                                .selectable_label(self.meter_consumer == consumer, consumer.label())
-                                .clicked()
-                            {
-                                self.meter_consumer = consumer;
-                            }
-                        }
-                        ui.label(RichText::new("Meter:").size(9.5).color(TEXT_DIM));
+                egui::Grid::new("trigger-meter")
+                    .num_columns(3)
+                    .spacing(Vec2::new(8.0, 4.0))
+                    .show(ui, |ui| {
+                        Self::meter_row(ui, "LT", lt, lt_shape, bar_width, WARN);
+                        Self::meter_row(ui, "RT", rt, rt_shape, bar_width, OK);
                     });
-                });
-                Self::meter_row(ui, "LT brake", lt, lt_shape, floor, WARN);
-                Self::meter_row(ui, "RT gas", rt, rt_shape, cap, OK);
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(format!("Net multiplier {net:.2}×"))
-                            .monospace()
-                            .size(10.0)
-                            .color(if (net - 1.0).abs() > 0.01 {
-                                ACCENT
+                ui.add_space(4.0);
+                egui::Grid::new("rate-meter")
+                    .num_columns(5)
+                    .spacing(Vec2::new(8.0, 4.0))
+                    .show(ui, |ui| {
+                        for consumer in Consumer::ALL {
+                            let accel = match consumer {
+                                Consumer::Pointer => format!("{pointer}.accel"),
+                                Consumer::Scroll => format!("{pointer}.scroll_accel"),
+                            };
+                            let read = |key: &str, default: f32| {
+                                get_path(&self.model, &format!("{accel}.{key}"))
+                                    .and_then(Value::as_f64)
+                                    .map_or(default, |value| value as f32)
+                            };
+                            let enabled = get_path(&self.model, &format!("{accel}.enabled"))
+                                .and_then(Value::as_bool)
+                                .unwrap_or(true);
+                            let net = if enabled {
+                                read("decel_floor", 0.3).powf(lt_shape)
+                                    * read("boost_cap", 2.5).powf(rt_shape)
                             } else {
-                                TEXT_DIM
-                            }),
-                    );
-                    if !enabled {
-                        ui.label(RichText::new("(off)").size(9.5).color(WARN));
-                    }
-                });
+                                1.0
+                            };
+                            let base = self.consumer_base_rate(consumer, view);
+                            let (precision, unit) = match consumer {
+                                Consumer::Pointer => (0, "px/s"),
+                                Consumer::Scroll => (1, "steps/s"),
+                            };
+                            let (icon, _) =
+                                ui.allocate_exact_size(Vec2::new(13.0, 13.0), Sense::hover());
+                            match consumer {
+                                Consumer::Pointer => draw_cursor_icon(ui.painter(), icon, ACCENT),
+                                Consumer::Scroll => {
+                                    draw_scroll_wheel_icon(ui.painter(), icon, OK);
+                                }
+                            }
+                            let value = |ui: &mut Ui, rate: f32, color: Color32| {
+                                ui.label(
+                                    RichText::new(format!("{rate:>7.precision$} {unit:<7}"))
+                                        .monospace()
+                                        .size(10.0)
+                                        .color(color),
+                                );
+                            };
+                            value(ui, base, TEXT_MUTED);
+                            ui.label(RichText::new("→").size(10.0).color(TEXT_DIM));
+                            let changed = (net - 1.0).abs() > 0.01;
+                            value(ui, base * net, if changed { ACCENT } else { TEXT });
+                            ui.label(
+                                RichText::new(format!("×{net:.2}"))
+                                    .monospace()
+                                    .size(10.0)
+                                    .color(if changed { ACCENT } else { TEXT_DIM }),
+                            );
+                            ui.end_row();
+                        }
+                    });
             });
     }
 
-    fn meter_row(ui: &mut Ui, label: &str, pull: f32, shape: f32, multiplier: f32, color: Color32) {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(label).size(9.5).color(TEXT_MUTED));
-            let width = (ui.available_width() - 150.0).clamp(60.0, 220.0);
-            let (bar, _) = ui.allocate_exact_size(Vec2::new(width, 7.0), Sense::hover());
-            ui.painter().rect_filled(bar, 3.0, FIELD_BG);
-            let filled = Rect::from_min_size(
-                bar.min,
-                Vec2::new(bar.width() * pull.clamp(0.0, 1.0), bar.height()),
-            );
-            ui.painter().rect_filled(filled, 3.0, color);
-            let base_x = bar.min.x + bar.width() * 0.5;
-            ui.painter().line_segment(
-                [Pos2::new(base_x, bar.min.y), Pos2::new(base_x, bar.max.y)],
-                Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 90)),
-            );
-            ui.label(
-                RichText::new(format!(
-                    "{:.0}% → {:.2}× ({:.0}%)",
-                    pull * 100.0,
-                    multiplier,
-                    multiplier * 100.0
-                ))
+    /// One trigger row: label, pull bar, then pull → shaped percentages in
+    /// fixed-width columns so rows line up.
+    fn meter_row(ui: &mut Ui, label: &str, pull: f32, shape: f32, width: f32, color: Color32) {
+        ui.label(RichText::new(label).size(10.0).strong().color(TEXT_MUTED));
+        let (bar, _) = ui.allocate_exact_size(Vec2::new(width, 7.0), Sense::hover());
+        ui.painter().rect_filled(bar, 3.0, FIELD_BG);
+        let filled = Rect::from_min_size(
+            bar.min,
+            Vec2::new(bar.width() * pull.clamp(0.0, 1.0), bar.height()),
+        );
+        ui.painter().rect_filled(filled, 3.0, color);
+        ui.label(
+            RichText::new(format!("{:>3.0}% → {:>3.0}%", pull * 100.0, shape * 100.0))
                 .monospace()
-                .size(9.0)
+                .size(9.5)
                 .color(TEXT_DIM),
-            );
-            ui.label(
-                RichText::new(format!("shape {:.0}%", shape * 100.0))
-                    .monospace()
-                    .size(9.0)
-                    .color(TEXT_DIM),
-            );
-        });
+        );
+        ui.end_row();
     }
 
     fn response_graph(&self, ui: &mut Ui, consumer: Consumer, view: &GamepadLiveView) {
@@ -3853,7 +3719,7 @@ impl StudioApp {
             ui,
             Some("gamepad.navi.pointer.trigger_deadzone"),
             "Pull deadzone",
-            |ui| numeric_slider(ui, &mut value, NumericSpec::new(0.0, max as f64, 0.005, "")),
+            |ui| numeric_slider(ui, &mut value, NumericSpec::new(0.0, max as f64, 0.01, "")),
         );
         if changed {
             set_json_path(
@@ -4071,12 +3937,6 @@ impl StudioApp {
     }
 
     fn trigger_response(&mut self, ui: &mut Ui) {
-        ui.label(
-            RichText::new("Shared trigger shape · LT brake · RT gas · 1.0× baseline")
-                .size(10.0)
-                .color(TEXT_DIM),
-        );
-        ui.add_space(4.0);
         let pointer_cap = get_path(&self.model, "gamepad.navi.pointer.accel.boost_cap")
             .and_then(Value::as_f64)
             .unwrap_or_else(|| f64::from(defaults::pointer_accel().boost_cap))
@@ -4117,11 +3977,9 @@ impl StudioApp {
         self.point_inspector(ui);
         ui.add_space(4.0);
         ui.label(
-            RichText::new(
-                "Double-click the graph to add a point; drag points; right-click to delete.",
-            )
-            .size(9.5)
-            .color(TEXT_DIM),
+            RichText::new("Double-click: add · drag: move · right-click: delete")
+                .size(9.5)
+                .color(TEXT_DIM),
         );
     }
 
@@ -8342,7 +8200,7 @@ mod tests {
         );
 
         // Control source labels
-        assert_eq!(ConsumerSource::Auto.label(), "Automatic (legacy)");
+        assert_eq!(ConsumerSource::Auto.label(), "Stick");
         assert_eq!(ConsumerSource::Stick.label(), "Stick");
         assert_eq!(ConsumerSource::Dpad.label(), "D-pad");
         assert_eq!(Consumer::Pointer.label(), "Pointer");
