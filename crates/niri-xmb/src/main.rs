@@ -1,5 +1,6 @@
 mod cli;
 mod control;
+mod drag_preview;
 mod drop_plan;
 mod drop_transaction;
 mod focus;
@@ -117,6 +118,9 @@ struct PressState {
     current_x: f64,
     current_y: f64,
     dragging: bool,
+    /// What a release at the pointer would do. Lives and dies with the press,
+    /// so cancelling a drag can never leave a stale preview behind.
+    preview: Option<drag_preview::DragPreview>,
 }
 
 impl PressState {
@@ -366,6 +370,9 @@ struct DaemonState {
     snapshot: Snapshot,
     niri_health: NiriHealth,
     drop_transactions: DropTransactionState,
+    /// The preview a release committed, kept on screen until Niri confirms
+    /// the move so the layout does not snap back and forward again.
+    pinned_preview: Option<drag_preview::DragPreview>,
     panel: PanelState,
     bar_scrolls: HashMap<String, BarScrollState>,
     selection: Selection,
@@ -385,6 +392,7 @@ impl DaemonState {
             snapshot,
             niri_health: NiriHealth::default(),
             drop_transactions: DropTransactionState::default(),
+            pinned_preview: None,
             panel: PanelState::default(),
             bar_scrolls: HashMap::new(),
             selection: Selection::default(),
@@ -707,9 +715,22 @@ impl DaemonState {
 
         // Animation targets are recomputed every iteration, not only on
         // redraw, so a settled UI stops requesting frames entirely.
-        let selection_visual = selection_visual(&self.selection, &self.snapshot);
+        // The popup shows the move a release would make, or has just made and
+        // Niri has yet to confirm, instead of the layout as it stands.
+        if !self.drop_transactions.is_active() && self.pinned_preview.take().is_some() {
+            self.dirty = true;
+        }
+        let live_preview = self
+            .panel
+            .press()
+            .filter(|press| press.dragging)
+            .and_then(|press| press.preview.as_ref())
+            .or(self.pinned_preview.as_ref());
+        let previewed = live_preview.and_then(|preview| preview.projected(&self.snapshot));
+        let shown = previewed.as_ref().unwrap_or(&self.snapshot);
+        let selection_visual = selection_visual(&self.selection, shown);
         let animating = renderer.update_animations(
-            &self.snapshot,
+            shown,
             config,
             selection_visual.as_ref(),
             self.panel.outputs(),
@@ -742,13 +763,27 @@ impl DaemonState {
                             app_id: press.app_id.clone(),
                             global_x: press.current_x,
                             global_y: press.current_y,
+                            target_workspace: press
+                                .preview
+                                .as_ref()
+                                .and_then(|preview| preview.target_workspace),
+                            invalid: press
+                                .preview
+                                .as_ref()
+                                .is_some_and(|preview| preview.invalid()),
                         })
                     });
                 for surface in &surface_infos {
                     // A None result means the surface is already blank.
+                    // Bars keep the canonical layout; only the popup previews.
+                    let surface_snapshot = if surface.kind == SurfaceKind::Popup {
+                        shown
+                    } else {
+                        &self.snapshot
+                    };
                     if let Some(frame) = renderer.render(
                         surface,
-                        &self.snapshot,
+                        surface_snapshot,
                         config,
                         drag.as_ref(),
                         selection_visual.as_ref(),

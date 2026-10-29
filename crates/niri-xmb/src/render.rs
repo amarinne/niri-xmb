@@ -242,6 +242,12 @@ pub struct DragVisual {
     pub app_id: String,
     pub global_x: f64,
     pub global_y: f64,
+    /// Workspace the drop would land on, highlighted while the pointer is
+    /// over it.
+    pub target_workspace: Option<u64>,
+    /// The planner rejects a release here; the ghost says so before the
+    /// release rather than after.
+    pub invalid: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -294,6 +300,11 @@ pub struct Renderer {
     /// Layout stays in logical units; this is what maps it onto the buffer.
     render_scale: f32,
     panel_input_active: bool,
+    /// The window being dragged and where it would land, for the surface
+    /// being rendered. Layout code reads these instead of taking another
+    /// parameter through every draw call.
+    drag_source: Option<u64>,
+    drag_target_workspace: Option<u64>,
     anim: Animator,
     /// Scratch buffers and damage history belong to one Wayland surface.
     ///
@@ -349,6 +360,8 @@ impl Renderer {
             render_surface: None,
             render_scale: 1.0,
             panel_input_active: false,
+            drag_source: None,
+            drag_target_workspace: None,
             anim: Animator::new(),
             surfaces: HashMap::new(),
             blanked: std::collections::HashSet::new(),
@@ -429,6 +442,24 @@ impl Renderer {
                         focal_slot = workspace.window_slot(window.id).unwrap_or(focal_slot);
                     }
                 }
+                for (column, rows) in workspace.columns.values().enumerate() {
+                    for (row, window) in rows.values().enumerate() {
+                        self.anim.set_window_slot(
+                            window.id,
+                            workspace.id,
+                            column as f32 * metrics.column_step,
+                            row as f32 * metrics.stack_step,
+                        );
+                    }
+                }
+                for (index, window) in workspace.floating.iter().enumerate() {
+                    self.anim.set_window_slot(
+                        window.id,
+                        workspace.id,
+                        (workspace.columns.len() + index) as f32 * metrics.column_step,
+                        0.0,
+                    );
+                }
                 self.anim
                     .set_row_scroll(workspace.id, focal_slot.column as f32 * metrics.column_step);
                 self.anim
@@ -441,6 +472,13 @@ impl Renderer {
             |output| snapshot.outputs.contains_key(output),
             |workspace| snapshot.workspace(workspace).is_some(),
         );
+        self.anim.retain_slots(|window| {
+            snapshot
+                .outputs
+                .values()
+                .flat_map(|output| output.workspaces.iter())
+                .any(|workspace| workspace.windows().any(|w| w.id == window))
+        });
         self.anim.tick(Timing::from_config(&config.animation))
     }
 
@@ -692,6 +730,8 @@ impl Renderer {
             clear_damage(&mut pixmap, previous);
         }
         self.render_surface = Some(surface.id);
+        self.drag_source = drag.map(|drag| drag.window_id);
+        self.drag_target_workspace = drag.and_then(|drag| drag.target_workspace);
         let mut zones = Vec::new();
         let mut damage = None;
 
@@ -1220,6 +1260,9 @@ impl Renderer {
                 width: canvas.width,
                 height: workspace_step,
             };
+            if self.drag_source.is_some() && self.drag_target_workspace == Some(workspace.id) {
+                self.draw_drop_row_highlight(pixmap, clamp_rect(row, canvas), config);
+            }
             zones.push(HitZone {
                 rect: clamp_rect(row, canvas),
                 target: HitTarget::Workspace {
@@ -1290,9 +1333,13 @@ impl Renderer {
         }
 
         for (column, windows) in workspace.columns.values().enumerate() {
-            let center_x = start_x + column as f32 * metrics.column_step;
             for (stack_row, window) in windows.values().enumerate() {
-                let center_y = row_y + stack_row as f32 * metrics.stack_step;
+                let (slot_x, slot_y) = self.anim.window_slot(window.id).unwrap_or((
+                    column as f32 * metrics.column_step,
+                    stack_row as f32 * metrics.stack_step,
+                ));
+                let center_x = start_x + slot_x;
+                let center_y = row_y + slot_y;
                 self.draw_canvas_window(
                     pixmap,
                     workspace,
@@ -1311,12 +1358,16 @@ impl Renderer {
 
         let floating_start = workspace.columns.len();
         for (index, window) in workspace.floating.iter().enumerate() {
+            let slot_x = self.anim.window_slot(window.id).map_or(
+                (floating_start + index) as f32 * metrics.column_step,
+                |slot| slot.0,
+            );
             self.draw_canvas_window(
                 pixmap,
                 workspace,
                 window,
                 canvas,
-                start_x + (floating_start + index) as f32 * metrics.column_step,
+                start_x + slot_x,
                 row_y,
                 base_alpha,
                 selected_window,
@@ -1360,7 +1411,14 @@ impl Renderer {
         if window.floating {
             self.draw_floating_backing(pixmap, rect, config, alpha);
         }
-        self.draw_window_icon(pixmap, rect, window, config, focus, alpha);
+        if self.drag_source == Some(window.id) {
+            // The dragged window's slot is where a release would put it. It
+            // stays on screen, dimmed and outlined, so the gap reads as "this
+            // is the result" while the ghost follows the pointer.
+            self.draw_drag_placeholder(pixmap, rect, window, config, alpha);
+        } else {
+            self.draw_window_icon(pixmap, rect, window, config, focus, alpha);
+        }
         if let Some(hit_rect) = visible_hit_rect(rect, canvas) {
             zones.push(HitZone {
                 rect: hit_rect,
@@ -1423,6 +1481,59 @@ impl Renderer {
                 color,
             );
         }
+    }
+
+    fn draw_drop_row_highlight(&mut self, pixmap: &mut Pixmap, row: Rect, config: &Config) {
+        let mut fill = config.style.selection_border.get();
+        fill.set_alpha(fill.alpha() * 0.14);
+        let mut line = config.style.selection_border.get();
+        line.set_alpha(line.alpha() * 0.55);
+        let (x, y, w, h) = (row.x + 2.0, row.y + 2.0, row.width - 4.0, row.height - 4.0);
+        fill_rounded_rect(
+            pixmap,
+            x,
+            y,
+            w,
+            h,
+            config.style.radius,
+            fill,
+            self.render_scale,
+        );
+        stroke_rounded_rect(
+            pixmap,
+            x + 0.5,
+            y + 0.5,
+            w - 1.0,
+            h - 1.0,
+            config.style.radius,
+            line,
+            1.0,
+            self.render_scale,
+        );
+    }
+
+    fn draw_drag_placeholder(
+        &mut self,
+        pixmap: &mut Pixmap,
+        rect: Rect,
+        window: &WindowModel,
+        config: &Config,
+        alpha: f32,
+    ) {
+        let mut outline = config.style.selection_border.get();
+        outline.set_alpha(outline.alpha() * alpha);
+        stroke_rounded_rect(
+            pixmap,
+            rect.x - 3.5,
+            rect.y - 3.5,
+            rect.width + 7.0,
+            rect.height + 7.0,
+            config.style.radius,
+            outline,
+            1.5,
+            self.render_scale,
+        );
+        self.draw_window_icon(pixmap, rect, window, config, 0.0, alpha * 0.32);
     }
 
     fn draw_bar_workspace_background(
@@ -1682,6 +1793,19 @@ impl Renderer {
             y: None,
         };
         self.draw_window_icon(pixmap, rect, &ghost_window, config, 0.0, 1.0);
+        if drag.invalid {
+            stroke_rounded_rect(
+                pixmap,
+                rect.x - 5.0,
+                rect.y - 5.0,
+                rect.width + 10.0,
+                rect.height + 10.0,
+                config.style.radius,
+                config.style.urgent.get(),
+                2.0,
+                self.render_scale,
+            );
+        }
         Some(Rect {
             x: rect.x - 5.0,
             y: rect.y - 5.0,
@@ -1795,7 +1919,7 @@ mod tests {
         assert!(!renderer.panel_grab_hit(1, 5.0, 50.0, 4.0));
     }
     use crate::config::PopupConfig;
-    use crate::model::OutputModel;
+    use crate::model::{OutputModel, WorkspaceModel};
     use std::collections::BTreeMap;
 
     fn snapshot() -> Snapshot {
@@ -1998,6 +2122,218 @@ mod tests {
 
         assert!(renderer.surfaces.is_empty());
         assert!(renderer.hit_zones.is_empty());
+    }
+
+    fn drag_window(id: u64, workspace_id: u64) -> WindowModel {
+        WindowModel {
+            id,
+            workspace_id,
+            app_id: format!("app-{id}"),
+            title: String::new(),
+            focused: false,
+            urgent: false,
+            floating: false,
+            column: None,
+            tile_width: 400.0,
+            tile_height: 300.0,
+            x: None,
+            y: None,
+        }
+    }
+
+    /// One output, one workspace holding `ids` left to right.
+    fn row_snapshot(ids: &[u64]) -> Snapshot {
+        let columns = ids
+            .iter()
+            .enumerate()
+            .map(|(index, id)| (index + 1, BTreeMap::from([(1, drag_window(*id, 1))])))
+            .collect();
+        Snapshot {
+            outputs: BTreeMap::from([(
+                "eDP-1".into(),
+                OutputModel {
+                    name: "eDP-1".into(),
+                    x: 0,
+                    y: 0,
+                    width: 1600,
+                    height: 900,
+                    workspaces: vec![WorkspaceModel {
+                        id: 1,
+                        index: 1,
+                        name: None,
+                        active: true,
+                        focused: true,
+                        urgent: false,
+                        active_window: ids.first().copied(),
+                        columns,
+                        floating: Vec::new(),
+                    }],
+                },
+            )]),
+            generation: 1,
+            ..Snapshot::default()
+        }
+    }
+
+    fn popup_surface() -> SurfaceInfo {
+        SurfaceInfo {
+            id: 9,
+            kind: SurfaceKind::Popup,
+            output: "eDP-1".into(),
+            global_x: 0.0,
+            global_y: 0.0,
+            width: 1600,
+            height: 900,
+            configured: true,
+            frame_ready: true,
+            needs_full_redraw: true,
+            scale_factor: 1,
+        }
+    }
+
+    fn still_config() -> Config {
+        let mut config = Config::default();
+        config.animation.enabled = false;
+        config
+    }
+
+    fn settle(renderer: &mut Renderer, snapshot: &Snapshot, config: &Config) {
+        let open = ["eDP-1".to_string()].into_iter().collect();
+        for _ in 0..3 {
+            renderer.update_animations(snapshot, config, None, &open);
+        }
+    }
+
+    fn window_rect(renderer: &Renderer, window_id: u64) -> Rect {
+        renderer
+            .hit_zones(9)
+            .iter()
+            .find_map(|zone| match zone.target {
+                HitTarget::Window {
+                    window_id: id,
+                    rect,
+                    ..
+                } if id == window_id => Some(rect),
+                _ => None,
+            })
+            .expect("window has a hit zone")
+    }
+
+    fn drag_of(window_id: u64) -> DragVisual {
+        DragVisual {
+            window_id,
+            app_id: format!("app-{window_id}"),
+            global_x: 800.0,
+            global_y: 450.0,
+            target_workspace: Some(1),
+            invalid: false,
+        }
+    }
+
+    #[test]
+    fn the_dragged_window_keeps_a_hit_zone_and_is_drawn_as_a_placeholder() {
+        let config = still_config();
+        let snapshot = row_snapshot(&[1, 2, 3]);
+        let surface = popup_surface();
+
+        let mut plain = Renderer::new();
+        settle(&mut plain, &snapshot, &config);
+        let plain_pixels = plain
+            .render(&surface, &snapshot, &config, None, None)
+            .unwrap()
+            .pixels
+            .to_vec();
+
+        let mut dragging = Renderer::new();
+        settle(&mut dragging, &snapshot, &config);
+        let drag = drag_of(2);
+        let dragged_pixels = dragging
+            .render(&surface, &snapshot, &config, Some(&drag), None)
+            .unwrap()
+            .pixels
+            .to_vec();
+
+        // The release lands on the pointer, which the placeholder sits under:
+        // it must stay hittable or the preview could not hold its gap.
+        let slot = window_rect(&dragging, 2);
+        let unmoved = window_rect(&plain, 2);
+        assert_eq!(
+            (slot.x, slot.y),
+            (unmoved.x, unmoved.y),
+            "the slot does not move"
+        );
+        assert_ne!(plain_pixels, dragged_pixels, "drag draws something");
+
+        let width = surface.width as usize;
+        let slot_pixels = |pixels: &[u8]| -> Vec<u8> {
+            let (x0, x1) = (slot.x as usize, (slot.x + slot.width) as usize);
+            let (y0, y1) = (slot.y as usize, (slot.y + slot.height) as usize);
+            (y0..y1)
+                .flat_map(|y| pixels[(y * width + x0) * 4..(y * width + x1) * 4].to_vec())
+                .collect()
+        };
+        assert_ne!(
+            slot_pixels(&plain_pixels),
+            slot_pixels(&dragged_pixels),
+            "the slot is dimmed, not left as the ordinary icon"
+        );
+    }
+
+    #[test]
+    fn a_layout_change_slides_windows_instead_of_jumping() {
+        let config = Config::default();
+        let before = row_snapshot(&[1, 2, 3]);
+        let after = row_snapshot(&[2, 1, 3]);
+        let surface = popup_surface();
+        let open = ["eDP-1".to_string()].into_iter().collect();
+
+        let mut renderer = Renderer::new();
+        let still = still_config();
+        settle(&mut renderer, &before, &still);
+        renderer.render(&surface, &before, &still, None, None);
+        let start = window_rect(&renderer, 1).x;
+
+        // Animations on: window 1 moves one column right, window 2 left.
+        renderer.update_animations(&after, &config, None, &open);
+        std::thread::sleep(std::time::Duration::from_millis(12));
+        let moving = renderer.update_animations(&after, &config, None, &open);
+        assert!(moving, "a re-ordered row asks for frames");
+        renderer.render(&surface, &after, &config, None, None);
+        let mid = window_rect(&renderer, 1).x;
+
+        let target = IconMetrics::new(&config).column_step;
+        assert!(
+            mid > start && mid < start + target + 0.5,
+            "mid-slide x {mid} sits between {start} and the new slot"
+        );
+    }
+
+    #[test]
+    fn the_ghost_and_the_destination_row_show_where_a_release_lands() {
+        let config = still_config();
+        let snapshot = row_snapshot(&[1, 2, 3]);
+        let surface = popup_surface();
+
+        let render_with = |drag: DragVisual| {
+            let mut renderer = Renderer::new();
+            settle(&mut renderer, &snapshot, &config);
+            renderer
+                .render(&surface, &snapshot, &config, Some(&drag), None)
+                .unwrap()
+                .pixels
+                .to_vec()
+        };
+        let valid = render_with(drag_of(2));
+        let invalid = render_with(DragVisual {
+            invalid: true,
+            ..drag_of(2)
+        });
+        let elsewhere = render_with(DragVisual {
+            target_workspace: None,
+            ..drag_of(2)
+        });
+        assert_ne!(valid, invalid, "an invalid target marks the ghost");
+        assert_ne!(valid, elsewhere, "the destination row is highlighted");
     }
 
     /// Truncation must still produce the longest prefix that fits, and must

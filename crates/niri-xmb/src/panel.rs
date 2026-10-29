@@ -229,6 +229,7 @@ mod tests {
             current_x: 400.0,
             current_y: 400.0,
             dragging: true,
+            preview: None,
         }
     }
 
