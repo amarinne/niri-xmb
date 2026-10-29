@@ -13,3 +13,4 @@ pub mod preview;
 pub mod render;
 pub mod surface;
 pub mod text;
+pub mod wire;

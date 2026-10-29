@@ -1,7 +1,7 @@
 use niri_ipc::{Output, Window, WindowLayout, Workspace};
 use std::collections::{BTreeMap, HashMap};
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Snapshot {
     pub outputs: BTreeMap<String, OutputModel>,
     pub focused_window: Option<u64>,
@@ -39,7 +39,7 @@ impl Snapshot {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct OutputModel {
     pub name: String,
     pub x: i32,
@@ -49,7 +49,7 @@ pub struct OutputModel {
     pub workspaces: Vec<WorkspaceModel>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct WorkspaceModel {
     pub id: u64,
     pub index: u8,
@@ -139,7 +139,7 @@ impl WorkspaceModel {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct WindowModel {
     pub id: u64,
     pub workspace_id: u64,
