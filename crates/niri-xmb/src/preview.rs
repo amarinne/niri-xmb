@@ -7,11 +7,12 @@
 //! hover emphasis, and selection emphasis.
 
 use crate::config::Config;
-use crate::model::{OutputModel, Snapshot, WindowModel, WorkspaceModel};
-use crate::render::{HitTarget, Renderer, SelectionVisual};
+use crate::model::Snapshot;
+use crate::render::{HitTarget, Rect, Renderer, SelectionVisual};
 use crate::surface::{SurfaceInfo, SurfaceKind};
+use crate::wire::SnapshotJson;
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 /// Which window the preview parks on the focal column.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,16 +50,30 @@ pub struct PreviewFrame {
     pub zones: Vec<PreviewZone>,
 }
 
+/// Topmost zone under a point in preview-bitmap coordinates.
+///
+/// Zones use half-open bounds: the left and top edges belong to the zone, the
+/// right and bottom edges belong to the next one.
+fn target_at(zones: &[PreviewZone], x: f32, y: f32) -> Option<&PreviewTarget> {
+    zones
+        .iter()
+        .rev()
+        .find(|zone| {
+            Rect {
+                x: zone.x,
+                y: zone.y,
+                width: zone.width,
+                height: zone.height,
+            }
+            .contains(f64::from(x), f64::from(y))
+        })
+        .map(|zone| &zone.target)
+}
+
 impl PreviewFrame {
     /// Topmost zone under a point in preview-bitmap coordinates.
     pub fn target_at(&self, x: f32, y: f32) -> Option<&PreviewTarget> {
-        self.zones
-            .iter()
-            .rev()
-            .find(|zone| {
-                x >= zone.x && y >= zone.y && x < zone.x + zone.width && y < zone.y + zone.height
-            })
-            .map(|zone| &zone.target)
+        target_at(&self.zones, x, y)
     }
 }
 
@@ -120,13 +135,7 @@ impl PopupPreview {
     }
 
     fn target_at(&self, x: f32, y: f32) -> Option<&PreviewTarget> {
-        self.zones
-            .iter()
-            .rev()
-            .find(|zone| {
-                x >= zone.x && y >= zone.y && x < zone.x + zone.width && y < zone.y + zone.height
-            })
-            .map(|zone| &zone.target)
+        target_at(&self.zones, x, y)
     }
 
     /// Render the popup exactly as the daemon would for the current snapshot
@@ -291,69 +300,9 @@ impl PopupPreview {
 
 /// Build a snapshot from the daemon's `snapshot` JSON response.
 pub fn snapshot_from_json(value: &Value) -> Option<Snapshot> {
-    let outputs = value["outputs"].as_array()?;
-    let mut snapshot = Snapshot {
-        outputs: BTreeMap::new(),
-        focused_window: value["focused_window"].as_u64(),
-        overview_open: false,
-        generation: value["generation"].as_u64().unwrap_or(0),
-        content_revision: value["content_revision"].as_u64().unwrap_or(0),
-    };
-    for output in outputs {
-        let name = output["name"].as_str()?.to_string();
-        let mut model = OutputModel {
-            name: name.clone(),
-            x: output["x"].as_i64().unwrap_or(0) as i32,
-            y: output["y"].as_i64().unwrap_or(0) as i32,
-            width: output["width"].as_i64().unwrap_or(0) as i32,
-            height: output["height"].as_i64().unwrap_or(0) as i32,
-            workspaces: Vec::new(),
-        };
-        for workspace in output["workspaces"].as_array().into_iter().flatten() {
-            let id = workspace["id"].as_u64()?;
-            let mut model_workspace = WorkspaceModel {
-                id,
-                index: workspace["index"].as_u64().unwrap_or(0) as u8,
-                name: workspace["name"].as_str().map(str::to_string),
-                active: workspace["active"].as_bool().unwrap_or(false),
-                focused: workspace["focused"].as_bool().unwrap_or(false),
-                urgent: workspace["urgent"].as_bool().unwrap_or(false),
-                active_window: workspace["active_window"].as_u64(),
-                columns: BTreeMap::new(),
-                floating: Vec::new(),
-            };
-            for entry in workspace["windows"].as_array().into_iter().flatten() {
-                let window = WindowModel {
-                    id: entry["id"].as_u64()?,
-                    workspace_id: entry["workspace_id"].as_u64().unwrap_or(id),
-                    app_id: entry["app_id"].as_str().unwrap_or("").to_string(),
-                    title: entry["title"].as_str().unwrap_or("").to_string(),
-                    focused: entry["focused"].as_bool().unwrap_or(false),
-                    urgent: entry["urgent"].as_bool().unwrap_or(false),
-                    floating: entry["floating"].as_bool().unwrap_or(false),
-                    column: entry["column"].as_u64().map(|value| value as usize),
-                    tile_width: entry["tile_width"].as_f64().unwrap_or(0.0),
-                    tile_height: entry["tile_height"].as_f64().unwrap_or(0.0),
-                    x: entry["x"].as_f64(),
-                    y: entry["y"].as_f64(),
-                };
-                if window.floating {
-                    model_workspace.floating.push(window);
-                } else {
-                    let column = window.column.unwrap_or(0);
-                    let row = entry["row"].as_u64().unwrap_or(0) as usize;
-                    model_workspace
-                        .columns
-                        .entry(column)
-                        .or_default()
-                        .insert(row, window);
-                }
-            }
-            model.workspaces.push(model_workspace);
-        }
-        snapshot.outputs.insert(name, model);
-    }
-    Some(snapshot)
+    serde_json::from_value::<SnapshotJson>(value.clone())
+        .ok()
+        .map(|snapshot| snapshot.to_snapshot())
 }
 
 impl PreviewSelection {
@@ -413,7 +362,9 @@ impl PreviewSelection {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::{OutputModel, WindowModel, WorkspaceModel};
     use serde_json::json;
+    use std::collections::BTreeMap;
 
     fn snapshot() -> Snapshot {
         let mut outputs = BTreeMap::new();
@@ -749,5 +700,95 @@ mod tests {
             ),
             Some(PreviewTarget::Window { window_id: 7, .. })
         ));
+    }
+}
+
+#[cfg(test)]
+mod target_at_tests {
+    use super::*;
+
+    fn zones() -> Vec<PreviewZone> {
+        vec![
+            PreviewZone {
+                x: 0.0,
+                y: 0.0,
+                width: 10.0,
+                height: 10.0,
+                target: PreviewTarget::Panel,
+            },
+            PreviewZone {
+                x: 5.0,
+                y: 5.0,
+                width: 10.0,
+                height: 10.0,
+                target: PreviewTarget::Workspace { workspace_id: 3 },
+            },
+            PreviewZone {
+                x: 20.0,
+                y: 20.0,
+                width: 5.0,
+                height: 5.0,
+                target: PreviewTarget::Window {
+                    workspace_id: 3,
+                    window_id: 7,
+                },
+            },
+        ]
+    }
+
+    /// Zone bounds are half-open: left/top edges hit, right/bottom edges miss.
+    /// Both entry points must agree because they share one helper.
+    #[test]
+    fn target_at_uses_half_open_zone_bounds() {
+        let frame = PreviewFrame {
+            width: 40,
+            height: 40,
+            rgba: Vec::new(),
+            zones: zones(),
+        };
+        let mut preview = PopupPreview::new();
+        preview.zones = zones();
+
+        let boundary = [
+            (0.0, 0.0, Some(PreviewTarget::Panel)),
+            (9.999, 4.999, Some(PreviewTarget::Panel)),
+            (10.0, 2.0, None),
+            (2.0, 10.0, None),
+            (-0.001, 5.0, None),
+            (5.0, -0.001, None),
+            (5.0, 5.0, Some(PreviewTarget::Workspace { workspace_id: 3 })),
+            (
+                20.0,
+                20.0,
+                Some(PreviewTarget::Window {
+                    workspace_id: 3,
+                    window_id: 7,
+                }),
+            ),
+            (
+                24.999,
+                24.999,
+                Some(PreviewTarget::Window {
+                    workspace_id: 3,
+                    window_id: 7,
+                }),
+            ),
+            (25.0, 22.0, None),
+            (22.0, 25.0, None),
+        ];
+
+        for (x, y, expected) in boundary {
+            assert_eq!(frame.target_at(x, y), expected.as_ref(), "frame at {x},{y}");
+            assert_eq!(
+                preview.target_at(x, y),
+                expected.as_ref(),
+                "preview at {x},{y}"
+            );
+            assert_eq!(
+                frame.target_at(x, y),
+                preview.target_at(x, y),
+                "entry points disagree at {x},{y}"
+            );
+        }
     }
 }

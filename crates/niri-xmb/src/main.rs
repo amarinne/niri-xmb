@@ -30,7 +30,7 @@ use model::Snapshot;
 use niri::{NiriCommand, NiriHealth, NiriRequest, spawn as spawn_niri};
 use niri_ipc::socket::Socket;
 use niri_ipc::{Request, Response};
-use niri_xmb::{config, model, render};
+use niri_xmb::{config, model, render, wire};
 use panel::PanelState;
 use render::{DragVisual, HitTarget, Renderer};
 use selection::{
