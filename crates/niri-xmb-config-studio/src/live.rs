@@ -426,7 +426,7 @@ pub(super) fn axes_list(ui: &mut Ui, view: &GamepadLiveView) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Template;
+    use crate::controller::Template;
 
     #[test]
     fn live_gamepad_view_aggregates_devices_and_dpad_hats() {

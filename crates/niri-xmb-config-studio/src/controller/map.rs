@@ -1,0 +1,701 @@
+//! Controller map body, stage header, paddle strip and diagnostics.
+
+use super::artwork::DpadVectorArtwork;
+use super::hotspots::{Hotspot, HotspotShape, Template, control_hint};
+use crate::bindings::BUTTONS;
+use crate::live::{GamepadLiveView, LiveState, axes_list};
+use crate::model::{binding_path, get_path};
+use crate::{ACCENT, BORDER, FIELD_BG, OK, StudioApp, TEXT, TEXT_DIM, TEXT_MUTED, metric_chip};
+use eframe::egui;
+use egui::{
+    Align2, Color32, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, TextureHandle, Ui,
+    Vec2,
+};
+use serde_json::Value;
+
+fn diagnostics_label(ui: &mut Ui, text: &str) {
+    ui.label(RichText::new(text).size(10.0).strong().color(TEXT_MUTED));
+    ui.add_space(4.0);
+}
+
+fn button_cell(ui: &mut Ui, label: &str, pressed: bool) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(86.0, 36.0), Sense::hover());
+    let fill = if pressed {
+        Color32::from_rgba_unmultiplied(116, 162, 255, 70)
+    } else {
+        FIELD_BG
+    };
+    ui.painter().rect_filled(rect, 5.0, fill);
+    ui.painter().rect_stroke(
+        rect,
+        5.0,
+        Stroke::new(1.0_f32, if pressed { ACCENT } else { BORDER }),
+        StrokeKind::Inside,
+    );
+    ui.painter().text(
+        rect.min + Vec2::new(6.0, 4.0),
+        Align2::LEFT_TOP,
+        label,
+        FontId::proportional(8.5),
+        if pressed { TEXT } else { TEXT_MUTED },
+    );
+    ui.painter().text(
+        rect.min + Vec2::new(6.0, 18.0),
+        Align2::LEFT_TOP,
+        if pressed { "1.00" } else { "0.00" },
+        FontId::monospace(10.0),
+        if pressed { Color32::WHITE } else { TEXT_DIM },
+    );
+}
+
+fn stick_reticle(ui: &mut Ui, title: &str, x_label: &str, x: f32, y_label: &str, y: f32) {
+    ui.vertical(|ui| {
+        diagnostics_label(ui, title);
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                for (label, value) in [(x_label, x), (y_label, y)] {
+                    ui.label(RichText::new(label).monospace().size(8.5).color(TEXT_DIM));
+                    ui.label(
+                        RichText::new(format!("{value:.5}"))
+                            .monospace()
+                            .size(10.5)
+                            .color(TEXT),
+                    );
+                    ui.add_space(4.0);
+                }
+            });
+            ui.add_space(8.0);
+            let size = 108.0;
+            let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+            let center = rect.center();
+            let radius = size / 2.0 - 2.0;
+            ui.painter()
+                .circle_stroke(center, radius, Stroke::new(1.0_f32, BORDER));
+            ui.painter().line_segment(
+                [
+                    Pos2::new(center.x - radius, center.y),
+                    Pos2::new(center.x + radius, center.y),
+                ],
+                Stroke::new(1.0_f32, BORDER),
+            );
+            ui.painter().line_segment(
+                [
+                    Pos2::new(center.x, center.y - radius),
+                    Pos2::new(center.x, center.y + radius),
+                ],
+                Stroke::new(1.0_f32, BORDER),
+            );
+            let dot = Pos2::new(
+                center.x + x.clamp(-1.0, 1.0) * radius,
+                center.y + y.clamp(-1.0, 1.0) * radius,
+            );
+            ui.painter().circle_filled(dot, 4.0, ACCENT);
+            ui.painter()
+                .circle_stroke(dot, 4.0, Stroke::new(1.0_f32, Color32::WHITE));
+        });
+    });
+}
+
+impl StudioApp {
+    pub(super) fn controller_paddles_strip(&mut self, ui: &mut Ui, live: &GamepadLiveView) {
+        let btn_width = 68.0_f32;
+        let btn_height = 22.0_f32;
+        let spacing = 8.0_f32;
+        let total_width = 4.0 * btn_width + 3.0 * spacing;
+        let pad = ((ui.available_width() - total_width) * 0.5).max(0.0);
+
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = spacing;
+            if pad > 0.0 {
+                ui.add_space(pad);
+            }
+            for (name, code) in [
+                ("Paddle 1", "BTN_TRIGGER_HAPPY1"),
+                ("Paddle 2", "BTN_TRIGGER_HAPPY2"),
+                ("Paddle 3", "BTN_TRIGGER_HAPPY3"),
+                ("Paddle 4", "BTN_TRIGGER_HAPPY4"),
+            ] {
+                let is_pressed = live.button(code);
+                let is_selected = self.selected == name;
+                let (rect, resp) =
+                    ui.allocate_exact_size(Vec2::new(btn_width, btn_height), Sense::click());
+                let fill = if is_pressed {
+                    Color32::from_rgba_unmultiplied(116, 162, 255, 120)
+                } else if is_selected {
+                    Color32::from_rgba_unmultiplied(116, 162, 255, 45)
+                } else if resp.hovered() {
+                    Color32::from_rgba_unmultiplied(116, 162, 255, 20)
+                } else {
+                    FIELD_BG
+                };
+                let stroke = if is_pressed {
+                    Stroke::new(1.8_f32, Color32::WHITE)
+                } else if is_selected {
+                    Stroke::new(1.5_f32, ACCENT)
+                } else if resp.hovered() {
+                    Stroke::new(1.0_f32, Color32::from_rgb(220, 230, 245))
+                } else {
+                    Stroke::new(1.0_f32, BORDER)
+                };
+                ui.painter().rect_filled(rect, 4.0, fill);
+                ui.painter()
+                    .rect_stroke(rect, 4.0, stroke, StrokeKind::Inside);
+                let text_color = if is_pressed {
+                    Color32::WHITE
+                } else if is_selected {
+                    ACCENT
+                } else {
+                    TEXT_MUTED
+                };
+                ui.painter().text(
+                    rect.center(),
+                    Align2::CENTER_CENTER,
+                    name,
+                    FontId::proportional(9.5),
+                    text_color,
+                );
+                if resp.clicked() {
+                    self.selected = name;
+                }
+            }
+        });
+    }
+
+    pub(super) fn controller_map_body(
+        &mut self,
+        ui: &mut Ui,
+        live: &GamepadLiveView,
+    ) -> Option<Rect> {
+        let template = self.template;
+        let width = ui.available_width().min(560.0);
+        let height = (width * 0.72).clamp(220.0, 340.0);
+        let (box_rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+        if let Some(backdrop) = template.backdrop() {
+            ui.painter().rect_filled(box_rect, 10.0, backdrop);
+            ui.painter().rect_stroke(
+                box_rect,
+                10.0,
+                Stroke::new(1.0_f32, BORDER),
+                StrokeKind::Inside,
+            );
+        }
+        let image_size = if width * template.aspect() <= height {
+            Vec2::new(width, width * template.aspect())
+        } else {
+            Vec2::new(height / template.aspect(), height)
+        };
+        let rect = Rect::from_center_size(box_rect.center(), image_size);
+        let texture_id = match template {
+            Template::Xbox => self.xbox_texture.as_ref(),
+            Template::Ds4 => self.ds4_texture.as_ref(),
+        }
+        .map(TextureHandle::id);
+        if let Some(texture_id) = texture_id {
+            ui.painter().image(
+                texture_id,
+                rect,
+                Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        }
+        let mut selected_rect = None;
+        for hotspot in template.hotspots() {
+            let center = Pos2::new(
+                rect.min.x + hotspot.x * rect.width(),
+                rect.min.y + hotspot.y * rect.height(),
+            );
+            let hit = Rect::from_center_size(
+                center,
+                Vec2::new(hotspot.w * rect.width(), hotspot.h * rect.width()),
+            );
+            let interact_rect = if hotspot.label {
+                let well_radius = rect.height() * (37.5 / 403.0);
+                hit.union(Rect::from_min_max(
+                    Pos2::new(center.x - 30.0, center.y + well_radius),
+                    Pos2::new(center.x + 30.0, center.y + well_radius + 20.0),
+                ))
+            } else {
+                hit
+            };
+            let selected = self.selected == hotspot.control;
+            if selected {
+                selected_rect = Some(hit);
+            }
+            let response = ui.interact(
+                interact_rect,
+                ui.id().with(("hotspot", template.label(), hotspot.control)),
+                Sense::click(),
+            );
+            let is_pressed = self.hotspot_pressed(hotspot, live);
+            let (shape_fill, shape_stroke) = match (is_pressed, selected, response.hovered()) {
+                (true, true, _) => (
+                    Color32::from_rgba_unmultiplied(116, 162, 255, 120),
+                    Stroke::new(2.5_f32, Color32::WHITE),
+                ),
+                (true, false, _) => (
+                    Color32::from_rgba_unmultiplied(116, 162, 255, 90),
+                    Stroke::new(2.0_f32, Color32::WHITE),
+                ),
+                (false, true, _) => (
+                    Color32::from_rgba_unmultiplied(116, 162, 255, 45),
+                    Stroke::new(2.0_f32, ACCENT),
+                ),
+                (false, false, true) => (
+                    Color32::from_rgba_unmultiplied(116, 162, 255, 25),
+                    Stroke::new(1.5_f32, Color32::from_rgb(220, 230, 245)),
+                ),
+                (false, false, false) => (
+                    Color32::TRANSPARENT,
+                    Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(116, 162, 255, 110)),
+                ),
+            };
+
+            match hotspot.shape {
+                HotspotShape::Circle => {
+                    let r = (hotspot.w * rect.width()).min(hotspot.h * rect.width()) / 2.0;
+                    if shape_fill != Color32::TRANSPARENT {
+                        ui.painter().circle_filled(center, r, shape_fill);
+                    }
+                    ui.painter().circle_stroke(center, r, shape_stroke);
+                    let is_stick = matches!(hotspot.control, "L STICK" | "R STICK" | "L3" | "R3");
+                    if is_stick {
+                        let cross_stroke = Stroke::new(
+                            1.0_f32,
+                            Color32::from_rgba_unmultiplied(116, 162, 255, 45),
+                        );
+                        ui.painter().line_segment(
+                            [
+                                Pos2::new(center.x - r * 0.75, center.y),
+                                Pos2::new(center.x + r * 0.75, center.y),
+                            ],
+                            cross_stroke,
+                        );
+                        ui.painter().line_segment(
+                            [
+                                Pos2::new(center.x, center.y - r * 0.75),
+                                Pos2::new(center.x, center.y + r * 0.75),
+                            ],
+                            cross_stroke,
+                        );
+                        let is_left = matches!(hotspot.control, "L STICK" | "L3");
+                        let (sx, sy) = live.stick(is_left);
+                        let puck_radius = (r * 0.32).clamp(3.5, 7.0);
+                        let max_travel = (r - puck_radius - 1.0).max(1.0);
+                        let puck_pos = Pos2::new(
+                            center.x + sx.clamp(-1.0, 1.0) * max_travel,
+                            center.y + sy.clamp(-1.0, 1.0) * max_travel,
+                        );
+                        let puck_color = if is_pressed {
+                            Color32::WHITE
+                        } else if sx.abs() > 0.05 || sy.abs() > 0.05 {
+                            ACCENT
+                        } else {
+                            Color32::from_rgba_unmultiplied(116, 162, 255, 140)
+                        };
+                        ui.painter()
+                            .circle_filled(puck_pos, puck_radius, puck_color);
+                        ui.painter().circle_stroke(
+                            puck_pos,
+                            puck_radius,
+                            Stroke::new(1.0_f32, Color32::WHITE),
+                        );
+                    }
+                }
+                HotspotShape::Rect { corner_radius } => {
+                    let is_trigger = matches!(hotspot.control, "LT" | "RT" | "L2" | "R2");
+                    let trigger_val = if is_trigger {
+                        match hotspot.control {
+                            "LT" | "L2" => live.trigger("ABS_Z", "BTN_TL2"),
+                            "RT" | "R2" => live.trigger("ABS_RZ", "BTN_TR2"),
+                            _ => 0.0,
+                        }
+                    } else {
+                        0.0
+                    };
+                    let rect_radius: egui::CornerRadius = if is_trigger {
+                        let top_r = (hit.width() * 0.5).round().clamp(6.0, 16.0) as u8;
+                        let bot_r = (hit.width() * 0.26).round().clamp(4.0, 10.0) as u8;
+                        egui::CornerRadius {
+                            nw: top_r,
+                            ne: top_r,
+                            sw: bot_r,
+                            se: bot_r,
+                        }
+                    } else {
+                        (corner_radius as u8).into()
+                    };
+                    if shape_fill != Color32::TRANSPARENT {
+                        ui.painter().rect_filled(hit, rect_radius, shape_fill);
+                    }
+                    if is_trigger && trigger_val > 0.01 {
+                        let fill_h = hit.height() * trigger_val.clamp(0.0, 1.0);
+                        let fill_rect =
+                            Rect::from_min_max(Pos2::new(hit.min.x, hit.max.y - fill_h), hit.max);
+                        let fill_radius = if trigger_val >= 0.88 {
+                            rect_radius
+                        } else {
+                            let bot_r = (hit.width() * 0.26).round().clamp(4.0, 10.0) as u8;
+                            egui::CornerRadius {
+                                nw: 0,
+                                ne: 0,
+                                sw: bot_r,
+                                se: bot_r,
+                            }
+                        };
+                        ui.painter().rect_filled(
+                            fill_rect,
+                            fill_radius,
+                            Color32::from_rgba_unmultiplied(116, 162, 255, 160),
+                        );
+                    }
+                    ui.painter()
+                        .rect_stroke(hit, rect_radius, shape_stroke, StrokeKind::Inside);
+                    if is_trigger && trigger_val > 0.01 {
+                        let pct_str = format!("{:.0}%", trigger_val * 100.0);
+                        let font_id = FontId::monospace((hit.height() * 0.26).clamp(9.0, 11.0));
+                        let galley = ui
+                            .painter()
+                            .layout_no_wrap(pct_str, font_id, Color32::WHITE);
+                        let pill_rect = Rect::from_min_size(
+                            Pos2::new(hit.max.x + 5.0, hit.center().y - galley.size().y * 0.5),
+                            galley.size(),
+                        )
+                        .expand2(Vec2::new(3.0, 1.5));
+                        ui.painter().rect_filled(
+                            pill_rect,
+                            3.0,
+                            Color32::from_rgba_unmultiplied(16, 20, 26, 210),
+                        );
+                        ui.painter().rect_stroke(
+                            pill_rect,
+                            3.0,
+                            Stroke::new(
+                                1.0_f32,
+                                Color32::from_rgba_unmultiplied(116, 162, 255, 120),
+                            ),
+                            StrokeKind::Inside,
+                        );
+                        ui.painter().galley(
+                            Pos2::new(hit.max.x + 5.0, hit.center().y - galley.size().y * 0.5),
+                            galley,
+                            Color32::WHITE,
+                        );
+                    }
+                }
+                HotspotShape::DpadUp
+                | HotspotShape::DpadDown
+                | HotspotShape::DpadLeft
+                | HotspotShape::DpadRight => {
+                    if let Some(pts) = Self::dpad_polygon(template, rect, hotspot.shape) {
+                        let scale = rect.width() / 441.0;
+                        let art = DpadVectorArtwork::global();
+                        let fill = if is_pressed {
+                            Color32::from_rgba_unmultiplied(116, 162, 255, 72)
+                        } else if selected {
+                            Color32::from_rgba_unmultiplied(116, 162, 255, 30)
+                        } else if response.hovered() {
+                            Color32::from_rgba_unmultiplied(116, 162, 255, 20)
+                        } else {
+                            art.fill_color
+                        };
+                        let shape_stroke = if is_pressed {
+                            Stroke::new((1.8 * scale).max(1.5), Color32::WHITE)
+                        } else if selected {
+                            Stroke::new((2.0 * scale).max(1.5), ACCENT)
+                        } else if response.hovered() {
+                            Stroke::new((1.5 * scale).max(1.2), Color32::from_rgb(220, 230, 245))
+                        } else {
+                            Stroke::new((art.stroke_width * scale).max(1.0), art.stroke_color)
+                        };
+                        ui.painter()
+                            .add(egui::Shape::convex_polygon(pts, fill, shape_stroke));
+                    }
+                }
+            }
+
+            if let Some(arrow_pts) = Self::dpad_arrow(template, rect, hotspot.shape) {
+                let arrow_color = if is_pressed {
+                    Color32::WHITE
+                } else if selected {
+                    ACCENT
+                } else if response.hovered() {
+                    Color32::from_rgb(230, 240, 255)
+                } else {
+                    DpadVectorArtwork::global().arrow_color
+                };
+                ui.painter().add(egui::Shape::convex_polygon(
+                    arrow_pts.to_vec(),
+                    arrow_color,
+                    Stroke::NONE,
+                ));
+            } else if hotspot.label {
+                let well_radius = rect.height() * (37.5 / 403.0);
+                let pos = Pos2::new(center.x, center.y + well_radius + 4.0);
+                let stick_font = FontId::monospace((rect.width() * 0.022).clamp(9.0, 11.5));
+                let text_color = if selected {
+                    Color32::WHITE
+                } else {
+                    Color32::from_rgb(193, 215, 238)
+                };
+                let galley = ui.painter().layout_no_wrap(
+                    hotspot.control.to_string(),
+                    stick_font,
+                    text_color,
+                );
+                let text_pos = Pos2::new(center.x - galley.size().x * 0.5, pos.y);
+                let pill_rect =
+                    Rect::from_min_size(text_pos, galley.size()).expand2(Vec2::new(4.0, 2.0));
+                let pill_fill = if selected {
+                    Color32::from_rgba_unmultiplied(28, 38, 54, 230)
+                } else {
+                    Color32::from_rgba_unmultiplied(16, 20, 26, 220)
+                };
+                let pill_stroke = if selected {
+                    Stroke::new(1.5_f32, ACCENT)
+                } else if response.hovered() {
+                    Stroke::new(1.0_f32, Color32::from_rgb(220, 230, 245))
+                } else {
+                    Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(193, 215, 238, 70))
+                };
+                ui.painter().rect_filled(pill_rect, 3.0, pill_fill);
+                ui.painter()
+                    .rect_stroke(pill_rect, 3.0, pill_stroke, StrokeKind::Inside);
+                ui.painter().galley(text_pos, galley, text_color);
+            }
+            if response.clicked() {
+                self.selected = hotspot.control;
+            }
+        }
+        selected_rect
+    }
+
+    pub(super) fn hotspot_pressed(&self, hotspot: &Hotspot, live: &GamepadLiveView) -> bool {
+        hotspot.is_pressed(live)
+    }
+
+    pub(super) fn switch_template(&mut self, template: Template) {
+        if template == self.template {
+            return;
+        }
+        if self.selected.starts_with("Paddle") {
+            self.template = template;
+            return;
+        }
+        let code = self
+            .template
+            .hotspots()
+            .iter()
+            .find(|hotspot| hotspot.control == self.selected)
+            .and_then(|hotspot| hotspot.code);
+        let next = code
+            .and_then(|code| {
+                template
+                    .hotspots()
+                    .iter()
+                    .find(|hotspot| hotspot.code == Some(code))
+            })
+            .map(|hotspot| hotspot.control)
+            .or_else(|| template.counterpart(self.selected))
+            .unwrap_or_else(|| template.default_control());
+        self.template = template;
+        self.selected = next;
+    }
+
+    pub(crate) fn selected_code(&self) -> Option<&'static str> {
+        self.template
+            .hotspots()
+            .iter()
+            .find(|hotspot| hotspot.control == self.selected)
+            .and_then(|hotspot| hotspot.code)
+            .or(match self.selected {
+                "Paddle 1" => Some("BTN_TRIGGER_HAPPY1"),
+                "Paddle 2" => Some("BTN_TRIGGER_HAPPY2"),
+                "Paddle 3" => Some("BTN_TRIGGER_HAPPY3"),
+                "Paddle 4" => Some("BTN_TRIGGER_HAPPY4"),
+                _ => None,
+            })
+    }
+
+    pub(super) fn inspector_body(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("Selected")
+                    .size(11.0)
+                    .strong()
+                    .color(TEXT_MUTED),
+            );
+            let code = self.selected_code();
+            if let Some(code) = code {
+                let map_path = binding_path(&self.context);
+                let is_bound = get_path(&self.model, &map_path)
+                    .and_then(Value::as_object)
+                    .and_then(|map| map.get(code))
+                    .is_some();
+                let (status_text, status_color) = if is_bound {
+                    ("bound", OK)
+                } else {
+                    ("unbound", TEXT_MUTED)
+                };
+                ui.label(
+                    RichText::new(format!("({status_text} in {})", self.context))
+                        .size(10.0)
+                        .color(status_color),
+                );
+            } else {
+                ui.label(RichText::new("(unmapped)").size(10.0).color(TEXT_MUTED));
+            }
+        });
+        ui.add_space(2.0);
+        let code = self.selected_code();
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(self.selected).size(18.0).strong());
+            if let Some(code) = code {
+                ui.label(RichText::new(code).monospace().size(10.5).color(TEXT_MUTED));
+            }
+        });
+        ui.add_space(6.0);
+        if let Some(code) = code {
+            self.binding_editor(ui, code);
+        }
+        if let Some(hint) = control_hint(self.template, self.selected) {
+            ui.add_space(4.0);
+            ui.label(RichText::new(hint).size(11.5).color(TEXT_MUTED));
+        }
+    }
+
+    /// Tester-style live readout: device identity, every button value,
+    /// both stick reticles with raw axis numbers, and the stream rate.
+    /// Fed by pushed gamepad frames; renders identically at any width by
+    /// wrapping button cells and stacking the stick row when narrow.
+    pub(super) fn gamepad_diagnostics_body(
+        &self,
+        ui: &mut Ui,
+        live: &LiveState,
+        view: &GamepadLiveView,
+    ) {
+        diagnostics_label(ui, "Raw I/O & Axis Trace");
+        let is_connected = view.connected > 0;
+        if is_connected && (view.vendor != 0 || view.product != 0) {
+            ui.label(
+                RichText::new(format!(
+                    "Vendor: {:04x}  Product: {:04x}  ·  {}",
+                    view.vendor, view.product, view.device_path
+                ))
+                .monospace()
+                .size(9.5)
+                .color(TEXT_DIM),
+            );
+        } else if is_connected && !view.device_path.is_empty() {
+            ui.label(
+                RichText::new(&view.device_path)
+                    .monospace()
+                    .size(9.5)
+                    .color(TEXT_DIM),
+            );
+        }
+        ui.add_space(6.0);
+        let rate = if live.gamepad_hz > 0.5 {
+            format!("{:.0} Hz", live.gamepad_hz)
+        } else {
+            "idle".to_string()
+        };
+        ui.horizontal_wrapped(|ui| {
+            metric_chip(ui, "MAPPING", &view.preset);
+            metric_chip(ui, "MODE", self.gamepad_mode_name());
+            metric_chip(ui, "DEVICES", view.connected);
+            metric_chip(ui, "STREAM", rate);
+            metric_chip(ui, "FRAMES", live.gamepad_frames);
+        });
+        if !is_connected {
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new("Connect a controller to see live buttons, sticks and triggers.")
+                    .size(11.0)
+                    .color(TEXT_MUTED),
+            );
+            return;
+        }
+        ui.add_space(8.0);
+        ui.separator();
+        ui.add_space(6.0);
+        diagnostics_label(ui, "Buttons");
+        ui.horizontal_wrapped(|ui| {
+            for (code, friendly) in BUTTONS {
+                // D-pad may arrive as hat axes rather than BTN_DPAD_*.
+                let pressed = match *code {
+                    "BTN_DPAD_UP" => view.dpad("up"),
+                    "BTN_DPAD_DOWN" => view.dpad("down"),
+                    "BTN_DPAD_LEFT" => view.dpad("left"),
+                    "BTN_DPAD_RIGHT" => view.dpad("right"),
+                    _ => view.button(code),
+                };
+                let short = friendly.split(" / ").next().unwrap_or(friendly);
+                button_cell(ui, short, pressed);
+            }
+        });
+        ui.add_space(8.0);
+        let (lx, ly) = view.stick(true);
+        let (rx, ry) = view.stick(false);
+        if ui.available_width() >= 680.0 {
+            ui.horizontal_top(|ui| {
+                stick_reticle(ui, "L STICK", "AXIS 0", lx, "AXIS 1", ly);
+                ui.add_space(18.0);
+                stick_reticle(ui, "R STICK", "AXIS 2", rx, "AXIS 3", ry);
+                ui.add_space(18.0);
+                ui.vertical(|ui| {
+                    diagnostics_label(ui, "Axes & triggers");
+                    axes_list(ui, view);
+                });
+            });
+        } else {
+            stick_reticle(ui, "L STICK", "AXIS 0", lx, "AXIS 1", ly);
+            ui.add_space(6.0);
+            stick_reticle(ui, "R STICK", "AXIS 2", rx, "AXIS 3", ry);
+            ui.add_space(6.0);
+            diagnostics_label(ui, "Axes & triggers");
+            axes_list(ui, view);
+        }
+    }
+
+    pub(super) fn device_fields(&mut self, ui: &mut Ui) {
+        self.show_exact_field_error(ui, "gamepad");
+        let wide = ui.available_width() >= 480.0;
+        if wide {
+            ui.columns(2, |cols| {
+                self.device_input(&mut cols[0]);
+                self.device_mode(&mut cols[1]);
+            });
+        } else {
+            self.device_input(ui);
+            self.device_mode(ui);
+        }
+    }
+
+    fn device_input(&mut self, ui: &mut Ui) {
+        self.bool_field(ui, "gamepad.enabled", "Enabled");
+        self.combo_field(
+            ui,
+            "gamepad.preset",
+            "Preset",
+            &["none", "auto", "xbox", "ds4"],
+        );
+        self.list_field(ui, "gamepad.devices", "Devices");
+        self.button_list_field(ui, "gamepad.open_combo", "Open combo");
+    }
+
+    fn device_mode(&mut self, ui: &mut Ui) {
+        self.combo_field(
+            ui,
+            "gamepad.mode.default",
+            "Default mode",
+            &["game", "navi"],
+        );
+        self.button_list_field(ui, "gamepad.mode.toggle", "Mode toggle");
+        self.bool_field(ui, "gamepad.mode.grab_in_navi", "Grab in navi");
+        self.bool_field(
+            ui,
+            "gamepad.mode.reset_on_disconnect",
+            "Reset on disconnect",
+        );
+    }
+}

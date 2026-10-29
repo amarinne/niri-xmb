@@ -1,0 +1,863 @@
+//! Controller hotspots, template maps and control-name helpers.
+
+use crate::live::GamepadLiveView;
+use crate::model::binding_path;
+use eframe::egui;
+use egui::Color32;
+
+const XBOX_IMAGE: &[u8] = include_bytes!("../../../../assets/controller-render.png");
+
+const DS4_IMAGE: &[u8] = include_bytes!("../../../../assets/dualshock4-render.png");
+
+const XBOX_ASPECT: f32 = 403.0 / 441.0;
+
+const DS4_ASPECT: f32 = 403.0 / 441.0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum HotspotShape {
+    Circle,
+    Rect { corner_radius: f32 },
+    DpadUp,
+    DpadDown,
+    DpadLeft,
+    DpadRight,
+}
+
+pub(crate) struct Hotspot {
+    pub(crate) control: &'static str,
+    pub(crate) code: Option<&'static str>,
+    pub(crate) x: f32,
+    pub(crate) y: f32,
+    pub(crate) w: f32,
+    pub(crate) h: f32,
+    pub(crate) shape: HotspotShape,
+    pub(crate) label: bool,
+}
+
+impl Hotspot {
+    pub(crate) fn is_pressed(&self, live: &GamepadLiveView) -> bool {
+        match self.control {
+            "LT" | "L2" => live.trigger("ABS_Z", "BTN_TL2") > 0.05,
+            "RT" | "R2" => live.trigger("ABS_RZ", "BTN_TR2") > 0.05,
+            "L STICK" | "L3" => live.button("BTN_THUMBL"),
+            "R STICK" | "R3" => live.button("BTN_THUMBR"),
+            "D-pad up" | "D-pad Up" => live.dpad("up"),
+            "D-pad down" | "D-pad Down" => live.dpad("down"),
+            "D-pad left" | "D-pad Left" => live.dpad("left"),
+            "D-pad right" | "D-pad Right" => live.dpad("right"),
+            _ => self.code.is_some_and(|code| live.button(code)),
+        }
+    }
+}
+
+const XBOX_HOTSPOTS: &[Hotspot] = &[
+    Hotspot {
+        control: "LT",
+        code: None,
+        x: 0.3141,
+        y: 0.0583,
+        w: 0.0680,
+        h: 0.0998,
+        shape: HotspotShape::Rect { corner_radius: 6.0 },
+        label: false,
+    },
+    Hotspot {
+        control: "RT",
+        code: None,
+        x: 0.6882,
+        y: 0.0583,
+        w: 0.0680,
+        h: 0.0998,
+        shape: HotspotShape::Rect { corner_radius: 6.0 },
+        label: false,
+    },
+    Hotspot {
+        control: "LB",
+        code: Some("BTN_TL"),
+        x: 0.2993,
+        y: 0.1712,
+        w: 0.0975,
+        h: 0.0385,
+        shape: HotspotShape::Rect { corner_radius: 7.0 },
+        label: false,
+    },
+    Hotspot {
+        control: "RB",
+        code: Some("BTN_TR"),
+        x: 0.7029,
+        y: 0.1712,
+        w: 0.0975,
+        h: 0.0385,
+        shape: HotspotShape::Rect { corner_radius: 7.0 },
+        label: false,
+    },
+    Hotspot {
+        control: "L STICK",
+        code: None,
+        x: 0.2562,
+        y: 0.3970,
+        w: 0.1315,
+        h: 0.1315,
+        shape: HotspotShape::Circle,
+        label: true,
+    },
+    Hotspot {
+        control: "R STICK",
+        code: None,
+        x: 0.6304,
+        y: 0.5906,
+        w: 0.1315,
+        h: 0.1315,
+        shape: HotspotShape::Circle,
+        label: true,
+    },
+    Hotspot {
+        control: "D-pad up",
+        code: Some("BTN_DPAD_UP"),
+        x: 0.3764,
+        y: 0.5459,
+        w: 0.0635,
+        h: 0.0499,
+        shape: HotspotShape::DpadUp,
+        label: false,
+    },
+    Hotspot {
+        control: "D-pad down",
+        code: Some("BTN_DPAD_DOWN"),
+        x: 0.3764,
+        y: 0.6352,
+        w: 0.0635,
+        h: 0.0499,
+        shape: HotspotShape::DpadDown,
+        label: false,
+    },
+    Hotspot {
+        control: "D-pad left",
+        code: Some("BTN_DPAD_LEFT"),
+        x: 0.3356,
+        y: 0.5906,
+        w: 0.0499,
+        h: 0.0635,
+        shape: HotspotShape::DpadLeft,
+        label: false,
+    },
+    Hotspot {
+        control: "D-pad right",
+        code: Some("BTN_DPAD_RIGHT"),
+        x: 0.4172,
+        y: 0.5906,
+        w: 0.0499,
+        h: 0.0635,
+        shape: HotspotShape::DpadRight,
+        label: false,
+    },
+    Hotspot {
+        control: "Y",
+        code: Some("BTN_NORTH"),
+        x: 0.7460,
+        y: 0.3424,
+        w: 0.0590,
+        h: 0.0590,
+        shape: HotspotShape::Circle,
+        label: false,
+    },
+    Hotspot {
+        control: "X",
+        code: Some("BTN_WEST"),
+        x: 0.6961,
+        y: 0.3970,
+        w: 0.0590,
+        h: 0.0590,
+        shape: HotspotShape::Circle,
+        label: false,
+    },
+    Hotspot {
+        control: "B",
+        code: Some("BTN_EAST"),
+        x: 0.7959,
+        y: 0.3970,
+        w: 0.0590,
+        h: 0.0590,
+        shape: HotspotShape::Circle,
+        label: false,
+    },
+    Hotspot {
+        control: "A",
+        code: Some("BTN_SOUTH"),
+        x: 0.7460,
+        y: 0.4516,
+        w: 0.0590,
+        h: 0.0590,
+        shape: HotspotShape::Circle,
+        label: false,
+    },
+    Hotspot {
+        control: "SELECT",
+        code: Some("BTN_SELECT"),
+        x: 0.4195,
+        y: 0.4020,
+        w: 0.0454,
+        h: 0.0454,
+        shape: HotspotShape::Circle,
+        label: false,
+    },
+    Hotspot {
+        control: "START",
+        code: Some("BTN_START"),
+        x: 0.5873,
+        y: 0.4020,
+        w: 0.0454,
+        h: 0.0454,
+        shape: HotspotShape::Circle,
+        label: false,
+    },
+    Hotspot {
+        control: "GUIDE",
+        code: Some("BTN_MODE"),
+        x: 0.5000,
+        y: 0.4020,
+        w: 0.0726,
+        h: 0.0726,
+        shape: HotspotShape::Circle,
+        label: false,
+    },
+];
+
+const DS4_HOTSPOTS: &[Hotspot] = &[
+    Hotspot {
+        control: "Touchpad",
+        code: None,
+        x: 0.5000,
+        y: 0.3127,
+        w: 0.2426,
+        h: 0.1315,
+        shape: HotspotShape::Rect { corner_radius: 6.0 },
+        label: false,
+    },
+    Hotspot {
+        control: "L2",
+        code: Some("BTN_TL2"),
+        x: 0.3141,
+        y: 0.0583,
+        w: 0.0680,
+        h: 0.0998,
+        shape: HotspotShape::Rect { corner_radius: 6.0 },
+        label: false,
+    },
+    Hotspot {
+        control: "R2",
+        code: Some("BTN_TR2"),
+        x: 0.6882,
+        y: 0.0583,
+        w: 0.0680,
+        h: 0.0998,
+        shape: HotspotShape::Rect { corner_radius: 6.0 },
+        label: false,
+    },
+    Hotspot {
+        control: "L1",
+        code: Some("BTN_TL"),
+        x: 0.2993,
+        y: 0.1712,
+        w: 0.0975,
+        h: 0.0385,
+        shape: HotspotShape::Rect { corner_radius: 7.0 },
+        label: false,
+    },
+    Hotspot {
+        control: "R1",
+        code: Some("BTN_TR"),
+        x: 0.7029,
+        y: 0.1712,
+        w: 0.0975,
+        h: 0.0385,
+        shape: HotspotShape::Rect { corner_radius: 7.0 },
+        label: false,
+    },
+    Hotspot {
+        control: "Triangle",
+        code: Some("BTN_NORTH"),
+        x: 0.7460,
+        y: 0.3424,
+        w: 0.0590,
+        h: 0.0590,
+        shape: HotspotShape::Circle,
+        label: false,
+    },
+    Hotspot {
+        control: "Circle",
+        code: Some("BTN_EAST"),
+        x: 0.7959,
+        y: 0.3970,
+        w: 0.0590,
+        h: 0.0590,
+        shape: HotspotShape::Circle,
+        label: false,
+    },
+    Hotspot {
+        control: "Cross",
+        code: Some("BTN_SOUTH"),
+        x: 0.7460,
+        y: 0.4516,
+        w: 0.0590,
+        h: 0.0590,
+        shape: HotspotShape::Circle,
+        label: false,
+    },
+    Hotspot {
+        control: "Square",
+        code: Some("BTN_WEST"),
+        x: 0.6961,
+        y: 0.3970,
+        w: 0.0590,
+        h: 0.0590,
+        shape: HotspotShape::Circle,
+        label: false,
+    },
+    Hotspot {
+        control: "D-pad up",
+        code: Some("BTN_DPAD_UP"),
+        x: 0.2562,
+        y: 0.3524,
+        w: 0.0635,
+        h: 0.0499,
+        shape: HotspotShape::DpadUp,
+        label: false,
+    },
+    Hotspot {
+        control: "D-pad down",
+        code: Some("BTN_DPAD_DOWN"),
+        x: 0.2562,
+        y: 0.4417,
+        w: 0.0635,
+        h: 0.0499,
+        shape: HotspotShape::DpadDown,
+        label: false,
+    },
+    Hotspot {
+        control: "D-pad left",
+        code: Some("BTN_DPAD_LEFT"),
+        x: 0.2154,
+        y: 0.3970,
+        w: 0.0499,
+        h: 0.0635,
+        shape: HotspotShape::DpadLeft,
+        label: false,
+    },
+    Hotspot {
+        control: "D-pad right",
+        code: Some("BTN_DPAD_RIGHT"),
+        x: 0.2971,
+        y: 0.3970,
+        w: 0.0499,
+        h: 0.0635,
+        shape: HotspotShape::DpadRight,
+        label: false,
+    },
+    Hotspot {
+        control: "L3",
+        code: Some("BTN_THUMBL"),
+        x: 0.3764,
+        y: 0.5906,
+        w: 0.1315,
+        h: 0.1315,
+        shape: HotspotShape::Circle,
+        label: true,
+    },
+    Hotspot {
+        control: "R3",
+        code: Some("BTN_THUMBR"),
+        x: 0.6304,
+        y: 0.5906,
+        w: 0.1315,
+        h: 0.1315,
+        shape: HotspotShape::Circle,
+        label: true,
+    },
+    Hotspot {
+        control: "Share",
+        code: Some("BTN_SELECT"),
+        x: 0.3560,
+        y: 0.2903,
+        w: 0.0317,
+        h: 0.0544,
+        shape: HotspotShape::Rect { corner_radius: 4.0 },
+        label: false,
+    },
+    Hotspot {
+        control: "Options",
+        code: Some("BTN_START"),
+        x: 0.6440,
+        y: 0.2903,
+        w: 0.0317,
+        h: 0.0544,
+        shape: HotspotShape::Rect { corner_radius: 4.0 },
+        label: false,
+    },
+    Hotspot {
+        control: "PS",
+        code: Some("BTN_MODE"),
+        x: 0.5000,
+        y: 0.5906,
+        w: 0.0635,
+        h: 0.0635,
+        shape: HotspotShape::Circle,
+        label: false,
+    },
+];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Template {
+    Xbox,
+    Ds4,
+}
+
+impl Template {
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Xbox => "Xbox",
+            Self::Ds4 => "DS4",
+        }
+    }
+
+    pub(crate) fn image(self) -> &'static [u8] {
+        match self {
+            Self::Xbox => XBOX_IMAGE,
+            Self::Ds4 => DS4_IMAGE,
+        }
+    }
+
+    pub(crate) fn texture_name(self) -> &'static str {
+        match self {
+            Self::Xbox => "controller-xbox",
+            Self::Ds4 => "controller-ds4",
+        }
+    }
+
+    pub(super) fn aspect(self) -> f32 {
+        match self {
+            Self::Xbox => XBOX_ASPECT,
+            Self::Ds4 => DS4_ASPECT,
+        }
+    }
+
+    pub(crate) fn hotspots(self) -> &'static [Hotspot] {
+        match self {
+            Self::Xbox => XBOX_HOTSPOTS,
+            Self::Ds4 => DS4_HOTSPOTS,
+        }
+    }
+
+    pub(super) fn backdrop(self) -> Option<Color32> {
+        None
+    }
+
+    pub(crate) fn default_control(self) -> &'static str {
+        match self {
+            Self::Xbox => "A",
+            Self::Ds4 => "Cross",
+        }
+    }
+
+    pub(super) fn counterpart(self, control: &str) -> Option<&'static str> {
+        match (self, control) {
+            (Self::Xbox, "L2") => Some("LT"),
+            (Self::Xbox, "L1") => Some("LB"),
+            (Self::Xbox, "R2") => Some("RT"),
+            (Self::Xbox, "R1") => Some("RB"),
+            (Self::Xbox, "Triangle") => Some("Y"),
+            (Self::Xbox, "Circle") => Some("B"),
+            (Self::Xbox, "Cross") => Some("A"),
+            (Self::Xbox, "Square") => Some("X"),
+            (Self::Xbox, "Share") => Some("SELECT"),
+            (Self::Xbox, "Options") => Some("START"),
+            (Self::Xbox, "PS") => Some("GUIDE"),
+            (Self::Xbox, "L3") => Some("L STICK"),
+            (Self::Xbox, "R3") => Some("R STICK"),
+            (Self::Ds4, "LT") => Some("L2"),
+            (Self::Ds4, "LB") => Some("L1"),
+            (Self::Ds4, "RT") => Some("R2"),
+            (Self::Ds4, "RB") => Some("R1"),
+            (Self::Ds4, "Y") => Some("Triangle"),
+            (Self::Ds4, "B") => Some("Circle"),
+            (Self::Ds4, "A") => Some("Cross"),
+            (Self::Ds4, "X") => Some("Square"),
+            (Self::Ds4, "SELECT") => Some("Share"),
+            (Self::Ds4, "START") => Some("Options"),
+            (Self::Ds4, "GUIDE") => Some("PS"),
+            (Self::Ds4, "L STICK") => Some("L3"),
+            (Self::Ds4, "R STICK") => Some("R3"),
+            (_, "D-PAD") => Some("D-pad up"),
+            (_, "D-pad up" | "D-pad Up") => Some("D-pad up"),
+            (_, "D-pad down" | "D-pad Down") => Some("D-pad down"),
+            (_, "D-pad left" | "D-pad Left") => Some("D-pad left"),
+            (_, "D-pad right" | "D-pad Right") => Some("D-pad right"),
+            _ => None,
+        }
+    }
+}
+
+/// Map the source selector may edit for a studio context. XMB edits popup
+/// actions only, so a Navi source change must never fall back to the Navi
+/// base map there.
+pub(super) fn navi_map_for_context(context: &str) -> Option<String> {
+    (context != "xmb").then(|| binding_path(context))
+}
+
+pub(super) fn is_left_stick(control: &str) -> bool {
+    matches!(control, "L STICK" | "L3")
+}
+
+pub(super) fn is_right_stick(control: &str) -> bool {
+    matches!(control, "R STICK" | "R3")
+}
+
+pub(super) fn stick_control_for_template(template: Template, stick: &str) -> &'static str {
+    match (stick, template) {
+        ("left", Template::Ds4) => "L3",
+        ("left", Template::Xbox) => "L STICK",
+        ("right", Template::Ds4) => "R3",
+        ("right", Template::Xbox) => "R STICK",
+        _ => "L STICK",
+    }
+}
+
+#[cfg(test)]
+pub(super) fn control_name_for_code_and_template(template: Template, code: &str) -> &'static str {
+    if let Some(control) = template
+        .hotspots()
+        .iter()
+        .find(|h| h.code == Some(code))
+        .map(|h| h.control)
+    {
+        return control;
+    }
+    match code {
+        "BTN_TRIGGER_HAPPY1" => "Paddle 1",
+        "BTN_TRIGGER_HAPPY2" => "Paddle 2",
+        "BTN_TRIGGER_HAPPY3" => "Paddle 3",
+        "BTN_TRIGGER_HAPPY4" => "Paddle 4",
+        "BTN_DPAD_UP" => "D-pad up",
+        "BTN_DPAD_DOWN" => "D-pad down",
+        "BTN_DPAD_LEFT" => "D-pad left",
+        "BTN_DPAD_RIGHT" => "D-pad right",
+        "BTN_SOUTH" => {
+            if template == Template::Ds4 {
+                "Cross"
+            } else {
+                "A"
+            }
+        }
+        "BTN_EAST" => {
+            if template == Template::Ds4 {
+                "Circle"
+            } else {
+                "B"
+            }
+        }
+        "BTN_WEST" => {
+            if template == Template::Ds4 {
+                "Square"
+            } else {
+                "X"
+            }
+        }
+        "BTN_NORTH" => {
+            if template == Template::Ds4 {
+                "Triangle"
+            } else {
+                "Y"
+            }
+        }
+        "BTN_TL" => {
+            if template == Template::Ds4 {
+                "L1"
+            } else {
+                "LB"
+            }
+        }
+        "BTN_TR" => {
+            if template == Template::Ds4 {
+                "R1"
+            } else {
+                "RB"
+            }
+        }
+        "BTN_TL2" => {
+            if template == Template::Ds4 {
+                "L2"
+            } else {
+                "LT"
+            }
+        }
+        "BTN_TR2" => {
+            if template == Template::Ds4 {
+                "R2"
+            } else {
+                "RT"
+            }
+        }
+        "BTN_THUMBL" => {
+            if template == Template::Ds4 {
+                "L3"
+            } else {
+                "L STICK"
+            }
+        }
+        "BTN_THUMBR" => {
+            if template == Template::Ds4 {
+                "R3"
+            } else {
+                "R STICK"
+            }
+        }
+        _ => "Button",
+    }
+}
+
+pub(super) fn control_hint(template: Template, control: &str) -> Option<&'static str> {
+    match control {
+        "L STICK" | "R STICK" | "L3" | "R3" => {
+            Some("Pointer and scroll settings are under Pointer.")
+        }
+        "LT" | "RT" | "L2" | "R2" => {
+            Some("Curves and pedals are under the Acceleration group and graphs.")
+        }
+        "D-PAD" | "D-pad up" | "D-pad down" | "D-pad left" | "D-pad right" | "D-pad Up"
+        | "D-pad Down" | "D-pad Left" | "D-pad Right" => {
+            Some("D-pad actions resolve through the active layer or XMB.")
+        }
+        "Touchpad" if template == Template::Ds4 => Some("Touchpad has no gamepad binding."),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::controller::pods::SourceChoice;
+    use crate::model::{Consumer, ConsumerSource};
+    use std::fs;
+    use std::path::PathBuf;
+    #[test]
+    fn ds4_hotspots_map_linux_button_codes() {
+        let hotspots = Template::Ds4.hotspots();
+        for (control, code) in [
+            ("Cross", "BTN_SOUTH"),
+            ("Circle", "BTN_EAST"),
+            ("Square", "BTN_WEST"),
+            ("Triangle", "BTN_NORTH"),
+            ("L1", "BTN_TL"),
+            ("R1", "BTN_TR"),
+            ("L2", "BTN_TL2"),
+            ("R2", "BTN_TR2"),
+            ("Share", "BTN_SELECT"),
+            ("Options", "BTN_START"),
+            ("PS", "BTN_MODE"),
+            ("L3", "BTN_THUMBL"),
+            ("R3", "BTN_THUMBR"),
+            ("D-pad up", "BTN_DPAD_UP"),
+            ("D-pad down", "BTN_DPAD_DOWN"),
+            ("D-pad left", "BTN_DPAD_LEFT"),
+            ("D-pad right", "BTN_DPAD_RIGHT"),
+        ] {
+            let hotspot = hotspots
+                .iter()
+                .find(|hotspot| hotspot.control == control)
+                .unwrap_or_else(|| panic!("missing {control}"));
+            assert_eq!(hotspot.code, Some(code), "{control}");
+        }
+        assert!(
+            hotspots
+                .iter()
+                .any(|hotspot| hotspot.control == "Touchpad" && hotspot.code.is_none())
+        );
+    }
+
+    #[test]
+    fn xbox_hotspots_map_linux_button_codes_and_separate_dpad() {
+        let hotspots = Template::Xbox.hotspots();
+        for (control, code) in [
+            ("A", "BTN_SOUTH"),
+            ("B", "BTN_EAST"),
+            ("X", "BTN_WEST"),
+            ("Y", "BTN_NORTH"),
+            ("LB", "BTN_TL"),
+            ("RB", "BTN_TR"),
+            ("SELECT", "BTN_SELECT"),
+            ("START", "BTN_START"),
+            ("GUIDE", "BTN_MODE"),
+            ("D-pad up", "BTN_DPAD_UP"),
+            ("D-pad down", "BTN_DPAD_DOWN"),
+            ("D-pad left", "BTN_DPAD_LEFT"),
+            ("D-pad right", "BTN_DPAD_RIGHT"),
+        ] {
+            let hotspot = hotspots
+                .iter()
+                .find(|hotspot| hotspot.control == control)
+                .unwrap_or_else(|| panic!("missing {control}"));
+            assert_eq!(hotspot.code, Some(code), "{control}");
+        }
+    }
+
+    #[test]
+    fn template_switch_maps_equivalent_controls() {
+        assert_eq!(Template::Xbox.default_control(), "A");
+        assert_eq!(Template::Ds4.default_control(), "Cross");
+        assert_eq!(Template::Xbox.counterpart("L2"), Some("LT"));
+        assert_eq!(Template::Xbox.counterpart("L3"), Some("L STICK"));
+        assert_eq!(Template::Ds4.counterpart("A"), Some("Cross"));
+        assert_eq!(Template::Ds4.counterpart("L STICK"), Some("L3"));
+        assert_eq!(Template::Ds4.counterpart("D-pad up"), Some("D-pad up"));
+        assert_eq!(Template::Xbox.counterpart("D-pad down"), Some("D-pad down"));
+        assert_eq!(Template::Ds4.counterpart("D-pad left"), Some("D-pad left"));
+        assert_eq!(
+            Template::Xbox.counterpart("D-pad right"),
+            Some("D-pad right")
+        );
+    }
+
+    #[test]
+    fn vector_assets_and_dpad_hotspot_coverage() {
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let xbox_svg = fs::read_to_string(manifest_dir.join("../../assets/controller-xbox.svg"))
+            .expect("controller-xbox.svg missing");
+        let ds4_svg = fs::read_to_string(manifest_dir.join("../../assets/controller-ds4.svg"))
+            .expect("controller-ds4.svg missing");
+
+        for id in ["dpad-up", "dpad-down", "dpad-left", "dpad-right"] {
+            assert!(xbox_svg.contains(id), "xbox svg missing {id}");
+            assert!(ds4_svg.contains(id), "ds4 svg missing {id}");
+        }
+
+        assert!(
+            !xbox_svg.contains(">LS<"),
+            "xbox svg should not have clashing LS text"
+        );
+        assert!(
+            !xbox_svg.contains(">RS<"),
+            "xbox svg should not have clashing RS text"
+        );
+        assert!(
+            !ds4_svg.contains(">L3<"),
+            "ds4 svg should not have clashing L3 text"
+        );
+        assert!(
+            !ds4_svg.contains(">R3<"),
+            "ds4 svg should not have clashing R3 text"
+        );
+
+        let xbox_hs = Template::Xbox.hotspots();
+        let ds4_hs = Template::Ds4.hotspots();
+        assert!(xbox_hs.iter().any(|h| h.control == "L STICK" && h.label));
+        assert!(xbox_hs.iter().any(|h| h.control == "R STICK" && h.label));
+        assert!(ds4_hs.iter().any(|h| h.control == "L3" && h.label));
+        assert!(ds4_hs.iter().any(|h| h.control == "R3" && h.label));
+
+        for template in [Template::Xbox, Template::Ds4] {
+            let hotspots = template.hotspots();
+            let dpad_directions = ["D-pad up", "D-pad down", "D-pad left", "D-pad right"];
+            for dir in dpad_directions {
+                let hs = hotspots
+                    .iter()
+                    .find(|h| h.control == dir)
+                    .unwrap_or_else(|| panic!("{:?} missing {}", template.label(), dir));
+                assert!(
+                    hs.code.is_some(),
+                    "dpad hotspot {dir} must have a button code"
+                );
+                assert!(
+                    hs.w > 0.02 && hs.h > 0.02,
+                    "dpad hotspot {dir} must have non-zero size"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ds4_artwork_has_no_visible_touchpad_text_but_keeps_hotspot() {
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let ds4_svg = fs::read_to_string(manifest_dir.join("../../assets/controller-ds4.svg"))
+            .expect("controller-ds4.svg missing");
+
+        // The touchpad rectangle element must remain present for layout and hotspot alignment
+        assert!(
+            ds4_svg.contains("id=\"Touchpad\""),
+            "Touchpad rect must exist"
+        );
+        // But visible text must not be rendered in the controller artwork
+        assert!(
+            !ds4_svg.contains(">TOUCHPAD<") && !ds4_svg.contains(">Touchpad<"),
+            "DS4 artwork must not display visible Touchpad text"
+        );
+
+        // Hotspot selection and behavior remains intact
+        let ds4_hotspots = Template::Ds4.hotspots();
+        let touchpad_hs = ds4_hotspots
+            .iter()
+            .find(|h| h.control == "Touchpad")
+            .expect("Touchpad hotspot must exist in DS4 template");
+        assert_eq!(touchpad_hs.code, None);
+        assert!(!touchpad_hs.label);
+    }
+
+    #[test]
+    fn pointer_and_scroll_navigation_pods_and_stick_controls() {
+        // Stick detection on Xbox
+        assert!(is_left_stick("L STICK"));
+        assert!(!is_right_stick("L STICK"));
+
+        assert!(!is_left_stick("R STICK"));
+        assert!(is_right_stick("R STICK"));
+
+        // Stick detection on DS4
+        assert!(is_left_stick("L3"));
+        assert!(!is_right_stick("L3"));
+
+        assert!(!is_left_stick("R3"));
+        assert!(is_right_stick("R3"));
+
+        // Stick template mapping
+        assert_eq!(stick_control_for_template(Template::Ds4, "left"), "L3");
+        assert_eq!(stick_control_for_template(Template::Ds4, "right"), "R3");
+        assert_eq!(
+            stick_control_for_template(Template::Xbox, "left"),
+            "L STICK"
+        );
+        assert_eq!(
+            stick_control_for_template(Template::Xbox, "right"),
+            "R STICK"
+        );
+
+        // Control source labels
+        assert_eq!(ConsumerSource::Auto.label(), "Stick");
+        assert_eq!(ConsumerSource::Stick.label(), "Stick");
+        assert_eq!(ConsumerSource::Dpad.label(), "D-pad");
+        assert_eq!(Consumer::Pointer.label(), "Pointer");
+        assert_eq!(Consumer::Scroll.label(), "Scroll");
+        assert_eq!(SourceChoice::Stick("left").label(), "Left Stick");
+        assert_eq!(SourceChoice::Dpad.label(), "D-pad");
+
+        // Control name for code
+        assert_eq!(
+            control_name_for_code_and_template(Template::Xbox, "BTN_SOUTH"),
+            "A"
+        );
+        assert_eq!(
+            control_name_for_code_and_template(Template::Xbox, "BTN_DPAD_UP"),
+            "D-pad up"
+        );
+        assert_eq!(
+            control_name_for_code_and_template(Template::Xbox, "BTN_TRIGGER_HAPPY1"),
+            "Paddle 1"
+        );
+        assert_eq!(
+            control_name_for_code_and_template(Template::Ds4, "BTN_SOUTH"),
+            "Cross"
+        );
+        assert_eq!(
+            control_name_for_code_and_template(Template::Ds4, "BTN_TL"),
+            "L1"
+        );
+    }
+}
