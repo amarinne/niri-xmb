@@ -1,0 +1,2334 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>niri-xmb Config Studio — UX Redesign Wireframe</title>
+  <style>
+    /* Reset & Base System Styles */
+    *, *::before, *::after {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    :root {
+      --bg-canvas: #0c0e14;
+      --bg-surface: #141722;
+      --bg-card: #1b2030;
+      --bg-card-hover: #22283b;
+      --bg-card-subtle: #181d2a;
+      --bg-input: #10131d;
+      --border-subtle: #262d40;
+      --border-medium: #353f58;
+      --border-focus: #3b82f6;
+      --text-main: #f1f5f9;
+      --text-muted: #94a3b8;
+      --text-dim: #64748b;
+      --accent-blue: #3b82f6;
+      --accent-blue-glow: rgba(59, 130, 246, 0.25);
+      --accent-green: #10b981;
+      --accent-green-glow: rgba(16, 185, 129, 0.2);
+      --accent-amber: #f59e0b;
+      --accent-amber-glow: rgba(245, 158, 11, 0.2);
+      --accent-rose: #f43f5e;
+      --accent-purple: #8b5cf6;
+      --radius-sm: 4px;
+      --radius-md: 8px;
+      --radius-lg: 12px;
+      --font-stack: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      --font-mono: "SF Mono", "JetBrains Mono", "Cascadia Code", Menlo, Consolas, monospace;
+    }
+
+    body {
+      background-color: var(--bg-canvas);
+      color: var(--text-main);
+      font-family: var(--font-stack);
+      font-size: 13px;
+      line-height: 1.5;
+      padding: 16px;
+      min-height: 800px;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* Studio Shell Container */
+    .studio-shell {
+      max-width: 1480px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      transition: max-width 0.3s ease;
+    }
+
+    /* Review Caption & Acceptance Banner */
+    .acceptance-card {
+      background: linear-gradient(135deg, rgba(30, 36, 54, 0.95), rgba(20, 24, 38, 0.98));
+      border: 1px solid var(--border-medium);
+      border-left: 4px solid var(--accent-blue);
+      border-radius: var(--radius-md);
+      padding: 12px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      box-shadow: 0 4px 20px rgba(0, 0, 0, 0.4);
+    }
+
+    .acceptance-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+
+    .acceptance-title-wrap {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .badge-wireframe {
+      background: rgba(59, 130, 246, 0.15);
+      border: 1px solid var(--accent-blue);
+      color: #93c5fd;
+      font-size: 11px;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 999px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+    }
+
+    .acceptance-title {
+      font-weight: 600;
+      font-size: 14px;
+      color: var(--text-main);
+    }
+
+    .acceptance-ids-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .id-tag {
+      background: var(--bg-input);
+      border: 1px solid var(--border-medium);
+      color: var(--text-muted);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      padding: 2px 8px;
+      border-radius: var(--radius-sm);
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    .id-tag.active {
+      border-color: var(--accent-green);
+      color: #a7f3d0;
+      background: rgba(16, 185, 129, 0.1);
+    }
+
+    .id-tag span.check {
+      color: var(--accent-green);
+      font-weight: bold;
+    }
+
+    .acceptance-desc {
+      font-size: 12px;
+      color: var(--text-muted);
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 6px 16px;
+      border-top: 1px solid var(--border-subtle);
+      padding-top: 8px;
+    }
+
+    .acceptance-desc-item strong {
+      color: #cbd5e1;
+      font-family: var(--font-mono);
+      font-size: 11px;
+    }
+
+    /* Top Studio Navigation Bar */
+    .studio-navbar {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      padding: 10px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+
+    .studio-brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .brand-icon {
+      width: 26px;
+      height: 26px;
+      background: linear-gradient(135deg, #3b82f6, #8b5cf6);
+      border-radius: var(--radius-sm);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: white;
+      font-weight: 800;
+      font-size: 14px;
+      box-shadow: 0 2px 8px rgba(59, 130, 246, 0.4);
+    }
+
+    .brand-text h1 {
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--text-main);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .brand-text p {
+      font-size: 11px;
+      color: var(--text-dim);
+    }
+
+    .device-pill {
+      background: var(--bg-card);
+      border: 1px solid var(--border-medium);
+      border-radius: var(--radius-sm);
+      padding: 5px 12px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 12px;
+    }
+
+    .status-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--accent-green);
+      box-shadow: 0 0 8px var(--accent-green);
+      animation: pulse-dot 2s infinite ease-in-out;
+    }
+
+    @keyframes pulse-dot {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.6; transform: scale(0.85); }
+    }
+
+    .device-name {
+      font-weight: 600;
+      color: var(--text-main);
+    }
+
+    .device-meta {
+      color: var(--text-dim);
+      font-family: var(--font-mono);
+      font-size: 11px;
+    }
+
+    .nav-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .btn {
+      background: var(--bg-card);
+      border: 1px solid var(--border-medium);
+      color: var(--text-main);
+      font-size: 12px;
+      font-weight: 500;
+      padding: 6px 12px;
+      border-radius: var(--radius-sm);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: all 0.15s ease;
+      font-family: inherit;
+    }
+
+    .btn:hover {
+      background: var(--bg-card-hover);
+      border-color: var(--text-muted);
+    }
+
+    .btn-primary {
+      background: #2563eb;
+      border-color: #3b82f6;
+      color: white;
+    }
+
+    .btn-primary:hover {
+      background: #1d4ed8;
+      box-shadow: 0 0 12px var(--accent-blue-glow);
+    }
+
+    .btn-subtle {
+      background: transparent;
+      border-color: var(--border-subtle);
+      color: var(--text-muted);
+    }
+
+    .btn-subtle:hover {
+      background: var(--bg-card);
+      color: var(--text-main);
+    }
+
+    .btn-toggle-narrow {
+      background: rgba(139, 92, 246, 0.15);
+      border-color: var(--accent-purple);
+      color: #c4b5fd;
+    }
+
+    .btn-toggle-narrow:hover {
+      background: rgba(139, 92, 246, 0.25);
+    }
+
+    /* Main Studio Split Layout */
+    .studio-main-grid {
+      display: grid;
+      grid-template-columns: minmax(460px, 1.05fr) minmax(480px, 1.15fr);
+      gap: 16px;
+      align-items: start;
+    }
+
+    /* Responsive Stacking Behavior */
+    @media (max-width: 1080px) {
+      .studio-main-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    /* Simulated Narrow Test Mode */
+    .narrow-preview {
+      max-width: 720px !important;
+    }
+
+    .narrow-preview .studio-main-grid {
+      grid-template-columns: 1fr !important;
+    }
+
+    /* Studio Columns */
+    .left-column, .right-column {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    /* Reusable Card Frame */
+    .card-panel {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      overflow: hidden;
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25);
+    }
+
+    .card-panel-header {
+      background: var(--bg-card-subtle);
+      border-bottom: 1px solid var(--border-subtle);
+      padding: 10px 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .card-title-group {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .card-title {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--text-main);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .card-badge {
+      font-size: 10px;
+      padding: 1px 6px;
+      border-radius: 4px;
+      background: var(--bg-card);
+      border: 1px solid var(--border-medium);
+      color: var(--text-dim);
+      font-family: var(--font-mono);
+    }
+
+    .card-body {
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    /* ========================================================
+       LEFT COLUMN: Controller & Analog Response
+       ======================================================== */
+    
+    /* Controller Vector Showcase */
+    .controller-art-wrapper {
+      position: relative;
+      background: radial-gradient(circle at 50% 35%, #1f2538 0%, #121520 85%);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      padding: 16px 12px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      overflow: hidden;
+    }
+
+    .controller-svg-container {
+      width: 100%;
+      max-width: 440px;
+      height: 250px;
+      filter: drop-shadow(0 12px 24px rgba(0,0,0,0.6));
+    }
+
+    /* Interactive SVG Hotspots */
+    .hotspot {
+      cursor: pointer;
+      transition: all 0.15s ease;
+      transform-origin: center;
+    }
+
+    .hotspot:hover {
+      filter: brightness(1.3) drop-shadow(0 0 6px rgba(59, 130, 246, 0.8));
+    }
+
+    .hotspot.selected {
+      filter: brightness(1.4) drop-shadow(0 0 8px #3b82f6) !important;
+      stroke: #60a5fa !important;
+      stroke-width: 2px !important;
+    }
+
+    .hotspot.active-signal {
+      animation: signal-glow 1.2s infinite alternate ease-in-out;
+    }
+
+    @keyframes signal-glow {
+      from { filter: brightness(1.2); }
+      to { filter: brightness(1.6) drop-shadow(0 0 10px #10b981); }
+    }
+
+    /* Selected Control Inspector */
+    .inspector-bar {
+      width: 100%;
+      background: var(--bg-card);
+      border: 1px solid var(--border-medium);
+      border-radius: var(--radius-sm);
+      padding: 8px 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-top: 10px;
+    }
+
+    .inspector-target {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .inspector-key-badge {
+      background: #2563eb;
+      color: white;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: var(--radius-sm);
+      box-shadow: 0 0 8px rgba(37, 99, 235, 0.4);
+    }
+
+    .inspector-info {
+      display: flex;
+      flex-direction: column;
+    }
+
+    .inspector-label {
+      font-weight: 600;
+      color: var(--text-main);
+      font-size: 12px;
+    }
+
+    .inspector-sub {
+      font-size: 11px;
+      color: var(--text-dim);
+      font-family: var(--font-mono);
+    }
+
+    .inspector-binding {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .bound-action-tag {
+      background: var(--bg-input);
+      border: 1px solid var(--border-medium);
+      color: #38bdf8;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      padding: 3px 8px;
+      border-radius: var(--radius-sm);
+    }
+
+    /* Analog Response Panel (CS-LAYOUT-001) */
+    .analog-panel {
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      background: var(--bg-surface);
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      padding: 14px;
+    }
+
+    .analog-panel-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1px solid var(--border-subtle);
+      padding-bottom: 8px;
+    }
+
+    .analog-subheading {
+      font-size: 11px;
+      color: var(--text-dim);
+    }
+
+    /* Accel / Decel Live Meter (Restored) */
+    .accel-decel-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border-medium);
+      border-radius: var(--radius-sm);
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .accel-decel-title-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .socd-badge {
+      background: rgba(139, 92, 246, 0.15);
+      border: 1px solid var(--accent-purple);
+      color: #c4b5fd;
+      font-family: var(--font-mono);
+      font-size: 10px;
+      padding: 1px 6px;
+      border-radius: 4px;
+    }
+
+    .net-multiplier-badge {
+      font-family: var(--font-mono);
+      font-weight: 700;
+      color: #34d399;
+      font-size: 12px;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .accel-meter-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+
+    @media (max-width: 580px) {
+      .accel-meter-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .meter-channel {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .meter-labels {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+
+    .meter-val-strong {
+      font-family: var(--font-mono);
+      font-weight: 600;
+      color: var(--text-main);
+    }
+
+    .meter-bar-track {
+      height: 8px;
+      background: var(--bg-input);
+      border-radius: 999px;
+      border: 1px solid var(--border-subtle);
+      overflow: hidden;
+      position: relative;
+    }
+
+    .meter-bar-fill-lt {
+      height: 100%;
+      width: 40%;
+      background: linear-gradient(90deg, #38bdf8, #0284c7);
+      border-radius: 999px;
+      transition: width 0.2s ease;
+    }
+
+    .meter-bar-fill-rt {
+      height: 100%;
+      width: 65%;
+      background: linear-gradient(90deg, #f59e0b, #ea580c);
+      border-radius: 999px;
+      transition: width 0.2s ease;
+    }
+
+    .meter-baseline-marker {
+      position: absolute;
+      left: 50%;
+      top: 0;
+      bottom: 0;
+      width: 1px;
+      background: rgba(255, 255, 255, 0.4);
+    }
+
+    /* Side-by-Side Graph Layout */
+    .analog-graphs-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+    }
+
+    @media (max-width: 680px) {
+      .analog-graphs-row {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .graph-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border-medium);
+      border-radius: var(--radius-sm);
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .graph-card-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .graph-card-title {
+      font-weight: 600;
+      font-size: 12px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .graph-svg-wrapper {
+      width: 100%;
+      height: 160px;
+      background: #0d1019;
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-sm);
+      position: relative;
+      user-select: none;
+    }
+
+    .graph-svg-element {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+
+    .graph-footer-stats {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-family: var(--font-mono);
+      font-size: 10px;
+      color: var(--text-dim);
+      background: var(--bg-input);
+      padding: 4px 8px;
+      border-radius: var(--radius-sm);
+    }
+
+    .graph-tip {
+      font-size: 10px;
+      color: var(--text-dim);
+      text-align: center;
+      font-style: italic;
+    }
+
+    /* ========================================================
+       RIGHT COLUMN: Unified Binding & Layer Controls
+       ======================================================== */
+
+    /* Secondary Navigation Tabs in Right Card */
+    .secondary-tabs-bar {
+      display: flex;
+      background: var(--bg-card-subtle);
+      border-bottom: 1px solid var(--border-subtle);
+      padding: 0 8px;
+      gap: 4px;
+    }
+
+    .tab-btn {
+      background: transparent;
+      border: none;
+      border-bottom: 2px solid transparent;
+      color: var(--text-muted);
+      font-size: 12px;
+      font-weight: 600;
+      padding: 10px 14px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: all 0.15s ease;
+      font-family: inherit;
+    }
+
+    .tab-btn:hover {
+      color: var(--text-main);
+      background: rgba(255, 255, 255, 0.03);
+    }
+
+    .tab-btn.active {
+      color: var(--accent-blue);
+      border-bottom-color: var(--accent-blue);
+      background: rgba(59, 130, 246, 0.06);
+    }
+
+    .tab-content {
+      display: none;
+      flex-direction: column;
+      gap: 14px;
+      padding: 14px;
+    }
+
+    .tab-content.active {
+      display: flex;
+    }
+
+    /* Layer Context Sub-Tabs */
+    .context-tabs-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      background: var(--bg-card);
+      padding: 6px 10px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-medium);
+    }
+
+    .context-pills {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .context-pill {
+      background: var(--bg-input);
+      border: 1px solid var(--border-subtle);
+      color: var(--text-muted);
+      font-size: 11px;
+      font-weight: 500;
+      padding: 3px 10px;
+      border-radius: var(--radius-sm);
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+
+    .context-pill:hover {
+      background: var(--bg-card-hover);
+      color: var(--text-main);
+    }
+
+    .context-pill.active {
+      background: rgba(59, 130, 246, 0.2);
+      border-color: var(--accent-blue);
+      color: #93c5fd;
+      font-weight: 600;
+    }
+
+    .context-status-text {
+      font-size: 11px;
+      color: var(--text-dim);
+      font-family: var(--font-mono);
+    }
+
+    /* Conflict Banner (CS-BIND-002) */
+    .conflict-banner {
+      background: linear-gradient(135deg, rgba(239, 68, 68, 0.12), rgba(245, 158, 11, 0.08));
+      border: 1px solid #ef4444;
+      border-radius: var(--radius-sm);
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      animation: alert-pop 0.2s ease-out;
+    }
+
+    @keyframes alert-pop {
+      from { transform: translateY(-4px); opacity: 0; }
+      to { transform: translateY(0); opacity: 1; }
+    }
+
+    .conflict-banner-top {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+    }
+
+    .conflict-icon {
+      color: #ef4444;
+      font-size: 16px;
+      line-height: 1;
+      padding-top: 1px;
+    }
+
+    .conflict-msg-wrap {
+      flex: 1;
+    }
+
+    .conflict-title {
+      font-weight: 600;
+      color: #fca5a5;
+      font-size: 12px;
+    }
+
+    .conflict-desc {
+      font-size: 11px;
+      color: #e2e8f0;
+      margin-top: 2px;
+    }
+
+    .conflict-actions-row {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 8px;
+      padding-top: 4px;
+    }
+
+    .btn-replace {
+      background: #dc2626;
+      border: 1px solid #ef4444;
+      color: white;
+      font-size: 11px;
+      font-weight: 600;
+      padding: 4px 10px;
+      border-radius: var(--radius-sm);
+      cursor: pointer;
+    }
+
+    .btn-replace:hover {
+      background: #b91c1c;
+      box-shadow: 0 0 8px rgba(239, 68, 68, 0.4);
+    }
+
+    .btn-cancel-conflict {
+      background: transparent;
+      border: 1px solid var(--border-medium);
+      color: var(--text-muted);
+      font-size: 11px;
+      padding: 4px 10px;
+      border-radius: var(--radius-sm);
+      cursor: pointer;
+    }
+
+    .btn-cancel-conflict:hover {
+      background: var(--bg-card);
+      color: var(--text-main);
+    }
+
+    /* Motion & Scroll Modular Sections */
+    .section-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border-medium);
+      border-radius: var(--radius-sm);
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .section-card-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1px solid var(--border-subtle);
+      padding-bottom: 8px;
+    }
+
+    .section-title-group {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .section-icon {
+      width: 18px;
+      height: 18px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--accent-blue);
+    }
+
+    .section-title {
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--text-main);
+    }
+
+    .section-toggle-wrap {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    /* Custom Checkbox */
+    .checkbox-wrap {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      cursor: pointer;
+      user-select: none;
+      font-size: 11.5px;
+      color: var(--text-muted);
+    }
+
+    .checkbox-wrap input[type="checkbox"] {
+      appearance: none;
+      width: 14px;
+      height: 14px;
+      background: var(--bg-input);
+      border: 1px solid var(--border-medium);
+      border-radius: 3px;
+      cursor: pointer;
+      position: relative;
+      vertical-align: middle;
+      transition: all 0.15s ease;
+    }
+
+    .checkbox-wrap input[type="checkbox"]:checked {
+      background: var(--accent-blue);
+      border-color: #60a5fa;
+    }
+
+    .checkbox-wrap input[type="checkbox"]:checked::after {
+      content: "";
+      position: absolute;
+      left: 4px;
+      top: 1px;
+      width: 4px;
+      height: 8px;
+      border: solid white;
+      border-width: 0 2px 2px 0;
+      transform: rotate(45deg);
+    }
+
+    /* Conflict-Safe Source Row (CS-BIND-001) */
+    .source-assignment-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      background: var(--bg-input);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-sm);
+      padding: 6px 10px;
+      flex-wrap: wrap;
+    }
+
+    .source-selector-wrap {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .source-label {
+      font-size: 11px;
+      color: var(--text-dim);
+      font-weight: 500;
+    }
+
+    select.studio-select {
+      background: var(--bg-card);
+      border: 1px solid var(--border-medium);
+      color: var(--text-main);
+      font-size: 11.5px;
+      font-family: inherit;
+      padding: 4px 24px 4px 8px;
+      border-radius: var(--radius-sm);
+      cursor: pointer;
+      appearance: none;
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2394a3b8' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+      background-repeat: no-repeat;
+      background-position: right 6px center;
+    }
+
+    select.studio-select:focus {
+      outline: none;
+      border-color: var(--accent-blue);
+    }
+
+    .source-inverts {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    /* Motion / Scroll Knobs Grid */
+    .knobs-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+
+    @media (max-width: 520px) {
+      .knobs-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .knob-control {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .knob-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+
+    .knob-val {
+      font-family: var(--font-mono);
+      font-weight: 600;
+      color: var(--text-main);
+      font-size: 11px;
+    }
+
+    .slider-track {
+      width: 100%;
+      height: 4px;
+      background: var(--bg-input);
+      border-radius: 999px;
+      position: relative;
+      cursor: pointer;
+    }
+
+    .slider-fill {
+      position: absolute;
+      left: 0;
+      top: 0;
+      bottom: 0;
+      background: var(--accent-blue);
+      border-radius: 999px;
+    }
+
+    .slider-thumb {
+      position: absolute;
+      top: 50%;
+      width: 12px;
+      height: 12px;
+      background: white;
+      border: 2px solid var(--accent-blue);
+      border-radius: 50%;
+      transform: translate(-50%, -50%);
+      box-shadow: 0 0 6px rgba(0,0,0,0.5);
+      cursor: pointer;
+    }
+
+    .no-duplicate-curves-note {
+      font-size: 10.5px;
+      color: var(--text-dim);
+      font-style: italic;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    /* Physical Mapping Quick Reference Matrix */
+    .mapping-matrix-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border-medium);
+      border-radius: var(--radius-sm);
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .matrix-title-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .matrix-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 11.5px;
+    }
+
+    .matrix-table th {
+      text-align: left;
+      padding: 4px 8px;
+      font-weight: 600;
+      color: var(--text-dim);
+      border-bottom: 1px solid var(--border-subtle);
+      font-size: 10.5px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+    }
+
+    .matrix-table td {
+      padding: 6px 8px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.03);
+    }
+
+    .matrix-table tr:hover td {
+      background: rgba(255, 255, 255, 0.02);
+    }
+
+    .key-badge {
+      font-family: var(--font-mono);
+      font-weight: 600;
+      padding: 1px 6px;
+      background: var(--bg-input);
+      border: 1px solid var(--border-medium);
+      border-radius: 3px;
+      font-size: 10.5px;
+      color: #93c5fd;
+    }
+
+    .action-tag {
+      font-family: var(--font-mono);
+      color: #e2e8f0;
+      font-size: 11px;
+    }
+
+    /* Undo / Reset Affordance Row */
+    .affordance-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+      padding-top: 6px;
+      border-top: 1px solid var(--border-subtle);
+    }
+
+    .affordance-group {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    /* ========================================================
+       DIAGNOSTICS & DEVICE SETTINGS PANELS
+       ======================================================== */
+
+    .telemetry-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      gap: 10px;
+    }
+
+    .telemetry-stat-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border-medium);
+      border-radius: var(--radius-sm);
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .telemetry-label {
+      font-size: 10.5px;
+      color: var(--text-dim);
+      text-transform: uppercase;
+    }
+
+    .telemetry-number {
+      font-family: var(--font-mono);
+      font-size: 18px;
+      font-weight: 700;
+      color: #38bdf8;
+    }
+
+    .telemetry-detail {
+      font-size: 10.5px;
+      color: var(--text-muted);
+      font-family: var(--font-mono);
+    }
+
+    .event-log-container {
+      background: #090c13;
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-sm);
+      padding: 8px;
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: #94a3b8;
+      max-height: 180px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+
+    .event-line {
+      display: flex;
+      gap: 10px;
+    }
+
+    .event-time { color: var(--text-dim); }
+    .event-type { color: #f59e0b; }
+    .event-code { color: #38bdf8; }
+    .event-val  { color: #34d399; font-weight: 600; }
+
+    /* Device Settings Panel Styles */
+    .settings-group {
+      background: var(--bg-card);
+      border: 1px solid var(--border-medium);
+      border-radius: var(--radius-sm);
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .setting-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding-bottom: 8px;
+      border-bottom: 1px solid var(--border-subtle);
+    }
+
+    .setting-item:last-child {
+      border-bottom: none;
+      padding-bottom: 0;
+    }
+
+    .setting-info {
+      display: flex;
+      flex-direction: column;
+    }
+
+    .setting-title {
+      font-weight: 600;
+      font-size: 12px;
+      color: var(--text-main);
+    }
+
+    .setting-desc {
+      font-size: 11px;
+      color: var(--text-dim);
+    }
+
+    /* Interactive Feedback Toast */
+    .toast {
+      position: fixed;
+      bottom: 24px;
+      right: 24px;
+      background: #1e293b;
+      border: 1px solid var(--border-medium);
+      color: white;
+      padding: 8px 14px;
+      border-radius: var(--radius-sm);
+      box-shadow: 0 8px 24px rgba(0,0,0,0.5);
+      font-size: 12px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      transform: translateY(100px);
+      opacity: 0;
+      transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+      z-index: 9999;
+    }
+
+    .toast.show {
+      transform: translateY(0);
+      opacity: 1;
+    }
+  </style>
+</head>
+<body>
+
+  <div class="studio-shell" id="studioShell">
+
+    <!-- Acceptance Caption & Review Badge (CS-LAYOUT-001, CS-LAYOUT-002, CS-BIND-001, CS-BIND-002, CS-SCROLL-001) -->
+    <section class="acceptance-card">
+      <div class="acceptance-header">
+        <div class="acceptance-title-wrap">
+          <span class="badge-wireframe">Review Wireframe Mockup</span>
+          <span class="acceptance-title">niri-xmb Config Studio UX Redesign</span>
+        </div>
+        <div class="acceptance-ids-row">
+          <div class="id-tag active"><span class="check">✓</span> CS-LAYOUT-001</div>
+          <div class="id-tag active"><span class="check">✓</span> CS-LAYOUT-002</div>
+          <div class="id-tag active"><span class="check">✓</span> CS-BIND-001</div>
+          <div class="id-tag active"><span class="check">✓</span> CS-BIND-002</div>
+          <div class="id-tag active"><span class="check">✓</span> CS-SCROLL-001</div>
+        </div>
+      </div>
+      <div class="acceptance-desc">
+        <div class="acceptance-desc-item">
+          <strong>CS-LAYOUT-001:</strong> 2-Column Desktop layout (Controller + Analog Response on left; Merged Bindings & Config on right with no duplicate curves).
+        </div>
+        <div class="acceptance-desc-item">
+          <strong>CS-LAYOUT-002:</strong> Responsive stacking behavior seamlessly converting columns to single stack without clipping or broken controls.
+        </div>
+        <div class="acceptance-desc-item">
+          <strong>CS-BIND-001:</strong> Conflict-safe source assignments for Pointer & Scroll across Navi base, XMB, and layers.
+        </div>
+        <div class="acceptance-desc-item">
+          <strong>CS-BIND-002:</strong> Prominent conflict banner with Replace/Cancel plus Undo/Reset affordances.
+        </div>
+        <div class="acceptance-desc-item">
+          <strong>CS-SCROLL-001:</strong> Dedicated Scroll Wheel section with inline icon beside heading, source selection, and motion knobs.
+        </div>
+      </div>
+    </section>
+
+    <!-- Top Navigation & Controller Hardware Header -->
+    <header class="studio-navbar">
+      <div class="studio-brand">
+        <div class="brand-icon">
+          <!-- Gamepad icon inline -->
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="6" x2="10" y1="12" y2="12"/><line x1="8" x2="8" y1="10" y2="14"/>
+            <line x1="15" x2="15.01" y1="13" y2="13"/><line x1="18" x2="18.01" y1="11" y2="11"/>
+            <rect width="20" height="12" x="2" y="6" rx="6"/>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <h1>niri-xmb Config Studio <span style="font-size: 11px; font-weight: normal; color: var(--text-dim);">v0.3.0</span></h1>
+          <p>Gamepad driver, analog curves, compositor navigation & windowing</p>
+        </div>
+      </div>
+
+      <!-- Connected Controller Pill -->
+      <div class="device-pill">
+        <div class="status-dot" title="Device connected and polling at 1000 Hz"></div>
+        <div>
+          <span class="device-name">Flydigi Vader 4 Pro</span>
+          <span style="color: var(--text-dim); margin: 0 4px;">·</span>
+          <span class="device-meta">Wireless 2.4G (1000 Hz) · Battery 86% ⚡</span>
+        </div>
+      </div>
+
+      <div class="nav-actions">
+        <button class="btn btn-toggle-narrow" id="toggleNarrowBtn" title="Test narrow responsive stacking behavior without resizing window">
+          <!-- Responsive icon -->
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/>
+          </svg>
+          <span id="narrowBtnText">Simulate Narrow Stacking</span>
+        </button>
+        <button class="btn btn-subtle" onclick="triggerToast('Viewing current TOML representation')">View TOML</button>
+        <button class="btn btn-primary" onclick="triggerToast('Configuration applied to running niri-xmb compositor')">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
+          Apply Changes
+        </button>
+      </div>
+    </header>
+
+    <!-- Main 2-Column Grid (CS-LAYOUT-001) -->
+    <main class="studio-main-grid">
+
+      <!-- ========================================================
+           LEFT COLUMN: Controller Layout, Inspector & Dedicated Analog Response
+           ======================================================== -->
+      <div class="left-column">
+
+        <!-- Controller Layout Card with Vector Artwork -->
+        <section class="card-panel">
+          <div class="card-panel-header">
+            <div class="card-title-group">
+              <span class="card-title">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 11h4M8 9v4M15 12h.01M18 10h.01"/><rect width="20" height="12" x="2" y="6" rx="6"/></svg>
+                Physical Layout & Hotspots
+              </span>
+              <span class="card-badge">Click hotspot to inspect</span>
+            </div>
+            <div style="font-size: 11px; color: var(--text-dim);">
+              Template: <strong style="color: var(--text-muted);">Flydigi Vader 4 Pro</strong>
+            </div>
+          </div>
+
+          <div class="card-body" style="padding-bottom: 10px;">
+            <div class="controller-art-wrapper">
+
+              <!-- Inline Detailed SVG Controller Layout -->
+              <svg class="controller-svg-container" viewBox="0 0 500 290" xmlns="http://www.w3.org/2000/svg">
+                <defs>
+                  <!-- Shell gradients -->
+                  <linearGradient id="bodyGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                    <stop offset="0%" stop-color="#2a324b"/>
+                    <stop offset="50%" stop-color="#191e2e"/>
+                    <stop offset="100%" stop-color="#10131e"/>
+                  </linearGradient>
+                  <linearGradient id="gripGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+                    <stop offset="0%" stop-color="#1a2030"/>
+                    <stop offset="100%" stop-color="#0b0e15"/>
+                  </linearGradient>
+                  <radialGradient id="stickWell" cx="50%" cy="50%" r="50%">
+                    <stop offset="0%" stop-color="#0b0d14"/>
+                    <stop offset="85%" stop-color="#1e2538"/>
+                    <stop offset="100%" stop-color="#353f58"/>
+                  </radialGradient>
+                </defs>
+
+                <!-- Shoulder Bumpers & Triggers (Top) -->
+                <path class="hotspot" id="hs-lt" data-control="LT" data-name="Left Trigger (LT)" data-code="ABS_Z" data-action="pointer_decel (LT Brake)"
+                      d="M 90 28 C 90 12, 140 10, 165 24 L 155 48 L 98 48 Z" fill="#2d3748" stroke="#4a5568" stroke-width="1.5"/>
+                <text x="125" y="34" fill="#a0aec0" font-size="10" font-family="monospace" text-anchor="middle" pointer-events="none">LT</text>
+
+                <path class="hotspot" id="hs-rt" data-control="RT" data-name="Right Trigger (RT)" data-code="ABS_RZ" data-action="pointer_accel (RT Gas)"
+                      d="M 410 28 C 410 12, 360 10, 335 24 L 345 48 L 402 48 Z" fill="#2d3748" stroke="#4a5568" stroke-width="1.5"/>
+                <text x="375" y="34" fill="#a0aec0" font-size="10" font-family="monospace" text-anchor="middle" pointer-events="none">RT</text>
+
+                <path class="hotspot" id="hs-lb" data-control="LB" data-name="Left Bumper (LB)" data-code="BTN_TL" data-action="workspace_prev"
+                      d="M 100 50 C 120 45, 175 45, 185 54 L 180 66 L 105 64 Z" fill="#3a455c" stroke="#4f5d7e" stroke-width="1.5"/>
+                <text x="145" y="59" fill="#cbd5e1" font-size="9" font-family="monospace" text-anchor="middle" pointer-events="none">LB</text>
+
+                <path class="hotspot" id="hs-rb" data-control="RB" data-name="Right Bumper (RB)" data-code="BTN_TR" data-action="workspace_next"
+                      d="M 400 50 C 380 45, 325 45, 315 54 L 320 66 L 395 64 Z" fill="#3a455c" stroke="#4f5d7e" stroke-width="1.5"/>
+                <text x="355" y="59" fill="#cbd5e1" font-size="9" font-family="monospace" text-anchor="middle" pointer-events="none">RB</text>
+
+                <!-- Outer Controller Main Body -->
+                <path d="M 125 56 C 200 48, 300 48, 375 56 C 440 64, 475 140, 455 240 C 445 275, 415 285, 385 255 C 345 210, 315 195, 250 195 C 185 195, 155 210, 115 255 C 85 285, 55 275, 45 240 C 25 140, 60 64, 125 56 Z"
+                      fill="url(#bodyGrad)" stroke="#333f56" stroke-width="2"/>
+
+                <!-- Ergonomic Grips Texture Outlines -->
+                <path d="M 60 160 C 50 190, 52 230, 80 252 C 90 260, 102 245, 108 230 C 95 195, 90 170, 75 155 Z" fill="url(#gripGrad)" opacity="0.6"/>
+                <path d="M 440 160 C 450 190, 448 230, 420 252 C 410 260, 398 245, 392 230 C 405 195, 410 170, 425 155 Z" fill="url(#gripGrad)" opacity="0.6"/>
+
+                <!-- Center Logo / Touch Area -->
+                <circle class="hotspot" id="hs-home" data-control="GUIDE" data-name="Home / Guide" data-code="BTN_MODE" data-action="open_xmb_menu"
+                        cx="250" cy="115" r="16" fill="#1e2538" stroke="#3b82f6" stroke-width="1.5"/>
+                <text x="250" y="119" fill="#60a5fa" font-size="11" font-weight="bold" text-anchor="middle" pointer-events="none">XMB</text>
+
+                <!-- Select / Start Buttons -->
+                <rect class="hotspot" id="hs-select" data-control="BACK" data-name="Back / Select" data-code="BTN_SELECT" data-action="escape / close"
+                      x="195" y="108" width="16" height="10" rx="3" fill="#2d3748" stroke="#4a5568"/>
+                <rect class="hotspot" id="hs-start" data-control="START" data-name="Start / Menu" data-code="BTN_START" data-action="toggle_quick_menu"
+                      x="289" y="108" width="16" height="10" rx="3" fill="#2d3748" stroke="#4a5568"/>
+
+                <!-- Extra C & Z Buttons (Vader 4 Pro face extensions) -->
+                <circle class="hotspot" id="hs-c" data-control="BTN_C" data-name="Face Button C" data-code="BTN_C" data-action="custom_layer_1"
+                        cx="326" cy="144" r="6" fill="#242b3d" stroke="#475569"/>
+                <text x="326" y="147" fill="#94a3b8" font-size="7" font-weight="bold" text-anchor="middle" pointer-events="none">C</text>
+
+                <circle class="hotspot" id="hs-z" data-control="BTN_Z" data-name="Face Button Z" data-code="BTN_Z" data-action="custom_layer_2"
+                        cx="396" cy="144" r="6" fill="#242b3d" stroke="#475569"/>
+                <text x="396" y="147" fill="#94a3b8" font-size="7" font-weight="bold" text-anchor="middle" pointer-events="none">Z</text>
+
+                <!-- Left Analog Stick (LS) -->
+                <g class="hotspot" id="hs-ls" data-control="LS" data-name="Left Stick (LS)" data-code="AXIS 0, 1 / BTN_THUMBL" data-action="scroll_wheel (Scroll Source)">
+                  <circle cx="160" cy="120" r="32" fill="url(#stickWell)" stroke="#3b4866" stroke-width="2"/>
+                  <!-- Crosshair reticle lines -->
+                  <line x1="160" y1="92" x2="160" y2="148" stroke="#252d40" stroke-width="1"/>
+                  <line x1="132" y1="120" x2="188" y2="120" stroke="#252d40" stroke-width="1"/>
+                  <!-- Stick thumbcap -->
+                  <circle id="ls-cap" cx="160" cy="120" r="21" fill="#2a334a" stroke="#4f5f84" stroke-width="2"/>
+                  <!-- Grip ring -->
+                  <circle cx="160" cy="120" r="14" fill="none" stroke="#1d2333" stroke-width="2" stroke-dasharray="3,2"/>
+                  <text x="160" y="123" fill="#94a3b8" font-size="9" font-family="monospace" font-weight="bold" text-anchor="middle" pointer-events="none">LS</text>
+                </g>
+
+                <!-- Directional Pad (D-Pad) -->
+                <g id="dpad-group">
+                  <path d="M 172 174 L 188 174 L 188 190 L 204 190 L 204 206 L 188 206 L 188 222 L 172 222 L 172 206 L 156 206 L 156 190 L 172 190 Z"
+                        fill="#121622" stroke="#2b344a" stroke-width="2"/>
+                  <!-- Up -->
+                  <path class="hotspot" id="hs-dpad-up" data-control="DPAD_UP" data-name="D-Pad Up" data-code="BTN_DPAD_UP" data-action="navigate_up"
+                        d="M 173 175 L 187 175 L 187 190 L 173 190 Z" fill="#2b344a" stroke="#414e6e" stroke-width="1"/>
+                  <!-- Down -->
+                  <path class="hotspot" id="hs-dpad-down" data-control="DPAD_DOWN" data-name="D-Pad Down" data-code="BTN_DPAD_DOWN" data-action="navigate_down"
+                        d="M 173 206 L 187 206 L 187 221 L 173 221 Z" fill="#2b344a" stroke="#414e6e" stroke-width="1"/>
+                  <!-- Left -->
+                  <path class="hotspot" id="hs-dpad-left" data-control="DPAD_LEFT" data-name="D-Pad Left" data-code="BTN_DPAD_LEFT" data-action="navigate_left"
+                        d="M 157 191 L 172 191 L 172 205 L 157 205 Z" fill="#2b344a" stroke="#414e6e" stroke-width="1"/>
+                  <!-- Right -->
+                  <path class="hotspot" id="hs-dpad-right" data-control="DPAD_RIGHT" data-name="D-Pad Right" data-code="BTN_DPAD_RIGHT" data-action="navigate_right"
+                        d="M 188 191 L 203 191 L 203 205 L 188 205 Z" fill="#2b344a" stroke="#414e6e" stroke-width="1"/>
+                  <!-- Center circle indicator -->
+                  <circle cx="180" cy="198" r="4" fill="#1a2030"/>
+                </g>
+
+                <!-- Action Buttons (ABXY) -->
+                <!-- Y Button (Top) -->
+                <circle class="hotspot" id="hs-btn-y" data-control="BTN_Y" data-name="Button Y" data-code="BTN_NORTH" data-action="tab_overview"
+                        cx="360" cy="100" r="11" fill="#1f2537" stroke="#eab308" stroke-width="1.5"/>
+                <text x="360" y="104" fill="#facc15" font-size="10" font-weight="bold" text-anchor="middle" pointer-events="none">Y</text>
+
+                <!-- X Button (Left) -->
+                <circle class="hotspot" id="hs-btn-x" data-control="BTN_X" data-name="Button X" data-code="BTN_WEST" data-action="quick_menu"
+                        cx="336" cy="122" r="11" fill="#1f2537" stroke="#3b82f6" stroke-width="1.5"/>
+                <text x="336" y="126" fill="#60a5fa" font-size="10" font-weight="bold" text-anchor="middle" pointer-events="none">X</text>
+
+                <!-- B Button (Right) -->
+                <circle class="hotspot" id="hs-btn-b" data-control="BTN_B" data-name="Button B" data-code="BTN_EAST" data-action="back / cancel"
+                        cx="384" cy="122" r="11" fill="#1f2537" stroke="#ef4444" stroke-width="1.5"/>
+                <text x="384" y="126" fill="#f87171" font-size="10" font-weight="bold" text-anchor="middle" pointer-events="none">B</text>
+
+                <!-- A Button (Bottom) -->
+                <circle class="hotspot" id="hs-btn-a" data-control="BTN_A" data-name="Button A" data-code="BTN_SOUTH" data-action="confirm / activate"
+                        cx="360" cy="144" r="11" fill="#1f2537" stroke="#10b981" stroke-width="1.5"/>
+                <text x="360" y="148" fill="#34d399" font-size="10" font-weight="bold" text-anchor="middle" pointer-events="none">A</text>
+
+                <!-- Right Analog Stick (RS - Selected by default) -->
+                <g class="hotspot selected" id="hs-rs" data-control="RS" data-name="Right Stick (RS)" data-code="AXIS 2, 3 / BTN_THUMBR" data-action="pointer_motion (Pointer Source)">
+                  <circle cx="310" cy="180" r="32" fill="url(#stickWell)" stroke="#3b82f6" stroke-width="2"/>
+                  <!-- Crosshair reticle lines -->
+                  <line x1="310" y1="152" x2="310" y2="208" stroke="#252d40" stroke-width="1"/>
+                  <line x1="282" y1="180" x2="338" y2="180" stroke="#252d40" stroke-width="1"/>
+                  <!-- Deflected thumbcap showing live activity -->
+                  <circle id="rs-cap" cx="316" cy="176" r="21" fill="#2a334a" stroke="#60a5fa" stroke-width="2"/>
+                  <circle cx="316" cy="176" r="14" fill="none" stroke="#1d2333" stroke-width="2" stroke-dasharray="3,2"/>
+                  <text x="316" y="179" fill="#93c5fd" font-size="9" font-family="monospace" font-weight="bold" text-anchor="middle" pointer-events="none">RS</text>
+                </g>
+
+                <!-- Back Paddles Indicator (M1-M4) -->
+                <rect class="hotspot" id="hs-m1" data-control="M1" data-name="Back Paddle M1" data-code="BTN_TRIGGER_HAPPY1" data-action="toggle_xmb"
+                      x="215" y="160" width="12" height="18" rx="3" fill="#1b2130" stroke="#374151"/>
+                <rect class="hotspot" id="hs-m2" data-control="M2" data-name="Back Paddle M2" data-code="BTN_TRIGGER_HAPPY2" data-action="screenshot"
+                      x="235" y="160" width="12" height="18" rx="3" fill="#1b2130" stroke="#374151"/>
+                <text x="231" y="154" fill="#64748b" font-size="8" font-family="monospace" text-anchor="middle">M1-M4</text>
+              </svg>
+
+            </div>
+
+            <!-- Selected Control Inspector Bar -->
+            <div class="inspector-bar">
+              <div class="inspector-target">
+                <span class="inspector-key-badge" id="inspBadge">RS</span>
+                <div class="inspector-info">
+                  <span class="inspector-label" id="inspName">Right Stick (RS)</span>
+                  <span class="inspector-sub" id="inspCode">AXIS 2, 3 · BTN_THUMBR</span>
+                </div>
+              </div>
+              <div class="inspector-binding">
+                <span style="font-size: 11px; color: var(--text-dim);">Navi Base Binding:</span>
+                <span class="bound-action-tag" id="inspAction">pointer_motion (Pointer Source)</span>
+                <button class="btn btn-subtle" style="padding: 2px 8px; font-size: 11px;" onclick="triggerToast('Quick rebind dialog opened for ' + document.getElementById('inspName').innerText)">Rebind</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Dedicated Analog Response Panel (CS-LAYOUT-001) -->
+        <section class="card-panel analog-panel">
+          <div class="analog-panel-header">
+            <div>
+              <div class="card-title">
+                <!-- Response Curve Icon -->
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#ec4899" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M3 19c4-8 8-12 18-12"/>
+                </svg>
+                Analog Response & Transfer Curves
+              </div>
+              <div class="analog-subheading">Sticks deadzone, power shape curve, live reticle markers & trigger dynamics</div>
+            </div>
+            <div style="display: flex; gap: 6px;">
+              <button class="btn btn-subtle" style="font-size: 11px; padding: 2px 8px;" id="toggleSimBtn" onclick="toggleSimulation()">
+                <span id="simIcon">▶</span> <span id="simText">Simulate Live Stick</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Visible LT / RT Accel & Decel Dynamics Meter (Restored) -->
+          <div class="accel-decel-card">
+            <div class="accel-decel-title-row">
+              <div style="display: flex; align-items: center; gap: 8px;">
+                <span style="font-size: 11.5px; font-weight: 600; color: var(--text-main);">Trigger Speed Dynamics</span>
+                <span class="socd-badge">SOCD: brake × gas</span>
+              </div>
+              <div class="net-multiplier-badge" id="netMultiplierVal">
+                <span>⚡ Net Multiplier: <strong>1.33×</strong></span>
+              </div>
+            </div>
+
+            <div class="accel-meter-grid">
+              <!-- Left Trigger (Brake / Deceleration) -->
+              <div class="meter-channel">
+                <div class="meter-labels">
+                  <span>LT Brake (Decel Floor 0.30×)</span>
+                  <span class="meter-val-strong" id="ltValReadout">0.72× (40% pull)</span>
+                </div>
+                <div class="meter-bar-track">
+                  <div class="meter-baseline-marker" title="1.0x Baseline"></div>
+                  <div class="meter-bar-fill-lt" id="ltBarFill" style="width: 40%;"></div>
+                </div>
+              </div>
+
+              <!-- Right Trigger (Gas / Acceleration) -->
+              <div class="meter-channel">
+                <div class="meter-labels">
+                  <span>RT Gas (Boost Cap 2.50×)</span>
+                  <span class="meter-val-strong" id="rtValReadout">1.85× (65% pull)</span>
+                </div>
+                <div class="meter-bar-track">
+                  <div class="meter-baseline-marker" title="1.0x Baseline"></div>
+                  <div class="meter-bar-fill-rt" id="rtBarFill" style="width: 65%;"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Side-by-Side Pointer and Scroll Graphs (CS-LAYOUT-001) -->
+          <div class="analog-graphs-row">
+
+            <!-- Pointer Analog Response Graph -->
+            <div class="graph-card">
+              <div class="graph-card-header">
+                <span class="graph-card-title">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2"><path d="m3 3 7.07 16.97 2.51-7.39 7.39-2.51L3 3z"/></svg>
+                  Pointer Response (Right Stick)
+                </span>
+                <span style="font-family: var(--font-mono); font-size: 10px; color: #38bdf8;">Power 1.35</span>
+              </div>
+
+              <div class="graph-svg-wrapper">
+                <svg class="graph-svg-element" viewBox="0 0 240 160" preserveAspectRatio="none">
+                  <!-- Gridlines -->
+                  <line x1="20" y1="20" x2="230" y2="20" stroke="#1c2333" stroke-width="1"/>
+                  <line x1="20" y1="55" x2="230" y2="55" stroke="#1c2333" stroke-width="1"/>
+                  <line x1="20" y1="90" x2="230" y2="90" stroke="#1c2333" stroke-width="1"/>
+                  <line x1="20" y1="125" x2="230" y2="125" stroke="#1c2333" stroke-width="1"/>
+                  <line x1="20" y1="140" x2="230" y2="140" stroke="#2c374d" stroke-width="1.5"/>
+                  <line x1="20" y1="15" x2="20" y2="140" stroke="#2c374d" stroke-width="1.5"/>
+
+                  <!-- Deadzone Shaded Overlay (8% deadzone) -->
+                  <rect x="20" y="15" width="22" height="125" fill="rgba(245, 158, 11, 0.12)" stroke="rgba(245, 158, 11, 0.4)" stroke-dasharray="2,2"/>
+                  <text x="31" y="75" fill="#f59e0b" font-size="8" font-family="monospace" text-anchor="middle" transform="rotate(-90 31 75)">DEADZONE 8%</text>
+
+                  <!-- Transfer Curve Path (Exponential) -->
+                  <path d="M 42 140 Q 130 135, 180 80 T 230 20" fill="none" stroke="#38bdf8" stroke-width="2.5" stroke-linecap="round"/>
+
+                  <!-- User Curve Control Point -->
+                  <circle cx="160" cy="95" r="4.5" fill="#0284c7" stroke="#ffffff" stroke-width="1.5" style="cursor: pointer;"/>
+
+                  <!-- Live Input Tracking Marker (Dynamic) -->
+                  <g id="pointerLiveMarker" transform="translate(150, 105)">
+                    <line x1="0" y1="0" x2="0" y2="35" stroke="#ec4899" stroke-width="1" stroke-dasharray="2,2"/>
+                    <line x1="0" y1="0" x2="-130" y2="0" stroke="#ec4899" stroke-width="1" stroke-dasharray="2,2"/>
+                    <circle cx="0" cy="0" r="5" fill="#ec4899" stroke="#ffffff" stroke-width="1.5"/>
+                    <circle cx="0" cy="0" r="9" fill="none" stroke="#ec4899" opacity="0.6"/>
+                  </g>
+                </svg>
+              </div>
+
+              <div class="graph-footer-stats">
+                <span>In: <strong id="ptrInVal" style="color: var(--text-main);">62%</strong></span>
+                <span>Out: <strong id="ptrOutVal" style="color: #38bdf8;">48%</strong></span>
+                <span>Speed: <strong style="color: #34d399;">1,152 px/s</strong></span>
+              </div>
+            </div>
+
+            <!-- Scroll Analog Response Graph -->
+            <div class="graph-card">
+              <div class="graph-card-header">
+                <span class="graph-card-title">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#10b981" stroke-width="2"><rect x="6" y="3" width="12" height="18" rx="6"/><line x1="12" y1="7" x2="12" y2="11"/></svg>
+                  Scroll Response (Left Stick)
+                </span>
+                <span style="font-family: var(--font-mono); font-size: 10px; color: #10b981;">Linear + Inertia</span>
+              </div>
+
+              <div class="graph-svg-wrapper">
+                <svg class="graph-svg-element" viewBox="0 0 240 160" preserveAspectRatio="none">
+                  <!-- Gridlines -->
+                  <line x1="20" y1="20" x2="230" y2="20" stroke="#1c2333" stroke-width="1"/>
+                  <line x1="20" y1="55" x2="230" y2="55" stroke="#1c2333" stroke-width="1"/>
+                  <line x1="20" y1="90" x2="230" y2="90" stroke="#1c2333" stroke-width="1"/>
+                  <line x1="20" y1="125" x2="230" y2="125" stroke="#1c2333" stroke-width="1"/>
+                  <line x1="20" y1="140" x2="230" y2="140" stroke="#2c374d" stroke-width="1.5"/>
+                  <line x1="20" y1="15" x2="20" y2="140" stroke="#2c374d" stroke-width="1.5"/>
+
+                  <!-- Deadzone Shaded Overlay (12% deadzone) -->
+                  <rect x="20" y="15" width="30" height="125" fill="rgba(245, 158, 11, 0.12)" stroke="rgba(245, 158, 11, 0.4)" stroke-dasharray="2,2"/>
+                  <text x="35" y="75" fill="#f59e0b" font-size="8" font-family="monospace" text-anchor="middle" transform="rotate(-90 35 75)">DEADZONE 12%</text>
+
+                  <!-- Transfer Curve Path -->
+                  <path d="M 50 140 Q 140 120, 230 30" fill="none" stroke="#10b981" stroke-width="2.5" stroke-linecap="round"/>
+
+                  <!-- Curve Control Point -->
+                  <circle cx="150" cy="100" r="4.5" fill="#059669" stroke="#ffffff" stroke-width="1.5" style="cursor: pointer;"/>
+
+                  <!-- Live Input Tracking Marker (Dynamic) -->
+                  <g id="scrollLiveMarker" transform="translate(120, 115)">
+                    <line x1="0" y1="0" x2="0" y2="25" stroke="#ec4899" stroke-width="1" stroke-dasharray="2,2"/>
+                    <line x1="0" y1="0" x2="-100" y2="0" stroke="#ec4899" stroke-width="1" stroke-dasharray="2,2"/>
+                    <circle cx="0" cy="0" r="5" fill="#ec4899" stroke="#ffffff" stroke-width="1.5"/>
+                    <circle cx="0" cy="0" r="9" fill="none" stroke="#ec4899" opacity="0.6"/>
+                  </g>
+                </svg>
+              </div>
+
+              <div class="graph-footer-stats">
+                <span>In: <strong id="scrollInVal" style="color: var(--text-main);">45%</strong></span>
+                <span>Out: <strong id="scrollOutVal" style="color: #10b981;">32%</strong></span>
+                <span>Rate: <strong style="color: #34d399;">8.4 lines/s</strong></span>
+              </div>
+            </div>
+
+          </div>
+
+          <div class="graph-tip">
+            Tip: Visual curves and live markers stay on the left; configuration numeric knobs stay on the right (CS-LAYOUT-001).
+          </div>
+        </section>
+
+      </div>
+
+      <!-- ========================================================
+           RIGHT COLUMN: Merged Binding & Layer Controls
+           Secondary Tabs: Bindings & Layers, Diagnostics, Device Settings
+           ======================================================== -->
+      <div class="right-column">
+
+        <section class="card-panel">
+          <!-- Secondary Navigation Tab Bar (Reflecting Screenshot 2) -->
+          <div class="secondary-tabs-bar">
+            <button class="tab-btn active" id="tabBtnBindings" onclick="switchMainTab('bindings')">
+              <!-- Keyboard/Bindings Icon -->
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect width="20" height="16" x="2" y="4" rx="2"/><path d="M6 8h.01M10 8h.01M14 8h.01M18 8h.01M6 12h.01M10 12h.01M14 12h.01M18 12h.01M7 16h10"/></svg>
+              Bindings & Layers
+            </button>
+            <button class="tab-btn" id="tabBtnDiagnostics" onclick="switchMainTab('diagnostics')">
+              <!-- Stopwatch/Diagnostic Icon -->
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+              Diagnostics
+            </button>
+            <button class="tab-btn" id="tabBtnDevice" onclick="switchMainTab('device')">
+              <!-- Gear/Settings Icon -->
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
+              Device Settings
+            </button>
+          </div>
+
+          <!-- TAB 1: BINDINGS & LAYER CONTROLS (Merged Card) -->
+          <div class="tab-content active" id="panelBindings">
+
+            <!-- Context Tabs (Navi Base, XMB, Custom Layers) -->
+            <div class="context-tabs-row">
+              <div class="context-pills">
+                <span class="context-pill active" id="ctxNavi" onclick="switchContext('Navi Base (Global)', this)">Navi Base (Global)</span>
+                <span class="context-pill" id="ctxXmb" onclick="switchContext('XMB Menu Overlay', this)">XMB Menu Context</span>
+                <span class="context-pill" id="ctxLayer1" onclick="switchContext('Media / Workspace Layer', this)">Layer 1 (Media)</span>
+                <span class="context-pill" style="border-style: dashed; color: var(--text-dim);" onclick="triggerToast('Layer creation dialog')">+ Add Layer</span>
+              </div>
+              <div class="context-status-text" id="activeContextIndicator">
+                Active Context: <strong style="color: #93c5fd;">Navi Base</strong>
+              </div>
+            </div>
+
+            <!-- Compact Conflict Resolution Banner (CS-BIND-002) -->
+            <div class="conflict-banner" id="conflictBanner" style="display: flex;">
+              <div class="conflict-banner-top">
+                <div class="conflict-icon">
+                  <!-- Warning triangle icon -->
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+                </div>
+                <div class="conflict-msg-wrap">
+                  <div class="conflict-title">Conflict Detected: D-pad is already assigned to Navigation</div>
+                  <div class="conflict-desc">
+                    Assigning <strong>D-pad</strong> as Pointer Motion Source will replace existing D-pad directional bindings in <span style="font-family: monospace;">Navi Base</span>.
+                  </div>
+                </div>
+              </div>
+              <div class="conflict-actions-row">
+                <button class="btn-cancel-conflict" onclick="resolveConflict('cancel')">Cancel</button>
+                <button class="btn-replace" onclick="resolveConflict('replace')">Replace Existing & Rebind</button>
+              </div>
+            </div>
+
+            <!-- Pointer Controls Section (CS-BIND-001, CS-SCROLL-001) -->
+            <div class="section-card">
+              <div class="section-card-header">
+                <div class="section-title-group">
+                  <!-- Cursor Icon immediately beside heading -->
+                  <span class="section-icon">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="m3 3 7.07 16.97 2.51-7.39 7.39-2.51L3 3z"/>
+                    </svg>
+                  </span>
+                  <span class="section-title">Pointer</span>
+                </div>
+                <div class="section-toggle-wrap">
+                  <label class="checkbox-wrap">
+                    <input type="checkbox" checked id="ptrEnabledCheckbox" onchange="triggerToast('Pointer ' + (this.checked ? 'Enabled' : 'Disabled'))">
+                    <span>Enabled</span>
+                  </label>
+                </div>
+              </div>
+
+              <!-- Conflict-Safe Source Assignment Row (CS-BIND-001) -->
+              <div class="source-assignment-row">
+                <div class="source-selector-wrap">
+                  <span class="source-label">Motion Source:</span>
+                  <select class="studio-select" id="pointerSourceSelect" onchange="handlePointerSourceChange(this.value)">
+                    <option value="right_stick">Right Stick (Default)</option>
+                    <option value="left_stick">Left Stick</option>
+                    <option value="dpad" selected>D-pad (Simulating Conflict)</option>
+                    <option value="gyro">Gyroscope Motion</option>
+                    <option value="unbound">None (Disabled)</option>
+                  </select>
+                </div>
+                <div class="source-inverts">
+                  <label class="checkbox-wrap">
+                    <input type="checkbox" id="ptrInvertX">
+                    <span>Invert X</span>
+                  </label>
+                  <label class="checkbox-wrap">
+                    <input type="checkbox" id="ptrInvertY">
+                    <span>Invert Y</span>
+                  </label>
+                </div>
+              </div>
+
+              <!-- Grouped Motion Settings (Knobs only, curves are on left!) -->
+              <div class="knobs-grid">
+                <div class="knob-control">
+                  <div class="knob-header">
+                    <span>Base Speed</span>
+                    <span class="knob-val" id="valPtrSpeed">1,600 px/s</span>
+                  </div>
+                  <div class="slider-track" onclick="updateKnob('valPtrSpeed', '1,850 px/s', 'ptrSpeedFill', '65%')">
+                    <div class="slider-fill" id="ptrSpeedFill" style="width: 55%;"></div>
+                    <div class="slider-thumb" style="left: 55%;"></div>
+                  </div>
+                </div>
+
+                <div class="knob-control">
+                  <div class="knob-header">
+                    <span>Max Step</span>
+                    <span class="knob-val" id="valPtrStep">32 px</span>
+                  </div>
+                  <div class="slider-track" onclick="updateKnob('valPtrStep', '48 px', 'ptrStepFill', '50%')">
+                    <div class="slider-fill" id="ptrStepFill" style="width: 35%;"></div>
+                    <div class="slider-thumb" style="left: 35%;"></div>
+                  </div>
+                </div>
+
+                <div class="knob-control">
+                  <div class="knob-header">
+                    <span>Dynamic Damping</span>
+                    <span class="knob-val" id="valPtrDamp">0.15</span>
+                  </div>
+                  <div class="slider-track" onclick="updateKnob('valPtrDamp', '0.22', 'ptrDampFill', '44%')">
+                    <div class="slider-fill" id="ptrDampFill" style="width: 30%;"></div>
+                    <div class="slider-thumb" style="left: 30%;"></div>
+                  </div>
+                </div>
+
+                <div class="knob-control">
+                  <div class="knob-header">
+                    <span>Trigger Floor / Boost</span>
+                    <span class="knob-val">0.30× / 2.50×</span>
+                  </div>
+                  <div class="slider-track" onclick="triggerToast('Configured in trigger dynamics')">
+                    <div class="slider-fill" style="width: 70%; background: #8b5cf6;"></div>
+                    <div class="slider-thumb" style="left: 70%; border-color: #8b5cf6;"></div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="no-duplicate-curves-note">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+                Analog curve shapes, deadzones & live markers are visualized in the dedicated Analog Response panel on the left (CS-LAYOUT-001).
+              </div>
+            </div>
+
+            <!-- Scroll Wheel Controls Section (CS-SCROLL-001) -->
+            <div class="section-card">
+              <div class="section-card-header">
+                <div class="section-title-group">
+                  <!-- Mouse Wheel Icon immediately beside heading -->
+                  <span class="section-icon" style="color: var(--accent-green);">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                      <rect x="6" y="3" width="12" height="18" rx="6"/>
+                      <line x1="12" y1="7" x2="12" y2="11"/>
+                    </svg>
+                  </span>
+                  <span class="section-title">Scroll Wheel</span>
+                </div>
+                <div class="section-toggle-wrap">
+                  <label class="checkbox-wrap">
+                    <input type="checkbox" checked id="scrollEnabledCheckbox" onchange="triggerToast('Scroll Wheel ' + (this.checked ? 'Enabled' : 'Disabled'))">
+                    <span>Enabled</span>
+                  </label>
+                </div>
+              </div>
+
+              <!-- Conflict-Safe Source Assignment Row for Scroll -->
+              <div class="source-assignment-row">
+                <div class="source-selector-wrap">
+                  <span class="source-label">Scroll Source:</span>
+                  <select class="studio-select" id="scrollSourceSelect" onchange="handleScrollSourceChange(this.value)">
+                    <option value="left_stick" selected>Left Stick (Default)</option>
+                    <option value="right_stick">Right Stick</option>
+                    <option value="triggers">Analog Triggers (LT/RT)</option>
+                    <option value="dpad">D-pad</option>
+                    <option value="unbound">None (Disabled)</option>
+                  </select>
+                </div>
+                <div class="source-inverts">
+                  <label class="checkbox-wrap">
+                    <input type="checkbox" id="scrollInvertV">
+                    <span>Invert Vert</span>
+                  </label>
+                  <label class="checkbox-wrap">
+                    <input type="checkbox" id="scrollInvertH">
+                    <span>Invert Horiz</span>
+                  </label>
+                </div>
+              </div>
+
+              <!-- Grouped Scroll Settings -->
+              <div class="knobs-grid">
+                <div class="knob-control">
+                  <div class="knob-header">
+                    <span>Full-Stick Speed</span>
+                    <span class="knob-val" id="valScrollSpeed">18.0 lines/s</span>
+                  </div>
+                  <div class="slider-track" onclick="updateKnob('valScrollSpeed', '22.0 lines/s', 'scrollSpeedFill', '73%')">
+                    <div class="slider-fill" id="scrollSpeedFill" style="width: 60%; background: #10b981;"></div>
+                    <div class="slider-thumb" style="left: 60%; border-color: #10b981;"></div>
+                  </div>
+                </div>
+
+                <div class="knob-control">
+                  <div class="knob-header">
+                    <span>Click Threshold</span>
+                    <span class="knob-val" id="valScrollThresh">0.35</span>
+                  </div>
+                  <div class="slider-track" onclick="updateKnob('valScrollThresh', '0.42', 'scrollThreshFill', '42%')">
+                    <div class="slider-fill" id="scrollThreshFill" style="width: 35%; background: #10b981;"></div>
+                    <div class="slider-thumb" style="left: 35%; border-color: #10b981;"></div>
+                  </div>
+                </div>
+
+                <div class="knob-control">
+                  <div class="knob-header">
+                    <span>Repeat Interval</span>
+                    <span class="knob-val" id="valScrollRepeat">50 ms</span>
+                  </div>
+                  <div class="slider-track" onclick="updateKnob('valScrollRepeat', '40 ms', 'scrollRepeatFill', '40%')">
+                    <div class="slider-fill" id="scrollRepeatFill" style="width: 50%; background: #10b981;"></div>
+                    <div class="slider-thumb" style="left: 50%; border-color: #10b981;"></div>
+                  </div>
+                </div>
+
+                <div class="knob-control">
+                  <div class="knob-header">
+                    <span>Inertial Decel</span>
+                    <span class="knob-val" style="color: #34d399;">Active</span>
+                  </div>
+                  <div style="padding-top: 4px;">
+                    <label class="checkbox-wrap">
+                      <input type="checkbox" checked onchange="triggerToast('Smooth inertia deceleration toggled')">
+                      <span>Smooth kinetic glide</span>
+                    </label>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Quick Physical Button Bindings Matrix -->
+            <div class="mapping-matrix-card">
+              <div class="matrix-title-row">
+                <span style="font-size: 12px; font-weight: 600; color: var(--text-main);">Current Context Action Bindings</span>
+                <span style="font-size: 11px; color: var(--text-dim);">Navi Base Layer</span>
+              </div>
+              <table class="matrix-table">
+                <thead>
+                  <tr>
+                    <th>Button</th>
+                    <th>Code</th>
+                    <th>Action</th>
+                    <th style="text-align: right;">State</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr style="cursor: pointer;" onclick="selectControlByCode('BTN_A', 'Button A', 'BTN_SOUTH', 'confirm / activate')">
+                    <td><span class="key-badge">A</span> South</td>
+                    <td style="font-family: monospace; color: var(--text-dim);">BTN_SOUTH</td>
+                    <td><span class="action-tag">confirm (Open / Activate)</span></td>
+                    <td style="text-align: right; color: var(--accent-green);">Default</td>
+                  </tr>
+                  <tr style="cursor: pointer;" onclick="selectControlByCode('BTN_B', 'Button B', 'BTN_EAST', 'back / cancel')">
+                    <td><span class="key-badge">B</span> East</td>
+                    <td style="font-family: monospace; color: var(--text-dim);">BTN_EAST</td>
+                    <td><span class="action-tag">back (Close / Cancel)</span></td>
+                    <td style="text-align: right; color: var(--accent-green);">Default</td>
+                  </tr>
+                  <tr style="cursor: pointer;" onclick="selectControlByCode('BTN_X', 'Button X', 'BTN_WEST', 'quick_menu')">
+                    <td><span class="key-badge">X</span> West</td>
+                    <td style="font-family: monospace; color: var(--text-dim);">BTN_WEST</td>
+                    <td><span class="action-tag">quick_menu</span></td>
+                    <td style="text-align: right; color: var(--accent-green);">Default</td>
+                  </tr>
+                  <tr style="cursor: pointer;" onclick="selectControlByCode('LB', 'Left Bumper (LB)', 'BTN_TL', 'workspace_prev')">
+                    <td><span class="key-badge">LB</span> Shoulder</td>
+                    <td style="font-family: monospace; color: var(--text-dim);">BTN_TL</td>
+                    <td><span class="action-tag">workspace_prev</span></td>
+                    <td style="text-align: right; color: var(--accent-green);">Default</td>
+                  </tr>
+                  <tr style="cursor: pointer;" onclick="selectControlByCode('RB', 'Right Bumper (RB)', 'BTN_TR', 'workspace_next')">
+                    <td><span class="key-badge">RB</span> Shoulder</td>
+                    <td style="font-family: monospace; color: var(--text-dim);">BTN_TR</td>
+                    <td><span class="action-tag">workspace_next</span></td>
+                    <td style="text-align: right; color: var(--accent-green);">Default</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            <!-- Affordance Footer: Undo / Reset (CS-BIND-002) -->
+            <div class="affordance-footer">
+              <div class="affordance-group">
+                <button class="btn btn-subtle" onclick="triggerToast('Action Undone: restored previous source mapping')">
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/></svg>
+                  Undo Last Change
+                </button>
+                <button class="btn btn-subtle" onclick="triggerToast('Section reset to factory presets')">
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
+                  Reset Section
+                </button>
+              </div>
+              <div>
+                <button class="btn btn-subtle" style="color: #f87171;" onclick="triggerToast('All unsaved layer changes reverted')">
+                  Revert All
+                </button>
+              </div>
+            </div>
+
+          </div>
+
+          <!-- TAB 2: LIVE DIAGNOSTICS (Secondary Tab) -->
+          <div class="tab-content" id="panelDiagnostics">
+            <div class="telemetry-grid">
+              <div class="telemetry-stat-card">
+                <span class="telemetry-label">Polling Rate</span>
+                <span class="telemetry-number" style="color: #10b981;">1,000 Hz</span>
+                <span class="telemetry-detail">1.00 ms jitter (0 drops)</span>
+              </div>
+              <div class="telemetry-stat-card">
+                <span class="telemetry-label">Right Stick (Raw)</span>
+                <span class="telemetry-number">+20340, +6880</span>
+                <span class="telemetry-detail">Axes 2 & 3 (Norm: +0.62, +0.21)</span>
+              </div>
+              <div class="telemetry-stat-card">
+                <span class="telemetry-label">Triggers (LT / RT)</span>
+                <span class="telemetry-number">40% · 65%</span>
+                <span class="telemetry-detail">Linear Hall effect analog</span>
+              </div>
+              <div class="telemetry-stat-card">
+                <span class="telemetry-label">Active Layer</span>
+                <span class="telemetry-number" style="color: #a78bfa;">Navi (Base)</span>
+                <span class="telemetry-detail">Grab state: ACTIVE</span>
+              </div>
+            </div>
+
+            <div style="display: flex; flex-direction: column; gap: 6px;">
+              <span style="font-size: 11.5px; font-weight: 600; color: var(--text-main);">Live Kernel Evdev Event Monitor</span>
+              <div class="event-log-container" id="eventLogBox">
+                <div class="event-line"><span class="event-time">14:02:45.102</span> <span class="event-type">EV_ABS</span> <span class="event-code">ABS_RX (Axis 2)</span> <span class="event-val">20340</span></div>
+                <div class="event-line"><span class="event-time">14:02:45.103</span> <span class="event-type">EV_ABS</span> <span class="event-code">ABS_RY (Axis 3)</span> <span class="event-val">6880</span></div>
+                <div class="event-line"><span class="event-time">14:02:45.104</span> <span class="event-type">EV_ABS</span> <span class="event-code">ABS_Z (LT)</span> <span class="event-val">102</span></div>
+                <div class="event-line"><span class="event-time">14:02:45.105</span> <span class="event-type">EV_ABS</span> <span class="event-code">ABS_RZ (RT)</span> <span class="event-val">166</span></div>
+                <div class="event-line"><span class="event-time">14:02:45.106</span> <span class="event-type">EV_SYN</span> <span class="event-code">SYN_REPORT</span> <span class="event-val">0</span></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- TAB 3: DEVICE SETTINGS (Secondary Tab) -->
+          <div class="tab-content" id="panelDevice">
+            <div class="settings-group">
+              <div class="setting-item">
+                <div class="setting-info">
+                  <span class="setting-title">Device Hardware Model</span>
+                  <span class="setting-desc">Vendor: 0x045e · Product: 0x028e · OpenFlydigi Vader 4 Pro</span>
+                </div>
+                <div>
+                  <select class="studio-select">
+                    <option selected>Flydigi Vader 4 Pro (Wireless)</option>
+                    <option>Xbox Wireless Controller</option>
+                    <option>DualSense (PS5)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="setting-item">
+                <div class="setting-info">
+                  <span class="setting-title">Hardware Trigger Stops</span>
+                  <span class="setting-desc">Switch between linear Hall-effect analog pull and microswitch click</span>
+                </div>
+                <div>
+                  <select class="studio-select">
+                    <option selected>Linear Analog Hall-effect</option>
+                    <option>Instant Microswitch (Hair-trigger)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="setting-item">
+                <div class="setting-info">
+                  <span class="setting-title">Hardware Polling Rate</span>
+                  <span class="setting-desc">USB dongle wireless transmission frequency</span>
+                </div>
+                <div>
+                  <select class="studio-select">
+                    <option selected>1000 Hz (1.0 ms latency)</option>
+                    <option>500 Hz (2.0 ms latency)</option>
+                    <option>250 Hz (4.0 ms latency)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="setting-item">
+                <div class="setting-info">
+                  <span class="setting-title">Grab In Navi Mode</span>
+                  <span class="setting-desc">Intercept exclusive controller events when navigation layer is engaged</span>
+                </div>
+                <div>
+                  <label class="checkbox-wrap">
+                    <input type="checkbox" checked onchange="triggerToast('Grab in Navi mode preference updated')">
+                    <span>Enabled</span>
+                  </label>
+                </div>
+              </div>
+
+              <div class="setting-item">
+                <div class="setting-info">
+                  <span class="setting-title">Global Open Overlay Combo</span>
+                  <span class="setting-desc">Hardware button combination to toggle Config Studio popup</span>
+                </div>
+                <div>
+                  <span class="key-badge">LB + RB + Guide</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+        </section>
+
+      </div>
+
+    </main>
+  </div>
+
+  <!-- Interactive Feedback Toast -->
+  <div class="toast" id="toastBox">
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#34d399" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
+    <span id="toastMsg">Action notification</span>
+  </div>
+
+  <!-- Interactive Mockup Controller Script -->
+  <script>
+    // State management
+    let isSimulating = false;
+    let simInterval = null;
+    let simAngle = 0;
+
+    // Toast notification
+    function triggerToast(msg) {
+      const toast = document.getElementById('toastBox');
+      document.getElementById('toastMsg').innerText = msg;
+      toast.classList.add('show');
+      setTimeout(() => {
+        toast.classList.remove('show');
+      }, 2400);
+    }
+
+    // Toggle simulated narrow stacking preview (CS-LAYOUT-002)
+    const toggleNarrowBtn = document.getElementById('toggleNarrowBtn');
+    const studioShell = document.getElementById('studioShell');
+    const narrowBtnText = document.getElementById('narrowBtnText');
+
+    toggleNarrowBtn.addEventListener('click', () => {
+      const isNarrow = studioShell.classList.toggle('narrow-preview');
+      narrowBtnText.innerText = isNarrow ? 'Exit Narrow Mode' : 'Simulate Narrow Stacking';
+      triggerToast(isNarrow ? 'Narrow stacking active (1-column responsive layout)' : 'Restored desktop wide layout (2-column)');
+    });
+
+    // Secondary Tab Switching
+    function switchMainTab(tab) {
+      document.getElementById('tabBtnBindings').classList.toggle('active', tab === 'bindings');
+      document.getElementById('tabBtnDiagnostics').classList.toggle('active', tab === 'diagnostics');
+      document.getElementById('tabBtnDevice').classList.toggle('active', tab === 'device');
+
+      document.getElementById('panelBindings').classList.toggle('active', tab === 'bindings');
+      document.getElementById('panelDiagnostics').classList.toggle('active', tab === 'diagnostics');
+      document.getElementById('panelDevice').classList.toggle('active', tab === 'device');
+    }
+
+    // Context switching
+    function switchContext(ctxName, elem) {
+      document.querySelectorAll('.context-pill').forEach(p => p.classList.remove('active'));
+      elem.classList.add('active');
+      document.getElementById('activeContextIndicator').innerHTML = `Active Context: <strong style="color: #93c5fd;">${ctxName}</strong>`;
+      triggerToast(`Switched context to ${ctxName}`);
+    }
+
+    // Conflict Resolution Actions (CS-BIND-002)
+    function resolveConflict(action) {
+      const banner = document.getElementById('conflictBanner');
+      if (action === 'replace') {
+        banner.style.display = 'none';
+        triggerToast('Replaced existing D-pad bindings with Pointer Motion');
+      } else {
+        banner.style.display = 'none';
+        document.getElementById('pointerSourceSelect').value = 'right_stick';
+        triggerToast('Conflict cancelled: Pointer Motion restored to Right Stick');
+      }
+    }
+
+    // Pointer Source Selector Conflict Trigger
+    function handlePointerSourceChange(val) {
+      const banner = document.getElementById('conflictBanner');
+      if (val === 'dpad') {
+        banner.style.display = 'flex';
+        triggerToast('Warning: D-pad conflicts with Navi directional controls');
+      } else {
+        banner.style.display = 'none';
+        triggerToast(`Pointer motion assigned to ${val.replace('_', ' ')}`);
+      }
+    }
+
+    function handleScrollSourceChange(val) {
+      triggerToast(`Scroll wheel assigned to ${val.replace('_', ' ')}`);
+    }
+
+    // Interactive Knobs Helper
+    function updateKnob(valId, newVal, fillId, newWidth) {
+      document.getElementById(valId).innerText = newVal;
+      document.getElementById(fillId).style.width = newWidth;
+      triggerToast(`Updated ${valId.replace('val', '')}: ${newVal}`);
+    }
+
+    // Hotspot Selection in Controller SVG
+    document.querySelectorAll('.hotspot').forEach(item => {
+      item.addEventListener('click', () => {
+        document.querySelectorAll('.hotspot').forEach(h => h.classList.remove('selected'));
+        item.classList.add('selected');
+
+        const ctrl = item.getAttribute('data-control') || 'CONTROL';
+        const name = item.getAttribute('data-name') || ctrl;
+        const code = item.getAttribute('data-code') || 'EV_KEY';
+        const action = item.getAttribute('data-action') || 'unbound';
+
+        document.getElementById('inspBadge').innerText = ctrl;
+        document.getElementById('inspName').innerText = name;
+        document.getElementById('inspCode').innerText = code;
+        document.getElementById('inspAction').innerText = action;
+
+        triggerToast(`Selected: ${name}`);
+      });
+    });
+
+    function selectControlByCode(badge, name, code, action) {
+      document.getElementById('inspBadge').innerText = badge;
+      document.getElementById('inspName').innerText = name;
+      document.getElementById('inspCode').innerText = code;
+      document.getElementById('inspAction').innerText = action;
+      triggerToast(`Inspected binding for ${name}`);
+    }
+
+    // Live Stick Simulation
+    function toggleSimulation() {
+      isSimulating = !isSimulating;
+      const simIcon = document.getElementById('simIcon');
+      const simText = document.getElementById('simText');
+
+      if (isSimulating) {
+        simIcon.innerText = '⏸';
+        simText.innerText = 'Pause Stick';
+        triggerToast('Simulating live analog stick input & trigger dynamics');
+        
+        simInterval = setInterval(() => {
+          simAngle += 0.08;
+          const rX = 310 + Math.cos(simAngle) * 12;
+          const rY = 180 + Math.sin(simAngle) * 12;
+          document.getElementById('rs-cap').setAttribute('cx', rX);
+          document.getElementById('rs-cap').setAttribute('cy', rY);
+
+          // Update Pointer Live Marker
+          const inPct = Math.round((Math.sin(simAngle) * 0.35 + 0.55) * 100);
+          const outPct = Math.round(Math.pow(inPct / 100, 1.35) * 100);
+          document.getElementById('ptrInVal').innerText = inPct + '%';
+          document.getElementById('ptrOutVal').innerText = outPct + '%';
+
+          const markerX = 42 + (inPct / 100) * 170;
+          const markerY = 140 - (outPct / 100) * 115;
+          document.getElementById('pointerLiveMarker').setAttribute('transform', `translate(${markerX}, ${markerY})`);
+
+          // Update trigger meters
+          const ltPct = Math.round((Math.sin(simAngle * 0.7) * 0.25 + 0.4) * 100);
+          const rtPct = Math.round((Math.cos(simAngle * 0.5) * 0.3 + 0.6) * 100);
+          document.getElementById('ltBarFill').style.width = ltPct + '%';
+          document.getElementById('rtBarFill').style.width = rtPct + '%';
+          const ltMultiplier = (1.0 - (ltPct / 100) * 0.7).toFixed(2);
+          const rtMultiplier = (1.0 + (rtPct / 100) * 1.5).toFixed(2);
+          document.getElementById('ltValReadout').innerText = `${ltMultiplier}× (${ltPct}%)`;
+          document.getElementById('rtValReadout').innerText = `${rtMultiplier}× (${rtPct}%)`;
+          const net = (ltMultiplier * rtMultiplier).toFixed(2);
+          document.getElementById('netMultiplierVal').innerHTML = `<span>⚡ Net Multiplier: <strong>${net}×</strong></span>`;
+
+        }, 50);
+      } else {
+        simIcon.innerText = '▶';
+        simText.innerText = 'Simulate Live Stick';
+        clearInterval(simInterval);
+        triggerToast('Simulation paused');
+      }
+    }
+  </script>
+</body>
+</html>
