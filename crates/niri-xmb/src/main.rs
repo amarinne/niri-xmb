@@ -28,7 +28,7 @@ use niri_ipc::socket::Socket;
 use niri_ipc::{Request, Response};
 use niri_xmb::{config, model, render};
 use panel::PanelState;
-use render::{DragVisual, HitTarget, Renderer, SelectionVisual};
+use render::{DragVisual, HitTarget, Renderer};
 use selection::{
     Selection, move_output as move_output_selection, move_within as move_selection,
     normalize as normalize_selection, reset as reset_selection, selected_window,
@@ -233,50 +233,6 @@ fn popup_mode_name(mode: PopupMode) -> &'static str {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn status_response(
-    popup_outputs: &HashSet<String>,
-    popup_mode: PopupMode,
-    selection: Option<SelectionVisual>,
-    snapshot: &Snapshot,
-    cursor_restore: bool,
-    niri_health: &NiriHealth,
-    drop_transactions: &DropTransactionState,
-    gamepad: Option<GamepadStatus>,
-    subscribers: usize,
-) -> String {
-    serde_json::json!({
-        "visible": !popup_outputs.is_empty(),
-        "mode": popup_mode_name(popup_mode),
-        // Live pressed buttons, axes, and discovery diagnostics for the Config Studio overlay.
-        // The shared serializer keeps one-shot status and pushed stream frames identical.
-        "gamepad": gamepad::gamepad_status_json(gamepad.as_ref()),
-        "selection": selection.map(|visual| {
-            serde_json::json!({
-                "output": visual.output,
-                "workspace_id": visual.workspace_id,
-                "window_id": visual.window_id,
-            })
-        }),
-        "outputs": popup_outputs,
-        "generation": snapshot.generation,
-        "socket": ipc::socket_path(),
-        // The dock polls this file instead of forking a process per tick; it
-        // cannot read the environment, so the path is published here.
-        "snapshot_mirror": mirror::mirror_path(),
-        "cursor_restore": cursor_restore,
-        "niri": {
-            "event_stream_connected": niri_health.event_stream_connected,
-            "last_event_error": niri_health.last_event_error,
-            "last_action_error": niri_health.last_action_error,
-        },
-        "drop_transaction": drop_transactions.status_json(),
-        "subscribers": subscribers,
-    })
-    .to_string()
-        + "\n"
-}
-
 /// Match configured bars against the connected outputs.
 ///
 /// An empty `[[bars]]` list means "one bar per connected output", which is
@@ -423,20 +379,8 @@ fn run_daemon(config_path: PathBuf) -> Result<()> {
     let _control_server =
         ipc::serve_with_subscriptions(control_tx, wake.handle(), Arc::clone(&subscriptions))?;
 
-    let mut snapshot = wait_for_snapshot(&snapshot_rx).unwrap_or_default();
-    publish_snapshot(&snapshot, &subscriptions, mirror.as_ref());
-    let mut niri_health = NiriHealth::default();
-    let mut drop_transactions = DropTransactionState::default();
-    let mut panel = PanelState::default();
-    let mut bar_scrolls: HashMap<String, BarScrollState> = HashMap::new();
-    let mut selection = Selection::default();
-    let mut gamepad_pointer_buttons: HashSet<u16> = HashSet::new();
-    let mut popup_was_open = false;
-    // Focus changes we caused ourselves must not bounce back as a peek.
-    let mut peek_suppressed_until = Instant::now();
-    let mut focus = FocusWatcher::default();
-    let mut running = true;
-    let mut dirty = true;
+    let mut state = DaemonState::new(wait_for_snapshot(&snapshot_rx).unwrap_or_default());
+    publish_snapshot(&state.snapshot, &subscriptions, mirror.as_ref());
 
     let mut wait_timeout = Duration::ZERO;
     tracing::info!(
@@ -445,9 +389,9 @@ fn run_daemon(config_path: PathBuf) -> Result<()> {
         accent = %config.style.accent,
         "niri-xmb daemon started"
     );
-    while running {
+    while state.running {
         surfaces.dispatch(&wake, wait_timeout)?;
-        dirty |= surfaces.needs_redraw();
+        state.dirty |= surfaces.needs_redraw();
 
         while let Ok((x, y)) = cursor_restore_rx.try_recv() {
             if !surfaces.restore_pointer(x, y) {
@@ -456,512 +400,1350 @@ fn run_daemon(config_path: PathBuf) -> Result<()> {
         }
 
         while let Ok(update) = niri_health_rx.try_recv() {
-            niri_health.apply(update);
+            state.niri_health.apply(update);
         }
 
         while let Ok(next) = snapshot_rx.try_recv() {
-            snapshot = next;
-            publish_snapshot(&snapshot, &subscriptions, mirror.as_ref());
-            normalize_selection(&mut selection, &snapshot);
-            let now = Instant::now();
-            let changed = focus.observe(&snapshot, now);
-            if changed {
-                if should_close_on_external_focus_change(
-                    &config,
-                    panel.mode(),
-                    now,
-                    peek_suppressed_until,
-                ) {
-                    surfaces.hide_all_popups()?;
-                    panel.close();
-                }
-                if Instant::now() >= peek_suppressed_until {
-                    // Whatever the popup is showing, it now shows where Niri
-                    // actually is. Peek and the interactive panel behave as one
-                    // thing here: an external move re-syncs both, so the panel
-                    // never sits on a stale workspace while Niri has moved on.
-                    selection.clear_session();
-                    reset_selection(&mut selection, &snapshot);
-                }
-            }
-            dirty = true;
+            state.sync_snapshot(
+                next,
+                &config,
+                &mut surfaces,
+                &subscriptions,
+                mirror.as_ref(),
+            )?;
         }
 
         let now = Instant::now();
         while let Ok(result) = niri_transaction_rx.try_recv() {
-            drop_transactions.record_action_result(result, now);
+            state.drop_transactions.record_action_result(result, now);
         }
-        drop_transactions.reconcile(
-            &snapshot,
-            niri_health.event_stream_connected,
+        state.reconcile_drops();
+
+        state.raise_peek(&config, &mut surfaces, &mut renderer, now)?;
+        state.expire_peek(&mut surfaces)?;
+        state.take_peek_pointer(&mut surfaces)?;
+
+        while let Ok(request) = control_rx.try_recv() {
+            state.handle_control(
+                request,
+                &mut surfaces,
+                &mut renderer,
+                &config,
+                &niri_command_tx,
+                ControlSources {
+                    gamepad: gamepad.as_ref(),
+                    subscriptions: &subscriptions,
+                },
+            )?;
+        }
+
+        while let Ok(event) = ui_rx.try_recv() {
+            state.handle_ui_event(
+                event,
+                &mut surfaces,
+                &mut renderer,
+                &config,
+                &niri_command_tx,
+            )?;
+        }
+
+        if let Some(gamepad) = &gamepad {
+            state.gamepad_mode = gamepad.mode();
+            while let Some(event) = gamepad.try_recv() {
+                state.handle_gamepad_event(
+                    event,
+                    &mut surfaces,
+                    &mut renderer,
+                    &config,
+                    &niri_command_tx,
+                    &mut keyboard_emitter,
+                )?;
+            }
+        }
+
+        state.finish_input_phase(&mut surfaces, &mut renderer, &config)?;
+        let animating = state.draw(&mut surfaces, &mut renderer, &config)?;
+        // Wayland frame callbacks and producer wakeups drive the loop. Timers
+        // only provide deadlines for animation/focus/peek state and a safety
+        // fallback; settled input does not burn CPU in a fixed sleep loop.
+        wait_timeout = state.next_wait(&config, animating, Instant::now());
+    }
+
+    surfaces.hide_all_popups()
+}
+
+/// Everything the daemon loop carries from one iteration to the next.
+///
+/// The UI, gamepad and control handlers all read and write the same state, so
+/// it travels as one value instead of a dozen arguments that had to be kept in
+/// the same order at every call site. Surfaces, the renderer, the config and
+/// the Niri command sender stay separate: they are collaborators, not state.
+struct DaemonState {
+    snapshot: Snapshot,
+    niri_health: NiriHealth,
+    drop_transactions: DropTransactionState,
+    panel: PanelState,
+    bar_scrolls: HashMap<String, BarScrollState>,
+    selection: Selection,
+    gamepad_pointer_buttons: HashSet<u16>,
+    gamepad_mode: GamepadMode,
+    popup_was_open: bool,
+    /// Focus changes we caused ourselves must not bounce back as a peek.
+    peek_suppressed_until: Instant,
+    focus: FocusWatcher,
+    dirty: bool,
+    running: bool,
+}
+
+/// The live sources the status frame reports on, kept together so the control
+/// handler does not grow a parameter per source.
+struct ControlSources<'a> {
+    gamepad: Option<&'a gamepad::GamepadService>,
+    subscriptions: &'a subscribe::SubscriptionHub,
+}
+
+/// One drop request, as the pointer and control paths express it.
+struct DropIntent {
+    source_window_id: u64,
+    target: DropTarget,
+    allow_column_join: bool,
+    preserved_focus: Option<u64>,
+    restore_cursor: Option<(f64, f64)>,
+}
+
+impl DaemonState {
+    fn new(snapshot: Snapshot) -> Self {
+        Self {
+            snapshot,
+            niri_health: NiriHealth::default(),
+            drop_transactions: DropTransactionState::default(),
+            panel: PanelState::default(),
+            bar_scrolls: HashMap::new(),
+            selection: Selection::default(),
+            gamepad_pointer_buttons: HashSet::new(),
+            gamepad_mode: GamepadMode::default(),
+            popup_was_open: false,
+            peek_suppressed_until: Instant::now(),
+            focus: FocusWatcher::default(),
+            dirty: true,
+            running: true,
+        }
+    }
+
+    /// We just moved Niri's focus, so the event it sends back is our own echo.
+    fn suppress_peek(&mut self) {
+        self.peek_suppressed_until = Instant::now() + SELF_FOCUS_GRACE;
+    }
+
+    /// Apply a snapshot from Niri and keep the panel in sync with it.
+    fn sync_snapshot(
+        &mut self,
+        next: Snapshot,
+        config: &Config,
+        surfaces: &mut SurfaceManager,
+        subscriptions: &subscribe::SubscriptionHub,
+        mirror: Option<&mirror::SnapshotMirror>,
+    ) -> Result<()> {
+        self.snapshot = next;
+        publish_snapshot(&self.snapshot, subscriptions, mirror);
+        normalize_selection(&mut self.selection, &self.snapshot);
+        let now = Instant::now();
+        let changed = self.focus.observe(&self.snapshot, now);
+        if changed {
+            if should_close_on_external_focus_change(
+                config,
+                self.panel.mode(),
+                now,
+                self.peek_suppressed_until,
+            ) {
+                surfaces.hide_all_popups()?;
+                self.panel.close();
+            }
+            if Instant::now() >= self.peek_suppressed_until {
+                // Whatever the popup is showing, it now shows where Niri
+                // actually is. Peek and the interactive panel behave as one
+                // thing here: an external move re-syncs both, so the panel
+                // never sits on a stale workspace while Niri has moved on.
+                self.selection.clear_session();
+                reset_selection(&mut self.selection, &self.snapshot);
+            }
+        }
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// Drop transactions whose confirmation will never arrive.
+    fn reconcile_drops(&mut self) {
+        self.drop_transactions.reconcile(
+            &self.snapshot,
+            self.niri_health.event_stream_connected,
             Instant::now(),
         );
+    }
 
-        if focus.settle(&snapshot, now) == Some(FocusVerdict::Navigated)
-            && now >= peek_suppressed_until
+    /// Raise (or extend) the passive peek overlay after Niri focus moved.
+    fn raise_peek(
+        &mut self,
+        config: &Config,
+        surfaces: &mut SurfaceManager,
+        renderer: &mut Renderer,
+        now: Instant,
+    ) -> Result<()> {
+        if self.focus.settle(&self.snapshot, now) != Some(FocusVerdict::Navigated)
+            || now < self.peek_suppressed_until
         {
-            let was_hidden = panel.mode() == PopupMode::Hidden;
-            if was_hidden {
-                renderer.clear_popup_offsets();
-            }
-            let pointer_live = panel.peek().pointer_live();
-            let mut mode = panel.mode();
-            let deadline = trigger_peek(
-                &mut surfaces,
-                &snapshot,
-                &config,
-                panel.outputs_mut(),
-                &mut mode,
-                &mut selection,
-                peek_suppressed_until,
-                pointer_live,
-            )?;
-            panel.set_mode(mode);
-            panel.peek_mut().set_deadline(deadline);
-            if was_hidden && panel.mode() == PopupMode::Peek && config.peek.pointer_promote {
-                panel
-                    .peek_mut()
-                    .arm_pointer(Instant::now() + Duration::from_millis(config.peek.arm_grace_ms));
-            }
-            dirty = true;
+            return Ok(());
         }
+        let was_hidden = self.panel.mode() == PopupMode::Hidden;
+        if was_hidden {
+            renderer.clear_popup_offsets();
+        }
+        let pointer_live = self.panel.peek().pointer_live();
+        let deadline = self.trigger_peek(surfaces, config, pointer_live)?;
+        self.panel.peek_mut().set_deadline(deadline);
+        if was_hidden && self.panel.mode() == PopupMode::Peek && config.peek.pointer_promote {
+            self.panel
+                .peek_mut()
+                .arm_pointer(Instant::now() + Duration::from_millis(config.peek.arm_grace_ms));
+        }
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// Show the peek overlay for the current focus, if it should show at all.
+    ///
+    /// Returns the new expiry, or `None` when peek should not be showing. A
+    /// manual popup always wins: peek never steals a session the user is
+    /// driving.
+    fn trigger_peek(
+        &mut self,
+        surfaces: &mut SurfaceManager,
+        config: &Config,
+        pointer_live: bool,
+    ) -> Result<Option<Instant>> {
+        if peek_should_skip(config, &self.snapshot, self.panel.mode())
+            || Instant::now() < self.peek_suppressed_until
+        {
+            return Ok(None);
+        }
+        // Showing a surface costs a blocking Wayland roundtrip, so while
+        // already peeking only re-show when focus actually moved to a
+        // different monitor.
+        let targets = popup_output_targets(&self.snapshot, config);
+        let same_outputs = targets.len() == self.panel.outputs().len()
+            && targets
+                .iter()
+                .all(|output| self.panel.outputs().contains(output));
+        let armed = self.panel.mode() == PopupMode::PeekArmed;
+        if self.panel.mode() == PopupMode::Hidden || !same_outputs {
+            // An overlay that already claimed the panel rectangle keeps it
+            // across the move. Re-showing it as passive would silently drop
+            // the region, and nothing would hand it back until the overlay
+            // hid and rose again.
+            let input = if pointer_live {
+                PopupInput::POINTER
+            } else {
+                PopupInput::NONE
+            };
+            let mode = self.panel.mode();
+            show_popup(
+                surfaces,
+                &self.snapshot,
+                config,
+                self.panel.outputs_mut(),
+                input,
+                mode,
+            )?;
+            if !armed {
+                self.panel.set_mode(PopupMode::Peek);
+            }
+        }
+        reset_selection(&mut self.selection, &self.snapshot);
+        if armed {
+            // The pointer owns the countdown while it rests on the panel.
+            return Ok(None);
+        }
+        Ok(Some(
+            Instant::now() + Duration::from_millis(config.peek.duration_ms.max(1)),
+        ))
+    }
+
+    /// Take the overlay off screen once its countdown is up, or the overview
+    /// opens.
+    fn expire_peek(&mut self, surfaces: &mut SurfaceManager) -> Result<()> {
         // Guarded on Peek: a manual session must never inherit this expiry.
         // The overview opening counts as an expiry, so an overlay already up
         // gets out of the way immediately.
         // An armed overlay has no deadline to reach: the pointer resting on it
         // holds it open. The overview still clears it either way.
-        if panel.mode().is_peek()
-            && (snapshot.overview_open
-                || (panel.mode() == PopupMode::Peek
+        if self.panel.mode().is_peek()
+            && (self.snapshot.overview_open
+                || (self.panel.mode() == PopupMode::Peek
                     && peek_deadline_reached(
-                        panel.peek().deadline(),
-                        focus.pending_since(),
+                        self.panel.peek().deadline(),
+                        self.focus.pending_since(),
                         Instant::now(),
                     )))
         {
             surfaces.hide_all_popups()?;
-            panel.close();
-            dirty = true;
+            self.panel.close();
+            self.dirty = true;
         }
+        Ok(())
+    }
 
-        // Hand the overlay to the pointer once the grace has passed. It keeps
-        // the panel rectangle only, and never the keyboard, so everything
-        // outside the panel — and every keybind — behaves as before.
-        if let Some(at) = panel.peek().pointer_at()
-            && panel.mode().is_peek()
+    /// Hand the overlay to the pointer once the grace has passed. It keeps
+    /// the panel rectangle only, and never the keyboard, so everything
+    /// outside the panel — and every keybind — behaves as before.
+    fn take_peek_pointer(&mut self, surfaces: &mut SurfaceManager) -> Result<()> {
+        if let Some(at) = self.panel.peek().pointer_at()
+            && self.panel.mode().is_peek()
             && Instant::now() >= at
         {
-            panel.peek_mut().take_pointer();
+            self.panel.peek_mut().take_pointer();
             surfaces.set_popup_input(PopupInput::POINTER, false)?;
-            dirty = true;
+            self.dirty = true;
         }
+        Ok(())
+    }
 
-        while let Ok(request) = control_rx.try_recv() {
-            let response = match request.command {
-                ControlCommand::Show => {
-                    show_manual_popup(
-                        &mut surfaces,
-                        &mut renderer,
-                        &snapshot,
-                        &config,
-                        &mut panel,
-                        &mut selection,
+    /// Answer one control-socket request.
+    ///
+    /// A drop returns before the reply is sent: its answer arrives through
+    /// the transaction that `dispatch_drop` stages.
+    fn handle_control(
+        &mut self,
+        request: ControlRequest,
+        surfaces: &mut SurfaceManager,
+        renderer: &mut Renderer,
+        config: &Config,
+        niri_tx: &crossbeam_channel::Sender<NiriRequest>,
+        sources: ControlSources<'_>,
+    ) -> Result<()> {
+        let response = match request.command {
+            ControlCommand::Show => {
+                self.show_manual_popup(surfaces, renderer, config)?;
+                self.dirty = true;
+                "ok\n".into()
+            }
+            ControlCommand::Hide => {
+                self.hide(surfaces)?;
+                self.dirty = true;
+                "ok\n".into()
+            }
+            ControlCommand::Toggle => {
+                // A peek overlay is promoted rather than dismissed: the
+                // keybind means "let me drive this", not "hide it".
+                if self.panel.mode() == PopupMode::Manual {
+                    self.hide(surfaces)?;
+                } else {
+                    renderer.clear_popup_offsets();
+                    let origin_focus = self.snapshot.focused_window;
+                    show_popup(
+                        surfaces,
+                        &self.snapshot,
+                        config,
+                        self.panel.outputs_mut(),
+                        PopupInput::FULL,
+                        PopupMode::Manual,
                     )?;
-                    dirty = true;
-                    "ok\n".into()
+                    self.panel.promote(origin_focus);
+                    reset_selection(&mut self.selection, &self.snapshot);
                 }
-                ControlCommand::Hide => {
-                    surfaces.hide_all_popups()?;
-                    panel.close();
-                    dirty = true;
-                    "ok\n".into()
-                }
-                ControlCommand::Toggle => {
-                    // A peek overlay is promoted rather than dismissed: the
-                    // keybind means "let me drive this", not "hide it".
-                    if panel.mode() == PopupMode::Manual {
-                        surfaces.hide_all_popups()?;
-                        panel.close();
-                    } else {
-                        renderer.clear_popup_offsets();
-                        let origin_focus = snapshot.focused_window;
-                        show_popup(
-                            &mut surfaces,
-                            &snapshot,
-                            &config,
-                            panel.outputs_mut(),
-                            PopupInput::FULL,
-                            PopupMode::Manual,
-                        )?;
-                        panel.promote(origin_focus);
-                        reset_selection(&mut selection, &snapshot);
-                    }
-                    dirty = true;
-                    "ok\n".into()
-                }
-                ControlCommand::Status => status_response(
-                    panel.outputs(),
-                    panel.mode(),
-                    selection_visual(&selection, &snapshot),
-                    &snapshot,
-                    surfaces.cursor_restore_available(),
-                    &niri_health,
-                    &drop_transactions,
-                    gamepad.as_ref().map(|gamepad| gamepad.status()),
-                    subscriptions.subscriber_count(),
-                ),
-                ControlCommand::Snapshot { output } => {
-                    snapshot_response(&snapshot, output.as_deref())
-                }
-                ControlCommand::FocusWindow { window_id } => {
-                    if snapshot.window(window_id).is_none() {
-                        "error: unknown window\n".into()
-                    } else {
-                        // IPC focus commands come from external controls such as
-                        // the Noctalia taskbar. Mark them as self-focus before
-                        // the worker can deliver the focus event back to us.
-                        peek_suppressed_until = Instant::now() + SELF_FOCUS_GRACE;
-                        if niri_command_tx
-                            .send(NiriCommand::FocusWindow(window_id).into())
-                            .is_ok()
-                        {
-                            "ok\n".into()
-                        } else {
-                            "error: Niri command worker unavailable\n".into()
-                        }
-                    }
-                }
-                ControlCommand::FocusWorkspace { workspace_id } => {
-                    if snapshot.workspace(workspace_id).is_none() {
-                        "error: unknown workspace\n".into()
-                    } else {
-                        peek_suppressed_until = Instant::now() + SELF_FOCUS_GRACE;
-                        if niri_command_tx
-                            .send(NiriCommand::FocusWorkspace(workspace_id).into())
-                            .is_ok()
-                        {
-                            "ok\n".into()
-                        } else {
-                            "error: Niri command worker unavailable\n".into()
-                        }
-                    }
-                }
-                ControlCommand::CycleWorkspace { output, delta } => {
-                    let wrap = scroll_wrap_for(&config, &output);
-                    let target = snapshot.outputs.get(&output).and_then(|model| {
-                        if model.workspaces.is_empty() {
-                            return None;
-                        }
-                        let current = model
-                            .workspaces
-                            .iter()
-                            .position(|workspace| workspace.active)
-                            .unwrap_or(0);
-                        let next = step_index(current, delta, model.workspaces.len(), wrap);
-                        Some(model.workspaces[next].id)
-                    });
-                    match target {
-                        Some(workspace_id) => {
-                            peek_suppressed_until = Instant::now() + SELF_FOCUS_GRACE;
-                            if niri_command_tx
-                                .send(NiriCommand::FocusWorkspace(workspace_id).into())
-                                .is_ok()
-                            {
-                                "ok\n".into()
-                            } else {
-                                "error: Niri command worker unavailable\n".into()
-                            }
-                        }
-                        None => "error: unknown output or no workspaces\n".into(),
-                    }
-                }
-                ControlCommand::CycleWindow { output, delta } => {
-                    let wrap = scroll_wrap_for(&config, &output);
-                    let target = snapshot.outputs.get(&output).and_then(|model| {
-                        let workspace = model
-                            .workspaces
-                            .iter()
-                            .find(|workspace| workspace.active)
-                            .or_else(|| model.workspaces.first())?;
-                        let windows: Vec<u64> =
-                            workspace.windows().map(|window| window.id).collect();
-                        if windows.is_empty() {
-                            return None;
-                        }
-                        let current = windows
-                            .iter()
-                            .position(|id| Some(*id) == snapshot.focused_window)
-                            .or_else(|| {
-                                windows
-                                    .iter()
-                                    .position(|id| Some(*id) == workspace.active_window)
-                            })
-                            .unwrap_or(0);
-                        let next = step_index(current, delta, windows.len(), wrap);
-                        Some(windows[next])
-                    });
-                    match target {
-                        Some(window_id) => {
-                            peek_suppressed_until = Instant::now() + SELF_FOCUS_GRACE;
-                            if niri_command_tx
-                                .send(NiriCommand::FocusWindow(window_id).into())
-                                .is_ok()
-                            {
-                                "ok\n".into()
-                            } else {
-                                "error: Niri command worker unavailable\n".into()
-                            }
-                        }
-                        None => "error: unknown output or no windows\n".into(),
-                    }
-                }
-                ControlCommand::Drop {
-                    source_window_id,
-                    target_workspace_id,
-                    target_window_id,
-                    fraction,
-                    cursor_x,
-                    cursor_y,
-                } => {
-                    // The planner owns every rejection reason, so the target is
-                    // built unconditionally and an unknown workspace surfaces
-                    // as its own exact error instead of a generic refusal.
-                    let fraction = clamp_fraction(fraction);
-                    let target = match target_window_id {
-                        Some(window_id) => DropTarget::Window {
-                            workspace_id: target_workspace_id,
-                            window_id,
-                            fraction,
-                            canvas_point: None,
+                self.dirty = true;
+                "ok\n".into()
+            }
+            ControlCommand::Status => self.status_response(
+                surfaces.cursor_restore_available(),
+                sources.gamepad.map(|gamepad| gamepad.status()),
+                sources.subscriptions.subscriber_count(),
+            ),
+            ControlCommand::Snapshot { output } => {
+                snapshot_response(&self.snapshot, output.as_deref())
+            }
+            ControlCommand::FocusWindow { window_id } => self.focus_window(window_id, niri_tx),
+            ControlCommand::FocusWorkspace { workspace_id } => {
+                self.focus_workspace(workspace_id, niri_tx)
+            }
+            ControlCommand::CycleWorkspace { output, delta } => {
+                self.cycle_workspace(&output, delta, config, niri_tx)
+            }
+            ControlCommand::CycleWindow { output, delta } => {
+                self.cycle_window(&output, delta, config, niri_tx)
+            }
+            ControlCommand::Drop {
+                source_window_id,
+                target_workspace_id,
+                target_window_id,
+                fraction,
+                cursor_x,
+                cursor_y,
+            } => {
+                // The planner owns every rejection reason, so the target is
+                // built unconditionally and an unknown workspace surfaces
+                // as its own exact error instead of a generic refusal.
+                let fraction = clamp_fraction(fraction);
+                let target = match target_window_id {
+                    Some(window_id) => DropTarget::Window {
+                        workspace_id: target_workspace_id,
+                        window_id,
+                        fraction,
+                        canvas_point: None,
+                    },
+                    None => DropTarget::Canvas {
+                        workspace_id: target_workspace_id,
+                        point: DropPoint {
+                            x: fraction,
+                            y: 0.5,
                         },
-                        None => DropTarget::Canvas {
-                            workspace_id: target_workspace_id,
-                            point: DropPoint {
-                                x: fraction,
-                                y: 0.5,
-                            },
-                        },
-                    };
-                    let allow_column_join = target_window_id.is_some()
-                        && column_join_allowed(&snapshot, &config, target_workspace_id);
-                    // A drop is answered by its transaction, not here: the
-                    // reply is staged until Niri confirms the move, the action
-                    // fails, or the confirmation times out. Rejections before a
-                    // transaction exists also go out through that channel.
-                    dispatch_drop(
+                    },
+                };
+                let allow_column_join = target_window_id.is_some()
+                    && column_join_allowed(&self.snapshot, config, target_workspace_id);
+                // A drop is answered by its transaction, not here: the reply
+                // is staged until Niri confirms the move, the action fails, or
+                // the confirmation times out. Rejections before a transaction
+                // exists also go out through that channel.
+                self.dispatch_drop(
+                    config,
+                    niri_tx,
+                    DropIntent {
                         source_window_id,
                         target,
                         allow_column_join,
-                        &snapshot,
-                        &config,
-                        None,
-                        if config.behavior.snap_cursor_after_drop {
+                        preserved_focus: None,
+                        restore_cursor: if config.behavior.snap_cursor_after_drop {
                             None
                         } else {
                             cursor_x
                                 .zip(cursor_y)
                                 .filter(|(x, y)| x.is_finite() && y.is_finite())
                         },
-                        &mut drop_transactions,
-                        Some(request.reply),
-                        &niri_command_tx,
-                        panel.mode(),
-                        panel.is_open(),
-                    );
-                    continue;
-                }
-                // Subscribe connections never reach the daemon loop: the
-                // control worker hands them straight to the hub.
-                ControlCommand::Subscribe { .. } => {
-                    unreachable!("subscribe requests are handled by the control worker")
-                }
-                ControlCommand::Quit => {
-                    running = false;
-                    "ok\n".into()
-                }
-            };
-            let _ = request.reply.send(response);
-        }
-
-        while let Ok(event) = ui_rx.try_recv() {
-            // A peek overlay decides what a pointer event means to it before
-            // the event is handled as panel input, so the click that promotes
-            // it is also the click that acts.
-            if panel.mode().is_peek() {
-                match classify_peek_pointer(&event) {
-                    PeekPointer::Promote => {
-                        if panel.mode() == PopupMode::PeekArmed
-                            && config.peek.move_popup
-                            && matches!(event.kind, SurfaceKind::Popup)
-                            && renderer.panel_grab_hit(
-                                event.surface_id,
-                                event.x,
-                                event.y,
-                                config.behavior.popup_grab_region,
-                            )
-                        {
-                            // An armed peek with movement enabled keeps a
-                            // border press local: it moves instead of
-                            // promoting into a focus-owning session. Passive
-                            // peek still promotes when it is configured to
-                            // accept the pointer.
-                        } else {
-                            let capture =
-                                popup_capture_outside(&config, PopupMode::Manual, PopupInput::FULL);
-                            surfaces.set_popup_input(PopupInput::FULL, capture)?;
-                            panel.promote(snapshot.focused_window);
-                            reset_selection(&mut selection, &snapshot);
-                            dirty = true;
-                        }
-                    }
-                    PeekPointer::Arm => {
-                        if panel.mode() != PopupMode::PeekArmed {
-                            dirty = true;
-                        }
-                        panel.arm();
-                    }
-                    PeekPointer::Disarm => {
-                        if panel.mode() == PopupMode::PeekArmed {
-                            panel.disarm(
-                                Instant::now()
-                                    + Duration::from_millis(config.peek.demote_ms.max(1)),
-                            );
-                            dirty = true;
-                        }
-                    }
-                    PeekPointer::Ignore => {}
-                }
-                // The pointer region going live produces an enter, and a
-                // cursor-positioned panel re-anchors itself on one. An overlay
-                // that jumped out from under the hand reaching for it would
-                // undo the whole point, so peek ignores enter entirely.
-                if panel.mode().is_peek()
-                    && matches!(event.kind, SurfaceKind::Popup)
-                    && matches!(event.event, UiEventKind::Enter)
-                {
-                    continue;
-                }
+                    },
+                    Some(request.reply),
+                );
+                return Ok(());
             }
-            let origin_focus = panel.origin_focus();
-            dirty |= handle_ui_event(
-                event,
-                &mut surfaces,
-                &mut renderer,
-                &snapshot,
-                &config,
-                &niri_command_tx,
-                &mut drop_transactions,
-                origin_focus,
-                &mut panel,
-                &mut bar_scrolls,
-                &mut selection,
-                &mut peek_suppressed_until,
-            )?;
-        }
+            // Subscribe connections never reach the daemon loop: the control
+            // worker hands them straight to the hub.
+            ControlCommand::Subscribe { .. } => {
+                unreachable!("subscribe requests are handled by the control worker")
+            }
+            ControlCommand::Quit => {
+                self.running = false;
+                "ok\n".into()
+            }
+        };
+        let _ = request.reply.send(response);
+        Ok(())
+    }
 
-        if let Some(gamepad) = &gamepad {
-            let mut mode = gamepad.mode();
-            while let Some(event) = gamepad.try_recv() {
-                if let GamepadEvent::ModeChanged(next) = event {
-                    if next == GamepadMode::Game {
-                        release_gamepad_pointer_buttons(
-                            &mut surfaces,
-                            &mut gamepad_pointer_buttons,
+    fn focus_window(
+        &mut self,
+        window_id: u64,
+        niri_tx: &crossbeam_channel::Sender<NiriRequest>,
+    ) -> String {
+        if self.snapshot.window(window_id).is_none() {
+            return "error: unknown window\n".into();
+        }
+        // IPC focus commands come from external controls such as the Noctalia
+        // taskbar. `send_focus` marks them as self-focus before the worker can
+        // deliver the focus event back to us.
+        self.send_focus(NiriCommand::FocusWindow(window_id), niri_tx)
+    }
+
+    fn focus_workspace(
+        &mut self,
+        workspace_id: u64,
+        niri_tx: &crossbeam_channel::Sender<NiriRequest>,
+    ) -> String {
+        if self.snapshot.workspace(workspace_id).is_none() {
+            return "error: unknown workspace\n".into();
+        }
+        self.send_focus(NiriCommand::FocusWorkspace(workspace_id), niri_tx)
+    }
+
+    /// Queue a focus move and treat the resulting event as our own echo.
+    fn send_focus(
+        &mut self,
+        command: NiriCommand,
+        niri_tx: &crossbeam_channel::Sender<NiriRequest>,
+    ) -> String {
+        self.suppress_peek();
+        if niri_tx.send(command.into()).is_ok() {
+            "ok\n".into()
+        } else {
+            "error: Niri command worker unavailable\n".into()
+        }
+    }
+
+    fn cycle_workspace(
+        &mut self,
+        output: &str,
+        delta: i32,
+        config: &Config,
+        niri_tx: &crossbeam_channel::Sender<NiriRequest>,
+    ) -> String {
+        let wrap = scroll_wrap_for(config, output);
+        let target = self.snapshot.outputs.get(output).and_then(|model| {
+            if model.workspaces.is_empty() {
+                return None;
+            }
+            let current = model
+                .workspaces
+                .iter()
+                .position(|workspace| workspace.active)
+                .unwrap_or(0);
+            let next = step_index(current, delta, model.workspaces.len(), wrap);
+            Some(model.workspaces[next].id)
+        });
+        match target {
+            Some(workspace_id) => {
+                self.send_focus(NiriCommand::FocusWorkspace(workspace_id), niri_tx)
+            }
+            None => "error: unknown output or no workspaces\n".into(),
+        }
+    }
+
+    fn cycle_window(
+        &mut self,
+        output: &str,
+        delta: i32,
+        config: &Config,
+        niri_tx: &crossbeam_channel::Sender<NiriRequest>,
+    ) -> String {
+        let wrap = scroll_wrap_for(config, output);
+        let target = self.snapshot.outputs.get(output).and_then(|model| {
+            let workspace = model
+                .workspaces
+                .iter()
+                .find(|workspace| workspace.active)
+                .or_else(|| model.workspaces.first())?;
+            let windows: Vec<u64> = workspace.windows().map(|window| window.id).collect();
+            if windows.is_empty() {
+                return None;
+            }
+            let current = windows
+                .iter()
+                .position(|id| Some(*id) == self.snapshot.focused_window)
+                .or_else(|| {
+                    windows
+                        .iter()
+                        .position(|id| Some(*id) == workspace.active_window)
+                })
+                .unwrap_or(0);
+            let next = step_index(current, delta, windows.len(), wrap);
+            Some(windows[next])
+        });
+        match target {
+            Some(window_id) => self.send_focus(NiriCommand::FocusWindow(window_id), niri_tx),
+            None => "error: unknown output or no windows\n".into(),
+        }
+    }
+
+    /// Plan a drop and stage its reply on the transaction.
+    fn dispatch_drop(
+        &mut self,
+        config: &Config,
+        niri_tx: &crossbeam_channel::Sender<NiriRequest>,
+        intent: DropIntent,
+        reply: Option<crossbeam_channel::Sender<String>>,
+    ) -> bool {
+        let DropIntent {
+            source_window_id,
+            target,
+            allow_column_join,
+            preserved_focus,
+            restore_cursor,
+        } = intent;
+        tracing::info!(
+            source = source_window_id,
+            target = %target.describe(),
+            generation = self.snapshot.generation,
+            panel = %popup_mode_name(self.panel.mode()),
+            panel_visible = self.panel.is_open(),
+            "drop requested"
+        );
+        let request = DropRequest {
+            source_window_id,
+            target,
+            policy: DropPolicy {
+                allow_column_join,
+                empty_drop_floats: config.behavior.empty_drop_floats,
+                floating_drop_tiles: config.behavior.floating_drop_tiles,
+                focus_after_drop: config.behavior.focus_after_drop,
+            },
+            preserved_focus,
+            restore_cursor,
+        };
+        let outcome = match plan_drop(&self.snapshot, request) {
+            Ok(plan) => {
+                // The full plan is a trace-level structure dump; ids and
+                // columns only, never titles.
+                tracing::debug!(
+                    plan = ?plan,
+                    postcondition = %plan.confirmation.describe(),
+                    "drop plan built"
+                );
+                self.drop_transactions
+                    .submit(plan, &self.snapshot, reply.clone(), niri_tx)
+                    .map_err(|error| {
+                        tracing::warn!(%error, "drop transaction rejected");
+                        format!("error: {error}\n")
+                    })
+            }
+            Err(error) => {
+                tracing::info!(source = source_window_id, reason = %error, "drop rejected");
+                Err(format!("error: drop rejected: {error}\n"))
+            }
+        };
+        // A reply staged for the transaction outcome must still arrive when the
+        // drop never became a transaction.
+        if let Some(reply) = reply
+            && let Err(response) = &outcome
+        {
+            let _ = reply.send(response.clone());
+        }
+        outcome.is_ok()
+    }
+
+    /// Handle one UI event, including what a pointer event means to a live
+    /// peek overlay.
+    fn handle_ui_event(
+        &mut self,
+        event: UiEvent,
+        surfaces: &mut SurfaceManager,
+        renderer: &mut Renderer,
+        config: &Config,
+        niri_tx: &crossbeam_channel::Sender<NiriRequest>,
+    ) -> Result<()> {
+        // A peek overlay decides what a pointer event means to it before
+        // the event is handled as panel input, so the click that promotes
+        // it is also the click that acts.
+        if self.panel.mode().is_peek() {
+            match classify_peek_pointer(&event) {
+                PeekPointer::Promote => {
+                    if self.panel.mode() == PopupMode::PeekArmed
+                        && config.peek.move_popup
+                        && matches!(event.kind, SurfaceKind::Popup)
+                        && renderer.panel_grab_hit(
+                            event.surface_id,
+                            event.x,
+                            event.y,
+                            config.behavior.popup_grab_region,
+                        )
+                    {
+                        // An armed peek with movement enabled keeps a
+                        // border press local: it moves instead of
+                        // promoting into a focus-owning session. Passive
+                        // peek still promotes when it is configured to
+                        // accept the pointer.
+                    } else {
+                        let capture =
+                            popup_capture_outside(config, PopupMode::Manual, PopupInput::FULL);
+                        surfaces.set_popup_input(PopupInput::FULL, capture)?;
+                        self.panel.promote(self.snapshot.focused_window);
+                        reset_selection(&mut self.selection, &self.snapshot);
+                        self.dirty = true;
+                    }
+                }
+                PeekPointer::Arm => {
+                    if self.panel.mode() != PopupMode::PeekArmed {
+                        self.dirty = true;
+                    }
+                    self.panel.arm();
+                }
+                PeekPointer::Disarm => {
+                    if self.panel.mode() == PopupMode::PeekArmed {
+                        self.panel.disarm(
+                            Instant::now() + Duration::from_millis(config.peek.demote_ms.max(1)),
                         );
-                        if let Some(emitter) = keyboard_emitter.as_mut() {
-                            let _ = emitter.release_all();
-                        }
+                        self.dirty = true;
                     }
-                    mode = next;
-                    dirty = true;
-                    continue;
                 }
-                dirty |= handle_gamepad_event(
-                    event,
-                    mode,
-                    &mut renderer,
-                    &mut surfaces,
-                    &config,
-                    &snapshot,
-                    &niri_command_tx,
-                    &mut panel,
-                    &mut selection,
-                    &mut peek_suppressed_until,
-                    &mut gamepad_pointer_buttons,
-                    &mut keyboard_emitter,
-                )?;
+                PeekPointer::Ignore => {}
+            }
+            // The pointer region going live produces an enter, and a
+            // cursor-positioned panel re-anchors itself on one. An overlay
+            // that jumped out from under the hand reaching for it would
+            // undo the whole point, so peek ignores enter entirely.
+            if self.panel.mode().is_peek()
+                && matches!(event.kind, SurfaceKind::Popup)
+                && matches!(event.event, UiEventKind::Enter)
+            {
+                return Ok(());
             }
         }
-        if panel.mode() == PopupMode::Manual {
-            release_gamepad_pointer_buttons(&mut surfaces, &mut gamepad_pointer_buttons);
+        let popup_origin_focus = self.panel.origin_focus();
+        let dirty = self.handle_panel_event(
+            event,
+            surfaces,
+            renderer,
+            config,
+            niri_tx,
+            popup_origin_focus,
+        )?;
+        self.dirty |= dirty;
+        Ok(())
+    }
+
+    /// Turn one UI event into panel, renderer and Niri actions.
+    fn handle_panel_event(
+        &mut self,
+        event: UiEvent,
+        surfaces: &mut SurfaceManager,
+        renderer: &mut Renderer,
+        config: &Config,
+        niri_tx: &crossbeam_channel::Sender<NiriRequest>,
+        popup_origin_focus: Option<u64>,
+    ) -> Result<bool> {
+        if matches!(event.kind, SurfaceKind::Popup)
+            && config.popup.position == PopupPosition::Cursor
+            && matches!(event.event, UiEventKind::Enter)
+        {
+            renderer.set_popup_cursor_origin(&event.output, event.x, event.y);
+            return Ok(true);
         }
 
-        // Only the manual popup uses the delayed follow. A peek overlay is
-        // re-placed on the focused output the moment focus moves, and routing
-        // it through here would re-show it as an input-grabbing surface.
-        if panel.mode() == PopupMode::Manual {
-            let pressed = panel.is_pressed();
-            dirty |= update_following_popup(
-                &mut surfaces,
-                &snapshot,
-                &config,
-                &mut panel,
-                pressed,
-                &mut selection,
-            )?;
+        match event.event {
+            UiEventKind::Press { button } if button == BTN_LEFT => {
+                let target = renderer
+                    .hit_test(event.surface_id, event.x, event.y)
+                    .cloned();
+                if let Some(target) = target {
+                    match target {
+                        HitTarget::Window { window_id, .. } => {
+                            if let Some(window) = self.snapshot.window(window_id) {
+                                self.panel.begin_press(PressState {
+                                    window_id,
+                                    app_id: window.app_id.clone(),
+                                    start_x: event.global_x,
+                                    start_y: event.global_y,
+                                    current_x: event.global_x,
+                                    current_y: event.global_y,
+                                    dragging: false,
+                                });
+                            }
+                        }
+                        HitTarget::Workspace { workspace_id, .. } => {
+                            let submitted = submit_niri_command(
+                                niri_tx,
+                                NiriCommand::FocusWorkspace(workspace_id),
+                            );
+                            if submitted {
+                                self.suppress_peek();
+                            }
+                            if submitted
+                                && matches!(event.kind, SurfaceKind::Popup)
+                                && config.behavior.close_on_workspace_click
+                            {
+                                surfaces.hide_all_popups()?;
+                                self.panel.outputs_mut().clear();
+                            }
+                        }
+                        HitTarget::Canvas { .. } => {}
+                        HitTarget::Panel => {
+                            let can_move = self.panel.mode() == PopupMode::Manual
+                                && config.behavior.move_popup
+                                || self.panel.mode() == PopupMode::PeekArmed
+                                    && config.peek.move_popup;
+                            if can_move
+                                && matches!(event.kind, SurfaceKind::Popup)
+                                && renderer.panel_grab_hit(
+                                    event.surface_id,
+                                    event.x,
+                                    event.y,
+                                    config.behavior.popup_grab_region,
+                                )
+                            {
+                                self.panel.begin_press(PressState {
+                                    window_id: POPUP_MOVE_PRESS,
+                                    app_id: event.output.clone(),
+                                    start_x: event.global_x,
+                                    start_y: event.global_y,
+                                    current_x: event.global_x,
+                                    current_y: event.global_y,
+                                    dragging: false,
+                                });
+                            }
+                        }
+                    }
+                } else if matches!(event.kind, SurfaceKind::Popup)
+                    && should_close_manual_outside(
+                        config,
+                        self.panel.mode(),
+                        self.panel.is_pressed(),
+                    )
+                {
+                    surfaces.hide_all_popups()?;
+                    self.panel.outputs_mut().clear();
+                    if should_replay_outside_click(config) {
+                        surfaces.replay_pointer_click(event.global_x, event.global_y, button);
+                    }
+                }
+                Ok(true)
+            }
+            UiEventKind::Motion => {
+                if let Some(press) = self.panel.press_mut() {
+                    let previous_x = press.current_x;
+                    let previous_y = press.current_y;
+                    press.current_x = event.global_x;
+                    press.current_y = event.global_y;
+                    let was_dragging = press.dragging;
+                    let dx = press.current_x - press.start_x;
+                    let dy = press.current_y - press.start_y;
+                    if drag_threshold_reached(
+                        press.start_x,
+                        press.start_y,
+                        press.current_x,
+                        press.current_y,
+                        config.behavior.drag_threshold,
+                    ) {
+                        press.dragging = true;
+                    }
+                    if press.dragging && press.popup_move() {
+                        let moved_x = if was_dragging {
+                            event.global_x - previous_x
+                        } else {
+                            dx
+                        };
+                        let moved_y = if was_dragging {
+                            event.global_y - previous_y
+                        } else {
+                            dy
+                        };
+                        renderer.move_popup(&press.app_id, moved_x, moved_y);
+                    }
+                    return Ok(true);
+                }
+                Ok(renderer.update_hover(event.surface_id, event.x, event.y))
+            }
+            UiEventKind::Enter => Ok(renderer.update_hover(event.surface_id, event.x, event.y)),
+            UiEventKind::Leave => Ok(renderer.clear_hover(event.surface_id)),
+            UiEventKind::Release { button } if button == BTN_LEFT => {
+                let Some(released) = self.panel.take_press() else {
+                    return Ok(false);
+                };
+                if released.popup_move() {
+                    // Moving the panel is session state only and never
+                    // dispatches a Niri focus or window action, even below the
+                    // threshold.
+                } else if released.dragging {
+                    let surface_infos = surfaces.surfaces();
+                    if let Some((_surface, target, local_x, local_y)) = renderer.hit_test_global(
+                        &surface_infos,
+                        released.current_x,
+                        released.current_y,
+                    ) {
+                        let is_open = self.panel.is_open();
+                        let (drop_target, allow_column_join) =
+                            drop_target_from_hit(target, local_x, local_y, &self.snapshot, config);
+                        let dropped = self.dispatch_drop(
+                            config,
+                            niri_tx,
+                            DropIntent {
+                                source_window_id: released.window_id,
+                                target: drop_target,
+                                allow_column_join,
+                                preserved_focus: if !is_open { None } else { popup_origin_focus },
+                                restore_cursor: if config.behavior.snap_cursor_after_drop {
+                                    None
+                                } else {
+                                    Some((released.current_x, released.current_y))
+                                },
+                            },
+                            None,
+                        );
+                        if dropped {
+                            self.suppress_peek();
+                        }
+                        if dropped && config.behavior.close_on_drop && self.panel.is_open() {
+                            surfaces.hide_all_popups()?;
+                            self.panel.outputs_mut().clear();
+                        }
+                    }
+                } else {
+                    let submitted =
+                        submit_niri_command(niri_tx, NiriCommand::FocusWindow(released.window_id));
+                    if submitted {
+                        self.suppress_peek();
+                    }
+                    if submitted
+                        && matches!(event.kind, SurfaceKind::Popup)
+                        && config.behavior.close_on_window_click
+                    {
+                        surfaces.hide_all_popups()?;
+                        self.panel.outputs_mut().clear();
+                    }
+                }
+                Ok(true)
+            }
+            UiEventKind::Key { keysym } if matches!(event.kind, SurfaceKind::Popup) => {
+                self.handle_popup_keysym(keysym, surfaces, config, niri_tx)
+            }
+            UiEventKind::Scroll {
+                axis,
+                steps,
+                target,
+            } => {
+                let surface_infos = surfaces.surfaces();
+                let hovered = match target {
+                    ScrollTarget::Hovered => surface_infos
+                        .iter()
+                        .find(|surface| surface.id == event.surface_id),
+                    ScrollTarget::Focused => None,
+                };
+                let Some(wheel_target) = resolve_wheel_target(
+                    hovered,
+                    self.snapshot.focused_output(),
+                    &surface_infos,
+                    self.panel.is_open(),
+                ) else {
+                    return Ok(true);
+                };
+                match wheel_target {
+                    WheelTarget::Bar {
+                        index,
+                        output,
+                        surface_id,
+                    } => {
+                        if axis != ScrollAxis::Vertical {
+                            return Ok(true);
+                        }
+                        if let Some(bar) = config.bars.get(index).filter(|bar| bar.scroll_to_switch)
+                        {
+                            let mut delta = steps;
+                            if bar.scroll_reverse {
+                                delta = -delta;
+                            }
+                            let hovered_workspace = surface_id
+                                .and_then(|id| renderer.workspace_at(id, event.x, event.y));
+                            let wrap = bar.scroll_wrap;
+                            let repeat = Duration::from_millis(bar.scroll_repeat_ms);
+                            if self.scroll_bar_workspace(
+                                &output,
+                                hovered_workspace,
+                                delta,
+                                wrap,
+                                repeat,
+                                niri_tx,
+                            ) {
+                                // Bar wheel input is routed through niri-xmb.
+                                // It is a direct widget command, not external
+                                // workspace navigation that should raise a
+                                // passive peek.
+                                self.suppress_peek();
+                            }
+                        }
+                    }
+                    WheelTarget::Popup { output } => {
+                        // Keep the staged selection when the target panel is
+                        // unchanged; only a panel/output transition starts from
+                        // that output's live state.
+                        self.selection.ensure_output(&output, &self.snapshot);
+                        let (workspace_delta, window_delta) = scroll_deltas(axis, steps);
+                        move_selection(
+                            &mut self.selection,
+                            &self.snapshot,
+                            workspace_delta,
+                            window_delta,
+                        );
+                        self.follow_selection(config, niri_tx);
+                    }
+                }
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    /// Step the bar's workspace target by one wheel notch.
+    fn scroll_bar_workspace(
+        &mut self,
+        output_name: &str,
+        hovered_workspace: Option<u64>,
+        delta: i32,
+        wrap: bool,
+        repeat: Duration,
+        niri_tx: &crossbeam_channel::Sender<NiriRequest>,
+    ) -> bool {
+        let now = Instant::now();
+        let scroll = self.bar_scrolls.entry(output_name.to_string()).or_default();
+        let Some(workspace_id) = queue_workspace_scroll(
+            &self.snapshot,
+            output_name,
+            hovered_workspace,
+            delta,
+            wrap,
+            repeat,
+            scroll,
+            now,
+        ) else {
+            return false;
+        };
+        niri_tx
+            .send(NiriCommand::FocusWorkspace(workspace_id).into())
+            .is_ok()
+    }
+
+    /// Map a popup key onto selection movement and Niri focus.
+    fn handle_popup_keysym(
+        &mut self,
+        keysym: u32,
+        surfaces: &mut SurfaceManager,
+        config: &Config,
+        niri_tx: &crossbeam_channel::Sender<NiriRequest>,
+    ) -> Result<bool> {
+        match keysym {
+            KEY_ESCAPE => {
+                if config.behavior.close_on_escape {
+                    surfaces.hide_all_popups()?;
+                    self.panel.outputs_mut().clear();
+                }
+            }
+            KEY_LEFT => {
+                move_selection(&mut self.selection, &self.snapshot, 0, -1);
+                self.follow_selection(config, niri_tx);
+            }
+            KEY_RIGHT => {
+                move_selection(&mut self.selection, &self.snapshot, 0, 1);
+                self.follow_selection(config, niri_tx);
+            }
+            KEY_UP => {
+                move_selection(&mut self.selection, &self.snapshot, -1, 0);
+                self.follow_selection(config, niri_tx);
+            }
+            KEY_DOWN => {
+                move_selection(&mut self.selection, &self.snapshot, 1, 0);
+                self.follow_selection(config, niri_tx);
+            }
+            KEY_TAB => {
+                move_output_selection(&mut self.selection, &self.snapshot, 1);
+                self.follow_selection(config, niri_tx);
+            }
+            KEY_SHIFT_TAB => {
+                move_output_selection(&mut self.selection, &self.snapshot, -1);
+                self.follow_selection(config, niri_tx);
+            }
+            KEY_RETURN => {
+                let (submitted, close) =
+                    if let Some(window_id) = selected_window(&self.selection, &self.snapshot) {
+                        (
+                            submit_niri_command(niri_tx, NiriCommand::FocusWindow(window_id)),
+                            config.behavior.close_on_window_click,
+                        )
+                    } else if let Some(workspace_id) =
+                        selected_workspace(&self.selection, &self.snapshot)
+                    {
+                        (
+                            submit_niri_command(niri_tx, NiriCommand::FocusWorkspace(workspace_id)),
+                            config.behavior.close_on_workspace_click,
+                        )
+                    } else {
+                        (false, false)
+                    };
+                if submitted {
+                    // The queued move is resolved after successful submission.
+                    // If the worker is unavailable, preserve the staged
+                    // selection so the user can retry.
+                    self.selection.clear_session();
+                    self.suppress_peek();
+                }
+                if submitted && close {
+                    surfaces.hide_all_popups()?;
+                    self.panel.outputs_mut().clear();
+                }
+            }
+            _ => {}
+        }
+        Ok(true)
+    }
+
+    /// Map a gamepad action onto the popup keyboard controls.
+    fn handle_gamepad_action(
+        &mut self,
+        action: GamepadAction,
+        renderer: &mut Renderer,
+        surfaces: &mut SurfaceManager,
+        config: &Config,
+        niri_tx: &crossbeam_channel::Sender<NiriRequest>,
+    ) -> Result<bool> {
+        if action == GamepadAction::Open {
+            if !gamepad_open_allowed(self.panel.mode()) {
+                return Ok(false);
+            }
+            self.show_manual_popup(surfaces, renderer, config)?;
+            return Ok(true);
+        }
+        if self.panel.mode() != PopupMode::Manual {
+            return Ok(false);
+        }
+        let Some(keysym) = gamepad_keysym(action) else {
+            return Ok(false);
+        };
+        self.handle_popup_keysym(keysym, surfaces, config, niri_tx)
+    }
+
+    fn handle_gamepad_event(
+        &mut self,
+        event: GamepadEvent,
+        surfaces: &mut SurfaceManager,
+        renderer: &mut Renderer,
+        config: &Config,
+        niri_tx: &crossbeam_channel::Sender<NiriRequest>,
+        keyboard_emitter: &mut Option<KeyboardEmitter>,
+    ) -> Result<()> {
+        match event {
+            GamepadEvent::ModeChanged(next) => {
+                if next == GamepadMode::Game {
+                    self.release_pointer_buttons(surfaces);
+                    if let Some(emitter) = keyboard_emitter.as_mut() {
+                        let _ = emitter.release_all();
+                    }
+                }
+                self.gamepad_mode = next;
+                self.dirty = true;
+            }
+            GamepadEvent::Xmb(action) => {
+                if self.gamepad_mode != GamepadMode::Navi {
+                    return Ok(());
+                }
+                let dirty =
+                    self.handle_gamepad_action(action, renderer, surfaces, config, niri_tx)?;
+                self.dirty |= dirty;
+            }
+            GamepadEvent::Navi(action) => {
+                if self.gamepad_mode != GamepadMode::Navi {
+                    return Ok(());
+                }
+                match action {
+                    NaviAction::XmbOpen => {
+                        if self.panel.mode() == PopupMode::Manual {
+                            return Ok(());
+                        }
+                        let dirty = self.handle_gamepad_action(
+                            GamepadAction::Open,
+                            renderer,
+                            surfaces,
+                            config,
+                            niri_tx,
+                        )?;
+                        self.dirty |= dirty;
+                    }
+                    NaviAction::Niri(action) => {
+                        if self.panel.mode() == PopupMode::Manual {
+                            return Ok(());
+                        }
+                        if submit_niri_command(niri_tx, NiriCommand::Navi(action)) {
+                            self.suppress_peek();
+                        }
+                    }
+                    NaviAction::Scroll(direction) => {
+                        if self.panel.mode() != PopupMode::Manual {
+                            surfaces.pointer_scroll(f64::from(direction));
+                        }
+                    }
+                    NaviAction::Pointer(_) | NaviAction::Move(..) | NaviAction::Key(_) => {}
+                }
+            }
+            GamepadEvent::PointerMotion { dx, dy } => {
+                if self.gamepad_mode == GamepadMode::Navi {
+                    surfaces.pointer_motion(f64::from(dx), f64::from(dy));
+                }
+            }
+            GamepadEvent::PointerButton { button, pressed } => {
+                if self.gamepad_mode != GamepadMode::Navi {
+                    return Ok(());
+                }
+                if self.panel.mode() == PopupMode::Manual {
+                    if !pressed && self.gamepad_pointer_buttons.remove(&button) {
+                        surfaces.pointer_button(u32::from(button), false);
+                    }
+                    return Ok(());
+                }
+                surfaces.pointer_button(u32::from(button), pressed);
+                if pressed {
+                    self.gamepad_pointer_buttons.insert(button);
+                } else {
+                    self.gamepad_pointer_buttons.remove(&button);
+                }
+            }
+            GamepadEvent::PointerScroll { steps } => {
+                if self.gamepad_mode == GamepadMode::Navi && self.panel.mode() != PopupMode::Manual
+                {
+                    surfaces.pointer_scroll(f64::from(steps));
+                }
+            }
+            GamepadEvent::Keyboard { code, pressed } => {
+                if self.gamepad_mode == GamepadMode::Navi
+                    && let Some(emitter) = keyboard_emitter.as_mut()
+                {
+                    emitter.emit(code, pressed)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn release_pointer_buttons(&mut self, surfaces: &mut SurfaceManager) {
+        for button in self.gamepad_pointer_buttons.drain() {
+            surfaces.pointer_button(u32::from(button), false);
+        }
+    }
+
+    fn show_manual_popup(
+        &mut self,
+        surfaces: &mut SurfaceManager,
+        renderer: &mut Renderer,
+        config: &Config,
+    ) -> Result<()> {
+        if self.panel.mode() != PopupMode::Manual {
+            renderer.clear_popup_offsets();
+            self.panel.set_origin_focus(self.snapshot.focused_window);
+        }
+        let origin_focus = self.panel.origin_focus();
+        show_popup(
+            surfaces,
+            &self.snapshot,
+            config,
+            self.panel.outputs_mut(),
+            PopupInput::FULL,
+            PopupMode::Manual,
+        )?;
+        // Taking control cancels the peek countdown.
+        self.panel.promote(origin_focus);
+        reset_selection(&mut self.selection, &self.snapshot);
+        Ok(())
+    }
+
+    fn hide(&mut self, surfaces: &mut SurfaceManager) -> Result<()> {
+        surfaces.hide_all_popups()?;
+        self.panel.close();
+        Ok(())
+    }
+
+    /// Move an open manual panel onto the output focus just landed on, after
+    /// the configured delay.
+    fn follow_popup(&mut self, surfaces: &mut SurfaceManager, config: &Config) -> Result<bool> {
+        if !self.panel.is_open()
+            || config.popup.surface_mode != PopupSurfaceMode::FollowActive
+            || config.popup.outputs == PopupOutputs::All
+            || self.panel.is_pressed()
+        {
+            *self.panel.follow_candidate_mut() = None;
+            return Ok(false);
+        }
+
+        let Some(active_output) = self.snapshot.focused_output().map(str::to_string) else {
+            *self.panel.follow_candidate_mut() = None;
+            return Ok(false);
+        };
+        if self.panel.outputs().contains(&active_output) {
+            *self.panel.follow_candidate_mut() = None;
+            return Ok(false);
+        }
+
+        let now = Instant::now();
+        match self.panel.follow_candidate() {
+            Some((output, since)) if output == &active_output => {
+                if now.duration_since(*since) < Duration::from_millis(config.popup.follow_delay_ms)
+                {
+                    return Ok(false);
+                }
+            }
+            _ => {
+                *self.panel.follow_candidate_mut() = Some((active_output, now));
+                return Ok(false);
+            }
+        }
+
+        let active_output = self
+            .panel
+            .follow_candidate_mut()
+            .take()
+            .map(|(output, _)| output)
+            .unwrap_or(active_output);
+        surfaces.show_popups(std::slice::from_ref(&active_output), true)?;
+        self.panel.outputs_mut().clear();
+        self.panel.outputs_mut().insert(active_output.clone());
+        self.selection.select_output(active_output, &self.snapshot);
+        Ok(true)
+    }
+
+    /// Release gamepad pointer state and follow focus, once input is drained.
+    fn finish_input_phase(
+        &mut self,
+        surfaces: &mut SurfaceManager,
+        renderer: &mut Renderer,
+        config: &Config,
+    ) -> Result<()> {
+        if self.panel.mode() == PopupMode::Manual {
+            self.release_pointer_buttons(surfaces);
+            let dirty = self.follow_popup(surfaces, config)?;
+            self.dirty |= dirty;
         }
 
         // Catch every way the popup can close — Escape, outside click, a
         // confirmed pick, IPC — in one place, and end the staging session.
-        let popup_open = panel.is_open();
-        if popup_was_open && !popup_open {
+        let popup_open = self.panel.is_open();
+        if self.popup_was_open && !popup_open {
             renderer.clear_popup_offsets();
-            selection.clear_session();
+            self.selection.clear_session();
             // Escape and outside clicks land here with a press still
             // tracked; closing must cancel it, or the release that follows
             // completes a drop the user just cancelled.
-            panel.close();
+            self.panel.close();
             // Confirming a pick moves Niri's focus, which would otherwise come
             // straight back as a peek for the move just made.
-            peek_suppressed_until = Instant::now() + SELF_FOCUS_GRACE;
+            self.suppress_peek();
         }
-        popup_was_open = popup_open;
+        self.popup_was_open = popup_open;
+        Ok(())
+    }
 
-        // Animation targets are recomputed every iteration, not only on
+    /// Redraw what changed, and report whether anything is still animating.
+    fn draw(
+        &mut self,
+        surfaces: &mut SurfaceManager,
+        renderer: &mut Renderer,
+        config: &Config,
+    ) -> Result<bool> {
         // The accent means XMB has an active input mode. An armed peek has
         // claimed the pointer region, but normal peek remains passive.
-        dirty |= renderer.set_panel_input_active(panel_input_active(
-            panel.mode(),
-            panel.peek().pointer_live(),
+        self.dirty |= renderer.set_panel_input_active(panel_input_active(
+            self.panel.mode(),
+            self.panel.peek().pointer_live(),
         ));
 
+        // Animation targets are recomputed every iteration, not only on
         // redraw, so a settled UI stops requesting frames entirely.
-        let selection_visual = selection_visual(&selection, &snapshot);
+        let selection_visual = selection_visual(&self.selection, &self.snapshot);
         let animating = renderer.update_animations(
-            &snapshot,
-            &config,
+            &self.snapshot,
+            config,
             selection_visual.as_ref(),
-            panel.outputs(),
+            self.panel.outputs(),
         );
-        dirty |= animating;
+        self.dirty |= animating;
 
         // The panel rectangle is what a pointer region is built from. A peek
         // overlay needs it too, and needs it before the pointer arrives, so it
         // is published from the same place whichever mode asks for it.
-        let panel_input_rect_wanted = match panel.mode() {
+        let panel_input_rect_wanted = match self.panel.mode() {
             PopupMode::Manual => false,
             PopupMode::Peek | PopupMode::PeekArmed => config.peek.pointer_promote,
             PopupMode::Hidden => false,
         };
 
-        if dirty {
+        if self.dirty {
             let surface_infos = surfaces.surfaces();
             renderer.retain_surfaces(&surface_infos);
             let all_ready = surface_infos
                 .iter()
                 .all(|surface| surface.configured && surface.frame_ready);
             if all_ready {
-                let drag = panel
+                let drag = self
+                    .panel
                     .press()
                     .filter(|press| press.dragging)
                     .and_then(|press| {
@@ -976,8 +1758,8 @@ fn run_daemon(config_path: PathBuf) -> Result<()> {
                     // A None result means the surface is already blank.
                     if let Some(frame) = renderer.render(
                         surface,
-                        &snapshot,
-                        &config,
+                        &self.snapshot,
+                        config,
                         drag.as_ref(),
                         selection_visual.as_ref(),
                     ) {
@@ -991,38 +1773,101 @@ fn run_daemon(config_path: PathBuf) -> Result<()> {
                         surfaces.set_popup_input_rect(surface.id, rect)?;
                     }
                 }
-                dirty = false;
+                self.dirty = false;
             }
         }
-        // Wayland frame callbacks and producer wakeups drive the loop. Timers
-        // only provide deadlines for animation/focus/peek state and a safety
-        // fallback; settled input does not burn CPU in a fixed sleep loop.
-        let now = Instant::now();
-        let idle = if animating || dirty {
+        Ok(animating)
+    }
+
+    /// The soonest deadline the loop has to wake for.
+    fn next_wait(&self, config: &Config, animating: bool, now: Instant) -> Duration {
+        let idle = if animating || self.dirty {
             Duration::from_millis(16)
         } else {
             Duration::from_millis(250)
         };
         let mut deadlines = Deadlines::new(idle, now);
-        if let Some(since) = focus.pending_since() {
+        if let Some(since) = self.focus.pending_since() {
             deadlines.after(since, FOCUS_SETTLE);
         }
-        if let Some(deadline) = panel.peek().deadline() {
+        if let Some(deadline) = self.panel.peek().deadline() {
             deadlines.at(deadline);
         }
-        if let Some(at) = panel.peek().pointer_at() {
+        if let Some(at) = self.panel.peek().pointer_at() {
             deadlines.at(at);
         }
-        if let Some((_, since)) = panel.follow_candidate() {
+        if let Some((_, since)) = self.panel.follow_candidate() {
             deadlines.after(*since, Duration::from_millis(config.popup.follow_delay_ms));
         }
-        if let Some(deadline) = drop_transactions.next_deadline() {
+        if let Some(deadline) = self.drop_transactions.next_deadline() {
             deadlines.at(deadline);
         }
-        wait_timeout = deadlines.wait();
+        deadlines.wait()
     }
 
-    surfaces.hide_all_popups()
+    /// The status frame shared by one-shot requests and pushed frames.
+    fn status_response(
+        &self,
+        cursor_restore: bool,
+        gamepad: Option<GamepadStatus>,
+        subscribers: usize,
+    ) -> String {
+        serde_json::json!({
+            "visible": !self.panel.outputs().is_empty(),
+            "mode": popup_mode_name(self.panel.mode()),
+            // Live pressed buttons, axes, and discovery diagnostics for the Config Studio overlay.
+            // The shared serializer keeps one-shot status and pushed stream frames identical.
+            "gamepad": gamepad::gamepad_status_json(gamepad.as_ref()),
+            "selection": selection_visual(&self.selection, &self.snapshot).map(|visual| {
+                serde_json::json!({
+                    "output": visual.output,
+                    "workspace_id": visual.workspace_id,
+                    "window_id": visual.window_id,
+                })
+            }),
+            "outputs": self.panel.outputs(),
+            "generation": self.snapshot.generation,
+            "socket": ipc::socket_path(),
+            // The dock polls this file instead of forking a process per tick; it
+            // cannot read the environment, so the path is published here.
+            "snapshot_mirror": mirror::mirror_path(),
+            "cursor_restore": cursor_restore,
+            "niri": {
+                "event_stream_connected": self.niri_health.event_stream_connected,
+                "last_event_error": self.niri_health.last_event_error,
+                "last_action_error": self.niri_health.last_action_error,
+            },
+            "drop_transaction": self.drop_transactions.status_json(),
+            "subscribers": subscribers,
+        })
+        .to_string()
+            + "\n"
+    }
+
+    /// In live mode, apply the selection to Niri as soon as it moves.
+    ///
+    /// In deferred mode this does nothing: the move stays queued in the popup
+    /// until Enter or a click confirms it.
+    fn follow_selection(
+        &mut self,
+        config: &Config,
+        niri_tx: &crossbeam_channel::Sender<NiriRequest>,
+    ) {
+        if config.behavior.navigation != NavigationMode::Live {
+            return;
+        }
+        let submitted = if let Some(window_id) = selected_window(&self.selection, &self.snapshot) {
+            submit_niri_command(niri_tx, NiriCommand::FocusWindow(window_id))
+        } else if let Some(workspace_id) = selected_workspace(&self.selection, &self.snapshot) {
+            // An empty workspace has nothing to focus, but is still reachable.
+            submit_niri_command(niri_tx, NiriCommand::FocusWorkspace(workspace_id))
+        } else {
+            return;
+        };
+        if submitted {
+            self.suppress_peek();
+        }
+    }
 }
 
 fn connected_outputs() -> Result<Vec<String>> {
@@ -1096,54 +1941,6 @@ fn classify_peek_pointer(event: &UiEvent) -> PeekPointer {
     }
 }
 
-/// Raise (or extend) the passive peek overlay after Niri focus moved.
-///
-/// Returns the new expiry, or `None` when peek should not be showing. A manual
-/// popup always wins: peek never steals a session the user is driving.
-#[allow(clippy::too_many_arguments)]
-fn trigger_peek(
-    surfaces: &mut SurfaceManager,
-    snapshot: &Snapshot,
-    config: &Config,
-    visible: &mut HashSet<String>,
-    mode: &mut PopupMode,
-    selection: &mut Selection,
-    suppressed_until: Instant,
-    pointer_live: bool,
-) -> Result<Option<Instant>> {
-    if peek_should_skip(config, snapshot, *mode) || Instant::now() < suppressed_until {
-        return Ok(None);
-    }
-    // Showing a surface costs a blocking Wayland roundtrip, so while already
-    // peeking only re-show when focus actually moved to a different monitor.
-    let targets = popup_output_targets(snapshot, config);
-    let same_outputs =
-        targets.len() == visible.len() && targets.iter().all(|output| visible.contains(output));
-    let armed = *mode == PopupMode::PeekArmed;
-    if *mode == PopupMode::Hidden || !same_outputs {
-        // An overlay that already claimed the panel rectangle keeps it across
-        // the move. Re-showing it as passive would silently drop the region,
-        // and nothing would hand it back until the overlay hid and rose again.
-        let input = if pointer_live {
-            PopupInput::POINTER
-        } else {
-            PopupInput::NONE
-        };
-        show_popup(surfaces, snapshot, config, visible, input, *mode)?;
-        if !armed {
-            *mode = PopupMode::Peek;
-        }
-    }
-    reset_selection(selection, snapshot);
-    if armed {
-        // The pointer owns the countdown while it rests on the panel.
-        return Ok(None);
-    }
-    Ok(Some(
-        Instant::now() + Duration::from_millis(config.peek.duration_ms.max(1)),
-    ))
-}
-
 /// Outputs the popup should occupy for the current focus and configuration.
 fn popup_output_targets(snapshot: &Snapshot, config: &Config) -> Vec<String> {
     match (config.popup.outputs, config.popup.surface_mode) {
@@ -1205,85 +2002,6 @@ fn show_popup(
     visible.clear();
     visible.extend(outputs);
     Ok(())
-}
-
-fn show_manual_popup(
-    surfaces: &mut SurfaceManager,
-    renderer: &mut Renderer,
-    snapshot: &Snapshot,
-    config: &Config,
-    panel: &mut PanelState,
-    selection: &mut Selection,
-) -> Result<()> {
-    if panel.mode() != PopupMode::Manual {
-        renderer.clear_popup_offsets();
-        panel.set_origin_focus(snapshot.focused_window);
-    }
-    let origin_focus = panel.origin_focus();
-    show_popup(
-        surfaces,
-        snapshot,
-        config,
-        panel.outputs_mut(),
-        PopupInput::FULL,
-        PopupMode::Manual,
-    )?;
-    // Taking control cancels the peek countdown.
-    panel.promote(origin_focus);
-    reset_selection(selection, snapshot);
-    Ok(())
-}
-
-#[allow(clippy::too_many_arguments)]
-fn update_following_popup(
-    surfaces: &mut SurfaceManager,
-    snapshot: &Snapshot,
-    config: &Config,
-    panel: &mut PanelState,
-    pointer_active: bool,
-    selection: &mut Selection,
-) -> Result<bool> {
-    if !panel.is_open()
-        || config.popup.surface_mode != PopupSurfaceMode::FollowActive
-        || config.popup.outputs == PopupOutputs::All
-        || pointer_active
-    {
-        *panel.follow_candidate_mut() = None;
-        return Ok(false);
-    }
-
-    let Some(active_output) = snapshot.focused_output().map(str::to_string) else {
-        *panel.follow_candidate_mut() = None;
-        return Ok(false);
-    };
-    if panel.outputs().contains(&active_output) {
-        *panel.follow_candidate_mut() = None;
-        return Ok(false);
-    }
-
-    let now = Instant::now();
-    match panel.follow_candidate() {
-        Some((output, since)) if output == &active_output => {
-            if now.duration_since(*since) < Duration::from_millis(config.popup.follow_delay_ms) {
-                return Ok(false);
-            }
-        }
-        _ => {
-            *panel.follow_candidate_mut() = Some((active_output, now));
-            return Ok(false);
-        }
-    }
-
-    let active_output = panel
-        .follow_candidate_mut()
-        .take()
-        .map(|(output, _)| output)
-        .unwrap_or(active_output);
-    surfaces.show_popups(std::slice::from_ref(&active_output), true)?;
-    panel.outputs_mut().clear();
-    panel.outputs_mut().insert(active_output.clone());
-    selection.select_output(active_output, snapshot);
-    Ok(true)
 }
 
 /// A resolved wheel target.
@@ -1388,507 +2106,6 @@ fn gamepad_open_allowed(mode: PopupMode) -> bool {
     mode != PopupMode::Manual
 }
 
-#[allow(clippy::too_many_arguments)]
-fn handle_popup_keysym(
-    keysym: u32,
-    surfaces: &mut SurfaceManager,
-    config: &Config,
-    snapshot: &Snapshot,
-    niri_tx: &crossbeam_channel::Sender<NiriRequest>,
-    panel: &mut PanelState,
-    selection: &mut Selection,
-    suppress_peek: &mut Instant,
-) -> Result<bool> {
-    match keysym {
-        KEY_ESCAPE => {
-            if config.behavior.close_on_escape {
-                surfaces.hide_all_popups()?;
-                panel.outputs_mut().clear();
-            }
-        }
-        KEY_LEFT => {
-            move_selection(selection, snapshot, 0, -1);
-            follow_selection(config, selection, snapshot, niri_tx, suppress_peek);
-        }
-        KEY_RIGHT => {
-            move_selection(selection, snapshot, 0, 1);
-            follow_selection(config, selection, snapshot, niri_tx, suppress_peek);
-        }
-        KEY_UP => {
-            move_selection(selection, snapshot, -1, 0);
-            follow_selection(config, selection, snapshot, niri_tx, suppress_peek);
-        }
-        KEY_DOWN => {
-            move_selection(selection, snapshot, 1, 0);
-            follow_selection(config, selection, snapshot, niri_tx, suppress_peek);
-        }
-        KEY_TAB => {
-            move_output_selection(selection, snapshot, 1);
-            follow_selection(config, selection, snapshot, niri_tx, suppress_peek);
-        }
-        KEY_SHIFT_TAB => {
-            move_output_selection(selection, snapshot, -1);
-            follow_selection(config, selection, snapshot, niri_tx, suppress_peek);
-        }
-        KEY_RETURN => {
-            let (submitted, close) = if let Some(window_id) = selected_window(selection, snapshot) {
-                (
-                    submit_niri_command(niri_tx, NiriCommand::FocusWindow(window_id)),
-                    config.behavior.close_on_window_click,
-                )
-            } else if let Some(workspace_id) = selected_workspace(selection, snapshot) {
-                (
-                    submit_niri_command(niri_tx, NiriCommand::FocusWorkspace(workspace_id)),
-                    config.behavior.close_on_workspace_click,
-                )
-            } else {
-                (false, false)
-            };
-            if submitted {
-                // The queued move is resolved after successful submission. If
-                // the worker is unavailable, preserve the staged selection so
-                // the user can retry.
-                selection.clear_session();
-                *suppress_peek = Instant::now() + SELF_FOCUS_GRACE;
-            }
-            if submitted && close {
-                surfaces.hide_all_popups()?;
-                panel.outputs_mut().clear();
-            }
-        }
-        _ => {}
-    }
-    Ok(true)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn handle_gamepad_action(
-    action: GamepadAction,
-    renderer: &mut Renderer,
-    surfaces: &mut SurfaceManager,
-    config: &Config,
-    snapshot: &Snapshot,
-    niri_tx: &crossbeam_channel::Sender<NiriRequest>,
-    panel: &mut PanelState,
-    selection: &mut Selection,
-    suppress_peek: &mut Instant,
-) -> Result<bool> {
-    if action == GamepadAction::Open {
-        if !gamepad_open_allowed(panel.mode()) {
-            return Ok(false);
-        }
-        show_manual_popup(surfaces, renderer, snapshot, config, panel, selection)?;
-        return Ok(true);
-    }
-    if panel.mode() != PopupMode::Manual {
-        return Ok(false);
-    }
-    let Some(keysym) = gamepad_keysym(action) else {
-        return Ok(false);
-    };
-    handle_popup_keysym(
-        keysym,
-        surfaces,
-        config,
-        snapshot,
-        niri_tx,
-        panel,
-        selection,
-        suppress_peek,
-    )
-}
-
-fn release_gamepad_pointer_buttons(surfaces: &mut SurfaceManager, buttons: &mut HashSet<u16>) {
-    for button in buttons.drain() {
-        surfaces.pointer_button(u32::from(button), false);
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn handle_gamepad_event(
-    event: GamepadEvent,
-    mode: GamepadMode,
-    renderer: &mut Renderer,
-    surfaces: &mut SurfaceManager,
-    config: &Config,
-    snapshot: &Snapshot,
-    niri_tx: &crossbeam_channel::Sender<NiriRequest>,
-    panel: &mut PanelState,
-    selection: &mut Selection,
-    suppress_peek: &mut Instant,
-    pointer_buttons: &mut HashSet<u16>,
-    keyboard_emitter: &mut Option<KeyboardEmitter>,
-) -> Result<bool> {
-    match event {
-        GamepadEvent::ModeChanged(_) => Ok(false),
-        GamepadEvent::Xmb(action) => {
-            if mode != GamepadMode::Navi {
-                return Ok(false);
-            }
-            handle_gamepad_action(
-                action,
-                renderer,
-                surfaces,
-                config,
-                snapshot,
-                niri_tx,
-                panel,
-                selection,
-                suppress_peek,
-            )
-        }
-        GamepadEvent::Navi(action) => {
-            if mode != GamepadMode::Navi {
-                return Ok(false);
-            }
-            match action {
-                NaviAction::XmbOpen => {
-                    if panel.mode() == PopupMode::Manual {
-                        return Ok(false);
-                    }
-                    handle_gamepad_action(
-                        GamepadAction::Open,
-                        renderer,
-                        surfaces,
-                        config,
-                        snapshot,
-                        niri_tx,
-                        panel,
-                        selection,
-                        suppress_peek,
-                    )
-                }
-                NaviAction::Niri(action) => {
-                    if panel.mode() == PopupMode::Manual {
-                        return Ok(false);
-                    }
-                    if submit_niri_command(niri_tx, NiriCommand::Navi(action)) {
-                        *suppress_peek = Instant::now() + SELF_FOCUS_GRACE;
-                    }
-                    Ok(false)
-                }
-                NaviAction::Scroll(direction) => {
-                    if panel.mode() != PopupMode::Manual {
-                        surfaces.pointer_scroll(f64::from(direction));
-                    }
-                    Ok(false)
-                }
-                NaviAction::Pointer(_) => Ok(false),
-                NaviAction::Move(..) => Ok(false),
-                NaviAction::Key(_) => Ok(false),
-            }
-        }
-        GamepadEvent::PointerMotion { dx, dy } => {
-            if mode == GamepadMode::Navi {
-                surfaces.pointer_motion(f64::from(dx), f64::from(dy));
-            }
-            Ok(false)
-        }
-        GamepadEvent::PointerButton { button, pressed } => {
-            if mode != GamepadMode::Navi {
-                return Ok(false);
-            }
-            if panel.mode() == PopupMode::Manual {
-                if !pressed && pointer_buttons.remove(&button) {
-                    surfaces.pointer_button(u32::from(button), false);
-                }
-                return Ok(false);
-            }
-            surfaces.pointer_button(u32::from(button), pressed);
-            if pressed {
-                pointer_buttons.insert(button);
-            } else {
-                pointer_buttons.remove(&button);
-            }
-            Ok(false)
-        }
-        GamepadEvent::PointerScroll { steps } => {
-            if mode == GamepadMode::Navi && panel.mode() != PopupMode::Manual {
-                surfaces.pointer_scroll(f64::from(steps));
-            }
-            Ok(false)
-        }
-        GamepadEvent::Keyboard { code, pressed } => {
-            if mode == GamepadMode::Navi
-                && let Some(emitter) = keyboard_emitter.as_mut()
-            {
-                emitter.emit(code, pressed)?;
-            }
-            Ok(false)
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn handle_ui_event(
-    event: UiEvent,
-    surfaces: &mut SurfaceManager,
-    renderer: &mut Renderer,
-    snapshot: &Snapshot,
-    config: &Config,
-    niri_tx: &crossbeam_channel::Sender<NiriRequest>,
-    transactions: &mut DropTransactionState,
-    popup_origin_focus: Option<u64>,
-    panel: &mut PanelState,
-    bar_scrolls: &mut HashMap<String, BarScrollState>,
-    selection: &mut Selection,
-    suppress_peek: &mut Instant,
-) -> Result<bool> {
-    if matches!(event.kind, SurfaceKind::Popup)
-        && config.popup.position == PopupPosition::Cursor
-        && matches!(event.event, UiEventKind::Enter)
-    {
-        renderer.set_popup_cursor_origin(&event.output, event.x, event.y);
-        return Ok(true);
-    }
-
-    match event.event {
-        UiEventKind::Press { button } if button == BTN_LEFT => {
-            let target = renderer
-                .hit_test(event.surface_id, event.x, event.y)
-                .cloned();
-            if let Some(target) = target {
-                match target {
-                    HitTarget::Window { window_id, .. } => {
-                        if let Some(window) = snapshot.window(window_id) {
-                            panel.begin_press(PressState {
-                                window_id,
-                                app_id: window.app_id.clone(),
-                                start_x: event.global_x,
-                                start_y: event.global_y,
-                                current_x: event.global_x,
-                                current_y: event.global_y,
-                                dragging: false,
-                            });
-                        }
-                    }
-                    HitTarget::Workspace { workspace_id, .. } => {
-                        let submitted =
-                            submit_niri_command(niri_tx, NiriCommand::FocusWorkspace(workspace_id));
-                        if submitted {
-                            *suppress_peek = Instant::now() + SELF_FOCUS_GRACE;
-                        }
-                        if submitted
-                            && matches!(event.kind, SurfaceKind::Popup)
-                            && config.behavior.close_on_workspace_click
-                        {
-                            surfaces.hide_all_popups()?;
-                            panel.outputs_mut().clear();
-                        }
-                    }
-                    HitTarget::Canvas { .. } => {}
-                    HitTarget::Panel => {
-                        let can_move = panel.mode() == PopupMode::Manual
-                            && config.behavior.move_popup
-                            || panel.mode() == PopupMode::PeekArmed && config.peek.move_popup;
-                        if can_move
-                            && matches!(event.kind, SurfaceKind::Popup)
-                            && renderer.panel_grab_hit(
-                                event.surface_id,
-                                event.x,
-                                event.y,
-                                config.behavior.popup_grab_region,
-                            )
-                        {
-                            panel.begin_press(PressState {
-                                window_id: POPUP_MOVE_PRESS,
-                                app_id: event.output.clone(),
-                                start_x: event.global_x,
-                                start_y: event.global_y,
-                                current_x: event.global_x,
-                                current_y: event.global_y,
-                                dragging: false,
-                            });
-                        }
-                    }
-                }
-            } else if matches!(event.kind, SurfaceKind::Popup)
-                && should_close_manual_outside(config, panel.mode(), panel.press().is_some())
-            {
-                surfaces.hide_all_popups()?;
-                panel.outputs_mut().clear();
-                if should_replay_outside_click(config) {
-                    surfaces.replay_pointer_click(event.global_x, event.global_y, button);
-                }
-            }
-            Ok(true)
-        }
-        UiEventKind::Motion => {
-            if let Some(press) = panel.press_mut() {
-                let previous_x = press.current_x;
-                let previous_y = press.current_y;
-                press.current_x = event.global_x;
-                press.current_y = event.global_y;
-                let was_dragging = press.dragging;
-                let dx = press.current_x - press.start_x;
-                let dy = press.current_y - press.start_y;
-                if drag_threshold_reached(
-                    press.start_x,
-                    press.start_y,
-                    press.current_x,
-                    press.current_y,
-                    config.behavior.drag_threshold,
-                ) {
-                    press.dragging = true;
-                }
-                if press.dragging && press.popup_move() {
-                    let moved_x = if was_dragging {
-                        event.global_x - previous_x
-                    } else {
-                        dx
-                    };
-                    let moved_y = if was_dragging {
-                        event.global_y - previous_y
-                    } else {
-                        dy
-                    };
-                    renderer.move_popup(&press.app_id, moved_x, moved_y);
-                }
-                return Ok(true);
-            }
-            Ok(renderer.update_hover(event.surface_id, event.x, event.y))
-        }
-        UiEventKind::Enter => Ok(renderer.update_hover(event.surface_id, event.x, event.y)),
-        UiEventKind::Leave => Ok(renderer.clear_hover(event.surface_id)),
-        UiEventKind::Release { button } if button == BTN_LEFT => {
-            let Some(released) = panel.take_press() else {
-                return Ok(false);
-            };
-            if released.popup_move() {
-                // Moving the panel is session state only and never dispatches
-                // a Niri focus or window action, even below the threshold.
-            } else if released.dragging {
-                let surface_infos = surfaces.surfaces();
-                if let Some((_surface, target, local_x, local_y)) =
-                    renderer.hit_test_global(&surface_infos, released.current_x, released.current_y)
-                {
-                    let mode = panel.mode();
-                    let is_open = panel.is_open();
-                    let (drop_target, allow_column_join) =
-                        drop_target_from_hit(target, local_x, local_y, snapshot, config);
-                    let dropped = dispatch_drop(
-                        released.window_id,
-                        drop_target,
-                        allow_column_join,
-                        snapshot,
-                        config,
-                        if !is_open { None } else { popup_origin_focus },
-                        if config.behavior.snap_cursor_after_drop {
-                            None
-                        } else {
-                            Some((released.current_x, released.current_y))
-                        },
-                        transactions,
-                        None,
-                        niri_tx,
-                        mode,
-                        is_open,
-                    );
-                    if dropped {
-                        *suppress_peek = Instant::now() + SELF_FOCUS_GRACE;
-                    }
-                    if dropped && config.behavior.close_on_drop && panel.is_open() {
-                        surfaces.hide_all_popups()?;
-                        panel.outputs_mut().clear();
-                    }
-                }
-            } else {
-                let submitted =
-                    submit_niri_command(niri_tx, NiriCommand::FocusWindow(released.window_id));
-                if submitted {
-                    *suppress_peek = Instant::now() + SELF_FOCUS_GRACE;
-                }
-                if submitted
-                    && matches!(event.kind, SurfaceKind::Popup)
-                    && config.behavior.close_on_window_click
-                {
-                    surfaces.hide_all_popups()?;
-                    panel.outputs_mut().clear();
-                }
-            }
-            Ok(true)
-        }
-        UiEventKind::Key { keysym } if matches!(event.kind, SurfaceKind::Popup) => {
-            handle_popup_keysym(
-                keysym,
-                surfaces,
-                config,
-                snapshot,
-                niri_tx,
-                panel,
-                selection,
-                suppress_peek,
-            )
-        }
-        UiEventKind::Scroll {
-            axis,
-            steps,
-            target,
-        } => {
-            let surface_infos = surfaces.surfaces();
-            let hovered = match target {
-                ScrollTarget::Hovered => surface_infos
-                    .iter()
-                    .find(|surface| surface.id == event.surface_id),
-                ScrollTarget::Focused => None,
-            };
-            let Some(wheel_target) = resolve_wheel_target(
-                hovered,
-                snapshot.focused_output(),
-                &surface_infos,
-                panel.is_open(),
-            ) else {
-                return Ok(true);
-            };
-            match wheel_target {
-                WheelTarget::Bar {
-                    index,
-                    output,
-                    surface_id,
-                } => {
-                    if axis != ScrollAxis::Vertical {
-                        return Ok(true);
-                    }
-                    if let Some(bar) = config.bars.get(index).filter(|bar| bar.scroll_to_switch) {
-                        let mut delta = steps;
-                        if bar.scroll_reverse {
-                            delta = -delta;
-                        }
-                        let hovered_workspace =
-                            surface_id.and_then(|id| renderer.workspace_at(id, event.x, event.y));
-                        if focus_adjacent_workspace(
-                            snapshot,
-                            &output,
-                            hovered_workspace,
-                            delta,
-                            bar.scroll_wrap,
-                            Duration::from_millis(bar.scroll_repeat_ms),
-                            bar_scrolls.entry(output.clone()).or_default(),
-                            niri_tx,
-                        ) {
-                            // Bar wheel input is routed through niri-xmb. It is
-                            // a direct widget command, not external workspace
-                            // navigation that should raise a passive peek.
-                            *suppress_peek = Instant::now() + SELF_FOCUS_GRACE;
-                        }
-                    }
-                }
-                WheelTarget::Popup { output } => {
-                    // Keep the staged selection when the target panel is
-                    // unchanged; only a panel/output transition starts from
-                    // that output's live state.
-                    selection.ensure_output(&output, snapshot);
-                    let (workspace_delta, window_delta) = scroll_deltas(axis, steps);
-                    move_selection(selection, snapshot, workspace_delta, window_delta);
-                    follow_selection(config, selection, snapshot, niri_tx, suppress_peek);
-                }
-            }
-            Ok(true)
-        }
-        _ => Ok(false),
-    }
-}
-
 /// Step an index by `delta`, wrapping at the ends or stopping there.
 ///
 /// The bar honoured `scroll_wrap` while the control socket hard-coded
@@ -1916,35 +2133,6 @@ fn scroll_wrap_for(config: &Config, output: &str) -> bool {
         .iter()
         .find(|bar| bar.output == output)
         .map_or_else(|| BarConfig::default().scroll_wrap, |bar| bar.scroll_wrap)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn focus_adjacent_workspace(
-    snapshot: &Snapshot,
-    output_name: &str,
-    hovered_workspace: Option<u64>,
-    delta: i32,
-    wrap: bool,
-    repeat: Duration,
-    scroll: &mut BarScrollState,
-    niri_tx: &crossbeam_channel::Sender<NiriRequest>,
-) -> bool {
-    let now = Instant::now();
-    let Some(workspace_id) = queue_workspace_scroll(
-        snapshot,
-        output_name,
-        hovered_workspace,
-        delta,
-        wrap,
-        repeat,
-        scroll,
-        now,
-    ) else {
-        return false;
-    };
-    niri_tx
-        .send(NiriCommand::FocusWorkspace(workspace_id).into())
-        .is_ok()
 }
 
 /// Resolve wheel input against the last target requested by this bar, rather
@@ -2088,72 +2276,6 @@ fn drop_target_from_hit(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn dispatch_drop(
-    source_window_id: u64,
-    target: DropTarget,
-    allow_column_join: bool,
-    snapshot: &Snapshot,
-    config: &Config,
-    preserved_focus: Option<u64>,
-    restore_cursor: Option<(f64, f64)>,
-    transactions: &mut DropTransactionState,
-    reply: Option<crossbeam_channel::Sender<String>>,
-    niri_tx: &crossbeam_channel::Sender<NiriRequest>,
-    panel_mode: PopupMode,
-    panel_visible: bool,
-) -> bool {
-    tracing::info!(
-        source = source_window_id,
-        target = %target.describe(),
-        generation = snapshot.generation,
-        panel = %popup_mode_name(panel_mode),
-        panel_visible,
-        "drop requested"
-    );
-    let request = DropRequest {
-        source_window_id,
-        target,
-        policy: DropPolicy {
-            allow_column_join,
-            empty_drop_floats: config.behavior.empty_drop_floats,
-            floating_drop_tiles: config.behavior.floating_drop_tiles,
-            focus_after_drop: config.behavior.focus_after_drop,
-        },
-        preserved_focus,
-        restore_cursor,
-    };
-    let outcome = match plan_drop(snapshot, request) {
-        Ok(plan) => {
-            // The full plan is a trace-level structure dump; ids and columns
-            // only, never titles.
-            tracing::debug!(
-                plan = ?plan,
-                postcondition = %plan.confirmation.describe(),
-                "drop plan built"
-            );
-            transactions
-                .submit(plan, snapshot, reply.clone(), niri_tx)
-                .map_err(|error| {
-                    tracing::warn!(%error, "drop transaction rejected");
-                    format!("error: {error}\n")
-                })
-        }
-        Err(error) => {
-            tracing::info!(source = source_window_id, reason = %error, "drop rejected");
-            Err(format!("error: drop rejected: {error}\n"))
-        }
-    };
-    // A reply staged for the transaction outcome must still arrive when the
-    // drop never became a transaction.
-    if let Some(reply) = reply
-        && let Err(response) = &outcome
-    {
-        let _ = reply.send(response.clone());
-    }
-    outcome.is_ok()
-}
-
 fn normalized_drop_point(rect: render::Rect, local_x: f64, local_y: f64) -> DropPoint {
     DropPoint {
         x: normalized_fraction(local_x as f32, rect.x, rect.width),
@@ -2173,33 +2295,6 @@ fn clamp_fraction(fraction: f32) -> f32 {
 
 fn normalized_fraction(value: f32, origin: f32, length: f32) -> f32 {
     clamp_fraction((value - origin) / length.max(1.0))
-}
-
-/// In live mode, apply the selection to Niri as soon as it moves.
-///
-/// In deferred mode this does nothing: the move stays queued in the popup
-/// until Enter or a click confirms it.
-fn follow_selection(
-    config: &Config,
-    selection: &Selection,
-    snapshot: &Snapshot,
-    niri_tx: &crossbeam_channel::Sender<NiriRequest>,
-    suppress_peek: &mut Instant,
-) {
-    if config.behavior.navigation != NavigationMode::Live {
-        return;
-    }
-    let submitted = if let Some(window_id) = selected_window(selection, snapshot) {
-        submit_niri_command(niri_tx, NiriCommand::FocusWindow(window_id))
-    } else if let Some(workspace_id) = selected_workspace(selection, snapshot) {
-        // An empty workspace has nothing to focus, but is still reachable.
-        submit_niri_command(niri_tx, NiriCommand::FocusWorkspace(workspace_id))
-    } else {
-        return;
-    };
-    if submitted {
-        *suppress_peek = Instant::now() + SELF_FOCUS_GRACE;
-    }
 }
 
 fn submit_niri_command(
@@ -2335,23 +2430,17 @@ mod tests {
 
     #[test]
     fn status_response_reports_niri_health_additively() {
-        let mut health = NiriHealth::default();
-        health.apply(niri::NiriHealthUpdate::EventDisconnected(
-            "stream lost".into(),
-        ));
-        health.apply(niri::NiriHealthUpdate::ActionFailed("focus failed".into()));
-        let value: serde_json::Value = serde_json::from_str(&status_response(
-            &HashSet::new(),
-            PopupMode::Hidden,
-            None,
-            &protocol_snapshot(),
-            true,
-            &health,
-            &DropTransactionState::default(),
-            None,
-            0,
-        ))
-        .unwrap();
+        let mut state = DaemonState::new(protocol_snapshot());
+        state
+            .niri_health
+            .apply(niri::NiriHealthUpdate::EventDisconnected(
+                "stream lost".into(),
+            ));
+        state
+            .niri_health
+            .apply(niri::NiriHealthUpdate::ActionFailed("focus failed".into()));
+        let value: serde_json::Value =
+            serde_json::from_str(&state.status_response(true, None, 0)).unwrap();
 
         assert_eq!(value["visible"], false);
         assert_eq!(value["mode"], "hidden");
@@ -2370,14 +2459,9 @@ mod tests {
 
     #[test]
     fn status_response_reports_gamepad_mode() {
-        let value: serde_json::Value = serde_json::from_str(&status_response(
-            &HashSet::new(),
-            PopupMode::Hidden,
-            None,
-            &protocol_snapshot(),
+        let state = DaemonState::new(protocol_snapshot());
+        let value: serde_json::Value = serde_json::from_str(&state.status_response(
             true,
-            &NiriHealth::default(),
-            &DropTransactionState::default(),
             Some(GamepadStatus {
                 mode: GamepadMode::Navi,
                 preset: crate::config::GamepadPreset::Auto,
@@ -2420,26 +2504,24 @@ mod tests {
         let snapshot = protocol_snapshot();
         let (niri_tx, _niri_rx) = crossbeam_channel::unbounded();
         let (reply_tx, reply_rx) = crossbeam_channel::bounded(1);
-        let mut state = DropTransactionState::default();
+        let mut state = DaemonState::new(snapshot);
 
-        let submitted = dispatch_drop(
-            42,
-            DropTarget::Window {
-                workspace_id: 7,
-                window_id: 999,
-                fraction: normalized_fraction(10.0, 0.0, 100.0),
-                canvas_point: None,
-            },
-            false,
-            &snapshot,
+        let submitted = state.dispatch_drop(
             &Config::default(),
-            None,
-            None,
-            &mut state,
-            Some(reply_tx),
             &niri_tx,
-            PopupMode::Manual,
-            true,
+            DropIntent {
+                source_window_id: 42,
+                target: DropTarget::Window {
+                    workspace_id: 7,
+                    window_id: 999,
+                    fraction: normalized_fraction(10.0, 0.0, 100.0),
+                    canvas_point: None,
+                },
+                allow_column_join: false,
+                preserved_focus: None,
+                restore_cursor: None,
+            },
+            Some(reply_tx),
         );
 
         assert!(!submitted);
@@ -2454,27 +2536,25 @@ mod tests {
         let snapshot = protocol_snapshot();
         let (niri_tx, _niri_rx) = crossbeam_channel::unbounded();
         let (reply_tx, reply_rx) = crossbeam_channel::bounded(1);
-        let mut state = DropTransactionState::default();
+        let mut state = DaemonState::new(snapshot);
 
-        let submitted = dispatch_drop(
-            42,
-            DropTarget::Canvas {
-                workspace_id: 999,
-                point: DropPoint {
-                    x: normalized_fraction(0.5, 0.0, 1.0),
-                    y: normalized_fraction(0.5, 0.0, 1.0),
-                },
-            },
-            false,
-            &snapshot,
+        let submitted = state.dispatch_drop(
             &Config::default(),
-            None,
-            None,
-            &mut state,
-            Some(reply_tx),
             &niri_tx,
-            PopupMode::Hidden,
-            false,
+            DropIntent {
+                source_window_id: 42,
+                target: DropTarget::Canvas {
+                    workspace_id: 999,
+                    point: DropPoint {
+                        x: normalized_fraction(0.5, 0.0, 1.0),
+                        y: normalized_fraction(0.5, 0.0, 1.0),
+                    },
+                },
+                allow_column_join: false,
+                preserved_focus: None,
+                restore_cursor: None,
+            },
+            Some(reply_tx),
         );
 
         assert!(!submitted);
