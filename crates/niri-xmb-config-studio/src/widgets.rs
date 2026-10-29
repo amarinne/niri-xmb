@@ -743,7 +743,8 @@ impl StudioApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{COLOR_FIELDS, i18n};
+    use crate::i18n;
+    use crate::model::COLOR_FIELDS;
 
     #[test]
     fn slider_values_snap_to_clean_steps() {
