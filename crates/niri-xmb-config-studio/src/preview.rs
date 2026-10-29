@@ -1,0 +1,490 @@
+//! Live popup preview: rendering, hover targets, urgent simulation and clicks.
+
+use crate::model::{array_len, map_len};
+use crate::widgets::section_card;
+use crate::{BORDER, ERROR, StudioApp, TEXT_DIM, TEXT_MUTED, WARN, metric_chip, on_off};
+use eframe::egui;
+use egui::TextureHandle;
+use egui::{
+    Align, Color32, ColorImage, CursorIcon, Layout, Pos2, Rect, RichText, Sense, Stroke,
+    StrokeKind, TextureOptions, Ui, Vec2,
+};
+use niri_xmb::config::Config;
+use niri_xmb::preview::{
+    PopupPreview, PreviewFrame, PreviewSelection, PreviewTarget, snapshot_from_json,
+};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+/// Everything the live popup preview remembers between frames.
+pub(crate) struct PreviewState {
+    renderer: Option<PopupPreview>,
+    texture: Option<TextureHandle>,
+    frame: Option<PreviewFrame>,
+    key: String,
+    texture_generation: u64,
+    hover: Option<PreviewTarget>,
+    selection: Option<PreviewSelection>,
+    selection_at: Instant,
+    /// Local-only urgent styling simulation for the live preview.
+    urgent: bool,
+}
+
+impl PreviewState {
+    pub(crate) fn new() -> Self {
+        Self {
+            renderer: None,
+            texture: None,
+            frame: None,
+            key: String::new(),
+            texture_generation: 0,
+            hover: None,
+            selection: None,
+            selection_at: Instant::now(),
+            urgent: false,
+        }
+    }
+}
+
+impl StudioApp {
+    pub(crate) fn popup_preview_card(&mut self, ui: &mut Ui) {
+        section_card(ui, "Live preview", |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Rendered from the daemon's popup renderer; edits update live.")
+                        .size(10.0)
+                        .color(TEXT_MUTED),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let label = if self.preview.urgent {
+                        "Clear urgent simulation"
+                    } else {
+                        "Send urgent notice"
+                    };
+                    if ui.small_button(label).clicked() {
+                        self.preview.urgent = !self.preview.urgent;
+                        self.preview.key.clear();
+                    }
+                });
+            });
+            ui.add_space(6.0);
+            let available = ui.available_size();
+            let wide = available.x >= 760.0;
+            let preview_height = available.y.min(if wide { 360.0 } else { 300.0 }).max(220.0);
+            let preview_width = if wide {
+                (available.x * 0.62).clamp(280.0, 760.0)
+            } else {
+                available.x.max(220.0)
+            };
+            if wide {
+                ui.horizontal_top(|ui| {
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(preview_width, preview_height),
+                        Layout::top_down(Align::Min),
+                        |ui| {
+                            ui.set_min_height(preview_height);
+                            self.live_xmb_preview(ui, Vec2::new(preview_width, preview_height));
+                        },
+                    );
+                    ui.add_space(14.0);
+                    self.popup_preview_meta(ui);
+                });
+            } else {
+                self.live_xmb_preview(ui, Vec2::new(preview_width, preview_height));
+                ui.add_space(10.0);
+                self.popup_preview_meta(ui);
+            }
+        });
+    }
+
+    fn popup_preview_meta(&self, ui: &mut Ui) {
+        ui.vertical(|ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new("Current panel").size(12.0).strong());
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                metric_chip(
+                    ui,
+                    "outputs",
+                    self.model["popup"]["outputs"].as_str().unwrap_or("focused"),
+                );
+                metric_chip(
+                    ui,
+                    "position",
+                    self.model["popup"]["position"].as_str().unwrap_or("cursor"),
+                );
+                metric_chip(
+                    ui,
+                    "surface",
+                    self.model["popup"]["surface_mode"]
+                        .as_str()
+                        .unwrap_or("fixed"),
+                );
+                metric_chip(
+                    ui,
+                    "labels",
+                    on_off(self.model["popup"]["show_labels"].as_bool()),
+                );
+                metric_chip(
+                    ui,
+                    "titles",
+                    on_off(self.model["popup"]["show_titles"].as_bool()),
+                );
+                metric_chip(
+                    ui,
+                    "anim",
+                    format!(
+                        "{} ms",
+                        self.model["animation"]["panel_ms"].as_f64().unwrap_or(0.0)
+                    ),
+                );
+            });
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new("Hover to highlight · click a window or workspace to focus it.")
+                    .size(10.0)
+                    .color(TEXT_MUTED),
+            );
+            if self.preview.urgent {
+                ui.label(
+                    RichText::new("Urgent notice is simulated locally in this preview.")
+                        .size(10.0)
+                        .color(WARN),
+                );
+            }
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                metric_chip(ui, "bars", array_len(&self.model["bars"]));
+                metric_chip(
+                    ui,
+                    "placements",
+                    array_len(&self.model["popup"]["placements"]),
+                );
+                metric_chip(
+                    ui,
+                    "navi binds",
+                    map_len(&self.model["gamepad"]["navi"]["bindings"]),
+                );
+                metric_chip(ui, "xmb binds", map_len(&self.model["gamepad"]["buttons"]));
+            });
+        });
+    }
+
+    fn live_xmb_preview(&mut self, ui: &mut Ui, max: Vec2) {
+        let live = self
+            .live
+            .lock()
+            .map(|live| live.clone())
+            .unwrap_or_default();
+        let Some(snapshot) = snapshot_from_json(&live.snapshot) else {
+            ui.label(
+                RichText::new("Waiting for niri-xmb live snapshot")
+                    .size(10.0)
+                    .color(TEXT_DIM),
+            );
+            return;
+        };
+        if snapshot.outputs.is_empty() {
+            ui.label(
+                RichText::new("No outputs in live snapshot")
+                    .size(10.0)
+                    .color(TEXT_DIM),
+            );
+            return;
+        }
+        let Ok(config) = serde_json::from_value::<Config>(self.model.clone()) else {
+            ui.label(
+                RichText::new("Preview cannot read the current config")
+                    .size(10.0)
+                    .color(ERROR),
+            );
+            return;
+        };
+        let live_selection = PreviewSelection::from_live(&live.status, &snapshot);
+        let landed = self.preview.selection.as_ref().is_some_and(|pending| {
+            live_selection.as_ref().is_some_and(|live| {
+                live.output == pending.output
+                    && live.workspace_id == pending.workspace_id
+                    && pending
+                        .window_id
+                        .is_none_or(|window| live.window_id == Some(window))
+            })
+        });
+        if landed || self.preview.selection_at.elapsed() > Duration::from_millis(1800) {
+            self.preview.selection = None;
+        }
+        let selection = self.preview.selection.clone().or(live_selection);
+        let mode = live.status["mode"].as_str().unwrap_or("hidden");
+        let input_active = matches!(mode, "manual" | "peek_armed");
+        let key = format!(
+            "{}\n{}\n{:?}\n{}\n{input_active}\nurgent={}\nstage={:.0}x{:.0}",
+            self.model, live.snapshot, selection, mode, self.preview.urgent, max.x, max.y
+        );
+        if self.preview.renderer.is_none() {
+            self.preview.renderer = Some(PopupPreview::new());
+        }
+        if let Some(preview) = self.preview.renderer.as_mut() {
+            preview.set_input_active(input_active);
+        }
+        let render_snapshot = if self.preview.urgent {
+            let mut snapshot = snapshot.clone();
+            Self::mark_preview_urgent(&mut snapshot, selection.as_ref());
+            snapshot
+        } else {
+            snapshot.clone()
+        };
+        if key != self.preview.key || self.preview.texture.is_none() {
+            self.preview.key = key;
+            self.invalidate_preview();
+            self.render_live_preview(ui.ctx(), &config, &render_snapshot, selection.as_ref());
+        }
+        let Some(frame) = self.preview.frame.as_ref() else {
+            ui.label(
+                RichText::new("Popup could not be rendered")
+                    .size(10.0)
+                    .color(TEXT_DIM),
+            );
+            return;
+        };
+        let image_size = Vec2::new(frame.width.max(1) as f32, frame.height.max(1) as f32);
+        let Some(size) = preview_image_size(max, image_size) else {
+            return;
+        };
+        let (stage_rect, response) = ui.allocate_exact_size(max, Sense::click());
+        let rect = Rect::from_center_size(stage_rect.center(), size);
+
+        let pointer = response.hover_pos().and_then(|pos| {
+            rect.contains(pos).then(|| {
+                (
+                    (pos.x - rect.min.x) / rect.width() * image_size.x,
+                    (pos.y - rect.min.y) / rect.height() * image_size.y,
+                )
+            })
+        });
+        let target =
+            pointer.and_then(|(x, y)| self.preview.frame.as_ref()?.target_at(x, y).cloned());
+        if target != self.preview.hover {
+            self.preview.hover = target.clone();
+            let changed = self
+                .preview
+                .renderer
+                .as_mut()
+                .is_some_and(|preview| preview.set_pointer(pointer));
+            if changed {
+                self.render_live_preview(ui.ctx(), &config, &render_snapshot, selection.as_ref());
+            }
+        }
+        if matches!(
+            target,
+            Some(PreviewTarget::Window { .. } | PreviewTarget::Workspace { .. })
+        ) {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+
+        let frame_rect = stage_rect.shrink(1.0);
+        ui.painter().rect_stroke(
+            frame_rect,
+            5.0,
+            Stroke::new(1.0_f32, BORDER),
+            StrokeKind::Inside,
+        );
+        if let Some(texture) = self.preview.texture.clone() {
+            ui.painter().with_clip_rect(frame_rect).image(
+                texture.id(),
+                rect,
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        }
+
+        if response.clicked()
+            && let Some(pos) = response.interact_pointer_pos()
+        {
+            let click = (
+                (pos.x - rect.min.x) / rect.width() * image_size.x,
+                (pos.y - rect.min.y) / rect.height() * image_size.y,
+            );
+            let clicked = self
+                .preview
+                .frame
+                .as_ref()
+                .and_then(|frame| frame.target_at(click.0, click.1).cloned());
+            if let Some(target) = clicked {
+                let output = selection
+                    .as_ref()
+                    .map(|selection| selection.output.clone())
+                    .or_else(|| snapshot.focused_output().map(str::to_string))
+                    .or_else(|| snapshot.outputs.keys().next().cloned());
+                self.preview_click(target, output);
+            }
+        }
+    }
+
+    fn render_live_preview(
+        &mut self,
+        ctx: &egui::Context,
+        config: &Config,
+        snapshot: &niri_xmb::model::Snapshot,
+        selection: Option<&PreviewSelection>,
+    ) {
+        let Some(preview) = self.preview.renderer.as_mut() else {
+            return;
+        };
+        let Some(frame) = preview.render(config, snapshot, selection) else {
+            self.preview.texture = None;
+            self.preview.frame = None;
+            return;
+        };
+        let image = ColorImage::from_rgba_premultiplied(
+            [frame.width as usize, frame.height as usize],
+            &frame.rgba,
+        );
+        self.preview.texture = Some(ctx.load_texture(
+            format!("xmb-popup-preview-{}", self.preview.texture_generation),
+            image,
+            TextureOptions::LINEAR,
+        ));
+        self.preview.frame = Some(frame);
+    }
+
+    /// Drop the persistent renderer and image together. The shared renderer
+    /// reuses a monitor-sized canvas, so a changed panel size or preview scale
+    /// must start from a blank canvas or old pixels can survive outside the new
+    /// damage rectangle.
+    fn invalidate_preview(&mut self) {
+        self.preview.renderer = Some(PopupPreview::new());
+        self.preview.texture = None;
+        self.preview.frame = None;
+        self.preview.hover = None;
+        self.preview.texture_generation = self.preview.texture_generation.wrapping_add(1);
+    }
+
+    fn preview_click(&mut self, target: PreviewTarget, output: Option<String>) {
+        match target {
+            PreviewTarget::Window {
+                workspace_id,
+                window_id,
+            } => {
+                let _ = Command::new(&self.niri_xmb)
+                    .args(["focus-window", "--window-id", &window_id.to_string()])
+                    .spawn();
+                if let Some(output) = output {
+                    self.preview.selection = Some(PreviewSelection {
+                        output,
+                        workspace_id,
+                        window_id: Some(window_id),
+                    });
+                    self.preview.selection_at = Instant::now();
+                }
+            }
+            PreviewTarget::Workspace { workspace_id } => {
+                let _ = Command::new(&self.niri_xmb)
+                    .args([
+                        "focus-workspace",
+                        "--workspace-id",
+                        &workspace_id.to_string(),
+                    ])
+                    .spawn();
+                if let Some(output) = output {
+                    self.preview.selection = Some(PreviewSelection {
+                        output,
+                        workspace_id,
+                        window_id: None,
+                    });
+                    self.preview.selection_at = Instant::now();
+                }
+            }
+            PreviewTarget::Panel | PreviewTarget::Canvas { .. } => {}
+        }
+    }
+
+    /// Mark the currently selected window urgent in a private snapshot copy. This
+    /// drives the real renderer's urgent ring/glow without sending an urgent hint
+    /// to Niri or changing any persisted configuration.
+    fn mark_preview_urgent(
+        snapshot: &mut niri_xmb::model::Snapshot,
+        selection: Option<&PreviewSelection>,
+    ) {
+        let window_id = selection
+            .and_then(|selection| selection.window_id)
+            .or(snapshot.focused_window)
+            .or_else(|| {
+                snapshot
+                    .outputs
+                    .values()
+                    .flat_map(|output| output.workspaces.iter())
+                    .find_map(|workspace| workspace.active_window)
+            });
+        let Some(window_id) = window_id else {
+            return;
+        };
+        for output in snapshot.outputs.values_mut() {
+            for workspace in &mut output.workspaces {
+                for window in workspace
+                    .columns
+                    .values_mut()
+                    .flat_map(|column| column.values_mut())
+                {
+                    if window.id == window_id {
+                        window.urgent = true;
+                    }
+                }
+                for window in &mut workspace.floating {
+                    if window.id == window_id {
+                        window.urgent = true;
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn preview_image_size(max: Vec2, image: Vec2) -> Option<Vec2> {
+    let inner = max - Vec2::splat(2.0);
+    let scale = (inner.x / image.x).min(inner.y / image.y).min(1.0);
+    (scale > 0.0).then_some(image * scale)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn urgent_preview_marks_only_the_selected_window_in_a_copy() {
+        let mut snapshot = snapshot_from_json(&json!({
+            "outputs": [{
+                "name": "DP-1",
+                "width": 1920,
+                "height": 1080,
+                "workspaces": [{
+                    "id": 7,
+                    "index": 1,
+                    "focused": true,
+                    "windows": [
+                        {"id": 11, "workspace_id": 7, "app_id": "one", "title": "One", "column": 0, "row": 0},
+                        {"id": 12, "workspace_id": 7, "app_id": "two", "title": "Two", "column": 1, "row": 0}
+                    ]
+                }]
+            }],
+            "focused_window": 11
+        }))
+        .expect("snapshot parses");
+        let selection = PreviewSelection {
+            output: "DP-1".to_string(),
+            workspace_id: 7,
+            window_id: Some(12),
+        };
+        StudioApp::mark_preview_urgent(&mut snapshot, Some(&selection));
+        assert!(!snapshot.window(11).expect("window 11").urgent);
+        assert!(snapshot.window(12).expect("window 12").urgent);
+    }
+
+    #[test]
+    fn preview_image_stays_inside_a_large_stage() {
+        let size = preview_image_size(Vec2::new(1600.0, 900.0), Vec2::new(640.0, 240.0))
+            .expect("large preview stage should have room");
+        assert!(size.x <= 1598.0 && size.y <= 898.0);
+        assert!((size.x / size.y - 640.0 / 240.0).abs() < 0.01);
+    }
+}

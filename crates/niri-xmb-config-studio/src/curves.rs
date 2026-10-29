@@ -1,0 +1,1033 @@
+//! Trigger curve shaping, presets, graphs and the point inspector.
+
+use crate::live::GamepadLiveView;
+use crate::model::{Consumer, defaults, get_path, set_json_path};
+use crate::widgets::{NumericSpec, field_row_path, numeric_slider};
+use crate::{
+    ACCENT, BORDER, ERROR, FIELD_BG, OK, StudioApp, TEXT_DIM, TEXT_MUTED, WARN, draw_cursor_icon,
+    draw_scroll_wheel_icon, paint_handle,
+};
+use eframe::egui;
+use egui::{
+    Align, Align2, Color32, FontId, Layout, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui,
+    Vec2,
+};
+use serde_json::{Value, json};
+
+impl StudioApp {
+    // -- Navi source flow --------------------------------------------------
+
+    pub(crate) fn trigger_points_error(&self) -> Option<String> {
+        let deadzone = get_path(&self.model, "gamepad.navi.pointer.trigger_deadzone")
+            .and_then(Value::as_f64)
+            .unwrap_or_else(defaults::trigger_deadzone) as f32;
+        let points = self.trigger_points();
+        if points.len() > 5 {
+            return Some("At most five points".to_string());
+        }
+        let mut previous_pull = deadzone;
+        let mut previous_output = 0.0_f32;
+        for (index, point) in points.iter().enumerate() {
+            if !point.pull.is_finite() || !point.output.is_finite() {
+                return Some(format!("Point {} has a non-finite value", index + 1));
+            }
+            if point.pull <= deadzone || point.pull >= 1.0 {
+                return Some(format!(
+                    "Point {} pull must be inside the trigger",
+                    index + 1
+                ));
+            }
+            if point.pull - previous_pull < 0.10 {
+                return Some(format!(
+                    "Point {} must be at least 10% after the previous point",
+                    index + 1
+                ));
+            }
+            if point.output < previous_output || !(0.0..=1.0).contains(&point.output) {
+                return Some(format!(
+                    "Point {} shape must stay between 0% and 100% and not decrease",
+                    index + 1
+                ));
+            }
+            previous_pull = point.pull;
+            previous_output = point.output;
+        }
+        None
+    }
+
+    /// Configured speed input axis name; the daemon owns the defaults.
+    pub(crate) fn trigger_axis(&self, key: &str) -> String {
+        get_path(&self.model, &format!("gamepad.navi.pointer.{key}"))
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .unwrap_or_else(|| match key {
+                "decel_axis" => defaults::decel_axis(),
+                _ => defaults::accel_axis(),
+            })
+    }
+
+    pub(crate) fn trigger_points(&self) -> Vec<CurvePoint> {
+        get_path(&self.model, "gamepad.navi.pointer.trigger_points")
+            .and_then(Value::as_array)
+            .map(|points| {
+                points
+                    .iter()
+                    .filter_map(|point| {
+                        Some(CurvePoint {
+                            pull: point.get("pull")?.as_f64()? as f32,
+                            output: point.get("output")?.as_f64()? as f32,
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn set_trigger_points(&mut self, points: &[CurvePoint]) {
+        let mut points = points.to_vec();
+        points.sort_by(|a, b| a.pull.total_cmp(&b.pull));
+        let values = points
+            .iter()
+            .map(|point| json!({"pull": point.pull, "output": point.output}))
+            .collect::<Vec<_>>();
+        set_json_path(
+            &mut self.model,
+            "gamepad.navi.pointer.trigger_points",
+            Value::Array(values),
+        );
+        if self
+            .selected_point
+            .is_some_and(|index| index >= points.len())
+        {
+            self.selected_point = None;
+        }
+    }
+
+    fn add_trigger_point(&mut self) {
+        let points = self.trigger_points();
+        if points.len() >= 5 {
+            return;
+        }
+        let deadzone = get_path(&self.model, "gamepad.navi.pointer.trigger_deadzone")
+            .and_then(Value::as_f64)
+            .unwrap_or_else(defaults::trigger_deadzone) as f32;
+        let curve = get_path(&self.model, "gamepad.navi.pointer.trigger_curve")
+            .and_then(Value::as_f64)
+            .unwrap_or_else(defaults::trigger_curve) as f32;
+        let Some(pull) = [0.50_f32, 0.60, 0.40, 0.70, 0.30, 0.80]
+            .into_iter()
+            .find(|pull| {
+                *pull > deadzone + 0.10
+                    && points
+                        .iter()
+                        .all(|point| (point.pull - *pull).abs() >= 0.10)
+            })
+        else {
+            return;
+        };
+        let output = trigger_shape(pull, deadzone, curve, &points);
+        let mut next = points;
+        next.push(CurvePoint { pull, output });
+        next.sort_by(|a, b| a.pull.total_cmp(&b.pull));
+        self.selected_point = next.iter().position(|point| point.pull == pull);
+        self.set_trigger_points(&next);
+    }
+
+    pub(crate) fn trigger_deadzone_field(&mut self, ui: &mut Ui) {
+        let points = self.trigger_points();
+        let max = points
+            .first()
+            .map(|point| (point.pull - 0.10).max(0.0))
+            .unwrap_or(0.9)
+            .min(0.9);
+        let mut value = get_path(&self.model, "gamepad.navi.pointer.trigger_deadzone")
+            .and_then(Value::as_f64)
+            .unwrap_or_else(defaults::trigger_deadzone);
+        let changed = field_row_path(
+            ui,
+            Some("gamepad.navi.pointer.trigger_deadzone"),
+            "Pull deadzone",
+            |ui| numeric_slider(ui, &mut value, NumericSpec::new(0.0, max as f64, 0.01, "")),
+        );
+        if changed {
+            set_json_path(
+                &mut self.model,
+                "gamepad.navi.pointer.trigger_deadzone",
+                json!(value),
+            );
+        }
+        if value > max as f64 {
+            ui.colored_label(ERROR, "deadzone is too close to the first point");
+        }
+    }
+
+    pub(crate) fn trigger_presets(&mut self, ui: &mut Ui) {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Shape").size(10.0).color(TEXT_DIM));
+            if ui.small_button("+ Point").clicked() {
+                self.add_trigger_point();
+            }
+            if ui.small_button("Linear").clicked() {
+                set_json_path(
+                    &mut self.model,
+                    "gamepad.navi.pointer.trigger_curve",
+                    json!(1.0),
+                );
+                self.set_trigger_points(&[]);
+            }
+            for (label, points) in [
+                (
+                    "Soft start",
+                    vec![
+                        CurvePoint {
+                            pull: 0.35,
+                            output: 0.10,
+                        },
+                        CurvePoint {
+                            pull: 0.65,
+                            output: 0.40,
+                        },
+                    ],
+                ),
+                (
+                    "Precise",
+                    vec![
+                        CurvePoint {
+                            pull: 0.35,
+                            output: 0.08,
+                        },
+                        CurvePoint {
+                            pull: 0.65,
+                            output: 0.30,
+                        },
+                        CurvePoint {
+                            pull: 0.85,
+                            output: 0.65,
+                        },
+                    ],
+                ),
+                (
+                    "Snappy",
+                    vec![
+                        CurvePoint {
+                            pull: 0.35,
+                            output: 0.05,
+                        },
+                        CurvePoint {
+                            pull: 0.65,
+                            output: 0.55,
+                        },
+                        CurvePoint {
+                            pull: 0.85,
+                            output: 0.90,
+                        },
+                    ],
+                ),
+            ] {
+                if ui.small_button(label).clicked() {
+                    self.set_trigger_points(&points);
+                }
+            }
+            if ui.small_button("Convert curve").clicked() {
+                let deadzone = get_path(&self.model, "gamepad.navi.pointer.trigger_deadzone")
+                    .and_then(Value::as_f64)
+                    .unwrap_or_else(defaults::trigger_deadzone)
+                    as f32;
+                let curve = get_path(&self.model, "gamepad.navi.pointer.trigger_curve")
+                    .and_then(Value::as_f64)
+                    .unwrap_or_else(defaults::trigger_curve) as f32;
+                let points = [0.25_f32, 0.50, 0.75]
+                    .into_iter()
+                    .map(|pull| CurvePoint {
+                        pull,
+                        output: trigger_shape(pull, deadzone, curve, &[]),
+                    })
+                    .collect::<Vec<_>>();
+                self.set_trigger_points(&points);
+            }
+            if ui.small_button("Clear").clicked() {
+                self.set_trigger_points(&[]);
+            }
+        });
+    }
+
+    fn point_inspector(&mut self, ui: &mut Ui) {
+        let points = self.trigger_points();
+        let Some(index) = self.selected_point.filter(|index| *index < points.len()) else {
+            return;
+        };
+        let start = ui.cursor().min;
+        let invalid = self.trigger_points_error();
+        let point = points[index];
+        let deadzone = get_path(&self.model, "gamepad.navi.pointer.trigger_deadzone")
+            .and_then(Value::as_f64)
+            .unwrap_or_else(defaults::trigger_deadzone) as f32;
+        let curve = get_path(&self.model, "gamepad.navi.pointer.trigger_curve")
+            .and_then(Value::as_f64)
+            .unwrap_or_else(defaults::trigger_curve) as f32;
+        let shape = trigger_shape(point.pull, deadzone, curve, &points);
+        let pointer_floor = get_path(&self.model, "gamepad.navi.pointer.accel.decel_floor")
+            .and_then(Value::as_f64)
+            .unwrap_or_else(|| f64::from(defaults::pointer_accel().decel_floor))
+            as f32;
+        let pointer_cap = get_path(&self.model, "gamepad.navi.pointer.accel.boost_cap")
+            .and_then(Value::as_f64)
+            .unwrap_or_else(|| f64::from(defaults::pointer_accel().boost_cap))
+            as f32;
+        let scroll_floor = get_path(&self.model, "gamepad.navi.pointer.scroll_accel.decel_floor")
+            .and_then(Value::as_f64)
+            .unwrap_or_else(|| f64::from(defaults::scroll_accel().decel_floor))
+            as f32;
+        let scroll_cap = get_path(&self.model, "gamepad.navi.pointer.scroll_accel.boost_cap")
+            .and_then(Value::as_f64)
+            .unwrap_or_else(|| f64::from(defaults::scroll_accel().boost_cap))
+            as f32;
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("Point {}", index + 1)).strong());
+            let mut pull = point.pull as f64;
+            let mut output = point.output as f64;
+            let pull_changed = numeric_slider(
+                ui,
+                &mut pull,
+                NumericSpec::new((deadzone + 0.001) as f64, 0.999, 0.005, " pull"),
+            );
+            let output_changed =
+                numeric_slider(ui, &mut output, NumericSpec::new(0.0, 1.0, 0.005, " shape"));
+            if ui.small_button("Delete point").clicked() {
+                let mut next = points.clone();
+                next.remove(index);
+                self.set_trigger_points(&next);
+                self.selected_point = None;
+                return;
+            }
+            if pull_changed || output_changed {
+                let mut next = points.clone();
+                let previous_pull = index
+                    .checked_sub(1)
+                    .map(|previous| next[previous].pull)
+                    .unwrap_or(deadzone + 0.001);
+                let next_pull = next.get(index + 1).map(|next| next.pull).unwrap_or(0.999);
+                let previous_output = index
+                    .checked_sub(1)
+                    .map(|previous| next[previous].output)
+                    .unwrap_or(0.0);
+                let next_output = next.get(index + 1).map(|next| next.output).unwrap_or(1.0);
+                let min_pull = previous_pull + 0.10;
+                let max_pull = next_pull - 0.10;
+                if min_pull <= max_pull {
+                    next[index].pull = (pull as f32).clamp(min_pull, max_pull);
+                }
+                next[index].output = (output as f32).clamp(previous_output, next_output);
+                self.set_trigger_points(&next);
+            }
+        });
+        ui.label(
+            RichText::new(format!(
+                "Pull {:.0}% → shape {:.0}%",
+                point.pull * 100.0,
+                shape * 100.0
+            ))
+            .monospace()
+            .size(10.0)
+            .color(TEXT_MUTED),
+        );
+        ui.label(
+            RichText::new(format!(
+                "Pointer: {} {:.2}× ({:.0}%) · {} {:.2}× ({:.0}%)",
+                trigger_axis_label(&self.trigger_axis("decel_axis")),
+                pointer_floor.powf(shape),
+                pointer_floor.powf(shape) * 100.0,
+                trigger_axis_label(&self.trigger_axis("accel_axis")),
+                pointer_cap.powf(shape),
+                pointer_cap.powf(shape) * 100.0,
+            ))
+            .monospace()
+            .size(10.0)
+            .color(TEXT_MUTED),
+        );
+        ui.label(
+            RichText::new(format!(
+                "Scroll: {} {:.2}× ({:.0}%) · {} {:.2}× ({:.0}%)",
+                trigger_axis_label(&self.trigger_axis("decel_axis")),
+                scroll_floor.powf(shape),
+                scroll_floor.powf(shape) * 100.0,
+                trigger_axis_label(&self.trigger_axis("accel_axis")),
+                scroll_cap.powf(shape),
+                scroll_cap.powf(shape) * 100.0,
+            ))
+            .monospace()
+            .size(10.0)
+            .color(TEXT_MUTED),
+        );
+        if let Some(error) = invalid {
+            let rect = Rect::from_min_max(start, ui.min_rect().max).expand(3.0);
+            ui.painter()
+                .rect_stroke(rect, 5.0, Stroke::new(1.5_f32, ERROR), StrokeKind::Inside);
+            ui.colored_label(ERROR, error);
+        }
+    }
+
+    pub(crate) fn trigger_response(&mut self, ui: &mut Ui, view: &GamepadLiveView) {
+        let pointer_cap = get_path(&self.model, "gamepad.navi.pointer.accel.boost_cap")
+            .and_then(Value::as_f64)
+            .unwrap_or_else(|| f64::from(defaults::pointer_accel().boost_cap))
+            as f32;
+        let scroll_cap = get_path(&self.model, "gamepad.navi.pointer.scroll_accel.boost_cap")
+            .and_then(Value::as_f64)
+            .unwrap_or_else(|| f64::from(defaults::scroll_accel().boost_cap))
+            as f32;
+        let shared_y_max = (pointer_cap.max(scroll_cap) * 1.15).max(1.5);
+        if ui.available_width() >= 480.0 {
+            ui.columns(2, |cols| {
+                self.trigger_graph(
+                    &mut cols[0],
+                    Consumer::Pointer,
+                    "gamepad.navi.pointer.accel",
+                    shared_y_max,
+                    view,
+                );
+                self.trigger_graph(
+                    &mut cols[1],
+                    Consumer::Scroll,
+                    "gamepad.navi.pointer.scroll_accel",
+                    shared_y_max,
+                    view,
+                );
+            });
+        } else {
+            self.trigger_graph(
+                ui,
+                Consumer::Pointer,
+                "gamepad.navi.pointer.accel",
+                shared_y_max,
+                view,
+            );
+            ui.add_space(6.0);
+            self.trigger_graph(
+                ui,
+                Consumer::Scroll,
+                "gamepad.navi.pointer.scroll_accel",
+                shared_y_max,
+                view,
+            );
+        }
+        if let Some(error) = self.trigger_points_error() {
+            ui.colored_label(ERROR, error);
+        }
+        self.point_inspector(ui);
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new("Double-click: add · drag: move · right-click: delete")
+                .size(9.5)
+                .color(TEXT_DIM),
+        );
+    }
+
+    fn trigger_graph(
+        &mut self,
+        ui: &mut Ui,
+        consumer: Consumer,
+        accel_path: &str,
+        y_max: f32,
+        view: &GamepadLiveView,
+    ) {
+        let pointer = "gamepad.navi.pointer";
+        let deadzone = get_path(&self.model, &format!("{pointer}.trigger_deadzone"))
+            .and_then(Value::as_f64)
+            .unwrap_or_else(defaults::trigger_deadzone) as f32;
+        let deadzone = deadzone.clamp(0.0, 0.9);
+        let curve = get_path(&self.model, &format!("{pointer}.trigger_curve"))
+            .and_then(Value::as_f64)
+            .unwrap_or_else(defaults::trigger_curve) as f32;
+        let curve = curve.clamp(0.05, 5.0);
+        let points = self.trigger_points();
+        let decel_floor = get_path(&self.model, &format!("{accel_path}.decel_floor"))
+            .and_then(Value::as_f64)
+            .unwrap_or_else(|| f64::from(defaults::pointer_accel().decel_floor))
+            as f32;
+        let decel_floor = decel_floor.clamp(0.01, 1.0);
+        let boost_cap = get_path(&self.model, &format!("{accel_path}.boost_cap"))
+            .and_then(Value::as_f64)
+            .unwrap_or_else(|| f64::from(defaults::pointer_accel().boost_cap))
+            as f32;
+        let boost_cap = boost_cap.clamp(1.0, 10.0);
+        let enabled = get_path(&self.model, &format!("{accel_path}.enabled"))
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let decel_axis = self.trigger_axis("decel_axis");
+        let accel_axis = self.trigger_axis("accel_axis");
+        let decel_label = trigger_axis_label(&decel_axis);
+        let accel_label = trigger_axis_label(&accel_axis);
+
+        ui.horizontal(|ui| {
+            let (icon_rect, _) = ui.allocate_exact_size(Vec2::new(14.0, 14.0), Sense::hover());
+            if consumer == Consumer::Pointer {
+                draw_cursor_icon(ui.painter(), icon_rect, ACCENT);
+            } else {
+                draw_scroll_wheel_icon(ui.painter(), icon_rect, OK);
+            }
+            ui.label(RichText::new(consumer.label()).size(11.5).strong());
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if !enabled {
+                    ui.label(RichText::new("off").size(10.0).color(WARN));
+                }
+            });
+        });
+        let width = ui.available_width();
+        let height = 194.0;
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+        let plot = Rect::from_min_max(
+            Pos2::new(rect.min.x + 48.0, rect.min.y + 16.0),
+            Pos2::new(rect.max.x - 10.0, rect.max.y - 26.0),
+        );
+        let to_pos = |pull: f32, multiplier: f32| {
+            Pos2::new(
+                plot.min.x + pull.clamp(0.0, 1.0) * plot.width(),
+                plot.max.y - (multiplier / y_max).clamp(0.0, 1.0) * plot.height(),
+            )
+        };
+        let to_multiplier = |y: f32| ((plot.max.y - y) / plot.height() * y_max).clamp(0.0, y_max);
+        let painter = ui.painter().clone();
+        painter.rect_filled(plot, 5.0, FIELD_BG);
+        for (value, label) in [
+            (0.0, "0×".to_string()),
+            (1.0, "1×".to_string()),
+            (y_max, format!("{y_max:.1}×")),
+        ] {
+            let y = to_pos(0.0, value).y;
+            painter.line_segment(
+                [Pos2::new(plot.min.x, y), Pos2::new(plot.max.x, y)],
+                Stroke::new(
+                    1.0_f32,
+                    if value == 1.0 {
+                        Color32::from_rgba_unmultiplied(255, 255, 255, 110)
+                    } else {
+                        Color32::from_rgba_unmultiplied(255, 255, 255, 32)
+                    },
+                ),
+            );
+            painter.text(
+                Pos2::new(plot.min.x - 5.0, y),
+                Align2::RIGHT_CENTER,
+                label,
+                FontId::monospace(8.0),
+                TEXT_DIM,
+            );
+        }
+        painter.text(
+            Pos2::new(plot.min.x - 44.0, plot.min.y - 4.0),
+            Align2::LEFT_BOTTOM,
+            "speed ×",
+            FontId::monospace(8.0),
+            TEXT_DIM,
+        );
+        let neutral_y = to_pos(0.0, 1.0).y;
+        let deadzone_x = to_pos(deadzone, 0.0).x;
+        painter.rect_filled(
+            Rect::from_min_max(plot.min, Pos2::new(deadzone_x, plot.max.y)),
+            0.0,
+            Color32::from_rgba_unmultiplied(255, 205, 120, 26),
+        );
+        painter.line_segment(
+            [
+                Pos2::new(deadzone_x, plot.min.y),
+                Pos2::new(deadzone_x, plot.max.y),
+            ],
+            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 205, 120, 90)),
+        );
+        painter.text(
+            Pos2::new(plot.min.x + 3.0, plot.min.y + 2.0),
+            Align2::LEFT_TOP,
+            "dz",
+            FontId::monospace(8.0),
+            Color32::from_rgba_unmultiplied(255, 205, 120, 190),
+        );
+        painter.text(
+            Pos2::new(plot.min.x + 6.0, neutral_y - 3.0),
+            Align2::LEFT_BOTTOM,
+            "×1.0",
+            FontId::monospace(8.0),
+            Color32::from_rgba_unmultiplied(235, 241, 250, 170),
+        );
+        painter.text(
+            Pos2::new(plot.min.x, plot.max.y + 4.0),
+            Align2::LEFT_TOP,
+            "0",
+            FontId::monospace(8.0),
+            TEXT_DIM,
+        );
+        painter.text(
+            Pos2::new(plot.center().x, plot.max.y + 4.0),
+            Align2::CENTER_TOP,
+            "pull 0–100%",
+            FontId::monospace(8.0),
+            TEXT_DIM,
+        );
+        painter.text(
+            Pos2::new(plot.max.x, plot.max.y + 4.0),
+            Align2::RIGHT_TOP,
+            "100",
+            FontId::monospace(8.0),
+            TEXT_DIM,
+        );
+        painter.line_segment(
+            [
+                Pos2::new(plot.min.x, plot.max.y),
+                Pos2::new(plot.max.x, plot.max.y),
+            ],
+            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 70)),
+        );
+        painter.line_segment(
+            [
+                Pos2::new(plot.min.x, plot.min.y),
+                Pos2::new(plot.min.x, plot.max.y),
+            ],
+            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 70)),
+        );
+
+        let lt_color = if enabled {
+            WARN
+        } else {
+            Color32::from_rgba_unmultiplied(WARN.r(), WARN.g(), WARN.b(), 110)
+        };
+        let rt_color = if enabled {
+            OK
+        } else {
+            Color32::from_rgba_unmultiplied(OK.r(), OK.g(), OK.b(), 110)
+        };
+        let lt_points = (0..=64)
+            .map(|index| {
+                let pull = index as f32 / 64.0;
+                to_pos(
+                    pull,
+                    decel_floor.powf(trigger_shape(pull, deadzone, curve, &points)),
+                )
+            })
+            .collect::<Vec<_>>();
+        let rt_points = (0..=64)
+            .map(|index| {
+                let pull = index as f32 / 64.0;
+                to_pos(
+                    pull,
+                    boost_cap.powf(trigger_shape(pull, deadzone, curve, &points)),
+                )
+            })
+            .collect::<Vec<_>>();
+        painter.add(egui::Shape::line(lt_points, Stroke::new(2.0_f32, lt_color)));
+        painter.add(egui::Shape::line(rt_points, Stroke::new(2.0_f32, rt_color)));
+
+        let lt_pos = to_pos(1.0, decel_floor);
+        let rt_pos = to_pos(1.0, boost_cap);
+        painter.text(
+            Pos2::new(plot.max.x - 10.0, lt_pos.y + 7.0),
+            Align2::RIGHT_TOP,
+            format!("{decel_label} {decel_floor:.2}×"),
+            FontId::monospace(9.0),
+            lt_color,
+        );
+        painter.text(
+            Pos2::new(plot.max.x - 10.0, rt_pos.y - 7.0),
+            Align2::RIGHT_BOTTOM,
+            format!("{accel_label} {boost_cap:.2}×"),
+            FontId::monospace(9.0),
+            rt_color,
+        );
+
+        if view.connected > 0 {
+            for (axis, multiplier, color) in [
+                (
+                    decel_axis.as_str(),
+                    decel_floor.powf(trigger_shape(
+                        view.trigger(&decel_axis, trigger_axis_button(&decel_axis)),
+                        deadzone,
+                        curve,
+                        &points,
+                    )),
+                    lt_color,
+                ),
+                (
+                    accel_axis.as_str(),
+                    boost_cap.powf(trigger_shape(
+                        view.trigger(&accel_axis, trigger_axis_button(&accel_axis)),
+                        deadzone,
+                        curve,
+                        &points,
+                    )),
+                    rt_color,
+                ),
+            ] {
+                let pull = view.trigger(axis, trigger_axis_button(axis));
+                let x = to_pos(pull, 0.0).x;
+                painter.extend(egui::Shape::dashed_line(
+                    &[Pos2::new(x, plot.min.y), Pos2::new(x, plot.max.y)],
+                    Stroke::new(
+                        1.0_f32,
+                        Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 130),
+                    ),
+                    3.0,
+                    3.0,
+                ));
+                let marker = to_pos(pull, multiplier);
+                painter.circle_filled(marker, 3.5, color);
+                painter.circle_stroke(marker, 5.5, Stroke::new(1.0_f32, Color32::WHITE));
+            }
+        }
+
+        let shape_x = deadzone + (1.0 - deadzone) * 0.5;
+        let shape_multiplier = boost_cap.powf(0.5_f32.powf(curve.max(0.05)));
+        let shape_pos = to_pos(shape_x, shape_multiplier);
+        let dz_pos = Pos2::new(deadzone_x, plot.max.y - 6.0);
+
+        let lt_response = ui.interact(
+            Rect::from_center_size(lt_pos, Vec2::splat(16.0)),
+            ui.id().with((accel_path, "lt-floor")),
+            Sense::click_and_drag(),
+        );
+        if lt_response.dragged()
+            && let Some(position) = lt_response.interact_pointer_pos()
+        {
+            let value = to_multiplier(position.y).clamp(0.01, 1.0);
+            set_json_path(
+                &mut self.model,
+                &format!("{accel_path}.decel_floor"),
+                json!(value),
+            );
+        }
+        let rt_response = ui.interact(
+            Rect::from_center_size(rt_pos, Vec2::splat(16.0)),
+            ui.id().with((accel_path, "rt-cap")),
+            Sense::click_and_drag(),
+        );
+        if rt_response.dragged()
+            && let Some(position) = rt_response.interact_pointer_pos()
+        {
+            let value = to_multiplier(position.y).clamp(1.0, 10.0);
+            set_json_path(
+                &mut self.model,
+                &format!("{accel_path}.boost_cap"),
+                json!(value),
+            );
+        }
+        let dz_response = ui.interact(
+            Rect::from_center_size(dz_pos, Vec2::new(16.0, 20.0)),
+            ui.id().with((accel_path, "deadzone")),
+            Sense::click_and_drag(),
+        );
+        if dz_response.dragged()
+            && let Some(position) = dz_response.interact_pointer_pos()
+        {
+            let max_deadzone = points
+                .first()
+                .map(|point| (point.pull - 0.10).max(0.0))
+                .unwrap_or(0.9)
+                .min(0.9);
+            let value = ((position.x - plot.min.x) / plot.width()).clamp(0.0, max_deadzone);
+            set_json_path(
+                &mut self.model,
+                &format!("{pointer}.trigger_deadzone"),
+                json!(value),
+            );
+        }
+        if boost_cap > 1.01 {
+            let shape_response = ui.interact(
+                Rect::from_center_size(shape_pos, Vec2::splat(16.0)),
+                ui.id().with((accel_path, "curve")),
+                Sense::click_and_drag(),
+            );
+            if shape_response.dragged()
+                && let Some(position) = shape_response.interact_pointer_pos()
+            {
+                let multiplier = to_multiplier(position.y).clamp(1.001, boost_cap - 0.001);
+                let shaped = (multiplier.ln() / boost_cap.ln()).clamp(0.001, 0.999);
+                let value = (shaped.ln() / 0.5_f32.ln()).clamp(0.05, 5.0);
+                set_json_path(
+                    &mut self.model,
+                    &format!("{pointer}.trigger_curve"),
+                    json!(value),
+                );
+            }
+            paint_handle(
+                &painter,
+                shape_pos,
+                TEXT_MUTED,
+                shape_response.hovered() || shape_response.dragged(),
+            );
+            painter.text(
+                Pos2::new(shape_pos.x + 8.0, shape_pos.y - 2.0),
+                Align2::LEFT_BOTTOM,
+                "~",
+                FontId::monospace(8.0),
+                TEXT_DIM,
+            );
+            if shape_response.hovered() {
+                shape_response
+                    .clone()
+                    .on_hover_cursor(egui::CursorIcon::ResizeVertical)
+                    .on_hover_text(
+                        "Response curve: 1.0 is linear; higher stays slower until deeper pull",
+                    );
+            }
+        }
+
+        painter.circle_filled(
+            dz_pos,
+            4.5,
+            if dz_response.hovered() || dz_response.dragged() {
+                Color32::WHITE
+            } else {
+                TEXT_MUTED
+            },
+        );
+        painter.text(
+            Pos2::new(dz_pos.x + 8.0, dz_pos.y - 2.0),
+            Align2::LEFT_BOTTOM,
+            "dz",
+            FontId::monospace(8.0),
+            TEXT_DIM,
+        );
+        if lt_response.hovered() {
+            lt_response
+                .clone()
+                .on_hover_cursor(egui::CursorIcon::ResizeVertical)
+                .on_hover_text(format!("Full {decel_label} brake speed multiplier"));
+        }
+        if rt_response.hovered() {
+            rt_response
+                .clone()
+                .on_hover_cursor(egui::CursorIcon::ResizeVertical)
+                .on_hover_text(format!("Full {accel_label} gas speed multiplier"));
+        }
+        if dz_response.hovered() {
+            dz_response
+                .on_hover_cursor(egui::CursorIcon::ResizeHorizontal)
+                .on_hover_text("Initial trigger travel ignored");
+        }
+        paint_handle(
+            &painter,
+            lt_pos,
+            lt_color,
+            lt_response.hovered() || lt_response.dragged(),
+        );
+        paint_handle(
+            &painter,
+            rt_pos,
+            rt_color,
+            rt_response.hovered() || rt_response.dragged(),
+        );
+
+        let point_error = self.trigger_points_error();
+        let border_color = if point_error.is_some() { ERROR } else { BORDER };
+        painter.rect_stroke(
+            plot,
+            5.0,
+            Stroke::new(1.0_f32, border_color),
+            StrokeKind::Inside,
+        );
+        let plot_response = ui.interact(
+            plot,
+            ui.id().with((accel_path, "plot-points")),
+            Sense::click(),
+        );
+        if plot_response.double_clicked()
+            && points.len() < 5
+            && let Some(position) = plot_response.interact_pointer_pos()
+        {
+            let pull = ((position.x - plot.min.x) / plot.width()).clamp(deadzone + 0.10, 0.90);
+            if points.iter().all(|point| (point.pull - pull).abs() >= 0.10) {
+                let output = trigger_shape(pull, deadzone, curve, &points);
+                let mut next = points.clone();
+                next.push(CurvePoint { pull, output });
+                next.sort_by(|a, b| a.pull.total_cmp(&b.pull));
+                self.selected_point = next
+                    .iter()
+                    .position(|point| (point.pull - pull).abs() < 1e-6);
+                self.set_trigger_points(&next);
+            }
+        }
+
+        let mut next_points = points.clone();
+        let mut remove_point = None;
+        let mut select = None;
+        let mut move_point = false;
+        for (index, point) in points.iter().enumerate() {
+            let point_pos = to_pos(point.pull, point.output);
+            let response = ui.interact(
+                Rect::from_center_size(point_pos, Vec2::splat(15.0)),
+                ui.id().with((accel_path, "point", index)),
+                Sense::click_and_drag(),
+            );
+            let selected = self.selected_point == Some(index);
+            painter.circle_filled(
+                point_pos,
+                if selected { 5.5 } else { 4.0 },
+                if selected { Color32::WHITE } else { ACCENT },
+            );
+            painter.circle_stroke(
+                point_pos,
+                if selected { 7.5 } else { 6.0 },
+                Stroke::new(1.0_f32, ACCENT),
+            );
+            painter.text(
+                Pos2::new(point_pos.x + 8.0, point_pos.y - 4.0),
+                Align2::LEFT_BOTTOM,
+                format!("P{}", index + 1),
+                FontId::monospace(8.0),
+                TEXT_DIM,
+            );
+            if response.clicked() {
+                select = Some(index);
+            }
+            if response.secondary_clicked() {
+                remove_point = Some(index);
+            }
+            if response.dragged()
+                && let Some(position) = response.interact_pointer_pos()
+            {
+                let snap = if ui.input(|input| input.modifiers.alt) {
+                    0.001
+                } else {
+                    0.01
+                };
+                let mut pull =
+                    ((position.x - plot.min.x) / plot.width()).clamp(deadzone + 0.001, 0.999);
+                let mut output = ((plot.max.y - position.y) / plot.height()).clamp(0.0, 1.0);
+                pull = (pull / snap).round() * snap;
+                output = (output / snap).round() * snap;
+                let previous_pull = index
+                    .checked_sub(1)
+                    .map(|previous| points[previous].pull)
+                    .unwrap_or(deadzone);
+                let next_pull = points.get(index + 1).map(|next| next.pull).unwrap_or(1.0);
+                let previous_output = index
+                    .checked_sub(1)
+                    .map(|previous| points[previous].output)
+                    .unwrap_or(0.0);
+                let next_output = points.get(index + 1).map(|next| next.output).unwrap_or(1.0);
+                if next_pull - previous_pull >= 0.20 {
+                    next_points[index].pull = pull.clamp(previous_pull + 0.10, next_pull - 0.10);
+                }
+                next_points[index].output = output.clamp(previous_output, next_output);
+                move_point = true;
+            }
+            if response.hovered() {
+                response.on_hover_text(format!(
+                    "P{}: pull {:.0}% → shape {:.0}% (right-click to delete)",
+                    index + 1,
+                    point.pull * 100.0,
+                    point.output * 100.0
+                ));
+            }
+        }
+        if let Some(index) = select {
+            self.selected_point = Some(index);
+        }
+        if let Some(index) = remove_point {
+            next_points.remove(index);
+            self.set_trigger_points(&next_points);
+            self.selected_point = None;
+        } else if move_point {
+            self.set_trigger_points(&next_points);
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct CurvePoint {
+    pub(crate) pull: f32,
+    pub(crate) output: f32,
+}
+
+pub(crate) fn trigger_shape(value: f32, deadzone: f32, curve: f32, points: &[CurvePoint]) -> f32 {
+    let value = value.clamp(0.0, 1.0);
+    if value <= deadzone {
+        return 0.0;
+    }
+    if points.is_empty() {
+        let normalized = ((value - deadzone) / (1.0 - deadzone).max(0.001)).clamp(0.0, 1.0);
+        return normalized.powf(curve.max(0.05));
+    }
+    let mut previous_pull = deadzone;
+    let mut previous_output = 0.0_f32;
+    for point in points {
+        if value <= point.pull {
+            let span = (point.pull - previous_pull).max(0.001);
+            let t = ((value - previous_pull) / span).clamp(0.0, 1.0);
+            return previous_output + (point.output - previous_output) * t;
+        }
+        previous_pull = point.pull;
+        previous_output = point.output;
+    }
+    let span = (1.0 - previous_pull).max(0.001);
+    previous_output + (1.0 - previous_output) * ((value - previous_pull) / span).clamp(0.0, 1.0)
+}
+
+/// Deadzone then shape for one normalized axis/cursor magnitude. Matches the
+/// daemon's pointer (`apply_radial_deadzone` + `shape`) and scroll
+/// (`apply_deadzone` + `shape(scroll_curve)`) math for a single value.
+pub(crate) fn axis_shape(input: f32, deadzone: f32, curve: f32) -> f32 {
+    let input = input.clamp(0.0, 1.0);
+    if input <= deadzone {
+        return 0.0;
+    }
+    let normalized = ((input - deadzone) / (1.0 - deadzone).max(0.001)).clamp(0.0, 1.0);
+    normalized.powf(curve.max(0.05))
+}
+
+/// Short on-screen name for a configured speed input axis.
+pub(crate) fn trigger_axis_label(axis: &str) -> &str {
+    match axis {
+        "ABS_Z" => "LT",
+        "ABS_RZ" => "RT",
+        other => other,
+    }
+}
+
+/// Digital fallback button for an analog trigger axis in live telemetry.
+pub(crate) fn trigger_axis_button(axis: &str) -> &'static str {
+    match axis {
+        "ABS_RZ" => "BTN_TR2",
+        _ => "BTN_TL2",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trigger_shape_matches_daemon_math() {
+        assert!(trigger_shape(0.0, 0.08, 1.0, &[]).abs() < 1e-6);
+        assert!(trigger_shape(0.08, 0.08, 1.0, &[]).abs() < 1e-6);
+        assert!((trigger_shape(1.0, 0.08, 1.0, &[]) - 1.0).abs() < 1e-6);
+        assert!((trigger_shape(0.5, 0.0, 1.0, &[]) - 0.5).abs() < 1e-6);
+        assert!(trigger_shape(0.5, 0.0, 2.0, &[]) < 0.5);
+        assert!(
+            (trigger_shape(0.5, 0.0, 0.0, &[]) - trigger_shape(0.5, 0.0, 0.05, &[])).abs() < 1e-6
+        );
+    }
+
+    #[test]
+    fn trigger_points_interpolate_and_fall_back() {
+        let points = [
+            CurvePoint {
+                pull: 0.25,
+                output: 0.10,
+            },
+            CurvePoint {
+                pull: 0.50,
+                output: 0.30,
+            },
+            CurvePoint {
+                pull: 0.75,
+                output: 0.70,
+            },
+        ];
+        assert!((trigger_shape(0.08, 0.08, 1.0, &points) - 0.0).abs() < 1e-6);
+        assert!((trigger_shape(0.25, 0.08, 1.0, &points) - 0.10).abs() < 1e-6);
+        assert!((trigger_shape(0.50, 0.08, 1.0, &points) - 0.30).abs() < 1e-6);
+        assert!((trigger_shape(0.75, 0.08, 1.0, &points) - 0.70).abs() < 1e-6);
+        assert!((trigger_shape(1.0, 0.08, 1.0, &points) - 1.0).abs() < 1e-6);
+        assert!((trigger_shape(0.50, 0.08, 3.0, &[]) - (0.42_f32 / 0.92).powf(3.0)).abs() < 1e-6);
+    }
+}

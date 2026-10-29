@@ -1,6 +1,7 @@
 //! Pointer/scroll pods, acceleration settings and response graphs.
 
 use super::hotspots::navi_map_for_context;
+use crate::curves::{axis_shape, trigger_axis_button, trigger_axis_label, trigger_shape};
 use crate::live::GamepadLiveView;
 use crate::model::{
     ConflictSeverity, Consumer, ConsumerSource, DirectionBind, apply_consumer_source, binding_path,
@@ -10,8 +11,7 @@ use crate::model::{
 use crate::widgets::{conflict_banner, paint_invalid_border, source_selector};
 use crate::{
     ACCENT, BORDER, CARD, FIELD_BG, OK, SourcePrompt, StudioApp, TEXT, TEXT_DIM, TEXT_MUTED, WARN,
-    axis_shape, draw_cursor_icon, draw_scroll_wheel_icon, i18n, mini_heading, trigger_axis_button,
-    trigger_axis_label, trigger_shape, tt,
+    draw_cursor_icon, draw_scroll_wheel_icon, i18n, mini_heading, tt,
 };
 use eframe::egui;
 use egui::{
@@ -1000,8 +1000,8 @@ impl StudioApp {
 mod tests {
     use super::*;
     use crate::controller::hotspots::navi_map_for_context;
+    use crate::curves::{trigger_axis_button, trigger_axis_label};
     use crate::model::binding_path;
-    use crate::{trigger_axis_button, trigger_axis_label};
     #[test]
     fn disabled_consumer_cards_show_only_their_header() {
         let hidden = consumer_sections(false);
