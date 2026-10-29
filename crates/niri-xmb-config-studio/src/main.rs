@@ -23,7 +23,7 @@ use egui::{
     Align, Align2, Color32, ColorImage, ComboBox, CursorIcon, FontId, Key, Layout, Modifiers, Pos2,
     Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui, Vec2,
 };
-use niri_xmb::config::Config;
+use niri_xmb::config::{Config, ConfigLengthKind};
 use niri_xmb::preview::{
     PopupPreview, PreviewFrame, PreviewSelection, PreviewTarget, snapshot_from_json,
 };
@@ -4621,8 +4621,13 @@ impl StudioApp {
             "Position",
             &["cursor", "fixed", "center", "anchored"],
         );
-        self.length_field(ui, "popup.width", "Panel width");
-        self.length_field(ui, "popup.height", "Height");
+        self.length_field(
+            ui,
+            "popup.width",
+            ConfigLengthKind::Dimension,
+            "Panel width",
+        );
+        self.length_field(ui, "popup.height", ConfigLengthKind::Dimension, "Height");
     }
 
     fn panel_timing(&mut self, ui: &mut Ui) {
@@ -4643,8 +4648,8 @@ impl StudioApp {
     }
 
     fn panel_placement(&mut self, ui: &mut Ui, combined: bool) {
-        self.length_field(ui, "popup.fixed_x", "Fixed X");
-        self.length_field(ui, "popup.fixed_y", "Fixed Y");
+        self.length_field(ui, "popup.fixed_x", ConfigLengthKind::Offset, "Fixed X");
+        self.length_field(ui, "popup.fixed_y", ConfigLengthKind::Offset, "Fixed Y");
         ui.label(
             RichText::new(if combined {
                 "Combined output canvas"
@@ -4655,8 +4660,18 @@ impl StudioApp {
             .color(TEXT_DIM),
         );
         ui.add_enabled_ui(combined, |ui| {
-            self.length_field(ui, "popup.canvas_width", "Canvas width");
-            self.length_field(ui, "popup.canvas_height", "Canvas height");
+            self.length_field(
+                ui,
+                "popup.canvas_width",
+                ConfigLengthKind::Dimension,
+                "Canvas width",
+            );
+            self.length_field(
+                ui,
+                "popup.canvas_height",
+                ConfigLengthKind::Dimension,
+                "Canvas height",
+            );
         });
     }
 
@@ -5609,11 +5624,21 @@ impl StudioApp {
             if wide {
                 ui.columns(2, |cols| {
                     self.placement_position(&mut cols[0], &base);
-                    self.length_field(&mut cols[1], &format!("{base}.margin"), "Margin");
+                    self.length_field(
+                        &mut cols[1],
+                        &format!("{base}.margin"),
+                        ConfigLengthKind::Margin,
+                        "Margin",
+                    );
                 });
             } else {
                 self.placement_position(ui, &base);
-                self.length_field(ui, &format!("{base}.margin"), "Margin");
+                self.length_field(
+                    ui,
+                    &format!("{base}.margin"),
+                    ConfigLengthKind::Margin,
+                    "Margin",
+                );
             }
         }
         if let Some(index) = remove
