@@ -1,7 +1,7 @@
 //! Navi mode: pointer/scroll sticks, triggers, layers, and keyboard actions.
 
 use super::GamepadEvent;
-use super::hat::{HatAxis, dpad_code, dpad_index, hat_direction};
+use super::hat::{HatAxis, HatMachine, NAVI, dpad_code, dpad_index, hat_axis, hat_direction};
 use crate::config::{
     GamepadConfig, GamepadMode, GamepadNaviConfig, GamepadPointerAccelConfig, GamepadPointerStick,
     GamepadTriggerPoint, NaviAction, PointerButton, SpeedSocd, gamepad_axis_code,
@@ -154,7 +154,7 @@ pub(super) fn is_trigger_axis(code: u16) -> bool {
 }
 
 pub(super) fn is_hat_axis(code: u16) -> bool {
-    code == AbsoluteAxisCode::ABS_HAT0X.0 || code == AbsoluteAxisCode::ABS_HAT0Y.0
+    hat_axis(code).is_some()
 }
 
 #[derive(Debug, Clone)]
@@ -226,10 +226,7 @@ pub(super) struct NaviTracker {
     pointer_hold: HashMap<u16, PointerButton>,
     keyboard_hold: HashMap<u16, u16>,
     axes: HashMap<u16, f32>,
-    hat_x: i32,
-    hat_y: i32,
-    hat_active: [bool; 4],
-    key_down: [bool; 4],
+    dpad: HatMachine,
     last_speed_side: Option<SpeedSide>,
     first_speed_side: Option<SpeedSide>,
     last_tick: Instant,
@@ -253,10 +250,7 @@ impl NaviTracker {
             pointer_hold: HashMap::new(),
             keyboard_hold: HashMap::new(),
             axes: HashMap::new(),
-            hat_x: 0,
-            hat_y: 0,
-            hat_active: [false; 4],
-            key_down: [false; 4],
+            dpad: HatMachine::new(NAVI),
             last_speed_side: None,
             first_speed_side: None,
             last_tick: Instant::now(),
@@ -277,10 +271,7 @@ impl NaviTracker {
             .collect();
         self.pressed.clear();
         self.pointer_hold.clear();
-        self.hat_x = 0;
-        self.hat_y = 0;
-        self.hat_active = [false; 4];
-        self.key_down = [false; 4];
+        self.dpad.reset();
         self.axes.clear();
         self.last_tick = Instant::now();
         self.scroll_remainder = 0.0;
@@ -302,25 +293,18 @@ impl NaviTracker {
     }
 
     fn key_event(&mut self, code: u16, value: i32, events: &mut Vec<GamepadEvent>) {
-        if let Some(index) = dpad_index(code) {
-            match value {
-                1 if !self.key_down[index] => {
-                    self.key_down[index] = true;
-                    if !self.hat_active[index]
-                        && let Some(event) = self.button_event(code, true)
-                    {
-                        events.push(event);
-                    }
-                }
-                0 if self.key_down[index] => {
-                    self.key_down[index] = false;
-                    if !self.hat_active[index]
-                        && let Some(event) = self.button_event(code, false)
-                    {
-                        events.push(event);
-                    }
-                }
-                _ => {}
+        if dpad_index(code).is_some() {
+            let bound = self.action_for(code).is_some();
+            let delta = self.dpad.key(code, value, bound);
+            if let Some(index) = delta.release
+                && let Some(event) = self.button_event(dpad_code(index), false)
+            {
+                events.push(event);
+            }
+            if let Some(index) = delta.press
+                && let Some(event) = self.button_event(dpad_code(index), true)
+            {
+                events.push(event);
             }
             return;
         }
@@ -350,10 +334,8 @@ impl NaviTracker {
     }
 
     fn absolute_event(&mut self, code: u16, value: i32, events: &mut Vec<GamepadEvent>) {
-        if code == AbsoluteAxisCode::ABS_HAT0X.0 {
-            self.hat_event(HatAxis::X, value, events);
-        } else if code == AbsoluteAxisCode::ABS_HAT0Y.0 {
-            self.hat_event(HatAxis::Y, value, events);
+        if let Some(axis) = hat_axis(code) {
+            self.hat_event(axis, value, events);
         } else if code == AbsoluteAxisCode::ABS_Z.0 || code == AbsoluteAxisCode::ABS_RZ.0 {
             let (min, max) = self.ranges.get(&code).copied().unwrap_or((0, 255));
             let normalized = normalize_unsigned(value, min, max);
@@ -380,35 +362,17 @@ impl NaviTracker {
     }
 
     fn hat_event(&mut self, axis: HatAxis, value: i32, events: &mut Vec<GamepadEvent>) {
-        let old = match axis {
-            HatAxis::X => self.hat_x,
-            HatAxis::Y => self.hat_y,
-        };
-        let new = value.signum();
-        if new == old {
-            return;
-        }
-        if let Some(index) = hat_direction(axis, old)
-            && self.hat_active[index]
+        let bound = hat_direction(axis, value)
+            .is_some_and(|index| self.action_for(dpad_code(index)).is_some());
+        let delta = self.dpad.axis(axis, value, bound);
+        // If the corresponding key is still held it takes ownership, and its
+        // release will emit the button-up.
+        if let Some(index) = delta.release
+            && let Some(event) = self.button_event(dpad_code(index), false)
         {
-            self.hat_active[index] = false;
-            // If the corresponding key is still held, it takes ownership and
-            // its release will emit the button-up.
-            if !self.key_down[index]
-                && let Some(event) = self.button_event(dpad_code(index), false)
-            {
-                events.push(event);
-            }
+            events.push(event);
         }
-        match axis {
-            HatAxis::X => self.hat_x = new,
-            HatAxis::Y => self.hat_y = new,
-        }
-        let Some(index) = hat_direction(axis, new) else {
-            return;
-        };
-        self.hat_active[index] = true;
-        if !self.key_down[index]
+        if let Some(index) = delta.press
             && let Some(event) = self.button_event(dpad_code(index), true)
         {
             events.push(event);

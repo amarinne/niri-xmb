@@ -1,21 +1,16 @@
 //! Game mode: button bindings, D-pad/hat deduplication, and the open combo.
 
-use super::hat::{HatAxis, dpad_code, dpad_index, hat_direction};
+use super::hat::{HatMachine, XMB, dpad_code, dpad_index, hat_axis, hat_direction};
 use crate::config::GamepadAction;
-use evdev::{AbsoluteAxisCode, EventType, InputEvent};
+use evdev::{EventType, InputEvent};
 use std::collections::{HashMap, HashSet};
 
 /// Translate key, hat, and open-combo events into one action while
 /// suppressing duplicate reports when a device exposes both `BTN_DPAD_*` and
 /// `ABS_HAT0*`.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(super) struct HatTracker {
-    hat_x: i32,
-    hat_y: i32,
-    /// A direction whose hat transition already dispatched an action.
-    hat_active: [bool; 4],
-    /// A bound `BTN_DPAD_*` key currently owns this direction.
-    dpad_down: [bool; 4],
+    dpad: HatMachine,
     /// Configured simultaneous codes; empty disables the open combo.
     combo_codes: HashSet<u16>,
     /// Combo codes currently held down.
@@ -27,8 +22,10 @@ pub(super) struct HatTracker {
 impl HatTracker {
     pub(super) fn new(combo_codes: HashSet<u16>) -> Self {
         Self {
+            dpad: HatMachine::new(XMB),
             combo_codes,
-            ..Self::default()
+            combo_down: HashSet::new(),
+            combo_fired: false,
         }
     }
 
@@ -81,24 +78,11 @@ impl HatTracker {
         value: i32,
         bindings: &HashMap<u16, GamepadAction>,
     ) -> Option<GamepadAction> {
-        if let Some(index) = dpad_index(code) {
-            return match value {
-                1 => {
-                    let bound = bindings.contains_key(&code);
-                    let duplicate = self.hat_active[index];
-                    self.dpad_down[index] = bound;
-                    if bound && !duplicate {
-                        bindings.get(&code).copied()
-                    } else {
-                        None
-                    }
-                }
-                0 => {
-                    self.dpad_down[index] = false;
-                    None
-                }
-                _ => None,
-            };
+        if dpad_index(code).is_some() {
+            let delta = self.dpad.key(code, value, bindings.contains_key(&code));
+            return delta
+                .press
+                .and_then(|index| bindings.get(&dpad_code(index)).copied());
         }
         if value == 1 {
             bindings.get(&code).copied()
@@ -113,37 +97,19 @@ impl HatTracker {
         value: i32,
         bindings: &HashMap<u16, GamepadAction>,
     ) -> Option<GamepadAction> {
-        let axis = if code == AbsoluteAxisCode::ABS_HAT0X.0 {
-            HatAxis::X
-        } else if code == AbsoluteAxisCode::ABS_HAT0Y.0 {
-            HatAxis::Y
-        } else {
-            return None;
-        };
-        let old = match axis {
-            HatAxis::X => self.hat_x,
-            HatAxis::Y => self.hat_y,
-        };
-        let new = value.signum();
-        if new == old {
-            return None;
-        }
-        if let Some(index) = hat_direction(axis, old) {
-            self.hat_active[index] = false;
-        }
-        match axis {
-            HatAxis::X => self.hat_x = new,
-            HatAxis::Y => self.hat_y = new,
-        }
-        let index = hat_direction(axis, new)?;
-        let code = dpad_code(index);
-        let bound = bindings.contains_key(&code);
-        self.hat_active[index] = bound;
-        if bound && !self.dpad_down[index] {
-            bindings.get(&code).copied()
-        } else {
-            None
-        }
+        let axis = hat_axis(code)?;
+        let bound = hat_direction(axis, value)
+            .is_some_and(|index| bindings.contains_key(&dpad_code(index)));
+        let delta = self.dpad.axis(axis, value, bound);
+        delta
+            .press
+            .and_then(|index| bindings.get(&dpad_code(index)).copied())
+    }
+}
+
+impl Default for HatTracker {
+    fn default() -> Self {
+        Self::new(HashSet::new())
     }
 }
 
@@ -192,7 +158,7 @@ mod tests {
     use super::*;
     use crate::config::GamepadPreset;
     use crate::gamepad::test_support::{combo_tracker, explicit_bindings, hat, key, preset_map};
-    use evdev::KeyCode;
+    use evdev::{AbsoluteAxisCode, KeyCode};
 
     #[test]
     fn only_key_presses_become_actions() {
