@@ -98,7 +98,6 @@ impl PopupConfig {
 impl Config {
     /// Validate a referenced theme with the same parser and semantic checks
     /// used while loading the daemon configuration.
-    #[allow(dead_code)]
     pub fn validate_theme_reference(theme: &str, config_path: &Path) -> Result<()> {
         if theme.trim().is_empty() {
             anyhow::bail!("theme must not be empty");
@@ -1157,8 +1156,7 @@ pub enum PointerButton {
 }
 
 impl PointerButton {
-    #[allow(dead_code)] // used by the daemon's pointer path, not the library
-    pub(crate) fn code(self) -> u16 {
+    pub fn code(self) -> u16 {
         match self {
             Self::Left => KeyCode::BTN_LEFT.0,
             Self::Right => KeyCode::BTN_RIGHT.0,
@@ -1201,7 +1199,7 @@ pub enum NaviAction {
 }
 
 /// Parse a navi action string from the config.
-pub(crate) fn parse_navi_action(value: &str) -> Result<NaviAction> {
+pub fn parse_navi_action(value: &str) -> Result<NaviAction> {
     let value = value.trim().to_ascii_lowercase();
     if let Some(name) = value
         .strip_prefix("key.")
@@ -1281,7 +1279,7 @@ fn keyboard_key_code(name: &str) -> Result<u16> {
 }
 
 /// Parse an absolute axis name or 16-bit decimal/hex code.
-pub(crate) fn gamepad_axis_code(name: &str) -> Result<u16> {
+pub fn gamepad_axis_code(name: &str) -> Result<u16> {
     let name = name.trim();
     if name.is_empty() {
         anyhow::bail!("gamepad axis name must not be empty");
@@ -1675,12 +1673,12 @@ impl GamepadConfig {
     }
 
     /// Parse and validate the simultaneous open-combo codes.
-    pub(crate) fn open_combo_codes(&self) -> Result<HashSet<u16>> {
+    pub fn open_combo_codes(&self) -> Result<HashSet<u16>> {
         combo_codes(&self.open_combo, "gamepad.open_combo")
     }
 
     /// Parse and validate the game/navi toggle combo.
-    pub(crate) fn mode_toggle_codes(&self) -> Result<HashSet<u16>> {
+    pub fn mode_toggle_codes(&self) -> Result<HashSet<u16>> {
         combo_codes(&self.mode.toggle, "gamepad.mode.toggle")
     }
 }
@@ -1852,7 +1850,7 @@ fn validate_navi_bindings(bindings: &BTreeMap<String, String>, label: &str) -> R
 }
 
 /// Parse an evdev button name or a 16-bit numeric code.
-pub(crate) fn gamepad_button_code(name: &str) -> Result<u16> {
+pub fn gamepad_button_code(name: &str) -> Result<u16> {
     let name = name.trim();
     if name.is_empty() {
         anyhow::bail!("gamepad button name must not be empty");

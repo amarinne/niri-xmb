@@ -479,7 +479,6 @@ impl Renderer {
     ///
     /// The preview needs the whole set to translate panel-local clicks into
     /// workspace/window targets; the daemon only needs the single hit.
-    #[allow(dead_code)] // used by the config studio preview
     pub fn hit_zones(&self, surface_id: usize) -> &[HitZone] {
         self.hit_zones
             .get(&surface_id)

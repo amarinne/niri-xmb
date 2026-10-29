@@ -42,7 +42,7 @@ use wayland_protocols_wlr::virtual_pointer::v1::client::{
     zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1,
 };
 
-pub use crate::surface::{DamageRect, SurfaceInfo, SurfaceKind};
+pub use niri_xmb::surface::{DamageRect, SurfaceInfo, SurfaceKind};
 
 struct SurfaceBuffer {
     buffer: Buffer,

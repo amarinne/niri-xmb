@@ -33,11 +33,11 @@ pub struct DamageRect {
 }
 
 impl DamageRect {
-    pub(crate) fn right(self) -> u32 {
+    pub fn right(self) -> u32 {
         self.x + self.width
     }
 
-    pub(crate) fn bottom(self) -> u32 {
+    pub fn bottom(self) -> u32 {
         self.y + self.height
     }
 

@@ -1,22 +1,14 @@
-mod anim;
 mod cli;
-mod config;
-mod draw;
 mod drop_plan;
 mod drop_transaction;
 mod focus;
 mod gamepad;
-mod icons;
 mod ipc;
 mod mirror;
-mod model;
 mod niri;
 mod panel;
-mod render;
 mod selection;
 mod subscribe;
-mod surface;
-mod text;
 mod wayland;
 
 use anyhow::{Context, Result};
@@ -34,6 +26,7 @@ use model::Snapshot;
 use niri::{NiriCommand, NiriHealth, NiriRequest, spawn as spawn_niri};
 use niri_ipc::socket::Socket;
 use niri_ipc::{Request, Response};
+use niri_xmb::{config, model, render};
 use panel::PanelState;
 use render::{DragVisual, HitTarget, Renderer, SelectionVisual};
 use selection::{
