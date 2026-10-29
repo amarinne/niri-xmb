@@ -104,6 +104,8 @@ pub enum DropPlanError {
     MissingTargetWindow,
     TargetWindowChangedWorkspace,
     SourceIsTarget,
+    /// The drop would put the window back where it already is.
+    Unchanged,
     MissingOutput,
     MissingFloatingCanvas,
     InvalidCoordinate,
@@ -118,12 +120,21 @@ impl std::fmt::Display for DropPlanError {
             Self::MissingTargetWindow => "missing target window",
             Self::TargetWindowChangedWorkspace => "target window changed workspace",
             Self::SourceIsTarget => "source window is the drop target",
+            Self::Unchanged => "drop leaves the layout unchanged",
             Self::MissingOutput => "no output hosts the target workspace",
             Self::MissingFloatingCanvas => "floating target lacks canvas position",
             Self::InvalidCoordinate => "invalid drop coordinate",
             Self::PanelTarget => "panel is not a drop target",
         };
         f.write_str(reason)
+    }
+}
+
+impl DropPlanError {
+    /// A drop released where it started is a cancelled gesture, not a
+    /// failure. Callers report it as success and change nothing.
+    pub fn is_noop(&self) -> bool {
+        matches!(self, Self::SourceIsTarget | Self::Unchanged)
     }
 }
 
@@ -351,6 +362,21 @@ pub fn plan_drop(snapshot: &Snapshot, request: DropRequest) -> Result<DropPlan, 
             }
         }
     };
+
+    if let DropDestination::Tiled {
+        workspace_id,
+        column,
+        join: None,
+    } = &destination
+        && *workspace_id == source_workspace_id
+        && !source.floating
+        && !source_joined
+        && snapshot
+            .workspace(*workspace_id)
+            .is_some_and(|workspace| source.column == Some((*column).min(workspace.columns.len())))
+    {
+        return Err(DropPlanError::Unchanged);
+    }
 
     let projection = project_drop(
         snapshot,
@@ -1040,6 +1066,33 @@ mod tests {
     }
 
     #[test]
+    fn dropping_a_window_back_into_its_own_slot_is_unchanged() {
+        let beside = |window_id, fraction| DropTarget::Window {
+            workspace_id: 1,
+            window_id,
+            fraction,
+            canvas_point: None,
+        };
+        // Window 13 is the lone window of the last column.
+        for target in [
+            beside(11, 0.9),
+            beside(12, 0.9),
+            DropTarget::Workspace { workspace_id: 1 },
+        ] {
+            assert_eq!(
+                plan_drop(&snapshot(), request(13, target)),
+                Err(DropPlanError::Unchanged)
+            );
+        }
+        assert!(plan_drop(&snapshot(), request(13, beside(11, 0.1))).is_ok());
+        // A joined window leaves its column, so its own slot is a real move.
+        assert!(plan_drop(&snapshot(), request(11, beside(12, 0.9))).is_ok());
+        assert!(DropPlanError::Unchanged.is_noop());
+        assert!(DropPlanError::SourceIsTarget.is_noop());
+        assert!(!DropPlanError::MissingSource.is_noop());
+    }
+
+    #[test]
     fn source_target_and_floating_target_without_canvas_are_rejected() {
         assert_eq!(
             plan_drop(
@@ -1157,6 +1210,10 @@ mod tests {
         assert_eq!(
             DropPlanError::SourceIsTarget.to_string(),
             "source window is the drop target"
+        );
+        assert_eq!(
+            DropPlanError::Unchanged.to_string(),
+            "drop leaves the layout unchanged"
         );
         assert_eq!(
             DropPlanError::MissingOutput.to_string(),

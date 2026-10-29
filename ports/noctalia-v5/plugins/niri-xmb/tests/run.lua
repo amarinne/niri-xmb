@@ -1159,7 +1159,7 @@ test("a drop preview expires without a reply", function()
     assertTrue(env.renders > before, "expiry repaints canonical state")
 end)
 
-test("insertion markers expand on drag and sources lift from layout", function()
+test("insertion markers expand on drag and sources keep their slot", function()
     local env = newEnvironment()
     setMirror(env, snapshot(1, 0, { activeWorkspace = 1, focusedWindow = 10 }))
     loadPlugin(env)
@@ -1182,11 +1182,11 @@ test("insertion markers expand on drag and sources lift from layout", function()
     assertEqual(after.expandOnDrag, true, "after marker expands on drag")
     assertEqual(after.value, "1|11|0.75", "after marker targets the right edge")
 
-    -- The dragged icon leaves the layout, so only the expanded marker
-    -- reserves its space while the ghost follows the pointer.
+    -- The dragged icon keeps its slot, so the strip does not jump at drag
+    -- start; only the expanded marker animates a gap open.
     local source = findNode(env.lastTree, "window-10")
     assertTrue(source ~= nil, "window rendered")
-    assertEqual(source.liftFromLayout, true, "drag source lifts from layout")
+    assertEqual(source.liftFromLayout, false, "drag source keeps its layout slot")
     assertEqual(source.dragType, "niri-window", "drag source type")
 
     -- Dropping straight onto a workspace pill appends to that workspace.
@@ -1207,6 +1207,24 @@ test("insertion markers expand on drag and sources lift from layout", function()
     end
     assertTrue(order["window-20"] ~= nil, "dropped window previews in workspace 1")
     assertTrue(order["window-20"] < order["window-11"], "dropped window previews before window 11")
+end)
+
+test("releasing a drag over its own slot cancels without an error", function()
+    local env = newEnvironment()
+    setMirror(env, snapshot(1, 0, { activeWorkspace = 1, focusedWindow = 10 }))
+    loadPlugin(env)
+    update()
+    emitHello(env)
+    emitSnapshot(env, snapshot(2, 0, { activeWorkspace = 1, focusedWindow = 10 }))
+    update()
+
+    local own = findNode(env.lastTree, "before-11")
+    assertTrue(own ~= nil, "marker beside window 11 rendered")
+    local renders = env.renders
+    own.onDrop("11", own.value, 10, 10)
+    assertTrue(findCommand(env, "'drop'") == nil, "a self drop does not reach the daemon")
+    assertRenderDelta(env, renders, 0, "a self drop leaves the strip untouched")
+    assertFalse(hasLog(env, "drop failed"), "a self drop is not a failure")
 end)
 
 test("malformed stream output falls back instead of crashing", function()

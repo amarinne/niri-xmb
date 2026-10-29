@@ -305,6 +305,10 @@ impl DaemonState {
                         format!("error: {error}\n")
                     })
             }
+            Err(error) if error.is_noop() => {
+                tracing::debug!(source = source_window_id, reason = %error, "drop ignored");
+                Err("ok: drop leaves the layout unchanged\n".to_string())
+            }
             Err(error) => {
                 tracing::info!(source = source_window_id, reason = %error, "drop rejected");
                 Err(format!("error: drop rejected: {error}\n"))
