@@ -138,12 +138,15 @@ The studio writes an explicit `stick`/`dpad` on every source change, while
 hand-written `auto` configs keep working exactly as before.
 
 Analog triggers modulate pointer and scroll speed around the configured baseline
-speed. LT is a precision/deceleration control and RT is a boost. Trigger depth is
+speed. `decel_axis` (default `ABS_Z`, the left trigger) is a
+precision/deceleration control and `accel_axis` (default `ABS_RZ`, the right
+trigger) is a boost; either can be swapped to the other analog trigger, and the
+two must differ. Trigger depth is
 deadzoned and shaped, then combined multiplicatively with separate deceleration
 floors, boost caps, and smoothing for pointer and scroll. The shape is either
 the legacy power curve or an optional ordered list of up to five piecewise-linear
 `trigger_points`; empty points preserve the legacy behavior. `speed_socd`
-controls simultaneous LT/RT speed modulation: `last` (most recent press),
+controls simultaneous decel/accel speed modulation: `last` (most recent press),
 `first` (earliest held), `cancel` (neither), `multiply` (both factors),
 `prio_decel` (brake wins), or `prio_accel` (gas wins). Trigger bindings and layer
 hold_axes still see both raw triggers. The speed multiplier
@@ -154,7 +157,8 @@ actions take precedence when the D-pad is used.
 Scrolling follows the pointer's held-input model. The stick axis is
 deadzoned, shaped by `scroll_curve` (0.05–5.0; `1.0` is linear and preserves
 the legacy feel), clamped with any held digital scroll direction, then
-multiplied by `scroll_speed` and the `scroll_accel` LT/RT multiplier. Held
+multiplied by `scroll_speed` and the configured `scroll_accel` brake/boost
+multiplier. Held
 D-pad scroll directions integrate every tick like stick motion, while the
 press still credits one step so a quick tap matches the old behaviour.
 Release removes the direction, the next tick contributes zero, and the

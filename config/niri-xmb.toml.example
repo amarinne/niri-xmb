@@ -194,6 +194,10 @@ trigger_threshold = 0.35  # layer hold_axes only
 trigger_deadzone = 0.08   # analog trigger speed curve
 trigger_curve = 1.35      # fallback when trigger_points is empty
 speed_socd = "multiply" # last|first|cancel|multiply|prio_decel|prio_accel
+# Which analog trigger axis brakes and which boosts pointer/scroll speed.
+# ABS_Z is the left trigger (LT), ABS_RZ the right (RT); the two must differ.
+decel_axis = "ABS_Z"
+accel_axis = "ABS_RZ"
 
 # Optional bounded response curve. Pull is absolute 0-1 trigger travel;
 # output is the shaped 0-1 result. Points must be ordered, at least 0.10
@@ -204,8 +208,8 @@ speed_socd = "multiply" # last|first|cancel|multiply|prio_decel|prio_accel
 #   { pull = 0.75, output = 0.68 },
 # ]
 
-# LT slows/precises the pointer; RT accelerates. The multiplier is
-# decel_floor^LT * boost_cap^RT, smoothed over smoothing_ms.
+# decel_axis slows/precises the pointer; accel_axis accelerates. The
+# multiplier is decel_floor^decel * boost_cap^accel, smoothed over smoothing_ms.
 [gamepad.navi.pointer.accel]
 enabled = true
 decel_floor = 0.30

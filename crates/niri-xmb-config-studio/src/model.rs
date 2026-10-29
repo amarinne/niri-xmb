@@ -361,6 +361,15 @@ pub(crate) mod defaults {
         f64::from(GamepadPointerConfig::default().trigger_curve)
     }
 
+    /// Analog trigger axis names that brake and boost pointer/scroll speed.
+    pub(crate) fn decel_axis() -> String {
+        GamepadPointerConfig::default().decel_axis
+    }
+
+    pub(crate) fn accel_axis() -> String {
+        GamepadPointerConfig::default().accel_axis
+    }
+
     /// Analog axis threshold used when a layer or new hold axis is seeded.
     pub(crate) fn trigger_threshold() -> f64 {
         f64::from(GamepadPointerConfig::default().trigger_threshold)

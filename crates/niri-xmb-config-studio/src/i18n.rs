@@ -188,6 +188,16 @@ pub static CATALOG: &[Entry] = &[
         "Analog axis pull (0–1) at which a layer hold_axes entry counts as held."
     ),
     e!(
+        "gamepad.navi.pointer.decel_axis",
+        "Decel input",
+        "Analog trigger axis that brakes pointer and scroll speed: ABS_Z (left trigger) or ABS_RZ (right trigger). Must differ from the accel input."
+    ),
+    e!(
+        "gamepad.navi.pointer.accel_axis",
+        "Accel input",
+        "Analog trigger axis that boosts pointer and scroll speed: ABS_Z (left trigger) or ABS_RZ (right trigger). Must differ from the decel input."
+    ),
+    e!(
         "gamepad.navi.pointer.accel.enabled",
         "Enabled",
         "Let the triggers modulate pointer speed: LT brakes, RT accelerates."
@@ -788,8 +798,8 @@ pub static CATALOG: &[Entry] = &[
     ),
     e!(
         "ui.card.trigger",
-        "Trigger",
-        "Shared LT/RT trigger shaping used by pointer and scroll speed modulation: presets, deadzone, curve, SOCD, and custom points."
+        "Acceleration",
+        "Shared trigger shaping used by pointer and scroll speed modulation: which trigger brakes or boosts, presets, deadzone, curve, SOCD, and custom points."
     ),
     e!(
         "ui.card.bindings",

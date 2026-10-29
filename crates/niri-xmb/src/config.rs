@@ -1506,6 +1506,14 @@ pub struct GamepadPointerConfig {
     /// Optional bounded piecewise-linear response points. Empty uses
     /// `trigger_curve` exactly as before.
     pub trigger_points: Vec<GamepadTriggerPoint>,
+    /// Analog trigger axis that decelerates (brakes) pointer and scroll
+    /// speed. Defaults to the left trigger, `ABS_Z`.
+    #[serde(default = "default_decel_axis")]
+    pub decel_axis: String,
+    /// Analog trigger axis that accelerates (boosts) pointer and scroll
+    /// speed. Defaults to the right trigger, `ABS_RZ`.
+    #[serde(default = "default_accel_axis")]
+    pub accel_axis: String,
     /// Simultaneous speed-control resolution: `last`, `first`, `cancel`,
     /// `multiply`, `prio_decel`, or `prio_accel`. Only affects pointer/scroll
     /// speed, not trigger bindings or layers.
@@ -1537,6 +1545,8 @@ impl Default for GamepadPointerConfig {
             trigger_deadzone: 0.08,
             trigger_curve: 1.35,
             trigger_points: Vec::new(),
+            decel_axis: default_decel_axis(),
+            accel_axis: default_accel_axis(),
             speed_socd: SpeedSocd::Multiply,
             accel: GamepadPointerAccelConfig::default(),
             scroll_accel: GamepadPointerAccelConfig {
@@ -1558,6 +1568,14 @@ pub struct GamepadAxisHold {
 
 fn default_trigger_threshold() -> f32 {
     0.35
+}
+
+fn default_decel_axis() -> String {
+    "ABS_Z".to_string()
+}
+
+fn default_accel_axis() -> String {
+    "ABS_RZ".to_string()
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -1838,6 +1856,30 @@ impl GamepadNaviConfig {
             if !accel.smoothing_ms.is_finite() || !(0.0..=500.0).contains(&accel.smoothing_ms) {
                 errors.push(format!("{label}.smoothing_ms must be between 0 and 500"));
             }
+        }
+        let mut speed_axes = Vec::new();
+        for (name, value) in [
+            ("decel_axis", &pointer.decel_axis),
+            ("accel_axis", &pointer.accel_axis),
+        ] {
+            let field = format!("gamepad.navi.pointer.{name}");
+            match gamepad_axis_code(value) {
+                Ok(code) => {
+                    if code != AbsoluteAxisCode::ABS_Z.0 && code != AbsoluteAxisCode::ABS_RZ.0 {
+                        errors.push(format!(
+                            "{field} must be a trigger axis (ABS_Z or ABS_RZ), got {value:?}"
+                        ));
+                    }
+                    speed_axes.push((field, code));
+                }
+                Err(error) => errors.push(format!("{field}: {error:#}")),
+            }
+        }
+        if speed_axes.len() == 2 && speed_axes[0].1 == speed_axes[1].1 {
+            errors.push(
+                "gamepad.navi.pointer.decel_axis and accel_axis must name different trigger axes"
+                    .to_string(),
+            );
         }
 
         collect(
@@ -3117,6 +3159,70 @@ mod tests {
             )
             .unwrap_err();
             assert!(format!("{error:#}").contains("trigger_points"), "{error:#}");
+        }
+    }
+
+    #[test]
+    fn gamepad_trigger_axes_default_to_left_and_right() {
+        let pointer = GamepadPointerConfig::default();
+        assert_eq!(pointer.decel_axis, "ABS_Z");
+        assert_eq!(pointer.accel_axis, "ABS_RZ");
+
+        let config = load_source(
+            r#"
+            [gamepad]
+            enabled = true
+            preset = "auto"
+            "#,
+            None,
+        )
+        .unwrap();
+        assert_eq!(config.gamepad.navi.pointer.decel_axis, "ABS_Z");
+        assert_eq!(config.gamepad.navi.pointer.accel_axis, "ABS_RZ");
+    }
+
+    #[test]
+    fn gamepad_trigger_axes_accept_a_swap_and_numeric_codes() {
+        let config = load_source(
+            r#"
+            [gamepad]
+            enabled = true
+            preset = "auto"
+            [gamepad.navi.pointer]
+            decel_axis = "ABS_RZ"
+            accel_axis = "0x2"
+            "#,
+            None,
+        )
+        .unwrap();
+        assert_eq!(config.gamepad.navi.pointer.decel_axis, "ABS_RZ");
+        assert_eq!(config.gamepad.navi.pointer.accel_axis, "0x2");
+    }
+
+    #[test]
+    fn gamepad_trigger_axes_reject_unknown_duplicate_and_non_trigger_names() {
+        for (decel, accel, expected) in [
+            ("ABS_W", "ABS_RZ", "unknown gamepad axis"),
+            ("ABS_RZ", "ABS_RZ", "must name different trigger axes"),
+            ("ABS_X", "ABS_RZ", "must be a trigger axis"),
+        ] {
+            let error = load_source(
+                &format!(
+                    r#"
+                    [gamepad]
+                    enabled = true
+                    preset = "auto"
+                    [gamepad.navi.pointer]
+                    decel_axis = "{decel}"
+                    accel_axis = "{accel}"
+                    "#
+                ),
+                None,
+            )
+            .unwrap_err();
+            let message = format!("{error:#}");
+            assert!(message.contains("decel_axis"), "{message}");
+            assert!(message.contains(expected), "{message}");
         }
     }
 
