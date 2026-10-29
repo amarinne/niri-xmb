@@ -67,6 +67,8 @@ pub(super) struct PointerRuntime {
     trigger_deadzone: f32,
     trigger_curve: f32,
     trigger_points: Vec<GamepadTriggerPoint>,
+    decel_axis: u16,
+    accel_axis: u16,
     speed_socd: SpeedSocd,
     accel: AccelRuntime,
     scroll_accel: AccelRuntime,
@@ -118,6 +120,8 @@ impl NaviRuntime {
                 trigger_deadzone: pointer.trigger_deadzone,
                 trigger_curve: pointer.trigger_curve,
                 trigger_points: pointer.trigger_points.clone(),
+                decel_axis: gamepad_axis_code(&pointer.decel_axis)?,
+                accel_axis: gamepad_axis_code(&pointer.accel_axis)?,
                 speed_socd: pointer.speed_socd,
                 accel: AccelRuntime::from_config(&pointer.accel),
                 scroll_accel: AccelRuntime::from_config(&pointer.scroll_accel),
@@ -342,17 +346,22 @@ impl NaviTracker {
     fn absolute_event(&mut self, code: u16, value: i32, events: &mut Vec<GamepadEvent>) {
         if let Some(axis) = hat_axis(code) {
             self.hat_event(axis, value, events);
-        } else if code == AbsoluteAxisCode::ABS_Z.0 || code == AbsoluteAxisCode::ABS_RZ.0 {
+        } else if is_trigger_axis(code) {
             let (min, max) = self.ranges.get(&code).copied().unwrap_or((0, 255));
             let normalized = normalize_unsigned(value, min, max);
             let deadzone = self.navi.pointer.trigger_deadzone;
             let previous = self.axes.get(&code).copied().unwrap_or(0.0);
-            if normalized > deadzone && previous <= deadzone {
-                let side = if code == AbsoluteAxisCode::ABS_Z.0 {
-                    SpeedSide::Left
-                } else {
-                    SpeedSide::Right
-                };
+            let side = if code == self.navi.pointer.decel_axis {
+                Some(SpeedSide::Left)
+            } else if code == self.navi.pointer.accel_axis {
+                Some(SpeedSide::Right)
+            } else {
+                None
+            };
+            if let Some(side) = side
+                && normalized > deadzone
+                && previous <= deadzone
+            {
                 self.last_speed_side = Some(side);
                 self.first_speed_side.get_or_insert(side);
             }
@@ -555,12 +564,12 @@ impl NaviTracker {
         let mut events = Vec::with_capacity(2);
         let lt = self
             .axes
-            .get(&AbsoluteAxisCode::ABS_Z.0)
+            .get(&self.navi.pointer.decel_axis)
             .copied()
             .unwrap_or(0.0);
         let rt = self
             .axes
-            .get(&AbsoluteAxisCode::ABS_RZ.0)
+            .get(&self.navi.pointer.accel_axis)
             .copied()
             .unwrap_or(0.0);
         let trigger_deadzone = self.navi.pointer.trigger_deadzone;
@@ -1010,6 +1019,40 @@ mod tests {
             _ => panic!("expected slowed pointer motion: {slowed:?}"),
         };
         assert!(slowed_dx < base_dx);
+    }
+
+    #[test]
+    fn remapped_trigger_axes_swap_decel_and_accel() {
+        fn multiplier_probe(config: GamepadConfig) -> (f32, f32, f32) {
+            let mut tracker = navi_tracker_from(config);
+            tracker.update(&abs(AbsoluteAxisCode::ABS_X, 32767));
+            tracker.last_tick = Instant::now() - Duration::from_millis(8);
+            let base = pointer_dx(&tracker.tick());
+
+            tracker.update(&abs(AbsoluteAxisCode::ABS_Z, 255));
+            tracker.last_tick = Instant::now() - Duration::from_millis(8);
+            let z = pointer_dx(&tracker.tick());
+            tracker.update(&abs(AbsoluteAxisCode::ABS_Z, 0));
+
+            tracker.update(&abs(AbsoluteAxisCode::ABS_RZ, 255));
+            tracker.last_tick = Instant::now() - Duration::from_millis(8);
+            let rz = pointer_dx(&tracker.tick());
+            (base, z, rz)
+        }
+
+        let mut default = GamepadConfig::default();
+        default.navi.pointer.accel.smoothing_ms = 0.0;
+        let (base, z, rz) = multiplier_probe(default);
+        assert!(z < base, "default ABS_Z (LT) must brake: {z} vs {base}");
+        assert!(rz > base, "default ABS_RZ (RT) must boost: {rz} vs {base}");
+
+        let mut swapped = GamepadConfig::default();
+        swapped.navi.pointer.accel.smoothing_ms = 0.0;
+        swapped.navi.pointer.decel_axis = "ABS_RZ".into();
+        swapped.navi.pointer.accel_axis = "ABS_Z".into();
+        let (base, z, rz) = multiplier_probe(swapped);
+        assert!(rz < base, "remapped ABS_RZ must brake: {rz} vs {base}");
+        assert!(z > base, "remapped ABS_Z must boost: {z} vs {base}");
     }
 
     #[test]

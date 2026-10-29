@@ -30,12 +30,12 @@ entry appears as **niri-xmb Config**.
 
 - **Controller:** one card pair. The left column holds the detected-controller
   status, the controller map with hotspots, paddles, the selected-control
-  inspector, and a dedicated **Analog Response** panel below it (LT/RT speed
-  meter, pointer and scroll transfer graphs with live markers, shared trigger
-  graphs, and the point inspector). The right column holds the merged control
-  area: one Pointer group and one Scroll group, each with its own source,
-  stick, deadzone, curve, speed, invert, and trigger speed range, followed by
-  the shared Trigger group, context pills, and binding lists.
+  inspector, and a dedicated **Analog Response** panel below it (brake/boost
+  speed meter, pointer and scroll transfer graphs with live markers, shared
+  acceleration graphs, and the point inspector). The right column holds the
+  merged control area: one Pointer group and one Scroll group, each with its
+  own source, stick, deadzone, curve, speed, invert, and trigger speed range,
+  followed by the shared Acceleration group, context pills, and binding lists.
 - **Navi source:** `Pointer` and `Scroll Wheel` each choose one source:
   `Automatic (legacy)`, `Left Stick`, `Right Stick`, or `D-pad`. An explicit
   choice writes `gamepad.navi.pointer.source` / `scroll_source` so the daemon
@@ -44,7 +44,9 @@ entry appears as **niri-xmb Config**.
   an unrelated action or removing binds from a layer asks for Replace/Remove
   confirmation and the whole switch stays one undo step. Conflict banners
   explain legacy `auto` mixes, leftover layer binds, shared sticks, and
-  partial D-pad maps without ever mutating the file on load.
+  partial D-pad maps without ever mutating the file on load. Disabling a card
+  collapses it to its header (icon, title, enable switch); enabling it expands
+  its source, stick, and tuning options.
 - Binding rows pick the button from a dropdown of standard gamepad codes
   (labeled A/Cross, LB/L1, and so on), filtered to buttons not already bound in
   that map. Open combo, mode toggle, and layer hold lists use the same picker,
@@ -54,10 +56,15 @@ entry appears as **niri-xmb Config**.
   row. A layer context has no link because those bindings live in the Layers
   card.
 - **Trigger Lab:** the graphs and point inspector live in the left Analog
-  Response panel; presets, pull deadzone, shape curve, speed SOCD, layer
-  threshold, and the point list stay editable in the right Trigger group. The
-  meter shows LT brake and RT gas pulls, their multipliers, and the net
-  multiplier for the selected consumer.
+  Response panel; the **Acceleration** group (cursor + wheel icons) holds the
+  shared brake/boost axis pickers, presets, pull deadzone, shape curve, speed
+  SOCD, layer threshold, and the point list. The meter shows the configured
+  brake and boost pulls, their multipliers, and the net multiplier for the
+  selected consumer.
+- **Acceleration graphs:** each graph plots trigger pull (0–100%) against
+  speed multiplier with a ×1.0 neutral line, shades the pull deadzone, labels
+  the configured brake/boost inputs directly on each curve, and marks the live
+  trigger positions when a controller is connected.
 - **Popup:** always-docked live preview beside the editor, panel, placements, behavior grouped into
   Input / Close when / Drop behavior, peek, animation, then theme (dropdown
   when several theme files exist, plus `+ New theme`), colors, geometry, and
@@ -91,8 +98,8 @@ entry appears as **niri-xmb Config**.
   (labeled A/Cross, LB/L1, and so on), filtered to buttons not already bound in
   that map. Open combo, mode toggle, and layer hold lists use the same picker,
   so button codes never need typing.
-- Trigger Lab's compact pedals use the same points and speed-SOCD policy; they
-  are simulation, not live controller input. `speed_socd` selects `last`,
+- Acceleration Lab's compact pedals use the same points and speed-SOCD policy;
+  they are simulation, not live controller input. `speed_socd` selects `last`,
   `first`, `cancel`, `multiply`, `prio_decel`, or `prio_accel` for simultaneous
   speed inputs. This does not alter trigger bindings or layer hold_axes.
 - Below 700 px the rail becomes a top strip; below 900/1000 px the controller,

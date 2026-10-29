@@ -194,6 +194,10 @@
       "description": "How fast the pointer speed multiplier eases toward its target, in milliseconds. Higher is smoother and laggier; 0 is instant.",
       "label": "Smoothing ms"
     },
+    "gamepad.navi.pointer.accel_axis": {
+      "description": "Analog trigger axis that boosts pointer and scroll speed: ABS_Z (left trigger) or ABS_RZ (right trigger). Must differ from the decel input.",
+      "label": "Accel input"
+    },
     "gamepad.navi.pointer.curve": {
       "description": "Pointer response exponent applied after the deadzone. 1.0 is linear; higher keeps small tilts slower for precision and reaches full speed only near full tilt; lower reacts faster early.",
       "label": "Curve"
@@ -201,6 +205,10 @@
     "gamepad.navi.pointer.deadzone": {
       "description": "Stick tilt below this fraction (0–1) is ignored, so a resting or drifting stick does not move the pointer. Higher needs a bigger push to start.",
       "label": "Deadzone"
+    },
+    "gamepad.navi.pointer.decel_axis": {
+      "description": "Analog trigger axis that brakes pointer and scroll speed: ABS_Z (left trigger) or ABS_RZ (right trigger). Must differ from the accel input.",
+      "label": "Decel input"
     },
     "gamepad.navi.pointer.enabled": {
       "description": "Use an analog stick to move the desktop pointer in navi mode.",
@@ -735,8 +743,8 @@
       "label": "Theme"
     },
     "ui.card.trigger": {
-      "description": "Shared LT/RT trigger shaping used by pointer and scroll speed modulation: presets, deadzone, curve, SOCD, and custom points.",
-      "label": "Trigger"
+      "description": "Shared trigger shaping used by pointer and scroll speed modulation: which trigger brakes or boosts, presets, deadzone, curve, SOCD, and custom points.",
+      "label": "Acceleration"
     },
     "ui.card.tune": {
       "description": "Trigger pedals simulation and numeric speed-accel settings.",

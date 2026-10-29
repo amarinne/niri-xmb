@@ -2280,6 +2280,17 @@ impl StudioApp {
     }
 
     fn consumer_is_active(&self, consumer: Consumer) -> bool {
+        let enabled_path = if consumer == Consumer::Pointer {
+            "gamepad.navi.pointer.enabled"
+        } else {
+            "gamepad.navi.pointer.scroll_enabled"
+        };
+        if !get_path(&self.model, enabled_path)
+            .and_then(Value::as_bool)
+            .unwrap_or(true)
+        {
+            return false;
+        }
         let map_path = binding_path(&self.context);
         let action = self.selected_code().and_then(|code| {
             get_path(&self.model, &map_path)
@@ -2360,6 +2371,7 @@ impl StudioApp {
 
     fn consumer_group(&mut self, ui: &mut Ui, consumer: Consumer) -> Option<Rect> {
         let is_pointer = consumer == Consumer::Pointer;
+        let accel_title = self.accel_group_title();
         let icon_color = if self.consumer_is_active(consumer) {
             ACCENT
         } else {
@@ -2417,49 +2429,54 @@ impl StudioApp {
                     set_json_path(&mut self.model, enabled_path, Value::Bool(enabled));
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let reset = ui.small_button("↺").on_hover_text(format!(
-                        "Restore {} defaults, keeping the chosen source",
-                        consumer.label().to_lowercase()
-                    ));
-                    let clicked = reset.clicked();
-                    tt(reset, "ui.action.reset_consumer");
-                    if clicked {
-                        reset_consumer_model(&mut self.model, consumer);
-                        self.source_prompt = None;
+                    if enabled {
+                        let reset = ui.small_button("↺").on_hover_text(format!(
+                            "Restore {} defaults, keeping the chosen source",
+                            consumer.label().to_lowercase()
+                        ));
+                        let clicked = reset.clicked();
+                        tt(reset, "ui.action.reset_consumer");
+                        if clicked {
+                            reset_consumer_model(&mut self.model, consumer);
+                            self.source_prompt = None;
+                        }
                     }
                 });
             });
 
             ui.add_space(2.0);
-            let choice = self.source_choice(consumer);
-            ui.horizontal(|ui| {
-                let options = ["Left Stick", "Right Stick", "D-pad"];
-                let hint = self.conflict_hint(consumer, &["C1", "C2", "C3"]);
-                let mut response = None;
-                Self::conflict_marked(ui, hint, |ui| {
-                    response = source_selector(
-                        ui,
-                        if is_pointer {
-                            "pointer-source-dropdown"
-                        } else {
-                            "scroll-source-dropdown"
-                        },
-                        choice.label(),
-                        &options,
-                        Self::source_choice_index(choice),
-                        self.context != "xmb",
-                    );
+            let sections = consumer_sections(enabled);
+            if sections.source {
+                let choice = self.source_choice(consumer);
+                ui.horizontal(|ui| {
+                    let options = ["Left Stick", "Right Stick", "D-pad"];
+                    let hint = self.conflict_hint(consumer, &["C1", "C2", "C3"]);
+                    let mut response = None;
+                    Self::conflict_marked(ui, hint, |ui| {
+                        response = source_selector(
+                            ui,
+                            if is_pointer {
+                                "pointer-source-dropdown"
+                            } else {
+                                "scroll-source-dropdown"
+                            },
+                            choice.label(),
+                            &options,
+                            Self::source_choice_index(choice),
+                            self.context != "xmb",
+                        );
+                    });
+                    if self.consumer_is_active(consumer) {
+                        target = Some(ui.min_rect());
+                    }
+                    if let Some(index) = response {
+                        self.choose_source(consumer, Self::source_choice_at(index));
+                    }
                 });
-                if self.consumer_is_active(consumer) {
-                    target = Some(ui.min_rect());
-                }
-                if let Some(index) = response {
-                    self.choose_source(consumer, Self::source_choice_at(index));
-                }
-            });
+            }
 
             // The stick is parked while the D-pad is the source.
-            if consumer_source(&self.model, consumer) != ConsumerSource::Dpad {
+            if sections.stick && consumer_source(&self.model, consumer) != ConsumerSource::Dpad {
                 let stick_path = if is_pointer {
                     "gamepad.navi.pointer.stick"
                 } else {
@@ -2471,72 +2488,96 @@ impl StudioApp {
                 });
             }
 
-            if is_pointer {
-                self.f32_field(
-                    ui,
-                    "gamepad.navi.pointer.deadzone",
-                    "Deadzone",
-                    0.0,
-                    1.0,
-                    0.01,
-                );
-                self.f32_field(ui, "gamepad.navi.pointer.curve", "Curve", 0.25, 3.0, 0.05);
-                self.f32_field(ui, "gamepad.navi.pointer.speed", "Speed", 0.0, 2400.0, 10.0);
-                self.f32_field(
-                    ui,
-                    "gamepad.navi.pointer.max_step",
-                    "Max step",
-                    1.0,
-                    96.0,
-                    1.0,
-                );
-                self.bool_field(ui, "gamepad.navi.pointer.invert_y", "Invert Y");
-                self.accel_settings_group(ui, "gamepad.navi.pointer.accel", "LT brake · RT gas");
-            } else {
-                self.f32_field(
-                    ui,
-                    "gamepad.navi.pointer.scroll_deadzone",
-                    "Deadzone",
-                    0.0,
-                    1.0,
-                    0.01,
-                );
-                self.f32_field(
-                    ui,
-                    "gamepad.navi.pointer.scroll_curve",
-                    "Curve",
-                    0.05,
-                    5.0,
-                    0.05,
-                );
-                self.f32_field(
-                    ui,
-                    "gamepad.navi.pointer.scroll_speed",
-                    "Full-stick speed",
-                    0.0,
-                    30.0,
-                    1.0,
-                );
-                self.bool_field(ui, "gamepad.navi.pointer.scroll_invert_y", "Invert Y");
-                self.accel_settings_group(
-                    ui,
-                    "gamepad.navi.pointer.scroll_accel",
-                    "LT brake · RT gas",
-                );
+            if sections.tuning {
+                if is_pointer {
+                    self.f32_field(
+                        ui,
+                        "gamepad.navi.pointer.deadzone",
+                        "Deadzone",
+                        0.0,
+                        1.0,
+                        0.01,
+                    );
+                    self.f32_field(ui, "gamepad.navi.pointer.curve", "Curve", 0.25, 3.0, 0.05);
+                    self.f32_field(ui, "gamepad.navi.pointer.speed", "Speed", 0.0, 2400.0, 10.0);
+                    self.f32_field(
+                        ui,
+                        "gamepad.navi.pointer.max_step",
+                        "Max step",
+                        1.0,
+                        96.0,
+                        1.0,
+                    );
+                    self.bool_field(ui, "gamepad.navi.pointer.invert_y", "Invert Y");
+                    self.accel_settings_group(ui, "gamepad.navi.pointer.accel", &accel_title);
+                } else {
+                    self.f32_field(
+                        ui,
+                        "gamepad.navi.pointer.scroll_deadzone",
+                        "Deadzone",
+                        0.0,
+                        1.0,
+                        0.01,
+                    );
+                    self.f32_field(
+                        ui,
+                        "gamepad.navi.pointer.scroll_curve",
+                        "Curve",
+                        0.05,
+                        5.0,
+                        0.05,
+                    );
+                    self.f32_field(
+                        ui,
+                        "gamepad.navi.pointer.scroll_speed",
+                        "Full-stick speed",
+                        0.0,
+                        30.0,
+                        1.0,
+                    );
+                    self.bool_field(ui, "gamepad.navi.pointer.scroll_invert_y", "Invert Y");
+                    self.accel_settings_group(
+                        ui,
+                        "gamepad.navi.pointer.scroll_accel",
+                        &accel_title,
+                    );
+                }
             }
         });
         target
     }
 
     /// Shared trigger shaping and preset editing. Curves and the point
-    /// inspector live in the left Analog Response panel.
+    /// inspector live in the left Analog Response panel. The cursor and wheel
+    /// icons mark this group as the speed modulation shared by both consumers.
     fn trigger_controls(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
-            let title = ui.label(RichText::new("Trigger").size(11.0).strong());
+            let (cursor_rect, _) = ui.allocate_exact_size(Vec2::new(14.0, 14.0), Sense::hover());
+            draw_cursor_icon(ui.painter(), cursor_rect, ACCENT);
+            let (wheel_rect, _) = ui.allocate_exact_size(Vec2::new(14.0, 14.0), Sense::hover());
+            draw_scroll_wheel_icon(ui.painter(), wheel_rect, OK);
+            ui.add_space(2.0);
+            let title = ui.label(
+                RichText::new(i18n::label_for_path("ui.card.trigger", "Acceleration"))
+                    .size(11.0)
+                    .strong(),
+            );
             tt(title, "ui.card.trigger");
         });
         self.trigger_presets(ui);
         self.trigger_deadzone_field(ui);
+        self.combo_field(
+            ui,
+            "gamepad.navi.pointer.decel_axis",
+            "Decel input",
+            &["ABS_Z", "ABS_RZ"],
+        );
+        self.combo_field(
+            ui,
+            "gamepad.navi.pointer.accel_axis",
+            "Accel input",
+            &["ABS_Z", "ABS_RZ"],
+        );
         self.f32_field(
             ui,
             "gamepad.navi.pointer.trigger_curve",
@@ -2610,7 +2651,26 @@ impl StudioApp {
         ui.add_space(6.0);
         ui.separator();
         ui.add_space(6.0);
-        self.trigger_response(ui);
+        self.trigger_response(ui, view);
+    }
+
+    /// Configured speed input axis name; the daemon owns the defaults.
+    fn trigger_axis(&self, key: &str) -> String {
+        get_path(&self.model, &format!("gamepad.navi.pointer.{key}"))
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .unwrap_or_else(|| match key {
+                "decel_axis" => defaults::decel_axis(),
+                _ => defaults::accel_axis(),
+            })
+    }
+
+    fn accel_group_title(&self) -> String {
+        format!(
+            "{} brake · {} gas",
+            trigger_axis_label(&self.trigger_axis("decel_axis")),
+            trigger_axis_label(&self.trigger_axis("accel_axis"))
+        )
     }
 
     /// Speed in the daemon's own unit (pointer px/s, scroll steps/s) at the
@@ -2654,8 +2714,10 @@ impl StudioApp {
             .and_then(Value::as_f64)
             .unwrap_or_else(defaults::trigger_curve) as f32;
         let points = self.trigger_points();
-        let lt = view.trigger("ABS_Z", "BTN_TL2");
-        let rt = view.trigger("ABS_RZ", "BTN_TR2");
+        let decel_axis = self.trigger_axis("decel_axis");
+        let accel_axis = self.trigger_axis("accel_axis");
+        let lt = view.trigger(&decel_axis, trigger_axis_button(&decel_axis));
+        let rt = view.trigger(&accel_axis, trigger_axis_button(&accel_axis));
         let lt_shape = trigger_shape(lt, deadzone, curve, &points);
         let rt_shape = trigger_shape(rt, deadzone, curve, &points);
         let bar_width = (ui.available_width() - 160.0).clamp(60.0, 260.0);
@@ -2671,8 +2733,22 @@ impl StudioApp {
                     .num_columns(3)
                     .spacing(Vec2::new(8.0, 4.0))
                     .show(ui, |ui| {
-                        Self::meter_row(ui, "LT", lt, lt_shape, bar_width, WARN);
-                        Self::meter_row(ui, "RT", rt, rt_shape, bar_width, OK);
+                        Self::meter_row(
+                            ui,
+                            trigger_axis_label(&decel_axis),
+                            lt,
+                            lt_shape,
+                            bar_width,
+                            WARN,
+                        );
+                        Self::meter_row(
+                            ui,
+                            trigger_axis_label(&accel_axis),
+                            rt,
+                            rt_shape,
+                            bar_width,
+                            OK,
+                        );
                     });
                 ui.add_space(4.0);
                 egui::Grid::new("rate-meter")
@@ -3906,9 +3982,11 @@ impl StudioApp {
         );
         ui.label(
             RichText::new(format!(
-                "Pointer: LT {:.2}× ({:.0}%) · RT {:.2}× ({:.0}%)",
+                "Pointer: {} {:.2}× ({:.0}%) · {} {:.2}× ({:.0}%)",
+                trigger_axis_label(&self.trigger_axis("decel_axis")),
                 pointer_floor.powf(shape),
                 pointer_floor.powf(shape) * 100.0,
+                trigger_axis_label(&self.trigger_axis("accel_axis")),
                 pointer_cap.powf(shape),
                 pointer_cap.powf(shape) * 100.0,
             ))
@@ -3918,9 +3996,11 @@ impl StudioApp {
         );
         ui.label(
             RichText::new(format!(
-                "Scroll: LT {:.2}× ({:.0}%) · RT {:.2}× ({:.0}%)",
+                "Scroll: {} {:.2}× ({:.0}%) · {} {:.2}× ({:.0}%)",
+                trigger_axis_label(&self.trigger_axis("decel_axis")),
                 scroll_floor.powf(shape),
                 scroll_floor.powf(shape) * 100.0,
+                trigger_axis_label(&self.trigger_axis("accel_axis")),
                 scroll_cap.powf(shape),
                 scroll_cap.powf(shape) * 100.0,
             ))
@@ -3936,7 +4016,7 @@ impl StudioApp {
         }
     }
 
-    fn trigger_response(&mut self, ui: &mut Ui) {
+    fn trigger_response(&mut self, ui: &mut Ui, view: &GamepadLiveView) {
         let pointer_cap = get_path(&self.model, "gamepad.navi.pointer.accel.boost_cap")
             .and_then(Value::as_f64)
             .unwrap_or_else(|| f64::from(defaults::pointer_accel().boost_cap))
@@ -3950,25 +4030,34 @@ impl StudioApp {
             ui.columns(2, |cols| {
                 self.trigger_graph(
                     &mut cols[0],
-                    "Pointer",
+                    Consumer::Pointer,
                     "gamepad.navi.pointer.accel",
                     shared_y_max,
+                    view,
                 );
                 self.trigger_graph(
                     &mut cols[1],
-                    "Scroll",
+                    Consumer::Scroll,
                     "gamepad.navi.pointer.scroll_accel",
                     shared_y_max,
+                    view,
                 );
             });
         } else {
-            self.trigger_graph(ui, "Pointer", "gamepad.navi.pointer.accel", shared_y_max);
+            self.trigger_graph(
+                ui,
+                Consumer::Pointer,
+                "gamepad.navi.pointer.accel",
+                shared_y_max,
+                view,
+            );
             ui.add_space(6.0);
             self.trigger_graph(
                 ui,
-                "Scroll",
+                Consumer::Scroll,
                 "gamepad.navi.pointer.scroll_accel",
                 shared_y_max,
+                view,
             );
         }
         if let Some(error) = self.trigger_points_error() {
@@ -3983,7 +4072,14 @@ impl StudioApp {
         );
     }
 
-    fn trigger_graph(&mut self, ui: &mut Ui, title: &str, accel_path: &str, y_max: f32) {
+    fn trigger_graph(
+        &mut self,
+        ui: &mut Ui,
+        consumer: Consumer,
+        accel_path: &str,
+        y_max: f32,
+        view: &GamepadLiveView,
+    ) {
         let pointer = "gamepad.navi.pointer";
         let deadzone = get_path(&self.model, &format!("{pointer}.trigger_deadzone"))
             .and_then(Value::as_f64)
@@ -4007,9 +4103,19 @@ impl StudioApp {
         let enabled = get_path(&self.model, &format!("{accel_path}.enabled"))
             .and_then(Value::as_bool)
             .unwrap_or(true);
+        let decel_axis = self.trigger_axis("decel_axis");
+        let accel_axis = self.trigger_axis("accel_axis");
+        let decel_label = trigger_axis_label(&decel_axis);
+        let accel_label = trigger_axis_label(&accel_axis);
 
         ui.horizontal(|ui| {
-            ui.label(RichText::new(title).size(11.5).strong());
+            let (icon_rect, _) = ui.allocate_exact_size(Vec2::new(14.0, 14.0), Sense::hover());
+            if consumer == Consumer::Pointer {
+                draw_cursor_icon(ui.painter(), icon_rect, ACCENT);
+            } else {
+                draw_scroll_wheel_icon(ui.painter(), icon_rect, OK);
+            }
+            ui.label(RichText::new(consumer.label()).size(11.5).strong());
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if !enabled {
                     ui.label(RichText::new("off").size(10.0).color(WARN));
@@ -4017,11 +4123,11 @@ impl StudioApp {
             });
         });
         let width = ui.available_width();
-        let height = 178.0;
+        let height = 194.0;
         let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
         let plot = Rect::from_min_max(
-            Pos2::new(rect.min.x + 34.0, rect.min.y + 6.0),
-            Pos2::new(rect.max.x - 8.0, rect.max.y - 20.0),
+            Pos2::new(rect.min.x + 48.0, rect.min.y + 16.0),
+            Pos2::new(rect.max.x - 10.0, rect.max.y - 26.0),
         );
         let to_pos = |pull: f32, multiplier: f32| {
             Pos2::new(
@@ -4032,10 +4138,9 @@ impl StudioApp {
         let to_multiplier = |y: f32| ((plot.max.y - y) / plot.height() * y_max).clamp(0.0, y_max);
         let painter = ui.painter().clone();
         painter.rect_filled(plot, 5.0, FIELD_BG);
-        painter.rect_stroke(plot, 5.0, Stroke::new(1.0_f32, BORDER), StrokeKind::Inside);
         for (value, label) in [
             (0.0, "0×".to_string()),
-            (1.0, "1× base".to_string()),
+            (1.0, "1×".to_string()),
             (y_max, format!("{y_max:.1}×")),
         ] {
             let y = to_pos(0.0, value).y;
@@ -4044,9 +4149,9 @@ impl StudioApp {
                 Stroke::new(
                     1.0_f32,
                     if value == 1.0 {
-                        Color32::from_rgba_unmultiplied(255, 255, 255, 90)
+                        Color32::from_rgba_unmultiplied(255, 255, 255, 110)
                     } else {
-                        Color32::from_rgba_unmultiplied(255, 255, 255, 34)
+                        Color32::from_rgba_unmultiplied(255, 255, 255, 32)
                     },
                 ),
             );
@@ -4058,41 +4163,75 @@ impl StudioApp {
                 TEXT_DIM,
             );
         }
+        painter.text(
+            Pos2::new(plot.min.x - 44.0, plot.min.y - 4.0),
+            Align2::LEFT_BOTTOM,
+            "speed ×",
+            FontId::monospace(8.0),
+            TEXT_DIM,
+        );
+        let neutral_y = to_pos(0.0, 1.0).y;
         let deadzone_x = to_pos(deadzone, 0.0).x;
+        painter.rect_filled(
+            Rect::from_min_max(plot.min, Pos2::new(deadzone_x, plot.max.y)),
+            0.0,
+            Color32::from_rgba_unmultiplied(255, 205, 120, 26),
+        );
         painter.line_segment(
             [
                 Pos2::new(deadzone_x, plot.min.y),
                 Pos2::new(deadzone_x, plot.max.y),
             ],
-            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 55)),
+            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 205, 120, 90)),
         );
         painter.text(
-            Pos2::new(deadzone_x, plot.min.y + 2.0),
-            Align2::CENTER_TOP,
-            "deadzone",
+            Pos2::new(plot.min.x + 3.0, plot.min.y + 2.0),
+            Align2::LEFT_TOP,
+            "dz",
             FontId::monospace(8.0),
-            TEXT_DIM,
+            Color32::from_rgba_unmultiplied(255, 205, 120, 190),
+        );
+        painter.text(
+            Pos2::new(plot.min.x + 6.0, neutral_y - 3.0),
+            Align2::LEFT_BOTTOM,
+            "×1.0",
+            FontId::monospace(8.0),
+            Color32::from_rgba_unmultiplied(235, 241, 250, 170),
         );
         painter.text(
             Pos2::new(plot.min.x, plot.max.y + 4.0),
             Align2::LEFT_TOP,
-            "0%",
+            "0",
             FontId::monospace(8.0),
             TEXT_DIM,
         );
         painter.text(
             Pos2::new(plot.center().x, plot.max.y + 4.0),
             Align2::CENTER_TOP,
-            "trigger pull",
+            "pull 0–100%",
             FontId::monospace(8.0),
             TEXT_DIM,
         );
         painter.text(
             Pos2::new(plot.max.x, plot.max.y + 4.0),
             Align2::RIGHT_TOP,
-            "100%",
+            "100",
             FontId::monospace(8.0),
             TEXT_DIM,
+        );
+        painter.line_segment(
+            [
+                Pos2::new(plot.min.x, plot.max.y),
+                Pos2::new(plot.max.x, plot.max.y),
+            ],
+            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 70)),
+        );
+        painter.line_segment(
+            [
+                Pos2::new(plot.min.x, plot.min.y),
+                Pos2::new(plot.min.x, plot.max.y),
+            ],
+            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 70)),
         );
 
         let lt_color = if enabled {
@@ -4128,6 +4267,61 @@ impl StudioApp {
 
         let lt_pos = to_pos(1.0, decel_floor);
         let rt_pos = to_pos(1.0, boost_cap);
+        painter.text(
+            Pos2::new(plot.max.x - 10.0, lt_pos.y + 7.0),
+            Align2::RIGHT_TOP,
+            format!("{decel_label} {decel_floor:.2}×"),
+            FontId::monospace(9.0),
+            lt_color,
+        );
+        painter.text(
+            Pos2::new(plot.max.x - 10.0, rt_pos.y - 7.0),
+            Align2::RIGHT_BOTTOM,
+            format!("{accel_label} {boost_cap:.2}×"),
+            FontId::monospace(9.0),
+            rt_color,
+        );
+
+        if view.connected > 0 {
+            for (axis, multiplier, color) in [
+                (
+                    decel_axis.as_str(),
+                    decel_floor.powf(trigger_shape(
+                        view.trigger(&decel_axis, trigger_axis_button(&decel_axis)),
+                        deadzone,
+                        curve,
+                        &points,
+                    )),
+                    lt_color,
+                ),
+                (
+                    accel_axis.as_str(),
+                    boost_cap.powf(trigger_shape(
+                        view.trigger(&accel_axis, trigger_axis_button(&accel_axis)),
+                        deadzone,
+                        curve,
+                        &points,
+                    )),
+                    rt_color,
+                ),
+            ] {
+                let pull = view.trigger(axis, trigger_axis_button(axis));
+                let x = to_pos(pull, 0.0).x;
+                painter.extend(egui::Shape::dashed_line(
+                    &[Pos2::new(x, plot.min.y), Pos2::new(x, plot.max.y)],
+                    Stroke::new(
+                        1.0_f32,
+                        Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 130),
+                    ),
+                    3.0,
+                    3.0,
+                ));
+                let marker = to_pos(pull, multiplier);
+                painter.circle_filled(marker, 3.5, color);
+                painter.circle_stroke(marker, 5.5, Stroke::new(1.0_f32, Color32::WHITE));
+            }
+        }
+
         let shape_x = deadzone + (1.0 - deadzone) * 0.5;
         let shape_multiplier = boost_cap.powf(0.5_f32.powf(curve.max(0.05)));
         let shape_pos = to_pos(shape_x, shape_multiplier);
@@ -4210,7 +4404,7 @@ impl StudioApp {
             painter.text(
                 Pos2::new(shape_pos.x + 8.0, shape_pos.y - 2.0),
                 Align2::LEFT_BOTTOM,
-                "shape",
+                "~",
                 FontId::monospace(8.0),
                 TEXT_DIM,
             );
@@ -4224,18 +4418,6 @@ impl StudioApp {
             }
         }
 
-        paint_handle(
-            &painter,
-            lt_pos,
-            lt_color,
-            lt_response.hovered() || lt_response.dragged(),
-        );
-        paint_handle(
-            &painter,
-            rt_pos,
-            rt_color,
-            rt_response.hovered() || rt_response.dragged(),
-        );
         painter.circle_filled(
             dz_pos,
             4.5,
@@ -4248,25 +4430,39 @@ impl StudioApp {
         painter.text(
             Pos2::new(dz_pos.x + 8.0, dz_pos.y - 2.0),
             Align2::LEFT_BOTTOM,
-            "deadzone",
+            "dz",
             FontId::monospace(8.0),
             TEXT_DIM,
         );
         if lt_response.hovered() {
             lt_response
+                .clone()
                 .on_hover_cursor(egui::CursorIcon::ResizeVertical)
-                .on_hover_text("Full LT brake speed multiplier");
+                .on_hover_text(format!("Full {decel_label} brake speed multiplier"));
         }
         if rt_response.hovered() {
             rt_response
+                .clone()
                 .on_hover_cursor(egui::CursorIcon::ResizeVertical)
-                .on_hover_text("Full RT gas speed multiplier");
+                .on_hover_text(format!("Full {accel_label} gas speed multiplier"));
         }
         if dz_response.hovered() {
             dz_response
                 .on_hover_cursor(egui::CursorIcon::ResizeHorizontal)
                 .on_hover_text("Initial trigger travel ignored");
         }
+        paint_handle(
+            &painter,
+            lt_pos,
+            lt_color,
+            lt_response.hovered() || lt_response.dragged(),
+        );
+        paint_handle(
+            &painter,
+            rt_pos,
+            rt_color,
+            rt_response.hovered() || rt_response.dragged(),
+        );
 
         let point_error = self.trigger_points_error();
         let border_color = if point_error.is_some() { ERROR } else { BORDER };
@@ -4381,39 +4577,6 @@ impl StudioApp {
         } else if move_point {
             self.set_trigger_points(&next_points);
         }
-
-        ui.horizontal_wrapped(|ui| {
-            ui.label(
-                RichText::new(format!(
-                    "LT decel {:.2}× ({:.0}% speed)",
-                    decel_floor,
-                    decel_floor * 100.0
-                ))
-                .monospace()
-                .size(10.0)
-                .color(WARN),
-            );
-            ui.label(
-                RichText::new(format!(
-                    "RT accel {:.2}× ({:.0}% speed)",
-                    boost_cap,
-                    boost_cap * 100.0
-                ))
-                .monospace()
-                .size(10.0)
-                .color(OK),
-            );
-            ui.label(
-                RichText::new(format!(
-                    "deadzone {:.0}% · curve {:.2} (shared)",
-                    deadzone * 100.0,
-                    curve
-                ))
-                .monospace()
-                .size(10.0)
-                .color(TEXT_DIM),
-            );
-        });
     }
 
     fn accel_settings_group(&mut self, ui: &mut Ui, base: &str, title: &str) {
@@ -7215,6 +7378,23 @@ fn paint_binding_link(ui: &Ui, from: Rect, to: Rect) {
     }
 }
 
+/// Sections inside a Pointer or Scroll card that need the consumer enabled.
+/// A disabled card collapses to its header: icon, title, and enable switch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ConsumerSections {
+    source: bool,
+    stick: bool,
+    tuning: bool,
+}
+
+fn consumer_sections(enabled: bool) -> ConsumerSections {
+    ConsumerSections {
+        source: enabled,
+        stick: enabled,
+        tuning: enabled,
+    }
+}
+
 fn draw_cursor_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
     let size = rect.width().min(rect.height()).clamp(14.0, 20.0);
     let origin = rect.center() - Vec2::new(size * 0.45, size * 0.50);
@@ -7346,7 +7526,7 @@ fn control_hint(template: Template, control: &str) -> Option<&'static str> {
             Some("Pointer and scroll settings are under Pointer.")
         }
         "LT" | "RT" | "L2" | "R2" => {
-            Some("Curves and pedals are under Trigger response and Trigger settings.")
+            Some("Curves and pedals are under the Acceleration group and graphs.")
         }
         "D-PAD" | "D-pad up" | "D-pad down" | "D-pad left" | "D-pad right" | "D-pad Up"
         | "D-pad Down" | "D-pad Left" | "D-pad Right" => {
@@ -7397,6 +7577,23 @@ fn axis_shape(input: f32, deadzone: f32, curve: f32) -> f32 {
     }
     let normalized = ((input - deadzone) / (1.0 - deadzone).max(0.001)).clamp(0.0, 1.0);
     normalized.powf(curve.max(0.05))
+}
+
+/// Short on-screen name for a configured speed input axis.
+fn trigger_axis_label(axis: &str) -> &str {
+    match axis {
+        "ABS_Z" => "LT",
+        "ABS_RZ" => "RT",
+        other => other,
+    }
+}
+
+/// Digital fallback button for an analog trigger axis in live telemetry.
+fn trigger_axis_button(axis: &str) -> &'static str {
+    match axis {
+        "ABS_RZ" => "BTN_TR2",
+        _ => "BTN_TL2",
+    }
 }
 
 fn style_color(value: &str) -> Color32 {
@@ -7472,6 +7669,22 @@ fn parse_args() -> Result<(PathBuf, PathBuf)> {
 mod tests {
     use super::*;
     use widgets::segmented_option_label;
+
+    #[test]
+    fn disabled_consumer_cards_show_only_their_header() {
+        let hidden = consumer_sections(false);
+        assert!(!hidden.source && !hidden.stick && !hidden.tuning);
+        let shown = consumer_sections(true);
+        assert!(shown.source && shown.stick && shown.tuning);
+    }
+
+    #[test]
+    fn speed_input_labels_follow_the_configured_axes() {
+        assert_eq!(trigger_axis_label("ABS_Z"), "LT");
+        assert_eq!(trigger_axis_label("ABS_RZ"), "RT");
+        assert_eq!(trigger_axis_button("ABS_Z"), "BTN_TL2");
+        assert_eq!(trigger_axis_button("ABS_RZ"), "BTN_TR2");
+    }
 
     #[test]
     fn popup_tabs_keep_the_popup_sections_in_order() {

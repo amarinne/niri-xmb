@@ -535,6 +535,7 @@ pub fn default_chord_layer() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::set_json_path;
 
     fn errors_for(model: Value) -> Vec<FieldError> {
         field_errors(&model)
@@ -551,6 +552,40 @@ mod tests {
         assert!(
             errors.iter().any(|error| error.path == "bars.0.output"
                 && error.message.contains("nonempty output name")),
+            "{errors:?}"
+        );
+    }
+
+    #[test]
+    fn trigger_axis_remap_is_valid_and_bad_names_flag_their_field() {
+        let mut model = serde_json::to_value(Config::default()).unwrap();
+        set_json_path(
+            &mut model,
+            "gamepad.navi.pointer.decel_axis",
+            json!("ABS_RZ"),
+        );
+        set_json_path(
+            &mut model,
+            "gamepad.navi.pointer.accel_axis",
+            json!("ABS_Z"),
+        );
+        assert!(
+            errors_for(model.clone()).is_empty(),
+            "{:?}",
+            errors_for(model)
+        );
+
+        set_json_path(
+            &mut model,
+            "gamepad.navi.pointer.decel_axis",
+            json!("ABS_X"),
+        );
+        let errors = errors_for(model);
+        assert!(
+            errors.iter().any(|error| {
+                error.path == "gamepad.navi.pointer.decel_axis"
+                    && error.message.contains("trigger axis")
+            }),
             "{errors:?}"
         );
     }
