@@ -1614,14 +1614,6 @@ fn default_navi_layers() -> BTreeMap<String, GamepadLayerConfig> {
 }
 
 impl GamepadConfig {
-    #[allow(dead_code)]
-    pub fn validate(&self) -> Result<()> {
-        if let Some(error) = self.validate_all().into_iter().next() {
-            anyhow::bail!("{error}");
-        }
-        Ok(())
-    }
-
     fn validate_all(&self) -> Vec<String> {
         let mut errors = Vec::new();
         let navi_has_input = self.navi.pointer.enabled
@@ -1708,14 +1700,6 @@ fn combo_codes(names: &[String], label: &str) -> Result<HashSet<u16>> {
 }
 
 impl GamepadNaviConfig {
-    #[allow(dead_code)]
-    fn validate(&self) -> Result<()> {
-        if let Some(error) = self.validate_all().into_iter().next() {
-            anyhow::bail!("{error}");
-        }
-        Ok(())
-    }
-
     fn validate_all(&self) -> Vec<String> {
         let mut errors = Vec::new();
         let pointer = &self.pointer;
