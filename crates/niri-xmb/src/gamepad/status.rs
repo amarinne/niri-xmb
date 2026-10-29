@@ -3,7 +3,8 @@
 use super::mode_from_u8;
 use super::navi::{is_hat_axis, is_trigger_axis, normalize_signed, normalize_unsigned};
 use crate::config::{GamepadMode, GamepadPreset};
-use crossbeam_channel::Receiver;
+use crate::wayland::WakeHandle;
+use crossbeam_channel::{Receiver, Sender};
 use evdev::{EventType, InputEvent};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
@@ -114,6 +115,26 @@ impl GamepadLive {
     }
 }
 
+/// Handles shared by the hotplug supervisor, the reader threads, and the
+/// status publisher.
+///
+/// Every field is already a cheap handle (an `Arc` or a channel sender), so a
+/// clone only bumps refcounts. Passing one struct keeps the thread entry
+/// points small instead of repeating the same eight arguments.
+#[derive(Clone)]
+pub(super) struct GamepadShared {
+    pub(super) stop: Arc<AtomicBool>,
+    pub(super) mode: Arc<AtomicU8>,
+    pub(super) preset: GamepadPreset,
+    pub(super) open_combo: bool,
+    pub(super) devices: Arc<AtomicUsize>,
+    pub(super) connected: Arc<Mutex<Vec<GamepadDeviceStatus>>>,
+    pub(super) live: Arc<Mutex<HashMap<String, GamepadLive>>>,
+    pub(super) discovery: Arc<Mutex<GamepadDiscoveryStatus>>,
+    pub(super) live_notify: Sender<()>,
+    pub(super) wake: WakeHandle,
+}
+
 /// Whether a live entry should be kept while its reader is still active.
 ///
 /// Live keys are the reader's display path (`by-id` when available, otherwise
@@ -168,23 +189,19 @@ pub fn gamepad_status_json(status: Option<&GamepadStatus>) -> serde_json::Value 
     })
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn build_status(
-    mode: &AtomicU8,
-    preset: GamepadPreset,
-    open_combo: bool,
-    devices: &AtomicUsize,
-    connected: &Mutex<Vec<GamepadDeviceStatus>>,
-    live: &Mutex<HashMap<String, GamepadLive>>,
-    discovery: &Mutex<GamepadDiscoveryStatus>,
-) -> GamepadStatus {
+pub(super) fn build_status(shared: &GamepadShared) -> GamepadStatus {
     GamepadStatus {
-        mode: mode_from_u8(mode.load(Ordering::Relaxed)),
-        preset,
-        open_combo,
-        devices: devices.load(Ordering::Relaxed),
-        connected: connected.lock().map(|d| d.clone()).unwrap_or_default(),
-        live: live
+        mode: mode_from_u8(shared.mode.load(Ordering::Relaxed)),
+        preset: shared.preset,
+        open_combo: shared.open_combo,
+        devices: shared.devices.load(Ordering::Relaxed),
+        connected: shared
+            .connected
+            .lock()
+            .map(|d| d.clone())
+            .unwrap_or_default(),
+        live: shared
+            .live
             .lock()
             .map(|live| {
                 let mut entries: Vec<GamepadDeviceLive> = live
@@ -199,7 +216,7 @@ pub(super) fn build_status(
                 entries
             })
             .unwrap_or_default(),
-        discovery: discovery.lock().ok().map(|d| d.clone()),
+        discovery: shared.discovery.lock().ok().map(|d| d.clone()),
     }
 }
 
@@ -208,22 +225,14 @@ pub(super) fn build_status(
 /// Blocks on the notify channel (never polls), coalesces bursts through a
 /// bounded(1) channel, and publishes at most once per 16 ms (~60 Hz), which
 /// matches the fastest rate a display can show anyway.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn gamepad_publisher_loop(
     hub: Arc<crate::subscribe::SubscriptionHub>,
     notify_rx: Receiver<()>,
-    stop: Arc<AtomicBool>,
-    mode: Arc<AtomicU8>,
-    preset: GamepadPreset,
-    open_combo: bool,
-    devices: Arc<AtomicUsize>,
-    connected: Arc<Mutex<Vec<GamepadDeviceStatus>>>,
-    live: Arc<Mutex<HashMap<String, GamepadLive>>>,
-    discovery: Arc<Mutex<GamepadDiscoveryStatus>>,
+    shared: GamepadShared,
 ) {
     let mut last_publish: Option<Instant> = None;
     loop {
-        if stop.load(Ordering::Relaxed) {
+        if shared.stop.load(Ordering::Relaxed) {
             return;
         }
         // Publish current state once at startup so a subscriber that joins
@@ -239,12 +248,10 @@ pub(super) fn gamepad_publisher_loop(
             }
         }
         while notify_rx.try_recv().is_ok() {}
-        if stop.load(Ordering::Relaxed) {
+        if shared.stop.load(Ordering::Relaxed) {
             return;
         }
-        let status = build_status(
-            &mode, preset, open_combo, &devices, &connected, &live, &discovery,
-        );
+        let status = build_status(&shared);
         hub.publish_gamepad(&gamepad_status_json(Some(&status)).to_string());
         last_publish = Some(Instant::now());
     }

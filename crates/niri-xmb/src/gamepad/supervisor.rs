@@ -10,8 +10,8 @@ use super::presets::{
     record_controller,
 };
 use super::status::{
-    GamepadDeviceStatus, GamepadDiscoveryError, GamepadDiscoveryStatus, GamepadLive, GamepadStatus,
-    build_status, gamepad_publisher_loop, live_session_is_active,
+    GamepadDeviceStatus, GamepadDiscoveryError, GamepadDiscoveryStatus, GamepadLive, GamepadShared,
+    GamepadStatus, build_status, gamepad_publisher_loop, live_session_is_active,
 };
 use super::xmb::{ComboTracker, HatTracker};
 use super::{mode_from_u8, mode_to_u8, toggle_mode};
@@ -47,15 +47,7 @@ const READER_RETRY_BACKOFF: Duration = Duration::from_secs(2);
 /// is drained by the daemon loop after it is woken.
 pub struct GamepadService {
     rx: Receiver<GamepadEvent>,
-    stop: Arc<AtomicBool>,
-    mode: Arc<AtomicU8>,
-    preset: GamepadPreset,
-    open_combo: bool,
-    devices: Arc<AtomicUsize>,
-    connected: Arc<Mutex<Vec<GamepadDeviceStatus>>>,
-    live: Arc<Mutex<HashMap<String, GamepadLive>>>,
-    live_notify: Sender<()>,
-    discovery: Arc<Mutex<GamepadDiscoveryStatus>>,
+    shared: GamepadShared,
     supervisor: Option<JoinHandle<()>>,
     publisher: Option<JoinHandle<()>>,
 }
@@ -118,35 +110,29 @@ impl GamepadService {
         }));
         let preset = config.preset;
         let open_combo = !combo_codes.is_empty();
-        let config = Arc::new(config.clone());
-        let combo_codes = Arc::new(combo_codes);
         // Bounded(1): readers only signal "live state changed"; extra
         // signals while one is pending add nothing.
         let (live_notify, notify_rx) = bounded::<()>(1);
+        let shared = GamepadShared {
+            stop,
+            mode,
+            preset,
+            open_combo,
+            devices,
+            connected,
+            live,
+            discovery,
+            live_notify: live_notify.clone(),
+            wake: wake.clone(),
+        };
+        let config = Arc::new(config.clone());
+        let combo_codes = Arc::new(combo_codes);
         let publisher = hub.and_then(|hub| {
             let notify_rx = notify_rx;
-            let stop = Arc::clone(&stop);
-            let mode = Arc::clone(&mode);
-            let devices = Arc::clone(&devices);
-            let connected = Arc::clone(&connected);
-            let live = Arc::clone(&live);
-            let discovery = Arc::clone(&discovery);
+            let shared = shared.clone();
             thread::Builder::new()
                 .name("niri-xmb-gamepad-publisher".into())
-                .spawn(move || {
-                    gamepad_publisher_loop(
-                        hub,
-                        notify_rx,
-                        stop,
-                        mode,
-                        preset,
-                        open_combo,
-                        devices,
-                        connected,
-                        live,
-                        discovery,
-                    )
-                })
+                .spawn(move || gamepad_publisher_loop(hub, notify_rx, shared))
                 .map_err(|error| {
                     tracing::error!(%error, "failed to start gamepad publisher; live stream disabled");
                 })
@@ -154,48 +140,15 @@ impl GamepadService {
         });
         let supervisor = {
             let tx = tx.clone();
-            let wake = wake.clone();
-            let stop = Arc::clone(&stop);
-            let config = Arc::clone(&config);
-            let combo_codes = Arc::clone(&combo_codes);
-            let navi = Arc::clone(&navi);
-            let mode = Arc::clone(&mode);
-            let devices = Arc::clone(&devices);
-            let connected = Arc::clone(&connected);
-            let live = Arc::clone(&live);
-            let live_notify = live_notify.clone();
-            let discovery = Arc::clone(&discovery);
+            let shared = shared.clone();
             thread::Builder::new()
                 .name("niri-xmb-gamepad-hotplug".into())
-                .spawn(move || {
-                    supervisor_loop(
-                        config,
-                        combo_codes,
-                        navi,
-                        mode,
-                        devices,
-                        connected,
-                        live,
-                        discovery,
-                        tx,
-                        wake,
-                        stop,
-                        live_notify,
-                    )
-                })
+                .spawn(move || supervisor_loop(config, combo_codes, navi, shared, tx))
         };
         match supervisor {
             Ok(handle) => Some(Self {
                 rx,
-                stop,
-                mode,
-                preset,
-                open_combo,
-                devices,
-                connected,
-                live,
-                live_notify,
-                discovery,
+                shared,
                 supervisor: Some(handle),
                 publisher,
             }),
@@ -211,20 +164,12 @@ impl GamepadService {
 
     /// Current game/navi mode.
     pub fn mode(&self) -> GamepadMode {
-        mode_from_u8(self.mode.load(Ordering::Relaxed))
+        mode_from_u8(self.shared.mode.load(Ordering::Relaxed))
     }
 
     /// Current mode, configured preset, combo availability, and reader count.
     pub fn status(&self) -> GamepadStatus {
-        build_status(
-            &self.mode,
-            self.preset,
-            self.open_combo,
-            &self.devices,
-            &self.connected,
-            &self.live,
-            &self.discovery,
-        )
+        build_status(&self.shared)
     }
 
     /// Next queued event, if any. Called by the daemon loop after a wake.
@@ -235,13 +180,13 @@ impl GamepadService {
 
 impl Drop for GamepadService {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
+        self.shared.stop.store(true, Ordering::Relaxed);
         // Wake the publisher so it sees `stop` instead of parking on recv.
-        let _ = self.live_notify.try_send(());
+        let _ = self.shared.live_notify.try_send(());
         if let Some(supervisor) = self.supervisor.take() {
             let _ = supervisor.join();
         }
-        let _ = self.live_notify.try_send(());
+        let _ = self.shared.live_notify.try_send(());
         if let Some(publisher) = self.publisher.take() {
             let _ = publisher.join();
         }
@@ -272,20 +217,12 @@ fn apply_mode_grab(device: &mut Device, mode: GamepadMode, grab_in_navi: bool, p
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn supervisor_loop(
     config: Arc<GamepadConfig>,
     combo_codes: Arc<HashSet<u16>>,
     navi: Arc<NaviRuntime>,
-    mode: Arc<AtomicU8>,
-    devices: Arc<AtomicUsize>,
-    connected: Arc<Mutex<Vec<GamepadDeviceStatus>>>,
-    live: Arc<Mutex<HashMap<String, GamepadLive>>>,
-    discovery: Arc<Mutex<GamepadDiscoveryStatus>>,
+    shared: GamepadShared,
     tx: Sender<GamepadEvent>,
-    wake: WakeHandle,
-    stop: Arc<AtomicBool>,
-    live_notify: Sender<()>,
 ) {
     let mut active: HashMap<NodeId, ActiveReader> = HashMap::new();
     let mut retry_at: HashMap<NodeId, Instant> = HashMap::new();
@@ -299,7 +236,7 @@ fn supervisor_loop(
         "gamepad hotplug watcher started"
     );
 
-    while !stop.load(Ordering::Relaxed) {
+    while !shared.stop.load(Ordering::Relaxed) {
         let snap = discover_snapshot(&config.devices);
         // debounce: only accept candidates present in previous cycle
         let accepted_count = snap.candidates.len();
@@ -322,7 +259,7 @@ fn supervisor_loop(
             desired_candidates.iter().map(|c| c.node.clone()).collect();
 
         // update diagnostics
-        if let Ok(mut d) = discovery.lock() {
+        if let Ok(mut d) = shared.discovery.lock() {
             d.mode = if config.devices.is_empty() {
                 "automatic".to_string()
             } else {
@@ -351,7 +288,7 @@ fn supervisor_loop(
             }
             if desired_set.contains(&node) {
                 retry_at.insert(node.clone(), Instant::now() + READER_RETRY_BACKOFF);
-                if let Ok(mut d) = discovery.lock() {
+                if let Ok(mut d) = shared.discovery.lock() {
                     d.errors.push(GamepadDiscoveryError {
                         kind: "reader_exited".to_string(),
                         path: node.path.display().to_string(),
@@ -390,17 +327,7 @@ fn supervisor_loop(
                 continue;
             }
             let path = cand.display_path.clone();
-            match start_reader(
-                &path,
-                &config,
-                &combo_codes,
-                &navi,
-                &mode,
-                &live,
-                &tx,
-                &wake,
-                &live_notify,
-            ) {
+            match start_reader(&path, &config, &combo_codes, &navi, &shared, &tx) {
                 Ok(Some(reader)) => {
                     active.insert(node.clone(), reader);
                     had_active = true;
@@ -421,7 +348,7 @@ fn supervisor_loop(
                             "cannot start gamepad reader; will retry"
                         );
                     }
-                    if let Ok(mut d) = discovery.lock() {
+                    if let Ok(mut d) = shared.discovery.lock() {
                         d.errors.push(GamepadDiscoveryError {
                             kind: "open_failed".to_string(),
                             path: path.display().to_string(),
@@ -437,8 +364,8 @@ fn supervisor_loop(
             }
         }
 
-        devices.store(active.len(), Ordering::Relaxed);
-        if let Ok(mut connected) = connected.lock() {
+        shared.devices.store(active.len(), Ordering::Relaxed);
+        if let Ok(mut connected) = shared.connected.lock() {
             let mut next: Vec<GamepadDeviceStatus> = active
                 .values()
                 .map(|reader| GamepadDeviceStatus {
@@ -452,10 +379,10 @@ fn supervisor_loop(
             next.sort_by(|a, b| a.path.cmp(&b.path));
             if *connected != next {
                 *connected = next;
-                let _ = live_notify.try_send(());
+                let _ = shared.live_notify.try_send(());
             }
         }
-        if let Ok(mut live) = live.lock() {
+        if let Ok(mut live) = shared.live.lock() {
             let reader_paths: Vec<String> = active
                 .values()
                 .map(|reader| reader.path.display().to_string())
@@ -467,15 +394,17 @@ fn supervisor_loop(
             && active.is_empty()
             && desired_candidates.is_empty()
             && navi.reset_on_disconnect
-            && mode_from_u8(mode.load(Ordering::Relaxed)) != GamepadMode::Game
+            && mode_from_u8(shared.mode.load(Ordering::Relaxed)) != GamepadMode::Game
         {
-            mode.store(mode_to_u8(GamepadMode::Game), Ordering::Relaxed);
+            shared
+                .mode
+                .store(mode_to_u8(GamepadMode::Game), Ordering::Relaxed);
             let _ = tx.try_send(GamepadEvent::ModeChanged(GamepadMode::Game));
             had_active = false;
         }
 
         let deadline = Instant::now() + HOTPLUG_POLL_INTERVAL;
-        while !stop.load(Ordering::Relaxed) && Instant::now() < deadline {
+        while !shared.stop.load(Ordering::Relaxed) && Instant::now() < deadline {
             thread::sleep(HOTPLUG_SLEEP_SLICE);
         }
     }
@@ -485,27 +414,23 @@ fn supervisor_loop(
         let _ = reader.handle.join();
         tracing::debug!(path = %node.path.display(), "gamepad reader stopped");
     }
-    devices.store(0, Ordering::Relaxed);
-    if let Ok(mut connected) = connected.lock() {
+    shared.devices.store(0, Ordering::Relaxed);
+    if let Ok(mut connected) = shared.connected.lock() {
         connected.clear();
     }
-    if let Ok(mut live) = live.lock() {
+    if let Ok(mut live) = shared.live.lock() {
         live.clear();
     }
     tracing::info!("gamepad hotplug watcher stopped");
 }
 
-#[allow(clippy::too_many_arguments)]
 fn start_reader(
     path: &Path,
     config: &GamepadConfig,
     combo_codes: &HashSet<u16>,
     navi: &NaviRuntime,
-    mode: &Arc<AtomicU8>,
-    live: &Arc<Mutex<HashMap<String, GamepadLive>>>,
+    shared: &GamepadShared,
     tx: &Sender<GamepadEvent>,
-    wake: &WakeHandle,
-    live_notify: &Sender<()>,
 ) -> Result<Option<ActiveReader>> {
     let device =
         Device::open(path).with_context(|| format!("cannot open gamepad {}", path.display()))?;
@@ -537,22 +462,19 @@ fn start_reader(
     let bindings = Arc::new(bindings);
     let combo_codes = combo_codes.clone();
     let navi = Arc::new(navi.clone());
-    let mode = Arc::clone(mode);
-    let live = Arc::clone(live);
+    let shared = shared.clone();
     let live_key = path.display().to_string();
     let reader_stop = Arc::new(AtomicBool::new(false));
     let thread_stop = Arc::clone(&reader_stop);
     let thread_path = path.to_path_buf();
     let tx = tx.clone();
-    let wake = wake.clone();
-    let live_notify = live_notify.clone();
     let handle = thread::Builder::new()
         .name("niri-xmb-gamepad".into())
         .spawn(move || {
-            if let Ok(mut live) = live.lock() {
+            if let Ok(mut live) = shared.live.lock() {
                 live.insert(live_key.clone(), GamepadLive::default());
             }
-            let _ = live_notify.try_send(());
+            let _ = shared.live_notify.try_send(());
             reader_loop(
                 thread_path,
                 device,
@@ -560,17 +482,14 @@ fn start_reader(
                 bindings,
                 combo_codes,
                 navi,
-                mode,
-                Arc::clone(&live),
-                tx,
-                wake,
+                &shared,
                 thread_stop,
-                live_notify.clone(),
+                tx,
             );
-            if let Ok(mut live) = live.lock() {
+            if let Ok(mut live) = shared.live.lock() {
                 live.remove(&live_key);
             }
-            let _ = live_notify.try_send(());
+            let _ = shared.live_notify.try_send(());
         })
         .context("failed to spawn gamepad reader")?;
     tracing::info!(
@@ -617,19 +536,16 @@ fn reader_loop(
     bindings: Arc<HashMap<u16, GamepadAction>>,
     combo_codes: HashSet<u16>,
     navi: Arc<NaviRuntime>,
-    mode: Arc<AtomicU8>,
-    live: Arc<Mutex<HashMap<String, GamepadLive>>>,
-    tx: Sender<GamepadEvent>,
-    wake: WakeHandle,
+    shared: &GamepadShared,
     stop: Arc<AtomicBool>,
-    live_notify: Sender<()>,
+    tx: Sender<GamepadEvent>,
 ) {
     let ranges = device_axis_ranges(&device);
     let live_key = path.display().to_string();
     let mut xmb_tracker = HatTracker::new(combo_codes);
     let mut navi_tracker = NaviTracker::new(Arc::clone(&navi), ranges.clone());
     let mut mode_combo = ComboTracker::new(navi.mode_toggle.clone());
-    let mut last_mode = mode_from_u8(mode.load(Ordering::Relaxed));
+    let mut last_mode = mode_from_u8(shared.mode.load(Ordering::Relaxed));
     apply_mode_grab(&mut device, last_mode, navi.grab_in_navi, &path);
     let mut full_logged = false;
 
@@ -638,17 +554,17 @@ fn reader_loop(
             break;
         }
 
-        let observed_mode = mode_from_u8(mode.load(Ordering::Relaxed));
+        let observed_mode = mode_from_u8(shared.mode.load(Ordering::Relaxed));
         if observed_mode != last_mode {
             apply_mode_grab(&mut device, observed_mode, navi.grab_in_navi, &path);
             let _ = navi_tracker.reset();
             last_mode = observed_mode;
-            if let Ok(mut live) = live.lock()
+            if let Ok(mut live) = shared.live.lock()
                 && let Some(state) = live.get_mut(&live_key)
             {
                 state.clear();
             }
-            let _ = live_notify.try_send(());
+            let _ = shared.live_notify.try_send(());
         }
 
         let timeout = if last_mode == GamepadMode::Navi {
@@ -668,7 +584,7 @@ fn reader_loop(
                         sent |= queued;
                     }
                     if sent {
-                        wake.wake();
+                        shared.wake.wake();
                     }
                 }
                 continue;
@@ -703,18 +619,18 @@ fn reader_loop(
         let mut live_changed = false;
         for raw_event in events {
             let event = normalize_event_for_preset(&raw_event, preset);
-            if let Ok(mut live) = live.lock()
+            if let Ok(mut live) = shared.live.lock()
                 && let Some(state) = live.get_mut(&live_key)
             {
                 live_changed |= state.record(&event, &ranges);
             }
             if event.event_type() == EventType::KEY && mode_combo.feed(event.code(), event.value())
             {
-                let next = toggle_mode(&mode);
+                let next = toggle_mode(&shared.mode);
                 apply_mode_grab(&mut device, next, navi.grab_in_navi, &path);
                 let _ = navi_tracker.reset();
                 last_mode = next;
-                if let Ok(mut live) = live.lock()
+                if let Ok(mut live) = shared.live.lock()
                     && let Some(state) = live.get_mut(&live_key)
                 {
                     state.clear();
@@ -759,10 +675,10 @@ fn reader_loop(
             }
         }
         if live_changed {
-            let _ = live_notify.try_send(());
+            let _ = shared.live_notify.try_send(());
         }
         if sent {
-            wake.wake();
+            shared.wake.wake();
         }
     }
     tracing::debug!(path = %path.display(), "gamepad reader stopped");
