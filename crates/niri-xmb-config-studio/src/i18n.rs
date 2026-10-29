@@ -1280,8 +1280,8 @@ mod tests {
     }
 
     #[test]
-    fn catalog_covers_field_paths_used_in_main_rs() {
-        let src = include_str!("main.rs");
+    fn catalog_covers_field_paths_used_in_studio_sources() {
+        let src = [include_str!("main.rs"), include_str!("model.rs")].concat();
         // Non-field paths that share a config prefix (maps, model indexing).
         const NON_FIELD: &[&str] = &[
             "gamepad.buttons",
