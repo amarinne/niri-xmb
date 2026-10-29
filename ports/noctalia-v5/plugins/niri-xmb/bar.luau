@@ -702,6 +702,12 @@ local function onDrop(payload, value, sceneX, sceneY)
         return
     end
 
+    if targetWindowId == sourceWindowId then
+        -- Released over the dragged window's own slot: the gesture is a
+        -- cancel. The daemon would reject it, which showed an error glyph.
+        return
+    end
+
     local previewed = applyOptimisticDrop(sourceWindowId, workspaceId, targetWindowId, fraction)
     local token = previewed and state.pendingDrop.token or nil
 
@@ -906,9 +912,12 @@ local function windowItem(window, iconSize, allowDrag, indicatorMode)
         props.onDragEnd = onSourceDrop
         props.tooltip = tostring(window.title or window.app_id or "")
         props.previewAncestor = 0
-        -- Let the animated insertion marker reserve the space while the
-        -- source ghost follows the pointer.
-        props.liftFromLayout = true
+        -- Keep the dimmed source in its slot while the ghost follows the
+        -- pointer. Lifting it out of layout removes its width in one frame
+        -- while the target marker takes 200 ms to grow back, so the strip
+        -- snaps left at drag start, a lone window's pill collapses, and the
+        -- pointer lands on a different pill than it started on.
+        props.liftFromLayout = false
         return ui.dragSource(props, children)
     end
     return ui.row(props, children)
