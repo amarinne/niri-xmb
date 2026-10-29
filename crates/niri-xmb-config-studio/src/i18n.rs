@@ -1281,7 +1281,38 @@ mod tests {
 
     #[test]
     fn catalog_covers_field_paths_used_in_studio_sources() {
-        let src = [include_str!("main.rs"), include_str!("model.rs")].concat();
+        // Scan every crate source file so a widget moved into its own module
+        // can never silently drop catalog coverage. Locale data is generated
+        // from the catalog and i18n.rs holds the catalog itself, so both are
+        // skipped.
+        fn rust_sources(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for entry in std::fs::read_dir(dir).expect("read studio src dir") {
+                let path = entry.expect("read studio src entry").path();
+                if path.is_dir() {
+                    if path.file_name().is_some_and(|name| name == "locales") {
+                        continue;
+                    }
+                    rust_sources(&path, out);
+                } else if path.extension().is_some_and(|ext| ext == "rs")
+                    && path.file_name().is_some_and(|name| name != "i18n.rs")
+                {
+                    out.push(path);
+                }
+            }
+        }
+        let src_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut paths = Vec::new();
+        rust_sources(&src_dir, &mut paths);
+        paths.sort();
+        assert!(
+            paths.len() > 1,
+            "expected several studio sources: {paths:?}"
+        );
+        let src = paths
+            .iter()
+            .map(|path| std::fs::read_to_string(path).expect("read studio source"))
+            .collect::<Vec<_>>()
+            .join("\n");
         // Non-field paths that share a config prefix (maps, model indexing).
         const NON_FIELD: &[&str] = &[
             "gamepad.buttons",
@@ -1296,6 +1327,8 @@ mod tests {
             "gamepad.mode",
             // A layer name from a patch test fixture, not a field.
             "gamepad.navi.layers.workspace",
+            // A validation-error path asserted by a validation test fixture.
+            "gamepad.navi.layers.x.hold_axes.0.axis",
         ];
         let mut missing = Vec::new();
         let mut i = 0;
