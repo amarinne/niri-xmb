@@ -96,6 +96,11 @@ pub static CATALOG: &[Entry] = &[
         "Use an analog stick to move the desktop pointer in navi mode."
     ),
     e!(
+        "gamepad.navi.pointer.source",
+        "Source",
+        "What drives pointer motion: automatic (legacy stick + pointer.move-* bindings), a stick, or the D-pad. An explicit source makes the daemon ignore the other input."
+    ),
+    e!(
         "gamepad.navi.pointer.stick",
         "Stick",
         "Which analog stick moves the pointer, left or right. The other stick can scroll."
@@ -132,6 +137,11 @@ pub static CATALOG: &[Entry] = &[
         "Enable scrolling via the analog scroll stick or scroll buttons in navi mode."
     ),
     e!(
+        "gamepad.navi.pointer.scroll_source",
+        "Source",
+        "What drives scrolling: automatic (legacy stick + pointer.scroll-* bindings), a stick, or the D-pad. An explicit source makes the daemon ignore the other input."
+    ),
+    e!(
         "gamepad.navi.pointer.scroll_invert_y",
         "Invert Y",
         "Invert scroll direction: push the stick up to scroll down, and vice versa."
@@ -150,6 +160,11 @@ pub static CATALOG: &[Entry] = &[
         "gamepad.navi.pointer.scroll_speed",
         "Full-stick speed",
         "Scroll rate in wheel steps per second at full stick deflection."
+    ),
+    e!(
+        "gamepad.navi.pointer.scroll_curve",
+        "Curve",
+        "Scroll response exponent applied after the deadzone. 1.0 is linear and preserves the legacy feel; higher keeps small tilts slower."
     ),
     // -- Trigger Lab ----------------------------------------------------------
     e!(
@@ -762,6 +777,21 @@ pub static CATALOG: &[Entry] = &[
         "Stick-driven pointer motion and scrolling in navi mode."
     ),
     e!(
+        "ui.card.scroll",
+        "Scroll Wheel",
+        "Stick or D-pad scrolling in navi mode, with its own deadzone, curve, speed, and trigger speed range."
+    ),
+    e!(
+        "ui.card.analog_response",
+        "Analog Response",
+        "Deadzones, transfer curves, live stick markers, the LT/RT speed meter, and the shared trigger graphs."
+    ),
+    e!(
+        "ui.card.trigger",
+        "Trigger",
+        "Shared LT/RT trigger shaping used by pointer and scroll speed modulation: presets, deadzone, curve, SOCD, and custom points."
+    ),
+    e!(
         "ui.card.bindings",
         "Bindings",
         "Button-to-action maps. XMB buttons apply while the popup is open; Navi base applies on the desktop."
@@ -921,6 +951,11 @@ pub static CATALOG: &[Entry] = &[
         "ui.action.add_binding",
         "Add binding",
         "Bind another standard button in this map. Only unbound buttons are offered."
+    ),
+    e!(
+        "ui.action.reset_consumer",
+        "Reset",
+        "Restore this consumer's deadzone, curve, speed, invert, and trigger speed fields to their defaults, keeping the chosen source and the trigger speed switch."
     ),
     e!(
         "ui.action.add_layer",
@@ -1318,6 +1353,8 @@ mod tests {
             "gamepad.buttons",
             "gamepad.navi.bindings",
             "gamepad.navi.layers",
+            "gamepad.navi.layers.",
+            "gamepad.navi.layers.workspace.bindings",
             "gamepad.navi.pointer",
             "gamepad.navi.pointer.trigger_points",
             "gamepad.navi.pointer.trigger_deadzone",

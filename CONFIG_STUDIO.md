@@ -28,9 +28,23 @@ entry appears as **niri-xmb Config**.
 
 ## Behavior
 
-- **Controller:** slim detected-controller status, the controller map with
-  hotspots, the selected-control inspector, and the XMB/Navi binding lists in
-  one card, then Device/Pointer and Layers.
+- **Controller:** one card pair. The left column holds the detected-controller
+  status, the controller map with hotspots, paddles, the selected-control
+  inspector, and a dedicated **Analog Response** panel below it (LT/RT speed
+  meter, pointer and scroll transfer graphs with live markers, shared trigger
+  graphs, and the point inspector). The right column holds the merged control
+  area: one Pointer group and one Scroll group, each with its own source,
+  stick, deadzone, curve, speed, invert, and trigger speed range, followed by
+  the shared Trigger group, context pills, and binding lists.
+- **Navi source:** `Pointer` and `Scroll Wheel` each choose one source:
+  `Automatic (legacy)`, `Left Stick`, `Right Stick`, or `D-pad`. An explicit
+  choice writes `gamepad.navi.pointer.source` / `scroll_source` so the daemon
+  never mixes the stick with stale D-pad binds. Choosing D-pad writes the four
+  move binds (scroll: up/down only); choosing a stick removes them. Overwriting
+  an unrelated action or removing binds from a layer asks for Replace/Remove
+  confirmation and the whole switch stays one undo step. Conflict banners
+  explain legacy `auto` mixes, leftover layer binds, shared sticks, and
+  partial D-pad maps without ever mutating the file on load.
 - Binding rows pick the button from a dropdown of standard gamepad codes
   (labeled A/Cross, LB/L1, and so on), filtered to buttons not already bound in
   that map. Open combo, mode toggle, and layer hold lists use the same picker,
@@ -39,8 +53,11 @@ entry appears as **niri-xmb Config**.
   following the inspector context) and draws a link from the control to the
   row. A layer context has no link because those bindings live in the Layers
   card.
-- **Trigger Lab:** Response (graphs, presets, point inspector) beside Tune
-  (pedals, speed multipliers, deadzone/curve/SOCD, pointer/scroll accel).
+- **Trigger Lab:** the graphs and point inspector live in the left Analog
+  Response panel; presets, pull deadzone, shape curve, speed SOCD, layer
+  threshold, and the point list stay editable in the right Trigger group. The
+  meter shows LT brake and RT gas pulls, their multipliers, and the net
+  multiplier for the selected consumer.
 - **Popup:** always-docked live preview beside the editor, panel, placements, behavior grouped into
   Input / Close when / Drop behavior, peek, animation, then theme (dropdown
   when several theme files exist, plus `+ New theme`), colors, geometry, and

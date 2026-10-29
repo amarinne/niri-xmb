@@ -230,6 +230,10 @@
       "description": "How fast the scroll speed multiplier eases toward its target, in milliseconds. Higher is smoother and laggier; 0 is instant.",
       "label": "Smoothing ms"
     },
+    "gamepad.navi.pointer.scroll_curve": {
+      "description": "Scroll response exponent applied after the deadzone. 1.0 is linear and preserves the legacy feel; higher keeps small tilts slower.",
+      "label": "Curve"
+    },
     "gamepad.navi.pointer.scroll_deadzone": {
       "description": "Stick tilt below this fraction (0–1) is ignored for scrolling, so a resting stick does not scroll. Higher needs a bigger push to start.",
       "label": "Scroll deadzone"
@@ -242,6 +246,10 @@
       "description": "Invert scroll direction: push the stick up to scroll down, and vice versa.",
       "label": "Invert Y"
     },
+    "gamepad.navi.pointer.scroll_source": {
+      "description": "What drives scrolling: automatic (legacy stick + pointer.scroll-* bindings), a stick, or the D-pad. An explicit source makes the daemon ignore the other input.",
+      "label": "Source"
+    },
     "gamepad.navi.pointer.scroll_speed": {
       "description": "Scroll rate in wheel steps per second at full stick deflection.",
       "label": "Full-stick speed"
@@ -249,6 +257,10 @@
     "gamepad.navi.pointer.scroll_stick": {
       "description": "Which analog stick scrolls, left or right. Pick the stick not used for pointer motion.",
       "label": "Scroll stick"
+    },
+    "gamepad.navi.pointer.source": {
+      "description": "What drives pointer motion: automatic (legacy stick + pointer.move-* bindings), a stick, or the D-pad. An explicit source makes the daemon ignore the other input.",
+      "label": "Source"
     },
     "gamepad.navi.pointer.speed": {
       "description": "Pointer speed in logical pixels per second at full stick deflection, before trigger speed modulation.",
@@ -594,6 +606,10 @@
       "description": "Remove this button from the list.",
       "label": "Remove"
     },
+    "ui.action.reset_consumer": {
+      "description": "Restore this consumer's deadzone, curve, speed, invert, and trigger speed fields to their defaults, keeping the chosen source and the trigger speed switch.",
+      "label": "Reset"
+    },
     "ui.action.reset_sim": {
       "description": "Reset the simulated trigger pedals to rest.",
       "label": "Reset"
@@ -641,6 +657,10 @@
     "ui.bindings.xmb": {
       "description": "Bindings used while the XMB popup is open: up/down/left/right/tab/back/confirm/close/open.",
       "label": "XMB buttons"
+    },
+    "ui.card.analog_response": {
+      "description": "Deadzones, transfer curves, live stick markers, the LT/RT speed meter, and the shared trigger graphs.",
+      "label": "Analog Response"
     },
     "ui.card.animation": {
       "description": "Popup animation durations and opening scale.",
@@ -706,9 +726,17 @@
       "description": "Trigger response graph: pull on the horizontal axis, shaped output on the vertical. Double-click to add a point, drag to move, right-click to delete.",
       "label": "Response"
     },
+    "ui.card.scroll": {
+      "description": "Stick or D-pad scrolling in navi mode, with its own deadzone, curve, speed, and trigger speed range.",
+      "label": "Scroll Wheel"
+    },
     "ui.card.theme": {
       "description": "External theme file merged over the built-in style.",
       "label": "Theme"
+    },
+    "ui.card.trigger": {
+      "description": "Shared LT/RT trigger shaping used by pointer and scroll speed modulation: presets, deadzone, curve, SOCD, and custom points.",
+      "label": "Trigger"
     },
     "ui.card.tune": {
       "description": "Trigger pedals simulation and numeric speed-accel settings.",

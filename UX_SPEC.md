@@ -128,6 +128,15 @@ moves between monitors. D-pad hats and `BTN_DPAD_*` events both resolve these
 layers. Navi actions call Niri directly, so workspace/output changes are
 immediate rather than deferred.
 
+Pointer and scroll each have one explicit source. `gamepad.navi.pointer.source`
+and `scroll_source` accept `auto`, `stick`, or `dpad`; omitting them means
+`auto`, which keeps the legacy additive behaviour where the configured stick
+and any held `pointer.move-*` / `pointer.scroll-*` bindings both contribute.
+`stick` makes the digital direction binds inert, and `dpad` parks the stick, so
+a stale D-pad bind can never keep moving the cursor after a stick is selected.
+The studio writes an explicit `stick`/`dpad` on every source change, while
+hand-written `auto` configs keep working exactly as before.
+
 Analog triggers modulate pointer and scroll speed around the configured baseline
 speed. LT is a precision/deceleration control and RT is a boost. Trigger depth is
 deadzoned and shaped, then combined multiplicatively with separate deceleration
@@ -141,6 +150,20 @@ hold_axes still see both raw triggers. The speed multiplier
 is smoothed, not the stick position, so trigger ADC noise does not step the
 pointer. Both triggers also participate in the monitor layer's hold_axes; layer
 actions take precedence when the D-pad is used.
+
+Scrolling follows the pointer's held-input model. The stick axis is
+deadzoned, shaped by `scroll_curve` (0.05–5.0; `1.0` is linear and preserves
+the legacy feel), clamped with any held digital scroll direction, then
+multiplied by `scroll_speed` and the `scroll_accel` LT/RT multiplier. Held
+D-pad scroll directions integrate every tick like stick motion, while the
+press still credits one step so a quick tap matches the old behaviour.
+Release removes the direction, the next tick contributes zero, and the
+existing 0.01-step remainder threshold still emits a pending partial step.
+`scroll_enabled` and `scroll_invert_y` keep their existing meanings. Configs
+that already bound scroll to the D-pad keep their one-step tap, but holding the
+direction now scrolls continuously instead of stopping after one step; that is
+the intended parity change, and `scroll_source = "stick"` opts a consumer out
+of digital input entirely.
 
 While the manual XMB is open, the existing `gamepad.buttons` mapping owns the
 face/D-pad context; navi pointer motion remains available but pointer clicks and

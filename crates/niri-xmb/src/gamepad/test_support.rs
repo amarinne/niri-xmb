@@ -50,7 +50,10 @@ pub(super) fn combo_tracker(codes: &[KeyCode]) -> HatTracker {
 }
 
 pub(super) fn navi_tracker() -> NaviTracker {
-    let config = GamepadConfig::default();
+    navi_tracker_from(GamepadConfig::default())
+}
+
+pub(super) fn navi_tracker_from(config: GamepadConfig) -> NaviTracker {
     NaviTracker::new(
         Arc::new(NaviRuntime::from_config(&config).unwrap()),
         HashMap::new(),
