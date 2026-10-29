@@ -1,5 +1,6 @@
 //! Generic field editors, form rows and their layout helpers for the studio.
 
+use crate::bindings::{BUTTONS, button_menu};
 use crate::i18n;
 use crate::model::{
     LengthUnit, format_f64_editor_value, format_length_value, get_path, get_path_mut,
@@ -7,10 +8,7 @@ use crate::model::{
     parse_number_value, parse_signed_value, parse_unsigned_value, set_json_path,
     toggle_length_value,
 };
-use crate::{
-    BORDER, BUTTONS, CARD, ERROR, StudioApp, TEXT_MUTED, WARN, button_menu, color_to_hex,
-    style_color,
-};
+use crate::{BORDER, CARD, ERROR, StudioApp, TEXT_MUTED, WARN, color_to_hex, style_color};
 use eframe::egui;
 use egui::{Align2, ComboBox, FontId, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
 use niri_xmb::config::ConfigLengthKind;
