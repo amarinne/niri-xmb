@@ -58,6 +58,9 @@ const TEXT_DIM: Color32 = Color32::from_rgb(100, 109, 124);
 const OK: Color32 = Color32::from_rgb(118, 196, 146);
 const WARN: Color32 = Color32::from_rgb(230, 170, 70);
 const ERROR: Color32 = Color32::from_rgb(232, 112, 112);
+const WIDGET_INACTIVE_BG: Color32 = Color32::from_rgb(32, 37, 45);
+const WIDGET_HOVERED_BG: Color32 = Color32::from_rgb(42, 49, 60);
+const WIDGET_ACTIVE_BG: Color32 = Color32::from_rgb(46, 56, 72);
 
 // Keep the common snappy setup easy to reach. Paired text editors still
 // accept every value permitted by the daemon validator.
@@ -184,22 +187,6 @@ const BUTTONS: &[(&str, &str)] = &[
     ("BTN_TRIGGER_HAPPY4", "Paddle 4"),
 ];
 
-const COLOR_FIELDS: &[(&str, &str)] = &[
-    ("style.background", "Background"),
-    ("style.background_end", "Background end"),
-    ("style.surface", "Surface"),
-    ("style.surface_hover", "Surface hover"),
-    ("style.border", "Border"),
-    ("style.border_soft", "Soft border"),
-    ("style.accent", "Accent"),
-    ("style.selection_border", "Selection"),
-    ("style.text", "Text"),
-    ("style.muted", "Muted"),
-    ("style.urgent", "Urgent"),
-    ("style.shadow", "Shadow"),
-    ("style.floating_backing", "Floating backing"),
-];
-
 const GEOMETRY_FIELDS: &[(&str, &str, f64, f64, f64)] = &[
     ("style.panel_radius", "Panel radius", 0.0, 64.0, 0.5),
     ("style.radius", "Small radius", 0.0, 64.0, 0.5),
@@ -241,11 +228,13 @@ enum HotspotShape {
 
 use live::{GamepadLiveView, LiveState, axes_list, spawn_live};
 use model::{
-    Patch, array_len, binding_path, compute_patch, default_niri_xmb, ensure_object_path,
-    expand_path, get_path, load_config, map_len, remove_map_key, restart, set_json_path,
-    set_map_value, validate_patch,
+    COLOR_FIELDS, Patch, array_len, binding_path, compute_patch, default_niri_xmb, defaults,
+    ensure_object_path, expand_home, get_path, load_config, map_len, remove_map_key, restart,
+    set_json_path, set_map_value, validate_patch,
 };
-use widgets::{field_label, field_row_path, input_width, numeric_slider_f32, section_card};
+use widgets::{
+    NumericSpec, field_label, field_row_path, input_width, numeric_slider, section_card,
+};
 
 struct Hotspot {
     control: &'static str,
@@ -3415,183 +3404,121 @@ impl StudioApp {
 
     fn device_fields(&mut self, ui: &mut Ui) {
         self.show_exact_field_error(ui, "gamepad");
-        if ui.available_width() >= 480.0 {
+        let wide = ui.available_width() >= 480.0;
+        if wide {
             ui.columns(2, |cols| {
-                self.bool_field(&mut cols[0], "gamepad.enabled", "Enabled");
-                self.combo_field(
-                    &mut cols[0],
-                    "gamepad.preset",
-                    "Preset",
-                    &["none", "auto", "xbox", "ds4"],
-                );
-                self.list_field(&mut cols[0], "gamepad.devices", "Devices");
-                self.button_list_field(&mut cols[0], "gamepad.open_combo", "Open combo");
-
-                self.combo_field(
-                    &mut cols[1],
-                    "gamepad.mode.default",
-                    "Default mode",
-                    &["game", "navi"],
-                );
-                self.button_list_field(&mut cols[1], "gamepad.mode.toggle", "Mode toggle");
-                self.bool_field(&mut cols[1], "gamepad.mode.grab_in_navi", "Grab in navi");
-                self.bool_field(
-                    &mut cols[1],
-                    "gamepad.mode.reset_on_disconnect",
-                    "Reset on disconnect",
-                );
+                self.device_input(&mut cols[0]);
+                self.device_mode(&mut cols[1]);
             });
         } else {
-            self.bool_field(ui, "gamepad.enabled", "Enabled");
-            self.combo_field(
-                ui,
-                "gamepad.preset",
-                "Preset",
-                &["none", "auto", "xbox", "ds4"],
-            );
-            self.list_field(ui, "gamepad.devices", "Devices");
-            self.button_list_field(ui, "gamepad.open_combo", "Open combo");
-            self.combo_field(
-                ui,
-                "gamepad.mode.default",
-                "Default mode",
-                &["game", "navi"],
-            );
-            self.button_list_field(ui, "gamepad.mode.toggle", "Mode toggle");
-            self.bool_field(ui, "gamepad.mode.grab_in_navi", "Grab in navi");
-            self.bool_field(
-                ui,
-                "gamepad.mode.reset_on_disconnect",
-                "Reset on disconnect",
-            );
+            self.device_input(ui);
+            self.device_mode(ui);
         }
     }
 
+    fn device_input(&mut self, ui: &mut Ui) {
+        self.bool_field(ui, "gamepad.enabled", "Enabled");
+        self.combo_field(
+            ui,
+            "gamepad.preset",
+            "Preset",
+            &["none", "auto", "xbox", "ds4"],
+        );
+        self.list_field(ui, "gamepad.devices", "Devices");
+        self.button_list_field(ui, "gamepad.open_combo", "Open combo");
+    }
+
+    fn device_mode(&mut self, ui: &mut Ui) {
+        self.combo_field(
+            ui,
+            "gamepad.mode.default",
+            "Default mode",
+            &["game", "navi"],
+        );
+        self.button_list_field(ui, "gamepad.mode.toggle", "Mode toggle");
+        self.bool_field(ui, "gamepad.mode.grab_in_navi", "Grab in navi");
+        self.bool_field(
+            ui,
+            "gamepad.mode.reset_on_disconnect",
+            "Reset on disconnect",
+        );
+    }
+
     fn pointer_fields(&mut self, ui: &mut Ui) {
-        if ui.available_width() >= 480.0 {
+        let wide = ui.available_width() >= 480.0;
+        if wide {
+            // The headings only exist in the two-column layout; the narrow
+            // stack relies on the Scroll-prefixed labels below.
             ui.columns(2, |cols| {
                 mini_heading(&mut cols[0], "Motion");
-                self.bool_field(&mut cols[0], "gamepad.navi.pointer.enabled", "Enabled");
-                self.combo_field(
-                    &mut cols[0],
-                    "gamepad.navi.pointer.stick",
-                    "Stick",
-                    &["left", "right"],
-                );
-                self.f32_field(
-                    &mut cols[0],
-                    "gamepad.navi.pointer.deadzone",
-                    "Deadzone",
-                    0.0,
-                    1.0,
-                    0.005,
-                );
-                self.f32_field(
-                    &mut cols[0],
-                    "gamepad.navi.pointer.curve",
-                    "Curve",
-                    0.25,
-                    3.0,
-                    0.05,
-                );
-                self.f32_field(
-                    &mut cols[0],
-                    "gamepad.navi.pointer.speed",
-                    "Speed",
-                    0.0,
-                    2400.0,
-                    10.0,
-                );
-                self.f32_field(
-                    &mut cols[0],
-                    "gamepad.navi.pointer.max_step",
-                    "Max step",
-                    1.0,
-                    96.0,
-                    1.0,
-                );
-                self.bool_field(&mut cols[0], "gamepad.navi.pointer.invert_y", "Invert Y");
-
+                self.pointer_motion(&mut cols[0]);
                 mini_heading(&mut cols[1], "Scroll");
-                self.combo_field(
-                    &mut cols[1],
-                    "gamepad.navi.pointer.scroll_stick",
-                    "Stick",
-                    &["left", "right"],
-                );
-                self.f32_field(
-                    &mut cols[1],
-                    "gamepad.navi.pointer.scroll_deadzone",
-                    "Deadzone",
-                    0.0,
-                    1.0,
-                    0.005,
-                );
-                self.f32_field(
-                    &mut cols[1],
-                    "gamepad.navi.pointer.scroll_speed",
-                    "Full-stick speed",
-                    0.0,
-                    30.0,
-                    1.0,
-                );
+                self.pointer_scroll(&mut cols[1]);
             });
         } else {
-            self.bool_field(ui, "gamepad.navi.pointer.enabled", "Enabled");
-            self.combo_field(
-                ui,
-                "gamepad.navi.pointer.stick",
-                "Stick",
-                &["left", "right"],
-            );
-            self.f32_field(
-                ui,
-                "gamepad.navi.pointer.deadzone",
-                "Deadzone",
-                0.0,
-                1.0,
-                0.005,
-            );
-            self.f32_field(ui, "gamepad.navi.pointer.curve", "Curve", 0.25, 3.0, 0.05);
-            self.f32_field(ui, "gamepad.navi.pointer.speed", "Speed", 0.0, 2400.0, 10.0);
-            self.f32_field(
-                ui,
-                "gamepad.navi.pointer.max_step",
-                "Max step",
-                1.0,
-                96.0,
-                1.0,
-            );
-            self.bool_field(ui, "gamepad.navi.pointer.invert_y", "Invert Y");
-            self.combo_field(
-                ui,
-                "gamepad.navi.pointer.scroll_stick",
-                "Scroll stick",
-                &["left", "right"],
-            );
-            self.f32_field(
-                ui,
-                "gamepad.navi.pointer.scroll_deadzone",
-                "Scroll deadzone",
-                0.0,
-                1.0,
-                0.005,
-            );
-            self.f32_field(
-                ui,
-                "gamepad.navi.pointer.scroll_speed",
-                "Full-stick speed",
-                0.0,
-                30.0,
-                1.0,
-            );
+            self.pointer_motion(ui);
+            self.pointer_scroll(ui);
         }
+    }
+
+    fn pointer_motion(&mut self, ui: &mut Ui) {
+        self.bool_field(ui, "gamepad.navi.pointer.enabled", "Enabled");
+        self.combo_field(
+            ui,
+            "gamepad.navi.pointer.stick",
+            "Stick",
+            &["left", "right"],
+        );
+        self.f32_field(
+            ui,
+            "gamepad.navi.pointer.deadzone",
+            "Deadzone",
+            0.0,
+            1.0,
+            0.005,
+        );
+        self.f32_field(ui, "gamepad.navi.pointer.curve", "Curve", 0.25, 3.0, 0.05);
+        self.f32_field(ui, "gamepad.navi.pointer.speed", "Speed", 0.0, 2400.0, 10.0);
+        self.f32_field(
+            ui,
+            "gamepad.navi.pointer.max_step",
+            "Max step",
+            1.0,
+            96.0,
+            1.0,
+        );
+        self.bool_field(ui, "gamepad.navi.pointer.invert_y", "Invert Y");
+    }
+
+    fn pointer_scroll(&mut self, ui: &mut Ui) {
+        self.combo_field(
+            ui,
+            "gamepad.navi.pointer.scroll_stick",
+            "Scroll stick",
+            &["left", "right"],
+        );
+        self.f32_field(
+            ui,
+            "gamepad.navi.pointer.scroll_deadzone",
+            "Scroll deadzone",
+            0.0,
+            1.0,
+            0.005,
+        );
+        self.f32_field(
+            ui,
+            "gamepad.navi.pointer.scroll_speed",
+            "Full-stick speed",
+            0.0,
+            30.0,
+            1.0,
+        );
     }
 
     fn trigger_points_error(&self) -> Option<String> {
         let deadzone = get_path(&self.model, "gamepad.navi.pointer.trigger_deadzone")
             .and_then(Value::as_f64)
-            .unwrap_or(0.08) as f32;
+            .unwrap_or_else(defaults::trigger_deadzone) as f32;
         let points = self.trigger_points();
         if points.len() > 5 {
             return Some("At most five points".to_string());
@@ -3670,10 +3597,10 @@ impl StudioApp {
         }
         let deadzone = get_path(&self.model, "gamepad.navi.pointer.trigger_deadzone")
             .and_then(Value::as_f64)
-            .unwrap_or(0.08) as f32;
+            .unwrap_or_else(defaults::trigger_deadzone) as f32;
         let curve = get_path(&self.model, "gamepad.navi.pointer.trigger_curve")
             .and_then(Value::as_f64)
-            .unwrap_or(1.35) as f32;
+            .unwrap_or_else(defaults::trigger_curve) as f32;
         let Some(pull) = [0.50_f32, 0.60, 0.40, 0.70, 0.30, 0.80]
             .into_iter()
             .find(|pull| {
@@ -3702,12 +3629,12 @@ impl StudioApp {
             .min(0.9);
         let mut value = get_path(&self.model, "gamepad.navi.pointer.trigger_deadzone")
             .and_then(Value::as_f64)
-            .unwrap_or(0.08);
+            .unwrap_or_else(defaults::trigger_deadzone);
         let changed = field_row_path(
             ui,
             Some("gamepad.navi.pointer.trigger_deadzone"),
             "Pull deadzone",
-            |ui| numeric_slider_f32(ui, &mut value, 0.0, max as f64, 0.005, ""),
+            |ui| numeric_slider(ui, &mut value, NumericSpec::new(0.0, max as f64, 0.005, "")),
         );
         if changed {
             set_json_path(
@@ -3791,10 +3718,11 @@ impl StudioApp {
             if ui.small_button("Convert curve").clicked() {
                 let deadzone = get_path(&self.model, "gamepad.navi.pointer.trigger_deadzone")
                     .and_then(Value::as_f64)
-                    .unwrap_or(0.08) as f32;
+                    .unwrap_or_else(defaults::trigger_deadzone)
+                    as f32;
                 let curve = get_path(&self.model, "gamepad.navi.pointer.trigger_curve")
                     .and_then(Value::as_f64)
-                    .unwrap_or(1.35) as f32;
+                    .unwrap_or_else(defaults::trigger_curve) as f32;
                 let points = [0.25_f32, 0.50, 0.75]
                     .into_iter()
                     .map(|pull| CurvePoint {
@@ -3820,37 +3748,39 @@ impl StudioApp {
         let point = points[index];
         let deadzone = get_path(&self.model, "gamepad.navi.pointer.trigger_deadzone")
             .and_then(Value::as_f64)
-            .unwrap_or(0.08) as f32;
+            .unwrap_or_else(defaults::trigger_deadzone) as f32;
         let curve = get_path(&self.model, "gamepad.navi.pointer.trigger_curve")
             .and_then(Value::as_f64)
-            .unwrap_or(1.35) as f32;
+            .unwrap_or_else(defaults::trigger_curve) as f32;
         let shape = trigger_shape(point.pull, deadzone, curve, &points);
         let pointer_floor = get_path(&self.model, "gamepad.navi.pointer.accel.decel_floor")
             .and_then(Value::as_f64)
-            .unwrap_or(0.3) as f32;
+            .unwrap_or_else(|| f64::from(defaults::pointer_accel().decel_floor))
+            as f32;
         let pointer_cap = get_path(&self.model, "gamepad.navi.pointer.accel.boost_cap")
             .and_then(Value::as_f64)
-            .unwrap_or(2.5) as f32;
+            .unwrap_or_else(|| f64::from(defaults::pointer_accel().boost_cap))
+            as f32;
         let scroll_floor = get_path(&self.model, "gamepad.navi.pointer.scroll_accel.decel_floor")
             .and_then(Value::as_f64)
-            .unwrap_or(0.35) as f32;
+            .unwrap_or_else(|| f64::from(defaults::scroll_accel().decel_floor))
+            as f32;
         let scroll_cap = get_path(&self.model, "gamepad.navi.pointer.scroll_accel.boost_cap")
             .and_then(Value::as_f64)
-            .unwrap_or(3.0) as f32;
+            .unwrap_or_else(|| f64::from(defaults::scroll_accel().boost_cap))
+            as f32;
         ui.separator();
         ui.horizontal(|ui| {
             ui.label(RichText::new(format!("Point {}", index + 1)).strong());
             let mut pull = point.pull as f64;
             let mut output = point.output as f64;
-            let pull_changed = numeric_slider_f32(
+            let pull_changed = numeric_slider(
                 ui,
                 &mut pull,
-                (deadzone + 0.001) as f64,
-                0.999,
-                0.005,
-                " pull",
+                NumericSpec::new((deadzone + 0.001) as f64, 0.999, 0.005, " pull"),
             );
-            let output_changed = numeric_slider_f32(ui, &mut output, 0.0, 1.0, 0.005, " shape");
+            let output_changed =
+                numeric_slider(ui, &mut output, NumericSpec::new(0.0, 1.0, 0.005, " shape"));
             if ui.small_button("Delete point").clicked() {
                 let mut next = points.clone();
                 next.remove(index);
@@ -3947,10 +3877,12 @@ impl StudioApp {
         ui.add_space(6.0);
         let pointer_cap = get_path(&self.model, "gamepad.navi.pointer.accel.boost_cap")
             .and_then(Value::as_f64)
-            .unwrap_or(2.5) as f32;
+            .unwrap_or_else(|| f64::from(defaults::pointer_accel().boost_cap))
+            as f32;
         let scroll_cap = get_path(&self.model, "gamepad.navi.pointer.scroll_accel.boost_cap")
             .and_then(Value::as_f64)
-            .unwrap_or(3.0) as f32;
+            .unwrap_or_else(|| f64::from(defaults::scroll_accel().boost_cap))
+            as f32;
         let shared_y_max = (pointer_cap.max(scroll_cap) * 1.15).max(1.5);
         if ui.available_width() >= 480.0 {
             ui.columns(2, |cols| {
@@ -3995,20 +3927,22 @@ impl StudioApp {
         let pointer = "gamepad.navi.pointer";
         let deadzone = get_path(&self.model, &format!("{pointer}.trigger_deadzone"))
             .and_then(Value::as_f64)
-            .unwrap_or(0.08) as f32;
+            .unwrap_or_else(defaults::trigger_deadzone) as f32;
         let deadzone = deadzone.clamp(0.0, 0.9);
         let curve = get_path(&self.model, &format!("{pointer}.trigger_curve"))
             .and_then(Value::as_f64)
-            .unwrap_or(1.35) as f32;
+            .unwrap_or_else(defaults::trigger_curve) as f32;
         let curve = curve.clamp(0.05, 5.0);
         let points = self.trigger_points();
         let decel_floor = get_path(&self.model, &format!("{accel_path}.decel_floor"))
             .and_then(Value::as_f64)
-            .unwrap_or(0.3) as f32;
+            .unwrap_or_else(|| f64::from(defaults::pointer_accel().decel_floor))
+            as f32;
         let decel_floor = decel_floor.clamp(0.01, 1.0);
         let boost_cap = get_path(&self.model, &format!("{accel_path}.boost_cap"))
             .and_then(Value::as_f64)
-            .unwrap_or(2.5) as f32;
+            .unwrap_or_else(|| f64::from(defaults::pointer_accel().boost_cap))
+            as f32;
         let boost_cap = boost_cap.clamp(1.0, 10.0);
         let enabled = get_path(&self.model, &format!("{accel_path}.enabled"))
             .and_then(Value::as_bool)
@@ -4455,37 +4389,7 @@ impl StudioApp {
         let pointer = "gamepad.navi.pointer";
         if ui.available_width() >= 660.0 {
             ui.columns(3, |cols| {
-                mini_heading(&mut cols[0], "Response shape & trigger conflict");
-                self.trigger_deadzone_field(&mut cols[0]);
-                self.f32_field(
-                    &mut cols[0],
-                    &format!("{pointer}.trigger_curve"),
-                    "Response curve",
-                    0.25,
-                    3.0,
-                    0.05,
-                );
-                self.combo_field(
-                    &mut cols[0],
-                    &format!("{pointer}.speed_socd"),
-                    "When LT + RT are held",
-                    &[
-                        "last",
-                        "first",
-                        "cancel",
-                        "multiply",
-                        "prio_decel",
-                        "prio_accel",
-                    ],
-                );
-                self.f32_field(
-                    &mut cols[0],
-                    &format!("{pointer}.trigger_threshold"),
-                    "Layer shift threshold (not speed)",
-                    0.0,
-                    1.0,
-                    0.01,
-                );
+                self.response_shape_fields(&mut cols[0]);
                 self.accel_settings_group(
                     &mut cols[1],
                     &format!("{pointer}.accel"),
@@ -4498,42 +4402,47 @@ impl StudioApp {
                 );
             });
         } else {
-            mini_heading(ui, "Response shape & trigger conflict");
-            self.trigger_deadzone_field(ui);
-            self.f32_field(
-                ui,
-                &format!("{pointer}.trigger_curve"),
-                "Response curve",
-                0.25,
-                3.0,
-                0.05,
-            );
-            self.combo_field(
-                ui,
-                &format!("{pointer}.speed_socd"),
-                "When LT + RT are held",
-                &[
-                    "last",
-                    "first",
-                    "cancel",
-                    "multiply",
-                    "prio_decel",
-                    "prio_accel",
-                ],
-            );
-            self.f32_field(
-                ui,
-                &format!("{pointer}.trigger_threshold"),
-                "Layer shift threshold (not speed)",
-                0.0,
-                1.0,
-                0.01,
-            );
+            self.response_shape_fields(ui);
             ui.add_space(4.0);
             self.accel_settings_group(ui, &format!("{pointer}.accel"), "Pointer speed range");
             ui.add_space(4.0);
             self.accel_settings_group(ui, &format!("{pointer}.scroll_accel"), "Scroll speed range");
         }
+    }
+
+    fn response_shape_fields(&mut self, ui: &mut Ui) {
+        let pointer = "gamepad.navi.pointer";
+        mini_heading(ui, "Response shape & trigger conflict");
+        self.trigger_deadzone_field(ui);
+        self.f32_field(
+            ui,
+            &format!("{pointer}.trigger_curve"),
+            "Response curve",
+            0.25,
+            3.0,
+            0.05,
+        );
+        self.combo_field(
+            ui,
+            &format!("{pointer}.speed_socd"),
+            "When LT + RT are held",
+            &[
+                "last",
+                "first",
+                "cancel",
+                "multiply",
+                "prio_decel",
+                "prio_accel",
+            ],
+        );
+        self.f32_field(
+            ui,
+            &format!("{pointer}.trigger_threshold"),
+            "Layer shift threshold (not speed)",
+            0.0,
+            1.0,
+            0.01,
+        );
     }
 
     fn behavior_fields(&mut self, ui: &mut Ui) {
@@ -4675,247 +4584,177 @@ impl StudioApp {
         let combined = self.model["popup"]["outputs"]
             .as_str()
             .is_some_and(|outputs| outputs == "combined");
-        if ui.available_width() >= 480.0 {
+        let wide = ui.available_width() >= 480.0;
+        if wide {
             ui.columns(2, |cols| {
                 mini_heading(&mut cols[0], "Panel surface");
-                self.segmented_field(
-                    &mut cols[0],
-                    "popup.outputs",
-                    "Outputs",
-                    &["focused", "all", "combined"],
-                );
-                self.segmented_field(
-                    &mut cols[0],
-                    "popup.surface_mode",
-                    "Surface",
-                    &["fixed", "follow_active", "mirror"],
-                );
-                self.segmented_field(
-                    &mut cols[0],
-                    "popup.position",
-                    "Position",
-                    &["cursor", "fixed", "center", "anchored"],
-                );
-                self.length_field(&mut cols[0], "popup.width", "Panel width");
-                self.length_field(&mut cols[0], "popup.height", "Height");
-                self.slider_u64_field(
-                    &mut cols[0],
-                    "popup.follow_delay_ms",
-                    "Follow delay",
-                    TIMING_SLIDER_MIN_MS,
-                    TIMING_SLIDER_MAX_MS,
-                    TIMING_SLIDER_STEP_MS,
-                    " ms",
-                );
+                self.panel_surface(&mut cols[0]);
+                self.panel_timing(&mut cols[0]);
                 mini_heading(&mut cols[1], "Placement and canvas");
-                self.length_field(&mut cols[1], "popup.fixed_x", "Fixed X");
-                self.length_field(&mut cols[1], "popup.fixed_y", "Fixed Y");
-                cols[1].label(
-                    RichText::new(if combined {
-                        "Combined output canvas"
-                    } else {
-                        "Combined output canvas (inactive for focused/all)"
-                    })
-                    .size(10.0)
-                    .color(TEXT_DIM),
-                );
-                cols[1].add_enabled_ui(combined, |ui| {
-                    self.length_field(ui, "popup.canvas_width", "Canvas width");
-                    self.length_field(ui, "popup.canvas_height", "Canvas height");
-                });
-                self.bool_field(&mut cols[1], "popup.show_labels", "Labels");
-                self.bool_field(&mut cols[1], "popup.show_titles", "Titles");
+                self.panel_placement(&mut cols[1], combined);
+                self.panel_labels(&mut cols[1]);
             });
         } else {
-            self.segmented_field(
-                ui,
-                "popup.outputs",
-                "Outputs",
-                &["focused", "all", "combined"],
-            );
-            self.segmented_field(
-                ui,
-                "popup.surface_mode",
-                "Surface",
-                &["fixed", "follow_active", "mirror"],
-            );
-            self.segmented_field(
-                ui,
-                "popup.position",
-                "Position",
-                &["cursor", "fixed", "center", "anchored"],
-            );
-            self.length_field(ui, "popup.width", "Panel width");
-            self.length_field(ui, "popup.height", "Height");
-            self.length_field(ui, "popup.fixed_x", "Fixed X");
-            self.length_field(ui, "popup.fixed_y", "Fixed Y");
-            ui.label(
-                RichText::new(if combined {
-                    "Combined output canvas"
-                } else {
-                    "Combined output canvas (inactive for focused/all)"
-                })
-                .size(10.0)
-                .color(TEXT_DIM),
-            );
-            ui.add_enabled_ui(combined, |ui| {
-                self.length_field(ui, "popup.canvas_width", "Canvas width");
-                self.length_field(ui, "popup.canvas_height", "Canvas height");
-            });
-            self.slider_u64_field(
-                ui,
-                "popup.follow_delay_ms",
-                "Follow delay",
-                TIMING_SLIDER_MIN_MS,
-                TIMING_SLIDER_MAX_MS,
-                TIMING_SLIDER_STEP_MS,
-                " ms",
-            );
-            self.bool_field(ui, "popup.show_labels", "Labels");
-            self.bool_field(ui, "popup.show_titles", "Titles");
+            self.panel_surface(ui);
+            self.panel_placement(ui, combined);
+            self.panel_timing(ui);
+            self.panel_labels(ui);
         }
+    }
+
+    fn panel_surface(&mut self, ui: &mut Ui) {
+        self.segmented_field(
+            ui,
+            "popup.outputs",
+            "Outputs",
+            &["focused", "all", "combined"],
+        );
+        self.segmented_field(
+            ui,
+            "popup.surface_mode",
+            "Surface",
+            &["fixed", "follow_active", "mirror"],
+        );
+        self.segmented_field(
+            ui,
+            "popup.position",
+            "Position",
+            &["cursor", "fixed", "center", "anchored"],
+        );
+        self.length_field(ui, "popup.width", "Panel width");
+        self.length_field(ui, "popup.height", "Height");
+    }
+
+    fn panel_timing(&mut self, ui: &mut Ui) {
+        self.slider_u64_field(
+            ui,
+            "popup.follow_delay_ms",
+            "Follow delay",
+            TIMING_SLIDER_MIN_MS,
+            TIMING_SLIDER_MAX_MS,
+            TIMING_SLIDER_STEP_MS,
+            " ms",
+        );
+    }
+
+    fn panel_labels(&mut self, ui: &mut Ui) {
+        self.bool_field(ui, "popup.show_labels", "Labels");
+        self.bool_field(ui, "popup.show_titles", "Titles");
+    }
+
+    fn panel_placement(&mut self, ui: &mut Ui, combined: bool) {
+        self.length_field(ui, "popup.fixed_x", "Fixed X");
+        self.length_field(ui, "popup.fixed_y", "Fixed Y");
+        ui.label(
+            RichText::new(if combined {
+                "Combined output canvas"
+            } else {
+                "Combined output canvas (inactive for focused/all)"
+            })
+            .size(10.0)
+            .color(TEXT_DIM),
+        );
+        ui.add_enabled_ui(combined, |ui| {
+            self.length_field(ui, "popup.canvas_width", "Canvas width");
+            self.length_field(ui, "popup.canvas_height", "Canvas height");
+        });
     }
 
     fn popup_peek_fields(&mut self, ui: &mut Ui) {
-        if ui.available_width() >= 480.0 {
+        let wide = ui.available_width() >= 480.0;
+        if wide {
             ui.columns(2, |cols| {
-                self.bool_field(&mut cols[0], "peek.enabled", "Enabled");
-                self.slider_u64_field(
-                    &mut cols[0],
-                    "peek.duration_ms",
-                    "Peek linger",
-                    0,
-                    2000,
-                    25,
-                    " ms",
-                );
-                self.bool_field(&mut cols[0], "peek.pointer_promote", "Pointer promote");
-                self.bool_field(&mut cols[1], "peek.move_popup", "Border move");
-                self.slider_u64_field(
-                    &mut cols[1],
-                    "peek.arm_grace_ms",
-                    "Arm grace",
-                    TIMING_SLIDER_MIN_MS,
-                    TIMING_SLIDER_MAX_MS,
-                    TIMING_SLIDER_STEP_MS,
-                    " ms",
-                );
-                self.slider_u64_field(
-                    &mut cols[1],
-                    "peek.demote_ms",
-                    "Demote linger",
-                    TIMING_SLIDER_MIN_MS,
-                    500,
-                    25,
-                    " ms",
-                );
+                self.peek_linger(&mut cols[0]);
+                self.peek_grace(&mut cols[1]);
             });
         } else {
-            self.bool_field(ui, "peek.enabled", "Enabled");
-            self.slider_u64_field(ui, "peek.duration_ms", "Peek linger", 0, 2000, 25, " ms");
-            self.bool_field(ui, "peek.pointer_promote", "Pointer promote");
-            self.bool_field(ui, "peek.move_popup", "Border move");
-            self.slider_u64_field(
-                ui,
-                "peek.arm_grace_ms",
-                "Arm grace",
-                TIMING_SLIDER_MIN_MS,
-                TIMING_SLIDER_MAX_MS,
-                TIMING_SLIDER_STEP_MS,
-                " ms",
-            );
-            self.slider_u64_field(
-                ui,
-                "peek.demote_ms",
-                "Demote linger",
-                TIMING_SLIDER_MIN_MS,
-                500,
-                25,
-                " ms",
-            );
+            self.peek_linger(ui);
+            self.peek_grace(ui);
         }
     }
 
+    fn peek_linger(&mut self, ui: &mut Ui) {
+        self.bool_field(ui, "peek.enabled", "Enabled");
+        self.slider_u64_field(ui, "peek.duration_ms", "Peek linger", 0, 2000, 25, " ms");
+        self.bool_field(ui, "peek.pointer_promote", "Pointer promote");
+    }
+
+    fn peek_grace(&mut self, ui: &mut Ui) {
+        self.bool_field(ui, "peek.move_popup", "Border move");
+        self.slider_u64_field(
+            ui,
+            "peek.arm_grace_ms",
+            "Arm grace",
+            TIMING_SLIDER_MIN_MS,
+            TIMING_SLIDER_MAX_MS,
+            TIMING_SLIDER_STEP_MS,
+            " ms",
+        );
+        self.slider_u64_field(
+            ui,
+            "peek.demote_ms",
+            "Demote linger",
+            TIMING_SLIDER_MIN_MS,
+            500,
+            25,
+            " ms",
+        );
+    }
+
     fn popup_animation_fields(&mut self, ui: &mut Ui) {
-        if ui.available_width() >= 480.0 {
+        let wide = ui.available_width() >= 480.0;
+        if wide {
             ui.columns(2, |cols| {
-                self.bool_field(&mut cols[0], "animation.enabled", "Enabled");
-                self.slider_f32_field(
-                    &mut cols[0],
-                    "animation.panel_ms",
-                    "Panel transition",
-                    ANIMATION_SLIDER_MIN_MS,
-                    ANIMATION_SLIDER_MAX_MS,
-                    ANIMATION_SLIDER_STEP_MS,
-                    " ms",
-                );
-                self.slider_f32_field(
-                    &mut cols[0],
-                    "animation.emphasis_ms",
-                    "Selection emphasis",
-                    ANIMATION_SLIDER_MIN_MS,
-                    ANIMATION_SLIDER_MAX_MS,
-                    ANIMATION_SLIDER_STEP_MS,
-                    " ms",
-                );
-                self.slider_f32_field(
-                    &mut cols[1],
-                    "animation.scroll_ms",
-                    "Canvas scroll",
-                    ANIMATION_SLIDER_MIN_MS,
-                    ANIMATION_SLIDER_MAX_MS,
-                    ANIMATION_SLIDER_STEP_MS,
-                    " ms",
-                );
-                self.slider_f32_field(
-                    &mut cols[1],
-                    "animation.open_scale",
-                    "Open scale",
-                    0.1,
-                    2.0,
-                    0.01,
-                    "×",
-                );
+                self.animation_transition(&mut cols[0]);
+                self.animation_scroll(&mut cols[1]);
             });
         } else {
-            self.bool_field(ui, "animation.enabled", "Enabled");
-            self.slider_f32_field(
-                ui,
-                "animation.panel_ms",
-                "Panel transition",
-                ANIMATION_SLIDER_MIN_MS,
-                ANIMATION_SLIDER_MAX_MS,
-                ANIMATION_SLIDER_STEP_MS,
-                " ms",
-            );
-            self.slider_f32_field(
-                ui,
-                "animation.emphasis_ms",
-                "Selection emphasis",
-                ANIMATION_SLIDER_MIN_MS,
-                ANIMATION_SLIDER_MAX_MS,
-                ANIMATION_SLIDER_STEP_MS,
-                " ms",
-            );
-            self.slider_f32_field(
-                ui,
-                "animation.scroll_ms",
-                "Canvas scroll",
-                ANIMATION_SLIDER_MIN_MS,
-                ANIMATION_SLIDER_MAX_MS,
-                ANIMATION_SLIDER_STEP_MS,
-                " ms",
-            );
-            self.slider_f32_field(
-                ui,
-                "animation.open_scale",
-                "Open scale",
-                0.1,
-                2.0,
-                0.01,
-                "×",
-            );
+            self.animation_transition(ui);
+            self.animation_scroll(ui);
         }
+    }
+
+    fn animation_transition(&mut self, ui: &mut Ui) {
+        self.bool_field(ui, "animation.enabled", "Enabled");
+        self.slider_f32_field(
+            ui,
+            "animation.panel_ms",
+            "Panel transition",
+            ANIMATION_SLIDER_MIN_MS,
+            ANIMATION_SLIDER_MAX_MS,
+            ANIMATION_SLIDER_STEP_MS,
+            " ms",
+        );
+        self.slider_f32_field(
+            ui,
+            "animation.emphasis_ms",
+            "Selection emphasis",
+            ANIMATION_SLIDER_MIN_MS,
+            ANIMATION_SLIDER_MAX_MS,
+            ANIMATION_SLIDER_STEP_MS,
+            " ms",
+        );
+    }
+
+    fn animation_scroll(&mut self, ui: &mut Ui) {
+        self.slider_f32_field(
+            ui,
+            "animation.scroll_ms",
+            "Canvas scroll",
+            ANIMATION_SLIDER_MIN_MS,
+            ANIMATION_SLIDER_MAX_MS,
+            ANIMATION_SLIDER_STEP_MS,
+            " ms",
+        );
+        self.slider_f32_field(
+            ui,
+            "animation.open_scale",
+            "Open scale",
+            0.1,
+            2.0,
+            0.01,
+            "×",
+        );
     }
 
     fn popup_preview_card(&mut self, ui: &mut Ui) {
@@ -5060,19 +4899,10 @@ impl StudioApp {
             // Two columns need room for label + hex text + swatch per row;
             // below this the rows share one column instead of painting over
             // each other when the window is narrow or zoomed.
-            if ui.available_width() >= 720.0 {
-                let left = COLOR_FIELDS.len().div_ceil(2);
-                ui.columns(2, |cols| {
-                    for (index, (path, label)) in COLOR_FIELDS.iter().copied().enumerate() {
-                        let column = if index < left { 0 } else { 1 };
-                        self.color_field(&mut cols[column], path, label);
-                    }
-                });
-            } else {
-                for (path, label) in COLOR_FIELDS.iter().copied() {
-                    self.color_field(ui, path, label);
-                }
-            }
+            let wide = ui.available_width() >= 720.0;
+            two_columns(ui, wide, COLOR_FIELDS, |ui, &(path, label)| {
+                self.color_field(ui, path, label)
+            });
             self.segmented_field(
                 ui,
                 "style.urgent_indicator",
@@ -5081,37 +4911,19 @@ impl StudioApp {
             );
         });
         section_card(ui, "Geometry", |ui| {
-            if ui.available_width() >= 480.0 {
-                let left = GEOMETRY_FIELDS.len().div_ceil(2);
-                ui.columns(2, |cols| {
-                    for (index, (path, label, min, max, step)) in
-                        GEOMETRY_FIELDS.iter().copied().enumerate()
-                    {
-                        let column = if index < left { 0 } else { 1 };
-                        if matches!(path, "style.dim_alpha" | "style.urgent_glow_alpha") {
-                            self.slider_f32_field(
-                                &mut cols[column],
-                                path,
-                                label,
-                                min,
-                                max,
-                                step,
-                                "",
-                            );
-                        } else {
-                            self.f32_field(&mut cols[column], path, label, min, max, step);
-                        }
-                    }
-                });
-            } else {
-                for (path, label, min, max, step) in GEOMETRY_FIELDS.iter().copied() {
+            let wide = ui.available_width() >= 480.0;
+            two_columns(
+                ui,
+                wide,
+                GEOMETRY_FIELDS,
+                |ui, &(path, label, min, max, step)| {
                     if matches!(path, "style.dim_alpha" | "style.urgent_glow_alpha") {
                         self.slider_f32_field(ui, path, label, min, max, step, "");
                     } else {
                         self.f32_field(ui, path, label, min, max, step);
                     }
-                }
-            }
+                },
+            );
             self.u64_field(ui, "style.icon_size", "Icon size", 1, 128);
             self.u64_field(ui, "style.icon_size_focused", "Focused icon size", 1, 128);
         });
@@ -5158,141 +4970,15 @@ impl StudioApp {
                 } else {
                     (8192, 512)
                 };
-                if ui.available_width() >= 480.0 {
+                let wide = ui.available_width() >= 480.0;
+                if wide {
                     ui.columns(2, |cols| {
-                        self.text_field(&mut cols[0], &format!("{base}.output"), "Output");
-                        self.combo_field(
-                            &mut cols[0],
-                            &format!("{base}.edge"),
-                            "Edge",
-                            &["top", "bottom", "left", "right"],
-                        );
-                        self.combo_field(
-                            &mut cols[0],
-                            &format!("{base}.align"),
-                            "Align",
-                            &["start", "center", "end"],
-                        );
-                        self.u64_field(
-                            &mut cols[0],
-                            &format!("{base}.width"),
-                            "Width",
-                            1,
-                            max_width.min(1920),
-                        );
-                        self.u64_field(
-                            &mut cols[0],
-                            &format!("{base}.height"),
-                            "Height",
-                            1,
-                            max_height.min(512),
-                        );
-                        self.i64_field(&mut cols[0], &format!("{base}.margin"), "Margin", 0, 128);
-                        self.i64_field(
-                            &mut cols[0],
-                            &format!("{base}.offset"),
-                            "Offset",
-                            -256,
-                            256,
-                        );
-                        self.bool_field(
-                            &mut cols[0],
-                            &format!("{base}.allow_column_join"),
-                            "Column join",
-                        );
-
-                        self.bool_field(
-                            &mut cols[1],
-                            &format!("{base}.show_workspace_labels"),
-                            "Workspace labels",
-                        );
-                        self.bool_field(
-                            &mut cols[1],
-                            &format!("{base}.hide_empty_workspaces"),
-                            "Hide empty",
-                        );
-                        self.bool_field(&mut cols[1], &format!("{base}.show_capsule"), "Capsule");
-                        self.bool_field(
-                            &mut cols[1],
-                            &format!("{base}.show_active_indicator"),
-                            "Active indicator",
-                        );
-                        self.bool_field(
-                            &mut cols[1],
-                            &format!("{base}.scroll_to_switch"),
-                            "Wheel switches",
-                        );
-                        self.bool_field(
-                            &mut cols[1],
-                            &format!("{base}.scroll_wrap"),
-                            "Wheel wraps",
-                        );
-                        self.bool_field(
-                            &mut cols[1],
-                            &format!("{base}.scroll_reverse"),
-                            "Reverse wheel",
-                        );
-                        self.u64_field(
-                            &mut cols[1],
-                            &format!("{base}.scroll_repeat_ms"),
-                            "Wheel repeat ms",
-                            0,
-                            5_000,
-                        );
+                        self.bar_identity(&mut cols[0], &base, max_width, max_height);
+                        self.bar_display(&mut cols[1], &base);
                     });
                 } else {
-                    self.text_field(ui, &format!("{base}.output"), "Output");
-                    self.combo_field(
-                        ui,
-                        &format!("{base}.edge"),
-                        "Edge",
-                        &["top", "bottom", "left", "right"],
-                    );
-                    self.combo_field(
-                        ui,
-                        &format!("{base}.align"),
-                        "Align",
-                        &["start", "center", "end"],
-                    );
-                    self.u64_field(
-                        ui,
-                        &format!("{base}.width"),
-                        "Width",
-                        1,
-                        max_width.min(1920),
-                    );
-                    self.u64_field(
-                        ui,
-                        &format!("{base}.height"),
-                        "Height",
-                        1,
-                        max_height.min(512),
-                    );
-                    self.i64_field(ui, &format!("{base}.margin"), "Margin", 0, 128);
-                    self.i64_field(ui, &format!("{base}.offset"), "Offset", -256, 256);
-                    self.bool_field(ui, &format!("{base}.allow_column_join"), "Column join");
-                    self.bool_field(
-                        ui,
-                        &format!("{base}.show_workspace_labels"),
-                        "Workspace labels",
-                    );
-                    self.bool_field(ui, &format!("{base}.hide_empty_workspaces"), "Hide empty");
-                    self.bool_field(ui, &format!("{base}.show_capsule"), "Capsule");
-                    self.bool_field(
-                        ui,
-                        &format!("{base}.show_active_indicator"),
-                        "Active indicator",
-                    );
-                    self.bool_field(ui, &format!("{base}.scroll_to_switch"), "Wheel switches");
-                    self.bool_field(ui, &format!("{base}.scroll_wrap"), "Wheel wraps");
-                    self.bool_field(ui, &format!("{base}.scroll_reverse"), "Reverse wheel");
-                    self.u64_field(
-                        ui,
-                        &format!("{base}.scroll_repeat_ms"),
-                        "Wheel repeat ms",
-                        0,
-                        5_000,
-                    );
+                    self.bar_identity(ui, &base, max_width, max_height);
+                    self.bar_display(ui, &base);
                 }
                 ui.add_space(6.0);
                 self.bar_preview(ui, &preview, ui.available_width());
@@ -5309,6 +4995,64 @@ impl StudioApp {
                 }
             }
         });
+    }
+
+    fn bar_identity(&mut self, ui: &mut Ui, base: &str, max_width: u64, max_height: u64) {
+        self.text_field(ui, &format!("{base}.output"), "Output");
+        self.combo_field(
+            ui,
+            &format!("{base}.edge"),
+            "Edge",
+            &["top", "bottom", "left", "right"],
+        );
+        self.combo_field(
+            ui,
+            &format!("{base}.align"),
+            "Align",
+            &["start", "center", "end"],
+        );
+        self.u64_field(
+            ui,
+            &format!("{base}.width"),
+            "Width",
+            1,
+            max_width.min(1920),
+        );
+        self.u64_field(
+            ui,
+            &format!("{base}.height"),
+            "Height",
+            1,
+            max_height.min(512),
+        );
+        self.i64_field(ui, &format!("{base}.margin"), "Margin", 0, 128);
+        self.i64_field(ui, &format!("{base}.offset"), "Offset", -256, 256);
+        self.bool_field(ui, &format!("{base}.allow_column_join"), "Column join");
+    }
+
+    fn bar_display(&mut self, ui: &mut Ui, base: &str) {
+        self.bool_field(
+            ui,
+            &format!("{base}.show_workspace_labels"),
+            "Workspace labels",
+        );
+        self.bool_field(ui, &format!("{base}.hide_empty_workspaces"), "Hide empty");
+        self.bool_field(ui, &format!("{base}.show_capsule"), "Capsule");
+        self.bool_field(
+            ui,
+            &format!("{base}.show_active_indicator"),
+            "Active indicator",
+        );
+        self.bool_field(ui, &format!("{base}.scroll_to_switch"), "Wheel switches");
+        self.bool_field(ui, &format!("{base}.scroll_wrap"), "Wheel wraps");
+        self.bool_field(ui, &format!("{base}.scroll_reverse"), "Reverse wheel");
+        self.u64_field(
+            ui,
+            &format!("{base}.scroll_repeat_ms"),
+            "Wheel repeat ms",
+            0,
+            5_000,
+        );
     }
 
     /// Theme picker: a dropdown of the theme files beside the config when
@@ -5778,7 +5522,7 @@ impl StudioApp {
                 let mut threshold = get_path(&self.model, &format!("{axis_path}.threshold"))
                     .and_then(Value::as_f64)
                     .unwrap_or(0.0);
-                if numeric_slider_f32(ui, &mut threshold, 0.0, 1.0, 0.001, "") {
+                if numeric_slider(ui, &mut threshold, NumericSpec::new(0.0, 1.0, 0.001, "")) {
                     set_json_path(
                         &mut self.model,
                         &format!("{axis_path}.threshold"),
@@ -5814,7 +5558,7 @@ impl StudioApp {
             if let Some(axes) =
                 self.model["gamepad"]["navi"]["layers"][&name]["hold_axes"].as_array_mut()
             {
-                axes.push(json!({"axis": axis, "threshold": 0.35}));
+                axes.push(json!({"axis": axis, "threshold": defaults::trigger_threshold()}));
             }
         }
         self.show_exact_field_error(ui, &path);
@@ -5861,27 +5605,14 @@ impl StudioApp {
             });
             ui.add_space(4.0);
             let base = format!("popup.placements.{index}");
-            if ui.available_width() >= 480.0 {
+            let wide = ui.available_width() >= 480.0;
+            if wide {
                 ui.columns(2, |cols| {
-                    self.text_field(&mut cols[0], &format!("{base}.output"), "Output");
-                    self.segmented_field(
-                        &mut cols[0],
-                        &format!("{base}.x"),
-                        "X",
-                        &["left", "center", "right"],
-                    );
-                    self.segmented_field(
-                        &mut cols[0],
-                        &format!("{base}.y"),
-                        "Y",
-                        &["top", "center", "bottom"],
-                    );
+                    self.placement_position(&mut cols[0], &base);
                     self.length_field(&mut cols[1], &format!("{base}.margin"), "Margin");
                 });
             } else {
-                self.text_field(ui, &format!("{base}.output"), "Output");
-                self.segmented_field(ui, &format!("{base}.x"), "X", &["left", "center", "right"]);
-                self.segmented_field(ui, &format!("{base}.y"), "Y", &["top", "center", "bottom"]);
+                self.placement_position(ui, &base);
                 self.length_field(ui, &format!("{base}.margin"), "Margin");
             }
         }
@@ -5896,6 +5627,12 @@ impl StudioApp {
                 items.push(validation::default_placement(seed));
             }
         }
+    }
+
+    fn placement_position(&mut self, ui: &mut Ui, base: &str) {
+        self.text_field(ui, &format!("{base}.output"), "Output");
+        self.segmented_field(ui, &format!("{base}.x"), "X", &["left", "center", "right"]);
+        self.segmented_field(ui, &format!("{base}.y"), "Y", &["top", "center", "bottom"]);
     }
 
     fn live_xmb_preview(&mut self, ui: &mut Ui, max: Vec2) {
@@ -6927,20 +6664,21 @@ fn configure(ctx: &egui::Context) {
     visuals.extreme_bg_color = FIELD_BG;
     visuals.faint_bg_color = CARD;
     visuals.text_edit_bg_color = Some(FIELD_BG);
-    visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(116, 162, 255, 80);
+    visuals.selection.bg_fill =
+        Color32::from_rgba_unmultiplied(ACCENT.r(), ACCENT.g(), ACCENT.b(), 80);
     visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT);
     visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER);
     visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT);
-    visuals.widgets.inactive.bg_fill = Color32::from_rgb(32, 37, 45);
-    visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(32, 37, 45);
+    visuals.widgets.inactive.bg_fill = WIDGET_INACTIVE_BG;
+    visuals.widgets.inactive.weak_bg_fill = WIDGET_INACTIVE_BG;
     visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER);
     visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT);
-    visuals.widgets.hovered.bg_fill = Color32::from_rgb(42, 49, 60);
-    visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(42, 49, 60);
+    visuals.widgets.hovered.bg_fill = WIDGET_HOVERED_BG;
+    visuals.widgets.hovered.weak_bg_fill = WIDGET_HOVERED_BG;
     visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, ACCENT);
     visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
-    visuals.widgets.active.bg_fill = Color32::from_rgb(46, 56, 72);
-    visuals.widgets.active.weak_bg_fill = Color32::from_rgb(46, 56, 72);
+    visuals.widgets.active.bg_fill = WIDGET_ACTIVE_BG;
+    visuals.widgets.active.weak_bg_fill = WIDGET_ACTIVE_BG;
     visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, ACCENT);
     visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
     ctx.set_visuals(visuals);
@@ -7030,19 +6768,9 @@ fn history_icon_button(ui: &mut Ui, enabled: bool, redo: bool, key: &str) -> egu
     tt(response, key)
 }
 
-/// Expand a leading `~/` against `$HOME` for filesystem access.
-fn expand_theme_path(value: &str) -> PathBuf {
-    if let Some(rest) = value.strip_prefix("~/")
-        && let Some(home) = env::var_os("HOME")
-    {
-        return PathBuf::from(home).join(rest);
-    }
-    PathBuf::from(value)
-}
-
 /// Directory containing the config file, with `~` expanded.
 fn theme_config_dir(config_path: &str) -> PathBuf {
-    let expanded = expand_theme_path(config_path.trim());
+    let expanded = expand_home(config_path.trim());
     expanded
         .parent()
         .map(Path::to_path_buf)
@@ -7064,7 +6792,7 @@ fn collapse_home(path: &Path) -> String {
 /// Resolve a stored theme value the same way the daemon does: `~/` against
 /// `$HOME`, absolute as-is, relative against the config directory.
 fn normalize_theme_path(value: &str, config_path: &str) -> PathBuf {
-    let expanded = expand_theme_path(value.trim());
+    let expanded = expand_home(value.trim());
     if expanded.is_absolute() {
         expanded
     } else {
@@ -7084,7 +6812,7 @@ fn theme_display_name(path: &str) -> &str {
 /// are ever offered, so the dropdown can never select an invalid path.
 fn theme_candidates(config_path: &str) -> Vec<String> {
     let dir = theme_config_dir(config_path);
-    let config_file = expand_theme_path(config_path.trim())
+    let config_file = expand_home(config_path.trim())
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("")
@@ -7143,7 +6871,7 @@ fn create_theme_file(config_path: &str, model: &Value) -> Option<String> {
     let dir = theme_config_dir(config_path);
     let themes = dir.join("themes");
     fs::create_dir_all(&themes).ok()?;
-    let expanded_config = expand_theme_path(config_path.trim());
+    let expanded_config = expand_home(config_path.trim());
     for index in 1..1000 {
         let candidate = themes.join(format!("custom-{index}.toml"));
         if candidate.exists() {
@@ -7506,6 +7234,23 @@ fn draw_scroll_wheel_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
     );
 }
 
+/// Lay a fixed field table out in two columns when `wide`, else in one, so a
+/// wide and a narrow layout share a single copy of the list.
+fn two_columns<T>(ui: &mut Ui, wide: bool, items: &[T], mut add: impl FnMut(&mut Ui, &T)) {
+    if wide {
+        let left = items.len().div_ceil(2);
+        ui.columns(2, |cols| {
+            for (index, item) in items.iter().enumerate() {
+                add(&mut cols[usize::from(index >= left)], item);
+            }
+        });
+    } else {
+        for item in items {
+            add(ui, item);
+        }
+    }
+}
+
 fn mini_heading(ui: &mut Ui, text: &str) {
     let response = ui.add(
         egui::Label::new(RichText::new(text).size(10.5).strong().color(TEXT_DIM))
@@ -7715,7 +7460,7 @@ fn parse_args() -> Result<(PathBuf, PathBuf)> {
             other => anyhow::bail!("unknown argument {other:?}"),
         }
     }
-    Ok((expand_path(&config), expand_path(&niri_xmb)))
+    Ok((expand_home(&config), expand_home(&niri_xmb)))
 }
 
 #[cfg(test)]
@@ -7831,7 +7576,7 @@ mod tests {
             normalize_theme_path(&created, &config_str).is_file(),
             "created file must exist"
         );
-        Config::validate_theme_reference(&created, &expand_theme_path(&config_str))
+        Config::validate_theme_reference(&created, &expand_home(&config_str))
             .expect("created theme must validate");
         let again = theme_candidates(&config_str);
         assert_eq!(again.len(), 3, "{again:?}");
