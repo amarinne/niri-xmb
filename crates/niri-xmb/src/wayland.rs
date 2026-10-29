@@ -1102,399 +1102,6 @@ fn copy_rgba_to_argb8888(destination: &mut [u8], source: &[u8]) {
     );
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{
-        AxisFrame, DamageRect, ScrollAxis, ScrollSource, SurfaceSpecKind, WheelStepAccumulator,
-        WheelStepAccumulators, alpha_bounds, copy_rgba_to_argb8888, copy_rgba_to_argb8888_region,
-        ensure_popup_spec, presentation_damage, scroll_source,
-    };
-
-    #[test]
-    fn converts_tiny_skia_rgba_to_wayland_argb8888_memory_order() {
-        let source = [0x11, 0x22, 0x33, 0x44, 0xaa, 0xbb, 0xcc, 0xdd];
-        let mut destination = [0; 8];
-        copy_rgba_to_argb8888(&mut destination, &source);
-        assert_eq!(
-            destination,
-            [0x33, 0x22, 0x11, 0x44, 0xcc, 0xbb, 0xaa, 0xdd]
-        );
-    }
-
-    #[test]
-    fn finds_only_nontransparent_pixel_bounds() {
-        let mut source = vec![0; 3 * 2 * 4];
-        source[7] = 0xff;
-        source[23] = 0x40;
-
-        assert_eq!(
-            alpha_bounds(&source, 3, 2),
-            Some(DamageRect {
-                x: 1,
-                y: 0,
-                width: 2,
-                height: 2,
-            })
-        );
-    }
-
-    #[test]
-    fn regional_conversion_leaves_undamaged_pixels_untouched() {
-        let source = [1, 2, 3, 4, 10, 20, 30, 40, 5, 6, 7, 8, 50, 60, 70, 80];
-        let mut destination = [0xaa; 16];
-        copy_rgba_to_argb8888_region(
-            &mut destination,
-            &source,
-            2,
-            DamageRect {
-                x: 1,
-                y: 0,
-                width: 1,
-                height: 1,
-            },
-        );
-
-        assert_eq!(&destination[..4], &[0xaa; 4]);
-        assert_eq!(&destination[4..8], &[30, 20, 10, 40]);
-        assert_eq!(&destination[8..], &[0xaa; 8]);
-    }
-
-    #[test]
-    fn scale_invalidation_forces_full_surface_damage() {
-        let partial = DamageRect {
-            x: 10,
-            y: 12,
-            width: 30,
-            height: 40,
-        };
-        assert_eq!(
-            presentation_damage(1920, 1080, Some(partial), Some(partial), true),
-            Some(DamageRect {
-                x: 0,
-                y: 0,
-                width: 1920,
-                height: 1080,
-            })
-        );
-        assert_eq!(
-            presentation_damage(1920, 1080, None, None, true),
-            Some(DamageRect {
-                x: 0,
-                y: 0,
-                width: 1920,
-                height: 1080,
-            }),
-            "a blank surface still needs a clean buffer after a scale change"
-        );
-    }
-
-    #[test]
-    fn popup_spec_is_added_once_for_hotplugged_output() {
-        let mut specs = Vec::new();
-
-        assert!(ensure_popup_spec(&mut specs, "Virtual-1"));
-        assert!(!ensure_popup_spec(&mut specs, "Virtual-1"));
-        assert!(ensure_popup_spec(&mut specs, "HDMI-A-1"));
-
-        let popup_outputs = specs
-            .iter()
-            .filter(|spec| matches!(&spec.kind, SurfaceSpecKind::Popup))
-            .map(|spec| spec.output.as_str())
-            .collect::<Vec<_>>();
-        assert_eq!(popup_outputs, ["Virtual-1", "HDMI-A-1"]);
-    }
-
-    fn frame(value120: i32, discrete: i32, absolute: f64) -> AxisFrame {
-        let mut frame = AxisFrame::default();
-        frame.add(value120, discrete, absolute, false);
-        frame
-    }
-
-    fn stop_frame() -> AxisFrame {
-        let mut frame = AxisFrame::default();
-        frame.add(0, 0, 0.0, true);
-        frame
-    }
-
-    #[test]
-    fn g502x_ratchet_accumulates_30_plus_six_15_packets() {
-        let mut wheel = WheelStepAccumulator::default();
-        assert_eq!(
-            wheel.steps(frame(30, 0, 3.75), Some(ScrollSource::Wheel)),
-            0
-        );
-        for _ in 0..5 {
-            assert_eq!(
-                wheel.steps(frame(15, 0, 1.88), Some(ScrollSource::Wheel)),
-                0
-            );
-        }
-        assert_eq!(
-            wheel.steps(frame(15, 0, 1.88), Some(ScrollSource::Wheel)),
-            1
-        );
-    }
-
-    #[test]
-    fn high_resolution_wheel_preserves_negative_sequences() {
-        let mut wheel = WheelStepAccumulator::default();
-        assert_eq!(
-            wheel.steps(frame(-30, 0, -3.75), Some(ScrollSource::Wheel)),
-            0
-        );
-        for _ in 0..5 {
-            assert_eq!(
-                wheel.steps(frame(-15, 0, -1.88), Some(ScrollSource::Wheel)),
-                0
-            );
-        }
-        assert_eq!(
-            wheel.steps(frame(-15, 0, -1.88), Some(ScrollSource::Wheel)),
-            -1
-        );
-    }
-
-    #[test]
-    fn high_resolution_wheel_emits_every_complete_step_in_a_large_burst() {
-        let mut wheel = WheelStepAccumulator::default();
-        assert_eq!(
-            wheel.steps(frame(360, 0, 45.0), Some(ScrollSource::Wheel)),
-            3
-        );
-        assert_eq!(
-            wheel.steps(frame(-480, 0, -60.0), Some(ScrollSource::Wheel)),
-            -4
-        );
-    }
-
-    #[test]
-    fn high_resolution_wheel_keeps_partial_packets_until_the_next_packet() {
-        let mut wheel = WheelStepAccumulator::default();
-        assert_eq!(
-            wheel.steps(frame(90, 0, 11.25), Some(ScrollSource::Wheel)),
-            0
-        );
-        assert_eq!(
-            wheel.steps(frame(29, 0, 3.63), Some(ScrollSource::Wheel)),
-            0
-        );
-        assert_eq!(wheel.steps(frame(1, 0, 0.12), Some(ScrollSource::Wheel)), 1);
-        assert_eq!(
-            wheel.steps(frame(-90, 0, -11.25), Some(ScrollSource::Wheel)),
-            0
-        );
-        assert_eq!(
-            wheel.steps(frame(-31, 0, -3.88), Some(ScrollSource::Wheel)),
-            -1
-        );
-    }
-
-    #[test]
-    fn value120_wins_over_discrete_and_absolute_in_one_frame() {
-        let mut wheel = WheelStepAccumulator::default();
-        // One physical click carries all three fields. It must report one
-        // step, not two or three.
-        assert_eq!(
-            wheel.steps(frame(120, 1, 15.0), Some(ScrollSource::Wheel)),
-            1
-        );
-        assert_eq!(
-            wheel.steps(frame(360, 3, 45.0), Some(ScrollSource::Wheel)),
-            3
-        );
-        assert_eq!(
-            wheel.steps(frame(30, 1, 3.75), Some(ScrollSource::Wheel)),
-            0
-        );
-        assert_eq!(wheel.steps(frame(90, 0, 0.0), Some(ScrollSource::Wheel)), 1);
-    }
-
-    #[test]
-    fn separate_axis_events_in_one_frame_do_not_duplicate_a_value120_step() {
-        // SCTK delivers discrete, value120, and continuous events separately
-        // inside one wl_pointer.frame. Either order must report one step.
-        for discrete_first in [false, true] {
-            let mut frame = AxisFrame::default();
-            if discrete_first {
-                frame.add(0, 1, 0.0, false);
-                frame.add(120, 0, 0.0, false);
-            } else {
-                frame.add(120, 0, 0.0, false);
-                frame.add(0, 1, 0.0, false);
-            }
-            frame.add(0, 0, 15.0, false);
-            let mut wheel = WheelStepAccumulator::default();
-            assert_eq!(wheel.steps(frame, Some(ScrollSource::Wheel)), 1);
-        }
-    }
-
-    #[test]
-    fn discrete_magnitude_is_preserved_for_legacy_fallbacks() {
-        let mut wheel = WheelStepAccumulator::default();
-        assert_eq!(wheel.steps(frame(0, 2, 0.0), Some(ScrollSource::Wheel)), 2);
-        assert_eq!(
-            wheel.steps(frame(0, -2, 0.0), Some(ScrollSource::Wheel)),
-            -2
-        );
-        // Continuous wheel data has no step count; a frame is one notch.
-        assert_eq!(wheel.steps(frame(0, 0, 8.0), Some(ScrollSource::Wheel)), 1);
-        assert_eq!(
-            wheel.steps(frame(0, 0, -8.0), Some(ScrollSource::Wheel)),
-            -1
-        );
-        assert_eq!(wheel.steps(frame(0, 0, 100.0), None), 1);
-    }
-
-    #[test]
-    fn wheel_value120_residue_keeps_its_sign() {
-        let mut wheel = WheelStepAccumulator::default();
-        assert_eq!(wheel.steps(frame(90, 0, 0.0), Some(ScrollSource::Wheel)), 0);
-        assert_eq!(
-            wheel.steps(frame(-90, 0, 0.0), Some(ScrollSource::Wheel)),
-            0
-        );
-        assert_eq!(
-            wheel.steps(frame(-120, 0, 0.0), Some(ScrollSource::Wheel)),
-            -1
-        );
-        assert_eq!(wheel.steps(frame(30, 0, 0.0), Some(ScrollSource::Wheel)), 0);
-        assert_eq!(
-            wheel.steps(frame(-30, 0, 0.0), Some(ScrollSource::Wheel)),
-            0
-        );
-        assert_eq!(wheel.steps(frame(90, 0, 0.0), Some(ScrollSource::Wheel)), 0);
-        assert_eq!(wheel.steps(frame(30, 0, 0.0), Some(ScrollSource::Wheel)), 1);
-    }
-
-    #[test]
-    fn axis_stop_preserves_partial_high_resolution_residue() {
-        let mut wheel = WheelStepAccumulator::default();
-        assert_eq!(wheel.steps(frame(90, 0, 0.0), Some(ScrollSource::Wheel)), 0);
-        assert_eq!(wheel.steps(stop_frame(), Some(ScrollSource::Wheel)), 0);
-        // The remaining 30 units of this detent still complete the click.
-        assert_eq!(wheel.steps(frame(30, 0, 0.0), Some(ScrollSource::Wheel)), 1);
-    }
-
-    #[test]
-    fn finger_scroll_emits_at_most_one_step_per_frame() {
-        let mut wheel = WheelStepAccumulator::default();
-        assert_eq!(
-            wheel.steps(frame(0, 0, 10.0), Some(ScrollSource::Finger)),
-            0
-        );
-        assert_eq!(
-            wheel.steps(frame(0, 0, 10.0), Some(ScrollSource::Finger)),
-            1
-        );
-        // A large frame must not become a multi-workspace jump.
-        assert_eq!(
-            wheel.steps(frame(0, 0, 100.0), Some(ScrollSource::Finger)),
-            1
-        );
-        assert_eq!(
-            wheel.steps(frame(0, 0, -100.0), Some(ScrollSource::Finger)),
-            -1
-        );
-    }
-
-    #[test]
-    fn continuous_source_uses_the_same_capped_accumulator() {
-        let mut wheel = WheelStepAccumulator::default();
-        assert_eq!(
-            wheel.steps(frame(0, 0, 10.0), Some(ScrollSource::Continuous)),
-            0
-        );
-        assert_eq!(
-            wheel.steps(frame(0, 0, 10.0), Some(ScrollSource::Continuous)),
-            1
-        );
-    }
-
-    #[test]
-    fn finger_scroll_resets_on_direction_reversal() {
-        let mut wheel = WheelStepAccumulator::default();
-        assert_eq!(
-            wheel.steps(frame(0, 0, 10.0), Some(ScrollSource::Finger)),
-            0
-        );
-        assert_eq!(
-            wheel.steps(frame(0, 0, -20.0), Some(ScrollSource::Finger)),
-            -1
-        );
-        assert_eq!(
-            wheel.steps(frame(0, 0, 10.0), Some(ScrollSource::Finger)),
-            0
-        );
-        assert_eq!(
-            wheel.steps(frame(0, 0, 10.0), Some(ScrollSource::Finger)),
-            1
-        );
-    }
-
-    #[test]
-    fn finger_scroll_resets_on_axis_stop() {
-        let mut wheel = WheelStepAccumulator::default();
-        assert_eq!(
-            wheel.steps(frame(0, 0, 10.0), Some(ScrollSource::Finger)),
-            0
-        );
-        assert_eq!(wheel.steps(stop_frame(), Some(ScrollSource::Finger)), 0);
-        assert_eq!(
-            wheel.steps(frame(0, 0, 10.0), Some(ScrollSource::Finger)),
-            0
-        );
-    }
-
-    #[test]
-    fn wheel_axes_accumulate_independently() {
-        let mut wheels = WheelStepAccumulators::default();
-        assert_eq!(
-            wheels.steps(
-                ScrollAxis::Vertical,
-                frame(90, 0, 0.0),
-                Some(ScrollSource::Wheel)
-            ),
-            0
-        );
-        assert_eq!(
-            wheels.steps(
-                ScrollAxis::Horizontal,
-                frame(120, 0, 0.0),
-                Some(ScrollSource::Wheel)
-            ),
-            1
-        );
-        assert_eq!(
-            wheels.steps(
-                ScrollAxis::Vertical,
-                frame(30, 0, 0.0),
-                Some(ScrollSource::Wheel)
-            ),
-            1
-        );
-    }
-
-    #[test]
-    fn axis_source_classification_separates_continuous_devices() {
-        use wayland_client::protocol::wl_pointer::AxisSource;
-
-        assert_eq!(scroll_source(AxisSource::Wheel), ScrollSource::Wheel);
-        assert_eq!(scroll_source(AxisSource::Finger), ScrollSource::Finger);
-        assert_eq!(
-            scroll_source(AxisSource::Continuous),
-            ScrollSource::Continuous
-        );
-        assert_eq!(
-            scroll_source(AxisSource::WheelTilt),
-            ScrollSource::WheelTilt
-        );
-        assert!(ScrollSource::Finger.is_continuous());
-        assert!(ScrollSource::Continuous.is_continuous());
-        assert!(!ScrollSource::Wheel.is_continuous());
-        assert!(!ScrollSource::WheelTilt.is_continuous());
-    }
-}
-
 fn apply_input_region(
     qh: &QueueHandle<WaylandState>,
     compositor: &CompositorState,
@@ -1789,7 +1396,37 @@ impl WaylandState {
     }
 }
 
-fn configure_bar(layer_surface: &SctLayerSurface, config: &BarConfig) {
+/// Layer-shell placement of a bar on its output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct BarPlacement {
+    anchor: Anchor,
+    /// Compositor margin in layer-shell order: top, right, bottom, left.
+    margin: (i32, i32, i32, i32),
+}
+
+impl BarPlacement {
+    /// Logical offset of the bar's top-left corner on its output.
+    fn origin(self, output_width: i32, output_height: i32, width: i32, height: i32) -> (f64, f64) {
+        let (top, right, bottom, left) = self.margin;
+        let x = if self.anchor.contains(Anchor::LEFT) {
+            left as f64
+        } else if self.anchor.contains(Anchor::RIGHT) {
+            (output_width - width - right) as f64
+        } else {
+            (output_width - width) as f64 * 0.5
+        };
+        let y = if self.anchor.contains(Anchor::TOP) {
+            top as f64
+        } else if self.anchor.contains(Anchor::BOTTOM) {
+            (output_height - height - bottom) as f64
+        } else {
+            (output_height - height) as f64 * 0.5
+        };
+        (x, y)
+    }
+}
+
+fn bar_placement(config: &BarConfig) -> BarPlacement {
     let anchor = match (config.edge, config.align) {
         (Edge::Top, Align::Start) => Anchor::TOP | Anchor::LEFT,
         (Edge::Top, Align::Center) => Anchor::TOP,
@@ -1804,11 +1441,7 @@ fn configure_bar(layer_surface: &SctLayerSurface, config: &BarConfig) {
         (Edge::Right, Align::Center) => Anchor::RIGHT,
         (Edge::Right, Align::End) => Anchor::RIGHT | Anchor::BOTTOM,
     };
-    layer_surface.set_anchor(anchor);
-    layer_surface.set_size(config.width, config.height);
-    layer_surface.set_exclusive_zone(0);
-    layer_surface.set_keyboard_interactivity(KeyboardInteractivity::None);
-    let (top, right, bottom, left) = match (config.edge, config.align) {
+    let margin = match (config.edge, config.align) {
         (Edge::Top, Align::Start) => (config.margin, 0, 0, config.offset),
         (Edge::Top, Align::Center) => (config.margin, 0, 0, 0),
         (Edge::Top, Align::End) => (config.margin, config.offset, 0, 0),
@@ -1822,6 +1455,16 @@ fn configure_bar(layer_surface: &SctLayerSurface, config: &BarConfig) {
         (Edge::Right, Align::Center) => (0, config.margin, 0, 0),
         (Edge::Right, Align::End) => (0, config.margin, config.offset, 0),
     };
+    BarPlacement { anchor, margin }
+}
+
+fn configure_bar(layer_surface: &SctLayerSurface, config: &BarConfig) {
+    let placement = bar_placement(config);
+    layer_surface.set_anchor(placement.anchor);
+    layer_surface.set_size(config.width, config.height);
+    layer_surface.set_exclusive_zone(0);
+    layer_surface.set_keyboard_interactivity(KeyboardInteractivity::None);
+    let (top, right, bottom, left) = placement.margin;
     layer_surface.set_margin(top, right, bottom, left);
 }
 
@@ -1838,29 +1481,12 @@ fn surface_origin(surface: &SurfaceEntry, specs: &[SurfaceSpec]) -> (f64, f64) {
     }) else {
         return (0.0, 0.0);
     };
-    let x = match (config.edge, config.align) {
-        (Edge::Top | Edge::Bottom, Align::Start) => config.offset as f64,
-        (Edge::Top | Edge::Bottom, Align::Center) => {
-            (surface.output_width - surface.width as i32) as f64 * 0.5
-        }
-        (Edge::Top | Edge::Bottom, Align::End) => {
-            (surface.output_width - surface.width as i32 - config.offset) as f64
-        }
-        (Edge::Left, _) => config.margin as f64,
-        (Edge::Right, _) => (surface.output_width - surface.width as i32 - config.margin) as f64,
-    };
-    let y = match (config.edge, config.align) {
-        (Edge::Left | Edge::Right, Align::Start) => config.offset as f64,
-        (Edge::Left | Edge::Right, Align::Center) => {
-            (surface.output_height - surface.height as i32) as f64 * 0.5
-        }
-        (Edge::Left | Edge::Right, Align::End) => {
-            (surface.output_height - surface.height as i32 - config.offset) as f64
-        }
-        (Edge::Top, _) => config.margin as f64,
-        (Edge::Bottom, _) => (surface.output_height - surface.height as i32 - config.margin) as f64,
-    };
-    (x, y)
+    bar_placement(config).origin(
+        surface.output_width,
+        surface.output_height,
+        surface.width as i32,
+        surface.height as i32,
+    )
 }
 
 impl CompositorHandler for WaylandState {
@@ -2314,3 +1940,508 @@ smithay_client_toolkit::delegate_shm!(WaylandState);
 smithay_client_toolkit::delegate_registry!(WaylandState);
 wayland_client::delegate_noop!(WaylandState: ignore ZwlrVirtualPointerManagerV1);
 wayland_client::delegate_noop!(WaylandState: ignore ZwlrVirtualPointerV1);
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        Anchor, AxisFrame, DamageRect, ScrollAxis, ScrollSource, SurfaceSpecKind,
+        WheelStepAccumulator, WheelStepAccumulators, alpha_bounds, bar_placement,
+        copy_rgba_to_argb8888, copy_rgba_to_argb8888_region, ensure_popup_spec,
+        presentation_damage, scroll_source,
+    };
+
+    #[test]
+    fn converts_tiny_skia_rgba_to_wayland_argb8888_memory_order() {
+        let source = [0x11, 0x22, 0x33, 0x44, 0xaa, 0xbb, 0xcc, 0xdd];
+        let mut destination = [0; 8];
+        copy_rgba_to_argb8888(&mut destination, &source);
+        assert_eq!(
+            destination,
+            [0x33, 0x22, 0x11, 0x44, 0xcc, 0xbb, 0xaa, 0xdd]
+        );
+    }
+
+    #[test]
+    fn finds_only_nontransparent_pixel_bounds() {
+        let mut source = vec![0; 3 * 2 * 4];
+        source[7] = 0xff;
+        source[23] = 0x40;
+
+        assert_eq!(
+            alpha_bounds(&source, 3, 2),
+            Some(DamageRect {
+                x: 1,
+                y: 0,
+                width: 2,
+                height: 2,
+            })
+        );
+    }
+
+    #[test]
+    fn regional_conversion_leaves_undamaged_pixels_untouched() {
+        let source = [1, 2, 3, 4, 10, 20, 30, 40, 5, 6, 7, 8, 50, 60, 70, 80];
+        let mut destination = [0xaa; 16];
+        copy_rgba_to_argb8888_region(
+            &mut destination,
+            &source,
+            2,
+            DamageRect {
+                x: 1,
+                y: 0,
+                width: 1,
+                height: 1,
+            },
+        );
+
+        assert_eq!(&destination[..4], &[0xaa; 4]);
+        assert_eq!(&destination[4..8], &[30, 20, 10, 40]);
+        assert_eq!(&destination[8..], &[0xaa; 8]);
+    }
+
+    #[test]
+    fn scale_invalidation_forces_full_surface_damage() {
+        let partial = DamageRect {
+            x: 10,
+            y: 12,
+            width: 30,
+            height: 40,
+        };
+        assert_eq!(
+            presentation_damage(1920, 1080, Some(partial), Some(partial), true),
+            Some(DamageRect {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+            })
+        );
+        assert_eq!(
+            presentation_damage(1920, 1080, None, None, true),
+            Some(DamageRect {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+            }),
+            "a blank surface still needs a clean buffer after a scale change"
+        );
+    }
+
+    #[test]
+    fn popup_spec_is_added_once_for_hotplugged_output() {
+        let mut specs = Vec::new();
+
+        assert!(ensure_popup_spec(&mut specs, "Virtual-1"));
+        assert!(!ensure_popup_spec(&mut specs, "Virtual-1"));
+        assert!(ensure_popup_spec(&mut specs, "HDMI-A-1"));
+
+        let popup_outputs = specs
+            .iter()
+            .filter(|spec| matches!(&spec.kind, SurfaceSpecKind::Popup))
+            .map(|spec| spec.output.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(popup_outputs, ["Virtual-1", "HDMI-A-1"]);
+    }
+
+    fn frame(value120: i32, discrete: i32, absolute: f64) -> AxisFrame {
+        let mut frame = AxisFrame::default();
+        frame.add(value120, discrete, absolute, false);
+        frame
+    }
+
+    fn stop_frame() -> AxisFrame {
+        let mut frame = AxisFrame::default();
+        frame.add(0, 0, 0.0, true);
+        frame
+    }
+
+    #[test]
+    fn g502x_ratchet_accumulates_30_plus_six_15_packets() {
+        let mut wheel = WheelStepAccumulator::default();
+        assert_eq!(
+            wheel.steps(frame(30, 0, 3.75), Some(ScrollSource::Wheel)),
+            0
+        );
+        for _ in 0..5 {
+            assert_eq!(
+                wheel.steps(frame(15, 0, 1.88), Some(ScrollSource::Wheel)),
+                0
+            );
+        }
+        assert_eq!(
+            wheel.steps(frame(15, 0, 1.88), Some(ScrollSource::Wheel)),
+            1
+        );
+    }
+
+    #[test]
+    fn high_resolution_wheel_preserves_negative_sequences() {
+        let mut wheel = WheelStepAccumulator::default();
+        assert_eq!(
+            wheel.steps(frame(-30, 0, -3.75), Some(ScrollSource::Wheel)),
+            0
+        );
+        for _ in 0..5 {
+            assert_eq!(
+                wheel.steps(frame(-15, 0, -1.88), Some(ScrollSource::Wheel)),
+                0
+            );
+        }
+        assert_eq!(
+            wheel.steps(frame(-15, 0, -1.88), Some(ScrollSource::Wheel)),
+            -1
+        );
+    }
+
+    #[test]
+    fn high_resolution_wheel_emits_every_complete_step_in_a_large_burst() {
+        let mut wheel = WheelStepAccumulator::default();
+        assert_eq!(
+            wheel.steps(frame(360, 0, 45.0), Some(ScrollSource::Wheel)),
+            3
+        );
+        assert_eq!(
+            wheel.steps(frame(-480, 0, -60.0), Some(ScrollSource::Wheel)),
+            -4
+        );
+    }
+
+    #[test]
+    fn high_resolution_wheel_keeps_partial_packets_until_the_next_packet() {
+        let mut wheel = WheelStepAccumulator::default();
+        assert_eq!(
+            wheel.steps(frame(90, 0, 11.25), Some(ScrollSource::Wheel)),
+            0
+        );
+        assert_eq!(
+            wheel.steps(frame(29, 0, 3.63), Some(ScrollSource::Wheel)),
+            0
+        );
+        assert_eq!(wheel.steps(frame(1, 0, 0.12), Some(ScrollSource::Wheel)), 1);
+        assert_eq!(
+            wheel.steps(frame(-90, 0, -11.25), Some(ScrollSource::Wheel)),
+            0
+        );
+        assert_eq!(
+            wheel.steps(frame(-31, 0, -3.88), Some(ScrollSource::Wheel)),
+            -1
+        );
+    }
+
+    #[test]
+    fn value120_wins_over_discrete_and_absolute_in_one_frame() {
+        let mut wheel = WheelStepAccumulator::default();
+        // One physical click carries all three fields. It must report one
+        // step, not two or three.
+        assert_eq!(
+            wheel.steps(frame(120, 1, 15.0), Some(ScrollSource::Wheel)),
+            1
+        );
+        assert_eq!(
+            wheel.steps(frame(360, 3, 45.0), Some(ScrollSource::Wheel)),
+            3
+        );
+        assert_eq!(
+            wheel.steps(frame(30, 1, 3.75), Some(ScrollSource::Wheel)),
+            0
+        );
+        assert_eq!(wheel.steps(frame(90, 0, 0.0), Some(ScrollSource::Wheel)), 1);
+    }
+
+    #[test]
+    fn separate_axis_events_in_one_frame_do_not_duplicate_a_value120_step() {
+        // SCTK delivers discrete, value120, and continuous events separately
+        // inside one wl_pointer.frame. Either order must report one step.
+        for discrete_first in [false, true] {
+            let mut frame = AxisFrame::default();
+            if discrete_first {
+                frame.add(0, 1, 0.0, false);
+                frame.add(120, 0, 0.0, false);
+            } else {
+                frame.add(120, 0, 0.0, false);
+                frame.add(0, 1, 0.0, false);
+            }
+            frame.add(0, 0, 15.0, false);
+            let mut wheel = WheelStepAccumulator::default();
+            assert_eq!(wheel.steps(frame, Some(ScrollSource::Wheel)), 1);
+        }
+    }
+
+    #[test]
+    fn discrete_magnitude_is_preserved_for_legacy_fallbacks() {
+        let mut wheel = WheelStepAccumulator::default();
+        assert_eq!(wheel.steps(frame(0, 2, 0.0), Some(ScrollSource::Wheel)), 2);
+        assert_eq!(
+            wheel.steps(frame(0, -2, 0.0), Some(ScrollSource::Wheel)),
+            -2
+        );
+        // Continuous wheel data has no step count; a frame is one notch.
+        assert_eq!(wheel.steps(frame(0, 0, 8.0), Some(ScrollSource::Wheel)), 1);
+        assert_eq!(
+            wheel.steps(frame(0, 0, -8.0), Some(ScrollSource::Wheel)),
+            -1
+        );
+        assert_eq!(wheel.steps(frame(0, 0, 100.0), None), 1);
+    }
+
+    #[test]
+    fn wheel_value120_residue_keeps_its_sign() {
+        let mut wheel = WheelStepAccumulator::default();
+        assert_eq!(wheel.steps(frame(90, 0, 0.0), Some(ScrollSource::Wheel)), 0);
+        assert_eq!(
+            wheel.steps(frame(-90, 0, 0.0), Some(ScrollSource::Wheel)),
+            0
+        );
+        assert_eq!(
+            wheel.steps(frame(-120, 0, 0.0), Some(ScrollSource::Wheel)),
+            -1
+        );
+        assert_eq!(wheel.steps(frame(30, 0, 0.0), Some(ScrollSource::Wheel)), 0);
+        assert_eq!(
+            wheel.steps(frame(-30, 0, 0.0), Some(ScrollSource::Wheel)),
+            0
+        );
+        assert_eq!(wheel.steps(frame(90, 0, 0.0), Some(ScrollSource::Wheel)), 0);
+        assert_eq!(wheel.steps(frame(30, 0, 0.0), Some(ScrollSource::Wheel)), 1);
+    }
+
+    #[test]
+    fn axis_stop_preserves_partial_high_resolution_residue() {
+        let mut wheel = WheelStepAccumulator::default();
+        assert_eq!(wheel.steps(frame(90, 0, 0.0), Some(ScrollSource::Wheel)), 0);
+        assert_eq!(wheel.steps(stop_frame(), Some(ScrollSource::Wheel)), 0);
+        // The remaining 30 units of this detent still complete the click.
+        assert_eq!(wheel.steps(frame(30, 0, 0.0), Some(ScrollSource::Wheel)), 1);
+    }
+
+    #[test]
+    fn finger_scroll_emits_at_most_one_step_per_frame() {
+        let mut wheel = WheelStepAccumulator::default();
+        assert_eq!(
+            wheel.steps(frame(0, 0, 10.0), Some(ScrollSource::Finger)),
+            0
+        );
+        assert_eq!(
+            wheel.steps(frame(0, 0, 10.0), Some(ScrollSource::Finger)),
+            1
+        );
+        // A large frame must not become a multi-workspace jump.
+        assert_eq!(
+            wheel.steps(frame(0, 0, 100.0), Some(ScrollSource::Finger)),
+            1
+        );
+        assert_eq!(
+            wheel.steps(frame(0, 0, -100.0), Some(ScrollSource::Finger)),
+            -1
+        );
+    }
+
+    #[test]
+    fn continuous_source_uses_the_same_capped_accumulator() {
+        let mut wheel = WheelStepAccumulator::default();
+        assert_eq!(
+            wheel.steps(frame(0, 0, 10.0), Some(ScrollSource::Continuous)),
+            0
+        );
+        assert_eq!(
+            wheel.steps(frame(0, 0, 10.0), Some(ScrollSource::Continuous)),
+            1
+        );
+    }
+
+    #[test]
+    fn finger_scroll_resets_on_direction_reversal() {
+        let mut wheel = WheelStepAccumulator::default();
+        assert_eq!(
+            wheel.steps(frame(0, 0, 10.0), Some(ScrollSource::Finger)),
+            0
+        );
+        assert_eq!(
+            wheel.steps(frame(0, 0, -20.0), Some(ScrollSource::Finger)),
+            -1
+        );
+        assert_eq!(
+            wheel.steps(frame(0, 0, 10.0), Some(ScrollSource::Finger)),
+            0
+        );
+        assert_eq!(
+            wheel.steps(frame(0, 0, 10.0), Some(ScrollSource::Finger)),
+            1
+        );
+    }
+
+    #[test]
+    fn finger_scroll_resets_on_axis_stop() {
+        let mut wheel = WheelStepAccumulator::default();
+        assert_eq!(
+            wheel.steps(frame(0, 0, 10.0), Some(ScrollSource::Finger)),
+            0
+        );
+        assert_eq!(wheel.steps(stop_frame(), Some(ScrollSource::Finger)), 0);
+        assert_eq!(
+            wheel.steps(frame(0, 0, 10.0), Some(ScrollSource::Finger)),
+            0
+        );
+    }
+
+    #[test]
+    fn wheel_axes_accumulate_independently() {
+        let mut wheels = WheelStepAccumulators::default();
+        assert_eq!(
+            wheels.steps(
+                ScrollAxis::Vertical,
+                frame(90, 0, 0.0),
+                Some(ScrollSource::Wheel)
+            ),
+            0
+        );
+        assert_eq!(
+            wheels.steps(
+                ScrollAxis::Horizontal,
+                frame(120, 0, 0.0),
+                Some(ScrollSource::Wheel)
+            ),
+            1
+        );
+        assert_eq!(
+            wheels.steps(
+                ScrollAxis::Vertical,
+                frame(30, 0, 0.0),
+                Some(ScrollSource::Wheel)
+            ),
+            1
+        );
+    }
+
+    #[test]
+    fn axis_source_classification_separates_continuous_devices() {
+        use wayland_client::protocol::wl_pointer::AxisSource;
+
+        assert_eq!(scroll_source(AxisSource::Wheel), ScrollSource::Wheel);
+        assert_eq!(scroll_source(AxisSource::Finger), ScrollSource::Finger);
+        assert_eq!(
+            scroll_source(AxisSource::Continuous),
+            ScrollSource::Continuous
+        );
+        assert_eq!(
+            scroll_source(AxisSource::WheelTilt),
+            ScrollSource::WheelTilt
+        );
+        assert!(ScrollSource::Finger.is_continuous());
+        assert!(ScrollSource::Continuous.is_continuous());
+        assert!(!ScrollSource::Wheel.is_continuous());
+        assert!(!ScrollSource::WheelTilt.is_continuous());
+    }
+
+    #[test]
+    fn bar_placement_matches_layer_shell_geometry_for_every_edge_and_align() {
+        use crate::config::{Align, BarConfig, Edge};
+
+        let output_width = 1920;
+        let output_height = 1080;
+        let cases = [
+            (
+                Edge::Top,
+                Align::Start,
+                Anchor::TOP | Anchor::LEFT,
+                (4, 0, 0, 17),
+                (17.0, 4.0),
+            ),
+            (
+                Edge::Top,
+                Align::Center,
+                Anchor::TOP,
+                (4, 0, 0, 0),
+                (750.0, 4.0),
+            ),
+            (
+                Edge::Top,
+                Align::End,
+                Anchor::TOP | Anchor::RIGHT,
+                (4, 17, 0, 0),
+                (1483.0, 4.0),
+            ),
+            (
+                Edge::Bottom,
+                Align::Start,
+                Anchor::BOTTOM | Anchor::LEFT,
+                (0, 0, 4, 17),
+                (17.0, 1038.0),
+            ),
+            (
+                Edge::Bottom,
+                Align::Center,
+                Anchor::BOTTOM,
+                (0, 0, 4, 0),
+                (750.0, 1038.0),
+            ),
+            (
+                Edge::Bottom,
+                Align::End,
+                Anchor::BOTTOM | Anchor::RIGHT,
+                (0, 17, 4, 0),
+                (1483.0, 1038.0),
+            ),
+            (
+                Edge::Left,
+                Align::Start,
+                Anchor::LEFT | Anchor::TOP,
+                (17, 0, 0, 4),
+                (4.0, 17.0),
+            ),
+            (
+                Edge::Left,
+                Align::Center,
+                Anchor::LEFT,
+                (0, 0, 0, 4),
+                (4.0, 521.0),
+            ),
+            (
+                Edge::Left,
+                Align::End,
+                Anchor::LEFT | Anchor::BOTTOM,
+                (0, 0, 17, 4),
+                (4.0, 1025.0),
+            ),
+            (
+                Edge::Right,
+                Align::Start,
+                Anchor::RIGHT | Anchor::TOP,
+                (17, 4, 0, 0),
+                (1496.0, 17.0),
+            ),
+            (
+                Edge::Right,
+                Align::Center,
+                Anchor::RIGHT,
+                (0, 4, 0, 0),
+                (1496.0, 521.0),
+            ),
+            (
+                Edge::Right,
+                Align::End,
+                Anchor::RIGHT | Anchor::BOTTOM,
+                (0, 4, 17, 0),
+                (1496.0, 1025.0),
+            ),
+        ];
+        for (edge, align, anchor, margin, origin) in cases {
+            let config = BarConfig {
+                edge,
+                align,
+                margin: 4,
+                offset: 17,
+                ..BarConfig::default()
+            };
+            let placement = bar_placement(&config);
+            assert_eq!(placement.anchor, anchor, "{edge:?}/{align:?}");
+            assert_eq!(placement.margin, margin, "{edge:?}/{align:?}");
+            assert_eq!(
+                placement.origin(output_width, output_height, 420, 38),
+                origin,
+                "{edge:?}/{align:?}"
+            );
+        }
+    }
+}
