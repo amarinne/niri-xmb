@@ -179,6 +179,24 @@ pub(super) fn array_len(value: &Value) -> usize {
     value.as_array().map_or(0, Vec::len)
 }
 
+/// Colour fields edited by the studio and validated by `validation`. One
+/// list keeps the editor and the validator from drifting apart.
+pub(super) const COLOR_FIELDS: &[(&str, &str)] = &[
+    ("style.background", "Background"),
+    ("style.background_end", "Background end"),
+    ("style.surface", "Surface"),
+    ("style.surface_hover", "Surface hover"),
+    ("style.border", "Border"),
+    ("style.border_soft", "Soft border"),
+    ("style.accent", "Accent"),
+    ("style.selection_border", "Selection"),
+    ("style.text", "Text"),
+    ("style.muted", "Muted"),
+    ("style.urgent", "Urgent"),
+    ("style.shadow", "Shadow"),
+    ("style.floating_backing", "Floating backing"),
+];
+
 pub(super) fn get_path<'a>(value: &'a Value, path: &str) -> Option<&'a Value> {
     let mut current = value;
     for part in path.split('.') {
@@ -318,12 +336,42 @@ fn diff(before: &Value, after: &Value, path: &str, patch: &mut Patch) {
     patch.set.insert(path.to_string(), after.clone());
 }
 
-pub(super) fn expand_path(path: &Path) -> PathBuf {
+/// Expand a leading `~` against `$HOME` for filesystem access. A bare `~`,
+/// `~/x` and `~x` all expand; anything else is returned unchanged.
+pub(super) fn expand_home(path: impl AsRef<Path>) -> PathBuf {
+    let path = path.as_ref();
     let value = path.to_string_lossy();
-    if let Some(rest) = value.strip_prefix("~/") {
-        dirs_home().join(rest)
+    if let Some(rest) = value.strip_prefix('~') {
+        dirs_home().join(rest.trim_start_matches('/'))
     } else {
         path.to_path_buf()
+    }
+}
+
+/// Fallbacks taken from the daemon's own `Default` impls, so the studio
+/// never keeps a second copy of a trigger or pointer tuning default.
+pub(crate) mod defaults {
+    use niri_xmb::config::{GamepadPointerAccelConfig, GamepadPointerConfig};
+
+    pub(crate) fn trigger_deadzone() -> f64 {
+        f64::from(GamepadPointerConfig::default().trigger_deadzone)
+    }
+
+    pub(crate) fn trigger_curve() -> f64 {
+        f64::from(GamepadPointerConfig::default().trigger_curve)
+    }
+
+    /// Analog axis threshold used when a layer or new hold axis is seeded.
+    pub(crate) fn trigger_threshold() -> f64 {
+        f64::from(GamepadPointerConfig::default().trigger_threshold)
+    }
+
+    pub(crate) fn pointer_accel() -> GamepadPointerAccelConfig {
+        GamepadPointerAccelConfig::default()
+    }
+
+    pub(crate) fn scroll_accel() -> GamepadPointerAccelConfig {
+        GamepadPointerConfig::default().scroll_accel
     }
 }
 
@@ -388,7 +436,7 @@ pub(super) fn ensure_object_path<'a>(
 
 pub(super) fn load_config(niri_xmb: &Path, payload: &Value) -> Value {
     let path = payload.get("path").and_then(Value::as_str).unwrap_or("");
-    let path = expand_path(Path::new(path));
+    let path = expand_home(path);
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
         Err(error) => {
@@ -419,7 +467,7 @@ pub(super) fn validate_patch(niri_xmb: &Path, payload: &Value, save: bool) -> Va
     let Some(path) = payload.get("path").and_then(Value::as_str) else {
         return json!({"ok": false, "error": "missing path"});
     };
-    let path = expand_path(Path::new(path));
+    let path = expand_home(path);
     let current = match fs::read_to_string(&path) {
         Ok(text) => text,
         Err(error) => {
@@ -470,7 +518,7 @@ pub(super) fn restart(niri_xmb: &Path, payload: &Value) -> Value {
     let Some(path) = payload.get("path").and_then(Value::as_str) else {
         return json!({"ok": false, "error": "missing path"});
     };
-    let path = expand_path(Path::new(path));
+    let path = expand_home(path);
     match run_niri(niri_xmb, &["--config", &path.to_string_lossy(), "restart"]) {
         Ok(output) => json!({"ok": true, "output": output}),
         Err(error) => json!({"ok": false, "error": error}),

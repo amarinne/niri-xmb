@@ -8,6 +8,7 @@
 //! device paths, axis names) are also checked directly, so a parse
 //! failure in one field never hides an error in another.
 
+use crate::model::{COLOR_FIELDS, defaults, get_path as get};
 use niri_xmb::config::Config;
 use niri_xmb::draw::StyleColor;
 use serde_json::{Value, json};
@@ -86,18 +87,6 @@ fn output_error(value: &str) -> Option<&'static str> {
     } else {
         None
     }
-}
-
-fn get<'a>(model: &'a Value, path: &str) -> Option<&'a Value> {
-    let mut current = model;
-    for part in path.split('.') {
-        if let Ok(index) = part.parse::<usize>() {
-            current = current.as_array()?.get(index)?;
-        } else {
-            current = current.as_object()?.get(part)?;
-        }
-    }
-    Some(current)
 }
 
 fn push_unique(errors: &mut Vec<FieldError>, error: FieldError) {
@@ -220,7 +209,7 @@ pub fn field_errors(model: &Value) -> Vec<FieldError> {
     }
 
     // Colours.
-    for path in COLOR_PATHS {
+    for (path, _) in COLOR_FIELDS {
         if let Some(text) = get(model, path).and_then(Value::as_str)
             && let Err(reason) = StyleColor::parse(text)
         {
@@ -417,22 +406,6 @@ const NUMERIC_RANGES: &[(&str, NumericKind, f64, f64)] = &[
     ("animation.open_scale", NumericKind::Float, 0.1, 2.0),
 ];
 
-const COLOR_PATHS: &[&str] = &[
-    "style.background",
-    "style.background_end",
-    "style.surface",
-    "style.surface_hover",
-    "style.border",
-    "style.border_soft",
-    "style.accent",
-    "style.selection_border",
-    "style.text",
-    "style.muted",
-    "style.urgent",
-    "style.shadow",
-    "style.floating_backing",
-];
-
 const LENGTH_PATHS: &[&str] = &[
     "popup.width",
     "popup.height",
@@ -500,7 +473,11 @@ pub fn default_placement(output: String) -> Value {
 
 /// A new layer must satisfy `must define hold or hold_axes` on creation.
 pub fn default_layer() -> Value {
-    json!({"hold": [], "hold_axes": [{"axis": "ABS_Z", "threshold": 0.35}], "bindings": {}})
+    json!({
+        "hold": [],
+        "hold_axes": [{"axis": "ABS_Z", "threshold": defaults::trigger_threshold()}],
+        "bindings": {},
+    })
 }
 
 /// A button chord starts valid and is ready for a second-button binding.

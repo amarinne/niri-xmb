@@ -15,6 +15,7 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::model::expand_home;
 use kdl::{KdlDocument, KdlEntry, KdlNode, KdlValue};
 
 pub const CONFIG_PATH: &str = "~/.config/niri/config.kdl";
@@ -570,15 +571,6 @@ pub fn trigger_label(trigger: &str) -> String {
         "caps_lock" => "Caps".into(),
         other if other.len() == 1 => other.to_ascii_uppercase(),
         other => other.into(),
-    }
-}
-
-fn expand_home(path: &str) -> PathBuf {
-    if let Some(rest) = path.strip_prefix('~') {
-        let home = env::var_os("HOME").unwrap_or_default();
-        PathBuf::from(home).join(rest.trim_start_matches('/'))
-    } else {
-        PathBuf::from(path)
     }
 }
 

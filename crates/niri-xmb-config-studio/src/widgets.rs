@@ -63,46 +63,139 @@ pub(super) fn field_row_path(
     .inner
 }
 
+/// Numeric types the numeric editors drive. Each keeps the text the user
+/// typed visible until it parses, and only then writes a JSON number back.
+pub(super) trait NumericValue: egui::emath::Numeric {
+    /// `f64` editors right-align their text so decimal points line up;
+    /// integer editors stay left-aligned like the surrounding form rows.
+    const RIGHT_ALIGNED: bool;
+
+    fn parse(text: &str) -> Option<Self>;
+
+    /// Canonical text for a value the slider or drag box produced.
+    fn editor_text(self) -> String;
+
+    /// Model value for the current text; unparsable text is kept as a
+    /// string so the field error stays visible while editing.
+    fn to_json(text: &str) -> Value;
+}
+
+impl NumericValue for f64 {
+    const RIGHT_ALIGNED: bool = true;
+
+    fn parse(text: &str) -> Option<Self> {
+        text.trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|value| value.is_finite())
+    }
+
+    fn editor_text(self) -> String {
+        format_f64_editor_value(self)
+    }
+
+    fn to_json(text: &str) -> Value {
+        parse_number_value(text)
+    }
+}
+
+impl NumericValue for u64 {
+    const RIGHT_ALIGNED: bool = false;
+
+    fn parse(text: &str) -> Option<Self> {
+        text.trim().parse::<u64>().ok()
+    }
+
+    fn editor_text(self) -> String {
+        self.to_string()
+    }
+
+    fn to_json(text: &str) -> Value {
+        parse_unsigned_value(text)
+    }
+}
+
+impl NumericValue for i64 {
+    const RIGHT_ALIGNED: bool = false;
+
+    fn parse(text: &str) -> Option<Self> {
+        text.trim().parse::<i64>().ok()
+    }
+
+    fn editor_text(self) -> String {
+        self.to_string()
+    }
+
+    fn to_json(text: &str) -> Value {
+        parse_signed_value(text)
+    }
+}
+
+/// Bounds, step and unit for one numeric row, so the editor, slider and
+/// field wrappers do not repeat four arguments each.
+#[derive(Clone, Copy)]
+pub(super) struct NumericSpec<T> {
+    min: T,
+    max: T,
+    step: f64,
+    suffix: &'static str,
+}
+
+impl<T> NumericSpec<T> {
+    pub(super) const fn new(min: T, max: T, step: f64, suffix: &'static str) -> Self {
+        Self {
+            min,
+            max,
+            step,
+            suffix,
+        }
+    }
+}
+
+fn clamp<T: PartialOrd + Copy>(value: T, min: T, max: T) -> T {
+    if value < min {
+        min
+    } else if value > max {
+        max
+    } else {
+        value
+    }
+}
+
 /// A compact slider paired with an unrestricted numeric editor. The slider
 /// covers the useful everyday range; typing remains available for larger or
 /// more precise values accepted by the daemon validator.
-pub(super) fn numeric_editor_f64(
+pub(super) fn numeric_editor<T: NumericValue>(
     ui: &mut Ui,
     text: &mut String,
-    min: f64,
-    max: f64,
-    step: f64,
-    suffix: &str,
+    spec: NumericSpec<T>,
 ) -> bool {
     let before = text.clone();
-    let parsed = text
-        .trim()
-        .parse::<f64>()
-        .ok()
-        .filter(|value| value.is_finite());
+    let parsed = T::parse(text);
     ui.horizontal(|ui| {
-        let width = numeric_slider_width(ui, suffix);
-        let mut slider_value = parsed.unwrap_or(min).clamp(min, max);
-        let slider = egui::Slider::new(&mut slider_value, min..=max)
-            .step_by(step)
+        let width = numeric_slider_width(ui, spec.suffix);
+        let mut slider_value = clamp(parsed.unwrap_or(spec.min), spec.min, spec.max);
+        let slider = egui::Slider::new(&mut slider_value, spec.min..=spec.max)
+            .step_by(spec.step)
             .show_value(false);
         let slider_changed = ui
             .add_enabled_ui(parsed.is_some(), |ui| ui.add_sized([width, 20.0], slider))
             .inner
             .changed();
         if slider_changed {
-            *text = format_f64_editor_value(slider_value);
+            *text = slider_value.editor_text();
         }
-        let response = ui.add_sized(
-            [64.0, 20.0],
-            egui::TextEdit::singleline(text).horizontal_align(egui::Align::RIGHT),
-        );
+        let mut edit = egui::TextEdit::singleline(text);
+        if T::RIGHT_ALIGNED {
+            edit = edit.horizontal_align(egui::Align::RIGHT);
+        }
+        let response = ui.add_sized([64.0, 20.0], edit);
         paint_invalid_border(
             ui,
             response.rect,
             !is_intermediate_numeric(text) && parsed.is_none(),
         );
-        static_unit_label(ui, suffix);
+        static_unit_label(ui, spec.suffix);
     });
     *text != before
 }
@@ -118,93 +211,28 @@ pub(super) fn paint_invalid_border(ui: &mut Ui, rect: Rect, invalid: bool) {
     }
 }
 
-pub(super) fn numeric_editor_u64(
+/// Slider plus drag box for a value that is always valid, used by the
+/// trigger curve and axis threshold editors.
+pub(super) fn numeric_slider<T: NumericValue>(
     ui: &mut Ui,
-    text: &mut String,
-    min: u64,
-    max: u64,
-    step: f64,
-    suffix: &str,
-) -> bool {
-    let before = text.clone();
-    let parsed = text.trim().parse::<u64>().ok();
-    ui.horizontal(|ui| {
-        let width = numeric_slider_width(ui, suffix);
-        let mut slider_value = parsed.unwrap_or(min).clamp(min, max);
-        let slider = egui::Slider::new(&mut slider_value, min..=max)
-            .step_by(step)
-            .show_value(false);
-        let changed = ui
-            .add_enabled_ui(parsed.is_some(), |ui| ui.add_sized([width, 20.0], slider))
-            .inner
-            .changed();
-        if changed {
-            *text = slider_value.to_string();
-        }
-        let response = ui.add_sized([64.0, 20.0], egui::TextEdit::singleline(text));
-        paint_invalid_border(
-            ui,
-            response.rect,
-            !is_intermediate_numeric(text) && parsed.is_none(),
-        );
-        static_unit_label(ui, suffix);
-    });
-    *text != before
-}
-
-pub(super) fn numeric_editor_i64(
-    ui: &mut Ui,
-    text: &mut String,
-    min: i64,
-    max: i64,
-    step: f64,
-    suffix: &str,
-) -> bool {
-    let before = text.clone();
-    let parsed = text.trim().parse::<i64>().ok();
-    ui.horizontal(|ui| {
-        let width = numeric_slider_width(ui, suffix);
-        let mut slider_value = parsed.unwrap_or(min).clamp(min, max);
-        let slider = egui::Slider::new(&mut slider_value, min..=max)
-            .step_by(step)
-            .show_value(false);
-        let changed = ui
-            .add_enabled_ui(parsed.is_some(), |ui| ui.add_sized([width, 20.0], slider))
-            .inner
-            .changed();
-        if changed {
-            *text = slider_value.to_string();
-        }
-        let response = ui.add_sized([64.0, 20.0], egui::TextEdit::singleline(text));
-        paint_invalid_border(
-            ui,
-            response.rect,
-            !is_intermediate_numeric(text) && parsed.is_none(),
-        );
-        static_unit_label(ui, suffix);
-    });
-    *text != before
-}
-
-pub(super) fn numeric_slider_f32(
-    ui: &mut Ui,
-    value: &mut f64,
-    min: f64,
-    max: f64,
-    step: f64,
-    suffix: &str,
+    value: &mut T,
+    spec: NumericSpec<T>,
 ) -> bool {
     let before = *value;
     ui.horizontal(|ui| {
-        let width = numeric_slider_width(ui, suffix);
+        let width = numeric_slider_width(ui, spec.suffix);
         ui.add_sized(
             [width, 20.0],
-            egui::Slider::new(value, min..=max)
-                .step_by(step)
+            egui::Slider::new(&mut *value, spec.min..=spec.max)
+                .step_by(spec.step)
                 .show_value(false),
         );
-        ui.add(egui::DragValue::new(value).speed(step).range(min..=max));
-        static_unit_label(ui, suffix);
+        ui.add(
+            egui::DragValue::new(value)
+                .speed(spec.step)
+                .range(spec.min..=spec.max),
+        );
+        static_unit_label(ui, spec.suffix);
     });
     *value != before
 }
@@ -309,6 +337,26 @@ impl StudioApp {
         }
     }
 
+    fn numeric_field<T: NumericValue>(
+        &mut self,
+        ui: &mut Ui,
+        path: &str,
+        label: &str,
+        spec: NumericSpec<T>,
+    ) {
+        let initial =
+            get_path(&self.model, path).map_or_else(|| "0".to_string(), numeric_value_text);
+        let mut text = self.numeric_text.get(path).cloned().unwrap_or(initial);
+        let changed = field_row_path(ui, Some(path), label, |ui| {
+            numeric_editor(ui, &mut text, spec)
+        });
+        if changed {
+            self.numeric_text.insert(path.to_string(), text.clone());
+            set_json_path(&mut self.model, path, T::to_json(&text));
+        }
+        self.show_field_error(ui, path);
+    }
+
     pub(super) fn f32_field(
         &mut self,
         ui: &mut Ui,
@@ -318,17 +366,7 @@ impl StudioApp {
         max: f64,
         speed: f64,
     ) {
-        let initial =
-            get_path(&self.model, path).map_or_else(|| "0".to_string(), numeric_value_text);
-        let mut text = self.numeric_text.get(path).cloned().unwrap_or(initial);
-        let changed = field_row_path(ui, Some(path), label, |ui| {
-            numeric_editor_f64(ui, &mut text, min, max, speed, "")
-        });
-        if changed {
-            self.numeric_text.insert(path.to_string(), text.clone());
-            set_json_path(&mut self.model, path, parse_number_value(&text));
-        }
-        self.show_field_error(ui, path);
+        self.numeric_field(ui, path, label, NumericSpec::new(min, max, speed, ""));
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -340,33 +378,13 @@ impl StudioApp {
         min: f64,
         max: f64,
         step: f64,
-        suffix: &str,
+        suffix: &'static str,
     ) {
-        let initial =
-            get_path(&self.model, path).map_or_else(|| "0".to_string(), numeric_value_text);
-        let mut text = self.numeric_text.get(path).cloned().unwrap_or(initial);
-        let changed = field_row_path(ui, Some(path), label, |ui| {
-            numeric_editor_f64(ui, &mut text, min, max, step, suffix)
-        });
-        if changed {
-            self.numeric_text.insert(path.to_string(), text.clone());
-            set_json_path(&mut self.model, path, parse_number_value(&text));
-        }
-        self.show_field_error(ui, path);
+        self.numeric_field(ui, path, label, NumericSpec::new(min, max, step, suffix));
     }
 
     pub(super) fn u64_field(&mut self, ui: &mut Ui, path: &str, label: &str, min: u64, max: u64) {
-        let initial =
-            get_path(&self.model, path).map_or_else(|| "0".to_string(), numeric_value_text);
-        let mut text = self.numeric_text.get(path).cloned().unwrap_or(initial);
-        let changed = field_row_path(ui, Some(path), label, |ui| {
-            numeric_editor_u64(ui, &mut text, min, max, 1.0, "")
-        });
-        if changed {
-            self.numeric_text.insert(path.to_string(), text.clone());
-            set_json_path(&mut self.model, path, parse_unsigned_value(&text));
-        }
-        self.show_field_error(ui, path);
+        self.numeric_field(ui, path, label, NumericSpec::new(min, max, 1.0, ""));
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -378,33 +396,18 @@ impl StudioApp {
         min: u64,
         max: u64,
         step: u64,
-        suffix: &str,
+        suffix: &'static str,
     ) {
-        let initial =
-            get_path(&self.model, path).map_or_else(|| "0".to_string(), numeric_value_text);
-        let mut text = self.numeric_text.get(path).cloned().unwrap_or(initial);
-        let changed = field_row_path(ui, Some(path), label, |ui| {
-            numeric_editor_u64(ui, &mut text, min, max, step as f64, suffix)
-        });
-        if changed {
-            self.numeric_text.insert(path.to_string(), text.clone());
-            set_json_path(&mut self.model, path, parse_unsigned_value(&text));
-        }
-        self.show_field_error(ui, path);
+        self.numeric_field(
+            ui,
+            path,
+            label,
+            NumericSpec::new(min, max, step as f64, suffix),
+        );
     }
 
     pub(super) fn i64_field(&mut self, ui: &mut Ui, path: &str, label: &str, min: i64, max: i64) {
-        let initial =
-            get_path(&self.model, path).map_or_else(|| "0".to_string(), numeric_value_text);
-        let mut text = self.numeric_text.get(path).cloned().unwrap_or(initial);
-        let changed = field_row_path(ui, Some(path), label, |ui| {
-            numeric_editor_i64(ui, &mut text, min, max, 1.0, "")
-        });
-        if changed {
-            self.numeric_text.insert(path.to_string(), text.clone());
-            set_json_path(&mut self.model, path, parse_signed_value(&text));
-        }
-        self.show_field_error(ui, path);
+        self.numeric_field(ui, path, label, NumericSpec::new(min, max, 1.0, ""));
     }
 
     pub(super) fn combo_field(&mut self, ui: &mut Ui, path: &str, label: &str, options: &[&str]) {
@@ -560,7 +563,7 @@ impl StudioApp {
                 let mut changed;
                 if text.trim().parse::<f64>().is_ok() {
                     let (min, max) = length_slider_bounds(bounds, unit);
-                    changed = numeric_editor_f64(ui, &mut text, min, max, 1.0, "");
+                    changed = numeric_editor(ui, &mut text, NumericSpec::new(min, max, 1.0, ""));
                 } else {
                     let response =
                         ui.add(egui::TextEdit::singleline(&mut text).desired_width(120.0));
@@ -640,6 +643,23 @@ impl StudioApp {
 mod tests {
     use super::*;
     use crate::{COLOR_FIELDS, i18n};
+
+    #[test]
+    fn numeric_values_keep_typed_text_and_compact_integers() {
+        // A trailing dot is a valid intermediate edit for f64 but never for
+        // the integer editors; compact text drops the ".0".
+        assert_eq!(<f64 as NumericValue>::parse("1."), Some(1.0));
+        assert_eq!(<f64 as NumericValue>::parse("."), None);
+        assert_eq!(<f64 as NumericValue>::parse("inf"), None);
+        assert_eq!(1.0_f64.editor_text(), "1");
+        assert_eq!(1.25_f64.editor_text(), "1.25");
+        assert_eq!(<u64 as NumericValue>::parse("1."), None);
+        assert_eq!(7_u64.editor_text(), "7");
+        assert_eq!(<i64 as NumericValue>::parse("-1"), Some(-1));
+        assert_eq!(<i64 as NumericValue>::to_json("-1"), json!(-1));
+        assert_eq!(<f64 as NumericValue>::to_json("1."), json!(1.0));
+        assert_eq!(<f64 as NumericValue>::to_json("."), json!("."));
+    }
 
     #[test]
     fn field_rows_stay_aligned_across_window_widths() {
