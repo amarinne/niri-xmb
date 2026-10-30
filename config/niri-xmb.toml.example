@@ -212,6 +212,13 @@ accel_axis = "ABS_RZ"
 #   { pull = 0.50, output = 0.35 },
 #   { pull = 0.75, output = 0.68 },
 # ]
+scroll_trigger_deadzone = 0.08  # analog trigger scroll-speed curve
+scroll_trigger_curve = 1.35     # fallback when scroll_trigger_points is empty
+# scroll_trigger_points = [
+#   { pull = 0.25, output = 0.12 },
+#   { pull = 0.50, output = 0.35 },
+#   { pull = 0.75, output = 0.68 },
+# ]
 
 # decel_axis slows/precises the pointer; accel_axis accelerates. The
 # multiplier is decel_floor^decel * boost_cap^accel, smoothed over smoothing_ms.
