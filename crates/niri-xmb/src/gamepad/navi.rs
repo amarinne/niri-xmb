@@ -204,6 +204,11 @@ impl TriggerAccel {
         } else {
             let alpha = 1.0 - (-dt / self.config.smoothing_secs).exp();
             self.multiplier += (target - self.multiplier) * alpha;
+            // The exponential approach never lands; snap the tail so a 0.0
+            // full-brake floor really stops the pointer.
+            if (target - self.multiplier).abs() < 1e-3 {
+                self.multiplier = target;
+            }
         }
         self.multiplier
     }
@@ -1008,6 +1013,37 @@ mod tests {
             accel.step(0.0, 1.0, 0.08, 1.0, 0.09);
         }
         assert!((accel.step(0.0, 1.0, 0.08, 1.0, 0.09) - 2.5).abs() < 0.01);
+    }
+
+    #[test]
+    fn zero_brake_floor_stops_the_pointer() {
+        let mut tracker = navi_tracker();
+        tracker.pointer_accel = TriggerAccel::new(
+            AccelRuntime {
+                enabled: true,
+                decel_floor: 0.0,
+                boost_cap: 2.50,
+                smoothing_secs: 0.09,
+            },
+            Vec::new(),
+        );
+        tracker.update(&abs(AbsoluteAxisCode::ABS_X, 32767));
+        tracker.update(&abs(AbsoluteAxisCode::ABS_Z, 255));
+        let mut last = Vec::new();
+        for _ in 0..200 {
+            tracker.last_tick = Instant::now() - Duration::from_millis(8);
+            last = tracker.tick();
+        }
+        assert_eq!(tracker.pointer_accel.multiplier, 0.0);
+        assert!(last.is_empty(), "full brake must stop motion: {last:?}");
+
+        // Releasing the brake brings the pointer back with no NaN left over.
+        tracker.update(&abs(AbsoluteAxisCode::ABS_Z, 0));
+        for _ in 0..200 {
+            tracker.last_tick = Instant::now() - Duration::from_millis(8);
+            tracker.tick();
+        }
+        assert_eq!(tracker.pointer_accel.multiplier, 1.0);
     }
 
     #[test]

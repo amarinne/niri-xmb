@@ -11,7 +11,9 @@
 //! `SHOT_TAB` (bindings | analog | pedals | diagnostics | device),
 //! `SHOT_SEL` (control id such as `L STICK` or `RT`), `SHOT_TEMPLATE`
 //! (xbox | ds4 | switch), `SHOT_SECTION` (controller | popup),
-//! `SHOT_POPUP_TAB` (theme | panel | behavior | bars), and `SHOT_SYNC` (0 | 1).
+//! `SHOT_POPUP_TAB` (theme | panel | behavior | bars), `SHOT_SYNC` (0 | 1), and
+//! `SHOT_NIRI_XMB` (daemon binary that loads the config; default: the
+//! installed one, which may predate the validator under test).
 //! It never starts a window, so a running studio is left alone.
 
 use super::pods::copy_pointer_response_to_scroll;
@@ -35,7 +37,7 @@ fn render_studio_png() {
     );
     let out = env_or("SHOT_OUT", "/tmp/niri-xmb-studio.png");
     let config = PathBuf::from(env_or("SHOT_CONFIG", example));
-    let niri_xmb = PathBuf::from(default_niri_xmb());
+    let niri_xmb = PathBuf::from(env_or("SHOT_NIRI_XMB", &default_niri_xmb()));
     let size = [
         env_or("SHOT_W", "1440").parse().expect("SHOT_W"),
         env_or("SHOT_H", "920").parse().expect("SHOT_H"),
