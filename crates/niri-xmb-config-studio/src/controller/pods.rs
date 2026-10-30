@@ -55,10 +55,10 @@ fn consumer_sections(enabled: bool) -> ConsumerSections {
 }
 
 impl StudioApp {
-    /// Map the source selector edits. The XMB map holds popup actions only,
-    /// so a Navi pointer/scroll source change is never written there.
+    /// Map the source selector edits: always the Navi base map. The XMB map
+    /// holds popup actions only, so a source change is never written there.
     fn active_navi_map(&self) -> Option<String> {
-        navi_map_for_context(&self.context)
+        navi_map_for_context("base")
     }
 
     fn source_choice(&self, consumer: Consumer) -> SourceChoice {
@@ -287,7 +287,7 @@ impl StudioApp {
         {
             return false;
         }
-        let map_path = binding_path(&self.context);
+        let map_path = binding_path("base");
         let action = self.selected_code().and_then(|code| {
             get_path(&self.model, &map_path)
                 .and_then(Value::as_object)
@@ -514,7 +514,7 @@ impl StudioApp {
                             choice.label(),
                             &options,
                             Self::source_choice_index(choice),
-                            self.context != "xmb",
+                            true,
                         );
                     });
                     if active {

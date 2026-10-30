@@ -347,14 +347,6 @@ pub(super) fn numeric_slider_width(ui: &Ui, suffix: &str) -> f32 {
     (ui.available_width() - 84.0 - unit_reserve).max(64.0)
 }
 
-pub(super) fn field_label(ui: &mut Ui, label: &str) {
-    let width = stable_label_width(ui);
-    let response = right_label(ui, width, label);
-    if let Some(hover) = i18n::hover_for(None, label) {
-        response.on_hover_text(hover);
-    }
-}
-
 /// Form label with its right edge flush against the input that follows.
 ///
 /// Reserves a fixed-width box (so every input in a column starts at the same

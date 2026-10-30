@@ -6,10 +6,8 @@ use crate::model::{
     set_map_value,
 };
 use crate::validation;
-use crate::widgets::{NumericSpec, field_label, input_width, numeric_slider};
-use crate::{
-    ACCENT, ACTIONS, BORDER, FIELD_BG, StudioApp, TEXT_DIM, TEXT_MUTED, XMB_ACTIONS, i18n, tt,
-};
+use crate::widgets::{NumericSpec, numeric_slider};
+use crate::{ACTIONS, StudioApp, TEXT_MUTED, XMB_ACTIONS, i18n, tt};
 use eframe::egui;
 use egui::{Align, Color32, ComboBox, Layout, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2};
 use serde_json::{Value, json};
@@ -80,6 +78,21 @@ pub(crate) fn button_menu(ui: &mut Ui, title: &str, used: &[String]) -> Option<&
     })
     .inner
     .flatten()
+}
+
+/// One binding map in the flat list: its context key, config path, the
+/// actions it accepts, and its heading (layers draw their own header).
+struct BindingSection<'a> {
+    context: &'a str,
+    path: &'a str,
+    actions: &'a [&'a str],
+    title: Option<&'a str>,
+}
+
+fn section_gap(ui: &mut Ui) {
+    ui.add_space(6.0);
+    ui.separator();
+    ui.add_space(4.0);
 }
 
 /// Determine the button code and default action to auto-fill when adding a binding.
@@ -226,15 +239,15 @@ pub(super) fn paint_binding_link(ui: &Ui, from: Rect, to: Rect) {
 }
 
 impl StudioApp {
-    /// Context tabs (XMB, Navi base and every hold layer) plus the bindings
-    /// list for the active context. Layer tabs also expose the hold buttons and
-    /// axes that define the layer, so all controller mapping lives in one card
-    /// without a separate layers block. Returns the bound row's rect so the
-    /// card can link it to the controller.
-    pub(super) fn merged_bindings(&mut self, ui: &mut Ui) -> Option<Rect> {
+    /// Every binding map in one flat list: XMB, Navi, then each hold layer
+    /// with its hold inputs. Returns the rows (or the staged row) for the
+    /// selected controller button so the card can link each to the control.
+    ///
+    /// A selected button bound nowhere gets a staged row in the section used
+    /// last (Navi by default): its button is filled in and its action is
+    /// blank until the user picks one.
+    pub(super) fn merged_bindings(&mut self, ui: &mut Ui) -> Vec<Rect> {
         let target = self.selected_code();
-        let mut rect = None;
-
         let layers: Vec<String> = self.model["gamepad"]["navi"]["layers"]
             .as_object()
             .map(|layers| layers.keys().cloned().collect::<Vec<_>>())
@@ -245,36 +258,51 @@ impl StudioApp {
         {
             self.context = "base".to_string();
         }
+        let staged = target.filter(|code| {
+            !["xmb".to_string(), "base".to_string()]
+                .iter()
+                .chain(&layers)
+                .any(|context| {
+                    get_path(&self.model, &binding_path(context))
+                        .and_then(Value::as_object)
+                        .is_some_and(|map| map.contains_key(*code))
+                })
+        });
 
+        let mut rects = self.bindings_ui(
+            ui,
+            BindingSection {
+                context: "xmb",
+                path: "gamepad.buttons",
+                actions: XMB_ACTIONS,
+                title: Some("XMB"),
+            },
+            target,
+            staged,
+        );
+        section_gap(ui);
+        rects.extend(self.bindings_ui(
+            ui,
+            BindingSection {
+                context: "base",
+                path: "gamepad.navi.bindings",
+                actions: ACTIONS,
+                title: Some("Navi"),
+            },
+            target,
+            staged,
+        ));
+        for name in &layers {
+            section_gap(ui);
+            rects.extend(self.layer_editor(ui, name, target, staged));
+        }
+        section_gap(ui);
         ui.horizontal(|ui| {
-            if ui.selectable_label(self.context == "xmb", "XMB").clicked() {
-                self.context = "xmb".to_string();
-            }
-            if ui
-                .selectable_label(self.context == "base", "Navi base")
-                .clicked()
-            {
-                self.context = "base".to_string();
-            }
-            for name in &layers {
-                if ui.selectable_label(self.context == *name, name).clicked() {
-                    self.context = name.clone();
-                }
-            }
             if let Some(name) = self.add_layer_button(ui) {
                 self.context = name;
             }
         });
-        ui.add_space(4.0);
-        if self.context == "xmb" {
-            rect = self.bindings_ui(ui, "gamepad.buttons", XMB_ACTIONS, "XMB buttons", target);
-        } else if self.context == "base" {
-            rect = self.bindings_ui(ui, "gamepad.navi.bindings", ACTIONS, "Navi base", target);
-        } else {
-            let name = self.context.clone();
-            self.layer_editor(ui, &name, target);
-        }
-        rect
+        rects
     }
 
     /// Seed a fresh layer object with an unused name; returns the name so the
@@ -328,11 +356,16 @@ impl StudioApp {
     fn bindings_ui(
         &mut self,
         ui: &mut Ui,
-        path: &str,
-        actions: &[&str],
-        title: &str,
+        section: BindingSection<'_>,
         highlight: Option<&str>,
-    ) -> Option<Rect> {
+        staged: Option<&'static str>,
+    ) -> Vec<Rect> {
+        let BindingSection {
+            context,
+            path,
+            actions,
+            title,
+        } = section;
         let entries = get_path(&self.model, path)
             .and_then(Value::as_object)
             .map(|map| {
@@ -341,24 +374,17 @@ impl StudioApp {
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
-        ui.horizontal(|ui| {
+        if let Some(title) = title {
             let title_response = ui.add(
                 egui::Label::new(RichText::new(title).size(11.5).strong()).sense(Sense::hover()),
             );
             if let Some(hover) = i18n::hover_for(None, title) {
                 title_response.on_hover_text(hover);
             }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(
-                    RichText::new(format!("{} entries", entries.len()))
-                        .monospace()
-                        .size(9.5)
-                        .color(TEXT_DIM),
-                );
-            });
-        });
-        ui.add_space(3.0);
-        let mut target = None;
+            ui.add_space(3.0);
+        }
+        let mut targets = Vec::new();
+        let mut touched = false;
         if entries.is_empty() {
             ui.label(RichText::new("No bindings").size(11.0).color(TEXT_MUTED));
         } else if ui.available_width() >= 640.0 && entries.len() > 1 {
@@ -366,21 +392,24 @@ impl StudioApp {
             ui.columns(2, |cols| {
                 for (index, (code, action)) in entries.iter().enumerate() {
                     let column = if index < left { 0 } else { 1 };
-                    if let Some(rect) =
-                        self.binding_row(&mut cols[column], path, actions, code, action, highlight)
-                    {
-                        target = Some(rect);
-                    }
+                    let (rect, interacted) =
+                        self.binding_row(&mut cols[column], path, actions, code, action, highlight);
+                    targets.extend(rect);
+                    touched |= interacted;
                 }
             });
         } else {
             for (code, action) in &entries {
-                if let Some(rect) = self.binding_row(ui, path, actions, code, action, highlight) {
-                    target = Some(rect);
-                }
+                let (rect, interacted) =
+                    self.binding_row(ui, path, actions, code, action, highlight);
+                targets.extend(rect);
+                touched |= interacted;
             }
         }
         self.show_errors_for_prefix(ui, path);
+        if let Some(code) = staged.filter(|_| self.context == context) {
+            targets.push(self.staged_row(ui, path, actions, code));
+        }
         let used = entries
             .iter()
             .map(|(code, _)| code.clone())
@@ -393,35 +422,84 @@ impl StudioApp {
             if response.clicked()
                 && let Some((code, action)) = candidate
             {
+                touched = true;
                 set_map_value(&mut self.model, path, code, action);
-                if let Some(control) = self
-                    .template
-                    .hotspots()
-                    .iter()
-                    .find(|h| h.code == Some(code))
-                    .map(|h| h.control)
-                {
-                    self.selected = control;
-                }
+                self.select_code(code);
             }
             if !can_add {
                 response.on_disabled_hover_text("All standard buttons are bound in this map");
             }
             if let Some(code) = button_menu(ui, "▾", &used) {
+                touched = true;
                 let action = self.default_action_for_code(path, actions, code);
                 set_map_value(&mut self.model, path, code, action);
-                if let Some(control) = self
-                    .template
-                    .hotspots()
-                    .iter()
-                    .find(|h| h.code == Some(code))
-                    .map(|h| h.control)
-                {
-                    self.selected = control;
-                }
+                self.select_code(code);
             }
         });
-        target
+        if touched {
+            self.context = context.to_string();
+        }
+        targets
+    }
+
+    /// Select the controller hotspot that carries `code`, if the template has one.
+    fn select_code(&mut self, code: &str) {
+        if let Some(control) = self
+            .template
+            .hotspots()
+            .iter()
+            .find(|h| h.code == Some(code))
+            .map(|h| h.control)
+        {
+            self.selected = control;
+        }
+    }
+
+    /// Row for a selected button that has no binding yet: the button is
+    /// filled in, the action starts blank, and picking one writes the binding.
+    fn staged_row(&mut self, ui: &mut Ui, path: &str, actions: &[&str], code: &str) -> Rect {
+        let mut action = String::new();
+        let frame = egui::Frame::new()
+            .fill(Color32::from_rgba_unmultiplied(116, 162, 255, 30))
+            .stroke(Stroke::new(
+                1.0_f32,
+                Color32::from_rgba_unmultiplied(116, 162, 255, 110),
+            ))
+            .corner_radius(4.0)
+            .inner_margin(egui::Margin::symmetric(4, 1))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.add_enabled_ui(false, |ui| {
+                        ComboBox::from_id_salt(("staged-code", path))
+                            .truncate()
+                            .width(120.0)
+                            .selected_text(RichText::new(code).monospace())
+                            .show_ui(ui, |_| {});
+                    });
+                    // Cap the combo so a long action name truncates instead of
+                    // widening the row (and with it the whole card).
+                    ui.scope(|ui| {
+                        ui.set_max_width((ui.available_width() - 34.0).max(100.0));
+                        ComboBox::from_id_salt(("staged-action", path, code))
+                            .truncate()
+                            .width(ui.available_width())
+                            .selected_text("")
+                            .show_ui(ui, |ui| {
+                                for option in actions {
+                                    ui.selectable_value(
+                                        &mut action,
+                                        (*option).to_string(),
+                                        *option,
+                                    );
+                                }
+                            });
+                    });
+                });
+            });
+        if !action.is_empty() {
+            set_map_value(&mut self.model, path, code, &action);
+        }
+        frame.response.rect
     }
 
     fn binding_row(
@@ -432,7 +510,7 @@ impl StudioApp {
         code: &str,
         action: &str,
         highlight: Option<&str>,
-    ) -> Option<Rect> {
+    ) -> (Option<Rect>, bool) {
         let mut next_code = code.to_string();
         let mut next_action = action.to_string();
         let mut remove = false;
@@ -478,6 +556,7 @@ impl StudioApp {
                 ui.horizontal(|ui| {
                     let mut code_changed = false;
                     let code_response = ComboBox::from_id_salt(("binding-code", path, code))
+                        .truncate()
                         .width(120.0)
                         .selected_text(RichText::new(&next_code).monospace())
                         .show_ui(ui, |ui| {
@@ -504,20 +583,28 @@ impl StudioApp {
                         });
                     row_interacted |= code_response.response.clicked() || code_changed;
                     let mut action_changed = false;
-                    let action_response = ComboBox::from_id_salt(("binding", path, code))
-                        .width((ui.available_width() - 34.0).clamp(100.0, 300.0))
-                        .selected_text(&next_action)
-                        .show_ui(ui, |ui| {
-                            for option in actions {
-                                action_changed |= ui
-                                    .selectable_value(
-                                        &mut next_action,
-                                        (*option).to_string(),
-                                        *option,
-                                    )
-                                    .changed();
-                            }
-                        });
+                    let action_response = ui
+                        .scope(|ui| {
+                            // Cap the combo so a long action name truncates
+                            // instead of widening the row (and the card).
+                            ui.set_max_width((ui.available_width() - 34.0).max(100.0));
+                            ComboBox::from_id_salt(("binding", path, code))
+                                .truncate()
+                                .width(ui.available_width())
+                                .selected_text(&next_action)
+                                .show_ui(ui, |ui| {
+                                    for option in actions {
+                                        action_changed |= ui
+                                            .selectable_value(
+                                                &mut next_action,
+                                                (*option).to_string(),
+                                                *option,
+                                            )
+                                            .changed();
+                                    }
+                                })
+                        })
+                        .inner;
                     row_interacted |= action_response.response.clicked() || action_changed;
                     remove = ui
                         .small_button("x")
@@ -534,42 +621,34 @@ impl StudioApp {
         // priority, so that invisible overlay consumed clicks intended for
         // both combo boxes and the remove button. Child responses above keep
         // row selection without covering those controls.
-        if row_interacted
-            && let Some(control) = self
-                .template
-                .hotspots()
-                .iter()
-                .find(|h| h.code == Some(code))
-                .map(|h| h.control)
-        {
-            self.selected = control;
+        if row_interacted {
+            self.select_code(code);
         }
         if remove {
             remove_map_key(&mut self.model, path, code);
         } else if next_code != code {
             remove_map_key(&mut self.model, path, code);
             set_map_value(&mut self.model, path, &next_code, &next_action);
-            if let Some(control) = self
-                .template
-                .hotspots()
-                .iter()
-                .find(|h| h.code == Some(&next_code))
-                .map(|h| h.control)
-            {
-                self.selected = control;
-            }
+            self.select_code(&next_code);
         } else if frame.inner || next_action != action {
             set_map_value(&mut self.model, path, code, &next_action);
         }
-        selected.then_some(frame.response.rect)
+        (selected.then_some(frame.response.rect), row_interacted)
     }
 
-    /// A single hold layer: identity + delete, hold buttons and axes, and its
-    /// bindings. Shown under the layer's tab in `merged_bindings`.
-    fn layer_editor(&mut self, ui: &mut Ui, name: &str, target: Option<&str>) {
+    /// A single hold layer: name + delete, hold buttons and axes, and its
+    /// bindings. One section of the flat list in `merged_bindings`.
+    fn layer_editor(
+        &mut self,
+        ui: &mut Ui,
+        name: &str,
+        target: Option<&str>,
+        staged: Option<&'static str>,
+    ) -> Vec<Rect> {
         let mut remove_layer = None;
         let path = format!("gamepad.navi.layers.{name}");
         ui.horizontal(|ui| {
+            ui.label(RichText::new("Layer").size(11.5).strong());
             ui.label(RichText::new(name).monospace().size(11.5).strong());
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.small_button("Delete").clicked() {
@@ -648,106 +727,25 @@ impl StudioApp {
             }
         }
         self.show_exact_field_error(ui, &path);
-        self.bindings_ui(ui, &format!("{path}.bindings"), ACTIONS, "Bindings", target);
+        ui.add_space(4.0);
+        let bindings_path = format!("{path}.bindings");
+        let rects = self.bindings_ui(
+            ui,
+            BindingSection {
+                context: name,
+                path: &bindings_path,
+                actions: ACTIONS,
+                title: None,
+            },
+            target,
+            staged,
+        );
         if let Some(name) = remove_layer
             && let Some(layers) = self.model["gamepad"]["navi"]["layers"].as_object_mut()
         {
             layers.remove(&name);
         }
-    }
-
-    pub(super) fn binding_editor(&mut self, ui: &mut Ui, code: &str) {
-        let mut contexts = vec!["base".to_string(), "xmb".to_string()];
-        if let Some(layers) = self.model["gamepad"]["navi"]["layers"].as_object() {
-            contexts.extend(layers.keys().cloned());
-        }
-        if !contexts.contains(&self.context) {
-            self.context = "base".to_string();
-        }
-        ui.horizontal(|ui| {
-            field_label(ui, "Context");
-            ComboBox::from_id_salt("binding-context")
-                .width(input_width(ui).clamp(90.0, 240.0))
-                .selected_text(&self.context)
-                .show_ui(ui, |ui| {
-                    for context in &contexts {
-                        ui.selectable_value(&mut self.context, context.clone(), context);
-                    }
-                });
-        });
-        let map_path = binding_path(&self.context);
-        let current = get_path(&self.model, &map_path)
-            .and_then(Value::as_object)
-            .and_then(|map| map.get(code))
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
-        let mut next = current.clone();
-        let actions = if self.context == "xmb" {
-            XMB_ACTIONS
-        } else {
-            ACTIONS
-        };
-        ui.horizontal(|ui| {
-            field_label(ui, "Action");
-            ComboBox::from_id_salt("binding-action")
-                .width(input_width(ui).clamp(90.0, 260.0))
-                .selected_text(if next.is_empty() { "unbound" } else { &next })
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut next, String::new(), "unbound");
-                    for action in actions {
-                        ui.selectable_value(&mut next, (*action).to_string(), *action);
-                    }
-                });
-        });
-        if self.context != "xmb" {
-            ui.add_space(3.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("Quick map:").size(9.5).color(TEXT_DIM));
-                for (label, act) in [
-                    ("Mouse L", "pointer.left"),
-                    ("Mouse R", "pointer.right"),
-                    ("Mouse M", "pointer.middle"),
-                    ("M4", "pointer.back"),
-                    ("M5", "pointer.forward"),
-                    ("Scroll ▲", "pointer.scroll-up"),
-                    ("Scroll ▼", "pointer.scroll-down"),
-                ] {
-                    let is_current = current == act;
-                    let text = RichText::new(label).size(9.5).color(if is_current {
-                        Color32::WHITE
-                    } else {
-                        TEXT_MUTED
-                    });
-                    let btn = egui::Button::new(text)
-                        .fill(if is_current {
-                            Color32::from_rgba_unmultiplied(116, 162, 255, 60)
-                        } else {
-                            FIELD_BG
-                        })
-                        .stroke(if is_current {
-                            Stroke::new(1.0_f32, ACCENT)
-                        } else {
-                            Stroke::new(1.0_f32, BORDER)
-                        })
-                        .corner_radius(3.0);
-                    if ui.add(btn).clicked() {
-                        if is_current {
-                            next = String::new();
-                        } else {
-                            next = act.to_string();
-                        }
-                    }
-                }
-            });
-        }
-        if next != current {
-            if next.is_empty() {
-                remove_map_key(&mut self.model, &map_path, code);
-            } else {
-                set_map_value(&mut self.model, &map_path, code, &next);
-            }
-        }
+        rects
     }
 }
 
@@ -860,7 +858,7 @@ mod tests {
     }
 
     #[test]
-    fn binding_editor_context_uses_correct_action_set() {
+    fn binding_sections_use_their_action_sets() {
         // Context "xmb" must use XMB_ACTIONS
         assert!(XMB_ACTIONS.contains(&"confirm"));
         assert!(!XMB_ACTIONS.contains(&"pointer.left"));

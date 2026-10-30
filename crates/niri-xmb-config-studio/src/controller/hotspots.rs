@@ -615,21 +615,6 @@ pub(super) fn control_name_for_code_and_template(template: Template, code: &str)
     }
 }
 
-pub(super) fn control_hint(template: Template, control: &str) -> Option<&'static str> {
-    match control {
-        "L STICK" | "R STICK" | "L3" | "R3" => {
-            Some("Pointer and scroll settings are in the Pointer & Scroll tab.")
-        }
-        "LT" | "RT" | "L2" | "R2" => Some("Brake and gas settings are in the Pedals tab."),
-        "D-PAD" | "D-pad up" | "D-pad down" | "D-pad left" | "D-pad right" | "D-pad Up"
-        | "D-pad Down" | "D-pad Left" | "D-pad Right" => {
-            Some("D-pad actions resolve through the active layer or XMB.")
-        }
-        "Touchpad" if template == Template::Ds4 => Some("Touchpad has no gamepad binding."),
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
