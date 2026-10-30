@@ -84,6 +84,8 @@ const ACTIONS: &[&str] = &[
     "pointer.move-right",
     "pointer.scroll-up",
     "pointer.scroll-down",
+    "pointer.scroll-left",
+    "pointer.scroll-right",
     "xmb.open",
     "niri.focus-workspace-prev",
     "niri.focus-workspace-next",

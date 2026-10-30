@@ -178,7 +178,7 @@ enabled = true
 # pointer.move-* bindings both contribute. "stick" ignores the digital
 # bindings; "dpad" parks the stick.
 source = "auto"
-# Same table for scrolling, with the scroll stick and pointer.scroll-up/down.
+# Same table for scrolling, with the scroll stick and pointer.scroll-up/down/left/right.
 scroll_source = "auto"
 stick = "left"
 deadzone = 0.15

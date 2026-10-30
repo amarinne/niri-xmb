@@ -1232,6 +1232,8 @@ pub enum NaviNiriAction {
 pub enum NaviAction {
     Pointer(PointerButton),
     Scroll(i8),
+    /// Horizontal wheel step: negative scrolls left, positive right.
+    ScrollH(i8),
     Move(i16, i16),
     Niri(NaviNiriAction),
     XmbOpen,
@@ -1262,6 +1264,8 @@ pub fn parse_navi_action(value: &str) -> Result<NaviAction> {
         "pointer.move-right" | "pointer.right-move" => NaviAction::Move(1, 0),
         "pointer.scroll-up" => NaviAction::Scroll(-1),
         "pointer.scroll-down" => NaviAction::Scroll(1),
+        "pointer.scroll-left" => NaviAction::ScrollH(-1),
+        "pointer.scroll-right" => NaviAction::ScrollH(1),
         "xmb.open" => NaviAction::XmbOpen,
         "niri.focus-workspace-prev" => NaviAction::Niri(NaviNiriAction::FocusWorkspacePrev),
         "niri.focus-workspace-next" => NaviAction::Niri(NaviNiriAction::FocusWorkspaceNext),
