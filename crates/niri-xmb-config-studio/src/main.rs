@@ -296,9 +296,6 @@ struct StudioApp {
     candidate: String,
     hot_save: bool,
     selected_point: Option<usize>,
-    /// Session-only editor preference: pointer and scroll share response
-    /// shaping while their source and speed remain independent.
-    sync_consumer_response: bool,
     live: Arc<Mutex<LiveState>>,
     live_stop: Arc<AtomicBool>,
     live_thread: Option<JoinHandle<()>>,
@@ -342,7 +339,6 @@ impl StudioApp {
             candidate: String::new(),
             hot_save: false,
             selected_point: None,
-            sync_consumer_response: false,
             live: Arc::new(Mutex::new(LiveState::default())),
             live_stop: Arc::new(AtomicBool::new(false)),
             live_thread: None,

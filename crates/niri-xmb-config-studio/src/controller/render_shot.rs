@@ -1,0 +1,71 @@
+//! Headless render of the studio window for UI review. Ignored by default;
+//! run it explicitly, for example:
+//!
+//! ```sh
+//! SHOT_TAB=pedals SHOT_SEL=RT SHOT_OUT=/tmp/pedals.png \
+//!   cargo test -p niri-xmb-config-studio render_studio_png -- --ignored
+//! ```
+//!
+//! Optional variables: `SHOT_CONFIG` (default: the example config),
+//! `SHOT_W`/`SHOT_H` (window size, default 1440x920), `SHOT_PPP` (scale),
+//! `SHOT_TAB` (bindings | analog | pedals | diagnostics | device),
+//! `SHOT_SEL` (control id such as `L STICK` or `RT`), `SHOT_SYNC` (0 | 1).
+//! It never starts a window, so a running studio is left alone.
+
+use super::ControllerTab;
+use super::pods::copy_pointer_response_to_scroll;
+use crate::StudioApp;
+use crate::model::default_niri_xmb;
+use eframe::egui;
+use egui_kittest::Harness;
+use std::path::PathBuf;
+
+fn env_or(key: &str, default: &str) -> String {
+    std::env::var(key).unwrap_or_else(|_| default.to_string())
+}
+
+#[test]
+#[ignore = "renders a PNG for manual review"]
+fn render_studio_png() {
+    let example = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../config/niri-xmb.toml.example"
+    );
+    let out = env_or("SHOT_OUT", "/tmp/niri-xmb-studio.png");
+    let config = PathBuf::from(env_or("SHOT_CONFIG", example));
+    let niri_xmb = PathBuf::from(default_niri_xmb());
+    let size = [
+        env_or("SHOT_W", "1440").parse().expect("SHOT_W"),
+        env_or("SHOT_H", "920").parse().expect("SHOT_H"),
+    ];
+    let mut harness = Harness::builder()
+        .with_size(size)
+        .with_pixels_per_point(env_or("SHOT_PPP", "1").parse().expect("SHOT_PPP"))
+        .wgpu()
+        .build_eframe(|cc| StudioApp::new(cc, config, niri_xmb));
+    harness.step();
+    let app = harness.state_mut();
+    app.controller_tab = match env_or("SHOT_TAB", "bindings").as_str() {
+        "analog" => ControllerTab::Analog,
+        "pedals" => ControllerTab::Pedals,
+        "diagnostics" => ControllerTab::Diagnostics,
+        "device" => ControllerTab::Device,
+        _ => ControllerTab::Bindings,
+    };
+    if let Ok(selected) = std::env::var("SHOT_SEL") {
+        app.selected = Box::leak(selected.into_boxed_str());
+    }
+    if let Ok(sync) = std::env::var("SHOT_SYNC") {
+        let synced = sync == "1";
+        if synced {
+            copy_pointer_response_to_scroll(&mut harness.state_mut().model);
+        }
+        let id = egui::Id::new(("analog-sync", harness.state().sha256.clone()));
+        harness.ctx.data_mut(|data| data.insert_temp(id, synced));
+    }
+    for _ in 0..6 {
+        harness.step();
+    }
+    let image = harness.render().expect("render");
+    image.save(&out).expect("save png");
+}

@@ -11,7 +11,7 @@ use crate::model::{
 use crate::widgets::{conflict_banner, paint_invalid_border, source_selector};
 use crate::{
     ACCENT, BORDER, CARD, FIELD_BG, OK, SourcePrompt, StudioApp, TEXT, TEXT_DIM, TEXT_MUTED, WARN,
-    draw_cursor_icon, draw_scroll_wheel_icon, i18n, mini_heading, tt,
+    draw_cursor_icon, draw_scroll_wheel_icon, tt,
 };
 use eframe::egui;
 use egui::{
@@ -35,40 +35,6 @@ impl SourceChoice {
             Self::Dpad => "D-pad",
         }
     }
-}
-
-/// Small car-gauge glyph used by the detached trigger pedal section. Gas has
-/// the needle on the upper right with ticks to its left; brake mirrors it.
-fn draw_pedal_gauge_icon(painter: &egui::Painter, rect: Rect, color: Color32, gas: bool) {
-    let scale = (rect.width().min(rect.height()) / 18.0).max(0.55);
-    let radius = 8.5 * scale;
-    let hub = Pos2::new(rect.center().x, rect.max.y - 3.0 * scale);
-    let at = |degrees: f32, distance: f32| {
-        let angle = degrees.to_radians();
-        Pos2::new(
-            hub.x + angle.cos() * distance,
-            hub.y - angle.sin() * distance,
-        )
-    };
-    let stroke = Stroke::new(1.2 * scale, color);
-    let arc = (0..=24)
-        .map(|step| at(200.0 - 220.0 * step as f32 / 24.0, radius))
-        .collect::<Vec<_>>();
-    painter.add(egui::Shape::line(arc, stroke));
-    painter.line_segment([at(200.0, radius * 0.84), at(-20.0, radius * 0.84)], stroke);
-    let (needle, ticks) = if gas {
-        (55.0, [165.0, 135.0, 105.0])
-    } else {
-        (125.0, [15.0, 45.0, 75.0])
-    };
-    for tick in ticks {
-        painter.line_segment([at(tick, radius * 0.56), at(tick, radius * 0.78)], stroke);
-    }
-    painter.line_segment(
-        [hub, at(needle, radius * 0.78)],
-        Stroke::new(1.6 * scale, color),
-    );
-    painter.circle_filled(hub, 1.5 * scale, color);
 }
 
 /// Sections inside a Pointer or Scroll card that need the consumer enabled.
@@ -370,152 +336,110 @@ impl StudioApp {
         }
     }
 
-    fn response_mirror_path(path: &str) -> Option<&'static str> {
-        match path {
-            "gamepad.navi.pointer.deadzone" => Some("gamepad.navi.pointer.scroll_deadzone"),
-            "gamepad.navi.pointer.scroll_deadzone" => Some("gamepad.navi.pointer.deadzone"),
-            "gamepad.navi.pointer.curve" => Some("gamepad.navi.pointer.scroll_curve"),
-            "gamepad.navi.pointer.scroll_curve" => Some("gamepad.navi.pointer.curve"),
-            "gamepad.navi.pointer.invert_y" => Some("gamepad.navi.pointer.scroll_invert_y"),
-            "gamepad.navi.pointer.scroll_invert_y" => Some("gamepad.navi.pointer.invert_y"),
-            "gamepad.navi.pointer.accel.enabled" => {
-                Some("gamepad.navi.pointer.scroll_accel.enabled")
-            }
-            "gamepad.navi.pointer.scroll_accel.enabled" => {
-                Some("gamepad.navi.pointer.accel.enabled")
-            }
-            "gamepad.navi.pointer.accel.decel_floor" => {
-                Some("gamepad.navi.pointer.scroll_accel.decel_floor")
-            }
-            "gamepad.navi.pointer.scroll_accel.decel_floor" => {
-                Some("gamepad.navi.pointer.accel.decel_floor")
-            }
-            "gamepad.navi.pointer.accel.boost_cap" => {
-                Some("gamepad.navi.pointer.scroll_accel.boost_cap")
-            }
-            "gamepad.navi.pointer.scroll_accel.boost_cap" => {
-                Some("gamepad.navi.pointer.accel.boost_cap")
-            }
-            "gamepad.navi.pointer.accel.smoothing_ms" => {
-                Some("gamepad.navi.pointer.scroll_accel.smoothing_ms")
-            }
-            "gamepad.navi.pointer.scroll_accel.smoothing_ms" => {
-                Some("gamepad.navi.pointer.accel.smoothing_ms")
-            }
-            _ => None,
-        }
-    }
-
-    pub(crate) fn set_response_value(&mut self, path: &str, value: Value) {
-        set_json_path(&mut self.model, path, value.clone());
-        if self.sync_consumer_response
-            && let Some(mirror) = Self::response_mirror_path(path)
-        {
-            set_json_path(&mut self.model, mirror, value);
-        }
-    }
-
-    fn mirror_response_edit(&mut self, path: &str, before: Option<Value>) {
-        if self.sync_consumer_response
-            && get_path(&self.model, path).cloned() != before
-            && let Some(value) = get_path(&self.model, path).cloned()
-        {
-            self.set_response_value(path, value);
-        }
-    }
-
-    fn sync_response_values(&mut self) {
-        for (source, mirror) in [
-            (
-                "gamepad.navi.pointer.deadzone",
-                "gamepad.navi.pointer.scroll_deadzone",
-            ),
-            (
-                "gamepad.navi.pointer.curve",
-                "gamepad.navi.pointer.scroll_curve",
-            ),
-            (
-                "gamepad.navi.pointer.invert_y",
-                "gamepad.navi.pointer.scroll_invert_y",
-            ),
-            (
-                "gamepad.navi.pointer.accel.enabled",
-                "gamepad.navi.pointer.scroll_accel.enabled",
-            ),
-            (
-                "gamepad.navi.pointer.accel.decel_floor",
-                "gamepad.navi.pointer.scroll_accel.decel_floor",
-            ),
-            (
-                "gamepad.navi.pointer.accel.boost_cap",
-                "gamepad.navi.pointer.scroll_accel.boost_cap",
-            ),
-            (
-                "gamepad.navi.pointer.accel.smoothing_ms",
-                "gamepad.navi.pointer.scroll_accel.smoothing_ms",
-            ),
-        ] {
-            if let Some(value) = get_path(&self.model, source).cloned() {
-                set_json_path(&mut self.model, mirror, value);
-            }
-        }
-    }
-
-    fn sync_toggle(&mut self, ui: &mut Ui) {
-        let mut sync = self.sync_consumer_response;
-        if ui.checkbox(&mut sync, "Sync response").changed() {
-            self.sync_consumer_response = sync;
-            if sync {
-                self.sync_response_values();
-            }
-        }
-        ui.label(
-            RichText::new("Pointer and scroll use the same shaping and pedal response")
-                .size(10.0)
-                .color(TEXT_DIM),
-        );
-    }
-
-    /// One merged control area: a Pointer group and a Scroll group, followed
-    /// by one detached pedal section. Shared response fields are mirrored
-    /// when the session-only sync control is enabled.
-    pub(super) fn merged_consumer_controls(&mut self, ui: &mut Ui) -> (Option<Rect>, Option<Rect>) {
-        let mut target = None;
-        let prompt = self.source_prompt_ui(ui);
-        if prompt {
+    /// Pointer & Scroll tab: the two stick consumers, then the shared pedals.
+    /// Sync makes scroll follow the pointer's deadzone, curve and pedal
+    /// multipliers; speed, source, stick and invert stay per consumer.
+    pub(super) fn analog_tab(&mut self, ui: &mut Ui, view: &GamepadLiveView) -> Option<Rect> {
+        let synced = self.sync_row(ui);
+        if self.source_prompt_ui(ui) {
             ui.add_space(4.0);
         }
-        ui.horizontal(|ui| {
-            self.sync_toggle(ui);
-        });
-        ui.add_space(6.0);
-        let width = ui.available_width();
-        if width >= 520.0 {
+        let mut target = None;
+        if ui.available_width() >= 520.0 {
             ui.columns(2, |cols| {
-                let pointer = self.consumer_group(&mut cols[0], Consumer::Pointer);
-                let scroll = self.consumer_group(&mut cols[1], Consumer::Scroll);
+                let pointer = self.consumer_card(&mut cols[0], Consumer::Pointer, synced, view);
+                let scroll = self.consumer_card(&mut cols[1], Consumer::Scroll, synced, view);
                 target = pointer.or(scroll);
             });
         } else {
-            let pointer = self.consumer_group(ui, Consumer::Pointer);
+            let pointer = self.consumer_card(ui, Consumer::Pointer, synced, view);
             ui.add_space(6.0);
-            let scroll = self.consumer_group(ui, Consumer::Scroll);
+            let scroll = self.consumer_card(ui, Consumer::Scroll, synced, view);
             target = pointer.or(scroll);
         }
-        ui.add_space(8.0);
-        ui.separator();
-        ui.add_space(6.0);
-        let pedals = Some(self.pedal_controls(ui));
-        (target, pedals)
+        if synced {
+            ui.add_space(8.0);
+            self.shared_stick_response(ui, view);
+        }
+        self.keep_synced(synced);
+        target
     }
 
-    fn consumer_group(&mut self, ui: &mut Ui, consumer: Consumer) -> Option<Rect> {
+    pub(super) fn pedals_tab(&mut self, ui: &mut Ui, view: &GamepadLiveView) -> Option<Rect> {
+        let synced = self.sync_row(ui);
+        let header = self.pedals_section(ui, view, synced);
+        self.keep_synced(synced);
+        matches!(self.selected, "LT" | "RT" | "L2" | "R2").then_some(header)
+    }
+
+    /// Sync is view state inferred from the config: on when scroll already
+    /// matches the pointer. Turning it on copies the pointer's values.
+    fn sync_row(&mut self, ui: &mut Ui) -> bool {
+        let sync_id = egui::Id::new(("analog-sync", self.sha256.clone()));
+        let mut synced = ui
+            .data(|data| data.get_temp::<bool>(sync_id))
+            .unwrap_or_else(|| responses_match(&self.model));
+        let toggle = ui
+            .checkbox(&mut synced, "Sync pointer and scroll")
+            .on_hover_text(
+                "Scroll uses the pointer's deadzone, curve and pedal multipliers. \
+                 Source, stick, speed and Invert Y stay separate.",
+            );
+        if toggle.changed() && synced {
+            copy_pointer_response_to_scroll(&mut self.model);
+        }
+        ui.data_mut(|data| data.insert_temp(sync_id, synced));
+        ui.add_space(6.0);
+        synced
+    }
+
+    fn keep_synced(&mut self, synced: bool) {
+        if synced && !responses_match(&self.model) {
+            copy_pointer_response_to_scroll(&mut self.model);
+        }
+    }
+
+    /// One stick graph and one Deadzone/Curve pair while Sync is on.
+    fn shared_stick_response(&mut self, ui: &mut Ui, view: &GamepadLiveView) {
+        consumer_frame(false).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let (cursor, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                draw_cursor_icon(ui.painter(), cursor, ACCENT);
+                let (wheel, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                draw_scroll_wheel_icon(ui.painter(), wheel, OK);
+                ui.add_space(2.0);
+                ui.label(RichText::new("Pointer and Scroll").size(12.5).strong());
+            });
+            ui.add_space(2.0);
+            self.response_graph(ui, Consumer::Pointer, view);
+            self.columns_or_stack(ui, |app, ui, column| {
+                if column == 0 {
+                    app.f32_field(
+                        ui,
+                        "gamepad.navi.pointer.deadzone",
+                        "Deadzone",
+                        0.0,
+                        1.0,
+                        0.01,
+                    );
+                } else {
+                    app.f32_field(ui, "gamepad.navi.pointer.curve", "Curve", 0.25, 3.0, 0.05);
+                }
+            });
+        });
+    }
+
+    fn consumer_card(
+        &mut self,
+        ui: &mut Ui,
+        consumer: Consumer,
+        synced: bool,
+        view: &GamepadLiveView,
+    ) -> Option<Rect> {
         let is_pointer = consumer == Consumer::Pointer;
-        let icon_color = if self.consumer_is_active(consumer) {
-            ACCENT
-        } else {
-            TEXT
-        };
+        let active = self.consumer_is_active(consumer);
+        let icon_color = if active { ACCENT } else { TEXT };
         let mut target = None;
         let enabled_path = if is_pointer {
             "gamepad.navi.pointer.enabled"
@@ -525,19 +449,7 @@ impl StudioApp {
         let mut enabled = get_path(&self.model, enabled_path)
             .and_then(Value::as_bool)
             .unwrap_or(true);
-        let frame = egui::Frame::new()
-            .fill(FIELD_BG)
-            .stroke(Stroke::new(
-                1.0_f32,
-                if self.consumer_is_active(consumer) {
-                    ACCENT
-                } else {
-                    BORDER
-                },
-            ))
-            .corner_radius(6.0)
-            .inner_margin(egui::Margin::same(8));
-        frame.show(ui, |ui| {
+        consumer_frame(active).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 let (icon_rect, _) = ui.allocate_exact_size(Vec2::new(18.0, 18.0), Sense::hover());
@@ -605,7 +517,7 @@ impl StudioApp {
                             self.context != "xmb",
                         );
                     });
-                    if self.consumer_is_active(consumer) {
+                    if active {
                         target = Some(ui.min_rect());
                     }
                     if let Some(index) = response {
@@ -628,20 +540,28 @@ impl StudioApp {
             }
 
             if sections.tuning {
+                if !synced {
+                    ui.add_space(4.0);
+                    self.response_graph(ui, consumer, view);
+                    let (deadzone, curve, curve_min, curve_max) = if is_pointer {
+                        (
+                            "gamepad.navi.pointer.deadzone",
+                            "gamepad.navi.pointer.curve",
+                            0.25,
+                            3.0,
+                        )
+                    } else {
+                        (
+                            "gamepad.navi.pointer.scroll_deadzone",
+                            "gamepad.navi.pointer.scroll_curve",
+                            0.05,
+                            5.0,
+                        )
+                    };
+                    self.f32_field(ui, deadzone, "Deadzone", 0.0, 1.0, 0.01);
+                    self.f32_field(ui, curve, "Curve", curve_min, curve_max, 0.05);
+                }
                 if is_pointer {
-                    let before = get_path(&self.model, "gamepad.navi.pointer.deadzone").cloned();
-                    self.f32_field(
-                        ui,
-                        "gamepad.navi.pointer.deadzone",
-                        "Deadzone",
-                        0.0,
-                        1.0,
-                        0.01,
-                    );
-                    self.mirror_response_edit("gamepad.navi.pointer.deadzone", before);
-                    let before = get_path(&self.model, "gamepad.navi.pointer.curve").cloned();
-                    self.f32_field(ui, "gamepad.navi.pointer.curve", "Curve", 0.25, 3.0, 0.05);
-                    self.mirror_response_edit("gamepad.navi.pointer.curve", before);
                     self.f32_field(ui, "gamepad.navi.pointer.speed", "Speed", 0.0, 2400.0, 10.0);
                     self.f32_field(
                         ui,
@@ -651,34 +571,8 @@ impl StudioApp {
                         96.0,
                         1.0,
                     );
-                    let before = get_path(&self.model, "gamepad.navi.pointer.invert_y").cloned();
                     self.bool_field(ui, "gamepad.navi.pointer.invert_y", "Invert Y");
-                    self.mirror_response_edit("gamepad.navi.pointer.invert_y", before);
                 } else {
-                    if self.sync_consumer_response {
-                        ui.label(
-                            RichText::new("Response follows Pointer")
-                                .size(10.0)
-                                .color(TEXT_DIM),
-                        );
-                    } else {
-                        self.f32_field(
-                            ui,
-                            "gamepad.navi.pointer.scroll_deadzone",
-                            "Deadzone",
-                            0.0,
-                            1.0,
-                            0.01,
-                        );
-                        self.f32_field(
-                            ui,
-                            "gamepad.navi.pointer.scroll_curve",
-                            "Curve",
-                            0.05,
-                            5.0,
-                            0.05,
-                        );
-                    }
                     self.f32_field(
                         ui,
                         "gamepad.navi.pointer.scroll_speed",
@@ -687,196 +581,179 @@ impl StudioApp {
                         30.0,
                         1.0,
                     );
-                    if !self.sync_consumer_response {
-                        self.bool_field(ui, "gamepad.navi.pointer.scroll_invert_y", "Invert Y");
-                    }
+                    self.bool_field(ui, "gamepad.navi.pointer.scroll_invert_y", "Invert Y");
                 }
             }
         });
         target
     }
 
-    /// Shared trigger shaping and preset editing. Curves and the point
-    /// inspector live in the left Analog Response panel. The cursor and wheel
-    /// icons mark this group as the speed modulation shared by both consumers.
-    fn trigger_controls(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            let (cursor_rect, _) = ui.allocate_exact_size(Vec2::new(14.0, 14.0), Sense::hover());
-            draw_cursor_icon(ui.painter(), cursor_rect, ACCENT);
-            let (wheel_rect, _) = ui.allocate_exact_size(Vec2::new(14.0, 14.0), Sense::hover());
-            draw_scroll_wheel_icon(ui.painter(), wheel_rect, OK);
-            ui.add_space(2.0);
-            let title = ui.label(
-                RichText::new(i18n::label_for_path("ui.card.trigger", "Acceleration"))
-                    .size(11.0)
-                    .strong(),
-            );
-            tt(title, "ui.card.trigger");
-        });
+    /// Brake and gas pedals: shape presets, one graph per consumer (one when
+    /// synced) with its multipliers, then the trigger settings both share.
+    /// Returns the header rect so a selected trigger can link to it.
+    fn pedals_section(&mut self, ui: &mut Ui, view: &GamepadLiveView, synced: bool) -> Rect {
+        let selected_axis = match self.selected {
+            "LT" | "L2" => Some("ABS_Z"),
+            "RT" | "R2" => Some("ABS_RZ"),
+            _ => None,
+        };
+        // Gauge legend: each pedal in its graph colour, the selected one in
+        // accent so the trigger link lands on a named target.
+        let header = ui
+            .horizontal(|ui| {
+                for (key, gas, color, role) in [
+                    ("decel_axis", false, WARN, "brake"),
+                    ("accel_axis", true, OK, "gas"),
+                ] {
+                    let axis = self.trigger_axis(key);
+                    let (icon, _) = ui.allocate_exact_size(Vec2::new(20.0, 16.0), Sense::hover());
+                    draw_gauge_icon(ui.painter(), icon, color, gas);
+                    let text_color = if selected_axis == Some(axis.as_str()) {
+                        ACCENT
+                    } else {
+                        TEXT
+                    };
+                    ui.label(
+                        RichText::new(format!("{} {role}", trigger_axis_label(&axis)))
+                            .size(12.0)
+                            .color(text_color),
+                    );
+                    ui.add_space(10.0);
+                }
+            })
+            .response
+            .rect;
+        ui.add_space(4.0);
         self.trigger_presets(ui);
-        self.trigger_deadzone_field(ui);
-        self.combo_field(
-            ui,
-            "gamepad.navi.pointer.decel_axis",
-            "Decel input",
-            &["ABS_Z", "ABS_RZ"],
-        );
-        self.combo_field(
-            ui,
-            "gamepad.navi.pointer.accel_axis",
-            "Accel input",
-            &["ABS_Z", "ABS_RZ"],
-        );
-        self.f32_field(
-            ui,
-            "gamepad.navi.pointer.trigger_curve",
-            "Shape curve",
-            0.05,
-            5.0,
-            0.05,
-        );
-        self.combo_field(
-            ui,
-            "gamepad.navi.pointer.speed_socd",
-            "Speed SOCD",
-            &[
-                "last",
-                "first",
-                "cancel",
-                "multiply",
-                "prio_decel",
-                "prio_accel",
-            ],
-        );
-        self.f32_field(
-            ui,
-            "gamepad.navi.pointer.trigger_threshold",
-            "Layer threshold",
-            0.0,
-            1.0,
-            0.01,
-        );
-        let points = self.trigger_points();
-        for (index, point) in points.iter().enumerate() {
-            ui.label(
-                RichText::new(format!(
-                    "P{}  {:.0}% → {:.0}%",
-                    index + 1,
-                    point.pull * 100.0,
-                    point.output * 100.0
-                ))
-                .monospace()
-                .size(9.5)
-                .color(TEXT_MUTED),
-            );
-        }
-    }
-
-    fn pedal_controls(&mut self, ui: &mut Ui) -> Rect {
-        let frame = egui::Frame::new()
-            .fill(FIELD_BG)
-            .stroke(Stroke::new(1.0_f32, BORDER))
-            .corner_radius(6.0)
-            .inner_margin(egui::Margin::same(8));
-        let response = frame.show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                let (icon, _) = ui.allocate_exact_size(Vec2::new(20.0, 20.0), Sense::hover());
-                draw_pedal_gauge_icon(ui.painter(), icon, ACCENT, true);
-                ui.label(RichText::new("Trigger pedals").size(12.5).strong());
-                ui.label(
-                    RichText::new(self.accel_group_title())
-                        .size(10.0)
-                        .color(TEXT_DIM),
+        ui.add_space(4.0);
+        let y_max = self.pedal_y_max();
+        if synced {
+            let base = "gamepad.navi.pointer.accel";
+            self.trigger_graph(ui, None, base, y_max, view);
+            self.columns_or_stack(ui, |app, ui, column| {
+                if column == 0 {
+                    app.bool_field(ui, &format!("{base}.enabled"), "Enabled");
+                    app.f32_field(
+                        ui,
+                        &format!("{base}.decel_floor"),
+                        "Full brake ×",
+                        0.01,
+                        1.0,
+                        0.01,
+                    );
+                } else {
+                    app.f32_field(
+                        ui,
+                        &format!("{base}.boost_cap"),
+                        "Full gas ×",
+                        1.0,
+                        10.0,
+                        0.05,
+                    );
+                    app.f32_field(
+                        ui,
+                        &format!("{base}.smoothing_ms"),
+                        "Smoothing ms",
+                        0.0,
+                        500.0,
+                        1.0,
+                    );
+                }
+            });
+        } else {
+            self.columns_or_stack(ui, |app, ui, column| {
+                let (consumer, base) = [
+                    (Consumer::Pointer, "gamepad.navi.pointer.accel"),
+                    (Consumer::Scroll, "gamepad.navi.pointer.scroll_accel"),
+                ][column];
+                app.trigger_graph(ui, Some(consumer), base, y_max, view);
+                app.bool_field(ui, &format!("{base}.enabled"), "Enabled");
+                app.f32_field(
+                    ui,
+                    &format!("{base}.decel_floor"),
+                    "Full brake ×",
+                    0.01,
+                    1.0,
+                    0.01,
+                );
+                app.f32_field(
+                    ui,
+                    &format!("{base}.boost_cap"),
+                    "Full gas ×",
+                    1.0,
+                    10.0,
+                    0.05,
+                );
+                app.f32_field(
+                    ui,
+                    &format!("{base}.smoothing_ms"),
+                    "Smoothing ms",
+                    0.0,
+                    500.0,
+                    1.0,
                 );
             });
-            ui.add_space(6.0);
-            if self.sync_consumer_response {
-                ui.horizontal(|ui| {
-                    let (icon, _) = ui.allocate_exact_size(Vec2::new(18.0, 18.0), Sense::hover());
-                    draw_pedal_gauge_icon(ui.painter(), icon, WARN, false);
-                    let (icon, _) = ui.allocate_exact_size(Vec2::new(18.0, 18.0), Sense::hover());
-                    draw_pedal_gauge_icon(ui.painter(), icon, OK, true);
-                    ui.label(RichText::new("Pointer + Scroll").size(11.0).strong());
-                });
-                self.accel_settings_group(ui, "gamepad.navi.pointer.accel", "Brake and gas");
-            } else if ui.available_width() >= 520.0 {
-                ui.columns(2, |cols| {
-                    self.pedal_column(&mut cols[0], "Pointer", "gamepad.navi.pointer.accel");
-                    self.pedal_column(
-                        &mut cols[1],
-                        "Scroll Wheel",
-                        "gamepad.navi.pointer.scroll_accel",
-                    );
-                });
-            } else {
-                self.pedal_column(ui, "Pointer", "gamepad.navi.pointer.accel");
-                ui.add_space(6.0);
-                self.pedal_column(ui, "Scroll Wheel", "gamepad.navi.pointer.scroll_accel");
-            }
-        });
-        response.response.rect
-    }
-
-    fn pedal_column(&mut self, ui: &mut Ui, title: &str, path: &str) {
-        ui.horizontal(|ui| {
-            let (icon, _) = ui.allocate_exact_size(Vec2::new(18.0, 18.0), Sense::hover());
-            draw_pedal_gauge_icon(ui.painter(), icon, WARN, false);
-            let (icon, _) = ui.allocate_exact_size(Vec2::new(18.0, 18.0), Sense::hover());
-            draw_pedal_gauge_icon(ui.painter(), icon, OK, true);
-            ui.label(RichText::new(title).size(11.0).strong());
-        });
-        ui.add_space(2.0);
-        self.accel_settings_group(ui, path, "Brake and gas");
-    }
-
-    /// Left-hand panel: trigger speed meter, pointer/scroll transfer graphs,
-    /// shared trigger graphs and the point inspector.
-    pub(super) fn analog_response_panel(&mut self, ui: &mut Ui, view: &GamepadLiveView) {
-        ui.horizontal(|ui| {
-            let (icon_rect, _) = ui.allocate_exact_size(Vec2::new(16.0, 16.0), Sense::hover());
-            draw_cursor_icon(ui.painter(), icon_rect, ACCENT);
-            ui.add_space(2.0);
-            let title = ui.label(RichText::new("Analog Response").size(13.0).strong());
-            tt(title, "ui.card.analog_response");
-        });
-        ui.add_space(6.0);
-        self.speed_meter(ui, view);
-        ui.add_space(6.0);
-        ui.separator();
-        ui.add_space(6.0);
-        self.trigger_controls(ui);
-        ui.add_space(6.0);
-        ui.separator();
-        ui.add_space(6.0);
-        if ui.available_width() >= 480.0 {
-            if self.sync_consumer_response {
-                self.response_graph(ui, Consumer::Pointer, view, true);
-            } else {
-                ui.columns(2, |cols| {
-                    self.response_graph(&mut cols[0], Consumer::Pointer, view, false);
-                    self.response_graph(&mut cols[1], Consumer::Scroll, view, false);
-                });
-            }
-        } else {
-            self.response_graph(ui, Consumer::Pointer, view, self.sync_consumer_response);
-            if !self.sync_consumer_response {
-                ui.add_space(6.0);
-                self.response_graph(ui, Consumer::Scroll, view, false);
-            }
         }
+        if let Some(error) = self.trigger_points_error() {
+            ui.colored_label(crate::ERROR, error);
+        }
+        self.point_inspector(ui);
         ui.add_space(6.0);
-        ui.separator();
-        ui.add_space(6.0);
-        self.trigger_response(ui, view);
+        self.columns_or_stack(ui, |app, ui, column| {
+            let pointer = "gamepad.navi.pointer";
+            if column == 0 {
+                app.trigger_deadzone_field(ui);
+                app.f32_field(
+                    ui,
+                    &format!("{pointer}.trigger_curve"),
+                    "Shape curve",
+                    0.05,
+                    5.0,
+                    0.05,
+                );
+                app.f32_field(
+                    ui,
+                    &format!("{pointer}.trigger_threshold"),
+                    "Layer threshold",
+                    0.0,
+                    1.0,
+                    0.01,
+                );
+            } else {
+                let axes = ["ABS_Z", "ABS_RZ"];
+                app.combo_field(ui, &format!("{pointer}.decel_axis"), "Brake input", &axes);
+                app.combo_field(ui, &format!("{pointer}.accel_axis"), "Gas input", &axes);
+                app.combo_field(
+                    ui,
+                    &format!("{pointer}.speed_socd"),
+                    "Speed SOCD",
+                    &[
+                        "last",
+                        "first",
+                        "cancel",
+                        "multiply",
+                        "prio_decel",
+                        "prio_accel",
+                    ],
+                );
+            }
+        });
+        header
     }
 
-    fn accel_group_title(&self) -> String {
-        format!(
-            "{} brake · {} gas",
-            trigger_axis_label(&self.trigger_axis("decel_axis")),
-            trigger_axis_label(&self.trigger_axis("accel_axis"))
-        )
+    /// Two side-by-side columns, or one stacked column when the card is too
+    /// narrow for two label + slider rows.
+    fn columns_or_stack(&mut self, ui: &mut Ui, mut add: impl FnMut(&mut Self, &mut Ui, usize)) {
+        if ui.available_width() >= 520.0 {
+            ui.columns(2, |cols| {
+                for (column, ui) in cols.iter_mut().enumerate() {
+                    add(self, ui, column);
+                }
+            });
+        } else {
+            add(self, ui, 0);
+            add(self, ui, 1);
+        }
     }
 
     /// Speed in the daemon's own unit (pointer px/s, scroll steps/s) at the
@@ -911,7 +788,7 @@ impl StudioApp {
         speed * axis_shape(input, deadzone, curve)
     }
 
-    fn speed_meter(&mut self, ui: &mut Ui, view: &GamepadLiveView) {
+    pub(super) fn speed_meter(&mut self, ui: &mut Ui, view: &GamepadLiveView) {
         let pointer = "gamepad.navi.pointer";
         let deadzone = get_path(&self.model, &format!("{pointer}.trigger_deadzone"))
             .and_then(Value::as_f64)
@@ -1037,13 +914,7 @@ impl StudioApp {
         ui.end_row();
     }
 
-    fn response_graph(
-        &self,
-        ui: &mut Ui,
-        consumer: Consumer,
-        view: &GamepadLiveView,
-        synced: bool,
-    ) {
+    fn response_graph(&self, ui: &mut Ui, consumer: Consumer, view: &GamepadLiveView) {
         let pointer = "gamepad.navi.pointer";
         let (deadzone, curve, speed, stick_path, icon_pointer) = match consumer {
             Consumer::Pointer => (
@@ -1086,41 +957,8 @@ impl StudioApp {
         .clamp(0.0, 1.0);
         let output = axis_shape(input, deadzone, curve);
 
-        ui.horizontal(|ui| {
-            let (icon_rect, _) = ui.allocate_exact_size(Vec2::new(13.0, 13.0), Sense::hover());
-            if icon_pointer {
-                draw_cursor_icon(ui.painter(), icon_rect, ACCENT);
-            } else {
-                draw_scroll_wheel_icon(ui.painter(), icon_rect, OK);
-            }
-            if synced {
-                let (icon_rect, _) = ui.allocate_exact_size(Vec2::new(13.0, 13.0), Sense::hover());
-                draw_scroll_wheel_icon(ui.painter(), icon_rect, OK);
-            }
-            ui.label(
-                RichText::new(format!(
-                    "{} · {} Stick",
-                    if synced {
-                        "Pointer + Scroll"
-                    } else {
-                        consumer.label()
-                    },
-                    if left { "Left" } else { "Right" }
-                ))
-                .size(10.5)
-                .strong(),
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(
-                    RichText::new(format!("curve {curve:.2}"))
-                        .monospace()
-                        .size(9.0)
-                        .color(TEXT_DIM),
-                );
-            });
-        });
         let width = ui.available_width();
-        let height = 108.0;
+        let height = 140.0;
         let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
         let plot = Rect::from_min_max(
             Pos2::new(rect.min.x + 24.0, rect.min.y + 4.0),
@@ -1190,18 +1028,7 @@ impl StudioApp {
             );
             ui.label(
                 RichText::new(if icon_pointer {
-                    if synced {
-                        let scroll_speed = get_path(&self.model, &format!("{pointer}.scroll_speed"))
-                            .and_then(Value::as_f64)
-                            .unwrap_or(6.0) as f32;
-                        format!(
-                            "Speed {:.0} px/s · {:.1} steps/s",
-                            output * speed,
-                            output * scroll_speed
-                        )
-                    } else {
-                        format!("Speed {:.0} px/s", output * speed)
-                    }
+                    format!("Speed {:.0} px/s", output * speed)
                 } else {
                     format!("Rate {:.1} steps/s", output * speed)
                 })
@@ -1211,26 +1038,136 @@ impl StudioApp {
             );
         });
     }
+}
 
-    fn accel_settings_group(&mut self, ui: &mut Ui, base: &str, title: &str) {
-        mini_heading(ui, title);
-        let path = format!("{base}.enabled");
-        let before = get_path(&self.model, &path).cloned();
-        self.bool_field(ui, &path, "Enabled");
-        self.mirror_response_edit(&path, before);
-        let path = format!("{base}.decel_floor");
-        let before = get_path(&self.model, &path).cloned();
-        self.f32_field(ui, &path, "Brake floor (min ×)", 0.01, 1.0, 0.01);
-        self.mirror_response_edit(&path, before);
-        let path = format!("{base}.boost_cap");
-        let before = get_path(&self.model, &path).cloned();
-        self.f32_field(ui, &path, "Gas boost (max ×)", 1.0, 10.0, 0.05);
-        self.mirror_response_edit(&path, before);
-        let path = format!("{base}.smoothing_ms");
-        let before = get_path(&self.model, &path).cloned();
-        self.f32_field(ui, &path, "Speed smoothing (ms)", 0.0, 500.0, 1.0);
-        self.mirror_response_edit(&path, before);
+fn consumer_frame(active: bool) -> egui::Frame {
+    egui::Frame::new()
+        .fill(FIELD_BG)
+        .stroke(Stroke::new(1.0_f32, if active { ACCENT } else { BORDER }))
+        .corner_radius(6.0)
+        .inner_margin(egui::Margin::same(8))
+}
+
+/// Effective values of the fields Sync shares: deadzone, curve, then the
+/// pedal block (enabled, full brake, full gas, smoothing).
+fn shared_response(model: &Value, scroll: bool) -> [f64; 6] {
+    let defaults = niri_xmb::config::GamepadPointerConfig::default();
+    let (prefix, deadzone, curve, accel) = if scroll {
+        (
+            "scroll_",
+            defaults.scroll_deadzone,
+            defaults.scroll_curve,
+            defaults.scroll_accel,
+        )
+    } else {
+        ("", defaults.deadzone, defaults.curve, defaults.accel)
+    };
+    // f32 defaults are rounded so a copied default stays a short TOML number.
+    let number = |key: String, default: f32| {
+        get_path(model, &format!("gamepad.navi.pointer.{key}"))
+            .and_then(Value::as_f64)
+            .unwrap_or_else(|| (f64::from(default) * 1e4).round() / 1e4)
+    };
+    let enabled = get_path(
+        model,
+        &format!("gamepad.navi.pointer.{prefix}accel.enabled"),
+    )
+    .and_then(Value::as_bool)
+    .unwrap_or(accel.enabled);
+    [
+        number(format!("{prefix}deadzone"), deadzone),
+        number(format!("{prefix}curve"), curve),
+        f64::from(u8::from(enabled)),
+        number(format!("{prefix}accel.decel_floor"), accel.decel_floor),
+        number(format!("{prefix}accel.boost_cap"), accel.boost_cap),
+        number(format!("{prefix}accel.smoothing_ms"), accel.smoothing_ms),
+    ]
+}
+
+fn responses_match(model: &Value) -> bool {
+    shared_response(model, false)
+        .iter()
+        .zip(shared_response(model, true))
+        .all(|(pointer, scroll)| (pointer - scroll).abs() < 1e-6)
+}
+
+/// Scroll takes the pointer's deadzone, curve and pedal multipliers.
+pub(super) fn copy_pointer_response_to_scroll(model: &mut Value) {
+    let [
+        deadzone,
+        curve,
+        enabled,
+        decel_floor,
+        boost_cap,
+        smoothing_ms,
+    ] = shared_response(model, false);
+    let pointer = "gamepad.navi.pointer";
+    set_json_path(
+        model,
+        &format!("{pointer}.scroll_deadzone"),
+        serde_json::json!(deadzone),
+    );
+    set_json_path(
+        model,
+        &format!("{pointer}.scroll_curve"),
+        serde_json::json!(curve),
+    );
+    set_json_path(
+        model,
+        &format!("{pointer}.scroll_accel"),
+        serde_json::json!({
+            "enabled": enabled > 0.5,
+            "decel_floor": decel_floor,
+            "boost_cap": boost_cap,
+            "smoothing_ms": smoothing_ms,
+        }),
+    );
+}
+
+/// Car-gauge glyph for the pedals: a dial wedge from 9:00 over the top to
+/// about 2:00, pivoting at the right end of its flat base. Brake points the
+/// needle low-left with the ticks to its right; gas points it up-right with
+/// the ticks to its left.
+pub(crate) fn draw_gauge_icon(painter: &egui::Painter, rect: Rect, color: Color32, gas: bool) {
+    const FROM: f32 = 180.0;
+    const TO: f32 = 35.0;
+    let scale = rect.height() / 16.0;
+    let radius = 10.0 * scale;
+    let width = radius * (1.0 + TO.to_radians().cos());
+    let hub = Pos2::new(
+        rect.center().x - width / 2.0 + radius,
+        rect.min.y + 13.5 * scale,
+    );
+    let at = |degrees: f32, distance: f32| {
+        let angle = degrees.to_radians();
+        Pos2::new(
+            hub.x + angle.cos() * distance,
+            hub.y - angle.sin() * distance,
+        )
+    };
+    let line = Stroke::new(1.4 * scale, color);
+    let mut wedge: Vec<Pos2> = (0..=24)
+        .map(|step| at(FROM + (TO - FROM) * step as f32 / 24.0, radius))
+        .collect();
+    wedge.push(hub);
+    painter.add(egui::Shape::convex_polygon(
+        wedge,
+        color.gamma_multiply(0.12),
+        line,
+    ));
+    let (needle, ticks) = if gas {
+        (63.0_f32, [165.0_f32, 125.0, 90.0])
+    } else {
+        (160.0, [125.0, 90.0, 55.0])
+    };
+    for tick in ticks {
+        painter.line_segment([at(tick, radius * 0.6), at(tick, radius * 0.82)], line);
     }
+    painter.line_segment(
+        [hub, at(needle, radius * 0.8)],
+        Stroke::new(1.8 * scale, color),
+    );
+    painter.circle_filled(hub, 1.6 * scale, color);
 }
 
 #[cfg(test)]
@@ -1269,5 +1206,36 @@ mod tests {
             Some("gamepad.navi.layers.workspace.bindings")
         );
         assert_eq!(binding_path("xmb"), "gamepad.buttons");
+    }
+
+    #[test]
+    fn sync_copies_pointer_response_and_keeps_scroll_speed() {
+        let mut model = serde_json::json!({"gamepad": {"navi": {"pointer": {
+            "deadzone": 0.16, "curve": 2.45, "scroll_deadzone": 0.2, "scroll_curve": 1.0,
+            "scroll_speed": 300.0,
+            "accel": {"enabled": true, "decel_floor": 0.1, "boost_cap": 2.25, "smoothing_ms": 100.0},
+            "scroll_accel": {"enabled": false, "decel_floor": 0.5, "boost_cap": 1.5, "smoothing_ms": 0.0}
+        }}}});
+        assert!(!responses_match(&model));
+        copy_pointer_response_to_scroll(&mut model);
+        assert!(responses_match(&model));
+        let pointer = &model["gamepad"]["navi"]["pointer"];
+        assert_eq!(pointer["scroll_deadzone"], 0.16);
+        assert_eq!(pointer["scroll_curve"], 2.45);
+        assert_eq!(pointer["scroll_accel"]["boost_cap"], 2.25);
+        assert_eq!(pointer["scroll_accel"]["enabled"], true);
+        assert_eq!(pointer["scroll_speed"], 300.0, "speed stays per consumer");
+    }
+
+    #[test]
+    fn copied_defaults_deserialize_as_daemon_config() {
+        let mut model = serde_json::json!({"gamepad": {"navi": {"pointer": {}}}});
+        copy_pointer_response_to_scroll(&mut model);
+        let pointer: niri_xmb::config::GamepadPointerConfig =
+            serde_json::from_value(model["gamepad"]["navi"]["pointer"].clone())
+                .expect("copied defaults deserialize");
+        let defaults = niri_xmb::config::GamepadPointerConfig::default();
+        assert!((pointer.scroll_curve - defaults.curve).abs() < 1e-4);
+        assert!((pointer.scroll_accel.boost_cap - defaults.accel.boost_cap).abs() < 1e-4);
     }
 }

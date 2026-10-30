@@ -251,7 +251,7 @@ impl StudioApp {
         });
     }
 
-    fn point_inspector(&mut self, ui: &mut Ui) {
+    pub(crate) fn point_inspector(&mut self, ui: &mut Ui) {
         let points = self.trigger_points();
         let Some(index) = self.selected_point.filter(|index| *index < points.len()) else {
             return;
@@ -368,66 +368,29 @@ impl StudioApp {
         }
     }
 
-    pub(crate) fn trigger_response(&mut self, ui: &mut Ui, view: &GamepadLiveView) {
-        let pointer_cap = get_path(&self.model, "gamepad.navi.pointer.accel.boost_cap")
-            .and_then(Value::as_f64)
-            .unwrap_or_else(|| f64::from(defaults::pointer_accel().boost_cap))
-            as f32;
-        let scroll_cap = get_path(&self.model, "gamepad.navi.pointer.scroll_accel.boost_cap")
-            .and_then(Value::as_f64)
-            .unwrap_or_else(|| f64::from(defaults::scroll_accel().boost_cap))
-            as f32;
-        let shared_y_max = (pointer_cap.max(scroll_cap) * 1.15).max(1.5);
-        if ui.available_width() >= 480.0 {
-            ui.columns(2, |cols| {
-                self.trigger_graph(
-                    &mut cols[0],
-                    Consumer::Pointer,
-                    "gamepad.navi.pointer.accel",
-                    shared_y_max,
-                    view,
-                );
-                self.trigger_graph(
-                    &mut cols[1],
-                    Consumer::Scroll,
-                    "gamepad.navi.pointer.scroll_accel",
-                    shared_y_max,
-                    view,
-                );
-            });
-        } else {
-            self.trigger_graph(
-                ui,
-                Consumer::Pointer,
-                "gamepad.navi.pointer.accel",
-                shared_y_max,
-                view,
-            );
-            ui.add_space(6.0);
-            self.trigger_graph(
-                ui,
-                Consumer::Scroll,
-                "gamepad.navi.pointer.scroll_accel",
-                shared_y_max,
-                view,
-            );
-        }
-        if let Some(error) = self.trigger_points_error() {
-            ui.colored_label(ERROR, error);
-        }
-        self.point_inspector(ui);
-        ui.add_space(4.0);
-        ui.label(
-            RichText::new("Double-click: add · drag: move · right-click: delete")
-                .size(9.5)
-                .color(TEXT_DIM),
+    /// Shared multiplier scale so the pointer and scroll pedal graphs compare.
+    pub(crate) fn pedal_y_max(&self) -> f32 {
+        let cap = |path: &str, default: f32| {
+            get_path(&self.model, path)
+                .and_then(Value::as_f64)
+                .map_or(default, |value| value as f32)
+        };
+        let pointer_cap = cap(
+            "gamepad.navi.pointer.accel.boost_cap",
+            defaults::pointer_accel().boost_cap,
         );
+        let scroll_cap = cap(
+            "gamepad.navi.pointer.scroll_accel.boost_cap",
+            defaults::scroll_accel().boost_cap,
+        );
+        (pointer_cap.max(scroll_cap) * 1.15).max(1.5)
     }
 
-    fn trigger_graph(
+    /// `consumer` is `None` while Sync shows one graph for both consumers.
+    pub(crate) fn trigger_graph(
         &mut self,
         ui: &mut Ui,
-        consumer: Consumer,
+        consumer: Option<Consumer>,
         accel_path: &str,
         y_max: f32,
         view: &GamepadLiveView,
@@ -461,13 +424,16 @@ impl StudioApp {
         let accel_label = trigger_axis_label(&accel_axis);
 
         ui.horizontal(|ui| {
-            let (icon_rect, _) = ui.allocate_exact_size(Vec2::new(14.0, 14.0), Sense::hover());
-            if consumer == Consumer::Pointer {
+            if consumer != Some(Consumer::Scroll) {
+                let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
                 draw_cursor_icon(ui.painter(), icon_rect, ACCENT);
-            } else {
+            }
+            if consumer != Some(Consumer::Pointer) {
+                let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
                 draw_scroll_wheel_icon(ui.painter(), icon_rect, OK);
             }
-            ui.label(RichText::new(consumer.label()).size(11.5).strong());
+            let label = consumer.map_or("Pointer and Scroll", Consumer::label);
+            ui.label(RichText::new(label).size(11.5).strong());
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if !enabled {
                     ui.label(RichText::new("off").size(10.0).color(WARN));
@@ -515,14 +481,6 @@ impl StudioApp {
                 TEXT_DIM,
             );
         }
-        painter.text(
-            Pos2::new(plot.min.x - 44.0, plot.min.y - 4.0),
-            Align2::LEFT_BOTTOM,
-            "speed ×",
-            FontId::monospace(8.0),
-            TEXT_DIM,
-        );
-        let neutral_y = to_pos(0.0, 1.0).y;
         let deadzone_x = to_pos(deadzone, 0.0).x;
         painter.rect_filled(
             Rect::from_min_max(plot.min, Pos2::new(deadzone_x, plot.max.y)),
@@ -542,13 +500,6 @@ impl StudioApp {
             "dz",
             FontId::monospace(8.0),
             Color32::from_rgba_unmultiplied(255, 205, 120, 190),
-        );
-        painter.text(
-            Pos2::new(plot.min.x + 6.0, neutral_y - 3.0),
-            Align2::LEFT_BOTTOM,
-            "×1.0",
-            FontId::monospace(8.0),
-            Color32::from_rgba_unmultiplied(235, 241, 250, 170),
         );
         painter.text(
             Pos2::new(plot.min.x, plot.max.y + 4.0),
@@ -619,21 +570,6 @@ impl StudioApp {
 
         let lt_pos = to_pos(1.0, decel_floor);
         let rt_pos = to_pos(1.0, boost_cap);
-        painter.text(
-            Pos2::new(plot.max.x - 10.0, lt_pos.y + 7.0),
-            Align2::RIGHT_TOP,
-            format!("{decel_label} {decel_floor:.2}×"),
-            FontId::monospace(9.0),
-            lt_color,
-        );
-        painter.text(
-            Pos2::new(plot.max.x - 10.0, rt_pos.y - 7.0),
-            Align2::RIGHT_BOTTOM,
-            format!("{accel_label} {boost_cap:.2}×"),
-            FontId::monospace(9.0),
-            rt_color,
-        );
-
         if view.connected > 0 {
             for (axis, multiplier, color) in [
                 (
@@ -688,7 +624,11 @@ impl StudioApp {
             && let Some(position) = lt_response.interact_pointer_pos()
         {
             let value = to_multiplier(position.y).clamp(0.01, 1.0);
-            self.set_response_value(&format!("{accel_path}.decel_floor"), json!(value));
+            set_json_path(
+                &mut self.model,
+                &format!("{accel_path}.decel_floor"),
+                json!(value),
+            );
         }
         let rt_response = ui.interact(
             Rect::from_center_size(rt_pos, Vec2::splat(16.0)),
@@ -699,7 +639,11 @@ impl StudioApp {
             && let Some(position) = rt_response.interact_pointer_pos()
         {
             let value = to_multiplier(position.y).clamp(1.0, 10.0);
-            self.set_response_value(&format!("{accel_path}.boost_cap"), json!(value));
+            set_json_path(
+                &mut self.model,
+                &format!("{accel_path}.boost_cap"),
+                json!(value),
+            );
         }
         let dz_response = ui.interact(
             Rect::from_center_size(dz_pos, Vec2::new(16.0, 20.0)),
@@ -715,7 +659,11 @@ impl StudioApp {
                 .unwrap_or(0.9)
                 .min(0.9);
             let value = ((position.x - plot.min.x) / plot.width()).clamp(0.0, max_deadzone);
-            self.set_response_value(&format!("{pointer}.trigger_deadzone"), json!(value));
+            set_json_path(
+                &mut self.model,
+                &format!("{pointer}.trigger_deadzone"),
+                json!(value),
+            );
         }
         if boost_cap > 1.01 {
             let shape_response = ui.interact(
@@ -729,7 +677,11 @@ impl StudioApp {
                 let multiplier = to_multiplier(position.y).clamp(1.001, boost_cap - 0.001);
                 let shaped = (multiplier.ln() / boost_cap.ln()).clamp(0.001, 0.999);
                 let value = (shaped.ln() / 0.5_f32.ln()).clamp(0.05, 5.0);
-                self.set_response_value(&format!("{pointer}.trigger_curve"), json!(value));
+                set_json_path(
+                    &mut self.model,
+                    &format!("{pointer}.trigger_curve"),
+                    json!(value),
+                );
             }
             paint_handle(
                 &painter,

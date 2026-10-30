@@ -4,39 +4,67 @@ mod artwork;
 mod hotspots;
 mod map;
 mod pods;
+#[cfg(test)]
+mod render_shot;
 
 pub(crate) use hotspots::Template;
 
 use self::hotspots::{is_left_stick, is_right_stick, stick_control_for_template};
+use self::pods::draw_gauge_icon;
 use crate::bindings::paint_binding_link;
 use crate::live::{GamepadLiveView, LiveState};
-use crate::{ACCENT, BORDER, ERROR, FIELD_BG, OK, StudioApp, TEXT_DIM, TEXT_MUTED, WARN, card};
+use crate::{
+    ACCENT, BORDER, ERROR, FIELD_BG, OK, StudioApp, TEXT_DIM, TEXT_MUTED, WARN, card,
+    draw_cursor_icon,
+};
 use eframe::egui;
-use egui::{Align, Color32, Layout, Rect, RichText, Sense, Stroke, Ui, Vec2};
+use egui::{
+    Align, Color32, FontId, Layout, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub(crate) enum ControllerTab {
     #[default]
     Bindings,
+    Analog,
+    Pedals,
     Diagnostics,
     Device,
 }
 
 impl ControllerTab {
+    pub(super) const ALL: [Self; 5] = [
+        Self::Bindings,
+        Self::Analog,
+        Self::Pedals,
+        Self::Diagnostics,
+        Self::Device,
+    ];
+
     pub(super) fn label(self) -> &'static str {
         match self {
             Self::Bindings => "Bindings & Layers",
+            Self::Analog => "Pointer & Scroll",
+            Self::Pedals => "Pedals",
             Self::Diagnostics => "Diagnostics",
             Self::Device => "Device Settings",
         }
     }
 
-    pub(super) fn icon(self) -> &'static str {
+    /// Font glyph for the tab; `None` tabs paint their icon (cursor, gauge).
+    pub(super) fn icon(self) -> Option<&'static str> {
         match self {
-            Self::Bindings => "⌨",
-            Self::Diagnostics => "⏱",
-            Self::Device => "⚙",
+            Self::Bindings => Some("⌨"),
+            Self::Analog | Self::Pedals => None,
+            Self::Diagnostics => Some("⏱"),
+            Self::Device => Some("⚙"),
         }
+    }
+
+    /// Analog tabs show the live readout instead of the binding inspector,
+    /// and follow the clicked stick or trigger.
+    fn is_analog(self) -> bool {
+        matches!(self, Self::Analog | Self::Pedals)
     }
 }
 
@@ -51,70 +79,72 @@ impl StudioApp {
             .unwrap_or_default();
         let view = GamepadLiveView::from_status(&live.status);
 
+        let selected_before = self.selected;
         let width = ui.available_width();
         if width >= 960.0 {
             let stage_width = (width * 0.44).clamp(420.0, 560.0);
             let mut hotspot = None;
-            let mut trigger_hotspots = [None, None];
             let mut row = None;
-            let mut pedals = None;
+            // Both cards stretch to the taller column, measured on the previous
+            // frame, so the page ends on one line.
+            let height_id = ui.id().with("controller-columns-height");
+            let target: f32 = ui.data(|data| data.get_temp(height_id)).unwrap_or(0.0);
+            let mut tallest = 0.0_f32;
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
                     ui.set_width(stage_width);
                     card(ui, |ui| {
-                        (hotspot, trigger_hotspots) = self.controller_stage(ui, &live, &view);
-                    });
-                    card(ui, |ui| {
-                        self.analog_response_panel(ui, &view);
+                        // Set before the content: the minimum is measured from the cursor.
+                        ui.set_min_height(target);
+                        let top = ui.cursor().min.y;
+                        hotspot = self.controller_stage(ui, &live, &view);
+                        tallest = tallest.max(ui.cursor().min.y - top);
                     });
                 });
                 ui.add_space(8.0);
                 ui.vertical(|ui| {
                     ui.set_width(ui.available_width());
                     card(ui, |ui| {
-                        (row, pedals) = self.controller_tabs_panel(ui, &live, &view);
+                        // Set before the content: the minimum is measured from the cursor.
+                        ui.set_min_height(target);
+                        let top = ui.cursor().min.y;
+                        row = self.controller_tabs_panel(ui, &live, &view);
+                        tallest = tallest.max(ui.cursor().min.y - top);
                     });
                 });
             });
+            if tallest != target {
+                ui.data_mut(|data| data.insert_temp(height_id, tallest));
+                ui.ctx().request_repaint();
+            }
             if let (Some(from), Some(to)) = (hotspot, row)
-                && self.controller_tab == ControllerTab::Bindings
+                && self.controller_tab != ControllerTab::Diagnostics
+                && self.controller_tab != ControllerTab::Device
             {
                 paint_binding_link(ui, from, to);
-            }
-            if self.controller_tab == ControllerTab::Bindings
-                && let Some(to) = pedals
-            {
-                for from in trigger_hotspots.into_iter().flatten() {
-                    paint_binding_link(ui, from, to);
-                }
             }
         } else {
             let mut hotspot = None;
-            let mut trigger_hotspots = [None, None];
             let mut row = None;
-            let mut pedals = None;
             card(ui, |ui| {
-                (hotspot, trigger_hotspots) = self.controller_stage(ui, &live, &view);
+                hotspot = self.controller_stage(ui, &live, &view);
             });
             ui.add_space(4.0);
             card(ui, |ui| {
-                self.analog_response_panel(ui, &view);
-            });
-            ui.add_space(4.0);
-            card(ui, |ui| {
-                (row, pedals) = self.controller_tabs_panel(ui, &live, &view);
+                row = self.controller_tabs_panel(ui, &live, &view);
             });
             if let (Some(from), Some(to)) = (hotspot, row)
-                && self.controller_tab == ControllerTab::Bindings
+                && self.controller_tab != ControllerTab::Diagnostics
+                && self.controller_tab != ControllerTab::Device
             {
                 paint_binding_link(ui, from, to);
             }
-            if self.controller_tab == ControllerTab::Bindings
-                && let Some(to) = pedals
-            {
-                for from in trigger_hotspots.into_iter().flatten() {
-                    paint_binding_link(ui, from, to);
-                }
+        }
+        if self.selected != selected_before && self.controller_tab.is_analog() {
+            if matches!(self.selected, "LT" | "RT" | "L2" | "R2") {
+                self.controller_tab = ControllerTab::Pedals;
+            } else if is_left_stick(self.selected) || is_right_stick(self.selected) {
+                self.controller_tab = ControllerTab::Analog;
             }
         }
     }
@@ -127,17 +157,21 @@ impl StudioApp {
         ui: &mut Ui,
         live: &LiveState,
         view: &GamepadLiveView,
-    ) -> (Option<Rect>, [Option<Rect>; 2]) {
+    ) -> Option<Rect> {
         self.controller_stage_header(ui, live, view);
         ui.add_space(8.0);
-        let (hotspot, trigger_hotspots) = self.controller_map_body(ui, view);
+        let hotspot = self.controller_map_body(ui, view);
         ui.add_space(6.0);
         self.controller_paddles_strip(ui, view);
         ui.add_space(8.0);
         ui.separator();
         ui.add_space(6.0);
-        self.inspector_body(ui);
-        (hotspot, trigger_hotspots)
+        if self.controller_tab.is_analog() {
+            self.speed_meter(ui, view);
+        } else {
+            self.inspector_body(ui);
+        }
+        hotspot
     }
 
     /// Header on the persistent controller stage: connection indicator, device name,
@@ -223,15 +257,12 @@ impl StudioApp {
         ui: &mut Ui,
         live: &LiveState,
         view: &GamepadLiveView,
-    ) -> (Option<Rect>, Option<Rect>) {
+    ) -> Option<Rect> {
         let mut row = None;
-        ui.horizontal(|ui| {
+        // Wraps at the minimum window width instead of widening the card.
+        ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            for tab in [
-                ControllerTab::Bindings,
-                ControllerTab::Diagnostics,
-                ControllerTab::Device,
-            ] {
+            for tab in ControllerTab::ALL {
                 self.controller_tab_button(ui, tab);
             }
         });
@@ -241,12 +272,13 @@ impl StudioApp {
 
         match self.controller_tab {
             ControllerTab::Bindings => {
-                let (control_rect, pedals) = self.merged_consumer_controls(ui);
-                ui.add_space(8.0);
-                ui.separator();
-                ui.add_space(6.0);
-                row = control_rect.or(self.merged_bindings(ui));
-                return (row, pedals);
+                row = self.merged_bindings(ui);
+            }
+            ControllerTab::Analog => {
+                row = self.analog_tab(ui, view);
+            }
+            ControllerTab::Pedals => {
+                row = self.pedals_tab(ui, view);
             }
             ControllerTab::Diagnostics => {
                 self.gamepad_diagnostics_body(ui, live, view);
@@ -255,7 +287,7 @@ impl StudioApp {
                 self.device_fields(ui);
             }
         }
-        (row, None)
+        row
     }
 
     fn is_left_stick_selected(&self) -> bool {
@@ -272,15 +304,25 @@ impl StudioApp {
 
     fn controller_tab_button(&mut self, ui: &mut Ui, tab: ControllerTab) {
         let is_selected = self.controller_tab == tab;
-        let text = RichText::new(format!("{} {}", tab.icon(), tab.label()))
-            .size(11.5)
-            .color(if is_selected {
-                Color32::WHITE
-            } else {
-                TEXT_MUTED
-            });
+        let color = if is_selected {
+            Color32::WHITE
+        } else {
+            TEXT_MUTED
+        };
+        let text = match tab.icon() {
+            Some(glyph) => format!("{glyph} {}", tab.label()),
+            None => tab.label().to_string(),
+        };
+        let galley = ui
+            .painter()
+            .layout_no_wrap(text, FontId::proportional(11.5), color);
+        let icon_width = if tab.icon().is_none() { 18.0 } else { 0.0 };
+        let size = Vec2::new(galley.size().x + icon_width + 20.0, 24.0);
+        let (rect, response) = ui.allocate_exact_size(size, Sense::click());
         let stroke = if is_selected {
             Stroke::new(1.2_f32, ACCENT)
+        } else if response.hovered() {
+            Stroke::new(1.0_f32, TEXT_DIM)
         } else {
             Stroke::new(1.0_f32, BORDER)
         };
@@ -289,12 +331,36 @@ impl StudioApp {
         } else {
             FIELD_BG
         };
-        let button = egui::Button::new(text)
-            .fill(fill)
-            .stroke(stroke)
-            .corner_radius(4.0)
-            .min_size(Vec2::new(0.0, 24.0));
-        if ui.add(button).clicked() {
+        let painter = ui.painter();
+        painter.rect(rect, 4.0, fill, stroke, StrokeKind::Inside);
+        let mut x = rect.min.x + 10.0;
+        let icon = Rect::from_min_size(Pos2::new(x, rect.center().y - 7.0), Vec2::new(16.0, 14.0));
+        match tab {
+            ControllerTab::Analog => {
+                draw_cursor_icon(
+                    painter,
+                    Rect::from_center_size(icon.center(), Vec2::splat(13.0)),
+                    color,
+                );
+                x += icon_width;
+            }
+            ControllerTab::Pedals => {
+                draw_gauge_icon(
+                    painter,
+                    Rect::from_center_size(icon.center(), Vec2::new(17.5, 14.0)),
+                    color,
+                    true,
+                );
+                x += icon_width;
+            }
+            _ => {}
+        }
+        painter.galley(
+            Pos2::new(x, rect.center().y - galley.size().y / 2.0),
+            galley,
+            color,
+        );
+        if response.clicked() {
             self.controller_tab = tab;
         }
     }
@@ -313,15 +379,19 @@ mod tests {
         assert_eq!(ControllerTab::Diagnostics.label(), "Diagnostics");
         assert_eq!(ControllerTab::Device.label(), "Device Settings");
         assert_eq!(
+            ControllerTab::ALL.map(ControllerTab::label),
             [
-                ControllerTab::Bindings,
-                ControllerTab::Diagnostics,
-                ControllerTab::Device
+                "Bindings & Layers",
+                "Pointer & Scroll",
+                "Pedals",
+                "Diagnostics",
+                "Device Settings"
             ]
-            .len(),
-            3,
-            "the separate Analog & Curves tab is merged into the panels"
         );
+        // Only the analog tabs swap the inspector for the live readout and
+        // follow clicked sticks and triggers.
+        assert!(ControllerTab::Analog.is_analog() && ControllerTab::Pedals.is_analog());
+        assert!(!ControllerTab::Bindings.is_analog());
 
         // Discrete mouse and scroll actions must all be valid in ACTIONS
         for mouse_action in [
