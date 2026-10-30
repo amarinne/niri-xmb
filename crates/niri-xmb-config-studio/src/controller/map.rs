@@ -183,13 +183,9 @@ impl StudioApp {
             Vec2::new(height / template.aspect(), height)
         };
         let rect = Rect::from_center_size(box_rect.center(), image_size);
-        if template == Template::Switch {
-            DpadVectorArtwork::paint_switch(ui.painter(), rect);
-        }
         let texture_id = match template {
-            Template::Xbox => self.xbox_texture.as_ref(),
             Template::Ds4 => self.ds4_texture.as_ref(),
-            Template::Switch => None,
+            Template::Xbox | Template::Switch => self.xbox_texture.as_ref(),
         }
         .map(TextureHandle::id);
         if let Some(texture_id) = texture_id {
@@ -199,6 +195,9 @@ impl StudioApp {
                 Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0)),
                 Color32::WHITE,
             );
+        }
+        if template == Template::Switch {
+            DpadVectorArtwork::paint_switch_overlay(ui.painter(), rect, template.hotspots());
         }
         let mut selected_rect = None;
         for hotspot in template.hotspots() {
