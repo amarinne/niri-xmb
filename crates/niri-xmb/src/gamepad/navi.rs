@@ -4,8 +4,8 @@ use super::GamepadEvent;
 use super::hat::{HatAxis, HatMachine, NAVI, dpad_code, dpad_index, hat_axis, hat_direction};
 use crate::config::{
     GamepadConfig, GamepadMode, GamepadNaviConfig, GamepadPointerAccelConfig, GamepadPointerStick,
-    GamepadTriggerPoint, NaviAction, PointerButton, PointerSource, SpeedSocd, gamepad_axis_code,
-    gamepad_button_code, parse_navi_action,
+    GamepadTriggerPoint, NaviAction, PedalInput, PointerButton, PointerSource, SpeedSocd,
+    gamepad_axis_code, gamepad_button_code, parse_navi_action, pedal_input,
 };
 use anyhow::Result;
 use evdev::{AbsoluteAxisCode, EventType, InputEvent};
@@ -69,8 +69,8 @@ pub(super) struct PointerRuntime {
     trigger_deadzone: f32,
     trigger_curve: f32,
     trigger_points: Vec<GamepadTriggerPoint>,
-    decel_axis: u16,
-    accel_axis: u16,
+    decel_input: PedalInput,
+    accel_input: PedalInput,
     speed_socd: SpeedSocd,
     accel: AccelRuntime,
     scroll_accel: AccelRuntime,
@@ -124,8 +124,8 @@ impl NaviRuntime {
                 trigger_deadzone: pointer.trigger_deadzone,
                 trigger_curve: pointer.trigger_curve,
                 trigger_points: pointer.trigger_points.clone(),
-                decel_axis: gamepad_axis_code(&pointer.decel_axis)?,
-                accel_axis: gamepad_axis_code(&pointer.accel_axis)?,
+                decel_input: pedal_input(&pointer.decel_axis)?,
+                accel_input: pedal_input(&pointer.accel_axis)?,
                 speed_socd: pointer.speed_socd,
                 accel: AccelRuntime::from_config(&pointer.accel),
                 scroll_accel: AccelRuntime::from_config(&pointer.scroll_accel),
@@ -250,6 +250,8 @@ pub(super) struct NaviTracker {
     navi: Arc<NaviRuntime>,
     ranges: HashMap<u16, (i32, i32)>,
     pressed: HashSet<u16>,
+    /// Buttons currently held that act as the brake or gas pedal.
+    pedal_buttons: HashSet<u16>,
     pointer_hold: HashMap<u16, PointerButton>,
     keyboard_hold: HashMap<u16, u16>,
     axes: HashMap<u16, f32>,
@@ -275,6 +277,7 @@ impl NaviTracker {
             navi,
             ranges,
             pressed: HashSet::new(),
+            pedal_buttons: HashSet::new(),
             pointer_hold: HashMap::new(),
             keyboard_hold: HashMap::new(),
             axes: HashMap::new(),
@@ -299,6 +302,7 @@ impl NaviTracker {
             })
             .collect();
         self.pressed.clear();
+        self.pedal_buttons.clear();
         self.pointer_hold.clear();
         self.dpad.reset();
         self.axes.clear();
@@ -322,7 +326,40 @@ impl NaviTracker {
         events
     }
 
+    /// Pull of a speed pedal: the trigger's normalized axis, or 0/1 for a
+    /// button pedal.
+    fn pedal_value(&self, input: PedalInput) -> f32 {
+        match input {
+            PedalInput::Axis(code) => self.axes.get(&code).copied().unwrap_or(0.0),
+            PedalInput::Button(code) => f32::from(u8::from(self.pedal_buttons.contains(&code))),
+        }
+    }
+
+    /// Track a button configured as the brake or gas pedal. It also keeps
+    /// its own binding; the two are independent.
+    fn pedal_button_event(&mut self, code: u16, value: i32) {
+        let input = PedalInput::Button(code);
+        let side = if input == self.navi.pointer.decel_input {
+            SpeedSide::Left
+        } else if input == self.navi.pointer.accel_input {
+            SpeedSide::Right
+        } else {
+            return;
+        };
+        match value {
+            1 if self.pedal_buttons.insert(code) => {
+                self.last_speed_side = Some(side);
+                self.first_speed_side.get_or_insert(side);
+            }
+            0 => {
+                self.pedal_buttons.remove(&code);
+            }
+            _ => {}
+        }
+    }
+
     fn key_event(&mut self, code: u16, value: i32, events: &mut Vec<GamepadEvent>) {
+        self.pedal_button_event(code, value);
         if dpad_index(code).is_some() {
             let bound = self.action_for(code).is_some();
             let delta = self.dpad.key(code, value, bound);
@@ -371,9 +408,9 @@ impl NaviTracker {
             let normalized = normalize_unsigned(value, min, max);
             let deadzone = self.navi.pointer.trigger_deadzone;
             let previous = self.axes.get(&code).copied().unwrap_or(0.0);
-            let side = if code == self.navi.pointer.decel_axis {
+            let side = if PedalInput::Axis(code) == self.navi.pointer.decel_input {
                 Some(SpeedSide::Left)
-            } else if code == self.navi.pointer.accel_axis {
+            } else if PedalInput::Axis(code) == self.navi.pointer.accel_input {
                 Some(SpeedSide::Right)
             } else {
                 None
@@ -585,16 +622,8 @@ impl NaviTracker {
         }
 
         let mut events = Vec::with_capacity(2);
-        let lt = self
-            .axes
-            .get(&self.navi.pointer.decel_axis)
-            .copied()
-            .unwrap_or(0.0);
-        let rt = self
-            .axes
-            .get(&self.navi.pointer.accel_axis)
-            .copied()
-            .unwrap_or(0.0);
+        let lt = self.pedal_value(self.navi.pointer.decel_input);
+        let rt = self.pedal_value(self.navi.pointer.accel_input);
         let trigger_deadzone = self.navi.pointer.trigger_deadzone;
         let trigger_curve = self.navi.pointer.trigger_curve;
         let (lt, rt) = self.speed_socd_inputs(lt, rt);
@@ -1167,6 +1196,33 @@ mod tests {
         let (base, z, rz) = multiplier_probe(swapped);
         assert!(rz < base, "remapped ABS_RZ must brake: {rz} vs {base}");
         assert!(z > base, "remapped ABS_Z must boost: {z} vs {base}");
+    }
+
+    #[test]
+    fn a_button_can_be_the_binary_brake_or_gas_pedal() {
+        let mut config = GamepadConfig::default();
+        config.navi.pointer.accel.smoothing_ms = 0.0;
+        config.navi.pointer.accel.decel_floor = 0.0;
+        config.navi.pointer.decel_axis = "BTN_TL".into();
+        config.navi.pointer.accel_axis = "BTN_TR".into();
+        let mut tracker = navi_tracker_from(config);
+        tracker.update(&abs(AbsoluteAxisCode::ABS_X, 32767));
+        tracker.last_tick = Instant::now() - Duration::from_millis(8);
+        let base = pointer_dx(&tracker.tick());
+        assert!(base > 0.0);
+
+        // A held button is a full pull; a zero floor stops the pointer.
+        tracker.update(&key(KeyCode::BTN_TL, 1));
+        tracker.last_tick = Instant::now() - Duration::from_millis(8);
+        assert!(tracker.tick().is_empty(), "binary brake at 0 must stop");
+        tracker.update(&key(KeyCode::BTN_TL, 0));
+
+        tracker.update(&key(KeyCode::BTN_TR, 1));
+        tracker.last_tick = Instant::now() - Duration::from_millis(8);
+        assert!(pointer_dx(&tracker.tick()) > base);
+        tracker.update(&key(KeyCode::BTN_TR, 0));
+        tracker.last_tick = Instant::now() - Duration::from_millis(8);
+        assert!((pointer_dx(&tracker.tick()) - base).abs() < 1e-3);
     }
 
     #[test]

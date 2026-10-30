@@ -200,12 +200,12 @@ pub static CATALOG: &[Entry] = &[
     e!(
         "gamepad.navi.pointer.decel_axis",
         "Brake input",
-        "Analog trigger axis that brakes pointer and scroll speed: ABS_Z (left trigger) or ABS_RZ (right trigger). Must differ from the gas input."
+        "Input that brakes pointer and scroll speed: an analog trigger (ABS_Z left, ABS_RZ right) or any button, which acts as a binary 0/1 pedal. Smoothing ms ramps a button press. Must differ from the gas input."
     ),
     e!(
         "gamepad.navi.pointer.accel_axis",
         "Gas input",
-        "Analog trigger axis that boosts pointer and scroll speed: ABS_Z (left trigger) or ABS_RZ (right trigger). Must differ from the brake input."
+        "Input that boosts pointer and scroll speed: an analog trigger (ABS_Z left, ABS_RZ right) or any button, which acts as a binary 0/1 pedal. Smoothing ms ramps a button press. Must differ from the brake input."
     ),
     e!(
         "gamepad.navi.pointer.accel.enabled",

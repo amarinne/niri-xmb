@@ -1351,6 +1351,29 @@ pub fn gamepad_axis_code(name: &str) -> Result<u16> {
     Ok(code)
 }
 
+/// Where a speed pedal (brake or gas) reads its pull from: an analog trigger
+/// axis, or any button treated as a binary 0/1 pedal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PedalInput {
+    Axis(u16),
+    Button(u16),
+}
+
+/// Parse a pedal input: `ABS_Z` / `ABS_RZ` (or their codes) are the analog
+/// triggers; any other evdev button name or code is a binary pedal.
+pub fn pedal_input(name: &str) -> Result<PedalInput> {
+    let name = name.trim();
+    match gamepad_axis_code(name) {
+        Ok(code) if code == AbsoluteAxisCode::ABS_Z.0 || code == AbsoluteAxisCode::ABS_RZ.0 => {
+            Ok(PedalInput::Axis(code))
+        }
+        Ok(_) if name.starts_with("ABS_") => {
+            anyhow::bail!("must be a trigger axis (ABS_Z or ABS_RZ) or a button, got {name:?}")
+        }
+        _ => gamepad_button_code(name).map(PedalInput::Button),
+    }
+}
+
 /// One action a gamepad input can trigger.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -1513,12 +1536,13 @@ pub struct GamepadPointerConfig {
     /// Optional bounded piecewise-linear response points. Empty uses
     /// `trigger_curve` exactly as before.
     pub trigger_points: Vec<GamepadTriggerPoint>,
-    /// Analog trigger axis that decelerates (brakes) pointer and scroll
-    /// speed. Defaults to the left trigger, `ABS_Z`.
+    /// Input that decelerates (brakes) pointer and scroll speed: an analog
+    /// trigger axis (`ABS_Z`, the default, or `ABS_RZ`) or any button, which
+    /// acts as a binary 0/1 pedal.
     #[serde(default = "default_decel_axis")]
     pub decel_axis: String,
-    /// Analog trigger axis that accelerates (boosts) pointer and scroll
-    /// speed. Defaults to the right trigger, `ABS_RZ`.
+    /// Input that accelerates (boosts) pointer and scroll speed, like
+    /// `decel_axis`. Defaults to the right trigger, `ABS_RZ`.
     #[serde(default = "default_accel_axis")]
     pub accel_axis: String,
     /// Simultaneous speed-control resolution: `last`, `first`, `cancel`,
@@ -1861,27 +1885,20 @@ impl GamepadNaviConfig {
                 errors.push(format!("{label}.smoothing_ms must be between 0 and 500"));
             }
         }
-        let mut speed_axes = Vec::new();
+        let mut speed_inputs = Vec::new();
         for (name, value) in [
             ("decel_axis", &pointer.decel_axis),
             ("accel_axis", &pointer.accel_axis),
         ] {
             let field = format!("gamepad.navi.pointer.{name}");
-            match gamepad_axis_code(value) {
-                Ok(code) => {
-                    if code != AbsoluteAxisCode::ABS_Z.0 && code != AbsoluteAxisCode::ABS_RZ.0 {
-                        errors.push(format!(
-                            "{field} must be a trigger axis (ABS_Z or ABS_RZ), got {value:?}"
-                        ));
-                    }
-                    speed_axes.push((field, code));
-                }
+            match pedal_input(value) {
+                Ok(input) => speed_inputs.push(input),
                 Err(error) => errors.push(format!("{field}: {error:#}")),
             }
         }
-        if speed_axes.len() == 2 && speed_axes[0].1 == speed_axes[1].1 {
+        if speed_inputs.len() == 2 && speed_inputs[0] == speed_inputs[1] {
             errors.push(
-                "gamepad.navi.pointer.decel_axis and accel_axis must name different trigger axes"
+                "gamepad.navi.pointer.decel_axis and accel_axis must name different inputs"
                     .to_string(),
             );
         }
@@ -3204,10 +3221,36 @@ mod tests {
     }
 
     #[test]
-    fn gamepad_trigger_axes_reject_unknown_duplicate_and_non_trigger_names() {
+    fn gamepad_pedal_inputs_accept_buttons_beside_the_triggers() {
+        let config = load_source(
+            r#"
+            [gamepad]
+            enabled = true
+            preset = "auto"
+            [gamepad.navi.pointer]
+            decel_axis = "BTN_TL"
+            accel_axis = "ABS_RZ"
+            "#,
+            None,
+        )
+        .unwrap();
+        let pointer = &config.gamepad.navi.pointer;
+        assert_eq!(
+            pedal_input(&pointer.decel_axis).unwrap(),
+            PedalInput::Button(KeyCode::BTN_TL.code())
+        );
+        assert_eq!(
+            pedal_input(&pointer.accel_axis).unwrap(),
+            PedalInput::Axis(AbsoluteAxisCode::ABS_RZ.0)
+        );
+    }
+
+    #[test]
+    fn gamepad_pedal_inputs_reject_unknown_duplicate_and_non_trigger_names() {
         for (decel, accel, expected) in [
-            ("ABS_W", "ABS_RZ", "unknown gamepad axis"),
-            ("ABS_RZ", "ABS_RZ", "must name different trigger axes"),
+            ("ABS_W", "ABS_RZ", "unknown gamepad button"),
+            ("ABS_RZ", "ABS_RZ", "must name different inputs"),
+            ("BTN_SOUTH", "BTN_SOUTH", "must name different inputs"),
             ("ABS_X", "ABS_RZ", "must be a trigger axis"),
         ] {
             let error = load_source(

@@ -195,7 +195,7 @@
       "label": "Smoothing ms"
     },
     "gamepad.navi.pointer.accel_axis": {
-      "description": "Analog trigger axis that boosts pointer and scroll speed: ABS_Z (left trigger) or ABS_RZ (right trigger). Must differ from the brake input.",
+      "description": "Input that boosts pointer and scroll speed: an analog trigger (ABS_Z left, ABS_RZ right) or any button, which acts as a binary 0/1 pedal. Smoothing ms ramps a button press. Must differ from the brake input.",
       "label": "Gas input"
     },
     "gamepad.navi.pointer.curve": {
@@ -207,7 +207,7 @@
       "label": "Deadzone"
     },
     "gamepad.navi.pointer.decel_axis": {
-      "description": "Analog trigger axis that brakes pointer and scroll speed: ABS_Z (left trigger) or ABS_RZ (right trigger). Must differ from the gas input.",
+      "description": "Input that brakes pointer and scroll speed: an analog trigger (ABS_Z left, ABS_RZ right) or any button, which acts as a binary 0/1 pedal. Smoothing ms ramps a button press. Must differ from the gas input.",
       "label": "Brake input"
     },
     "gamepad.navi.pointer.enabled": {
