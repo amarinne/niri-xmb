@@ -607,6 +607,11 @@ impl DaemonState {
                             surfaces.pointer_scroll(f64::from(direction), 0.0);
                         }
                     }
+                    NaviAction::ScrollH(direction) => {
+                        if self.panel.mode() != PopupMode::Manual {
+                            surfaces.pointer_scroll(0.0, f64::from(direction));
+                        }
+                    }
                     NaviAction::Pointer(_) | NaviAction::Move(..) | NaviAction::Key(_) => {}
                 }
             }

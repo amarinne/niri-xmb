@@ -322,7 +322,15 @@ impl StudioApp {
                         })
             }
             Consumer::Scroll => {
-                if matches!(action, Some("pointer.scroll-up" | "pointer.scroll-down")) {
+                if matches!(
+                    action,
+                    Some(
+                        "pointer.scroll-up"
+                            | "pointer.scroll-down"
+                            | "pointer.scroll-left"
+                            | "pointer.scroll-right"
+                    )
+                ) {
                     return true;
                 }
                 source != ConsumerSource::Dpad
