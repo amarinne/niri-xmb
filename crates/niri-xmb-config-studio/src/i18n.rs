@@ -220,7 +220,7 @@ pub static CATALOG: &[Entry] = &[
     e!(
         "gamepad.navi.pointer.accel.decel_full_stop",
         "Full stop",
-        "Stop the cursor (multiplier 0) while the brake is pulled past the trigger deadzone, instead of slowing to Full brake ×. Smoothing ms ramps into and out of the stop. Needs an analog brake axis; a digital-only trigger keeps Full brake ×."
+        "Replace Full brake × with a floor of exactly 0: the brake slows the cursor along the curve and stops it completely at full pull. Smoothing ms ramps changes. Needs an analog brake axis; a digital-only trigger keeps Full brake ×."
     ),
     e!(
         "gamepad.navi.pointer.accel.boost_cap",

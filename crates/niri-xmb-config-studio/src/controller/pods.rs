@@ -754,7 +754,7 @@ impl StudioApp {
                         );
                     })
                     .response
-                    .on_disabled_hover_text("Full stop is on: a pulled brake stops motion.");
+                    .on_disabled_hover_text("Full stop is on: the brake falls to 0 at full pull.");
                 }
                 2 => self.f32_field(
                     ui,
