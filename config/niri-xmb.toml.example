@@ -196,6 +196,7 @@ scroll_invert_x = false
 scroll_invert_y = false
 trigger_threshold = 0.35  # layer hold_axes only
 trigger_deadzone = 0.08   # analog trigger speed curve
+trigger_full_pull = 0.98  # pull treated as fully pressed by the speed curve
 trigger_curve = 1.35      # fallback when trigger_points is empty
 speed_socd = "multiply" # last|first|cancel|multiply|prio_decel|prio_accel
 # Which analog trigger input decelerates and which accelerates pointer/scroll speed.
@@ -213,6 +214,7 @@ accel_axis = "ABS_RZ"
 #   { pull = 0.75, output = 0.68 },
 # ]
 scroll_trigger_deadzone = 0.08  # analog trigger scroll-speed curve
+scroll_trigger_full_pull = 0.98 # pull treated as fully pressed by the scroll curve
 scroll_trigger_curve = 1.35     # fallback when scroll_trigger_points is empty
 # scroll_trigger_points = [
 #   { pull = 0.25, output = 0.12 },
