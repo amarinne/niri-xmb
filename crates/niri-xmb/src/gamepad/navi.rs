@@ -33,7 +33,6 @@ struct AccelRuntime {
     enabled: bool,
     decel_floor: f32,
     boost_cap: f32,
-    decel_full_stop: bool,
     smoothing_secs: f32,
 }
 
@@ -43,7 +42,6 @@ impl AccelRuntime {
             enabled: config.enabled,
             decel_floor: config.decel_floor,
             boost_cap: config.boost_cap,
-            decel_full_stop: config.decel_full_stop,
             smoothing_secs: config.smoothing_ms / 1000.0,
         }
     }
@@ -193,25 +191,16 @@ impl TriggerAccel {
         self.multiplier = 1.0;
     }
 
-    /// `brake_analog` is false for a two-position brake axis; full stop then
-    /// falls back to the floor, so a digital press never stops motion.
-    fn step(
-        &mut self,
-        lt: f32,
-        rt: f32,
-        deadzone: f32,
-        curve: f32,
-        brake_analog: bool,
-        dt: f32,
-    ) -> f32 {
+    fn step(&mut self, lt: f32, rt: f32, deadzone: f32, curve: f32, dt: f32) -> f32 {
         let target = if !self.config.enabled {
             1.0
         } else {
             let lt = shape_trigger(lt, deadzone, curve, &self.points);
             let rt = shape_trigger(rt, deadzone, curve, &self.points);
-            // Full stop is a floor of exactly 0 reached at full pull: the
-            // brake factor falls along the curve (`floor^x` can never hit 0).
-            let brake = if self.config.decel_full_stop && brake_analog {
+            // A floor of exactly 0 is a full stop reached at full pull: the
+            // brake factor falls along the curve (`0^x` would cut to 0 at
+            // the deadzone instead).
+            let brake = if self.config.decel_floor == 0.0 {
                 1.0 - lt
             } else {
                 self.config.decel_floor.powf(lt)
@@ -272,8 +261,6 @@ pub(super) struct NaviTracker {
     scroll_remainder_x: f32,
     pointer_accel: TriggerAccel,
     scroll_accel: TriggerAccel,
-    /// The brake axis reports more than two positions on this device.
-    brake_analog: bool,
 }
 
 impl NaviTracker {
@@ -284,12 +271,6 @@ impl NaviTracker {
             navi.pointer.scroll_accel,
             navi.pointer.trigger_points.clone(),
         );
-        // A missing range normalizes as 0..255, so it counts as analog too.
-        let (min, max) = ranges
-            .get(&navi.pointer.decel_axis)
-            .copied()
-            .unwrap_or((0, 255));
-        let brake_analog = max.saturating_sub(min) > 1;
         Self {
             navi,
             ranges,
@@ -305,7 +286,6 @@ impl NaviTracker {
             scroll_remainder_x: 0.0,
             pointer_accel,
             scroll_accel,
-            brake_analog,
         }
     }
 
@@ -618,10 +598,9 @@ impl NaviTracker {
         let trigger_deadzone = self.navi.pointer.trigger_deadzone;
         let trigger_curve = self.navi.pointer.trigger_curve;
         let (lt, rt) = self.speed_socd_inputs(lt, rt);
-        let brake_analog = self.brake_analog;
         let pointer_multiplier =
             self.pointer_accel
-                .step(lt, rt, trigger_deadzone, trigger_curve, brake_analog, dt);
+                .step(lt, rt, trigger_deadzone, trigger_curve, dt);
 
         let (mut x, mut y) = if self.navi.pointer.source == PointerSource::Dpad {
             (0.0, 0.0)
@@ -724,7 +703,7 @@ impl NaviTracker {
             }
             let scroll_multiplier =
                 self.scroll_accel
-                    .step(lt, rt, trigger_deadzone, trigger_curve, brake_analog, dt);
+                    .step(lt, rt, trigger_deadzone, trigger_curve, dt);
             let rate = self.navi.pointer.scroll_speed * scroll_multiplier * dt;
             self.scroll_remainder += scroll * rate;
             self.scroll_remainder_x += scroll_x * rate;
@@ -956,16 +935,15 @@ mod tests {
                 enabled: true,
                 decel_floor: 0.30,
                 boost_cap: 2.50,
-                decel_full_stop: false,
                 smoothing_secs: 0.0,
             },
             Vec::new(),
         );
-        assert!((accel.step(0.0, 0.0, 0.08, 1.0, true, 0.008) - 1.0).abs() < 1e-5);
-        assert!((accel.step(1.0, 0.0, 0.08, 1.0, true, 0.008) - 0.30).abs() < 1e-5);
-        assert!((accel.step(0.0, 1.0, 0.08, 1.0, true, 0.008) - 2.50).abs() < 1e-5);
-        assert!((accel.step(1.0, 1.0, 0.08, 1.0, true, 0.008) - 0.75).abs() < 1e-5);
-        assert!((accel.step(0.08, 0.0, 0.08, 1.0, true, 0.008) - 1.0).abs() < 1e-5);
+        assert!((accel.step(0.0, 0.0, 0.08, 1.0, 0.008) - 1.0).abs() < 1e-5);
+        assert!((accel.step(1.0, 0.0, 0.08, 1.0, 0.008) - 0.30).abs() < 1e-5);
+        assert!((accel.step(0.0, 1.0, 0.08, 1.0, 0.008) - 2.50).abs() < 1e-5);
+        assert!((accel.step(1.0, 1.0, 0.08, 1.0, 0.008) - 0.75).abs() < 1e-5);
+        assert!((accel.step(0.08, 0.0, 0.08, 1.0, 0.008) - 1.0).abs() < 1e-5);
     }
 
     #[test]
@@ -1033,26 +1011,24 @@ mod tests {
                 enabled: true,
                 decel_floor: 0.30,
                 boost_cap: 2.50,
-                decel_full_stop: false,
                 smoothing_secs: 0.09,
             },
             Vec::new(),
         );
-        let first = accel.step(0.0, 1.0, 0.08, 1.0, true, 0.09);
+        let first = accel.step(0.0, 1.0, 0.08, 1.0, 0.09);
         assert!(first > 1.0 && first < 2.5);
         for _ in 0..20 {
-            accel.step(0.0, 1.0, 0.08, 1.0, true, 0.09);
+            accel.step(0.0, 1.0, 0.08, 1.0, 0.09);
         }
-        assert!((accel.step(0.0, 1.0, 0.08, 1.0, true, 0.09) - 2.5).abs() < 0.01);
+        assert!((accel.step(0.0, 1.0, 0.08, 1.0, 0.09) - 2.5).abs() < 0.01);
     }
 
-    fn full_stop_accel(smoothing_secs: f32) -> TriggerAccel {
+    fn zero_floor_accel(smoothing_secs: f32) -> TriggerAccel {
         TriggerAccel::new(
             AccelRuntime {
                 enabled: true,
-                decel_floor: 0.30,
+                decel_floor: 0.0,
                 boost_cap: 2.50,
-                decel_full_stop: true,
                 smoothing_secs,
             },
             Vec::new(),
@@ -1060,51 +1036,49 @@ mod tests {
     }
 
     #[test]
-    fn full_stop_falls_along_the_curve_and_hits_zero_at_full_pull() {
-        let mut accel = full_stop_accel(0.0);
+    fn zero_floor_falls_along_the_curve_and_hits_zero_at_full_pull() {
+        let mut accel = zero_floor_accel(0.0);
         // Inside the trigger deadzone the brake is not engaged.
-        assert_eq!(accel.step(0.08, 0.0, 0.08, 1.0, true, 0.008), 1.0);
+        assert_eq!(accel.step(0.08, 0.0, 0.08, 1.0, 0.008), 1.0);
         // Halfway through the pull range the brake factor is halfway to 0.
-        assert!((accel.step(0.54, 0.0, 0.08, 1.0, true, 0.008) - 0.5).abs() < 1e-5);
-        assert!(accel.step(0.9, 0.0, 0.08, 1.0, true, 0.008) > 0.0);
-        assert_eq!(accel.step(1.0, 1.0, 0.08, 1.0, true, 0.008), 0.0);
+        assert!((accel.step(0.54, 0.0, 0.08, 1.0, 0.008) - 0.5).abs() < 1e-5);
+        assert!(accel.step(0.9, 0.0, 0.08, 1.0, 0.008) > 0.0);
+        assert_eq!(accel.step(1.0, 1.0, 0.08, 1.0, 0.008), 0.0);
         // Gas alone keeps its boost.
-        assert!((accel.step(0.0, 1.0, 0.08, 1.0, true, 0.008) - 2.5).abs() < 1e-5);
-        // A digital-only brake keeps the floor instead of stopping.
-        assert!((accel.step(1.0, 0.0, 0.08, 1.0, false, 0.008) - 0.30).abs() < 1e-5);
+        assert!((accel.step(0.0, 1.0, 0.08, 1.0, 0.008) - 2.5).abs() < 1e-5);
     }
 
     #[test]
-    fn full_stop_smoothing_ramps_down_and_back_up() {
-        let mut accel = full_stop_accel(0.09);
-        let first = accel.step(1.0, 0.0, 0.08, 1.0, true, 0.008);
+    fn zero_floor_smoothing_ramps_down_and_back_up() {
+        let mut accel = zero_floor_accel(0.09);
+        let first = accel.step(1.0, 0.0, 0.08, 1.0, 0.008);
         assert!(
             first > 0.0 && first < 1.0,
             "smoothing ramps into the stop: {first}"
         );
         let mut previous = first;
         for _ in 0..200 {
-            let next = accel.step(1.0, 0.0, 0.08, 1.0, true, 0.008);
+            let next = accel.step(1.0, 0.0, 0.08, 1.0, 0.008);
             assert!(next <= previous);
             previous = next;
         }
         assert_eq!(previous, 0.0, "the ramp lands on a true stop");
 
-        let release = accel.step(0.0, 0.0, 0.08, 1.0, true, 0.008);
+        let release = accel.step(0.0, 0.0, 0.08, 1.0, 0.008);
         assert!(
             release > 0.0 && release < 1.0,
             "smoothing ramps back: {release}"
         );
         for _ in 0..200 {
-            accel.step(0.0, 0.0, 0.08, 1.0, true, 0.008);
+            accel.step(0.0, 0.0, 0.08, 1.0, 0.008);
         }
         assert_eq!(accel.multiplier, 1.0);
     }
 
     #[test]
-    fn full_stop_brake_stops_the_pointer_at_full_pull() {
+    fn zero_floor_brake_stops_the_pointer_at_full_pull() {
         let mut tracker = navi_tracker();
-        tracker.pointer_accel = full_stop_accel(0.0);
+        tracker.pointer_accel = zero_floor_accel(0.0);
         tracker.update(&abs(AbsoluteAxisCode::ABS_X, 32767));
         tracker.update(&abs(AbsoluteAxisCode::ABS_Z, 255));
         tracker.last_tick = Instant::now() - Duration::from_millis(8);
@@ -1121,27 +1095,6 @@ mod tests {
     }
 
     #[test]
-    fn full_stop_ignores_a_digital_brake_axis() {
-        // A brake axis with only two positions is a button in disguise:
-        // pressing it slows to the floor and never stops the pointer.
-        let mut tracker = NaviTracker::new(
-            Arc::new(NaviRuntime::from_config(&GamepadConfig::default()).unwrap()),
-            HashMap::from([(AbsoluteAxisCode::ABS_Z.0, (0, 1))]),
-        );
-        assert!(!tracker.brake_analog);
-        tracker.pointer_accel = full_stop_accel(0.0);
-        tracker.update(&abs(AbsoluteAxisCode::ABS_X, 32767));
-        tracker.update(&abs(AbsoluteAxisCode::ABS_Z, 1));
-        tracker.last_tick = Instant::now() - Duration::from_millis(8);
-        let events = tracker.tick();
-        assert!((tracker.pointer_accel.multiplier - 0.30).abs() < 1e-5);
-        assert!(matches!(
-            events.as_slice(),
-            [GamepadEvent::PointerMotion { dx, .. }] if *dx > 0.0
-        ));
-    }
-
-    #[test]
     fn navi_pointer_tick_uses_trigger_accel() {
         let mut tracker = navi_tracker();
         tracker.pointer_accel = TriggerAccel::new(
@@ -1149,7 +1102,6 @@ mod tests {
                 enabled: true,
                 decel_floor: 0.30,
                 boost_cap: 2.50,
-                decel_full_stop: false,
                 smoothing_secs: 0.0,
             },
             Vec::new(),
