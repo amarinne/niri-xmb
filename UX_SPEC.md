@@ -143,7 +143,8 @@ precision/deceleration control and `accel_axis` (default `ABS_RZ`, the right
 trigger) is a boost; either can be swapped to the other analog trigger, and the
 two must differ. Trigger depth is
 deadzoned and shaped, then combined multiplicatively with separate deceleration
-floors, boost caps, and smoothing for pointer and scroll. The shape is either
+floors (0.0–1.0; `0.0` is a full brake that stops motion), boost caps
+(1.0–100.0), and smoothing for pointer and scroll. The shape is either
 the legacy power curve or an optional ordered list of up to five piecewise-linear
 `trigger_points`; empty points preserve the legacy behavior. `speed_socd`
 controls simultaneous decel/accel speed modulation: `last` (most recent press),

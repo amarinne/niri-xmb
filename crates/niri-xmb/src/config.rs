@@ -1851,16 +1851,12 @@ impl GamepadNaviConfig {
             ("scroll_accel", &pointer.scroll_accel),
         ] {
             let label = format!("gamepad.navi.pointer.{name}");
-            if !accel.decel_floor.is_finite()
-                || !(0.0..=1.0).contains(&accel.decel_floor)
-                || accel.decel_floor == 0.0
-            {
-                errors.push(format!(
-                    "{label}.decel_floor must be greater than 0.0 and at most 1.0"
-                ));
+            // A 0.0 floor is a full brake: the pointer stops at full pull.
+            if !accel.decel_floor.is_finite() || !(0.0..=1.0).contains(&accel.decel_floor) {
+                errors.push(format!("{label}.decel_floor must be between 0.0 and 1.0"));
             }
-            if !accel.boost_cap.is_finite() || !(1.0..=10.0).contains(&accel.boost_cap) {
-                errors.push(format!("{label}.boost_cap must be between 1.0 and 10.0"));
+            if !accel.boost_cap.is_finite() || !(1.0..=100.0).contains(&accel.boost_cap) {
+                errors.push(format!("{label}.boost_cap must be between 1.0 and 100.0"));
             }
             if !accel.smoothing_ms.is_finite() || !(0.0..=500.0).contains(&accel.smoothing_ms) {
                 errors.push(format!("{label}.smoothing_ms must be between 0 and 500"));
@@ -3243,7 +3239,7 @@ mod tests {
             enabled = true
             preset = "auto"
             [gamepad.navi.pointer.accel]
-            decel_floor = 0.0
+            decel_floor = -0.1
             "#,
             None,
         )
@@ -3275,6 +3271,40 @@ mod tests {
         )
         .unwrap_err();
         assert!(format!("{error:#}").contains("trigger_curve"), "{error:#}");
+
+        let error = load_source(
+            r#"
+            [gamepad]
+            enabled = true
+            preset = "auto"
+            [gamepad.navi.pointer.accel]
+            boost_cap = 100.5
+            "#,
+            None,
+        )
+        .unwrap_err();
+        assert!(format!("{error:#}").contains("boost_cap"), "{error:#}");
+    }
+
+    #[test]
+    fn gamepad_navi_accepts_full_brake_and_large_gas() {
+        let config = load_source(
+            r#"
+            [gamepad]
+            enabled = true
+            preset = "auto"
+            [gamepad.navi.pointer.accel]
+            decel_floor = 0.0
+            boost_cap = 100.0
+            [gamepad.navi.pointer.scroll_accel]
+            decel_floor = 0.0
+            boost_cap = 100.0
+            "#,
+            None,
+        )
+        .expect("0.0 floor and 100.0 cap are valid");
+        assert_eq!(config.gamepad.navi.pointer.accel.decel_floor, 0.0);
+        assert_eq!(config.gamepad.navi.pointer.scroll_accel.boost_cap, 100.0);
     }
 
     #[test]

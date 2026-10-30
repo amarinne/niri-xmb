@@ -215,12 +215,12 @@ pub static CATALOG: &[Entry] = &[
     e!(
         "gamepad.navi.pointer.accel.decel_floor",
         "Full brake ×",
-        "Pointer speed multiplier at full LT brake. 0.30× means 30% of baseline speed; must be above 0 and at most 1."
+        "Pointer speed multiplier at full LT brake. 0.30× means 30% of baseline speed; between 0 and 1. 0 is a full brake that stops motion."
     ),
     e!(
         "gamepad.navi.pointer.accel.boost_cap",
         "Full gas ×",
-        "Pointer speed multiplier at full RT gas. 2.5× means 250% of baseline speed; between 1 and 10."
+        "Pointer speed multiplier at full RT gas. 2.5× means 250% of baseline speed; between 1 and 100. The slider covers 1–10; type a larger value."
     ),
     e!(
         "gamepad.navi.pointer.accel.smoothing_ms",
@@ -235,12 +235,12 @@ pub static CATALOG: &[Entry] = &[
     e!(
         "gamepad.navi.pointer.scroll_accel.decel_floor",
         "Full brake ×",
-        "Scroll speed multiplier at full LT brake. 0.35× means 35% of baseline speed; must be above 0 and at most 1."
+        "Scroll speed multiplier at full LT brake. 0.35× means 35% of baseline speed; between 0 and 1. 0 is a full brake that stops motion."
     ),
     e!(
         "gamepad.navi.pointer.scroll_accel.boost_cap",
         "Full gas ×",
-        "Scroll speed multiplier at full RT gas. 3.0× means 300% of baseline speed; between 1 and 10."
+        "Scroll speed multiplier at full RT gas. 3.0× means 300% of baseline speed; between 1 and 100. The slider covers 1–10; type a larger value."
     ),
     e!(
         "gamepad.navi.pointer.scroll_accel.smoothing_ms",
