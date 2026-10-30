@@ -155,7 +155,7 @@ follows the same curve as any floor with 0.01 standing in (`0^shape` would stop
 at the deadzone), and becomes exactly 0 only at full pull. `smoothing_ms` ramps
 changes. The shape is either
 the legacy power curve or an optional ordered list of up to five piecewise-linear
-`trigger_points`; empty points preserve the legacy behavior. `speed_socd`
+`trigger_points`; empty points preserve the legacy behavior. Each consumer has its own pull shape (`trigger_*` for the pointer, `scroll_trigger_*` for scroll; Sync copies the pointer's) with a pull cap (`*_trigger_full_pull`, default 0.98): pull at or above it counts as 100%, so a trigger that never reaches 1.0 still gets the full effect, including the zero-floor full stop. `speed_socd`
 controls simultaneous decel/accel speed modulation: `last` (most recent press),
 `first` (earliest held), `cancel` (neither), `multiply` (both factors),
 `prio_decel` (decel wins), or `prio_accel` (accel wins). Trigger bindings and layer

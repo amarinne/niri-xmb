@@ -183,6 +183,16 @@ pub static CATALOG: &[Entry] = &[
         "Initial analog-trigger travel ignored before LT/RT speed modulation starts, as a fraction (0–1) of full pull."
     ),
     e!(
+        "gamepad.navi.pointer.trigger_full_pull",
+        "Pull cap",
+        "Trigger pull at or above this counts as fully pulled (100%), for triggers that cannot reach full travel. Must be above the pull deadzone and every shape point."
+    ),
+    e!(
+        "gamepad.navi.pointer.scroll_trigger_full_pull",
+        "Pull cap",
+        "Scroll's trigger pull at or above this counts as fully pulled (100%), for triggers that cannot reach full travel. Must be above the pull deadzone and every shape point."
+    ),
+    e!(
         "gamepad.navi.pointer.trigger_curve",
         "Shape curve",
         "Trigger response exponent when no custom points are set. 1.0 is linear; higher stays slower until a deeper pull."

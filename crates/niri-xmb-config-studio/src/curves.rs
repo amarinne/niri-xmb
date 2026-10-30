@@ -23,10 +23,23 @@ pub(crate) fn shape_path(consumer: Consumer, name: &str) -> String {
 impl StudioApp {
     // -- Navi source flow --------------------------------------------------
 
+    /// Pull at or above which the trigger counts as fully pulled, kept clear of
+    /// the deadzone so the span between them is never empty.
+    pub(crate) fn pull_full(&self, consumer: Consumer) -> f32 {
+        let deadzone = get_path(&self.model, &shape_path(consumer, "deadzone"))
+            .and_then(Value::as_f64)
+            .unwrap_or_else(defaults::trigger_deadzone) as f32;
+        let full = get_path(&self.model, &shape_path(consumer, "full_pull"))
+            .and_then(Value::as_f64)
+            .unwrap_or_else(defaults::trigger_full_pull) as f32;
+        full.clamp((deadzone + 0.10).min(1.0), 1.0)
+    }
+
     pub(crate) fn trigger_points_error(&self, consumer: Consumer) -> Option<String> {
         let deadzone = get_path(&self.model, &shape_path(consumer, "deadzone"))
             .and_then(Value::as_f64)
             .unwrap_or_else(defaults::trigger_deadzone) as f32;
+        let full = self.pull_full(consumer);
         let points = self.trigger_points(consumer);
         if points.len() > 5 {
             return Some("At most five points".to_string());
@@ -37,7 +50,7 @@ impl StudioApp {
             if !point.pull.is_finite() || !point.output.is_finite() {
                 return Some(format!("Point {} has a non-finite value", index + 1));
             }
-            if point.pull <= deadzone || point.pull >= 1.0 {
+            if point.pull <= deadzone || point.pull >= full {
                 return Some(format!(
                     "Point {} pull must be inside the trigger",
                     index + 1
@@ -80,11 +93,12 @@ impl StudioApp {
                 .unwrap_or(default) as f32
         };
         let deadzone = read("deadzone", defaults::trigger_deadzone());
+        let full = self.pull_full(consumer);
         let curve = read("curve", defaults::trigger_curve());
         let points = self.trigger_points(consumer);
         (
-            trigger_shape(decel, deadzone, curve, &points),
-            trigger_shape(accel, deadzone, curve, &points),
+            trigger_shape(decel, deadzone, full, curve, &points),
+            trigger_shape(accel, deadzone, full, curve, &points),
         )
     }
 
@@ -144,6 +158,7 @@ impl StudioApp {
         let deadzone = get_path(&self.model, &shape_path(consumer, "deadzone"))
             .and_then(Value::as_f64)
             .unwrap_or_else(defaults::trigger_deadzone) as f32;
+        let full = self.pull_full(consumer);
         let curve = get_path(&self.model, &shape_path(consumer, "curve"))
             .and_then(Value::as_f64)
             .unwrap_or_else(defaults::trigger_curve) as f32;
@@ -151,6 +166,7 @@ impl StudioApp {
             .into_iter()
             .find(|pull| {
                 *pull > deadzone + 0.10
+                    && *pull < full - 0.05
                     && points
                         .iter()
                         .all(|point| (point.pull - *pull).abs() >= 0.10)
@@ -158,7 +174,7 @@ impl StudioApp {
         else {
             return;
         };
-        let output = trigger_shape(pull, deadzone, curve, &points);
+        let output = trigger_shape(pull, deadzone, full, curve, &points);
         let mut next = points;
         next.push(CurvePoint { pull, output });
         next.sort_by(|a, b| a.pull.total_cmp(&b.pull));
@@ -172,11 +188,13 @@ impl StudioApp {
     pub(crate) fn trigger_deadzone_field(&mut self, ui: &mut Ui, consumer: Consumer) {
         let deadzone_path = shape_path(consumer, "deadzone");
         let points = self.trigger_points(consumer);
+        let full = self.pull_full(consumer);
         let max = points
             .first()
             .map(|point| (point.pull - 0.10).max(0.0))
             .unwrap_or(0.9)
-            .min(0.9);
+            .min(0.9)
+            .min((full - 0.10).max(0.0));
         let mut value = get_path(&self.model, &shape_path(consumer, "deadzone"))
             .and_then(Value::as_f64)
             .unwrap_or_else(defaults::trigger_deadzone);
@@ -195,12 +213,37 @@ impl StudioApp {
         }
     }
 
+    /// Pull cap: the pull at or above which the trigger counts as 100%, for
+    /// triggers that never reach full travel. Bounded by the deadzone and the
+    /// last shape point; the daemon rejects anything tighter.
+    pub(crate) fn trigger_full_pull_field(&mut self, ui: &mut Ui, consumer: Consumer) {
+        let path = shape_path(consumer, "full_pull");
+        let deadzone = get_path(&self.model, &shape_path(consumer, "deadzone"))
+            .and_then(Value::as_f64)
+            .unwrap_or_else(defaults::trigger_deadzone);
+        let last = self
+            .trigger_points(consumer)
+            .last()
+            .map_or(0.0, |point| f64::from(point.pull) + 0.02);
+        let min = (deadzone + 0.10).max(last).clamp(0.5, 1.0);
+        let mut value = get_path(&self.model, &path)
+            .and_then(Value::as_f64)
+            .unwrap_or_else(defaults::trigger_full_pull);
+        let changed = field_row_path(ui, Some(&path), "Pull cap", |ui| {
+            numeric_slider(ui, &mut value, NumericSpec::new(min, 1.0, 0.01, ""))
+        });
+        if changed {
+            set_json_path(&mut self.model, &path, json!(value));
+        }
+    }
+
     pub(crate) fn trigger_presets(&mut self, ui: &mut Ui, consumer: Consumer) {
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Shape").size(10.0).color(TEXT_DIM));
             let deadzone = get_path(&self.model, &shape_path(consumer, "deadzone"))
                 .and_then(Value::as_f64)
                 .unwrap_or_else(defaults::trigger_deadzone) as f32;
+            let full = self.pull_full(consumer);
             let curve = get_path(&self.model, &shape_path(consumer, "curve"))
                 .and_then(Value::as_f64)
                 .unwrap_or_else(defaults::trigger_curve) as f32;
@@ -216,7 +259,7 @@ impl StudioApp {
                         // only once the deadzone leaves room for it.
                         let fits = points
                             .first()
-                            .is_none_or(|(pull, _)| pull - deadzone >= 0.10);
+                            .is_none_or(|(pull, _)| pull - deadzone >= 0.10 && full - pull >= 0.05);
                         let option = ui
                             .add_enabled(
                                 fits,
@@ -254,7 +297,7 @@ impl StudioApp {
                     .into_iter()
                     .map(|pull| CurvePoint {
                         pull,
-                        output: trigger_shape(pull, deadzone, curve, &[]),
+                        output: trigger_shape(pull, deadzone, full, curve, &[]),
                     })
                     .collect::<Vec<_>>();
                 self.set_trigger_points(consumer, &points);
@@ -283,7 +326,8 @@ impl StudioApp {
         let curve = get_path(&self.model, &shape_path(consumer, "curve"))
             .and_then(Value::as_f64)
             .unwrap_or_else(defaults::trigger_curve) as f32;
-        let shape = trigger_shape(point.pull, deadzone, curve, &points);
+        let full = self.pull_full(consumer);
+        let shape = trigger_shape(point.pull, deadzone, full, curve, &points);
         let accel_path = match consumer {
             Consumer::Pointer => "gamepad.navi.pointer.accel",
             Consumer::Scroll => "gamepad.navi.pointer.scroll_accel",
@@ -318,7 +362,12 @@ impl StudioApp {
             numeric_slider(
                 ui,
                 &mut pull,
-                NumericSpec::new((deadzone + 0.001) as f64, 0.999, 0.005, ""),
+                NumericSpec::new(
+                    (deadzone + 0.001) as f64,
+                    f64::from(full) - 0.001,
+                    0.005,
+                    "",
+                ),
             )
         });
         let output_changed = field_row_path(ui, None, "Shape", |ui| {
@@ -330,7 +379,10 @@ impl StudioApp {
                 .checked_sub(1)
                 .map(|previous| next[previous].pull)
                 .unwrap_or(deadzone + 0.001);
-            let next_pull = next.get(index + 1).map(|next| next.pull).unwrap_or(0.999);
+            let next_pull = next
+                .get(index + 1)
+                .map(|next| next.pull)
+                .unwrap_or(full - 0.001);
             let previous_output = index
                 .checked_sub(1)
                 .map(|previous| next[previous].output)
@@ -410,6 +462,7 @@ impl StudioApp {
             .and_then(Value::as_f64)
             .unwrap_or_else(defaults::trigger_deadzone) as f32;
         let deadzone = deadzone.clamp(0.0, 0.9);
+        let full = self.pull_full(consumer);
         let curve = get_path(&self.model, &shape_path(consumer, "curve"))
             .and_then(Value::as_f64)
             .unwrap_or_else(defaults::trigger_curve) as f32;
@@ -475,6 +528,19 @@ impl StudioApp {
             );
         }
         let deadzone_x = to_pos(deadzone, 0.0).x;
+        let full_x = to_pos(full, 0.0).x;
+        if full < 0.999 {
+            // Pull past the cap counts as 100%.
+            painter.rect_filled(
+                Rect::from_min_max(Pos2::new(full_x, plot.min.y), plot.max),
+                0.0,
+                Color32::from_rgba_unmultiplied(120, 200, 255, 22),
+            );
+            painter.line_segment(
+                [Pos2::new(full_x, plot.min.y), Pos2::new(full_x, plot.max.y)],
+                Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(120, 200, 255, 90)),
+            );
+        }
         painter.rect_filled(
             Rect::from_min_max(plot.min, Pos2::new(deadzone_x, plot.max.y)),
             0.0,
@@ -545,7 +611,7 @@ impl StudioApp {
         let lt_points = (0..=64)
             .map(|index| {
                 let pull = index as f32 / 64.0;
-                let shape = trigger_shape(pull, deadzone, curve, &points);
+                let shape = trigger_shape(pull, deadzone, full, curve, &points);
                 to_pos(pull, decel_multiplier(decel_floor, shape))
             })
             .collect::<Vec<_>>();
@@ -554,7 +620,7 @@ impl StudioApp {
                 let pull = index as f32 / 64.0;
                 to_pos(
                     pull,
-                    boost_cap.powf(trigger_shape(pull, deadzone, curve, &points)),
+                    boost_cap.powf(trigger_shape(pull, deadzone, full, curve, &points)),
                 )
             })
             .collect::<Vec<_>>();
@@ -569,7 +635,13 @@ impl StudioApp {
                     decel_axis.as_str(),
                     decel_multiplier(
                         decel_floor,
-                        trigger_shape(pedal_pull(view, &decel_axis), deadzone, curve, &points),
+                        trigger_shape(
+                            pedal_pull(view, &decel_axis),
+                            deadzone,
+                            full,
+                            curve,
+                            &points,
+                        ),
                     ),
                     lt_color,
                 ),
@@ -578,6 +650,7 @@ impl StudioApp {
                     boost_cap.powf(trigger_shape(
                         pedal_pull(view, &accel_axis),
                         deadzone,
+                        full,
                         curve,
                         &points,
                     )),
@@ -601,10 +674,11 @@ impl StudioApp {
             }
         }
 
-        let shape_x = deadzone + (1.0 - deadzone) * 0.5;
+        let shape_x = deadzone + (full - deadzone) * 0.5;
         let shape_multiplier = boost_cap.powf(0.5_f32.powf(curve.max(0.05)));
         let shape_pos = to_pos(shape_x, shape_multiplier);
         let dz_pos = Pos2::new(deadzone_x, plot.max.y - 6.0);
+        let cap_pos = Pos2::new(full_x, plot.max.y - 6.0);
 
         let lt_response = ui.interact(
             Rect::from_center_size(lt_pos, Vec2::splat(16.0)),
@@ -648,12 +722,33 @@ impl StudioApp {
                 .first()
                 .map(|point| (point.pull - 0.10).max(0.0))
                 .unwrap_or(0.9)
-                .min(0.9);
+                .min(0.9)
+                .min((full - 0.10).max(0.0));
             let value = ((position.x - plot.min.x) / plot.width()).clamp(0.0, max_deadzone);
             set_json_path(
                 &mut self.model,
                 &shape_path(consumer, "deadzone"),
                 json!(value),
+            );
+        }
+        let cap_response = ui.interact(
+            Rect::from_center_size(cap_pos, Vec2::new(16.0, 20.0)),
+            ui.id().with((accel_path, "full-pull")),
+            Sense::click_and_drag(),
+        );
+        if cap_response.dragged()
+            && let Some(position) = cap_response.interact_pointer_pos()
+        {
+            let min_full = points
+                .last()
+                .map_or(0.0, |point| point.pull + 0.02)
+                .max(deadzone + 0.10)
+                .clamp(0.5, 1.0);
+            let value = ((position.x - plot.min.x) / plot.width()).clamp(min_full, 1.0);
+            set_json_path(
+                &mut self.model,
+                &shape_path(consumer, "full_pull"),
+                json!((value * 100.0).round() / 100.0),
             );
         }
         // Shape points replace the power curve, so its handle only exists
@@ -715,6 +810,27 @@ impl StudioApp {
             FontId::monospace(8.0),
             TEXT_DIM,
         );
+        painter.circle_filled(
+            cap_pos,
+            4.5,
+            if cap_response.hovered() || cap_response.dragged() {
+                Color32::WHITE
+            } else {
+                TEXT_MUTED
+            },
+        );
+        painter.text(
+            Pos2::new(cap_pos.x - 8.0, cap_pos.y - 2.0),
+            Align2::RIGHT_BOTTOM,
+            "cap",
+            FontId::monospace(8.0),
+            TEXT_DIM,
+        );
+        if cap_response.hovered() {
+            cap_response
+                .on_hover_cursor(egui::CursorIcon::ResizeHorizontal)
+                .on_hover_text("Pull cap: pulling past this counts as 100%");
+        }
         if lt_response.hovered() {
             lt_response
                 .clone()
@@ -762,9 +878,10 @@ impl StudioApp {
             && points.len() < 5
             && let Some(position) = plot_response.interact_pointer_pos()
         {
-            let pull = ((position.x - plot.min.x) / plot.width()).clamp(deadzone + 0.10, 0.90);
+            let pull = ((position.x - plot.min.x) / plot.width())
+                .clamp(deadzone + 0.10, (full - 0.05).max(deadzone + 0.10));
             if points.iter().all(|point| (point.pull - pull).abs() >= 0.10) {
-                let output = trigger_shape(pull, deadzone, curve, &points);
+                let output = trigger_shape(pull, deadzone, full, curve, &points);
                 let mut next = points.clone();
                 next.push(CurvePoint { pull, output });
                 next.sort_by(|a, b| a.pull.total_cmp(&b.pull));
@@ -820,8 +937,8 @@ impl StudioApp {
                 } else {
                     0.01
                 };
-                let mut pull =
-                    ((position.x - plot.min.x) / plot.width()).clamp(deadzone + 0.001, 0.999);
+                let mut pull = ((position.x - plot.min.x) / plot.width())
+                    .clamp(deadzone + 0.001, full - 0.001);
                 let mut output = anchor
                     .shape(to_multiplier(position.y))
                     .map_or(point.output, |shape| (shape / snap).round() * snap);
@@ -831,7 +948,7 @@ impl StudioApp {
                     .checked_sub(1)
                     .map(|previous| points[previous].pull)
                     .unwrap_or(deadzone);
-                let next_pull = points.get(index + 1).map(|next| next.pull).unwrap_or(1.0);
+                let next_pull = points.get(index + 1).map(|next| next.pull).unwrap_or(full);
                 let previous_output = index
                     .checked_sub(1)
                     .map(|previous| points[previous].output)
@@ -962,13 +1079,22 @@ pub(crate) fn decel_multiplier(floor: f32, shape: f32) -> f32 {
     niri_xmb::config::decel_factor(floor, shape)
 }
 
-pub(crate) fn trigger_shape(value: f32, deadzone: f32, curve: f32, points: &[CurvePoint]) -> f32 {
+pub(crate) fn trigger_shape(
+    value: f32,
+    deadzone: f32,
+    full: f32,
+    curve: f32,
+    points: &[CurvePoint],
+) -> f32 {
     let value = value.clamp(0.0, 1.0);
     if value <= deadzone {
         return 0.0;
     }
+    if value >= full {
+        return 1.0;
+    }
     if points.is_empty() {
-        let normalized = ((value - deadzone) / (1.0 - deadzone).max(0.001)).clamp(0.0, 1.0);
+        let normalized = ((value - deadzone) / (full - deadzone).max(0.001)).clamp(0.0, 1.0);
         return normalized.powf(curve.max(0.05));
     }
     let mut previous_pull = deadzone;
@@ -982,7 +1108,7 @@ pub(crate) fn trigger_shape(value: f32, deadzone: f32, curve: f32, points: &[Cur
         previous_pull = point.pull;
         previous_output = point.output;
     }
-    let span = (1.0 - previous_pull).max(0.001);
+    let span = (full - previous_pull).max(0.001);
     previous_output + (1.0 - previous_output) * ((value - previous_pull) / span).clamp(0.0, 1.0)
 }
 
@@ -1064,14 +1190,23 @@ mod tests {
 
     #[test]
     fn trigger_shape_matches_daemon_math() {
-        assert!(trigger_shape(0.0, 0.08, 1.0, &[]).abs() < 1e-6);
-        assert!(trigger_shape(0.08, 0.08, 1.0, &[]).abs() < 1e-6);
-        assert!((trigger_shape(1.0, 0.08, 1.0, &[]) - 1.0).abs() < 1e-6);
-        assert!((trigger_shape(0.5, 0.0, 1.0, &[]) - 0.5).abs() < 1e-6);
-        assert!(trigger_shape(0.5, 0.0, 2.0, &[]) < 0.5);
+        assert!(trigger_shape(0.0, 0.08, 1.0, 1.0, &[]).abs() < 1e-6);
+        assert!(trigger_shape(0.08, 0.08, 1.0, 1.0, &[]).abs() < 1e-6);
+        assert!((trigger_shape(1.0, 0.08, 1.0, 1.0, &[]) - 1.0).abs() < 1e-6);
+        assert!((trigger_shape(0.5, 0.0, 1.0, 1.0, &[]) - 0.5).abs() < 1e-6);
+        assert!(trigger_shape(0.5, 0.0, 1.0, 2.0, &[]) < 0.5);
         assert!(
-            (trigger_shape(0.5, 0.0, 0.0, &[]) - trigger_shape(0.5, 0.0, 0.05, &[])).abs() < 1e-6
+            (trigger_shape(0.5, 0.0, 1.0, 0.0, &[]) - trigger_shape(0.5, 0.0, 1.0, 0.05, &[]))
+                .abs()
+                < 1e-6
         );
+    }
+
+    #[test]
+    fn pull_cap_counts_as_full_and_rescales_the_span() {
+        assert_eq!(trigger_shape(0.97, 0.08, 0.95, 1.0, &[]), 1.0);
+        assert_eq!(trigger_shape(0.95, 0.08, 0.95, 1.0, &[]), 1.0);
+        assert!((trigger_shape(0.515, 0.08, 0.95, 1.0, &[]) - 0.5).abs() < 1e-6);
     }
 
     #[test]
@@ -1090,11 +1225,13 @@ mod tests {
                 output: 0.70,
             },
         ];
-        assert!((trigger_shape(0.08, 0.08, 1.0, &points) - 0.0).abs() < 1e-6);
-        assert!((trigger_shape(0.25, 0.08, 1.0, &points) - 0.10).abs() < 1e-6);
-        assert!((trigger_shape(0.50, 0.08, 1.0, &points) - 0.30).abs() < 1e-6);
-        assert!((trigger_shape(0.75, 0.08, 1.0, &points) - 0.70).abs() < 1e-6);
-        assert!((trigger_shape(1.0, 0.08, 1.0, &points) - 1.0).abs() < 1e-6);
-        assert!((trigger_shape(0.50, 0.08, 3.0, &[]) - (0.42_f32 / 0.92).powf(3.0)).abs() < 1e-6);
+        assert!((trigger_shape(0.08, 0.08, 1.0, 1.0, &points) - 0.0).abs() < 1e-6);
+        assert!((trigger_shape(0.25, 0.08, 1.0, 1.0, &points) - 0.10).abs() < 1e-6);
+        assert!((trigger_shape(0.50, 0.08, 1.0, 1.0, &points) - 0.30).abs() < 1e-6);
+        assert!((trigger_shape(0.75, 0.08, 1.0, 1.0, &points) - 0.70).abs() < 1e-6);
+        assert!((trigger_shape(1.0, 0.08, 1.0, 1.0, &points) - 1.0).abs() < 1e-6);
+        assert!(
+            (trigger_shape(0.50, 0.08, 1.0, 3.0, &[]) - (0.42_f32 / 0.92).powf(3.0)).abs() < 1e-6
+        );
     }
 }

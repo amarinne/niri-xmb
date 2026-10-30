@@ -737,6 +737,7 @@ impl StudioApp {
         self.point_inspector(ui, consumer);
         ui.add_space(4.0);
         self.trigger_deadzone_field(ui, consumer);
+        self.trigger_full_pull_field(ui, consumer);
         // Shape points replace the power curve; its slider only applies
         // while there are none.
         if self.trigger_points(consumer).is_empty() {
@@ -1223,10 +1224,10 @@ fn consumer_frame(active: bool) -> egui::Frame {
 
 /// Effective values of the fields Sync shares: stick deadzone and curve, the
 /// pedal block (enabled, full decel, full accel, smoothing), then the pull
-/// shape's deadzone and curve. Shape points are compared separately.
-fn shared_response(model: &Value, scroll: bool) -> [f64; 8] {
+/// shape's deadzone, curve and cap. Shape points are compared separately.
+fn shared_response(model: &Value, scroll: bool) -> [f64; 9] {
     let defaults = niri_xmb::config::GamepadPointerConfig::default();
-    let (prefix, deadzone, curve, accel, pull_deadzone, pull_curve) = if scroll {
+    let (prefix, deadzone, curve, accel, pull_deadzone, pull_curve, pull_full) = if scroll {
         (
             "scroll_",
             defaults.scroll_deadzone,
@@ -1234,6 +1235,7 @@ fn shared_response(model: &Value, scroll: bool) -> [f64; 8] {
             defaults.scroll_accel,
             defaults.scroll_trigger_deadzone,
             defaults.scroll_trigger_curve,
+            defaults.scroll_trigger_full_pull,
         )
     } else {
         (
@@ -1243,6 +1245,7 @@ fn shared_response(model: &Value, scroll: bool) -> [f64; 8] {
             defaults.accel,
             defaults.trigger_deadzone,
             defaults.trigger_curve,
+            defaults.trigger_full_pull,
         )
     };
     // f32 defaults are rounded so a copied default stays a short TOML number.
@@ -1266,6 +1269,7 @@ fn shared_response(model: &Value, scroll: bool) -> [f64; 8] {
         number(format!("{prefix}accel.smoothing_ms"), accel.smoothing_ms),
         number(format!("{prefix}trigger_deadzone"), pull_deadzone),
         number(format!("{prefix}trigger_curve"), pull_curve),
+        number(format!("{prefix}trigger_full_pull"), pull_full),
     ]
 }
 
@@ -1302,6 +1306,7 @@ pub(super) fn copy_pointer_response_to_scroll(model: &mut Value) {
         smoothing_ms,
         pull_deadzone,
         pull_curve,
+        pull_full,
     ] = shared_response(model, false);
     let points = shape_points(model, false);
     let pointer = "gamepad.navi.pointer";
@@ -1324,6 +1329,11 @@ pub(super) fn copy_pointer_response_to_scroll(model: &mut Value) {
         model,
         &shape_path(Consumer::Scroll, "curve"),
         serde_json::json!(pull_curve),
+    );
+    set_json_path(
+        model,
+        &shape_path(Consumer::Scroll, "full_pull"),
+        serde_json::json!(pull_full),
     );
     set_json_path(model, &shape_path(Consumer::Scroll, "points"), points);
     set_json_path(
@@ -1402,6 +1412,7 @@ mod tests {
     fn sync_copies_the_pull_shape_and_a_differing_scroll_shape_turns_it_off() {
         let mut model = serde_json::json!({"gamepad": {"navi": {"pointer": {
             "trigger_deadzone": 0.11,
+            "trigger_full_pull": 0.9,
             "trigger_curve": 2.0,
             "trigger_points": [{"pull": 0.5, "output": 0.2}],
         }}}});
@@ -1411,6 +1422,7 @@ mod tests {
         let scroll = |name: &str| get_path(&model, &shape_path(Consumer::Scroll, name)).cloned();
         assert_eq!(scroll("deadzone"), Some(serde_json::json!(0.11)));
         assert_eq!(scroll("curve"), Some(serde_json::json!(2.0)));
+        assert_eq!(scroll("full_pull"), Some(serde_json::json!(0.9)));
         assert_eq!(
             scroll("points"),
             Some(serde_json::json!([{"pull": 0.5, "output": 0.2}]))
