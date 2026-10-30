@@ -591,6 +591,51 @@ mod tests {
     }
 
     #[test]
+    fn full_stop_is_valid_and_a_zero_brake_floor_flags_its_field() {
+        let mut model = serde_json::to_value(Config::default()).unwrap();
+        assert_eq!(
+            model["gamepad"]["navi"]["pointer"]["accel"]["decel_full_stop"],
+            json!(false),
+            "full stop is seeded off"
+        );
+        set_json_path(
+            &mut model,
+            "gamepad.navi.pointer.accel.decel_full_stop",
+            json!(true),
+        );
+        set_json_path(
+            &mut model,
+            "gamepad.navi.pointer.scroll_accel.boost_cap",
+            json!(100.0),
+        );
+        let errors = errors_for(model.clone());
+        assert!(errors.is_empty(), "{errors:?}");
+
+        for floor in [0.0, -0.1] {
+            set_json_path(
+                &mut model,
+                "gamepad.navi.pointer.scroll_accel.decel_floor",
+                json!(floor),
+            );
+            let errors = errors_for(model.clone());
+            assert!(
+                errors.iter().any(|error| {
+                    error.path == "gamepad.navi.pointer.scroll_accel.decel_floor"
+                        && error.message.contains("greater than 0.0 and at most 1.0")
+                }),
+                "{floor}: {errors:?}"
+            );
+        }
+        set_json_path(
+            &mut model,
+            "gamepad.navi.pointer.scroll_accel.decel_floor",
+            json!(1.0),
+        );
+        let errors = errors_for(model);
+        assert!(errors.is_empty(), "{errors:?}");
+    }
+
+    #[test]
     fn seeded_bar_and_placement_are_valid() {
         let model = json!({
             "bars": [default_bar(output_seed(&[], &["HDMI-A-1".into()]))],
