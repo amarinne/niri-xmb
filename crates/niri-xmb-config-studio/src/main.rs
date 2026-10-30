@@ -16,6 +16,7 @@ mod i18n;
 mod keymap;
 mod live;
 mod model;
+mod prefs;
 mod preview;
 mod sections;
 mod single_instance;
@@ -312,7 +313,7 @@ impl StudioApp {
             source_prompt: None,
             error: String::new(),
             candidate: String::new(),
-            hot_save: false,
+            hot_save: prefs::load_hot_save(),
             selected_point: None,
             live: Arc::new(Mutex::new(LiveState::default())),
             live_stop: Arc::new(AtomicBool::new(false)),
@@ -649,7 +650,12 @@ impl StudioApp {
             });
     }
 
-    fn action_bar(&mut self, ctx: &egui::Context) {
+    /// Bottom panel: the full action bar when there is no sidebar to hold it
+    /// (narrow window), otherwise just the pending-changes drawer while open.
+    fn action_bar(&mut self, ctx: &egui::Context, wide: bool) {
+        if wide && !self.show_changes {
+            return;
+        }
         egui::TopBottomPanel::bottom("action-bar")
             .frame(
                 egui::Frame::new()
@@ -658,23 +664,122 @@ impl StudioApp {
                     .stroke(Stroke::new(1.0_f32, BORDER)),
             )
             .show(ctx, |ui| {
-                if ui.available_width() >= 900.0 {
-                    ui.horizontal(|ui| {
-                        self.action_status(ui);
-                        ui.separator();
-                        self.action_buttons(ui);
-                    });
-                } else {
-                    self.action_status(ui);
+                if !wide {
                     ui.horizontal_wrapped(|ui| {
+                        self.action_status(ui);
                         self.action_buttons(ui);
                     });
+                    if self.show_changes {
+                        ui.separator();
+                    }
                 }
                 if self.show_changes {
-                    ui.separator();
                     self.changes_drawer(ui);
                 }
             });
+    }
+
+    /// Sidebar footer: status line, undo/redo and the pending-changes toggle,
+    /// Validate, Hot save, and a full-width Save. Pinned to the bottom of the
+    /// rail so the content area keeps its height.
+    fn sidebar_actions(&mut self, ui: &mut Ui) {
+        let dirty = self.dirty() && self.field_errors.is_empty();
+        let invalid = !self.error.is_empty() || !self.field_errors.is_empty();
+        let pending = {
+            let patch = self.patch();
+            patch.set.len() + patch.remove.len()
+        };
+        egui::Frame::new()
+            .fill(CARD)
+            .stroke(Stroke::new(1.0_f32, BORDER))
+            .corner_radius(8.0)
+            .inner_margin(egui::Margin::same(8))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                    ui.horizontal(|ui| {
+                        self.action_status(ui);
+                        let (text, color) = if invalid {
+                            let count = self.field_errors.len().max(1);
+                            (format!("{count} to fix"), ERROR)
+                        } else if pending > 0 {
+                            (format!("{pending} unsaved"), WARN)
+                        } else {
+                            ("All saved".to_string(), TEXT_MUTED)
+                        };
+                        ui.label(RichText::new(text).size(11.5).color(color));
+                    });
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        // Three controls must fit the 184 px rail without widening it.
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        let can_undo = !self.history_undo.is_empty();
+                        let can_redo = !self.history_redo.is_empty();
+                        if history_icon_button(ui, can_undo, false, "ui.action.undo").clicked() {
+                            self.undo();
+                        }
+                        if history_icon_button(ui, can_redo, true, "ui.action.redo").clicked() {
+                            self.redo();
+                        }
+                        if tt(
+                            ui.selectable_label(self.show_changes, "☷ Changes"),
+                            "ui.action.changes",
+                        )
+                        .clicked()
+                        {
+                            self.show_changes = !self.show_changes;
+                        }
+                    });
+                    ui.add_space(4.0);
+                    if tt(
+                        ui.add_sized(
+                            [ui.available_width(), 24.0],
+                            egui::Button::new("✓ Validate"),
+                        ),
+                        "ui.action.validate",
+                    )
+                    .clicked()
+                        && self.model != Value::Null
+                    {
+                        self.validate();
+                    }
+                    self.hot_save_checkbox(ui, dirty);
+                    let save = egui::Button::new(RichText::new("Save").strong().color(if dirty {
+                        Color32::WHITE
+                    } else {
+                        TEXT_DIM
+                    }))
+                    .fill(if dirty {
+                        ACCENT.gamma_multiply(0.55)
+                    } else {
+                        FIELD_BG
+                    });
+                    if tt(
+                        ui.add_enabled(dirty, save.min_size(Vec2::new(ui.available_width(), 28.0))),
+                        "ui.action.save_restart",
+                    )
+                    .clicked()
+                    {
+                        self.save(true);
+                    }
+                });
+            });
+    }
+
+    /// Hot save switch. The choice is stored, so it survives a restart.
+    fn hot_save_checkbox(&mut self, ui: &mut Ui, dirty: bool) {
+        let changed = ui
+            .checkbox(&mut self.hot_save, "Hot save")
+            .on_hover_text(
+                "Automatically save and restart after each valid edit. Remembered                  between runs.",
+            )
+            .changed();
+        if changed {
+            prefs::store_hot_save(self.hot_save);
+            if self.hot_save && dirty {
+                self.save(true);
+            }
+        }
     }
 
     fn action_status(&self, ui: &mut Ui) {
@@ -716,13 +821,7 @@ impl StudioApp {
         {
             self.validate();
         }
-        let hot_save_changed = ui
-            .checkbox(&mut self.hot_save, "Hot save")
-            .on_hover_text("Automatically save and restart after each valid edit")
-            .changed();
-        if hot_save_changed && self.hot_save && dirty {
-            self.save(true);
-        }
+        self.hot_save_checkbox(ui, dirty);
         if tt(
             ui.add_enabled(dirty, egui::Button::new("Save")),
             "ui.action.save_restart",
@@ -804,6 +903,18 @@ impl StudioApp {
                         self.section = section;
                     }
                     ui.add_space(2.0);
+                }
+                // Push the actions card to the bottom of the rail. Its height
+                // is measured the frame before, so the spacer follows it.
+                let height_id = ui.id().with("actions-height");
+                let height: f32 = ui.data(|data| data.get_temp(height_id)).unwrap_or(150.0);
+                ui.add_space((ui.available_height() - height).max(8.0));
+                let top = ui.cursor().min.y;
+                self.sidebar_actions(ui);
+                let used = ui.cursor().min.y - top;
+                if (used - height).abs() > 0.5 {
+                    ui.data_mut(|data| data.insert_temp(height_id, used));
+                    ui.ctx().request_repaint();
                 }
             });
     }
@@ -948,8 +1059,9 @@ impl eframe::App for StudioApp {
         self.refresh_validation();
         self.ensure_textures(ctx);
         self.command_bar(ctx);
-        self.action_bar(ctx);
-        if ctx.screen_rect().width() >= 700.0 {
+        let wide = ctx.screen_rect().width() >= 700.0;
+        self.action_bar(ctx, wide);
+        if wide {
             self.nav_rail(ctx);
         } else {
             self.nav_strip(ctx);
