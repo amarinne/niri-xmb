@@ -21,6 +21,13 @@ use egui::{
 };
 use serde_json::Value;
 
+/// Rects of the decel and accel input rows, the targets of a trigger's link.
+#[derive(Default)]
+struct PedalRows {
+    decel: Option<Rect>,
+    accel: Option<Rect>,
+}
+
 /// Picker option for a consumer source; stick options carry the stick value.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum SourceChoice {
@@ -374,7 +381,7 @@ impl StudioApp {
             })
             .inner;
         self.keep_synced(synced);
-        // A clicked trigger links to the pedal legend; a stick to its card.
+        // A clicked trigger links to its pedal input row; a stick to its card.
         if matches!(self.selected, "LT" | "RT" | "L2" | "R2") {
             pedals.or(target)
         } else {
@@ -382,9 +389,26 @@ impl StudioApp {
         }
     }
 
+    /// The input row a selected trigger reads: the pedal set to that
+    /// trigger's axis. `None` when no pedal uses it.
+    fn trigger_link_target(&self, rows: &PedalRows) -> Option<Rect> {
+        let axis = match self.selected {
+            "LT" | "L2" => "ABS_Z",
+            "RT" | "R2" => "ABS_RZ",
+            _ => return None,
+        };
+        if self.trigger_axis("decel_axis") == axis {
+            rows.decel
+        } else if self.trigger_axis("accel_axis") == axis {
+            rows.accel
+        } else {
+            None
+        }
+    }
+
     /// Switch between the stick response and the acceleration settings.
-    /// Returns the switcher rect while acceleration is shown, so a selected
-    /// trigger can link to it.
+    /// Returns the rect a selected trigger links to while acceleration is
+    /// shown: its input row, or the switcher when no pedal reads it.
     fn response_panel(
         &mut self,
         ui: &mut Ui,
@@ -411,8 +435,8 @@ impl StudioApp {
                 None
             }
             AnalogView::Acceleration => {
-                self.acceleration_section(ui, view, synced);
-                Some(switcher)
+                let rows = self.acceleration_section(ui, view, synced);
+                Some(self.trigger_link_target(&rows).unwrap_or(switcher))
             }
         }
     }
@@ -615,76 +639,111 @@ impl StudioApp {
         target
     }
 
-    /// Acceleration: shape presets, one graph per consumer (one when synced)
-    /// with its speed multipliers, then the trigger settings both share.
-    /// With Sync on, the multipliers, both inputs and SOCD form one cluster
-    /// beside the graph; otherwise the shared inputs sit in a card above the
-    /// per-consumer graphs.
-    fn acceleration_section(&mut self, ui: &mut Ui, view: &GamepadLiveView, synced: bool) {
-        if !synced {
-            consumer_frame(false).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                self.pedal_input_row(ui, "decel_axis");
-                self.pedal_input_row(ui, "accel_axis");
-                self.speed_socd_row(ui);
-            });
-            ui.add_space(4.0);
-        }
-        self.trigger_presets(ui);
-        ui.add_space(4.0);
+    /// Acceleration: controls first, graph beside or below them. With Sync
+    /// on, one block holds Enabled, both inputs with their multipliers, and
+    /// the shared graph. With Sync off, a "Shared" frame holds everything both
+    /// consumers read (inputs, SOCD, threshold, pull shape) and each consumer
+    /// gets its own frame of Enabled, multipliers and graph.
+    fn acceleration_section(
+        &mut self,
+        ui: &mut Ui,
+        view: &GamepadLiveView,
+        synced: bool,
+    ) -> PedalRows {
         let y_max = self.pedal_y_max();
         let bases = [
             (Consumer::Pointer, "gamepad.navi.pointer.accel"),
             (Consumer::Scroll, "gamepad.navi.pointer.scroll_accel"),
         ];
+        let mut rows = PedalRows::default();
         if synced {
-            // The pedals are shared hardware, so Sync gives one chart; its
-            // multipliers sit beside it and are written to scroll as well.
+            // The pedals are shared hardware, so Sync gives one graph; its
+            // multipliers are written to scroll as well.
             let (_, base) = bases[0];
+            self.pedal_header(ui, base, None);
             self.columns_or_stack(ui, |app, ui, column| {
                 if column == 0 {
-                    app.trigger_graph(ui, None, base, y_max, view);
-                } else {
                     consumer_frame(false).show(ui, |ui| {
                         ui.set_width(ui.available_width());
+                        rows.decel = Some(app.pedal_input_row(ui, "decel_axis"));
                         app.pedal_fields(ui, base, 0..1);
-                        app.pedal_input_row(ui, "decel_axis");
-                        app.pedal_fields(ui, base, 1..2);
-                        app.pedal_input_row(ui, "accel_axis");
-                        app.pedal_fields(ui, base, 2..4);
+                        rows.accel = Some(app.pedal_input_row(ui, "accel_axis"));
+                        app.pedal_fields(ui, base, 1..3);
                         app.speed_socd_row(ui);
+                        app.layer_threshold_field(ui);
                     });
+                } else {
+                    app.trigger_presets(ui);
+                    ui.add_space(4.0);
+                    app.trigger_graph(ui, base, y_max, view);
+                    app.pull_shape_fields(ui);
                 }
             });
-        } else {
-            self.columns_or_stack(ui, |app, ui, column| {
-                let (consumer, base) = bases[column];
-                app.trigger_graph(ui, Some(consumer), base, y_max, view);
-                app.pedal_fields(ui, base, 0..4);
-            });
+            return rows;
         }
+        consumer_frame(false).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(
+                RichText::new("Shared by Pointer and Scroll")
+                    .size(11.5)
+                    .strong(),
+            );
+            ui.add_space(2.0);
+            // Two columns keep these sliders the width of the per-consumer
+            // ones below.
+            self.columns_or_stack(ui, |app, ui, column| {
+                if column == 0 {
+                    rows.decel = Some(app.pedal_input_row(ui, "decel_axis"));
+                    rows.accel = Some(app.pedal_input_row(ui, "accel_axis"));
+                    app.speed_socd_row(ui);
+                    app.layer_threshold_field(ui);
+                } else {
+                    app.trigger_presets(ui);
+                    app.pull_shape_fields(ui);
+                }
+            });
+        });
+        ui.add_space(6.0);
+        self.columns_or_stack(ui, |app, ui, column| {
+            let (consumer, base) = bases[column];
+            consumer_frame(false).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                app.pedal_header(ui, base, Some(consumer));
+                app.pedal_fields(ui, base, 0..3);
+                ui.add_space(4.0);
+                app.trigger_graph(ui, base, y_max, view);
+            });
+        });
+        rows
+    }
+
+    /// Trigger shape errors, the selected point's fields, and the pull
+    /// deadzone and power curve every pedal and consumer shares.
+    fn pull_shape_fields(&mut self, ui: &mut Ui) {
         if let Some(error) = self.trigger_points_error() {
             ui.colored_label(crate::ERROR, error);
         }
         self.point_inspector(ui);
-        ui.add_space(6.0);
-        let pointer = "gamepad.navi.pointer";
+        ui.add_space(4.0);
         self.trigger_deadzone_field(ui);
         // Shape points replace the power curve; its slider only applies
         // while there are none.
         if self.trigger_points().is_empty() {
             self.f32_field(
                 ui,
-                &format!("{pointer}.trigger_curve"),
+                "gamepad.navi.pointer.trigger_curve",
                 "Shape curve",
                 0.05,
                 5.0,
                 0.05,
             );
         }
+    }
+
+    fn layer_threshold_field(&mut self, ui: &mut Ui) {
         self.f32_field(
             ui,
-            &format!("{pointer}.trigger_threshold"),
+            "gamepad.navi.pointer.trigger_threshold",
             "Layer threshold",
             0.0,
             1.0,
@@ -692,10 +751,45 @@ impl StudioApp {
         );
     }
 
+    /// Header of one acceleration block: the Enabled tick first, since it
+    /// switches the whole block, then whose block it is.
+    fn pedal_header(&mut self, ui: &mut Ui, base: &str, consumer: Option<Consumer>) {
+        let path = format!("{base}.enabled");
+        let mut enabled = get_path(&self.model, &path)
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        ui.horizontal(|ui| {
+            let mut check = ui.checkbox(&mut enabled, "Enabled");
+            if let Some(hover) = crate::i18n::hover_for(Some(&path), "Enabled") {
+                check = check.on_hover_text(hover);
+            }
+            if check.changed() {
+                set_json_path(&mut self.model, &path, Value::Bool(enabled));
+            }
+            ui.add_space(8.0);
+            for own in [Consumer::Pointer, Consumer::Scroll] {
+                if consumer.is_some_and(|c| c != own) {
+                    continue;
+                }
+                let (icon, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                match own {
+                    Consumer::Pointer => draw_cursor_icon(ui.painter(), icon, ACCENT),
+                    Consumer::Scroll => draw_scroll_wheel_icon(ui.painter(), icon, OK),
+                }
+            }
+            ui.label(
+                RichText::new(consumer.map_or("Pointer and Scroll", Consumer::label))
+                    .size(11.5)
+                    .strong(),
+            );
+        });
+        ui.add_space(4.0);
+    }
+
     /// Decel or accel input picker. The two analog triggers come first, then
     /// every controller button, which the daemon reads as a binary 0/1 pedal.
     /// The other pedal's input is disabled so the pair cannot collide.
-    fn pedal_input_combo(&mut self, ui: &mut Ui, key: &str) {
+    fn pedal_input_combo(&mut self, ui: &mut Ui, key: &str) -> Rect {
         let path = format!("gamepad.navi.pointer.{key}");
         let other_key = if key == "decel_axis" {
             "accel_axis"
@@ -705,7 +799,7 @@ impl StudioApp {
         let other = self.trigger_axis(other_key);
         let current = self.trigger_axis(key);
         let mut value = current.clone();
-        egui::ComboBox::from_id_salt(&path)
+        let combo = egui::ComboBox::from_id_salt(&path)
             .width(120.0)
             .selected_text(trigger_axis_label(&current))
             .show_ui(ui, |ui| {
@@ -722,24 +816,28 @@ impl StudioApp {
         if value != current {
             set_json_path(&mut self.model, &path, Value::String(value));
         }
+        combo.response.rect
     }
 
     /// One input row: the picker, then the gauge in the colour of its line
-    /// on the graph.
-    fn pedal_input_row(&mut self, ui: &mut Ui, key: &str) {
+    /// on the graph. Returns the row's rect, the target of a trigger's link.
+    fn pedal_input_row(&mut self, ui: &mut Ui, key: &str) -> Rect {
         let path = format!("gamepad.navi.pointer.{key}");
         let (label, color, accel) = if key == "decel_axis" {
             ("Decel input", WARN, false)
         } else {
             ("Accel input", OK, true)
         };
+        let left = ui.cursor().min.x;
+        let mut combo = Rect::NOTHING;
         field_row_path(ui, Some(&path), label, |ui| {
-            self.pedal_input_combo(ui, key);
+            combo = self.pedal_input_combo(ui, key);
             let (icon, _) = ui.allocate_exact_size(Vec2::new(20.0, 16.0), Sense::hover());
             draw_gauge_icon(ui.painter(), icon, color, accel);
             false
         });
         self.show_field_error(ui, &path);
+        Rect::from_min_max(Pos2::new(left, combo.top()), combo.right_bottom())
     }
 
     fn speed_socd_row(&mut self, ui: &mut Ui) {
@@ -758,15 +856,14 @@ impl StudioApp {
         );
     }
 
-    /// Enabled, Full decel, Full accel and Smoothing rows of one pedal block,
-    /// limited to `rows`. The sliders cover the everyday range; the typed
-    /// value may go to the daemon limits (decel 0 to 1, accel 1–100). A decel of
-    /// 0 is a full stop at full pull.
+    /// Full decel, Full accel and Smoothing rows of one pedal block, limited
+    /// to `rows`. The sliders cover the everyday range; the typed value may
+    /// go to the daemon limits (decel 0 to 1, accel 1–100). A decel of 0 is
+    /// a full stop at full pull.
     fn pedal_fields(&mut self, ui: &mut Ui, base: &str, rows: std::ops::Range<usize>) {
         for row in rows {
             match row {
-                0 => self.bool_field(ui, &format!("{base}.enabled"), "Enabled"),
-                1 => self.f32_field(
+                0 => self.f32_field(
                     ui,
                     &format!("{base}.decel_floor"),
                     "Full decel ×",
@@ -774,7 +871,7 @@ impl StudioApp {
                     1.0,
                     0.01,
                 ),
-                2 => self.f32_field(
+                1 => self.f32_field(
                     ui,
                     &format!("{base}.boost_cap"),
                     "Full accel ×",
