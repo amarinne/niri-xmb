@@ -140,8 +140,10 @@ hand-written `auto` configs keep working exactly as before.
 Analog triggers modulate pointer and scroll speed around the configured baseline
 speed. `decel_axis` (default `ABS_Z`, the left trigger) is a
 precision/deceleration control and `accel_axis` (default `ABS_RZ`, the right
-trigger) is a boost; either can be swapped to the other analog trigger, and the
-two must differ. Trigger depth is
+trigger) is a boost; either can be swapped to the other analog trigger or to
+any controller button, which acts as a binary 0/1 pedal (`smoothing_ms` ramps
+it), and the two must differ. The Analog tab keeps both inputs, the gauges and
+`speed_socd` in one row above the pedal chart. Trigger depth is
 deadzoned and shaped, then combined multiplicatively with separate deceleration
 floors (0.0–1.0), boost caps (1.0–100.0), and smoothing
 for pointer and scroll. A floor of exactly 0.0 is a full stop: the brake factor

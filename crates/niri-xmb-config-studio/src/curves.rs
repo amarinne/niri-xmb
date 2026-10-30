@@ -571,19 +571,14 @@ impl StudioApp {
                     decel_axis.as_str(),
                     brake_multiplier(
                         decel_floor,
-                        trigger_shape(
-                            view.trigger(&decel_axis, trigger_axis_button(&decel_axis)),
-                            deadzone,
-                            curve,
-                            &points,
-                        ),
+                        trigger_shape(pedal_pull(view, &decel_axis), deadzone, curve, &points),
                     ),
                     lt_color,
                 ),
                 (
                     accel_axis.as_str(),
                     boost_cap.powf(trigger_shape(
-                        view.trigger(&accel_axis, trigger_axis_button(&accel_axis)),
+                        pedal_pull(view, &accel_axis),
                         deadzone,
                         curve,
                         &points,
@@ -591,7 +586,7 @@ impl StudioApp {
                     rt_color,
                 ),
             ] {
-                let pull = view.trigger(axis, trigger_axis_button(axis));
+                let pull = pedal_pull(view, axis);
                 let x = to_pos(pull, 0.0).x;
                 painter.extend(egui::Shape::dashed_line(
                     &[Pos2::new(x, plot.min.y), Pos2::new(x, plot.max.y)],
@@ -961,12 +956,26 @@ pub(crate) fn axis_shape(input: f32, deadzone: f32, curve: f32) -> f32 {
     normalized.powf(curve.max(0.05))
 }
 
-/// Short on-screen name for a configured speed input axis.
+/// Short on-screen name for a configured speed input: LT/RT for the analog
+/// triggers, the controller label for a button, else the raw name.
 pub(crate) fn trigger_axis_label(axis: &str) -> &str {
     match axis {
         "ABS_Z" => "LT",
         "ABS_RZ" => "RT",
-        other => other,
+        other => crate::bindings::BUTTONS
+            .iter()
+            .find(|(code, _)| *code == other)
+            .map_or(other, |(_, label)| *label),
+    }
+}
+
+/// Live pull of a speed pedal: the analog trigger value, or 0/1 for a button
+/// pedal, as the daemon reads it.
+pub(crate) fn pedal_pull(view: &GamepadLiveView, input: &str) -> f32 {
+    if input.starts_with("BTN_") {
+        f32::from(u8::from(view.button(input)))
+    } else {
+        view.trigger(input, trigger_axis_button(input))
     }
 }
 

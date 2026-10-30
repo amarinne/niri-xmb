@@ -199,7 +199,8 @@ trigger_deadzone = 0.08   # analog trigger speed curve
 trigger_curve = 1.35      # fallback when trigger_points is empty
 speed_socd = "multiply" # last|first|cancel|multiply|prio_decel|prio_accel
 # Which analog trigger axis brakes and which boosts pointer/scroll speed.
-# ABS_Z is the left trigger (LT), ABS_RZ the right (RT); the two must differ.
+# ABS_Z is the left trigger (LT), ABS_RZ the right (RT). Either can also be any
+# button (e.g. "BTN_TL"), read as a binary 0/1 pedal. The two must differ.
 decel_axis = "ABS_Z"
 accel_axis = "ABS_RZ"
 

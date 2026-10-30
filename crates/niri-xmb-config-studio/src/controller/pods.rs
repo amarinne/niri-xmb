@@ -2,9 +2,7 @@
 
 use super::AnalogView;
 use super::hotspots::navi_map_for_context;
-use crate::curves::{
-    axis_shape, brake_multiplier, trigger_axis_button, trigger_axis_label, trigger_shape,
-};
+use crate::curves::{axis_shape, brake_multiplier, pedal_pull, trigger_axis_label, trigger_shape};
 use crate::live::GamepadLiveView;
 use crate::model::{
     ConflictSeverity, Consumer, ConsumerSource, DirectionBind, apply_consumer_source, binding_path,
@@ -615,13 +613,14 @@ impl StudioApp {
             "RT" | "R2" => Some("ABS_RZ"),
             _ => None,
         };
-        // Gauge legend: each pedal in its graph colour, the selected one in
-        // accent so the trigger link lands on a named target.
+        // One row for the pedal pair: each gauge in its graph colour (the
+        // selected one in accent so the trigger link lands on a named
+        // target) with the input it reads, then how the two combine.
         let header = ui
-            .horizontal(|ui| {
+            .horizontal_wrapped(|ui| {
                 for (key, gas, color, role) in [
-                    ("decel_axis", false, WARN, "brake"),
-                    ("accel_axis", true, OK, "gas"),
+                    ("decel_axis", false, WARN, "Brake"),
+                    ("accel_axis", true, OK, "Gas"),
                 ] {
                     let axis = self.trigger_axis(key);
                     let (icon, _) = ui.allocate_exact_size(Vec2::new(20.0, 16.0), Sense::hover());
@@ -631,16 +630,29 @@ impl StudioApp {
                     } else {
                         TEXT
                     };
-                    ui.label(
-                        RichText::new(format!("{} {role}", trigger_axis_label(&axis)))
-                            .size(12.0)
-                            .color(text_color),
-                    );
+                    ui.label(RichText::new(role).size(12.0).color(text_color));
+                    self.pedal_input_combo(ui, key);
                     ui.add_space(10.0);
                 }
+                ui.label(RichText::new("SOCD").size(12.0));
+                self.compact_combo(
+                    ui,
+                    "gamepad.navi.pointer.speed_socd",
+                    &[
+                        "last",
+                        "first",
+                        "cancel",
+                        "multiply",
+                        "prio_decel",
+                        "prio_accel",
+                    ],
+                );
             })
             .response
             .rect;
+        for path in ["decel_axis", "accel_axis", "speed_socd"] {
+            self.show_field_error(ui, &format!("gamepad.navi.pointer.{path}"));
+        }
         ui.add_space(4.0);
         self.trigger_presets(ui);
         ui.add_space(4.0);
@@ -672,46 +684,77 @@ impl StudioApp {
         }
         self.point_inspector(ui);
         ui.add_space(6.0);
-        self.columns_or_stack(ui, |app, ui, column| {
-            let pointer = "gamepad.navi.pointer";
-            if column == 0 {
-                app.trigger_deadzone_field(ui);
-                app.f32_field(
-                    ui,
-                    &format!("{pointer}.trigger_curve"),
-                    "Shape curve",
-                    0.05,
-                    5.0,
-                    0.05,
-                );
-                app.f32_field(
-                    ui,
-                    &format!("{pointer}.trigger_threshold"),
-                    "Layer threshold",
-                    0.0,
-                    1.0,
-                    0.01,
-                );
-            } else {
-                let axes = ["ABS_Z", "ABS_RZ"];
-                app.combo_field(ui, &format!("{pointer}.decel_axis"), "Brake input", &axes);
-                app.combo_field(ui, &format!("{pointer}.accel_axis"), "Gas input", &axes);
-                app.combo_field(
-                    ui,
-                    &format!("{pointer}.speed_socd"),
-                    "Speed SOCD",
-                    &[
-                        "last",
-                        "first",
-                        "cancel",
-                        "multiply",
-                        "prio_decel",
-                        "prio_accel",
-                    ],
-                );
-            }
-        });
+        let pointer = "gamepad.navi.pointer";
+        self.trigger_deadzone_field(ui);
+        self.f32_field(
+            ui,
+            &format!("{pointer}.trigger_curve"),
+            "Shape curve",
+            0.05,
+            5.0,
+            0.05,
+        );
+        self.f32_field(
+            ui,
+            &format!("{pointer}.trigger_threshold"),
+            "Layer threshold",
+            0.0,
+            1.0,
+            0.01,
+        );
         header
+    }
+
+    /// Brake or gas input picker. The two analog triggers come first, then
+    /// every controller button, which the daemon reads as a binary 0/1 pedal.
+    /// The other pedal's input is disabled so the pair cannot collide.
+    fn pedal_input_combo(&mut self, ui: &mut Ui, key: &str) {
+        let path = format!("gamepad.navi.pointer.{key}");
+        let other_key = if key == "decel_axis" {
+            "accel_axis"
+        } else {
+            "decel_axis"
+        };
+        let other = self.trigger_axis(other_key);
+        let current = self.trigger_axis(key);
+        let mut value = current.clone();
+        egui::ComboBox::from_id_salt(&path)
+            .width(120.0)
+            .selected_text(trigger_axis_label(&current))
+            .show_ui(ui, |ui| {
+                let analog = [("ABS_Z", "LT (analog)"), ("ABS_RZ", "RT (analog)")];
+                let buttons = crate::bindings::BUTTONS
+                    .iter()
+                    .map(|(code, label)| (*code, *label));
+                for (code, label) in analog.into_iter().chain(buttons) {
+                    ui.add_enabled_ui(code != other, |ui| {
+                        ui.selectable_value(&mut value, code.to_string(), label);
+                    });
+                }
+            });
+        if value != current {
+            set_json_path(&mut self.model, &path, Value::String(value));
+        }
+    }
+
+    /// Row-less dropdown over plain string options.
+    fn compact_combo(&mut self, ui: &mut Ui, path: &str, options: &[&str]) {
+        let current = get_path(&self.model, path)
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let mut value = current.clone();
+        egui::ComboBox::from_id_salt(path)
+            .width(100.0)
+            .selected_text(&current)
+            .show_ui(ui, |ui| {
+                for option in options {
+                    ui.selectable_value(&mut value, (*option).to_string(), *option);
+                }
+            });
+        if value != current {
+            set_json_path(&mut self.model, path, Value::String(value));
+        }
     }
 
     /// Enabled, Full brake, Full gas and Smoothing rows of one pedal block,
@@ -805,8 +848,8 @@ impl StudioApp {
         let points = self.trigger_points();
         let decel_axis = self.trigger_axis("decel_axis");
         let accel_axis = self.trigger_axis("accel_axis");
-        let lt = view.trigger(&decel_axis, trigger_axis_button(&decel_axis));
-        let rt = view.trigger(&accel_axis, trigger_axis_button(&accel_axis));
+        let lt = pedal_pull(view, &decel_axis);
+        let rt = pedal_pull(view, &accel_axis);
         let lt_shape = trigger_shape(lt, deadzone, curve, &points);
         let rt_shape = trigger_shape(rt, deadzone, curve, &points);
         let bar_width = (ui.available_width() - 160.0).clamp(60.0, 260.0);
