@@ -1025,8 +1025,8 @@ pub static CATALOG: &[Entry] = &[
     ),
     e!(
         "ui.action.convert_curve",
-        "Convert curve",
-        "Replace the curve exponent with editable points sampled from it."
+        "Edit as points",
+        "Turn the smooth Shape curve into three draggable points (at 25%, 50% and 75% pull) that keep its current shape, so you can bend it by hand. Clear goes back to the curve."
     ),
     e!(
         "ui.action.clear_points",

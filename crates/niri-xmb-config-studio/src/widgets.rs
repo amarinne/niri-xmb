@@ -342,9 +342,13 @@ pub(super) fn static_unit_label(ui: &mut Ui, suffix: &str) {
     }
 }
 
+/// Sliders stop growing here: a wider track makes a value far from its label
+/// and crowds out whatever shares the row.
+const MAX_SLIDER_WIDTH: f32 = 240.0;
+
 pub(super) fn numeric_slider_width(ui: &Ui, suffix: &str) -> f32 {
     let unit_reserve = if suffix.trim().is_empty() { 0.0 } else { 24.0 };
-    (ui.available_width() - 84.0 - unit_reserve).max(64.0)
+    (ui.available_width() - 84.0 - unit_reserve).clamp(64.0, MAX_SLIDER_WIDTH)
 }
 
 /// Form label with its right edge flush against the input that follows.

@@ -208,7 +208,7 @@ impl StudioApp {
             if ui.small_button("+ Point").clicked() {
                 self.add_trigger_point();
             }
-            if ui.small_button("Convert curve").clicked() {
+            if tt(ui.small_button("Edit as points"), "ui.action.convert_curve").clicked() {
                 let deadzone = get_path(&self.model, "gamepad.navi.pointer.trigger_deadzone")
                     .and_then(Value::as_f64)
                     .unwrap_or_else(defaults::trigger_deadzone)
@@ -263,45 +263,50 @@ impl StudioApp {
             .unwrap_or_else(|| f64::from(defaults::scroll_accel().boost_cap))
             as f32;
         ui.separator();
+        let mut delete = false;
         ui.horizontal(|ui| {
             ui.label(RichText::new(format!("Point {}", index + 1)).strong());
-            let mut pull = point.pull as f64;
-            let mut output = point.output as f64;
-            let pull_changed = numeric_slider(
+            delete = ui.small_button("Delete point").clicked();
+        });
+        if delete {
+            let mut next = points.clone();
+            next.remove(index);
+            self.set_trigger_points(&next);
+            self.selected_point = None;
+            return;
+        }
+        let mut pull = point.pull as f64;
+        let mut output = point.output as f64;
+        let pull_changed = field_row_path(ui, None, "Pull", |ui| {
+            numeric_slider(
                 ui,
                 &mut pull,
-                NumericSpec::new((deadzone + 0.001) as f64, 0.999, 0.005, " pull"),
-            );
-            let output_changed =
-                numeric_slider(ui, &mut output, NumericSpec::new(0.0, 1.0, 0.005, " shape"));
-            if ui.small_button("Delete point").clicked() {
-                let mut next = points.clone();
-                next.remove(index);
-                self.set_trigger_points(&next);
-                self.selected_point = None;
-                return;
-            }
-            if pull_changed || output_changed {
-                let mut next = points.clone();
-                let previous_pull = index
-                    .checked_sub(1)
-                    .map(|previous| next[previous].pull)
-                    .unwrap_or(deadzone + 0.001);
-                let next_pull = next.get(index + 1).map(|next| next.pull).unwrap_or(0.999);
-                let previous_output = index
-                    .checked_sub(1)
-                    .map(|previous| next[previous].output)
-                    .unwrap_or(0.0);
-                let next_output = next.get(index + 1).map(|next| next.output).unwrap_or(1.0);
-                let min_pull = previous_pull + 0.10;
-                let max_pull = next_pull - 0.10;
-                if min_pull <= max_pull {
-                    next[index].pull = (pull as f32).clamp(min_pull, max_pull);
-                }
-                next[index].output = (output as f32).clamp(previous_output, next_output);
-                self.set_trigger_points(&next);
-            }
+                NumericSpec::new((deadzone + 0.001) as f64, 0.999, 0.005, ""),
+            )
         });
+        let output_changed = field_row_path(ui, None, "Shape", |ui| {
+            numeric_slider(ui, &mut output, NumericSpec::new(0.0, 1.0, 0.005, ""))
+        });
+        if pull_changed || output_changed {
+            let mut next = points.clone();
+            let previous_pull = index
+                .checked_sub(1)
+                .map(|previous| next[previous].pull)
+                .unwrap_or(deadzone + 0.001);
+            let next_pull = next.get(index + 1).map(|next| next.pull).unwrap_or(0.999);
+            let previous_output = index
+                .checked_sub(1)
+                .map(|previous| next[previous].output)
+                .unwrap_or(0.0);
+            let next_output = next.get(index + 1).map(|next| next.output).unwrap_or(1.0);
+            let min_pull = previous_pull + 0.10;
+            let max_pull = next_pull - 0.10;
+            if min_pull <= max_pull {
+                next[index].pull = (pull as f32).clamp(min_pull, max_pull);
+            }
+            next[index].output = (output as f32).clamp(previous_output, next_output);
+            self.set_trigger_points(&next);
+        }
         ui.label(
             RichText::new(format!(
                 "Pull {:.0}% → shape {:.0}%",
@@ -745,12 +750,13 @@ impl StudioApp {
             }
         }
 
+        let anchor = ShapeAnchor::new(decel_floor, boost_cap);
         let mut next_points = points.clone();
         let mut remove_point = None;
         let mut select = None;
         let mut move_point = false;
         for (index, point) in points.iter().enumerate() {
-            let point_pos = to_pos(point.pull, point.output);
+            let point_pos = to_pos(point.pull, anchor.multiplier(point.output));
             let response = ui.interact(
                 Rect::from_center_size(point_pos, Vec2::splat(15.0)),
                 ui.id().with((accel_path, "point", index)),
@@ -790,9 +796,11 @@ impl StudioApp {
                 };
                 let mut pull =
                     ((position.x - plot.min.x) / plot.width()).clamp(deadzone + 0.001, 0.999);
-                let mut output = ((plot.max.y - position.y) / plot.height()).clamp(0.0, 1.0);
+                let mut output = anchor
+                    .shape(to_multiplier(position.y))
+                    .map_or(point.output, |shape| (shape / snap).round() * snap);
                 pull = (pull / snap).round() * snap;
-                output = (output / snap).round() * snap;
+                output = output.clamp(0.0, 1.0);
                 let previous_pull = index
                     .checked_sub(1)
                     .map(|previous| points[previous].pull)
@@ -827,6 +835,48 @@ impl StudioApp {
             self.selected_point = None;
         } else if move_point {
             self.set_trigger_points(&next_points);
+        }
+    }
+}
+
+/// The line the shape handles ride on: the accel line when it rises, else the
+/// decel line, so a handle sits on a curve the pedal really follows. Both lines
+/// are functions of the same shape value.
+#[derive(Clone, Copy)]
+enum ShapeAnchor {
+    Accel(f32),
+    Decel(f32),
+    Flat,
+}
+
+impl ShapeAnchor {
+    fn new(decel_floor: f32, boost_cap: f32) -> Self {
+        if boost_cap > 1.01 && boost_cap - 1.0 >= 1.0 - decel_floor {
+            Self::Accel(boost_cap)
+        } else if decel_floor < 0.99 {
+            Self::Decel(decel_floor)
+        } else {
+            Self::Flat
+        }
+    }
+
+    fn multiplier(self, shape: f32) -> f32 {
+        match self {
+            Self::Accel(cap) => cap.powf(shape),
+            Self::Decel(floor) => decel_multiplier(floor, shape),
+            Self::Flat => 1.0,
+        }
+    }
+
+    /// Shape value under a dragged multiplier; `None` on a flat line.
+    fn shape(self, multiplier: f32) -> Option<f32> {
+        match self {
+            Self::Accel(cap) => Some((multiplier.max(1.0).ln() / cap.ln()).clamp(0.0, 1.0)),
+            Self::Decel(0.0) => Some((1.0 - multiplier).clamp(0.0, 1.0)),
+            Self::Decel(floor) => {
+                Some((multiplier.clamp(floor, 1.0).ln() / floor.ln()).clamp(0.0, 1.0))
+            }
+            Self::Flat => None,
         }
     }
 }

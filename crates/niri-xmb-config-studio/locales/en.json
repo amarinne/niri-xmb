@@ -583,8 +583,8 @@
       "label": "Clear"
     },
     "ui.action.convert_curve": {
-      "description": "Replace the curve exponent with editable points sampled from it.",
-      "label": "Convert curve"
+      "description": "Turn the smooth Shape curve into three draggable points (at 25%, 50% and 75% pull) that keep its current shape, so you can bend it by hand. Clear goes back to the curve.",
+      "label": "Edit as points"
     },
     "ui.action.copy_toml": {
       "description": "Copy the validated TOML to the clipboard.",
