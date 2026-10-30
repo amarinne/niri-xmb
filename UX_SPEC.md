@@ -142,9 +142,12 @@ speed. `decel_axis` (default `ABS_Z`, the left trigger) is a
 precision/deceleration control and `accel_axis` (default `ABS_RZ`, the right
 trigger) is a boost; either can be swapped to the other analog trigger or to
 any controller button, which acts as a binary 0/1 pedal (`smoothing_ms` ramps
-it), and the two must differ. The Analog tab's Acceleration view groups Enabled, both inputs, their
-multipliers, smoothing and `speed_socd` in one cluster beside the chart (with
-Sync off, the shared inputs sit in a card above the two charts). Trigger depth is
+it), and the two must differ. The Analog tab's Acceleration view puts the
+Enabled tick first in each block, then both inputs with their multipliers, smoothing, `speed_socd`
+and the layer threshold in one frame, with the chart beside it (below when narrow). With Sync off, a
+"Shared" frame holds the inputs, SOCD, layer threshold and the pull shape (deadzone, curve, points)
+because both consumers read them; each consumer then has its own Enabled, multipliers and chart. A
+selected trigger links to the input row that reads it. Trigger depth is
 deadzoned and shaped, then combined multiplicatively with separate deceleration
 floors (0.0–1.0), boost caps (1.0–100.0), and smoothing
 for pointer and scroll. A floor of exactly 0.0 is a full stop: the decel factor

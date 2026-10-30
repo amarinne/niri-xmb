@@ -1,17 +1,13 @@
 //! Trigger curve shaping, presets, graphs and the point inspector.
 
 use crate::live::GamepadLiveView;
-use crate::model::{Consumer, defaults, get_path, set_json_path};
+use crate::model::{defaults, get_path, set_json_path};
 use crate::widgets::{NumericSpec, field_row_path, numeric_slider};
 use crate::{
-    ACCENT, BORDER, ERROR, FIELD_BG, OK, StudioApp, TEXT_DIM, TEXT_MUTED, WARN, draw_cursor_icon,
-    draw_scroll_wheel_icon, paint_handle, tt,
+    ACCENT, BORDER, ERROR, FIELD_BG, OK, StudioApp, TEXT_DIM, TEXT_MUTED, WARN, paint_handle, tt,
 };
 use eframe::egui;
-use egui::{
-    Align, Align2, Color32, FontId, Layout, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui,
-    Vec2,
-};
+use egui::{Align2, Color32, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
 use serde_json::{Value, json};
 
 impl StudioApp {
@@ -375,7 +371,6 @@ impl StudioApp {
     pub(crate) fn trigger_graph(
         &mut self,
         ui: &mut Ui,
-        consumer: Option<Consumer>,
         accel_path: &str,
         y_max: f32,
         view: &GamepadLiveView,
@@ -408,33 +403,6 @@ impl StudioApp {
         let decel_label = trigger_axis_label(&decel_axis);
         let accel_label = trigger_axis_label(&accel_axis);
 
-        ui.horizontal(|ui| {
-            // `None` is the merged graph Sync shows: the pedals are shared
-            // hardware, so one graph serves both consumers.
-            for (icon, own) in [
-                (Consumer::Pointer, Consumer::Pointer),
-                (Consumer::Scroll, Consumer::Scroll),
-            ] {
-                if consumer.is_some_and(|c| c != own) {
-                    continue;
-                }
-                let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
-                match icon {
-                    Consumer::Pointer => draw_cursor_icon(ui.painter(), icon_rect, ACCENT),
-                    Consumer::Scroll => draw_scroll_wheel_icon(ui.painter(), icon_rect, OK),
-                }
-            }
-            ui.label(
-                RichText::new(consumer.map_or("Pointer and Scroll", Consumer::label))
-                    .size(11.5)
-                    .strong(),
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if !enabled {
-                    ui.label(RichText::new("off").size(10.0).color(WARN));
-                }
-            });
-        });
         let width = ui.available_width();
         let height = 194.0;
         let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
