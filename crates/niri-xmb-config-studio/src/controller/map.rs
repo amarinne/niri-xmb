@@ -183,9 +183,13 @@ impl StudioApp {
             Vec2::new(height / template.aspect(), height)
         };
         let rect = Rect::from_center_size(box_rect.center(), image_size);
+        if template == Template::Switch {
+            DpadVectorArtwork::paint_switch(ui.painter(), rect);
+        }
         let texture_id = match template {
             Template::Xbox => self.xbox_texture.as_ref(),
             Template::Ds4 => self.ds4_texture.as_ref(),
+            Template::Switch => None,
         }
         .map(TextureHandle::id);
         if let Some(texture_id) = texture_id {

@@ -1,8 +1,8 @@
 //! Theme and colors page body plus theme file discovery and creation.
 
-use crate::model::{COLOR_FIELDS, expand_home, get_path, set_json_path};
+use crate::model::{expand_home, get_path, set_json_path};
 use crate::widgets::{field_row_path, input_width, section_card};
-use crate::{GEOMETRY_FIELDS, StudioApp, TEXT_MUTED, tt, two_columns};
+use crate::{StudioApp, TEXT_MUTED, tt, two_columns};
 use eframe::egui;
 use egui::{ComboBox, RichText, Ui};
 use niri_xmb::config::Config;
@@ -11,42 +11,128 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+const PANEL_COLORS: &[(&str, &str)] = &[
+    ("style.background", "Background"),
+    ("style.background_end", "Background end"),
+    ("style.border", "Border"),
+    ("style.shadow", "Shadow"),
+    ("style.floating_backing", "Floating backing"),
+];
+const PANEL_NUMBERS: &[(&str, &str, f64, f64, f64)] = &[
+    ("style.panel_radius", "Panel radius", 0.0, 64.0, 0.5),
+    ("style.border_width", "Border width", 0.0, 8.0, 0.1),
+    ("style.panel_padding", "Panel padding", 0.0, 64.0, 0.5),
+    ("style.shadow_offset", "Shadow offset", -32.0, 32.0, 0.5),
+    ("style.shadow_spread", "Shadow spread", 0.0, 32.0, 0.5),
+    ("style.dim_alpha", "Dim alpha", 0.0, 1.0, 0.01),
+];
+const ITEM_COLORS: &[(&str, &str)] = &[
+    ("style.surface", "Surface"),
+    ("style.surface_hover", "Surface hover"),
+    ("style.border_soft", "Soft border"),
+    ("style.accent", "Accent"),
+    ("style.selection_border", "Selection"),
+];
+const ITEM_NUMBERS: &[(&str, &str, f64, f64, f64)] = &[
+    ("style.radius", "Small radius", 0.0, 64.0, 0.5),
+    ("style.empty_dot_radius", "Empty dot", 0.0, 16.0, 0.5),
+];
+const ITEM_SIZES: &[(&str, &str, u64, u64)] = &[
+    ("style.icon_size", "Icon size", 1, 128),
+    ("style.icon_size_focused", "Focused icon size", 1, 128),
+];
+const TEXT_COLORS: &[(&str, &str)] = &[("style.text", "Text"), ("style.muted", "Muted")];
+const TEXT_NUMBERS: &[(&str, &str, f64, f64, f64)] = &[
+    ("style.label_font_size", "Label size", 1.0, 32.0, 0.5),
+    ("style.title_font_size", "Title size", 1.0, 32.0, 0.5),
+];
+const LAYOUT_NUMBERS: &[(&str, &str, f64, f64, f64)] = &[
+    ("style.gap", "Gap", 0.0, 64.0, 0.5),
+    ("style.canvas_gap", "Canvas gap", 0.0, 64.0, 0.5),
+    ("style.column_gap", "Column gap", 0.0, 64.0, 0.5),
+    ("style.stack_gap", "Stack gap", 0.0, 64.0, 0.5),
+    ("style.row_gap", "Row gap", 0.0, 64.0, 0.5),
+];
+const URGENT_COLORS: &[(&str, &str)] = &[("style.urgent", "Urgent")];
+const URGENT_RING_NUMBERS: &[(&str, &str, f64, f64, f64)] = &[
+    ("style.urgent_ring_width", "Urgent ring", 0.0, 8.0, 0.1),
+    (
+        "style.urgent_ring_padding",
+        "Urgent padding",
+        0.0,
+        16.0,
+        0.1,
+    ),
+];
+const URGENT_GLOW_NUMBERS: &[(&str, &str, f64, f64, f64)] = &[
+    ("style.urgent_glow_spread", "Urgent spread", 0.0, 32.0, 0.1),
+    ("style.urgent_glow_alpha", "Urgent alpha", 0.0, 1.0, 0.01),
+];
+const URGENT_BADGE_NUMBERS: &[(&str, &str, f64, f64, f64)] =
+    &[("style.urgent_badge_radius", "Urgent badge", 0.0, 16.0, 0.1)];
+
 impl StudioApp {
     pub(super) fn style_fields(&mut self, ui: &mut Ui) {
         section_card(ui, "Theme", |ui| {
             self.theme_selector(ui);
         });
-        section_card(ui, "Colors", |ui| {
-            // Two columns need room for label + hex text + swatch per row;
-            // below this the rows share one column instead of painting over
-            // each other when the window is narrow or zoomed.
-            let wide = ui.available_width() >= 720.0;
-            two_columns(ui, wide, COLOR_FIELDS, |ui, &(path, label)| {
-                self.color_field(ui, path, label)
-            });
+        section_card(ui, "Panel", |ui| {
+            self.style_colors(ui, PANEL_COLORS);
+            self.style_numbers(ui, PANEL_NUMBERS);
+        });
+        section_card(ui, "Items / Selection", |ui| {
+            self.style_colors(ui, ITEM_COLORS);
+            self.style_numbers(ui, ITEM_NUMBERS);
+            self.style_u64s(ui, ITEM_SIZES);
+        });
+        section_card(ui, "Text", |ui| {
+            self.style_colors(ui, TEXT_COLORS);
+            self.style_numbers(ui, TEXT_NUMBERS);
+        });
+        section_card(ui, "Layout / Spacing", |ui| {
+            self.style_numbers(ui, LAYOUT_NUMBERS);
+        });
+        section_card(ui, "Urgent", |ui| {
+            self.style_colors(ui, URGENT_COLORS);
             self.segmented_field(
                 ui,
                 "style.urgent_indicator",
                 "Urgent indicator",
                 &["none", "ring", "glow", "badge"],
             );
+            match get_path(&self.model, "style.urgent_indicator").and_then(Value::as_str) {
+                Some("ring") => self.style_numbers(ui, URGENT_RING_NUMBERS),
+                Some("glow") => self.style_numbers(ui, URGENT_GLOW_NUMBERS),
+                Some("badge") => self.style_numbers(ui, URGENT_BADGE_NUMBERS),
+                _ => {}
+            }
         });
-        section_card(ui, "Geometry", |ui| {
-            let wide = ui.available_width() >= 480.0;
-            two_columns(
-                ui,
-                wide,
-                GEOMETRY_FIELDS,
-                |ui, &(path, label, min, max, step)| {
-                    if matches!(path, "style.dim_alpha" | "style.urgent_glow_alpha") {
-                        self.slider_f32_field(ui, path, label, min, max, step, "");
-                    } else {
-                        self.f32_field(ui, path, label, min, max, step);
-                    }
-                },
-            );
-            self.u64_field(ui, "style.icon_size", "Icon size", 1, 128);
-            self.u64_field(ui, "style.icon_size_focused", "Focused icon size", 1, 128);
+    }
+
+    fn style_colors(&mut self, ui: &mut Ui, fields: &[(&str, &str)]) {
+        // Keep colour rows compact while allowing them to collapse to one
+        // column when labels and swatches would not fit side by side.
+        let wide = ui.available_width() >= 720.0;
+        two_columns(ui, wide, fields, |ui, &(path, label)| {
+            self.color_field(ui, path, label)
+        });
+    }
+
+    fn style_numbers(&mut self, ui: &mut Ui, fields: &[(&str, &str, f64, f64, f64)]) {
+        let wide = ui.available_width() >= 480.0;
+        two_columns(ui, wide, fields, |ui, &(path, label, min, max, step)| {
+            if matches!(path, "style.dim_alpha" | "style.urgent_glow_alpha") {
+                self.slider_f32_field(ui, path, label, min, max, step, "");
+            } else {
+                self.f32_field(ui, path, label, min, max, step);
+            }
+        });
+    }
+
+    fn style_u64s(&mut self, ui: &mut Ui, fields: &[(&str, &str, u64, u64)]) {
+        let wide = ui.available_width() >= 480.0;
+        two_columns(ui, wide, fields, |ui, &(path, label, min, max)| {
+            self.u64_field(ui, path, label, min, max)
         });
     }
 

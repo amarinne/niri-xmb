@@ -156,35 +156,6 @@ const XMB_ACTIONS: &[&str] = &[
     "up", "down", "left", "right", "tab", "back", "confirm", "close", "open",
 ];
 
-const GEOMETRY_FIELDS: &[(&str, &str, f64, f64, f64)] = &[
-    ("style.panel_radius", "Panel radius", 0.0, 64.0, 0.5),
-    ("style.radius", "Small radius", 0.0, 64.0, 0.5),
-    ("style.border_width", "Border width", 0.0, 8.0, 0.1),
-    ("style.dim_alpha", "Dim alpha", 0.0, 1.0, 0.01),
-    ("style.panel_padding", "Panel padding", 0.0, 64.0, 0.5),
-    ("style.gap", "Gap", 0.0, 64.0, 0.5),
-    ("style.canvas_gap", "Canvas gap", 0.0, 64.0, 0.5),
-    ("style.column_gap", "Column gap", 0.0, 64.0, 0.5),
-    ("style.stack_gap", "Stack gap", 0.0, 64.0, 0.5),
-    ("style.row_gap", "Row gap", 0.0, 64.0, 0.5),
-    ("style.shadow_offset", "Shadow offset", -32.0, 32.0, 0.5),
-    ("style.shadow_spread", "Shadow spread", 0.0, 32.0, 0.5),
-    ("style.empty_dot_radius", "Empty dot", 0.0, 16.0, 0.5),
-    ("style.label_font_size", "Label size", 1.0, 32.0, 0.5),
-    ("style.title_font_size", "Title size", 1.0, 32.0, 0.5),
-    ("style.urgent_ring_width", "Urgent ring", 0.0, 8.0, 0.1),
-    (
-        "style.urgent_ring_padding",
-        "Urgent padding",
-        0.0,
-        16.0,
-        0.1,
-    ),
-    ("style.urgent_glow_spread", "Urgent spread", 0.0, 32.0, 0.1),
-    ("style.urgent_glow_alpha", "Urgent alpha", 0.0, 1.0, 0.01),
-    ("style.urgent_badge_radius", "Urgent badge", 0.0, 16.0, 0.1),
-];
-
 use controller::{ControllerTab, Template};
 use live::{LiveState, spawn_live};
 use model::{

@@ -3,7 +3,7 @@
 use super::hotspots::{HotspotShape, Template};
 use crate::StudioApp;
 use eframe::egui;
-use egui::{Color32, Pos2, Rect};
+use egui::{Color32, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2};
 
 const CONTROLLER_XBOX_SVG: &str = include_str!("../../../../assets/controller-xbox.svg");
 
@@ -29,6 +29,192 @@ static DPAD_ARTWORK: std::sync::LazyLock<DpadVectorArtwork> =
 impl DpadVectorArtwork {
     pub(super) fn global() -> &'static Self {
         &DPAD_ARTWORK
+    }
+
+    /// Paint the Switch Pro controller body. The Xbox and DS4 maps use
+    /// shipped reference art; this template stays resolution independent by
+    /// drawing its silhouette and controls directly in the egui painter.
+    pub(super) fn paint_switch(painter: &Painter, rect: Rect) {
+        let point = |x: f32, y: f32| {
+            Pos2::new(
+                rect.min.x + x / 441.0 * rect.width(),
+                rect.min.y + y / 403.0 * rect.height(),
+            )
+        };
+        let polygon =
+            |points: &[(f32, f32)]| points.iter().map(|&(x, y)| point(x, y)).collect::<Vec<_>>();
+        let body_fill = Color32::from_rgba_unmultiplied(24, 31, 42, 245);
+        let body_stroke = Stroke::new(2.0_f32, Color32::from_rgb(135, 166, 199));
+        let shadow = polygon(&[
+            (78.0, 70.0),
+            (130.0, 32.0),
+            (187.0, 57.0),
+            (254.0, 57.0),
+            (311.0, 32.0),
+            (363.0, 70.0),
+            (408.0, 157.0),
+            (383.0, 302.0),
+            (329.0, 349.0),
+            (267.0, 319.0),
+            (220.0, 280.0),
+            (173.0, 319.0),
+            (111.0, 349.0),
+            (57.0, 302.0),
+            (32.0, 157.0),
+        ]);
+        let body = polygon(&[
+            (78.0, 62.0),
+            (130.0, 24.0),
+            (187.0, 49.0),
+            (254.0, 49.0),
+            (311.0, 24.0),
+            (363.0, 62.0),
+            (408.0, 149.0),
+            (383.0, 294.0),
+            (329.0, 341.0),
+            (267.0, 311.0),
+            (220.0, 272.0),
+            (173.0, 311.0),
+            (111.0, 341.0),
+            (57.0, 294.0),
+            (32.0, 149.0),
+        ]);
+        painter.add(egui::Shape::convex_polygon(
+            shadow,
+            Color32::from_rgba_unmultiplied(0, 0, 0, 90),
+            Stroke::NONE,
+        ));
+        painter.add(egui::Shape::convex_polygon(body, body_fill, body_stroke));
+
+        let shoulder = |x: f32, y: f32, w: f32, h: f32, label: &str| {
+            let shoulder_rect = Rect::from_min_max(point(x, y), point(x + w, y + h));
+            painter.rect_filled(shoulder_rect, 7.0, Color32::from_rgb(40, 52, 68));
+            painter.rect_stroke(
+                shoulder_rect,
+                7.0,
+                Stroke::new(1.0_f32, body_stroke.color),
+                StrokeKind::Inside,
+            );
+            painter.text(
+                shoulder_rect.center(),
+                egui::Align2::CENTER_CENTER,
+                label,
+                egui::FontId::monospace(10.0),
+                Color32::from_rgb(193, 215, 238),
+            );
+        };
+        shoulder(92.0, 57.0, 92.0, 25.0, "ZL");
+        shoulder(257.0, 57.0, 92.0, 25.0, "ZR");
+        shoulder(95.0, 88.0, 82.0, 20.0, "L");
+        shoulder(264.0, 88.0, 82.0, 20.0, "R");
+
+        let stick = |center: (f32, f32)| {
+            let c = point(center.0, center.1);
+            let radius = rect.width() * 0.045;
+            painter.circle_filled(c, radius, Color32::from_rgb(54, 69, 88));
+            painter.circle_stroke(
+                c,
+                radius,
+                Stroke::new(1.5_f32, Color32::from_rgb(155, 183, 212)),
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(c.x - radius * 0.7, c.y),
+                    Pos2::new(c.x + radius * 0.7, c.y),
+                ],
+                Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(193, 215, 238, 65)),
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(c.x, c.y - radius * 0.7),
+                    Pos2::new(c.x, c.y + radius * 0.7),
+                ],
+                Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(193, 215, 238, 65)),
+            );
+        };
+        stick((128.0, 161.0));
+        stick((311.0, 255.0));
+
+        let dpad = Rect::from_center_size(
+            point(132.0, 262.0),
+            Vec2::new(rect.width() * 0.14, rect.height() * 0.18),
+        );
+        painter.rect_filled(dpad, 5.0, Color32::from_rgb(43, 57, 74));
+        painter.rect_stroke(
+            dpad,
+            5.0,
+            Stroke::new(1.2_f32, Color32::from_rgb(135, 166, 199)),
+            StrokeKind::Inside,
+        );
+        painter.line_segment(
+            [
+                Pos2::new(dpad.center().x, dpad.top() + 4.0),
+                Pos2::new(dpad.center().x, dpad.bottom() - 4.0),
+            ],
+            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(193, 215, 238, 75)),
+        );
+        painter.line_segment(
+            [
+                Pos2::new(dpad.left() + 4.0, dpad.center().y),
+                Pos2::new(dpad.right() - 4.0, dpad.center().y),
+            ],
+            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(193, 215, 238, 75)),
+        );
+
+        for (x, y, label) in [
+            (309.0, 119.0, "X"),
+            (285.0, 143.0, "Y"),
+            (333.0, 143.0, "A"),
+            (309.0, 167.0, "B"),
+        ] {
+            let center = point(x, y);
+            let radius = rect.width() * 0.022;
+            painter.circle_filled(center, radius, Color32::from_rgb(43, 57, 74));
+            painter.circle_stroke(
+                center,
+                radius,
+                Stroke::new(1.2_f32, Color32::from_rgb(193, 215, 238)),
+            );
+            painter.text(
+                center,
+                egui::Align2::CENTER_CENTER,
+                label,
+                egui::FontId::monospace(10.0),
+                Color32::from_rgb(230, 238, 248),
+            );
+        }
+        for (x, y, label) in [
+            (180.0, 142.0, "−"),
+            (261.0, 142.0, "+"),
+            (218.0, 181.0, "CAPTURE"),
+            (241.0, 181.0, "HOME"),
+        ] {
+            let center = point(x, y);
+            let radius = rect.width() * if label.len() > 1 { 0.018 } else { 0.016 };
+            painter.circle_filled(center, radius, Color32::from_rgb(43, 57, 74));
+            painter.circle_stroke(
+                center,
+                radius,
+                Stroke::new(1.0_f32, Color32::from_rgb(135, 166, 199)),
+            );
+            if label.len() == 1 {
+                painter.text(
+                    center,
+                    egui::Align2::CENTER_CENTER,
+                    label,
+                    egui::FontId::monospace(10.0),
+                    Color32::from_rgb(230, 238, 248),
+                );
+            } else {
+                painter.text(
+                    Pos2::new(center.x, center.y + rect.height() * 0.025),
+                    egui::Align2::CENTER_TOP,
+                    label,
+                    egui::FontId::monospace(5.0),
+                    Color32::from_rgb(193, 215, 238),
+                );
+            }
+        }
     }
 
     pub(super) fn parse(svg: &str) -> Self {
@@ -64,6 +250,7 @@ impl DpadVectorArtwork {
         let (offset_x, offset_y) = match template {
             Template::Xbox => (0.0, 0.0),
             Template::Ds4 => (-53.0, -78.0),
+            Template::Switch => (0.0, 0.0),
         };
         let scale_x = rect.width() / 441.0;
         let scale_y = rect.height() / 403.0;
@@ -90,6 +277,7 @@ impl DpadVectorArtwork {
         let (offset_x, offset_y) = match template {
             Template::Xbox => (0.0, 0.0),
             Template::Ds4 => (-53.0, -78.0),
+            Template::Switch => (0.0, 0.0),
         };
         let scale_x = rect.width() / 441.0;
         let scale_y = rect.height() / 403.0;
