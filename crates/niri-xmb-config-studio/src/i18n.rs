@@ -126,6 +126,11 @@ pub static CATALOG: &[Entry] = &[
         "Largest pointer movement emitted in a single frame, in logical pixels. Caps bursts and lag spikes; 0 disables the cap."
     ),
     e!(
+        "gamepad.navi.pointer.invert_x",
+        "Invert X",
+        "Flip horizontal pointer movement: push the stick left to move the pointer right, and vice versa."
+    ),
+    e!(
         "gamepad.navi.pointer.invert_y",
         "Invert Y",
         "Flip vertical pointer movement: push the stick up to move the pointer down, and vice versa."
@@ -140,6 +145,11 @@ pub static CATALOG: &[Entry] = &[
         "gamepad.navi.pointer.scroll_source",
         "Source",
         "What drives scrolling: the left stick, the right stick, or the D-pad. The daemon ignores the other input."
+    ),
+    e!(
+        "gamepad.navi.pointer.scroll_invert_x",
+        "Invert X",
+        "Invert horizontal scrolling: push the stick left to scroll right, and vice versa."
     ),
     e!(
         "gamepad.navi.pointer.scroll_invert_y",
@@ -1305,6 +1315,7 @@ mod tests {
             ("gamepad.navi.pointer.curve", "Curve"),
             ("gamepad.navi.pointer.speed", "Speed"),
             ("gamepad.navi.pointer.max_step", "Max step"),
+            ("gamepad.navi.pointer.invert_x", "Invert X"),
             ("gamepad.navi.pointer.invert_y", "Invert Y"),
         ] {
             let entry = entry_for_path(path).expect(path);

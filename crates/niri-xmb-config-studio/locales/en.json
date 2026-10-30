@@ -214,6 +214,10 @@
       "description": "Use an analog stick to move the desktop pointer in navi mode.",
       "label": "Enabled"
     },
+    "gamepad.navi.pointer.invert_x": {
+      "description": "Flip horizontal pointer movement: push the stick left to move the pointer right, and vice versa.",
+      "label": "Invert X"
+    },
     "gamepad.navi.pointer.invert_y": {
       "description": "Flip vertical pointer movement: push the stick up to move the pointer down, and vice versa.",
       "label": "Invert Y"
@@ -249,6 +253,10 @@
     "gamepad.navi.pointer.scroll_enabled": {
       "description": "Enable scrolling via the analog scroll stick or scroll buttons in navi mode.",
       "label": "Scroll enabled"
+    },
+    "gamepad.navi.pointer.scroll_invert_x": {
+      "description": "Invert horizontal scrolling: push the stick left to scroll right, and vice versa.",
+      "label": "Invert X"
     },
     "gamepad.navi.pointer.scroll_invert_y": {
       "description": "Invert scroll direction: push the stick up to scroll down, and vice versa.",

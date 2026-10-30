@@ -58,11 +58,13 @@ pub(super) struct PointerRuntime {
     curve: f32,
     speed: f32,
     max_step: f32,
+    invert_x: bool,
     invert_y: bool,
     scroll_left: bool,
     scroll_deadzone: f32,
     scroll_curve: f32,
     scroll_speed: f32,
+    scroll_invert_x: bool,
     scroll_invert_y: bool,
     trigger_deadzone: f32,
     trigger_curve: f32,
@@ -111,11 +113,13 @@ impl NaviRuntime {
                 curve: pointer.curve,
                 speed: pointer.speed,
                 max_step: pointer.max_step,
+                invert_x: pointer.invert_x,
                 invert_y: pointer.invert_y,
                 scroll_left: pointer.scroll_stick == GamepadPointerStick::Left,
                 scroll_deadzone: pointer.scroll_deadzone,
                 scroll_curve: pointer.scroll_curve,
                 scroll_speed: pointer.scroll_speed,
+                scroll_invert_x: pointer.scroll_invert_x,
                 scroll_invert_y: pointer.scroll_invert_y,
                 trigger_deadzone: pointer.trigger_deadzone,
                 trigger_curve: pointer.trigger_curve,
@@ -241,6 +245,7 @@ pub(super) struct NaviTracker {
     first_speed_side: Option<SpeedSide>,
     last_tick: Instant,
     scroll_remainder: f32,
+    scroll_remainder_x: f32,
     pointer_accel: TriggerAccel,
     scroll_accel: TriggerAccel,
 }
@@ -265,6 +270,7 @@ impl NaviTracker {
             first_speed_side: None,
             last_tick: Instant::now(),
             scroll_remainder: 0.0,
+            scroll_remainder_x: 0.0,
             pointer_accel,
             scroll_accel,
         }
@@ -285,6 +291,7 @@ impl NaviTracker {
         self.axes.clear();
         self.last_tick = Instant::now();
         self.scroll_remainder = 0.0;
+        self.scroll_remainder_x = 0.0;
         self.pointer_accel.reset();
         self.scroll_accel.reset();
         self.last_speed_side = None;
@@ -482,6 +489,7 @@ impl NaviTracker {
         }
         Some(GamepadEvent::PointerScroll {
             steps: direction as f32,
+            horizontal: 0.0,
         })
     }
 
@@ -614,6 +622,9 @@ impl NaviTracker {
             x = (x + f32::from(button_x)).clamp(-1.0, 1.0);
             y = (y + f32::from(button_y)).clamp(-1.0, 1.0);
         }
+        if self.navi.pointer.invert_x {
+            x = -x;
+        }
         if self.navi.pointer.invert_y {
             y = -y;
         }
@@ -631,18 +642,24 @@ impl NaviTracker {
 
         if self.navi.pointer.scroll_enabled {
             let scroll_source = self.navi.pointer.scroll_source;
-            let mut scroll = if scroll_source == PointerSource::Dpad {
-                0.0
+            // The stick's Y axis scrolls vertically and its X axis
+            // horizontally, each through its own deadzone so a mostly
+            // vertical push does not drift sideways.
+            let (mut scroll_x, mut scroll) = if scroll_source == PointerSource::Dpad {
+                (0.0, 0.0)
             } else {
-                let (_scroll_x, scroll_y) = if self.navi.pointer.scroll_left {
+                let (scroll_x, scroll_y) = if self.navi.pointer.scroll_left {
                     self.stick(AbsoluteAxisCode::ABS_X, AbsoluteAxisCode::ABS_Y)
                 } else {
                     self.stick(AbsoluteAxisCode::ABS_RX, AbsoluteAxisCode::ABS_RY)
                 };
-                shape(
-                    apply_deadzone(scroll_y, self.navi.pointer.scroll_deadzone),
-                    self.navi.pointer.scroll_curve,
-                )
+                let axis = |value: f32| {
+                    shape(
+                        apply_deadzone(value, self.navi.pointer.scroll_deadzone),
+                        self.navi.pointer.scroll_curve,
+                    )
+                };
+                (axis(scroll_x), axis(scroll_y))
             };
             // Held digital scroll joins the same time-based path as the
             // stick. The press itself still credits one step in
@@ -658,19 +675,25 @@ impl NaviTracker {
                     .fold(0_i32, i32::saturating_add);
                 scroll = (scroll + digital as f32).clamp(-1.0, 1.0);
             }
+            if self.navi.pointer.scroll_invert_x {
+                scroll_x = -scroll_x;
+            }
             if self.navi.pointer.scroll_invert_y {
                 scroll = -scroll;
             }
             let scroll_multiplier =
                 self.scroll_accel
                     .step(lt, rt, trigger_deadzone, trigger_curve, dt);
-            self.scroll_remainder +=
-                scroll * self.navi.pointer.scroll_speed * scroll_multiplier * dt;
-            if self.scroll_remainder.abs() >= 0.01 {
+            let rate = self.navi.pointer.scroll_speed * scroll_multiplier * dt;
+            self.scroll_remainder += scroll * rate;
+            self.scroll_remainder_x += scroll_x * rate;
+            if self.scroll_remainder.abs() >= 0.01 || self.scroll_remainder_x.abs() >= 0.01 {
                 events.push(GamepadEvent::PointerScroll {
                     steps: self.scroll_remainder,
+                    horizontal: self.scroll_remainder_x,
                 });
                 self.scroll_remainder = 0.0;
+                self.scroll_remainder_x = 0.0;
             }
         }
         events
@@ -766,7 +789,7 @@ mod tests {
         events
             .iter()
             .filter_map(|event| match event {
-                GamepadEvent::PointerScroll { steps } => Some(*steps),
+                GamepadEvent::PointerScroll { steps, .. } => Some(*steps),
                 _ => None,
             })
             .sum()
@@ -1175,7 +1198,10 @@ mod tests {
         let mut tracker = tracker_with(PointerSource::Auto, PointerSource::Dpad);
         assert_eq!(
             tracker.update(&key(KeyCode::BTN_DPAD_DOWN, 1)),
-            vec![GamepadEvent::PointerScroll { steps: 1.0 }]
+            vec![GamepadEvent::PointerScroll {
+                steps: 1.0,
+                horizontal: 0.0
+            }]
         );
         assert!(tracker.update(&key(KeyCode::BTN_DPAD_DOWN, 0)).is_empty());
         tracker.last_tick = Instant::now() - Duration::from_millis(20);
@@ -1197,10 +1223,46 @@ mod tests {
         tracker.last_tick = Instant::now() - Duration::from_millis(60);
         assert_eq!(
             tracker.tick(),
-            vec![GamepadEvent::PointerScroll { steps: 0.02 }]
+            vec![GamepadEvent::PointerScroll {
+                steps: 0.02,
+                horizontal: 0.0
+            }]
         );
         tracker.last_tick = Instant::now() - Duration::from_millis(60);
         assert!(tracker.tick().is_empty());
+    }
+
+    #[test]
+    fn invert_x_flips_pointer_and_horizontal_scroll() {
+        let tick = |invert: bool| {
+            let mut config = GamepadConfig::default();
+            config.navi.pointer.source = PointerSource::Stick;
+            config.navi.pointer.scroll_source = PointerSource::Stick;
+            config.navi.pointer.invert_x = invert;
+            config.navi.pointer.scroll_invert_x = invert;
+            let mut tracker = navi_tracker_from(config);
+            tracker.update(&abs(AbsoluteAxisCode::ABS_X, 22938)); // pointer right
+            tracker.update(&abs(AbsoluteAxisCode::ABS_RX, 22938)); // scroll right
+            tracker.last_tick = Instant::now() - Duration::from_millis(60);
+            let events = tracker.tick();
+            let horizontal = events
+                .iter()
+                .find_map(|event| match event {
+                    GamepadEvent::PointerScroll { horizontal, .. } => Some(*horizontal),
+                    _ => None,
+                })
+                .expect("horizontal scroll");
+            (pointer_dx(&events), horizontal, scroll_steps(&events))
+        };
+        let (dx, horizontal, vertical) = tick(false);
+        assert!(dx > 0.1 && horizontal > 0.01, "{dx} {horizontal}");
+        assert!(
+            vertical.abs() < 1e-6,
+            "a sideways push must not scroll vertically"
+        );
+        let (inverted_dx, inverted_horizontal, _) = tick(true);
+        assert!((inverted_dx + dx).abs() < 1e-3);
+        assert!((inverted_horizontal + horizontal).abs() < 1e-3);
     }
 
     #[test]

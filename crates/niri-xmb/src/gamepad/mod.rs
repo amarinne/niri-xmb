@@ -47,8 +47,11 @@ pub enum GamepadEvent {
         button: u16,
         pressed: bool,
     },
+    /// Wheel steps: `steps` is vertical (positive scrolls down) and
+    /// `horizontal` is positive to the right.
     PointerScroll {
         steps: f32,
+        horizontal: f32,
     },
     Keyboard {
         code: u16,

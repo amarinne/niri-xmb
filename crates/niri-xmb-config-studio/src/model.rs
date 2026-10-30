@@ -887,8 +887,8 @@ pub(super) fn reset_consumer(model: &mut Value, consumer: Consumer) -> Vec<Strin
         .unwrap_or_default();
     let keys: &[&str] = match consumer {
         Consumer::Pointer => &[
-            "enabled", "source", "stick", "deadzone", "curve", "speed", "max_step", "invert_y",
-            "accel",
+            "enabled", "source", "stick", "deadzone", "curve", "speed", "max_step", "invert_x",
+            "invert_y", "accel",
         ],
         Consumer::Scroll => &[
             "scroll_enabled",
@@ -897,6 +897,7 @@ pub(super) fn reset_consumer(model: &mut Value, consumer: Consumer) -> Vec<Strin
             "scroll_deadzone",
             "scroll_curve",
             "scroll_speed",
+            "scroll_invert_x",
             "scroll_invert_y",
             "scroll_accel",
         ],

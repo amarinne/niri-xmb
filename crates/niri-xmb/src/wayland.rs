@@ -966,13 +966,21 @@ impl SurfaceManager {
     }
 
     /// Scroll the desktop pointer continuously.
-    pub fn pointer_scroll(&mut self, steps: f64) -> bool {
+    /// Scroll by `vertical` and `horizontal` wheel steps in one frame.
+    pub fn pointer_scroll(&mut self, vertical: f64, horizontal: f64) -> bool {
         let Some(pointer) = &self.state.virtual_pointer else {
             return false;
         };
         let time = self.virtual_pointer_time();
         pointer.axis_source(wl_pointer::AxisSource::Continuous);
-        pointer.axis(time, wl_pointer::Axis::VerticalScroll, steps);
+        for (axis, steps) in [
+            (wl_pointer::Axis::VerticalScroll, vertical),
+            (wl_pointer::Axis::HorizontalScroll, horizontal),
+        ] {
+            if steps != 0.0 {
+                pointer.axis(time, axis, steps);
+            }
+        }
         pointer.frame();
         self.queue.flush().is_ok()
     }

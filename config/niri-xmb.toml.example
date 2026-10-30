@@ -185,11 +185,15 @@ deadzone = 0.15
 curve = 1.6
 speed = 1200.0
 max_step = 48.0
+invert_x = false
 invert_y = false
 scroll_stick = "right"
 scroll_deadzone = 0.20
 scroll_curve = 1.0      # 0.05-5.0; 1.0 is linear and preserves legacy feel
 scroll_speed = 6.0
+# The scroll stick's X axis scrolls horizontally; Y scrolls vertically.
+scroll_invert_x = false
+scroll_invert_y = false
 trigger_threshold = 0.35  # layer hold_axes only
 trigger_deadzone = 0.08   # analog trigger speed curve
 trigger_curve = 1.35      # fallback when trigger_points is empty
