@@ -5,7 +5,7 @@ use super::hat::{HatAxis, HatMachine, NAVI, dpad_code, dpad_index, hat_axis, hat
 use crate::config::{
     GamepadConfig, GamepadMode, GamepadNaviConfig, GamepadPointerAccelConfig, GamepadPointerStick,
     GamepadTriggerPoint, NaviAction, PedalInput, PointerButton, PointerSource, SpeedSocd,
-    gamepad_axis_code, gamepad_button_code, parse_navi_action, pedal_input,
+    decel_factor, gamepad_axis_code, gamepad_button_code, parse_navi_action, pedal_input,
 };
 use anyhow::Result;
 use evdev::{AbsoluteAxisCode, EventType, InputEvent};
@@ -203,15 +203,7 @@ impl TriggerAccel {
         } else {
             let lt = shape_trigger(lt, deadzone, curve, &self.points);
             let rt = shape_trigger(rt, deadzone, curve, &self.points);
-            // A floor of exactly 0 is a full stop reached at full pull: the
-            // brake factor falls along the curve (`0^x` would cut to 0 at
-            // the deadzone instead).
-            let brake = if self.config.decel_floor == 0.0 {
-                1.0 - lt
-            } else {
-                self.config.decel_floor.powf(lt)
-            };
-            brake * self.config.boost_cap.powf(rt)
+            decel_factor(self.config.decel_floor, lt) * self.config.boost_cap.powf(rt)
         };
         if self.config.smoothing_secs <= 0.0 {
             self.multiplier = target;
@@ -1075,13 +1067,15 @@ mod tests {
     }
 
     #[test]
-    fn zero_floor_falls_along_the_curve_and_hits_zero_at_full_pull() {
+    fn zero_floor_follows_the_curve_toward_a_hundredth_and_stops_at_full_pull() {
         let mut accel = zero_floor_accel(0.0);
         // Inside the trigger deadzone the brake is not engaged.
         assert_eq!(accel.step(0.08, 0.0, 0.08, 1.0, 0.008), 1.0);
-        // Halfway through the pull range the brake factor is halfway to 0.
-        assert!((accel.step(0.54, 0.0, 0.08, 1.0, 0.008) - 0.5).abs() < 1e-5);
-        assert!(accel.step(0.9, 0.0, 0.08, 1.0, 0.008) > 0.0);
+        // Halfway through the pull range the factor is 0.01^0.5, as for any
+        // other floor.
+        assert!((accel.step(0.54, 0.0, 0.08, 1.0, 0.008) - 0.1).abs() < 1e-5);
+        // Just short of full pull it is still about 0.01, not 0.
+        assert!(accel.step(0.998, 0.0, 0.08, 1.0, 0.008) > 0.009);
         assert_eq!(accel.step(1.0, 1.0, 0.08, 1.0, 0.008), 0.0);
         // Gas alone keeps its boost.
         assert!((accel.step(0.0, 1.0, 0.08, 1.0, 0.008) - 2.5).abs() < 1e-5);

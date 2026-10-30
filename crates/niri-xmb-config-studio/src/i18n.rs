@@ -188,6 +188,16 @@ pub static CATALOG: &[Entry] = &[
         "Trigger response exponent when no custom points are set. 1.0 is linear; higher stays slower until a deeper pull."
     ),
     e!(
+        "gamepad.navi.pointer.scroll_trigger_deadzone",
+        "Pull deadzone",
+        "Initial analog-trigger travel ignored before LT/RT scroll-speed modulation starts, as a fraction (0–1) of full pull. Scroll's own; Sync copies the pointer's."
+    ),
+    e!(
+        "gamepad.navi.pointer.scroll_trigger_curve",
+        "Shape curve",
+        "Scroll's trigger response exponent when no custom points are set. 1.0 is linear; higher stays slower until a deeper pull."
+    ),
+    e!(
         "gamepad.navi.pointer.speed_socd",
         "Speed SOCD",
         "How simultaneous LT decel and RT accel resolve (SOCD): last/first pressed wins, both cancel, both multiply, or decel/accel wins. Affects speed only, not bindings or layers."
@@ -215,7 +225,7 @@ pub static CATALOG: &[Entry] = &[
     e!(
         "gamepad.navi.pointer.accel.decel_floor",
         "Full decel",
-        "Pointer speed multiplier at full LT decel. 0.30× means 30% of baseline speed; between 0 and 1. 0 is a full stop: the decel input slows the cursor along the curve and stops it completely at full pull."
+        "Pointer speed multiplier at full LT decel. 0.30× means 30% of baseline speed; between 0 and 1. 0 is a full stop: the decel input slows the cursor along the curve (toward 0.01×) and stops it completely at full pull."
     ),
     e!(
         "gamepad.navi.pointer.accel.boost_cap",
@@ -235,7 +245,7 @@ pub static CATALOG: &[Entry] = &[
     e!(
         "gamepad.navi.pointer.scroll_accel.decel_floor",
         "Full decel",
-        "Scroll speed multiplier at full LT decel. 0.35× means 35% of baseline speed; between 0 and 1. 0 is a full stop: the decel input slows scrolling along the curve and stops it completely at full pull."
+        "Scroll speed multiplier at full LT decel. 0.35× means 35% of baseline speed; between 0 and 1. 0 is a full stop: the decel input slows scrolling along the curve (toward 0.01×) and stops it completely at full pull."
     ),
     e!(
         "gamepad.navi.pointer.scroll_accel.boost_cap",

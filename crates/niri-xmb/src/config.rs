@@ -1448,12 +1448,28 @@ impl Default for GamepadModeConfig {
 #[serde(default)]
 pub struct GamepadPointerAccelConfig {
     pub enabled: bool,
-    /// Multiplier at full left trigger. 0.0 is a full stop at full pull.
+    /// Multiplier at full left trigger. 0.0 is a full stop at full pull; short
+    /// of it the factor follows the curve toward 0.01.
     pub decel_floor: f32,
     /// Multiplier at full right trigger.
     pub boost_cap: f32,
     /// Time constant for multiplier changes, in milliseconds.
     pub smoothing_ms: f32,
+}
+
+/// Decel factor at a shaped pull (0..=1): `floor^shape`. A floor of exactly 0
+/// follows the same curve with 0.01 standing in (`0^shape` would stop at the
+/// deadzone), and becomes a true 0 only at full pull.
+pub fn decel_factor(floor: f32, shape: f32) -> f32 {
+    const ZERO_FLOOR_STAND_IN: f32 = 0.01;
+    const FULL_PULL: f32 = 0.999;
+    if floor != 0.0 {
+        floor.powf(shape)
+    } else if shape >= FULL_PULL {
+        0.0
+    } else {
+        ZERO_FLOOR_STAND_IN.powf(shape)
+    }
 }
 
 impl Default for GamepadPointerAccelConfig {
