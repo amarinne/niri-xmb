@@ -13,6 +13,10 @@ const XBOX_ASPECT: f32 = 403.0 / 441.0;
 
 const DS4_ASPECT: f32 = 403.0 / 441.0;
 
+// The Switch body is painted from vector primitives in `artwork.rs`; an empty
+// image keeps the template independent of a raster asset.
+const SWITCH_IMAGE: &[u8] = &[];
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum HotspotShape {
     Circle,
@@ -93,7 +97,7 @@ const XBOX_HOTSPOTS: &[Hotspot] = &[
     },
     Hotspot {
         control: "L STICK",
-        code: None,
+        code: Some("BTN_THUMBL"),
         x: 0.2562,
         y: 0.3970,
         w: 0.1315,
@@ -103,7 +107,7 @@ const XBOX_HOTSPOTS: &[Hotspot] = &[
     },
     Hotspot {
         control: "R STICK",
-        code: None,
+        code: Some("BTN_THUMBR"),
         x: 0.6304,
         y: 0.5906,
         w: 0.1315,
@@ -218,6 +222,192 @@ const XBOX_HOTSPOTS: &[Hotspot] = &[
         y: 0.4020,
         w: 0.0726,
         h: 0.0726,
+        shape: HotspotShape::Circle,
+        label: false,
+    },
+];
+
+const SWITCH_HOTSPOTS: &[Hotspot] = &[
+    Hotspot {
+        control: "ZL",
+        code: Some("BTN_TL2"),
+        x: 0.2700,
+        y: 0.1150,
+        w: 0.1500,
+        h: 0.0650,
+        shape: HotspotShape::Rect { corner_radius: 7.0 },
+        label: false,
+    },
+    Hotspot {
+        control: "ZR",
+        code: Some("BTN_TR2"),
+        x: 0.7300,
+        y: 0.1150,
+        w: 0.1500,
+        h: 0.0650,
+        shape: HotspotShape::Rect { corner_radius: 7.0 },
+        label: false,
+    },
+    Hotspot {
+        control: "L",
+        code: Some("BTN_TL"),
+        x: 0.2600,
+        y: 0.1950,
+        w: 0.1350,
+        h: 0.0450,
+        shape: HotspotShape::Rect { corner_radius: 6.0 },
+        label: false,
+    },
+    Hotspot {
+        control: "R",
+        code: Some("BTN_TR"),
+        x: 0.7400,
+        y: 0.1950,
+        w: 0.1350,
+        h: 0.0450,
+        shape: HotspotShape::Rect { corner_radius: 6.0 },
+        label: false,
+    },
+    Hotspot {
+        control: "L STICK",
+        code: Some("BTN_THUMBL"),
+        x: 0.2900,
+        y: 0.3850,
+        w: 0.1250,
+        h: 0.1250,
+        shape: HotspotShape::Circle,
+        label: true,
+    },
+    Hotspot {
+        control: "R STICK",
+        code: Some("BTN_THUMBR"),
+        x: 0.7000,
+        y: 0.6350,
+        w: 0.1250,
+        h: 0.1250,
+        shape: HotspotShape::Circle,
+        label: true,
+    },
+    Hotspot {
+        control: "D-pad up",
+        code: Some("BTN_DPAD_UP"),
+        x: 0.3000,
+        y: 0.5950,
+        w: 0.0550,
+        h: 0.0500,
+        shape: HotspotShape::Rect { corner_radius: 3.0 },
+        label: false,
+    },
+    Hotspot {
+        control: "D-pad down",
+        code: Some("BTN_DPAD_DOWN"),
+        x: 0.3000,
+        y: 0.7050,
+        w: 0.0550,
+        h: 0.0500,
+        shape: HotspotShape::Rect { corner_radius: 3.0 },
+        label: false,
+    },
+    Hotspot {
+        control: "D-pad left",
+        code: Some("BTN_DPAD_LEFT"),
+        x: 0.2550,
+        y: 0.6500,
+        w: 0.0500,
+        h: 0.0550,
+        shape: HotspotShape::Rect { corner_radius: 3.0 },
+        label: false,
+    },
+    Hotspot {
+        control: "D-pad right",
+        code: Some("BTN_DPAD_RIGHT"),
+        x: 0.3450,
+        y: 0.6500,
+        w: 0.0500,
+        h: 0.0550,
+        shape: HotspotShape::Rect { corner_radius: 3.0 },
+        label: false,
+    },
+    // Switch controllers print X/Y/A/B by physical position. Linux evdev
+    // still reports BTN_NORTH/WEST/EAST/SOUTH for those positions, just as
+    // the Xbox template does, so the binding code remains device agnostic.
+    Hotspot {
+        control: "X",
+        code: Some("BTN_NORTH"),
+        x: 0.7000,
+        y: 0.2950,
+        w: 0.0600,
+        h: 0.0600,
+        shape: HotspotShape::Circle,
+        label: false,
+    },
+    Hotspot {
+        control: "Y",
+        code: Some("BTN_WEST"),
+        x: 0.6450,
+        y: 0.3500,
+        w: 0.0600,
+        h: 0.0600,
+        shape: HotspotShape::Circle,
+        label: false,
+    },
+    Hotspot {
+        control: "A",
+        code: Some("BTN_EAST"),
+        x: 0.7550,
+        y: 0.3500,
+        w: 0.0600,
+        h: 0.0600,
+        shape: HotspotShape::Circle,
+        label: false,
+    },
+    Hotspot {
+        control: "B",
+        code: Some("BTN_SOUTH"),
+        x: 0.7000,
+        y: 0.4050,
+        w: 0.0600,
+        h: 0.0600,
+        shape: HotspotShape::Circle,
+        label: false,
+    },
+    Hotspot {
+        control: "−",
+        code: Some("BTN_SELECT"),
+        x: 0.4050,
+        y: 0.3450,
+        w: 0.0450,
+        h: 0.0450,
+        shape: HotspotShape::Circle,
+        label: false,
+    },
+    Hotspot {
+        control: "+",
+        code: Some("BTN_START"),
+        x: 0.5950,
+        y: 0.3450,
+        w: 0.0450,
+        h: 0.0450,
+        shape: HotspotShape::Circle,
+        label: false,
+    },
+    Hotspot {
+        control: "HOME",
+        code: Some("BTN_MODE"),
+        x: 0.5500,
+        y: 0.4300,
+        w: 0.0500,
+        h: 0.0500,
+        shape: HotspotShape::Circle,
+        label: false,
+    },
+    Hotspot {
+        control: "CAPTURE",
+        code: None,
+        x: 0.4500,
+        y: 0.4300,
+        w: 0.0500,
+        h: 0.0500,
         shape: HotspotShape::Circle,
         label: false,
     },
@@ -410,6 +600,7 @@ const DS4_HOTSPOTS: &[Hotspot] = &[
 pub(crate) enum Template {
     Xbox,
     Ds4,
+    Switch,
 }
 
 impl Template {
@@ -417,6 +608,7 @@ impl Template {
         match self {
             Self::Xbox => "Xbox",
             Self::Ds4 => "DS4",
+            Self::Switch => "Switch",
         }
     }
 
@@ -424,6 +616,7 @@ impl Template {
         match self {
             Self::Xbox => XBOX_IMAGE,
             Self::Ds4 => DS4_IMAGE,
+            Self::Switch => SWITCH_IMAGE,
         }
     }
 
@@ -431,6 +624,7 @@ impl Template {
         match self {
             Self::Xbox => "controller-xbox",
             Self::Ds4 => "controller-ds4",
+            Self::Switch => "controller-switch",
         }
     }
 
@@ -438,6 +632,7 @@ impl Template {
         match self {
             Self::Xbox => XBOX_ASPECT,
             Self::Ds4 => DS4_ASPECT,
+            Self::Switch => 1.0,
         }
     }
 
@@ -445,6 +640,7 @@ impl Template {
         match self {
             Self::Xbox => XBOX_HOTSPOTS,
             Self::Ds4 => DS4_HOTSPOTS,
+            Self::Switch => SWITCH_HOTSPOTS,
         }
     }
 
@@ -456,6 +652,7 @@ impl Template {
         match self {
             Self::Xbox => "A",
             Self::Ds4 => "Cross",
+            Self::Switch => "B",
         }
     }
 
@@ -487,6 +684,28 @@ impl Template {
             (Self::Ds4, "GUIDE") => Some("PS"),
             (Self::Ds4, "L STICK") => Some("L3"),
             (Self::Ds4, "R STICK") => Some("R3"),
+            (Self::Xbox, "ZL") => Some("LT"),
+            (Self::Xbox, "ZR") => Some("RT"),
+            (Self::Xbox, "L") => Some("LB"),
+            (Self::Xbox, "R") => Some("RB"),
+            (Self::Xbox, "−") => Some("SELECT"),
+            (Self::Xbox, "+") => Some("START"),
+            (Self::Xbox, "HOME") => Some("GUIDE"),
+            (Self::Switch, "LT") => Some("ZL"),
+            (Self::Switch, "RT") => Some("ZR"),
+            (Self::Switch, "LB") => Some("L"),
+            (Self::Switch, "RB") => Some("R"),
+            (Self::Switch, "SELECT") => Some("−"),
+            (Self::Switch, "START") => Some("+"),
+            (Self::Switch, "GUIDE") => Some("HOME"),
+            (Self::Switch, "L3") => Some("L STICK"),
+            (Self::Switch, "R3") => Some("R STICK"),
+            (Self::Switch, "L STICK") => Some("L STICK"),
+            (Self::Switch, "R STICK") => Some("R STICK"),
+            (Self::Switch, "Cross") => Some("B"),
+            (Self::Switch, "Circle") => Some("A"),
+            (Self::Switch, "Square") => Some("Y"),
+            (Self::Switch, "Triangle") => Some("X"),
             (_, "D-PAD") => Some("D-pad up"),
             (_, "D-pad up" | "D-pad Up") => Some("D-pad up"),
             (_, "D-pad down" | "D-pad Down") => Some("D-pad down"),
@@ -516,8 +735,10 @@ pub(super) fn stick_control_for_template(template: Template, stick: &str) -> &'s
     match (stick, template) {
         ("left", Template::Ds4) => "L3",
         ("left", Template::Xbox) => "L STICK",
+        ("left", Template::Switch) => "L STICK",
         ("right", Template::Ds4) => "R3",
         ("right", Template::Xbox) => "R STICK",
+        ("right", Template::Switch) => "R STICK",
         _ => "L STICK",
     }
 }
@@ -684,13 +905,44 @@ mod tests {
     }
 
     #[test]
+    fn every_template_stick_click_hotspot_carries_linux_button_code() {
+        for template in [Template::Xbox, Template::Ds4, Template::Switch] {
+            let left = template
+                .hotspots()
+                .iter()
+                .find(|hotspot| matches!(hotspot.control, "L STICK" | "L3"))
+                .unwrap_or_else(|| panic!("missing left stick in {}", template.label()));
+            let right = template
+                .hotspots()
+                .iter()
+                .find(|hotspot| matches!(hotspot.control, "R STICK" | "R3"))
+                .unwrap_or_else(|| panic!("missing right stick in {}", template.label()));
+            assert_eq!(
+                left.code,
+                Some("BTN_THUMBL"),
+                "{} left stick",
+                template.label()
+            );
+            assert_eq!(
+                right.code,
+                Some("BTN_THUMBR"),
+                "{} right stick",
+                template.label()
+            );
+        }
+    }
+
+    #[test]
     fn template_switch_maps_equivalent_controls() {
         assert_eq!(Template::Xbox.default_control(), "A");
         assert_eq!(Template::Ds4.default_control(), "Cross");
+        assert_eq!(Template::Switch.default_control(), "B");
         assert_eq!(Template::Xbox.counterpart("L2"), Some("LT"));
         assert_eq!(Template::Xbox.counterpart("L3"), Some("L STICK"));
         assert_eq!(Template::Ds4.counterpart("A"), Some("Cross"));
         assert_eq!(Template::Ds4.counterpart("L STICK"), Some("L3"));
+        assert_eq!(Template::Switch.counterpart("LT"), Some("ZL"));
+        assert_eq!(Template::Switch.counterpart("Triangle"), Some("X"));
         assert_eq!(Template::Ds4.counterpart("D-pad up"), Some("D-pad up"));
         assert_eq!(Template::Xbox.counterpart("D-pad down"), Some("D-pad down"));
         assert_eq!(Template::Ds4.counterpart("D-pad left"), Some("D-pad left"));
@@ -732,10 +984,13 @@ mod tests {
 
         let xbox_hs = Template::Xbox.hotspots();
         let ds4_hs = Template::Ds4.hotspots();
+        let switch_hs = Template::Switch.hotspots();
         assert!(xbox_hs.iter().any(|h| h.control == "L STICK" && h.label));
         assert!(xbox_hs.iter().any(|h| h.control == "R STICK" && h.label));
         assert!(ds4_hs.iter().any(|h| h.control == "L3" && h.label));
         assert!(ds4_hs.iter().any(|h| h.control == "R3" && h.label));
+        assert!(switch_hs.iter().any(|h| h.control == "L STICK" && h.label));
+        assert!(switch_hs.iter().any(|h| h.control == "R STICK" && h.label));
 
         for template in [Template::Xbox, Template::Ds4] {
             let hotspots = template.hotspots();
