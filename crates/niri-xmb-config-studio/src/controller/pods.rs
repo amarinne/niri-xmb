@@ -9,7 +9,7 @@ use crate::model::{
     consumer_conflicts, consumer_source, cross_map_direction_binds, defaults, direction_binds,
     direction_replacements, get_path, reset_consumer as reset_consumer_model, set_json_path,
 };
-use crate::widgets::{conflict_banner, paint_invalid_border, source_selector};
+use crate::widgets::{conflict_banner, field_row_path, paint_invalid_border, source_selector};
 use crate::{
     ACCENT, BORDER, CARD, FIELD_BG, OK, SourcePrompt, StudioApp, TEXT, TEXT_DIM, TEXT_MUTED, WARN,
     draw_cursor_icon, draw_scroll_wheel_icon, tt,
@@ -382,27 +382,38 @@ impl StudioApp {
         }
     }
 
-    /// Switch between the stick response and the pedals. Returns the pedal
-    /// legend rect while the pedals are shown.
+    /// Switch between the stick response and the acceleration settings.
+    /// Returns the switcher rect while acceleration is shown, so a selected
+    /// trigger can link to it.
     fn response_panel(
         &mut self,
         ui: &mut Ui,
         view: &GamepadLiveView,
         synced: bool,
     ) -> Option<Rect> {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Response").size(12.5).strong());
-            ui.add_space(8.0);
-            ui.selectable_value(&mut self.analog_view, AnalogView::Stick, "Stick response");
-            ui.selectable_value(&mut self.analog_view, AnalogView::Pedals, "Pedals");
-        });
+        let switcher = ui
+            .horizontal(|ui| {
+                ui.label(RichText::new("Response").size(12.5).strong());
+                ui.add_space(8.0);
+                ui.selectable_value(&mut self.analog_view, AnalogView::Stick, "Stick response");
+                ui.selectable_value(
+                    &mut self.analog_view,
+                    AnalogView::Acceleration,
+                    "Acceleration",
+                );
+            })
+            .response
+            .rect;
         ui.add_space(6.0);
         match self.analog_view {
             AnalogView::Stick => {
                 self.stick_response(ui, view, synced);
                 None
             }
-            AnalogView::Pedals => Some(self.pedals_section(ui, view, synced)),
+            AnalogView::Acceleration => {
+                self.acceleration_section(ui, view, synced);
+                Some(switcher)
+            }
         }
     }
 
@@ -604,56 +615,21 @@ impl StudioApp {
         target
     }
 
-    /// Decel and accel pedals: shape presets, one graph per consumer (one when
-    /// synced) with its multipliers, then the trigger settings both share.
-    /// Returns the header rect so a selected trigger can link to it.
-    fn pedals_section(&mut self, ui: &mut Ui, view: &GamepadLiveView, synced: bool) -> Rect {
-        let selected_axis = match self.selected {
-            "LT" | "L2" => Some("ABS_Z"),
-            "RT" | "R2" => Some("ABS_RZ"),
-            _ => None,
-        };
-        // One row for the pedal pair: each gauge in its graph colour (the
-        // selected one in accent so the trigger link lands on a named
-        // target) with the input it reads, then how the two combine.
-        let header = ui
-            .horizontal_wrapped(|ui| {
-                for (key, accel, color, role) in [
-                    ("decel_axis", false, WARN, "Decel"),
-                    ("accel_axis", true, OK, "Accel"),
-                ] {
-                    let axis = self.trigger_axis(key);
-                    let (icon, _) = ui.allocate_exact_size(Vec2::new(20.0, 16.0), Sense::hover());
-                    draw_gauge_icon(ui.painter(), icon, color, accel);
-                    let text_color = if selected_axis == Some(axis.as_str()) {
-                        ACCENT
-                    } else {
-                        TEXT
-                    };
-                    ui.label(RichText::new(role).size(12.0).color(text_color));
-                    self.pedal_input_combo(ui, key);
-                    ui.add_space(10.0);
-                }
-                ui.label(RichText::new("SOCD").size(12.0));
-                self.compact_combo(
-                    ui,
-                    "gamepad.navi.pointer.speed_socd",
-                    &[
-                        "last",
-                        "first",
-                        "cancel",
-                        "multiply",
-                        "prio_decel",
-                        "prio_accel",
-                    ],
-                );
-            })
-            .response
-            .rect;
-        for path in ["decel_axis", "accel_axis", "speed_socd"] {
-            self.show_field_error(ui, &format!("gamepad.navi.pointer.{path}"));
+    /// Acceleration: shape presets, one graph per consumer (one when synced)
+    /// with its speed multipliers, then the trigger settings both share.
+    /// With Sync on, the multipliers, both inputs and SOCD form one cluster
+    /// beside the graph; otherwise the shared inputs sit in a card above the
+    /// per-consumer graphs.
+    fn acceleration_section(&mut self, ui: &mut Ui, view: &GamepadLiveView, synced: bool) {
+        if !synced {
+            consumer_frame(false).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                self.pedal_input_row(ui, "decel_axis");
+                self.pedal_input_row(ui, "accel_axis");
+                self.speed_socd_row(ui);
+            });
+            ui.add_space(4.0);
         }
-        ui.add_space(4.0);
         self.trigger_presets(ui);
         ui.add_space(4.0);
         let y_max = self.pedal_y_max();
@@ -669,7 +645,15 @@ impl StudioApp {
                 if column == 0 {
                     app.trigger_graph(ui, None, base, y_max, view);
                 } else {
-                    app.pedal_fields(ui, base, 0..4);
+                    consumer_frame(false).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        app.pedal_fields(ui, base, 0..1);
+                        app.pedal_input_row(ui, "decel_axis");
+                        app.pedal_fields(ui, base, 1..2);
+                        app.pedal_input_row(ui, "accel_axis");
+                        app.pedal_fields(ui, base, 2..4);
+                        app.speed_socd_row(ui);
+                    });
                 }
             });
         } else {
@@ -706,7 +690,6 @@ impl StudioApp {
             1.0,
             0.01,
         );
-        header
     }
 
     /// Decel or accel input picker. The two analog triggers come first, then
@@ -741,24 +724,38 @@ impl StudioApp {
         }
     }
 
-    /// Row-less dropdown over plain string options.
-    fn compact_combo(&mut self, ui: &mut Ui, path: &str, options: &[&str]) {
-        let current = get_path(&self.model, path)
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
-        let mut value = current.clone();
-        egui::ComboBox::from_id_salt(path)
-            .width(100.0)
-            .selected_text(&current)
-            .show_ui(ui, |ui| {
-                for option in options {
-                    ui.selectable_value(&mut value, (*option).to_string(), *option);
-                }
-            });
-        if value != current {
-            set_json_path(&mut self.model, path, Value::String(value));
-        }
+    /// One input row: the picker, then the gauge in the colour of its line
+    /// on the graph.
+    fn pedal_input_row(&mut self, ui: &mut Ui, key: &str) {
+        let path = format!("gamepad.navi.pointer.{key}");
+        let (label, color, accel) = if key == "decel_axis" {
+            ("Decel input", WARN, false)
+        } else {
+            ("Accel input", OK, true)
+        };
+        field_row_path(ui, Some(&path), label, |ui| {
+            self.pedal_input_combo(ui, key);
+            let (icon, _) = ui.allocate_exact_size(Vec2::new(20.0, 16.0), Sense::hover());
+            draw_gauge_icon(ui.painter(), icon, color, accel);
+            false
+        });
+        self.show_field_error(ui, &path);
+    }
+
+    fn speed_socd_row(&mut self, ui: &mut Ui) {
+        self.combo_field(
+            ui,
+            "gamepad.navi.pointer.speed_socd",
+            "Speed SOCD",
+            &[
+                "last",
+                "first",
+                "cancel",
+                "multiply",
+                "prio_decel",
+                "prio_accel",
+            ],
+        );
     }
 
     /// Enabled, Full decel, Full accel and Smoothing rows of one pedal block,
