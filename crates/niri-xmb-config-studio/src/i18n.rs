@@ -215,12 +215,7 @@ pub static CATALOG: &[Entry] = &[
     e!(
         "gamepad.navi.pointer.accel.decel_floor",
         "Full brake ×",
-        "Pointer speed multiplier at full LT brake. 0.30× means 30% of baseline speed; must be above 0 and at most 1. Not used while Full stop is on."
-    ),
-    e!(
-        "gamepad.navi.pointer.accel.decel_full_stop",
-        "Full stop",
-        "Replace Full brake × with a floor of exactly 0: the brake slows the cursor along the curve and stops it completely at full pull. Smoothing ms ramps changes. Needs an analog brake axis; a digital-only trigger keeps Full brake ×."
+        "Pointer speed multiplier at full LT brake. 0.30× means 30% of baseline speed; between 0 and 1. 0 is a full stop: the brake slows the cursor along the curve and stops it completely at full pull."
     ),
     e!(
         "gamepad.navi.pointer.accel.boost_cap",
@@ -240,12 +235,7 @@ pub static CATALOG: &[Entry] = &[
     e!(
         "gamepad.navi.pointer.scroll_accel.decel_floor",
         "Full brake ×",
-        "Scroll speed multiplier at full LT brake. 0.35× means 35% of baseline speed; must be above 0 and at most 1. Not used while Full stop is on."
-    ),
-    e!(
-        "gamepad.navi.pointer.scroll_accel.decel_full_stop",
-        "Full stop",
-        "Stop scrolling (multiplier 0) while the brake is pulled past the trigger deadzone, instead of slowing to Full brake ×. Smoothing ms ramps into and out of the stop. Needs an analog brake axis; a digital-only trigger keeps Full brake ×."
+        "Scroll speed multiplier at full LT brake. 0.35× means 35% of baseline speed; between 0 and 1. 0 is a full stop: the brake slows scrolling along the curve and stops it completely at full pull."
     ),
     e!(
         "gamepad.navi.pointer.scroll_accel.boost_cap",

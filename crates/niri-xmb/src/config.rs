@@ -1425,14 +1425,10 @@ impl Default for GamepadModeConfig {
 #[serde(default)]
 pub struct GamepadPointerAccelConfig {
     pub enabled: bool,
-    /// Multiplier at full left trigger.
+    /// Multiplier at full left trigger. 0.0 is a full stop at full pull.
     pub decel_floor: f32,
     /// Multiplier at full right trigger.
     pub boost_cap: f32,
-    /// Stop motion (multiplier 0) while an analog brake is pulled past the
-    /// trigger deadzone, instead of slowing to `decel_floor`. A digital-only
-    /// brake axis keeps the floor behaviour.
-    pub decel_full_stop: bool,
     /// Time constant for multiplier changes, in milliseconds.
     pub smoothing_ms: f32,
 }
@@ -1443,7 +1439,6 @@ impl Default for GamepadPointerAccelConfig {
             enabled: true,
             decel_floor: 0.30,
             boost_cap: 2.50,
-            decel_full_stop: false,
             smoothing_ms: 90.0,
         }
     }
@@ -1856,14 +1851,8 @@ impl GamepadNaviConfig {
             ("scroll_accel", &pointer.scroll_accel),
         ] {
             let label = format!("gamepad.navi.pointer.{name}");
-            // A full stop is `decel_full_stop`, not a 0.0 floor.
-            if !accel.decel_floor.is_finite()
-                || !(0.0..=1.0).contains(&accel.decel_floor)
-                || accel.decel_floor == 0.0
-            {
-                errors.push(format!(
-                    "{label}.decel_floor must be greater than 0.0 and at most 1.0"
-                ));
+            if !accel.decel_floor.is_finite() || !(0.0..=1.0).contains(&accel.decel_floor) {
+                errors.push(format!("{label}.decel_floor must be between 0.0 and 1.0"));
             }
             if !accel.boost_cap.is_finite() || !(1.0..=100.0).contains(&accel.boost_cap) {
                 errors.push(format!("{label}.boost_cap must be between 1.0 and 100.0"));
@@ -3297,8 +3286,8 @@ mod tests {
     }
 
     #[test]
-    fn gamepad_navi_rejects_zero_brake_floor() {
-        for floor in ["0.0", "-0.1"] {
+    fn gamepad_navi_rejects_out_of_range_brake_floor() {
+        for floor in ["-0.1", "1.1"] {
             let error = load_source(
                 &format!(
                     r#"
@@ -3314,7 +3303,7 @@ mod tests {
             .unwrap_err();
             assert!(
                 format!("{error:#}").contains(
-                    "gamepad.navi.pointer.scroll_accel.decel_floor must be greater than 0.0 and at most 1.0"
+                    "gamepad.navi.pointer.scroll_accel.decel_floor must be between 0.0 and 1.0"
                 ),
                 "{floor}: {error:#}"
             );
@@ -3322,15 +3311,14 @@ mod tests {
     }
 
     #[test]
-    fn gamepad_navi_accepts_full_stop_and_large_gas() {
+    fn gamepad_navi_accepts_zero_floor_and_large_gas() {
         let config = load_source(
             r#"
             [gamepad]
             enabled = true
             preset = "auto"
             [gamepad.navi.pointer.accel]
-            decel_floor = 1.0
-            decel_full_stop = true
+            decel_floor = 0.0
             boost_cap = 100.0
             [gamepad.navi.pointer.scroll_accel]
             decel_floor = 1.0
@@ -3338,14 +3326,10 @@ mod tests {
             "#,
             None,
         )
-        .expect("1.0 floor, full stop and 100.0 cap are valid");
+        .expect("0.0 and 1.0 floors and a 100.0 cap are valid");
         let pointer = &config.gamepad.navi.pointer;
-        assert_eq!(pointer.accel.decel_floor, 1.0);
-        assert!(pointer.accel.decel_full_stop);
-        assert!(
-            !pointer.scroll_accel.decel_full_stop,
-            "full stop defaults off"
-        );
+        assert_eq!(pointer.accel.decel_floor, 0.0);
+        assert_eq!(pointer.scroll_accel.decel_floor, 1.0);
         assert_eq!(pointer.scroll_accel.boost_cap, 100.0);
     }
 

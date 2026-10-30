@@ -45,14 +45,12 @@ impl SourceChoice {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ConsumerSections {
     source: bool,
-    stick: bool,
     tuning: bool,
 }
 
 fn consumer_sections(enabled: bool) -> ConsumerSections {
     ConsumerSections {
         source: enabled,
-        stick: enabled,
         tuning: enabled,
     }
 }
@@ -552,7 +550,7 @@ impl StudioApp {
                 let choice = self.source_choice(consumer);
                 ui.horizontal(|ui| {
                     let options = ["Left Stick", "Right Stick", "D-pad"];
-                    let hint = self.conflict_hint(consumer, &["C1", "C2", "C3"]);
+                    let hint = self.conflict_hint(consumer, &["C1", "C2", "C3", "C4"]);
                     let mut response = None;
                     Self::conflict_marked(ui, hint, |ui| {
                         response = source_selector(
@@ -574,19 +572,6 @@ impl StudioApp {
                     if let Some(index) = response {
                         self.choose_source(consumer, Self::source_choice_at(index));
                     }
-                });
-            }
-
-            // The stick is parked while the D-pad is the source.
-            if sections.stick && consumer_source(&self.model, consumer) != ConsumerSource::Dpad {
-                let stick_path = if is_pointer {
-                    "gamepad.navi.pointer.stick"
-                } else {
-                    "gamepad.navi.pointer.scroll_stick"
-                };
-                let hint = self.conflict_hint(consumer, &["C4"]);
-                Self::conflict_marked(ui, hint, |ui| {
-                    self.combo_field(ui, stick_path, "Stick", &["left", "right"]);
                 });
             }
 
@@ -729,33 +714,22 @@ impl StudioApp {
         header
     }
 
-    /// Enabled, Full stop + Full brake, Full gas and Smoothing rows of one
-    /// pedal block, limited to `rows`. The sliders cover the everyday range;
-    /// the typed value may go to the daemon limits (brake above 0 to 1, gas
-    /// 1–100). Full brake is greyed while Full stop replaces it.
+    /// Enabled, Full brake, Full gas and Smoothing rows of one pedal block,
+    /// limited to `rows`. The sliders cover the everyday range; the typed
+    /// value may go to the daemon limits (brake 0 to 1, gas 1–100). A brake of
+    /// 0 is a full stop at full pull.
     fn pedal_fields(&mut self, ui: &mut Ui, base: &str, rows: std::ops::Range<usize>) {
         for row in rows {
             match row {
                 0 => self.bool_field(ui, &format!("{base}.enabled"), "Enabled"),
-                1 => {
-                    let full_stop = format!("{base}.decel_full_stop");
-                    self.bool_field(ui, &full_stop, "Full stop");
-                    let stopped = get_path(&self.model, &full_stop)
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false);
-                    ui.add_enabled_ui(!stopped, |ui| {
-                        self.f32_field(
-                            ui,
-                            &format!("{base}.decel_floor"),
-                            "Full brake ×",
-                            0.01,
-                            1.0,
-                            0.01,
-                        );
-                    })
-                    .response
-                    .on_disabled_hover_text("Full stop is on: the brake falls to 0 at full pull.");
-                }
+                1 => self.f32_field(
+                    ui,
+                    &format!("{base}.decel_floor"),
+                    "Full brake ×",
+                    0.0,
+                    1.0,
+                    0.01,
+                ),
                 2 => self.f32_field(
                     ui,
                     &format!("{base}.boost_cap"),
@@ -883,19 +857,9 @@ impl StudioApp {
                             let enabled = get_path(&self.model, &format!("{accel}.enabled"))
                                 .and_then(Value::as_bool)
                                 .unwrap_or(true);
-                            let full_stop =
-                                get_path(&self.model, &format!("{accel}.decel_full_stop"))
-                                    .and_then(Value::as_bool)
-                                    .unwrap_or(false);
                             let net = if enabled {
-                                brake_multiplier(
-                                    read("decel_floor", 0.3),
-                                    full_stop,
-                                    view,
-                                    &decel_axis,
-                                    lt_shape,
-                                    deadzone,
-                                ) * read("boost_cap", 2.5).powf(rt_shape)
+                                brake_multiplier(read("decel_floor", 0.3), lt_shape)
+                                    * read("boost_cap", 2.5).powf(rt_shape)
                             } else {
                                 1.0
                             };
@@ -1106,7 +1070,7 @@ fn consumer_frame(active: bool) -> egui::Frame {
 
 /// Effective values of the fields Sync shares: deadzone, curve, then the
 /// pedal block (enabled, full brake, full gas, smoothing).
-fn shared_response(model: &Value, scroll: bool) -> [f64; 7] {
+fn shared_response(model: &Value, scroll: bool) -> [f64; 6] {
     let defaults = niri_xmb::config::GamepadPointerConfig::default();
     let (prefix, deadzone, curve, accel) = if scroll {
         (
@@ -1130,18 +1094,11 @@ fn shared_response(model: &Value, scroll: bool) -> [f64; 7] {
     )
     .and_then(Value::as_bool)
     .unwrap_or(accel.enabled);
-    let full_stop = get_path(
-        model,
-        &format!("gamepad.navi.pointer.{prefix}accel.decel_full_stop"),
-    )
-    .and_then(Value::as_bool)
-    .unwrap_or(accel.decel_full_stop);
     [
         number(format!("{prefix}deadzone"), deadzone),
         number(format!("{prefix}curve"), curve),
         f64::from(u8::from(enabled)),
         number(format!("{prefix}accel.decel_floor"), accel.decel_floor),
-        f64::from(u8::from(full_stop)),
         number(format!("{prefix}accel.boost_cap"), accel.boost_cap),
         number(format!("{prefix}accel.smoothing_ms"), accel.smoothing_ms),
     ]
@@ -1161,7 +1118,6 @@ pub(super) fn copy_pointer_response_to_scroll(model: &mut Value) {
         curve,
         enabled,
         decel_floor,
-        decel_full_stop,
         boost_cap,
         smoothing_ms,
     ] = shared_response(model, false);
@@ -1182,7 +1138,6 @@ pub(super) fn copy_pointer_response_to_scroll(model: &mut Value) {
         serde_json::json!({
             "enabled": enabled > 0.5,
             "decel_floor": decel_floor,
-            "decel_full_stop": decel_full_stop > 0.5,
             "boost_cap": boost_cap,
             "smoothing_ms": smoothing_ms,
         }),
@@ -1244,9 +1199,9 @@ mod tests {
     #[test]
     fn disabled_consumer_cards_show_only_their_header() {
         let hidden = consumer_sections(false);
-        assert!(!hidden.source && !hidden.stick && !hidden.tuning);
+        assert!(!hidden.source && !hidden.tuning);
         let shown = consumer_sections(true);
-        assert!(shown.source && shown.stick && shown.tuning);
+        assert!(shown.source && shown.tuning);
     }
 
     #[test]
@@ -1278,7 +1233,7 @@ mod tests {
         let mut model = serde_json::json!({"gamepad": {"navi": {"pointer": {
             "deadzone": 0.16, "curve": 2.45, "scroll_deadzone": 0.2, "scroll_curve": 1.0,
             "scroll_speed": 300.0,
-            "accel": {"enabled": true, "decel_floor": 0.1, "decel_full_stop": true, "boost_cap": 2.25, "smoothing_ms": 100.0},
+            "accel": {"enabled": true, "decel_floor": 0.0, "boost_cap": 2.25, "smoothing_ms": 100.0},
             "scroll_accel": {"enabled": false, "decel_floor": 0.5, "boost_cap": 1.5, "smoothing_ms": 0.0}
         }}}});
         assert!(!responses_match(&model));
@@ -1289,7 +1244,7 @@ mod tests {
         assert_eq!(pointer["scroll_curve"], 2.45);
         assert_eq!(pointer["scroll_accel"]["boost_cap"], 2.25);
         assert_eq!(pointer["scroll_accel"]["enabled"], true);
-        assert_eq!(pointer["scroll_accel"]["decel_full_stop"], true);
+        assert_eq!(pointer["scroll_accel"]["decel_floor"], 0.0);
         assert_eq!(pointer["scroll_speed"], 300.0, "speed stays per consumer");
     }
 
@@ -1322,6 +1277,5 @@ mod tests {
         let defaults = niri_xmb::config::GamepadPointerConfig::default();
         assert!((pointer.scroll_curve - defaults.curve).abs() < 1e-4);
         assert!((pointer.scroll_accel.boost_cap - defaults.accel.boost_cap).abs() < 1e-4);
-        assert!(!pointer.scroll_accel.decel_full_stop);
     }
 }
