@@ -282,6 +282,10 @@
       "description": "Initial analog-trigger travel ignored before LT/RT scroll-speed modulation starts, as a fraction (0–1) of full pull. Scroll's own; Sync copies the pointer's.",
       "label": "Pull deadzone"
     },
+    "gamepad.navi.pointer.scroll_trigger_full_pull": {
+      "description": "Scroll's trigger pull at or above this counts as fully pulled (100%), for triggers that cannot reach full travel. Must be above the pull deadzone and every shape point.",
+      "label": "Pull cap"
+    },
     "gamepad.navi.pointer.source": {
       "description": "What drives pointer motion: the left stick, the right stick, or the D-pad. The daemon ignores the other input.",
       "label": "Source"
@@ -305,6 +309,10 @@
     "gamepad.navi.pointer.trigger_deadzone": {
       "description": "Initial analog-trigger travel ignored before LT/RT speed modulation starts, as a fraction (0–1) of full pull.",
       "label": "Pull deadzone"
+    },
+    "gamepad.navi.pointer.trigger_full_pull": {
+      "description": "Trigger pull at or above this counts as fully pulled (100%), for triggers that cannot reach full travel. Must be above the pull deadzone and every shape point.",
+      "label": "Pull cap"
     },
     "gamepad.navi.pointer.trigger_threshold": {
       "description": "Analog axis pull (0–1) at which a layer hold_axes entry counts as held.",

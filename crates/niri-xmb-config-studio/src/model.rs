@@ -357,6 +357,10 @@ pub(crate) mod defaults {
         f64::from(GamepadPointerConfig::default().trigger_deadzone)
     }
 
+    pub(crate) fn trigger_full_pull() -> f64 {
+        f64::from(GamepadPointerConfig::default().trigger_full_pull)
+    }
+
     pub(crate) fn trigger_curve() -> f64 {
         f64::from(GamepadPointerConfig::default().trigger_curve)
     }
