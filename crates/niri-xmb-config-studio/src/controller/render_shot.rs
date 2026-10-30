@@ -9,13 +9,15 @@
 //! Optional variables: `SHOT_CONFIG` (default: the example config),
 //! `SHOT_W`/`SHOT_H` (window size, default 1440x920), `SHOT_PPP` (scale),
 //! `SHOT_TAB` (bindings | analog | pedals | diagnostics | device),
-//! `SHOT_SEL` (control id such as `L STICK` or `RT`), `SHOT_SYNC` (0 | 1).
+//! `SHOT_SEL` (control id such as `L STICK` or `RT`), `SHOT_TEMPLATE`
+//! (xbox | ds4 | switch), `SHOT_SECTION` (controller | popup),
+//! `SHOT_POPUP_TAB` (theme | panel | behavior | bars), and `SHOT_SYNC` (0 | 1).
 //! It never starts a window, so a running studio is left alone.
 
-use super::ControllerTab;
 use super::pods::copy_pointer_response_to_scroll;
-use crate::StudioApp;
+use super::{ControllerTab, Template};
 use crate::model::default_niri_xmb;
+use crate::{PopupTab, Section, StudioApp};
 use eframe::egui;
 use egui_kittest::Harness;
 use std::path::PathBuf;
@@ -45,6 +47,18 @@ fn render_studio_png() {
         .build_eframe(|cc| StudioApp::new(cc, config, niri_xmb));
     harness.step();
     let app = harness.state_mut();
+    app.section = match env_or("SHOT_SECTION", "controller").as_str() {
+        "popup" => Section::Popup,
+        _ => Section::Controller,
+    };
+    if app.section == Section::Popup {
+        app.popup_tab = match env_or("SHOT_POPUP_TAB", "theme").as_str() {
+            "panel" => PopupTab::PanelPlacements,
+            "behavior" => PopupTab::BehaviorPeekAnimation,
+            "bars" => PopupTab::Bars,
+            _ => PopupTab::Theme,
+        };
+    }
     app.controller_tab = match env_or("SHOT_TAB", "bindings").as_str() {
         "analog" => ControllerTab::Analog,
         "pedals" => ControllerTab::Pedals,
@@ -52,6 +66,14 @@ fn render_studio_png() {
         "device" => ControllerTab::Device,
         _ => ControllerTab::Bindings,
     };
+    app.template = match env_or("SHOT_TEMPLATE", "xbox").as_str() {
+        "ds4" => Template::Ds4,
+        "switch" => Template::Switch,
+        _ => Template::Xbox,
+    };
+    if std::env::var_os("SHOT_SEL").is_none() {
+        app.selected = app.template.default_control();
+    }
     if let Ok(selected) = std::env::var("SHOT_SEL") {
         app.selected = Box::leak(selected.into_boxed_str());
     }
