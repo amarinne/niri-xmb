@@ -69,6 +69,9 @@ pub(super) struct PointerRuntime {
     trigger_deadzone: f32,
     trigger_curve: f32,
     trigger_points: Vec<GamepadTriggerPoint>,
+    scroll_trigger_deadzone: f32,
+    scroll_trigger_curve: f32,
+    scroll_trigger_points: Vec<GamepadTriggerPoint>,
     decel_input: PedalInput,
     accel_input: PedalInput,
     speed_socd: SpeedSocd,
@@ -124,6 +127,9 @@ impl NaviRuntime {
                 trigger_deadzone: pointer.trigger_deadzone,
                 trigger_curve: pointer.trigger_curve,
                 trigger_points: pointer.trigger_points.clone(),
+                scroll_trigger_deadzone: pointer.scroll_trigger_deadzone,
+                scroll_trigger_curve: pointer.scroll_trigger_curve,
+                scroll_trigger_points: pointer.scroll_trigger_points.clone(),
                 decel_input: pedal_input(&pointer.decel_axis)?,
                 accel_input: pedal_input(&pointer.accel_axis)?,
                 speed_socd: pointer.speed_socd,
@@ -271,7 +277,7 @@ impl NaviTracker {
             TriggerAccel::new(navi.pointer.accel, navi.pointer.trigger_points.clone());
         let scroll_accel = TriggerAccel::new(
             navi.pointer.scroll_accel,
-            navi.pointer.trigger_points.clone(),
+            navi.pointer.scroll_trigger_points.clone(),
         );
         Self {
             navi,
@@ -730,9 +736,13 @@ impl NaviTracker {
             if self.navi.pointer.scroll_invert_y {
                 scroll = -scroll;
             }
-            let scroll_multiplier =
-                self.scroll_accel
-                    .step(lt, rt, trigger_deadzone, trigger_curve, dt);
+            let scroll_multiplier = self.scroll_accel.step(
+                lt,
+                rt,
+                self.navi.pointer.scroll_trigger_deadzone,
+                self.navi.pointer.scroll_trigger_curve,
+                dt,
+            );
             let rate = self.navi.pointer.scroll_speed * scroll_multiplier * dt;
             self.scroll_remainder += scroll * rate;
             self.scroll_remainder_x += scroll_x * rate;
@@ -1162,6 +1172,53 @@ mod tests {
             _ => panic!("expected slowed pointer motion: {slowed:?}"),
         };
         assert!(slowed_dx < base_dx);
+    }
+
+    #[test]
+    fn pointer_and_scroll_trigger_shapes_are_independent() {
+        let mut config = GamepadConfig::default();
+        config.navi.pointer.source = PointerSource::Dpad;
+        config.navi.pointer.scroll_source = PointerSource::Dpad;
+        config.navi.pointer.accel.smoothing_ms = 0.0;
+        config.navi.pointer.scroll_accel.smoothing_ms = 0.0;
+        config.navi.pointer.trigger_deadzone = 0.08;
+        config.navi.pointer.trigger_curve = 1.0;
+        config.navi.pointer.trigger_points = vec![GamepadTriggerPoint {
+            pull: 0.50,
+            output: 0.20,
+        }];
+        config.navi.pointer.scroll_trigger_deadzone = 0.40;
+        config.navi.pointer.scroll_trigger_curve = 2.0;
+        config.navi.pointer.scroll_trigger_points = vec![GamepadTriggerPoint {
+            pull: 0.70,
+            output: 0.90,
+        }];
+        config
+            .navi
+            .bindings
+            .insert("BTN_DPAD_UP".into(), "pointer.move-up".into());
+        config
+            .navi
+            .bindings
+            .insert("BTN_DPAD_DOWN".into(), "pointer.scroll-down".into());
+        let mut tracker = navi_tracker_from(config);
+
+        tracker.update(&abs(AbsoluteAxisCode::ABS_RZ, 153)); // The same 0.6 pull reaches both paths.
+        tracker.update(&key(KeyCode::BTN_DPAD_UP, 1));
+        tracker.update(&key(KeyCode::BTN_DPAD_DOWN, 1));
+        tracker.last_tick = Instant::now() - Duration::from_millis(20);
+        tracker.tick();
+
+        assert_ne!(
+            tracker.pointer_accel.multiplier,
+            tracker.scroll_accel.multiplier
+        );
+        assert!(
+            tracker.pointer_accel.multiplier < tracker.scroll_accel.multiplier,
+            "pointer {} vs scroll {}",
+            tracker.pointer_accel.multiplier,
+            tracker.scroll_accel.multiplier
+        );
     }
 
     #[test]
