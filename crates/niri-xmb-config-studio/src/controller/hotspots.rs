@@ -618,11 +618,9 @@ pub(super) fn control_name_for_code_and_template(template: Template, code: &str)
 pub(super) fn control_hint(template: Template, control: &str) -> Option<&'static str> {
     match control {
         "L STICK" | "R STICK" | "L3" | "R3" => {
-            Some("Pointer and scroll settings are under Pointer.")
+            Some("Pointer and scroll settings are in the Pointer & Scroll tab.")
         }
-        "LT" | "RT" | "L2" | "R2" => {
-            Some("Curves and pedals are under the Acceleration group and graphs.")
-        }
+        "LT" | "RT" | "L2" | "R2" => Some("Brake and gas settings are in the Pedals tab."),
         "D-PAD" | "D-pad up" | "D-pad down" | "D-pad left" | "D-pad right" | "D-pad Up"
         | "D-pad Down" | "D-pad Left" | "D-pad Right" => {
             Some("D-pad actions resolve through the active layer or XMB.")

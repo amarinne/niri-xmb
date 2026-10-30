@@ -272,6 +272,8 @@ pub(super) fn numeric_editor<T: NumericValue>(
         let slider = egui::Slider::new(&mut slider_value, spec.min..=spec.max)
             .step_by(spec.step)
             .show_value(false);
+        // A slider sizes itself from `slider_width`, not from `add_sized`.
+        ui.spacing_mut().slider_width = width;
         let slider_changed = ui
             .add_enabled_ui(parsed.is_some(), |ui| ui.add_sized([width, 20.0], slider))
             .inner
@@ -315,6 +317,7 @@ pub(super) fn numeric_slider<T: NumericValue>(
     let before = *value;
     ui.horizontal(|ui| {
         let width = numeric_slider_width(ui, spec.suffix);
+        ui.spacing_mut().slider_width = width;
         ui.add_sized(
             [width, 20.0],
             egui::Slider::new(&mut *value, spec.min..=spec.max)

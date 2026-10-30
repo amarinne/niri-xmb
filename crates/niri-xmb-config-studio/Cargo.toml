@@ -21,5 +21,6 @@ sha2 = "0.10"
 toml_edit = "0.22"
 
 [dev-dependencies]
+egui_kittest = { version = "=0.32.3", features = ["wgpu", "eframe"] }
 toml = "0.8"
 evdev = "0.13.2"

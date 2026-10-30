@@ -195,8 +195,8 @@
       "label": "Smoothing ms"
     },
     "gamepad.navi.pointer.accel_axis": {
-      "description": "Analog trigger axis that boosts pointer and scroll speed: ABS_Z (left trigger) or ABS_RZ (right trigger). Must differ from the decel input.",
-      "label": "Accel input"
+      "description": "Analog trigger axis that boosts pointer and scroll speed: ABS_Z (left trigger) or ABS_RZ (right trigger). Must differ from the brake input.",
+      "label": "Gas input"
     },
     "gamepad.navi.pointer.curve": {
       "description": "Pointer response exponent applied after the deadzone. 1.0 is linear; higher keeps small tilts slower for precision and reaches full speed only near full tilt; lower reacts faster early.",
@@ -207,8 +207,8 @@
       "label": "Deadzone"
     },
     "gamepad.navi.pointer.decel_axis": {
-      "description": "Analog trigger axis that brakes pointer and scroll speed: ABS_Z (left trigger) or ABS_RZ (right trigger). Must differ from the accel input.",
-      "label": "Decel input"
+      "description": "Analog trigger axis that brakes pointer and scroll speed: ABS_Z (left trigger) or ABS_RZ (right trigger). Must differ from the gas input.",
+      "label": "Brake input"
     },
     "gamepad.navi.pointer.enabled": {
       "description": "Use an analog stick to move the desktop pointer in navi mode.",

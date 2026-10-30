@@ -165,7 +165,7 @@ impl StudioApp {
         &mut self,
         ui: &mut Ui,
         live: &GamepadLiveView,
-    ) -> (Option<Rect>, [Option<Rect>; 2]) {
+    ) -> Option<Rect> {
         let template = self.template;
         let width = ui.available_width().min(560.0);
         let height = (width * 0.72).clamp(220.0, 340.0);
@@ -199,7 +199,6 @@ impl StudioApp {
             );
         }
         let mut selected_rect = None;
-        let mut trigger_rects = [None, None];
         for hotspot in template.hotspots() {
             let center = Pos2::new(
                 rect.min.x + hotspot.x * rect.width(),
@@ -209,11 +208,6 @@ impl StudioApp {
                 center,
                 Vec2::new(hotspot.w * rect.width(), hotspot.h * rect.width()),
             );
-            match hotspot.control {
-                "LT" | "L2" => trigger_rects[0] = Some(hit),
-                "RT" | "R2" => trigger_rects[1] = Some(hit),
-                _ => {}
-            }
             let interact_rect = if hotspot.label {
                 let well_radius = rect.height() * (37.5 / 403.0);
                 hit.union(Rect::from_min_max(
@@ -472,7 +466,7 @@ impl StudioApp {
                 self.selected = hotspot.control;
             }
         }
-        (selected_rect, trigger_rects)
+        selected_rect
     }
 
     pub(super) fn hotspot_pressed(&self, hotspot: &Hotspot, live: &GamepadLiveView) -> bool {
