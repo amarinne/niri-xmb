@@ -688,11 +688,7 @@ impl StudioApp {
             && let Some(position) = lt_response.interact_pointer_pos()
         {
             let value = to_multiplier(position.y).clamp(0.01, 1.0);
-            set_json_path(
-                &mut self.model,
-                &format!("{accel_path}.decel_floor"),
-                json!(value),
-            );
+            self.set_response_value(&format!("{accel_path}.decel_floor"), json!(value));
         }
         let rt_response = ui.interact(
             Rect::from_center_size(rt_pos, Vec2::splat(16.0)),
@@ -703,11 +699,7 @@ impl StudioApp {
             && let Some(position) = rt_response.interact_pointer_pos()
         {
             let value = to_multiplier(position.y).clamp(1.0, 10.0);
-            set_json_path(
-                &mut self.model,
-                &format!("{accel_path}.boost_cap"),
-                json!(value),
-            );
+            self.set_response_value(&format!("{accel_path}.boost_cap"), json!(value));
         }
         let dz_response = ui.interact(
             Rect::from_center_size(dz_pos, Vec2::new(16.0, 20.0)),
@@ -723,11 +715,7 @@ impl StudioApp {
                 .unwrap_or(0.9)
                 .min(0.9);
             let value = ((position.x - plot.min.x) / plot.width()).clamp(0.0, max_deadzone);
-            set_json_path(
-                &mut self.model,
-                &format!("{pointer}.trigger_deadzone"),
-                json!(value),
-            );
+            self.set_response_value(&format!("{pointer}.trigger_deadzone"), json!(value));
         }
         if boost_cap > 1.01 {
             let shape_response = ui.interact(
@@ -741,11 +729,7 @@ impl StudioApp {
                 let multiplier = to_multiplier(position.y).clamp(1.001, boost_cap - 0.001);
                 let shaped = (multiplier.ln() / boost_cap.ln()).clamp(0.001, 0.999);
                 let value = (shaped.ln() / 0.5_f32.ln()).clamp(0.05, 5.0);
-                set_json_path(
-                    &mut self.model,
-                    &format!("{pointer}.trigger_curve"),
-                    json!(value),
-                );
+                self.set_response_value(&format!("{pointer}.trigger_curve"), json!(value));
             }
             paint_handle(
                 &painter,

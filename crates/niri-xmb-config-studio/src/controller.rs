@@ -55,12 +55,14 @@ impl StudioApp {
         if width >= 960.0 {
             let stage_width = (width * 0.44).clamp(420.0, 560.0);
             let mut hotspot = None;
+            let mut trigger_hotspots = [None, None];
             let mut row = None;
+            let mut pedals = None;
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
                     ui.set_width(stage_width);
                     card(ui, |ui| {
-                        hotspot = self.controller_stage(ui, &live, &view);
+                        (hotspot, trigger_hotspots) = self.controller_stage(ui, &live, &view);
                     });
                     card(ui, |ui| {
                         self.analog_response_panel(ui, &view);
@@ -70,7 +72,7 @@ impl StudioApp {
                 ui.vertical(|ui| {
                     ui.set_width(ui.available_width());
                     card(ui, |ui| {
-                        row = self.controller_tabs_panel(ui, &live, &view);
+                        (row, pedals) = self.controller_tabs_panel(ui, &live, &view);
                     });
                 });
             });
@@ -79,11 +81,20 @@ impl StudioApp {
             {
                 paint_binding_link(ui, from, to);
             }
+            if self.controller_tab == ControllerTab::Bindings
+                && let Some(to) = pedals
+            {
+                for from in trigger_hotspots.into_iter().flatten() {
+                    paint_binding_link(ui, from, to);
+                }
+            }
         } else {
             let mut hotspot = None;
+            let mut trigger_hotspots = [None, None];
             let mut row = None;
+            let mut pedals = None;
             card(ui, |ui| {
-                hotspot = self.controller_stage(ui, &live, &view);
+                (hotspot, trigger_hotspots) = self.controller_stage(ui, &live, &view);
             });
             ui.add_space(4.0);
             card(ui, |ui| {
@@ -91,12 +102,19 @@ impl StudioApp {
             });
             ui.add_space(4.0);
             card(ui, |ui| {
-                row = self.controller_tabs_panel(ui, &live, &view);
+                (row, pedals) = self.controller_tabs_panel(ui, &live, &view);
             });
             if let (Some(from), Some(to)) = (hotspot, row)
                 && self.controller_tab == ControllerTab::Bindings
             {
                 paint_binding_link(ui, from, to);
+            }
+            if self.controller_tab == ControllerTab::Bindings
+                && let Some(to) = pedals
+            {
+                for from in trigger_hotspots.into_iter().flatten() {
+                    paint_binding_link(ui, from, to);
+                }
             }
         }
     }
@@ -109,17 +127,17 @@ impl StudioApp {
         ui: &mut Ui,
         live: &LiveState,
         view: &GamepadLiveView,
-    ) -> Option<Rect> {
+    ) -> (Option<Rect>, [Option<Rect>; 2]) {
         self.controller_stage_header(ui, live, view);
         ui.add_space(8.0);
-        let hotspot = self.controller_map_body(ui, view);
+        let (hotspot, trigger_hotspots) = self.controller_map_body(ui, view);
         ui.add_space(6.0);
         self.controller_paddles_strip(ui, view);
         ui.add_space(8.0);
         ui.separator();
         ui.add_space(6.0);
         self.inspector_body(ui);
-        hotspot
+        (hotspot, trigger_hotspots)
     }
 
     /// Header on the persistent controller stage: connection indicator, device name,
@@ -205,7 +223,7 @@ impl StudioApp {
         ui: &mut Ui,
         live: &LiveState,
         view: &GamepadLiveView,
-    ) -> Option<Rect> {
+    ) -> (Option<Rect>, Option<Rect>) {
         let mut row = None;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
@@ -223,11 +241,12 @@ impl StudioApp {
 
         match self.controller_tab {
             ControllerTab::Bindings => {
-                let control_rect = self.merged_consumer_controls(ui);
+                let (control_rect, pedals) = self.merged_consumer_controls(ui);
                 ui.add_space(8.0);
                 ui.separator();
                 ui.add_space(6.0);
                 row = control_rect.or(self.merged_bindings(ui));
+                return (row, pedals);
             }
             ControllerTab::Diagnostics => {
                 self.gamepad_diagnostics_body(ui, live, view);
@@ -236,7 +255,7 @@ impl StudioApp {
                 self.device_fields(ui);
             }
         }
-        row
+        (row, None)
     }
 
     fn is_left_stick_selected(&self) -> bool {
