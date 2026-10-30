@@ -1536,6 +1536,13 @@ pub struct GamepadPointerConfig {
     /// Optional bounded piecewise-linear response points. Empty uses
     /// `trigger_curve` exactly as before.
     pub trigger_points: Vec<GamepadTriggerPoint>,
+    /// Deadzone for analog trigger scroll-speed modulation.
+    pub scroll_trigger_deadzone: f32,
+    /// Response exponent for trigger scroll-speed modulation.
+    pub scroll_trigger_curve: f32,
+    /// Optional bounded piecewise-linear response points for scroll speed.
+    /// Empty uses `scroll_trigger_curve` exactly as before.
+    pub scroll_trigger_points: Vec<GamepadTriggerPoint>,
     /// Input that decelerates (brakes) pointer and scroll speed: an analog
     /// trigger axis (`ABS_Z`, the default, or `ABS_RZ`) or any button, which
     /// acts as a binary 0/1 pedal.
@@ -1578,6 +1585,9 @@ impl Default for GamepadPointerConfig {
             trigger_deadzone: 0.08,
             trigger_curve: 1.35,
             trigger_points: Vec::new(),
+            scroll_trigger_deadzone: 0.08,
+            scroll_trigger_curve: 1.35,
+            scroll_trigger_points: Vec::new(),
             decel_axis: default_decel_axis(),
             accel_axis: default_accel_axis(),
             speed_socd: SpeedSocd::Multiply,
@@ -1814,62 +1824,32 @@ impl GamepadNaviConfig {
                 ));
             }
         }
-        if !(0.0..=0.9).contains(&pointer.trigger_deadzone) {
-            errors.push(
-                "gamepad.navi.pointer.trigger_deadzone must be between 0.0 and 0.9".to_string(),
-            );
-        }
         for (name, value) in [
             ("curve", pointer.curve),
             ("speed", pointer.speed),
             ("max_step", pointer.max_step),
             ("scroll_speed", pointer.scroll_speed),
-            ("trigger_curve", pointer.trigger_curve),
         ] {
             if !value.is_finite() || value < 0.0 || (name == "curve" && value == 0.0) {
                 errors.push(format!("gamepad.navi.pointer.{name} is invalid"));
             }
         }
-        if !(0.05..=5.0).contains(&pointer.trigger_curve) {
-            errors.push(
-                "gamepad.navi.pointer.trigger_curve must be between 0.05 and 5.0".to_string(),
-            );
-        }
         if !pointer.scroll_curve.is_finite() || !(0.05..=5.0).contains(&pointer.scroll_curve) {
             errors
                 .push("gamepad.navi.pointer.scroll_curve must be between 0.05 and 5.0".to_string());
         }
-        if pointer.trigger_points.len() > 5 {
-            errors.push(
-                "gamepad.navi.pointer.trigger_points supports at most 5 interior points"
-                    .to_string(),
-            );
-        }
-        let mut previous_pull = pointer.trigger_deadzone;
-        let mut previous_output = 0.0_f32;
-        for (index, point) in pointer.trigger_points.iter().enumerate() {
-            let label = format!("gamepad.navi.pointer.trigger_points[{index}]");
-            if !point.pull.is_finite() || !point.output.is_finite() {
-                errors.push(format!("{label} must be finite"));
-            }
-            if point.pull <= pointer.trigger_deadzone || point.pull >= 1.0 {
-                errors.push(format!(
-                    "{label}.pull must be greater than trigger_deadzone and less than 1.0"
-                ));
-            }
-            if point.pull - previous_pull < 0.10 {
-                errors.push(format!(
-                    "{label}.pull must be at least 0.10 after the previous point"
-                ));
-            }
-            if !(0.0..=1.0).contains(&point.output) || point.output < previous_output {
-                errors.push(format!(
-                    "{label}.output must be non-decreasing and between 0.0 and 1.0"
-                ));
-            }
-            previous_pull = point.pull;
-            previous_output = point.output;
-        }
+        errors.extend(validate_trigger_shape(
+            pointer.trigger_deadzone,
+            pointer.trigger_curve,
+            &pointer.trigger_points,
+            "gamepad.navi.pointer.trigger",
+        ));
+        errors.extend(validate_trigger_shape(
+            pointer.scroll_trigger_deadzone,
+            pointer.scroll_trigger_curve,
+            &pointer.scroll_trigger_points,
+            "gamepad.navi.pointer.scroll_trigger",
+        ));
         for (name, accel) in [
             ("accel", &pointer.accel),
             ("scroll_accel", &pointer.scroll_accel),
@@ -1953,6 +1933,56 @@ impl GamepadNaviConfig {
         }
         errors
     }
+}
+
+fn validate_trigger_shape(
+    deadzone: f32,
+    curve: f32,
+    points: &[GamepadTriggerPoint],
+    label: &str,
+) -> Vec<String> {
+    let mut errors = Vec::new();
+    let deadzone_key = format!("{label}_deadzone");
+    let curve_key = format!("{label}_curve");
+    let points_key = format!("{label}_points");
+    if !(0.0..=0.9).contains(&deadzone) {
+        errors.push(format!("{deadzone_key} must be between 0.0 and 0.9"));
+    }
+    if !curve.is_finite() || curve < 0.0 {
+        errors.push(format!("{curve_key} is invalid"));
+    }
+    if !(0.05..=5.0).contains(&curve) {
+        errors.push(format!("{curve_key} must be between 0.05 and 5.0"));
+    }
+    if points.len() > 5 {
+        errors.push(format!("{points_key} supports at most 5 interior points"));
+    }
+    let mut previous_pull = deadzone;
+    let mut previous_output = 0.0_f32;
+    for (index, point) in points.iter().enumerate() {
+        let point_key = format!("{points_key}[{index}]");
+        if !point.pull.is_finite() || !point.output.is_finite() {
+            errors.push(format!("{point_key} must be finite"));
+        }
+        if point.pull <= deadzone || point.pull >= 1.0 {
+            errors.push(format!(
+                "{point_key}.pull must be greater than {deadzone_key} and less than 1.0"
+            ));
+        }
+        if point.pull - previous_pull < 0.10 {
+            errors.push(format!(
+                "{point_key}.pull must be at least 0.10 after the previous point"
+            ));
+        }
+        if !(0.0..=1.0).contains(&point.output) || point.output < previous_output {
+            errors.push(format!(
+                "{point_key}.output must be non-decreasing and between 0.0 and 1.0"
+            ));
+        }
+        previous_pull = point.pull;
+        previous_output = point.output;
+    }
+    errors
 }
 
 fn validate_navi_bindings(bindings: &BTreeMap<String, String>, label: &str) -> Result<()> {
@@ -3180,6 +3210,119 @@ mod tests {
             )
             .unwrap_err();
             assert!(format!("{error:#}").contains("trigger_points"), "{error:#}");
+        }
+    }
+
+    #[test]
+    fn gamepad_trigger_shape_defaults_match_and_scroll_shape_validates() {
+        let pointer = GamepadPointerConfig::default();
+        assert_eq!(pointer.scroll_trigger_deadzone, pointer.trigger_deadzone);
+        assert_eq!(pointer.scroll_trigger_curve, pointer.trigger_curve);
+        assert_eq!(pointer.scroll_trigger_points, pointer.trigger_points);
+
+        for (deadzone, curve) in [(0.0, 0.05), (0.9, 5.0)] {
+            let config = load_source(
+                &format!(
+                    r#"
+                    [gamepad]
+                    enabled = true
+                    preset = "auto"
+                    [gamepad.navi.pointer]
+                    scroll_trigger_deadzone = {deadzone}
+                    scroll_trigger_curve = {curve}
+                    "#
+                ),
+                None,
+            )
+            .unwrap();
+            assert_eq!(
+                config.gamepad.navi.pointer.scroll_trigger_deadzone,
+                deadzone
+            );
+            assert_eq!(config.gamepad.navi.pointer.scroll_trigger_curve, curve);
+        }
+
+        for (field, value) in [
+            ("scroll_trigger_deadzone", "-0.01"),
+            ("scroll_trigger_deadzone", "0.91"),
+            ("scroll_trigger_curve", "0.04"),
+            ("scroll_trigger_curve", "5.01"),
+        ] {
+            let error = load_source(
+                &format!(
+                    r#"
+                    [gamepad]
+                    enabled = true
+                    preset = "auto"
+                    [gamepad.navi.pointer]
+                    {field} = {value}
+                    "#
+                ),
+                None,
+            )
+            .unwrap_err();
+            assert!(
+                format!("{error:#}").contains(&format!("gamepad.navi.pointer.{field}")),
+                "{field}={value}: {error:#}"
+            );
+        }
+
+        for field in ["trigger_points", "scroll_trigger_points"] {
+            for points in [
+                r#"[{ pull = 0.25, output = 0.40 }, { pull = 0.50, output = 0.20 }]"#,
+                r#"[{ pull = 0.05, output = 0.10 }]"#,
+                r#"[{ pull = 0.20, output = 0.10 }, { pull = 0.29, output = 0.20 }]"#,
+            ] {
+                let error = load_source(
+                    &format!(
+                        r#"
+                        [gamepad]
+                        enabled = true
+                        preset = "auto"
+                        [gamepad.navi.pointer]
+                        trigger_deadzone = 0.08
+                        scroll_trigger_deadzone = 0.08
+                        {field} = {points}
+                        "#
+                    ),
+                    None,
+                )
+                .unwrap_err();
+                assert!(
+                    format!("{error:#}").contains(&format!("gamepad.navi.pointer.{field}")),
+                    "{field}={points}: {error:#}"
+                );
+            }
+        }
+
+        for field in ["trigger_points", "scroll_trigger_points"] {
+            let error = load_source(
+                &format!(
+                    r#"
+                    [gamepad]
+                    enabled = true
+                    preset = "auto"
+                    [gamepad.navi.pointer]
+                    trigger_deadzone = 0.08
+                    scroll_trigger_deadzone = 0.08
+                    {field} = [
+                      {{ pull = 0.20, output = 0.10 }},
+                      {{ pull = 0.30, output = 0.20 }},
+                      {{ pull = 0.40, output = 0.30 }},
+                      {{ pull = 0.50, output = 0.40 }},
+                      {{ pull = 0.60, output = 0.50 }},
+                      {{ pull = 0.70, output = 0.60 }},
+                    ]
+                    "#
+                ),
+                None,
+            )
+            .unwrap_err();
+            assert!(
+                format!("{error:#}")
+                    .contains(&format!("gamepad.navi.pointer.{field} supports at most 5")),
+                "{field}: {error:#}"
+            );
         }
     }
 
