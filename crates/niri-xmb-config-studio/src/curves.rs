@@ -548,7 +548,7 @@ impl StudioApp {
             .map(|index| {
                 let pull = index as f32 / 64.0;
                 let shape = trigger_shape(pull, deadzone, curve, &points);
-                to_pos(pull, brake_multiplier(decel_floor, shape))
+                to_pos(pull, decel_multiplier(decel_floor, shape))
             })
             .collect::<Vec<_>>();
         let rt_points = (0..=64)
@@ -569,7 +569,7 @@ impl StudioApp {
             for (axis, multiplier, color) in [
                 (
                     decel_axis.as_str(),
-                    brake_multiplier(
+                    decel_multiplier(
                         decel_floor,
                         trigger_shape(pedal_pull(view, &decel_axis), deadzone, curve, &points),
                     ),
@@ -658,7 +658,9 @@ impl StudioApp {
                 json!(value),
             );
         }
-        if boost_cap > 1.01 {
+        // Shape points replace the power curve, so its handle only exists
+        // while there are none.
+        if boost_cap > 1.01 && points.is_empty() {
             let shape_response = ui.interact(
                 Rect::from_center_size(shape_pos, Vec2::splat(16.0)),
                 ui.id().with((accel_path, "curve")),
@@ -719,13 +721,13 @@ impl StudioApp {
             lt_response
                 .clone()
                 .on_hover_cursor(egui::CursorIcon::ResizeVertical)
-                .on_hover_text(format!("Full {decel_label} brake speed multiplier"));
+                .on_hover_text(format!("Full {decel_label} decel speed multiplier"));
         }
         if rt_response.hovered() {
             rt_response
                 .clone()
                 .on_hover_cursor(egui::CursorIcon::ResizeVertical)
-                .on_hover_text(format!("Full {accel_label} gas speed multiplier"));
+                .on_hover_text(format!("Full {accel_label} accel speed multiplier"));
         }
         if dz_response.hovered() {
             dz_response
@@ -909,10 +911,10 @@ pub(crate) struct CurvePoint {
     pub(crate) output: f32,
 }
 
-/// Brake multiplier as the daemon computes it: `floor^shape`, or `1 - shape`
+/// Decel multiplier as the daemon computes it: `floor^shape`, or `1 - shape`
 /// for a floor of exactly 0 (a full stop that lands at full pull; `0^shape`
 /// would cut to 0 at the deadzone).
-pub(crate) fn brake_multiplier(floor: f32, shape: f32) -> f32 {
+pub(crate) fn decel_multiplier(floor: f32, shape: f32) -> f32 {
     if floor == 0.0 {
         1.0 - shape
     } else {
@@ -1012,11 +1014,11 @@ mod tests {
     }
 
     #[test]
-    fn brake_multiplier_reaches_zero_only_at_full_pull_for_a_zero_floor() {
-        assert_eq!(brake_multiplier(0.0, 0.0), 1.0);
-        assert!((brake_multiplier(0.0, 0.25) - 0.75).abs() < 1e-6);
-        assert_eq!(brake_multiplier(0.0, 1.0), 0.0);
-        assert!((brake_multiplier(0.3, 0.5) - 0.3_f32.sqrt()).abs() < 1e-6);
+    fn decel_multiplier_reaches_zero_only_at_full_pull_for_a_zero_floor() {
+        assert_eq!(decel_multiplier(0.0, 0.0), 1.0);
+        assert!((decel_multiplier(0.0, 0.25) - 0.75).abs() < 1e-6);
+        assert_eq!(decel_multiplier(0.0, 1.0), 0.0);
+        assert!((decel_multiplier(0.3, 0.5) - 0.3_f32.sqrt()).abs() < 1e-6);
     }
 
     #[test]

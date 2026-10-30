@@ -190,7 +190,7 @@ pub static CATALOG: &[Entry] = &[
     e!(
         "gamepad.navi.pointer.speed_socd",
         "Speed SOCD",
-        "How simultaneous LT brake and RT gas resolve (SOCD): last/first pressed wins, both cancel, both multiply, or brake/gas wins. Affects speed only, not bindings or layers."
+        "How simultaneous LT decel and RT accel resolve (SOCD): last/first pressed wins, both cancel, both multiply, or decel/accel wins. Affects speed only, not bindings or layers."
     ),
     e!(
         "gamepad.navi.pointer.trigger_threshold",
@@ -199,28 +199,28 @@ pub static CATALOG: &[Entry] = &[
     ),
     e!(
         "gamepad.navi.pointer.decel_axis",
-        "Brake input",
-        "Input that brakes pointer and scroll speed: an analog trigger (ABS_Z left, ABS_RZ right) or any button, which acts as a binary 0/1 pedal. Smoothing ms ramps a button press. Must differ from the gas input."
+        "Decel input",
+        "Input that decelerates pointer and scroll speed: an analog trigger (ABS_Z left, ABS_RZ right) or any button, which acts as a binary 0/1 pedal. Smoothing ms ramps a button press. Must differ from the accel input."
     ),
     e!(
         "gamepad.navi.pointer.accel_axis",
-        "Gas input",
-        "Input that boosts pointer and scroll speed: an analog trigger (ABS_Z left, ABS_RZ right) or any button, which acts as a binary 0/1 pedal. Smoothing ms ramps a button press. Must differ from the brake input."
+        "Accel input",
+        "Input that accelerates pointer and scroll speed: an analog trigger (ABS_Z left, ABS_RZ right) or any button, which acts as a binary 0/1 pedal. Smoothing ms ramps a button press. Must differ from the decel input."
     ),
     e!(
         "gamepad.navi.pointer.accel.enabled",
         "Enabled",
-        "Let the triggers modulate pointer speed: LT brakes, RT accelerates."
+        "Let the triggers modulate pointer speed: LT decelerates, RT accelerates."
     ),
     e!(
         "gamepad.navi.pointer.accel.decel_floor",
-        "Full brake ×",
-        "Pointer speed multiplier at full LT brake. 0.30× means 30% of baseline speed; between 0 and 1. 0 is a full stop: the brake slows the cursor along the curve and stops it completely at full pull."
+        "Full decel ×",
+        "Pointer speed multiplier at full LT decel. 0.30× means 30% of baseline speed; between 0 and 1. 0 is a full stop: the decel input slows the cursor along the curve and stops it completely at full pull."
     ),
     e!(
         "gamepad.navi.pointer.accel.boost_cap",
-        "Full gas ×",
-        "Pointer speed multiplier at full RT gas. 2.5× means 250% of baseline speed; between 1 and 100. The slider covers 1–10; type a larger value."
+        "Full accel ×",
+        "Pointer speed multiplier at full RT accel. 2.5× means 250% of baseline speed; between 1 and 100. The slider covers 1–10; type a larger value."
     ),
     e!(
         "gamepad.navi.pointer.accel.smoothing_ms",
@@ -230,17 +230,17 @@ pub static CATALOG: &[Entry] = &[
     e!(
         "gamepad.navi.pointer.scroll_accel.enabled",
         "Enabled",
-        "Let the triggers modulate scroll speed: LT brakes, RT accelerates."
+        "Let the triggers modulate scroll speed: LT decelerates, RT accelerates."
     ),
     e!(
         "gamepad.navi.pointer.scroll_accel.decel_floor",
-        "Full brake ×",
-        "Scroll speed multiplier at full LT brake. 0.35× means 35% of baseline speed; between 0 and 1. 0 is a full stop: the brake slows scrolling along the curve and stops it completely at full pull."
+        "Full decel ×",
+        "Scroll speed multiplier at full LT decel. 0.35× means 35% of baseline speed; between 0 and 1. 0 is a full stop: the decel input slows scrolling along the curve and stops it completely at full pull."
     ),
     e!(
         "gamepad.navi.pointer.scroll_accel.boost_cap",
-        "Full gas ×",
-        "Scroll speed multiplier at full RT gas. 3.0× means 300% of baseline speed; between 1 and 100. The slider covers 1–10; type a larger value."
+        "Full accel ×",
+        "Scroll speed multiplier at full RT accel. 3.0× means 300% of baseline speed; between 1 and 100. The slider covers 1–10; type a larger value."
     ),
     e!(
         "gamepad.navi.pointer.scroll_accel.smoothing_ms",
@@ -809,7 +809,7 @@ pub static CATALOG: &[Entry] = &[
     e!(
         "ui.card.trigger",
         "Acceleration",
-        "Shared trigger shaping used by pointer and scroll speed modulation: which trigger brakes or boosts, presets, deadzone, curve, SOCD, and custom points."
+        "Shared trigger shaping used by pointer and scroll speed modulation: which trigger decelerates or accelerates, presets, deadzone, curve, SOCD, and custom points."
     ),
     e!(
         "ui.card.bindings",
@@ -1131,8 +1131,8 @@ pub static CATALOG: &[Entry] = &[
     ),
     e!(
         "ui.graph.lt_brake_rt_gas",
-        "LT brake · RT gas · 1.0× baseline",
-        "Left trigger slows (brake), right trigger speeds up (gas); 1.0× is the unmodulated baseline speed."
+        "LT decel · RT accel · 1.0× baseline",
+        "Left trigger slows (decel), right trigger speeds up (accel); 1.0× is the unmodulated baseline speed."
     ),
     e!(
         "ui.sim.offline",
