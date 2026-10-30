@@ -1,7 +1,7 @@
 //! Trigger curve shaping, presets, graphs and the point inspector.
 
 use crate::live::GamepadLiveView;
-use crate::model::{defaults, get_path, set_json_path};
+use crate::model::{Consumer, defaults, get_path, set_json_path};
 use crate::widgets::{NumericSpec, field_row_path, numeric_slider};
 use crate::{
     ACCENT, BORDER, ERROR, FIELD_BG, OK, StudioApp, TEXT_DIM, TEXT_MUTED, WARN, paint_handle, tt,
@@ -10,14 +10,24 @@ use eframe::egui;
 use egui::{Align2, Color32, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
 use serde_json::{Value, json};
 
+/// Config path of one consumer's pull-shape field (`deadzone`, `curve`,
+/// `points`): `trigger_*` for the pointer, `scroll_trigger_*` for scroll.
+pub(crate) fn shape_path(consumer: Consumer, name: &str) -> String {
+    let prefix = match consumer {
+        Consumer::Pointer => "trigger",
+        Consumer::Scroll => "scroll_trigger",
+    };
+    format!("gamepad.navi.pointer.{prefix}_{name}")
+}
+
 impl StudioApp {
     // -- Navi source flow --------------------------------------------------
 
-    pub(crate) fn trigger_points_error(&self) -> Option<String> {
-        let deadzone = get_path(&self.model, "gamepad.navi.pointer.trigger_deadzone")
+    pub(crate) fn trigger_points_error(&self, consumer: Consumer) -> Option<String> {
+        let deadzone = get_path(&self.model, &shape_path(consumer, "deadzone"))
             .and_then(Value::as_f64)
             .unwrap_or_else(defaults::trigger_deadzone) as f32;
-        let points = self.trigger_points();
+        let points = self.trigger_points(consumer);
         if points.len() > 5 {
             return Some("At most five points".to_string());
         }
@@ -51,6 +61,33 @@ impl StudioApp {
         None
     }
 
+    /// The first invalid shape of any consumer, scroll's marked.
+    pub(crate) fn trigger_points_error_any(&self) -> Option<String> {
+        Consumer::ALL.into_iter().find_map(|consumer| {
+            self.trigger_points_error(consumer)
+                .map(|error| match consumer {
+                    Consumer::Pointer => error,
+                    Consumer::Scroll => format!("Scroll: {error}"),
+                })
+        })
+    }
+
+    /// Shaped decel and accel pull of one consumer's trigger shape.
+    pub(crate) fn pedal_shapes(&self, consumer: Consumer, decel: f32, accel: f32) -> (f32, f32) {
+        let read = |name: &str, default: f64| {
+            get_path(&self.model, &shape_path(consumer, name))
+                .and_then(Value::as_f64)
+                .unwrap_or(default) as f32
+        };
+        let deadzone = read("deadzone", defaults::trigger_deadzone());
+        let curve = read("curve", defaults::trigger_curve());
+        let points = self.trigger_points(consumer);
+        (
+            trigger_shape(decel, deadzone, curve, &points),
+            trigger_shape(accel, deadzone, curve, &points),
+        )
+    }
+
     /// Configured speed input axis name; the daemon owns the defaults.
     pub(crate) fn trigger_axis(&self, key: &str) -> String {
         get_path(&self.model, &format!("gamepad.navi.pointer.{key}"))
@@ -62,8 +99,8 @@ impl StudioApp {
             })
     }
 
-    pub(crate) fn trigger_points(&self) -> Vec<CurvePoint> {
-        get_path(&self.model, "gamepad.navi.pointer.trigger_points")
+    pub(crate) fn trigger_points(&self, consumer: Consumer) -> Vec<CurvePoint> {
+        get_path(&self.model, &shape_path(consumer, "points"))
             .and_then(Value::as_array)
             .map(|points| {
                 points
@@ -79,7 +116,7 @@ impl StudioApp {
             .unwrap_or_default()
     }
 
-    pub(crate) fn set_trigger_points(&mut self, points: &[CurvePoint]) {
+    pub(crate) fn set_trigger_points(&mut self, consumer: Consumer, points: &[CurvePoint]) {
         let mut points = points.to_vec();
         points.sort_by(|a, b| a.pull.total_cmp(&b.pull));
         let values = points
@@ -88,26 +125,26 @@ impl StudioApp {
             .collect::<Vec<_>>();
         set_json_path(
             &mut self.model,
-            "gamepad.navi.pointer.trigger_points",
+            &shape_path(consumer, "points"),
             Value::Array(values),
         );
         if self
             .selected_point
-            .is_some_and(|index| index >= points.len())
+            .is_some_and(|(owner, index)| owner == consumer && index >= points.len())
         {
             self.selected_point = None;
         }
     }
 
-    fn add_trigger_point(&mut self) {
-        let points = self.trigger_points();
+    fn add_trigger_point(&mut self, consumer: Consumer) {
+        let points = self.trigger_points(consumer);
         if points.len() >= 5 {
             return;
         }
-        let deadzone = get_path(&self.model, "gamepad.navi.pointer.trigger_deadzone")
+        let deadzone = get_path(&self.model, &shape_path(consumer, "deadzone"))
             .and_then(Value::as_f64)
             .unwrap_or_else(defaults::trigger_deadzone) as f32;
-        let curve = get_path(&self.model, "gamepad.navi.pointer.trigger_curve")
+        let curve = get_path(&self.model, &shape_path(consumer, "curve"))
             .and_then(Value::as_f64)
             .unwrap_or_else(defaults::trigger_curve) as f32;
         let Some(pull) = [0.50_f32, 0.60, 0.40, 0.70, 0.30, 0.80]
@@ -125,30 +162,31 @@ impl StudioApp {
         let mut next = points;
         next.push(CurvePoint { pull, output });
         next.sort_by(|a, b| a.pull.total_cmp(&b.pull));
-        self.selected_point = next.iter().position(|point| point.pull == pull);
-        self.set_trigger_points(&next);
+        self.selected_point = next
+            .iter()
+            .position(|point| point.pull == pull)
+            .map(|index| (consumer, index));
+        self.set_trigger_points(consumer, &next);
     }
 
-    pub(crate) fn trigger_deadzone_field(&mut self, ui: &mut Ui) {
-        let points = self.trigger_points();
+    pub(crate) fn trigger_deadzone_field(&mut self, ui: &mut Ui, consumer: Consumer) {
+        let deadzone_path = shape_path(consumer, "deadzone");
+        let points = self.trigger_points(consumer);
         let max = points
             .first()
             .map(|point| (point.pull - 0.10).max(0.0))
             .unwrap_or(0.9)
             .min(0.9);
-        let mut value = get_path(&self.model, "gamepad.navi.pointer.trigger_deadzone")
+        let mut value = get_path(&self.model, &shape_path(consumer, "deadzone"))
             .and_then(Value::as_f64)
             .unwrap_or_else(defaults::trigger_deadzone);
-        let changed = field_row_path(
-            ui,
-            Some("gamepad.navi.pointer.trigger_deadzone"),
-            "Pull deadzone",
-            |ui| numeric_slider(ui, &mut value, NumericSpec::new(0.0, max as f64, 0.01, "")),
-        );
+        let changed = field_row_path(ui, Some(&deadzone_path), "Pull deadzone", |ui| {
+            numeric_slider(ui, &mut value, NumericSpec::new(0.0, max as f64, 0.01, ""))
+        });
         if changed {
             set_json_path(
                 &mut self.model,
-                "gamepad.navi.pointer.trigger_deadzone",
+                &shape_path(consumer, "deadzone"),
                 json!(value),
             );
         }
@@ -157,18 +195,18 @@ impl StudioApp {
         }
     }
 
-    pub(crate) fn trigger_presets(&mut self, ui: &mut Ui) {
+    pub(crate) fn trigger_presets(&mut self, ui: &mut Ui, consumer: Consumer) {
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Shape").size(10.0).color(TEXT_DIM));
-            let deadzone = get_path(&self.model, "gamepad.navi.pointer.trigger_deadzone")
+            let deadzone = get_path(&self.model, &shape_path(consumer, "deadzone"))
                 .and_then(Value::as_f64)
                 .unwrap_or_else(defaults::trigger_deadzone) as f32;
-            let curve = get_path(&self.model, "gamepad.navi.pointer.trigger_curve")
+            let curve = get_path(&self.model, &shape_path(consumer, "curve"))
                 .and_then(Value::as_f64)
                 .unwrap_or_else(defaults::trigger_curve) as f32;
-            let current = trigger_preset_index(curve, &self.trigger_points());
+            let current = trigger_preset_index(curve, &self.trigger_points(consumer));
             let mut chosen = None;
-            egui::ComboBox::from_id_salt("trigger-shape-preset")
+            egui::ComboBox::from_id_salt(("trigger-shape-preset", consumer.label()))
                 .width(110.0)
                 .selected_text(current.map_or("Custom", |index| TRIGGER_PRESETS[index].0))
                 .show_ui(ui, |ui| {
@@ -197,23 +235,19 @@ impl StudioApp {
                     .map(|&(pull, output)| CurvePoint { pull, output })
                     .collect::<Vec<_>>();
                 if points.is_empty() {
-                    set_json_path(
-                        &mut self.model,
-                        "gamepad.navi.pointer.trigger_curve",
-                        json!(1.0),
-                    );
+                    set_json_path(&mut self.model, &shape_path(consumer, "curve"), json!(1.0));
                 }
-                self.set_trigger_points(&points);
+                self.set_trigger_points(consumer, &points);
             }
             if ui.small_button("+ Point").clicked() {
-                self.add_trigger_point();
+                self.add_trigger_point(consumer);
             }
             if tt(ui.small_button("Edit as points"), "ui.action.convert_curve").clicked() {
-                let deadzone = get_path(&self.model, "gamepad.navi.pointer.trigger_deadzone")
+                let deadzone = get_path(&self.model, &shape_path(consumer, "deadzone"))
                     .and_then(Value::as_f64)
                     .unwrap_or_else(defaults::trigger_deadzone)
                     as f32;
-                let curve = get_path(&self.model, "gamepad.navi.pointer.trigger_curve")
+                let curve = get_path(&self.model, &shape_path(consumer, "curve"))
                     .and_then(Value::as_f64)
                     .unwrap_or_else(defaults::trigger_curve) as f32;
                 let points = [0.25_f32, 0.50, 0.75]
@@ -223,45 +257,48 @@ impl StudioApp {
                         output: trigger_shape(pull, deadzone, curve, &[]),
                     })
                     .collect::<Vec<_>>();
-                self.set_trigger_points(&points);
+                self.set_trigger_points(consumer, &points);
             }
             if ui.small_button("Clear").clicked() {
-                self.set_trigger_points(&[]);
+                self.set_trigger_points(consumer, &[]);
             }
         });
     }
 
-    pub(crate) fn point_inspector(&mut self, ui: &mut Ui) {
-        let points = self.trigger_points();
-        let Some(index) = self.selected_point.filter(|index| *index < points.len()) else {
+    pub(crate) fn point_inspector(&mut self, ui: &mut Ui, consumer: Consumer) {
+        let points = self.trigger_points(consumer);
+        let Some(index) = self
+            .selected_point
+            .filter(|(owner, index)| *owner == consumer && *index < points.len())
+            .map(|(_, index)| index)
+        else {
             return;
         };
         let start = ui.cursor().min;
-        let invalid = self.trigger_points_error();
+        let invalid = self.trigger_points_error(consumer);
         let point = points[index];
-        let deadzone = get_path(&self.model, "gamepad.navi.pointer.trigger_deadzone")
+        let deadzone = get_path(&self.model, &shape_path(consumer, "deadzone"))
             .and_then(Value::as_f64)
             .unwrap_or_else(defaults::trigger_deadzone) as f32;
-        let curve = get_path(&self.model, "gamepad.navi.pointer.trigger_curve")
+        let curve = get_path(&self.model, &shape_path(consumer, "curve"))
             .and_then(Value::as_f64)
             .unwrap_or_else(defaults::trigger_curve) as f32;
         let shape = trigger_shape(point.pull, deadzone, curve, &points);
-        let pointer_floor = get_path(&self.model, "gamepad.navi.pointer.accel.decel_floor")
-            .and_then(Value::as_f64)
-            .unwrap_or_else(|| f64::from(defaults::pointer_accel().decel_floor))
-            as f32;
-        let pointer_cap = get_path(&self.model, "gamepad.navi.pointer.accel.boost_cap")
-            .and_then(Value::as_f64)
-            .unwrap_or_else(|| f64::from(defaults::pointer_accel().boost_cap))
-            as f32;
-        let scroll_floor = get_path(&self.model, "gamepad.navi.pointer.scroll_accel.decel_floor")
-            .and_then(Value::as_f64)
-            .unwrap_or_else(|| f64::from(defaults::scroll_accel().decel_floor))
-            as f32;
-        let scroll_cap = get_path(&self.model, "gamepad.navi.pointer.scroll_accel.boost_cap")
-            .and_then(Value::as_f64)
-            .unwrap_or_else(|| f64::from(defaults::scroll_accel().boost_cap))
-            as f32;
+        let accel_path = match consumer {
+            Consumer::Pointer => "gamepad.navi.pointer.accel",
+            Consumer::Scroll => "gamepad.navi.pointer.scroll_accel",
+        };
+        let accel_defaults = match consumer {
+            Consumer::Pointer => defaults::pointer_accel(),
+            Consumer::Scroll => defaults::scroll_accel(),
+        };
+        let read = |key: &str, default: f32| {
+            get_path(&self.model, &format!("{accel_path}.{key}"))
+                .and_then(Value::as_f64)
+                .map_or(default, |value| value as f32)
+        };
+        let floor = read("decel_floor", accel_defaults.decel_floor).clamp(0.0, 1.0);
+        let cap = read("boost_cap", accel_defaults.boost_cap).clamp(1.0, 100.0);
         ui.separator();
         let mut delete = false;
         ui.horizontal(|ui| {
@@ -271,7 +308,7 @@ impl StudioApp {
         if delete {
             let mut next = points.clone();
             next.remove(index);
-            self.set_trigger_points(&next);
+            self.set_trigger_points(consumer, &next);
             self.selected_point = None;
             return;
         }
@@ -305,7 +342,7 @@ impl StudioApp {
                 next[index].pull = (pull as f32).clamp(min_pull, max_pull);
             }
             next[index].output = (output as f32).clamp(previous_output, next_output);
-            self.set_trigger_points(&next);
+            self.set_trigger_points(consumer, &next);
         }
         ui.label(
             RichText::new(format!(
@@ -317,29 +354,17 @@ impl StudioApp {
             .size(10.0)
             .color(TEXT_MUTED),
         );
+        let (decel, accel) = (decel_multiplier(floor, shape), cap.powf(shape));
         ui.label(
             RichText::new(format!(
-                "Pointer: {} {:.2}× ({:.0}%) · {} {:.2}× ({:.0}%)",
+                "{}: {} {:.2}× ({:.0}%) · {} {:.2}× ({:.0}%)",
+                consumer.label(),
                 trigger_axis_label(&self.trigger_axis("decel_axis")),
-                pointer_floor.powf(shape),
-                pointer_floor.powf(shape) * 100.0,
+                decel,
+                decel * 100.0,
                 trigger_axis_label(&self.trigger_axis("accel_axis")),
-                pointer_cap.powf(shape),
-                pointer_cap.powf(shape) * 100.0,
-            ))
-            .monospace()
-            .size(10.0)
-            .color(TEXT_MUTED),
-        );
-        ui.label(
-            RichText::new(format!(
-                "Scroll: {} {:.2}× ({:.0}%) · {} {:.2}× ({:.0}%)",
-                trigger_axis_label(&self.trigger_axis("decel_axis")),
-                scroll_floor.powf(shape),
-                scroll_floor.powf(shape) * 100.0,
-                trigger_axis_label(&self.trigger_axis("accel_axis")),
-                scroll_cap.powf(shape),
-                scroll_cap.powf(shape) * 100.0,
+                accel,
+                accel * 100.0,
             ))
             .monospace()
             .size(10.0)
@@ -376,20 +401,20 @@ impl StudioApp {
     pub(crate) fn trigger_graph(
         &mut self,
         ui: &mut Ui,
+        consumer: Consumer,
         accel_path: &str,
         y_max: f32,
         view: &GamepadLiveView,
     ) {
-        let pointer = "gamepad.navi.pointer";
-        let deadzone = get_path(&self.model, &format!("{pointer}.trigger_deadzone"))
+        let deadzone = get_path(&self.model, &shape_path(consumer, "deadzone"))
             .and_then(Value::as_f64)
             .unwrap_or_else(defaults::trigger_deadzone) as f32;
         let deadzone = deadzone.clamp(0.0, 0.9);
-        let curve = get_path(&self.model, &format!("{pointer}.trigger_curve"))
+        let curve = get_path(&self.model, &shape_path(consumer, "curve"))
             .and_then(Value::as_f64)
             .unwrap_or_else(defaults::trigger_curve) as f32;
         let curve = curve.clamp(0.05, 5.0);
-        let points = self.trigger_points();
+        let points = self.trigger_points(consumer);
         let decel_floor = get_path(&self.model, &format!("{accel_path}.decel_floor"))
             .and_then(Value::as_f64)
             .unwrap_or_else(|| f64::from(defaults::pointer_accel().decel_floor))
@@ -515,8 +540,8 @@ impl StudioApp {
         } else {
             Color32::from_rgba_unmultiplied(OK.r(), OK.g(), OK.b(), 110)
         };
-        // A floor of exactly 0 is a full stop: the brake falls along the
-        // curve and reaches 0 only at full pull.
+        // A floor of exactly 0 follows the curve toward 0.01 and drops to a
+        // true stop only at full pull.
         let lt_points = (0..=64)
             .map(|index| {
                 let pull = index as f32 / 64.0;
@@ -627,7 +652,7 @@ impl StudioApp {
             let value = ((position.x - plot.min.x) / plot.width()).clamp(0.0, max_deadzone);
             set_json_path(
                 &mut self.model,
-                &format!("{pointer}.trigger_deadzone"),
+                &shape_path(consumer, "deadzone"),
                 json!(value),
             );
         }
@@ -647,7 +672,7 @@ impl StudioApp {
                 let value = (shaped.ln() / 0.5_f32.ln()).clamp(0.05, 5.0);
                 set_json_path(
                     &mut self.model,
-                    &format!("{pointer}.trigger_curve"),
+                    &shape_path(consumer, "curve"),
                     json!(value),
                 );
             }
@@ -720,7 +745,7 @@ impl StudioApp {
             rt_response.hovered() || rt_response.dragged(),
         );
 
-        let point_error = self.trigger_points_error();
+        let point_error = self.trigger_points_error(consumer);
         let border_color = if point_error.is_some() { ERROR } else { BORDER };
         painter.rect_stroke(
             plot,
@@ -745,8 +770,9 @@ impl StudioApp {
                 next.sort_by(|a, b| a.pull.total_cmp(&b.pull));
                 self.selected_point = next
                     .iter()
-                    .position(|point| (point.pull - pull).abs() < 1e-6);
-                self.set_trigger_points(&next);
+                    .position(|point| (point.pull - pull).abs() < 1e-6)
+                    .map(|index| (consumer, index));
+                self.set_trigger_points(consumer, &next);
             }
         }
 
@@ -762,7 +788,7 @@ impl StudioApp {
                 ui.id().with((accel_path, "point", index)),
                 Sense::click_and_drag(),
             );
-            let selected = self.selected_point == Some(index);
+            let selected = self.selected_point == Some((consumer, index));
             painter.circle_filled(
                 point_pos,
                 if selected { 5.5 } else { 4.0 },
@@ -827,14 +853,14 @@ impl StudioApp {
             }
         }
         if let Some(index) = select {
-            self.selected_point = Some(index);
+            self.selected_point = Some((consumer, index));
         }
         if let Some(index) = remove_point {
             next_points.remove(index);
-            self.set_trigger_points(&next_points);
+            self.set_trigger_points(consumer, &next_points);
             self.selected_point = None;
         } else if move_point {
-            self.set_trigger_points(&next_points);
+            self.set_trigger_points(consumer, &next_points);
         }
     }
 }
@@ -872,8 +898,9 @@ impl ShapeAnchor {
     fn shape(self, multiplier: f32) -> Option<f32> {
         match self {
             Self::Accel(cap) => Some((multiplier.max(1.0).ln() / cap.ln()).clamp(0.0, 1.0)),
-            Self::Decel(0.0) => Some((1.0 - multiplier).clamp(0.0, 1.0)),
             Self::Decel(floor) => {
+                // A zero floor rides the 0.01 curve (see `decel_factor`).
+                let floor = floor.max(0.01);
                 Some((multiplier.clamp(floor, 1.0).ln() / floor.ln()).clamp(0.0, 1.0))
             }
             Self::Flat => None,
@@ -929,15 +956,10 @@ pub(crate) struct CurvePoint {
     pub(crate) output: f32,
 }
 
-/// Decel multiplier as the daemon computes it: `floor^shape`, or `1 - shape`
-/// for a floor of exactly 0 (a full stop that lands at full pull; `0^shape`
-/// would cut to 0 at the deadzone).
+/// Decel multiplier, computed by the daemon's own function so the chart
+/// cannot drift from it.
 pub(crate) fn decel_multiplier(floor: f32, shape: f32) -> f32 {
-    if floor == 0.0 {
-        1.0 - shape
-    } else {
-        floor.powf(shape)
-    }
+    niri_xmb::config::decel_factor(floor, shape)
 }
 
 pub(crate) fn trigger_shape(value: f32, deadzone: f32, curve: f32, points: &[CurvePoint]) -> f32 {
@@ -1032,9 +1054,10 @@ mod tests {
     }
 
     #[test]
-    fn decel_multiplier_reaches_zero_only_at_full_pull_for_a_zero_floor() {
+    fn decel_multiplier_follows_the_curve_and_reaches_zero_only_at_full_pull_for_a_zero_floor() {
         assert_eq!(decel_multiplier(0.0, 0.0), 1.0);
-        assert!((decel_multiplier(0.0, 0.25) - 0.75).abs() < 1e-6);
+        assert!((decel_multiplier(0.0, 0.5) - 0.1).abs() < 1e-6);
+        assert!(decel_multiplier(0.0, 0.99) > 0.0);
         assert_eq!(decel_multiplier(0.0, 1.0), 0.0);
         assert!((decel_multiplier(0.3, 0.5) - 0.3_f32.sqrt()).abs() < 1e-6);
     }

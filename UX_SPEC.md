@@ -151,8 +151,9 @@ selected trigger links to the input row that reads it. Trigger depth is
 deadzoned and shaped, then combined multiplicatively with separate deceleration
 floors (0.0–1.0), boost caps (1.0–100.0), and smoothing
 for pointer and scroll. A floor of exactly 0.0 is a full stop: the decel factor
-falls from 1 at `trigger_deadzone` to exactly 0 at full pull along the curve
-(`1 - shape`), and `smoothing_ms` ramps changes. The shape is either
+follows the same curve as any floor with 0.01 standing in (`0^shape` would stop
+at the deadzone), and becomes exactly 0 only at full pull. `smoothing_ms` ramps
+changes. The shape is either
 the legacy power curve or an optional ordered list of up to five piecewise-linear
 `trigger_points`; empty points preserve the legacy behavior. `speed_socd`
 controls simultaneous decel/accel speed modulation: `last` (most recent press),

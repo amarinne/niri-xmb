@@ -2,11 +2,11 @@
 
 use super::AnalogView;
 use super::hotspots::navi_map_for_context;
-use crate::curves::{axis_shape, decel_multiplier, pedal_pull, trigger_axis_label, trigger_shape};
+use crate::curves::{axis_shape, decel_multiplier, pedal_pull, shape_path, trigger_axis_label};
 use crate::live::GamepadLiveView;
 use crate::model::{
     ConflictSeverity, Consumer, ConsumerSource, DirectionBind, apply_consumer_source, binding_path,
-    consumer_conflicts, consumer_source, cross_map_direction_binds, defaults, direction_binds,
+    consumer_conflicts, consumer_source, cross_map_direction_binds, direction_binds,
     direction_replacements, get_path, reset_consumer as reset_consumer_model, set_json_path,
 };
 use crate::widgets::{conflict_banner, field_row_path, paint_invalid_border, source_selector};
@@ -521,7 +521,9 @@ impl StudioApp {
     fn consumer_card(&mut self, ui: &mut Ui, consumer: Consumer) -> Option<Rect> {
         let is_pointer = consumer == Consumer::Pointer;
         let active = self.consumer_is_active(consumer);
-        let icon_color = if active { ACCENT } else { TEXT };
+        // The consumer's own colour, matching the same icon elsewhere; the
+        // frame border shows which card is active.
+        let icon_color = if is_pointer { ACCENT } else { OK };
         let mut target = None;
         let enabled_path = if is_pointer {
             "gamepad.navi.pointer.enabled"
@@ -683,10 +685,10 @@ impl StudioApp {
                         app.layer_threshold_field(ui);
                     });
                 } else {
-                    app.trigger_presets(ui);
+                    app.trigger_presets(ui, Consumer::Pointer);
                     ui.add_space(4.0);
-                    app.trigger_graph(ui, base, y_max, view);
-                    app.pull_shape_fields(ui);
+                    app.trigger_graph(ui, Consumer::Pointer, base, y_max, view);
+                    app.pull_shape_fields(ui, Consumer::Pointer);
                 }
             });
             return rows;
@@ -699,17 +701,13 @@ impl StudioApp {
                     .strong(),
             );
             ui.add_space(2.0);
-            // Two columns keep these sliders the width of the per-consumer
-            // ones below.
             self.columns_or_stack(ui, |app, ui, column| {
                 if column == 0 {
                     rows.decel = Some(app.pedal_input_row(ui, "decel_axis"));
                     rows.accel = Some(app.pedal_input_row(ui, "accel_axis"));
+                } else {
                     app.speed_socd_row(ui);
                     app.layer_threshold_field(ui);
-                } else {
-                    app.trigger_presets(ui);
-                    app.pull_shape_fields(ui);
                 }
             });
         });
@@ -721,27 +719,30 @@ impl StudioApp {
                 app.pedal_header(ui, base, Some(consumer));
                 app.pedal_fields(ui, base, 0..3);
                 ui.add_space(4.0);
-                app.trigger_graph(ui, base, y_max, view);
+                app.trigger_presets(ui, consumer);
+                ui.add_space(4.0);
+                app.trigger_graph(ui, consumer, base, y_max, view);
+                app.pull_shape_fields(ui, consumer);
             });
         });
         rows
     }
 
-    /// Trigger shape errors, the selected point's fields, and the pull
-    /// deadzone and power curve every pedal and consumer shares.
-    fn pull_shape_fields(&mut self, ui: &mut Ui) {
-        if let Some(error) = self.trigger_points_error() {
+    /// Shape errors, the selected point's fields, and the pull deadzone and
+    /// power curve of one consumer. Both pedals of that consumer share them.
+    fn pull_shape_fields(&mut self, ui: &mut Ui, consumer: Consumer) {
+        if let Some(error) = self.trigger_points_error(consumer) {
             ui.colored_label(crate::ERROR, error);
         }
-        self.point_inspector(ui);
+        self.point_inspector(ui, consumer);
         ui.add_space(4.0);
-        self.trigger_deadzone_field(ui);
+        self.trigger_deadzone_field(ui, consumer);
         // Shape points replace the power curve; its slider only applies
         // while there are none.
-        if self.trigger_points().is_empty() {
+        if self.trigger_points(consumer).is_empty() {
             self.f32_field(
                 ui,
-                "gamepad.navi.pointer.trigger_curve",
+                &shape_path(consumer, "curve"),
                 "Shape curve",
                 0.05,
                 5.0,
@@ -955,19 +956,11 @@ impl StudioApp {
 
     pub(super) fn speed_meter(&mut self, ui: &mut Ui, view: &GamepadLiveView) {
         let pointer = "gamepad.navi.pointer";
-        let deadzone = get_path(&self.model, &format!("{pointer}.trigger_deadzone"))
-            .and_then(Value::as_f64)
-            .unwrap_or_else(defaults::trigger_deadzone) as f32;
-        let curve = get_path(&self.model, &format!("{pointer}.trigger_curve"))
-            .and_then(Value::as_f64)
-            .unwrap_or_else(defaults::trigger_curve) as f32;
-        let points = self.trigger_points();
         let decel_axis = self.trigger_axis("decel_axis");
         let accel_axis = self.trigger_axis("accel_axis");
         let lt = pedal_pull(view, &decel_axis);
         let rt = pedal_pull(view, &accel_axis);
-        let lt_shape = trigger_shape(lt, deadzone, curve, &points);
-        let rt_shape = trigger_shape(rt, deadzone, curve, &points);
+        let (lt_shape, rt_shape) = self.pedal_shapes(Consumer::Pointer, lt, rt);
         let bar_width = (ui.available_width() - 160.0).clamp(60.0, 260.0);
 
         egui::Frame::new()
@@ -1016,6 +1009,7 @@ impl StudioApp {
                             let enabled = get_path(&self.model, &format!("{accel}.enabled"))
                                 .and_then(Value::as_bool)
                                 .unwrap_or(true);
+                            let (lt_shape, rt_shape) = self.pedal_shapes(consumer, lt, rt);
                             let net = if enabled {
                                 decel_multiplier(read("decel_floor", 0.3), lt_shape)
                                     * read("boost_cap", 2.5).powf(rt_shape)
@@ -1227,19 +1221,29 @@ fn consumer_frame(active: bool) -> egui::Frame {
         .inner_margin(egui::Margin::same(8))
 }
 
-/// Effective values of the fields Sync shares: deadzone, curve, then the
-/// pedal block (enabled, full decel, full accel, smoothing).
-fn shared_response(model: &Value, scroll: bool) -> [f64; 6] {
+/// Effective values of the fields Sync shares: stick deadzone and curve, the
+/// pedal block (enabled, full decel, full accel, smoothing), then the pull
+/// shape's deadzone and curve. Shape points are compared separately.
+fn shared_response(model: &Value, scroll: bool) -> [f64; 8] {
     let defaults = niri_xmb::config::GamepadPointerConfig::default();
-    let (prefix, deadzone, curve, accel) = if scroll {
+    let (prefix, deadzone, curve, accel, pull_deadzone, pull_curve) = if scroll {
         (
             "scroll_",
             defaults.scroll_deadzone,
             defaults.scroll_curve,
             defaults.scroll_accel,
+            defaults.scroll_trigger_deadzone,
+            defaults.scroll_trigger_curve,
         )
     } else {
-        ("", defaults.deadzone, defaults.curve, defaults.accel)
+        (
+            "",
+            defaults.deadzone,
+            defaults.curve,
+            defaults.accel,
+            defaults.trigger_deadzone,
+            defaults.trigger_curve,
+        )
     };
     // f32 defaults are rounded so a copied default stays a short TOML number.
     let number = |key: String, default: f32| {
@@ -1260,7 +1264,22 @@ fn shared_response(model: &Value, scroll: bool) -> [f64; 6] {
         number(format!("{prefix}accel.decel_floor"), accel.decel_floor),
         number(format!("{prefix}accel.boost_cap"), accel.boost_cap),
         number(format!("{prefix}accel.smoothing_ms"), accel.smoothing_ms),
+        number(format!("{prefix}trigger_deadzone"), pull_deadzone),
+        number(format!("{prefix}trigger_curve"), pull_curve),
     ]
+}
+
+/// One consumer's pull-shape points as stored; missing means none.
+fn shape_points(model: &Value, scroll: bool) -> Value {
+    let consumer = if scroll {
+        Consumer::Scroll
+    } else {
+        Consumer::Pointer
+    };
+    get_path(model, &shape_path(consumer, "points"))
+        .filter(|points| points.as_array().is_some_and(|points| !points.is_empty()))
+        .cloned()
+        .unwrap_or_else(|| Value::Array(Vec::new()))
 }
 
 fn responses_match(model: &Value) -> bool {
@@ -1268,9 +1287,11 @@ fn responses_match(model: &Value) -> bool {
         .iter()
         .zip(shared_response(model, true))
         .all(|(pointer, scroll)| (pointer - scroll).abs() < 1e-6)
+        && shape_points(model, false) == shape_points(model, true)
 }
 
-/// Scroll takes the pointer's deadzone, curve and pedal multipliers.
+/// Scroll takes the pointer's deadzone, curve, pedal multipliers and pull
+/// shape.
 pub(super) fn copy_pointer_response_to_scroll(model: &mut Value) {
     let [
         deadzone,
@@ -1279,7 +1300,10 @@ pub(super) fn copy_pointer_response_to_scroll(model: &mut Value) {
         decel_floor,
         boost_cap,
         smoothing_ms,
+        pull_deadzone,
+        pull_curve,
     ] = shared_response(model, false);
+    let points = shape_points(model, false);
     let pointer = "gamepad.navi.pointer";
     set_json_path(
         model,
@@ -1291,6 +1315,17 @@ pub(super) fn copy_pointer_response_to_scroll(model: &mut Value) {
         &format!("{pointer}.scroll_curve"),
         serde_json::json!(curve),
     );
+    set_json_path(
+        model,
+        &shape_path(Consumer::Scroll, "deadzone"),
+        serde_json::json!(pull_deadzone),
+    );
+    set_json_path(
+        model,
+        &shape_path(Consumer::Scroll, "curve"),
+        serde_json::json!(pull_curve),
+    );
+    set_json_path(model, &shape_path(Consumer::Scroll, "points"), points);
     set_json_path(
         model,
         &format!("{pointer}.scroll_accel"),
@@ -1361,6 +1396,31 @@ mod tests {
         assert!(!hidden.source && !hidden.tuning);
         let shown = consumer_sections(true);
         assert!(shown.source && shown.tuning);
+    }
+
+    #[test]
+    fn sync_copies_the_pull_shape_and_a_differing_scroll_shape_turns_it_off() {
+        let mut model = serde_json::json!({"gamepad": {"navi": {"pointer": {
+            "trigger_deadzone": 0.11,
+            "trigger_curve": 2.0,
+            "trigger_points": [{"pull": 0.5, "output": 0.2}],
+        }}}});
+        assert!(!responses_match(&model));
+        copy_pointer_response_to_scroll(&mut model);
+        assert!(responses_match(&model));
+        let scroll = |name: &str| get_path(&model, &shape_path(Consumer::Scroll, name)).cloned();
+        assert_eq!(scroll("deadzone"), Some(serde_json::json!(0.11)));
+        assert_eq!(scroll("curve"), Some(serde_json::json!(2.0)));
+        assert_eq!(
+            scroll("points"),
+            Some(serde_json::json!([{"pull": 0.5, "output": 0.2}]))
+        );
+        set_json_path(
+            &mut model,
+            &shape_path(Consumer::Scroll, "points"),
+            serde_json::json!([]),
+        );
+        assert!(!responses_match(&model));
     }
 
     #[test]

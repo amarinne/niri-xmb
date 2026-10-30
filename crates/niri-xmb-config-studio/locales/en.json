@@ -183,7 +183,7 @@
       "label": "Full accel"
     },
     "gamepad.navi.pointer.accel.decel_floor": {
-      "description": "Pointer speed multiplier at full LT decel. 0.30× means 30% of baseline speed; between 0 and 1. 0 is a full stop: the decel input slows the cursor along the curve and stops it completely at full pull.",
+      "description": "Pointer speed multiplier at full LT decel. 0.30× means 30% of baseline speed; between 0 and 1. 0 is a full stop: the decel input slows the cursor along the curve (toward 0.01×) and stops it completely at full pull.",
       "label": "Full decel"
     },
     "gamepad.navi.pointer.accel.enabled": {
@@ -231,7 +231,7 @@
       "label": "Full accel"
     },
     "gamepad.navi.pointer.scroll_accel.decel_floor": {
-      "description": "Scroll speed multiplier at full LT decel. 0.35× means 35% of baseline speed; between 0 and 1. 0 is a full stop: the decel input slows scrolling along the curve and stops it completely at full pull.",
+      "description": "Scroll speed multiplier at full LT decel. 0.35× means 35% of baseline speed; between 0 and 1. 0 is a full stop: the decel input slows scrolling along the curve (toward 0.01×) and stops it completely at full pull.",
       "label": "Full decel"
     },
     "gamepad.navi.pointer.scroll_accel.enabled": {
@@ -273,6 +273,14 @@
     "gamepad.navi.pointer.scroll_stick": {
       "description": "Which analog stick scrolls, left or right. Pick the stick not used for pointer motion.",
       "label": "Scroll stick"
+    },
+    "gamepad.navi.pointer.scroll_trigger_curve": {
+      "description": "Scroll's trigger response exponent when no custom points are set. 1.0 is linear; higher stays slower until a deeper pull.",
+      "label": "Shape curve"
+    },
+    "gamepad.navi.pointer.scroll_trigger_deadzone": {
+      "description": "Initial analog-trigger travel ignored before LT/RT scroll-speed modulation starts, as a fraction (0–1) of full pull. Scroll's own; Sync copies the pointer's.",
+      "label": "Pull deadzone"
     },
     "gamepad.navi.pointer.source": {
       "description": "What drives pointer motion: the left stick, the right stick, or the D-pad. The daemon ignores the other input.",

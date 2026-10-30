@@ -269,7 +269,7 @@ struct StudioApp {
     error: String,
     candidate: String,
     hot_save: bool,
-    selected_point: Option<usize>,
+    selected_point: Option<(model::Consumer, usize)>,
     live: Arc<Mutex<LiveState>>,
     live_stop: Arc<AtomicBool>,
     live_thread: Option<JoinHandle<()>>,
@@ -525,7 +525,7 @@ impl StudioApp {
         if self.inline_error().is_some() {
             return;
         }
-        if let Some(error) = self.trigger_points_error() {
+        if let Some(error) = self.trigger_points_error_any() {
             self.error = error;
             return;
         }
@@ -563,7 +563,7 @@ impl StudioApp {
         if self.inline_error().is_some() {
             return;
         }
-        if let Some(error) = self.trigger_points_error() {
+        if let Some(error) = self.trigger_points_error_any() {
             self.error = error;
             return;
         }
@@ -1074,9 +1074,13 @@ fn history_icon_button(ui: &mut Ui, enabled: bool, redo: bool, key: &str) -> egu
     tt(response, key)
 }
 
+/// Both consumer icons scale with the rect's shorter side so a pair on one
+/// line (pointer and wheel) has the same height and the same centre line.
 fn draw_cursor_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
-    let size = rect.width().min(rect.height()).clamp(14.0, 20.0);
-    let origin = rect.center() - Vec2::new(size * 0.45, size * 0.50);
+    let size = rect.width().min(rect.height()) * 0.9;
+    // The arrow's bounding box centre is (0.41, 0.54) of `size`; centre that,
+    // not the polygon origin, so it sits level with the wheel.
+    let origin = rect.center() - Vec2::new(size * 0.41, size * 0.54);
     let pts = [
         origin + Vec2::new(0.0, 0.0),
         origin + Vec2::new(size * 0.82, size * 0.60),
@@ -1095,29 +1099,31 @@ fn draw_cursor_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
 
 fn draw_scroll_wheel_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
     let center = rect.center();
-    let w = 12.0_f32;
-    let h = 18.0_f32;
+    let h = rect.width().min(rect.height()) * 0.96;
+    let w = h * 0.62;
     let body_rect = Rect::from_center_size(center, Vec2::new(w, h));
     painter.rect_filled(
         body_rect,
-        5.0,
+        w * 0.42,
         Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 30),
     );
     painter.rect_stroke(
         body_rect,
-        5.0,
+        w * 0.42,
         Stroke::new(1.3_f32, color),
         StrokeKind::Inside,
     );
-    // Upper center wheel capsule
-    let wheel_rect =
-        Rect::from_center_size(Pos2::new(center.x, center.y - 3.2), Vec2::new(3.0, 6.0));
-    painter.rect_filled(wheel_rect, 1.5, color);
-    // Subtle tick line below wheel
+    // Upper centre wheel capsule
+    let wheel_rect = Rect::from_center_size(
+        Pos2::new(center.x, center.y - h * 0.18),
+        Vec2::new(w * 0.25, h * 0.33),
+    );
+    painter.rect_filled(wheel_rect, w * 0.125, color);
+    // Subtle tick line below the wheel
     painter.line_segment(
         [
-            Pos2::new(center.x, center.y + 2.5),
-            Pos2::new(center.x, center.y + 5.5),
+            Pos2::new(center.x, center.y + h * 0.14),
+            Pos2::new(center.x, center.y + h * 0.31),
         ],
         Stroke::new(
             1.0_f32,
