@@ -611,25 +611,35 @@ impl StudioApp {
             if sections.tuning {
                 ui.add_space(4.0);
                 if is_pointer {
-                    self.f32_field(ui, "gamepad.navi.pointer.speed", "Speed", 0.0, 2400.0, 10.0);
-                    self.f32_field(
+                    self.slider_f32_field(
+                        ui,
+                        "gamepad.navi.pointer.speed",
+                        "Speed",
+                        0.0,
+                        2400.0,
+                        10.0,
+                        " px/s",
+                    );
+                    self.slider_f32_field(
                         ui,
                         "gamepad.navi.pointer.max_step",
                         "Max step",
                         1.0,
                         96.0,
                         1.0,
+                        " px",
                     );
                     self.bool_field(ui, "gamepad.navi.pointer.invert_x", "Invert X");
                     self.bool_field(ui, "gamepad.navi.pointer.invert_y", "Invert Y");
                 } else {
-                    self.f32_field(
+                    self.slider_f32_field(
                         ui,
                         "gamepad.navi.pointer.scroll_speed",
                         "Full-stick speed",
                         0.0,
                         30.0,
                         1.0,
+                        " steps/s",
                     );
                     self.bool_field(ui, "gamepad.navi.pointer.scroll_invert_x", "Invert X");
                     self.bool_field(ui, "gamepad.navi.pointer.scroll_invert_y", "Invert Y");
@@ -868,29 +878,32 @@ impl StudioApp {
     fn pedal_fields(&mut self, ui: &mut Ui, base: &str, rows: std::ops::Range<usize>) {
         for row in rows {
             match row {
-                0 => self.f32_field(
+                0 => self.slider_f32_field(
                     ui,
                     &format!("{base}.decel_floor"),
-                    "Full decel ×",
+                    "Full decel",
                     0.0,
                     1.0,
                     0.01,
+                    " ×",
                 ),
-                1 => self.f32_field(
+                1 => self.slider_f32_field(
                     ui,
                     &format!("{base}.boost_cap"),
-                    "Full accel ×",
+                    "Full accel",
                     1.0,
                     10.0,
                     0.05,
+                    " ×",
                 ),
-                _ => self.f32_field(
+                _ => self.slider_f32_field(
                     ui,
                     &format!("{base}.smoothing_ms"),
-                    "Smoothing ms",
+                    "Smoothing",
                     0.0,
                     500.0,
                     1.0,
+                    " ms",
                 ),
             }
         }

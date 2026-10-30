@@ -347,8 +347,10 @@ pub(super) fn static_unit_label(ui: &mut Ui, suffix: &str) {
 const MAX_SLIDER_WIDTH: f32 = 160.0;
 
 pub(super) fn numeric_slider_width(ui: &Ui, suffix: &str) -> f32 {
-    let unit_reserve = if suffix.trim().is_empty() { 0.0 } else { 24.0 };
-    (ui.available_width() - 84.0 - unit_reserve).clamp(64.0, MAX_SLIDER_WIDTH)
+    // Room for the unit text after the value box (about 6.5 px a glyph).
+    let unit = suffix.trim().chars().count() as f32;
+    let unit_reserve = if unit == 0.0 { 0.0 } else { unit * 6.5 + 10.0 };
+    (ui.available_width() - 84.0 - unit_reserve).clamp(40.0, MAX_SLIDER_WIDTH)
 }
 
 /// Form label with its right edge flush against the input that follows.
@@ -392,7 +394,7 @@ pub(super) fn segmented_option_label(value: &str) -> String {
 /// different available width; one constant keeps every input in a column
 /// starting at the same x. Very narrow panels still get a smaller box so
 /// the input keeps some room.
-pub(super) const LABEL_WIDTH: f32 = 140.0;
+pub(super) const LABEL_WIDTH: f32 = 120.0;
 
 pub(super) fn stable_label_width(ui: &Ui) -> f32 {
     LABEL_WIDTH.min(ui.available_width() * 0.55).max(72.0)

@@ -200,12 +200,12 @@ pub static CATALOG: &[Entry] = &[
     e!(
         "gamepad.navi.pointer.decel_axis",
         "Decel input",
-        "Input that decelerates pointer and scroll speed: an analog trigger (ABS_Z left, ABS_RZ right) or any button, which acts as a binary 0/1 pedal. Smoothing ms ramps a button press. Must differ from the accel input."
+        "Input that decelerates pointer and scroll speed: an analog trigger (ABS_Z left, ABS_RZ right) or any button, which acts as a binary 0/1 pedal. Smoothing ramps a button press. Must differ from the accel input."
     ),
     e!(
         "gamepad.navi.pointer.accel_axis",
         "Accel input",
-        "Input that accelerates pointer and scroll speed: an analog trigger (ABS_Z left, ABS_RZ right) or any button, which acts as a binary 0/1 pedal. Smoothing ms ramps a button press. Must differ from the decel input."
+        "Input that accelerates pointer and scroll speed: an analog trigger (ABS_Z left, ABS_RZ right) or any button, which acts as a binary 0/1 pedal. Smoothing ramps a button press. Must differ from the decel input."
     ),
     e!(
         "gamepad.navi.pointer.accel.enabled",
@@ -214,17 +214,17 @@ pub static CATALOG: &[Entry] = &[
     ),
     e!(
         "gamepad.navi.pointer.accel.decel_floor",
-        "Full decel ×",
+        "Full decel",
         "Pointer speed multiplier at full LT decel. 0.30× means 30% of baseline speed; between 0 and 1. 0 is a full stop: the decel input slows the cursor along the curve and stops it completely at full pull."
     ),
     e!(
         "gamepad.navi.pointer.accel.boost_cap",
-        "Full accel ×",
+        "Full accel",
         "Pointer speed multiplier at full RT accel. 2.5× means 250% of baseline speed; between 1 and 100. The slider covers 1–10; type a larger value."
     ),
     e!(
         "gamepad.navi.pointer.accel.smoothing_ms",
-        "Smoothing ms",
+        "Smoothing",
         "How fast the pointer speed multiplier eases toward its target, in milliseconds. Higher is smoother and laggier; 0 is instant."
     ),
     e!(
@@ -234,17 +234,17 @@ pub static CATALOG: &[Entry] = &[
     ),
     e!(
         "gamepad.navi.pointer.scroll_accel.decel_floor",
-        "Full decel ×",
+        "Full decel",
         "Scroll speed multiplier at full LT decel. 0.35× means 35% of baseline speed; between 0 and 1. 0 is a full stop: the decel input slows scrolling along the curve and stops it completely at full pull."
     ),
     e!(
         "gamepad.navi.pointer.scroll_accel.boost_cap",
-        "Full accel ×",
+        "Full accel",
         "Scroll speed multiplier at full RT accel. 3.0× means 300% of baseline speed; between 1 and 100. The slider covers 1–10; type a larger value."
     ),
     e!(
         "gamepad.navi.pointer.scroll_accel.smoothing_ms",
-        "Smoothing ms",
+        "Smoothing",
         "How fast the scroll speed multiplier eases toward its target, in milliseconds. Higher is smoother and laggier; 0 is instant."
     ),
     // -- Popup: behavior ------------------------------------------------------
