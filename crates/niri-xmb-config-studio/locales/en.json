@@ -187,7 +187,7 @@
       "label": "Full brake ×"
     },
     "gamepad.navi.pointer.accel.decel_full_stop": {
-      "description": "Stop the cursor (multiplier 0) while the brake is pulled past the trigger deadzone, instead of slowing to Full brake ×. Smoothing ms ramps into and out of the stop. Needs an analog brake axis; a digital-only trigger keeps Full brake ×.",
+      "description": "Replace Full brake × with a floor of exactly 0: the brake slows the cursor along the curve and stops it completely at full pull. Smoothing ms ramps changes. Needs an analog brake axis; a digital-only trigger keeps Full brake ×.",
       "label": "Full stop"
     },
     "gamepad.navi.pointer.accel.enabled": {

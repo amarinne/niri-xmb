@@ -206,13 +206,17 @@ impl TriggerAccel {
     ) -> f32 {
         let target = if !self.config.enabled {
             1.0
-        } else if self.config.decel_full_stop && brake_analog && lt > deadzone {
-            // Smoothing still ramps into and out of the stop.
-            0.0
         } else {
             let lt = shape_trigger(lt, deadzone, curve, &self.points);
             let rt = shape_trigger(rt, deadzone, curve, &self.points);
-            self.config.decel_floor.powf(lt) * self.config.boost_cap.powf(rt)
+            // Full stop is a floor of exactly 0 reached at full pull: the
+            // brake factor falls along the curve (`floor^x` can never hit 0).
+            let brake = if self.config.decel_full_stop && brake_analog {
+                1.0 - lt
+            } else {
+                self.config.decel_floor.powf(lt)
+            };
+            brake * self.config.boost_cap.powf(rt)
         };
         if self.config.smoothing_secs <= 0.0 {
             self.multiplier = target;
@@ -1056,11 +1060,13 @@ mod tests {
     }
 
     #[test]
-    fn full_stop_zeroes_any_engaged_analog_brake() {
+    fn full_stop_falls_along_the_curve_and_hits_zero_at_full_pull() {
         let mut accel = full_stop_accel(0.0);
         // Inside the trigger deadzone the brake is not engaged.
         assert_eq!(accel.step(0.08, 0.0, 0.08, 1.0, true, 0.008), 1.0);
-        assert_eq!(accel.step(0.2, 0.0, 0.08, 1.0, true, 0.008), 0.0);
+        // Halfway through the pull range the brake factor is halfway to 0.
+        assert!((accel.step(0.54, 0.0, 0.08, 1.0, true, 0.008) - 0.5).abs() < 1e-5);
+        assert!(accel.step(0.9, 0.0, 0.08, 1.0, true, 0.008) > 0.0);
         assert_eq!(accel.step(1.0, 1.0, 0.08, 1.0, true, 0.008), 0.0);
         // Gas alone keeps its boost.
         assert!((accel.step(0.0, 1.0, 0.08, 1.0, true, 0.008) - 2.5).abs() < 1e-5);
@@ -1096,11 +1102,11 @@ mod tests {
     }
 
     #[test]
-    fn full_stop_brake_stops_the_pointer() {
+    fn full_stop_brake_stops_the_pointer_at_full_pull() {
         let mut tracker = navi_tracker();
         tracker.pointer_accel = full_stop_accel(0.0);
         tracker.update(&abs(AbsoluteAxisCode::ABS_X, 32767));
-        tracker.update(&abs(AbsoluteAxisCode::ABS_Z, 128));
+        tracker.update(&abs(AbsoluteAxisCode::ABS_Z, 255));
         tracker.last_tick = Instant::now() - Duration::from_millis(8);
         let events = tracker.tick();
         assert_eq!(tracker.pointer_accel.multiplier, 0.0);

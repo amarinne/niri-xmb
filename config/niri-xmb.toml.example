@@ -215,8 +215,8 @@ accel_axis = "ABS_RZ"
 # decel_axis slows/precises the pointer; accel_axis accelerates. The
 # multiplier is decel_floor^decel * boost_cap^accel, smoothed over smoothing_ms.
 # decel_floor is greater than 0.0 and at most 1.0; boost_cap is 1.0-100.0.
-# decel_full_stop = true stops motion (multiplier 0) while an analog brake is
-# pulled past trigger_deadzone; smoothing_ms ramps into and out of the stop.
+# decel_full_stop = true makes the brake fall along the curve to a multiplier
+# of exactly 0 at full pull; smoothing_ms ramps changes.
 # A digital-only brake axis (two positions) keeps the decel_floor behaviour.
 [gamepad.navi.pointer.accel]
 enabled = true

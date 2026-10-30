@@ -545,25 +545,20 @@ impl StudioApp {
         } else {
             Color32::from_rgba_unmultiplied(OK.r(), OK.g(), OK.b(), 110)
         };
-        // Full stop drops straight to 0 at the deadzone edge.
-        let lt_points = if full_stop {
-            vec![
-                to_pos(0.0, 1.0),
-                to_pos(deadzone, 1.0),
-                to_pos(deadzone, 0.0),
-                to_pos(1.0, 0.0),
-            ]
-        } else {
-            (0..=64)
-                .map(|index| {
-                    let pull = index as f32 / 64.0;
-                    to_pos(
-                        pull,
-                        decel_floor.powf(trigger_shape(pull, deadzone, curve, &points)),
-                    )
-                })
-                .collect::<Vec<_>>()
-        };
+        // Full stop is a floor of exactly 0: the brake falls along the curve
+        // and reaches 0 only at full pull.
+        let lt_points = (0..=64)
+            .map(|index| {
+                let pull = index as f32 / 64.0;
+                let shape = trigger_shape(pull, deadzone, curve, &points);
+                let brake = if full_stop {
+                    1.0 - shape
+                } else {
+                    decel_floor.powf(shape)
+                };
+                to_pos(pull, brake)
+            })
+            .collect::<Vec<_>>();
         let rt_points = (0..=64)
             .map(|index| {
                 let pull = index as f32 / 64.0;
@@ -933,9 +928,10 @@ pub(crate) struct CurvePoint {
     pub(crate) output: f32,
 }
 
-/// Brake multiplier as the daemon computes it: `floor^shape`, or 0 while Full
-/// stop is on and the analog `axis` is pulled past the deadzone. The daemon
-/// reads only the axis, so a button-only pull never shows a stop.
+/// Brake multiplier as the daemon computes it: `floor^shape`, or `1 - shape`
+/// (0 at full pull) while Full stop is on and the analog `axis` is pulled past
+/// the deadzone. The daemon reads only the axis, so a button-only pull never
+/// shows a stop.
 pub(crate) fn brake_multiplier(
     floor: f32,
     full_stop: bool,
@@ -945,7 +941,7 @@ pub(crate) fn brake_multiplier(
     deadzone: f32,
 ) -> f32 {
     if full_stop && view.axes.get(axis).copied().unwrap_or(0.0) > deadzone {
-        0.0
+        1.0 - shape
     } else {
         floor.powf(shape)
     }
@@ -1029,7 +1025,7 @@ mod tests {
     }
 
     #[test]
-    fn brake_multiplier_stops_only_for_an_engaged_analog_axis() {
+    fn brake_multiplier_reaches_zero_only_at_full_pull_on_an_analog_axis() {
         let mut view = GamepadLiveView::default();
         assert_eq!(brake_multiplier(0.3, true, &view, "ABS_Z", 0.0, 0.08), 1.0);
         // A button press reads as full pull but the daemon never sees it.
@@ -1038,7 +1034,8 @@ mod tests {
         view.axes.insert("ABS_Z".into(), 0.08);
         assert!((brake_multiplier(0.3, true, &view, "ABS_Z", 1.0, 0.08) - 0.3).abs() < 1e-6);
         view.axes.insert("ABS_Z".into(), 0.2);
-        assert_eq!(brake_multiplier(0.3, true, &view, "ABS_Z", 0.1, 0.08), 0.0);
+        assert!((brake_multiplier(0.3, true, &view, "ABS_Z", 0.25, 0.08) - 0.75).abs() < 1e-6);
+        assert_eq!(brake_multiplier(0.3, true, &view, "ABS_Z", 1.0, 0.08), 0.0);
         assert!(
             (brake_multiplier(0.3, false, &view, "ABS_Z", 0.5, 0.08) - 0.3_f32.sqrt()).abs() < 1e-6
         );

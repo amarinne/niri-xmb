@@ -145,8 +145,8 @@ two must differ. Trigger depth is
 deadzoned and shaped, then combined multiplicatively with separate deceleration
 floors (greater than 0.0, at most 1.0), boost caps (1.0–100.0), and smoothing
 for pointer and scroll. `decel_full_stop` (default off) replaces the floor with
-a full stop: while an analog brake is pulled past `trigger_deadzone` the
-multiplier is 0, and `smoothing_ms` ramps into and out of the stop. A brake
+a full stop: the brake factor falls from 1 at `trigger_deadzone` to exactly 0
+at full pull along the curve (`1 - shape`), and `smoothing_ms` ramps changes. A brake
 axis with only two positions (a digital trigger) keeps the floor, so a button
 press never stops motion. The shape is either
 the legacy power curve or an optional ordered list of up to five piecewise-linear
