@@ -375,7 +375,7 @@ impl StudioApp {
     pub(crate) fn trigger_graph(
         &mut self,
         ui: &mut Ui,
-        consumer: Consumer,
+        consumer: Option<Consumer>,
         accel_path: &str,
         y_max: f32,
         view: &GamepadLiveView,
@@ -409,12 +409,26 @@ impl StudioApp {
         let accel_label = trigger_axis_label(&accel_axis);
 
         ui.horizontal(|ui| {
-            let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
-            match consumer {
-                Consumer::Pointer => draw_cursor_icon(ui.painter(), icon_rect, ACCENT),
-                Consumer::Scroll => draw_scroll_wheel_icon(ui.painter(), icon_rect, OK),
+            // `None` is the merged graph Sync shows: the pedals are shared
+            // hardware, so one graph serves both consumers.
+            for (icon, own) in [
+                (Consumer::Pointer, Consumer::Pointer),
+                (Consumer::Scroll, Consumer::Scroll),
+            ] {
+                if consumer.is_some_and(|c| c != own) {
+                    continue;
+                }
+                let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                match icon {
+                    Consumer::Pointer => draw_cursor_icon(ui.painter(), icon_rect, ACCENT),
+                    Consumer::Scroll => draw_scroll_wheel_icon(ui.painter(), icon_rect, OK),
+                }
             }
-            ui.label(RichText::new(consumer.label()).size(11.5).strong());
+            ui.label(
+                RichText::new(consumer.map_or("Pointer and Scroll", Consumer::label))
+                    .size(11.5)
+                    .strong(),
+            );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if !enabled {
                     ui.label(RichText::new("off").size(10.0).color(WARN));

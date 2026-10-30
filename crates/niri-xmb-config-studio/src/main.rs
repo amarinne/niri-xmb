@@ -158,7 +158,7 @@ const XMB_ACTIONS: &[&str] = &[
     "up", "down", "left", "right", "tab", "back", "confirm", "close", "open",
 ];
 
-use controller::{ControllerTab, Template};
+use controller::{AnalogView, ControllerTab, Template};
 use live::{LiveState, spawn_live};
 use model::{
     Consumer, ConsumerSource, DirectionBind, Patch, compute_patch, default_niri_xmb, expand_home,
@@ -263,6 +263,7 @@ struct StudioApp {
     selected: &'static str,
     context: String,
     controller_tab: ControllerTab,
+    analog_view: AnalogView,
     popup_tab: PopupTab,
     source_prompt: Option<SourcePrompt>,
     error: String,
@@ -306,6 +307,7 @@ impl StudioApp {
             selected: Template::Xbox.default_control(),
             context: "base".to_string(),
             controller_tab: ControllerTab::Bindings,
+            analog_view: AnalogView::default(),
             popup_tab: PopupTab::PanelPlacements,
             source_prompt: None,
             error: String::new(),

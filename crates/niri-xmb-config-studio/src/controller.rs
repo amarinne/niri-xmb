@@ -10,7 +10,6 @@ mod render_shot;
 pub(crate) use hotspots::Template;
 
 use self::hotspots::{is_left_stick, is_right_stick, stick_control_for_template};
-use self::pods::draw_gauge_icon;
 use crate::bindings::paint_binding_link;
 use crate::live::{GamepadLiveView, LiveState};
 use crate::{
@@ -27,16 +26,23 @@ pub(crate) enum ControllerTab {
     #[default]
     Bindings,
     Analog,
-    Pedals,
     Diagnostics,
     Device,
 }
 
+/// Which response the Analog tab edits below the consumer cards: the stick
+/// curves, or the brake and gas pedals that scale them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) enum AnalogView {
+    #[default]
+    Stick,
+    Pedals,
+}
+
 impl ControllerTab {
-    pub(super) const ALL: [Self; 5] = [
+    pub(super) const ALL: [Self; 4] = [
         Self::Bindings,
         Self::Analog,
-        Self::Pedals,
         Self::Diagnostics,
         Self::Device,
     ];
@@ -44,8 +50,7 @@ impl ControllerTab {
     pub(super) fn label(self) -> &'static str {
         match self {
             Self::Bindings => "Bindings & Layers",
-            Self::Analog => "Pointer & Scroll",
-            Self::Pedals => "Pedals",
+            Self::Analog => "Analog",
             Self::Diagnostics => "Diagnostics",
             Self::Device => "Device Settings",
         }
@@ -55,16 +60,16 @@ impl ControllerTab {
     pub(super) fn icon(self) -> Option<&'static str> {
         match self {
             Self::Bindings => Some("⌨"),
-            Self::Analog | Self::Pedals => None,
+            Self::Analog => None,
             Self::Diagnostics => Some("⏱"),
             Self::Device => Some("⚙"),
         }
     }
 
-    /// Analog tabs show the live readout instead of the binding inspector,
-    /// and follow the clicked stick or trigger.
+    /// The Analog tab shows the live readout and follows the clicked stick
+    /// or trigger.
     fn is_analog(self) -> bool {
-        matches!(self, Self::Analog | Self::Pedals)
+        matches!(self, Self::Analog)
     }
 }
 
@@ -146,9 +151,9 @@ impl StudioApp {
         }
         if self.selected != selected_before && self.controller_tab.is_analog() {
             if matches!(self.selected, "LT" | "RT" | "L2" | "R2") {
-                self.controller_tab = ControllerTab::Pedals;
+                self.analog_view = AnalogView::Pedals;
             } else if is_left_stick(self.selected) || is_right_stick(self.selected) {
-                self.controller_tab = ControllerTab::Analog;
+                self.analog_view = AnalogView::Stick;
             }
         }
     }
@@ -280,9 +285,6 @@ impl StudioApp {
             ControllerTab::Analog => {
                 rows.extend(self.analog_tab(ui, view));
             }
-            ControllerTab::Pedals => {
-                rows.extend(self.pedals_tab(ui, view));
-            }
             ControllerTab::Diagnostics => {
                 self.gamepad_diagnostics_body(ui, live, view);
             }
@@ -338,25 +340,13 @@ impl StudioApp {
         painter.rect(rect, 4.0, fill, stroke, StrokeKind::Inside);
         let mut x = rect.min.x + 10.0;
         let icon = Rect::from_min_size(Pos2::new(x, rect.center().y - 7.0), Vec2::new(16.0, 14.0));
-        match tab {
-            ControllerTab::Analog => {
-                draw_cursor_icon(
-                    painter,
-                    Rect::from_center_size(icon.center(), Vec2::splat(13.0)),
-                    color,
-                );
-                x += icon_width;
-            }
-            ControllerTab::Pedals => {
-                draw_gauge_icon(
-                    painter,
-                    Rect::from_center_size(icon.center(), Vec2::new(17.5, 14.0)),
-                    color,
-                    true,
-                );
-                x += icon_width;
-            }
-            _ => {}
+        if tab == ControllerTab::Analog {
+            draw_cursor_icon(
+                painter,
+                Rect::from_center_size(icon.center(), Vec2::splat(13.0)),
+                color,
+            );
+            x += icon_width;
         }
         painter.galley(
             Pos2::new(x, rect.center().y - galley.size().y / 2.0),
@@ -385,15 +375,14 @@ mod tests {
             ControllerTab::ALL.map(ControllerTab::label),
             [
                 "Bindings & Layers",
-                "Pointer & Scroll",
-                "Pedals",
+                "Analog",
                 "Diagnostics",
                 "Device Settings"
             ]
         );
-        // Only the analog tabs swap the inspector for the live readout and
-        // follow clicked sticks and triggers.
-        assert!(ControllerTab::Analog.is_analog() && ControllerTab::Pedals.is_analog());
+        // Only the analog tab swaps the inspector for the live readout and
+        // follows clicked sticks and triggers.
+        assert!(ControllerTab::Analog.is_analog());
         assert!(!ControllerTab::Bindings.is_analog());
 
         // Discrete mouse and scroll actions must all be valid in ACTIONS
