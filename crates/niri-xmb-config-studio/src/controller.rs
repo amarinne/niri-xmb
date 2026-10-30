@@ -178,7 +178,7 @@ impl StudioApp {
     }
 
     /// Header on the persistent controller stage: connection indicator, device name,
-    /// vendor/product IDs, template toggle (Xbox/DS4), and live stream telemetry rate.
+    /// vendor/product IDs, template toggle (Xbox/DS4/Switch), and live stream telemetry rate.
     fn controller_stage_header(&mut self, ui: &mut Ui, live: &LiveState, view: &GamepadLiveView) {
         let is_connected = view.connected > 0;
         ui.horizontal(|ui| {
@@ -204,7 +204,7 @@ impl StudioApp {
                 .color(dot),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                for template in [Template::Ds4, Template::Xbox] {
+                for template in [Template::Switch, Template::Ds4, Template::Xbox] {
                     if ui
                         .selectable_label(self.template == template, template.label())
                         .clicked()
