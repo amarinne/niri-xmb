@@ -819,8 +819,8 @@ impl StudioApp {
         combo.response.rect
     }
 
-    /// One input row: the picker, then the gauge in the colour of its line
-    /// on the graph. Returns the row's rect, the target of a trigger's link.
+    /// One input row: a gauge in the colour of its line on the graph, then
+    /// the label and picker. Returns the row's rect, the target of a trigger's link.
     fn pedal_input_row(&mut self, ui: &mut Ui, key: &str) -> Rect {
         let path = format!("gamepad.navi.pointer.{key}");
         let (label, color, accel) = if key == "decel_axis" {
@@ -828,16 +828,21 @@ impl StudioApp {
         } else {
             ("Accel input", OK, true)
         };
-        let left = ui.cursor().min.x;
+        let start = ui.cursor().min;
         let mut combo = Rect::NOTHING;
         field_row_path(ui, Some(&path), label, |ui| {
             combo = self.pedal_input_combo(ui, key);
-            let (icon, _) = ui.allocate_exact_size(Vec2::new(20.0, 16.0), Sense::hover());
-            draw_gauge_icon(ui.painter(), icon, color, accel);
             false
         });
+        // The gauge sits in the label column's free left edge, so it reads
+        // as the line's key before the label.
+        let icon = Rect::from_center_size(
+            Pos2::new(start.x + 14.0, combo.center().y),
+            Vec2::new(20.0, 16.0),
+        );
+        draw_gauge_icon(ui.painter(), icon, color, accel);
         self.show_field_error(ui, &path);
-        Rect::from_min_max(Pos2::new(left, combo.top()), combo.right_bottom())
+        Rect::from_min_max(Pos2::new(start.x, combo.top()), combo.right_bottom())
     }
 
     fn speed_socd_row(&mut self, ui: &mut Ui) {
