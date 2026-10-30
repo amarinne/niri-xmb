@@ -1462,10 +1462,9 @@ pub struct GamepadPointerAccelConfig {
 /// deadzone), and becomes a true 0 only at full pull.
 pub fn decel_factor(floor: f32, shape: f32) -> f32 {
     const ZERO_FLOOR_STAND_IN: f32 = 0.01;
-    const FULL_PULL: f32 = 0.999;
     if floor != 0.0 {
         floor.powf(shape)
-    } else if shape >= FULL_PULL {
+    } else if shape >= 1.0 {
         0.0
     } else {
         ZERO_FLOOR_STAND_IN.powf(shape)
@@ -1547,6 +1546,8 @@ pub struct GamepadPointerConfig {
     pub trigger_threshold: f32,
     /// Deadzone for analog trigger speed modulation.
     pub trigger_deadzone: f32,
+    /// Pull at which analog trigger speed modulation reaches full effect.
+    pub trigger_full_pull: f32,
     /// Response exponent for trigger speed modulation.
     pub trigger_curve: f32,
     /// Optional bounded piecewise-linear response points. Empty uses
@@ -1554,6 +1555,8 @@ pub struct GamepadPointerConfig {
     pub trigger_points: Vec<GamepadTriggerPoint>,
     /// Deadzone for analog trigger scroll-speed modulation.
     pub scroll_trigger_deadzone: f32,
+    /// Pull at which analog trigger scroll-speed modulation reaches full effect.
+    pub scroll_trigger_full_pull: f32,
     /// Response exponent for trigger scroll-speed modulation.
     pub scroll_trigger_curve: f32,
     /// Optional bounded piecewise-linear response points for scroll speed.
@@ -1599,9 +1602,11 @@ impl Default for GamepadPointerConfig {
             scroll_invert_y: false,
             trigger_threshold: 0.35,
             trigger_deadzone: 0.08,
+            trigger_full_pull: 0.98,
             trigger_curve: 1.35,
             trigger_points: Vec::new(),
             scroll_trigger_deadzone: 0.08,
+            scroll_trigger_full_pull: 0.98,
             scroll_trigger_curve: 1.35,
             scroll_trigger_points: Vec::new(),
             decel_axis: default_decel_axis(),
@@ -1856,12 +1861,14 @@ impl GamepadNaviConfig {
         }
         errors.extend(validate_trigger_shape(
             pointer.trigger_deadzone,
+            pointer.trigger_full_pull,
             pointer.trigger_curve,
             &pointer.trigger_points,
             "gamepad.navi.pointer.trigger",
         ));
         errors.extend(validate_trigger_shape(
             pointer.scroll_trigger_deadzone,
+            pointer.scroll_trigger_full_pull,
             pointer.scroll_trigger_curve,
             &pointer.scroll_trigger_points,
             "gamepad.navi.pointer.scroll_trigger",
@@ -1953,16 +1960,28 @@ impl GamepadNaviConfig {
 
 fn validate_trigger_shape(
     deadzone: f32,
+    full_pull: f32,
     curve: f32,
     points: &[GamepadTriggerPoint],
     label: &str,
 ) -> Vec<String> {
     let mut errors = Vec::new();
     let deadzone_key = format!("{label}_deadzone");
+    let full_pull_key = format!("{label}_full_pull");
     let curve_key = format!("{label}_curve");
     let points_key = format!("{label}_points");
     if !(0.0..=0.9).contains(&deadzone) {
         errors.push(format!("{deadzone_key} must be between 0.0 and 0.9"));
+    }
+    if !full_pull.is_finite() || !(0.5..=1.0).contains(&full_pull) {
+        errors.push(format!(
+            "{full_pull_key} must be finite and between 0.5 and 1.0"
+        ));
+    }
+    if full_pull <= deadzone + 0.10 {
+        errors.push(format!(
+            "{full_pull_key} must be greater than {deadzone_key} + 0.10"
+        ));
     }
     if !curve.is_finite() || curve < 0.0 {
         errors.push(format!("{curve_key} is invalid"));
@@ -1980,9 +1999,9 @@ fn validate_trigger_shape(
         if !point.pull.is_finite() || !point.output.is_finite() {
             errors.push(format!("{point_key} must be finite"));
         }
-        if point.pull <= deadzone || point.pull >= 1.0 {
+        if point.pull <= deadzone || point.pull >= full_pull {
             errors.push(format!(
-                "{point_key}.pull must be greater than {deadzone_key} and less than 1.0"
+                "{point_key}.pull must be greater than {deadzone_key} and less than {full_pull_key}"
             ));
         }
         if point.pull - previous_pull < 0.10 {
@@ -3233,10 +3252,11 @@ mod tests {
     fn gamepad_trigger_shape_defaults_match_and_scroll_shape_validates() {
         let pointer = GamepadPointerConfig::default();
         assert_eq!(pointer.scroll_trigger_deadzone, pointer.trigger_deadzone);
+        assert_eq!(pointer.scroll_trigger_full_pull, pointer.trigger_full_pull);
         assert_eq!(pointer.scroll_trigger_curve, pointer.trigger_curve);
         assert_eq!(pointer.scroll_trigger_points, pointer.trigger_points);
 
-        for (deadzone, curve) in [(0.0, 0.05), (0.9, 5.0)] {
+        for (deadzone, full_pull, curve) in [(0.0, 0.5, 0.05), (0.89, 1.0, 5.0)] {
             let config = load_source(
                 &format!(
                     r#"
@@ -3245,6 +3265,7 @@ mod tests {
                     preset = "auto"
                     [gamepad.navi.pointer]
                     scroll_trigger_deadzone = {deadzone}
+                    scroll_trigger_full_pull = {full_pull}
                     scroll_trigger_curve = {curve}
                     "#
                 ),
@@ -3255,12 +3276,22 @@ mod tests {
                 config.gamepad.navi.pointer.scroll_trigger_deadzone,
                 deadzone
             );
+            assert_eq!(
+                config.gamepad.navi.pointer.scroll_trigger_full_pull,
+                full_pull
+            );
             assert_eq!(config.gamepad.navi.pointer.scroll_trigger_curve, curve);
         }
 
         for (field, value) in [
+            ("trigger_full_pull", "0.49"),
+            ("trigger_full_pull", "0.18"),
+            ("trigger_full_pull", "1.01"),
             ("scroll_trigger_deadzone", "-0.01"),
             ("scroll_trigger_deadzone", "0.91"),
+            ("scroll_trigger_full_pull", "0.49"),
+            ("scroll_trigger_full_pull", "0.18"),
+            ("scroll_trigger_full_pull", "1.01"),
             ("scroll_trigger_curve", "0.04"),
             ("scroll_trigger_curve", "5.01"),
         ] {
@@ -3288,6 +3319,7 @@ mod tests {
                 r#"[{ pull = 0.25, output = 0.40 }, { pull = 0.50, output = 0.20 }]"#,
                 r#"[{ pull = 0.05, output = 0.10 }]"#,
                 r#"[{ pull = 0.20, output = 0.10 }, { pull = 0.29, output = 0.20 }]"#,
+                r#"[{ pull = 0.98, output = 0.90 }]"#,
             ] {
                 let error = load_source(
                     &format!(

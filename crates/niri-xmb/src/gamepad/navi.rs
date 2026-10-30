@@ -67,9 +67,11 @@ pub(super) struct PointerRuntime {
     scroll_invert_x: bool,
     scroll_invert_y: bool,
     trigger_deadzone: f32,
+    trigger_full_pull: f32,
     trigger_curve: f32,
     trigger_points: Vec<GamepadTriggerPoint>,
     scroll_trigger_deadzone: f32,
+    scroll_trigger_full_pull: f32,
     scroll_trigger_curve: f32,
     scroll_trigger_points: Vec<GamepadTriggerPoint>,
     decel_input: PedalInput,
@@ -125,9 +127,11 @@ impl NaviRuntime {
                 scroll_invert_x: pointer.scroll_invert_x,
                 scroll_invert_y: pointer.scroll_invert_y,
                 trigger_deadzone: pointer.trigger_deadzone,
+                trigger_full_pull: pointer.trigger_full_pull,
                 trigger_curve: pointer.trigger_curve,
                 trigger_points: pointer.trigger_points.clone(),
                 scroll_trigger_deadzone: pointer.scroll_trigger_deadzone,
+                scroll_trigger_full_pull: pointer.scroll_trigger_full_pull,
                 scroll_trigger_curve: pointer.scroll_trigger_curve,
                 scroll_trigger_points: pointer.scroll_trigger_points.clone(),
                 decel_input: pedal_input(&pointer.decel_axis)?,
@@ -197,12 +201,20 @@ impl TriggerAccel {
         self.multiplier = 1.0;
     }
 
-    fn step(&mut self, lt: f32, rt: f32, deadzone: f32, curve: f32, dt: f32) -> f32 {
+    fn step(
+        &mut self,
+        lt: f32,
+        rt: f32,
+        deadzone: f32,
+        full_pull: f32,
+        curve: f32,
+        dt: f32,
+    ) -> f32 {
         let target = if !self.config.enabled {
             1.0
         } else {
-            let lt = shape_trigger(lt, deadzone, curve, &self.points);
-            let rt = shape_trigger(rt, deadzone, curve, &self.points);
+            let lt = shape_trigger(lt, deadzone, full_pull, curve, &self.points);
+            let rt = shape_trigger(rt, deadzone, full_pull, curve, &self.points);
             decel_factor(self.config.decel_floor, lt) * self.config.boost_cap.powf(rt)
         };
         if self.config.smoothing_secs <= 0.0 {
@@ -220,13 +232,22 @@ impl TriggerAccel {
     }
 }
 
-fn shape_trigger(value: f32, deadzone: f32, curve: f32, points: &[GamepadTriggerPoint]) -> f32 {
+fn shape_trigger(
+    value: f32,
+    deadzone: f32,
+    full_pull: f32,
+    curve: f32,
+    points: &[GamepadTriggerPoint],
+) -> f32 {
     let value = value.clamp(0.0, 1.0);
     if value <= deadzone {
         return 0.0;
     }
+    if value >= full_pull {
+        return 1.0;
+    }
     if points.is_empty() {
-        let normalized = ((value - deadzone) / (1.0 - deadzone).max(0.001)).clamp(0.0, 1.0);
+        let normalized = ((value - deadzone) / (full_pull - deadzone).max(0.001)).clamp(0.0, 1.0);
         return normalized.powf(curve.max(0.05));
     }
     let mut previous_pull = deadzone;
@@ -240,7 +261,7 @@ fn shape_trigger(value: f32, deadzone: f32, curve: f32, points: &[GamepadTrigger
         previous_pull = point.pull;
         previous_output = point.output;
     }
-    let span = (1.0 - previous_pull).max(0.001);
+    let span = (full_pull - previous_pull).max(0.001);
     previous_output + (1.0 - previous_output) * ((value - previous_pull) / span).clamp(0.0, 1.0)
 }
 
@@ -625,9 +646,14 @@ impl NaviTracker {
         let trigger_deadzone = self.navi.pointer.trigger_deadzone;
         let trigger_curve = self.navi.pointer.trigger_curve;
         let (lt, rt) = self.speed_socd_inputs(lt, rt);
-        let pointer_multiplier =
-            self.pointer_accel
-                .step(lt, rt, trigger_deadzone, trigger_curve, dt);
+        let pointer_multiplier = self.pointer_accel.step(
+            lt,
+            rt,
+            trigger_deadzone,
+            self.navi.pointer.trigger_full_pull,
+            trigger_curve,
+            dt,
+        );
 
         let (mut x, mut y) = if self.navi.pointer.source == PointerSource::Dpad {
             (0.0, 0.0)
@@ -732,6 +758,7 @@ impl NaviTracker {
                 lt,
                 rt,
                 self.navi.pointer.scroll_trigger_deadzone,
+                self.navi.pointer.scroll_trigger_full_pull,
                 self.navi.pointer.scroll_trigger_curve,
                 dt,
             );
@@ -970,11 +997,11 @@ mod tests {
             },
             Vec::new(),
         );
-        assert!((accel.step(0.0, 0.0, 0.08, 1.0, 0.008) - 1.0).abs() < 1e-5);
-        assert!((accel.step(1.0, 0.0, 0.08, 1.0, 0.008) - 0.30).abs() < 1e-5);
-        assert!((accel.step(0.0, 1.0, 0.08, 1.0, 0.008) - 2.50).abs() < 1e-5);
-        assert!((accel.step(1.0, 1.0, 0.08, 1.0, 0.008) - 0.75).abs() < 1e-5);
-        assert!((accel.step(0.08, 0.0, 0.08, 1.0, 0.008) - 1.0).abs() < 1e-5);
+        assert!((accel.step(0.0, 0.0, 0.08, 1.0, 1.0, 0.008) - 1.0).abs() < 1e-5);
+        assert!((accel.step(1.0, 0.0, 0.08, 1.0, 1.0, 0.008) - 0.30).abs() < 1e-5);
+        assert!((accel.step(0.0, 1.0, 0.08, 1.0, 1.0, 0.008) - 2.50).abs() < 1e-5);
+        assert!((accel.step(1.0, 1.0, 0.08, 1.0, 1.0, 0.008) - 0.75).abs() < 1e-5);
+        assert!((accel.step(0.08, 0.0, 0.08, 1.0, 1.0, 0.008) - 1.0).abs() < 1e-5);
     }
 
     #[test]
@@ -1027,12 +1054,17 @@ mod tests {
                 output: 0.70,
             },
         ];
-        assert!((shape_trigger(0.08, 0.08, 1.0, &points) - 0.0).abs() < 1e-6);
-        assert!((shape_trigger(0.25, 0.08, 1.0, &points) - 0.10).abs() < 1e-6);
-        assert!((shape_trigger(0.50, 0.08, 1.0, &points) - 0.30).abs() < 1e-6);
-        assert!((shape_trigger(0.75, 0.08, 1.0, &points) - 0.70).abs() < 1e-6);
-        assert!((shape_trigger(1.0, 0.08, 1.0, &points) - 1.0).abs() < 1e-6);
-        assert!((shape_trigger(0.50, 0.08, 3.0, &[]) - (0.42_f32 / 0.92).powf(3.0)).abs() < 1e-6);
+        assert!((shape_trigger(0.08, 0.08, 0.90, 1.0, &points) - 0.0).abs() < 1e-6);
+        assert!((shape_trigger(0.25, 0.08, 0.90, 1.0, &points) - 0.10).abs() < 1e-6);
+        assert!((shape_trigger(0.50, 0.08, 0.90, 1.0, &points) - 0.30).abs() < 1e-6);
+        assert!((shape_trigger(0.75, 0.08, 0.90, 1.0, &points) - 0.70).abs() < 1e-6);
+        assert!((shape_trigger(0.85, 0.08, 0.90, 1.0, &points) - 0.90).abs() < 1e-6);
+        assert_eq!(shape_trigger(0.90, 0.08, 0.90, 1.0, &points), 1.0);
+        assert_eq!(shape_trigger(1.0, 0.08, 0.90, 1.0, &points), 1.0);
+        assert!(
+            (shape_trigger(0.50, 0.08, 0.90, 3.0, &[]) - (0.42_f32 / 0.82).powf(3.0)).abs() < 1e-6
+        );
+        assert!((shape_trigger(0.50, 0.08, 0.90, 1.0, &[]) - 0.42 / 0.82).abs() < 1e-6);
     }
 
     #[test]
@@ -1046,12 +1078,12 @@ mod tests {
             },
             Vec::new(),
         );
-        let first = accel.step(0.0, 1.0, 0.08, 1.0, 0.09);
+        let first = accel.step(0.0, 1.0, 0.08, 1.0, 1.0, 0.09);
         assert!(first > 1.0 && first < 2.5);
         for _ in 0..20 {
-            accel.step(0.0, 1.0, 0.08, 1.0, 0.09);
+            accel.step(0.0, 1.0, 0.08, 1.0, 1.0, 0.09);
         }
-        assert!((accel.step(0.0, 1.0, 0.08, 1.0, 0.09) - 2.5).abs() < 0.01);
+        assert!((accel.step(0.0, 1.0, 0.08, 1.0, 1.0, 0.09) - 2.5).abs() < 0.01);
     }
 
     fn zero_floor_accel(smoothing_secs: f32) -> TriggerAccel {
@@ -1070,50 +1102,52 @@ mod tests {
     fn zero_floor_follows_the_curve_toward_a_hundredth_and_stops_at_full_pull() {
         let mut accel = zero_floor_accel(0.0);
         // Inside the trigger deadzone the brake is not engaged.
-        assert_eq!(accel.step(0.08, 0.0, 0.08, 1.0, 0.008), 1.0);
+        assert_eq!(accel.step(0.08, 0.0, 0.08, 1.0, 1.0, 0.008), 1.0);
         // Halfway through the pull range the factor is 0.01^0.5, as for any
         // other floor.
-        assert!((accel.step(0.54, 0.0, 0.08, 1.0, 0.008) - 0.1).abs() < 1e-5);
+        assert!((accel.step(0.54, 0.0, 0.08, 1.0, 1.0, 0.008) - 0.1).abs() < 1e-5);
         // Just short of full pull it is still about 0.01, not 0.
-        assert!(accel.step(0.998, 0.0, 0.08, 1.0, 0.008) > 0.009);
-        assert_eq!(accel.step(1.0, 1.0, 0.08, 1.0, 0.008), 0.0);
+        assert!(accel.step(0.998, 0.0, 0.08, 1.0, 1.0, 0.008) > 0.009);
+        assert_eq!(accel.step(1.0, 1.0, 0.08, 1.0, 1.0, 0.008), 0.0);
         // Gas alone keeps its boost.
-        assert!((accel.step(0.0, 1.0, 0.08, 1.0, 0.008) - 2.5).abs() < 1e-5);
+        assert!((accel.step(0.0, 1.0, 0.08, 1.0, 1.0, 0.008) - 2.5).abs() < 1e-5);
     }
 
     #[test]
     fn zero_floor_smoothing_ramps_down_and_back_up() {
         let mut accel = zero_floor_accel(0.09);
-        let first = accel.step(1.0, 0.0, 0.08, 1.0, 0.008);
+        let first = accel.step(1.0, 0.0, 0.08, 1.0, 1.0, 0.008);
         assert!(
             first > 0.0 && first < 1.0,
             "smoothing ramps into the stop: {first}"
         );
         let mut previous = first;
         for _ in 0..200 {
-            let next = accel.step(1.0, 0.0, 0.08, 1.0, 0.008);
+            let next = accel.step(1.0, 0.0, 0.08, 1.0, 1.0, 0.008);
             assert!(next <= previous);
             previous = next;
         }
         assert_eq!(previous, 0.0, "the ramp lands on a true stop");
 
-        let release = accel.step(0.0, 0.0, 0.08, 1.0, 0.008);
+        let release = accel.step(0.0, 0.0, 0.08, 1.0, 1.0, 0.008);
         assert!(
             release > 0.0 && release < 1.0,
             "smoothing ramps back: {release}"
         );
         for _ in 0..200 {
-            accel.step(0.0, 0.0, 0.08, 1.0, 0.008);
+            accel.step(0.0, 0.0, 0.08, 1.0, 1.0, 0.008);
         }
         assert_eq!(accel.multiplier, 1.0);
     }
 
     #[test]
     fn zero_floor_brake_stops_the_pointer_at_full_pull() {
-        let mut tracker = navi_tracker();
+        let mut config = GamepadConfig::default();
+        config.navi.pointer.trigger_full_pull = 0.95;
+        let mut tracker = navi_tracker_from(config);
         tracker.pointer_accel = zero_floor_accel(0.0);
         tracker.update(&abs(AbsoluteAxisCode::ABS_X, 32767));
-        tracker.update(&abs(AbsoluteAxisCode::ABS_Z, 255));
+        tracker.update(&abs(AbsoluteAxisCode::ABS_Z, 247));
         tracker.last_tick = Instant::now() - Duration::from_millis(8);
         let events = tracker.tick();
         assert_eq!(tracker.pointer_accel.multiplier, 0.0);
