@@ -5,7 +5,7 @@ use crate::model::{Consumer, defaults, get_path, set_json_path};
 use crate::widgets::{NumericSpec, field_row_path, numeric_slider};
 use crate::{
     ACCENT, BORDER, ERROR, FIELD_BG, OK, StudioApp, TEXT_DIM, TEXT_MUTED, WARN, draw_cursor_icon,
-    draw_scroll_wheel_icon, paint_handle,
+    draw_scroll_wheel_icon, paint_handle, tt,
 };
 use eframe::egui;
 use egui::{
@@ -164,69 +164,53 @@ impl StudioApp {
     pub(crate) fn trigger_presets(&mut self, ui: &mut Ui) {
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Shape").size(10.0).color(TEXT_DIM));
+            let deadzone = get_path(&self.model, "gamepad.navi.pointer.trigger_deadzone")
+                .and_then(Value::as_f64)
+                .unwrap_or_else(defaults::trigger_deadzone) as f32;
+            let curve = get_path(&self.model, "gamepad.navi.pointer.trigger_curve")
+                .and_then(Value::as_f64)
+                .unwrap_or_else(defaults::trigger_curve) as f32;
+            let current = trigger_preset_index(curve, &self.trigger_points());
+            let mut chosen = None;
+            egui::ComboBox::from_id_salt("trigger-shape-preset")
+                .width(110.0)
+                .selected_text(current.map_or("Custom", |index| TRIGGER_PRESETS[index].0))
+                .show_ui(ui, |ui| {
+                    for (index, (label, key, points)) in TRIGGER_PRESETS.iter().enumerate() {
+                        // A preset whose first point sits inside the pull
+                        // deadzone would fail validation, so it is offered
+                        // only once the deadzone leaves room for it.
+                        let fits = points
+                            .first()
+                            .is_none_or(|(pull, _)| pull - deadzone >= 0.10);
+                        let option = ui
+                            .add_enabled(
+                                fits,
+                                egui::Button::selectable(current == Some(index), *label),
+                            )
+                            .on_disabled_hover_text("Lower the pull deadzone to use this preset");
+                        if tt(option, key).clicked() {
+                            chosen = Some(index);
+                        }
+                    }
+                });
+            if let Some(index) = chosen {
+                let points = TRIGGER_PRESETS[index]
+                    .2
+                    .iter()
+                    .map(|&(pull, output)| CurvePoint { pull, output })
+                    .collect::<Vec<_>>();
+                if points.is_empty() {
+                    set_json_path(
+                        &mut self.model,
+                        "gamepad.navi.pointer.trigger_curve",
+                        json!(1.0),
+                    );
+                }
+                self.set_trigger_points(&points);
+            }
             if ui.small_button("+ Point").clicked() {
                 self.add_trigger_point();
-            }
-            if ui.small_button("Linear").clicked() {
-                set_json_path(
-                    &mut self.model,
-                    "gamepad.navi.pointer.trigger_curve",
-                    json!(1.0),
-                );
-                self.set_trigger_points(&[]);
-            }
-            for (label, points) in [
-                (
-                    "Soft start",
-                    vec![
-                        CurvePoint {
-                            pull: 0.35,
-                            output: 0.10,
-                        },
-                        CurvePoint {
-                            pull: 0.65,
-                            output: 0.40,
-                        },
-                    ],
-                ),
-                (
-                    "Precise",
-                    vec![
-                        CurvePoint {
-                            pull: 0.35,
-                            output: 0.08,
-                        },
-                        CurvePoint {
-                            pull: 0.65,
-                            output: 0.30,
-                        },
-                        CurvePoint {
-                            pull: 0.85,
-                            output: 0.65,
-                        },
-                    ],
-                ),
-                (
-                    "Snappy",
-                    vec![
-                        CurvePoint {
-                            pull: 0.35,
-                            output: 0.05,
-                        },
-                        CurvePoint {
-                            pull: 0.65,
-                            output: 0.55,
-                        },
-                        CurvePoint {
-                            pull: 0.85,
-                            output: 0.90,
-                        },
-                    ],
-                ),
-            ] {
-                if ui.small_button(label).clicked() {
-                    self.set_trigger_points(&points);
-                }
             }
             if ui.small_button("Convert curve").clicked() {
                 let deadzone = get_path(&self.model, "gamepad.navi.pointer.trigger_deadzone")
@@ -868,6 +852,48 @@ impl StudioApp {
     }
 }
 
+/// A shape preset: label, i18n key, and its (pull, output) points.
+type TriggerPreset = (&'static str, &'static str, &'static [(f32, f32)]);
+
+/// An empty point list is the linear preset, which also resets the curve
+/// exponent to 1.0.
+const TRIGGER_PRESETS: [TriggerPreset; 4] = [
+    ("Linear", "ui.action.linear", &[]),
+    (
+        "Soft start",
+        "ui.preset.soft_start",
+        &[(0.35, 0.10), (0.65, 0.40)],
+    ),
+    (
+        "Precise",
+        "ui.preset.precise",
+        &[(0.35, 0.08), (0.65, 0.30), (0.85, 0.65)],
+    ),
+    (
+        "Snappy",
+        "ui.preset.snappy",
+        &[(0.35, 0.05), (0.65, 0.55), (0.85, 0.90)],
+    ),
+];
+
+/// The preset the current shape equals, if any; a tweaked shape is custom.
+fn trigger_preset_index(curve: f32, points: &[CurvePoint]) -> Option<usize> {
+    let close = |a: f32, b: f32| (a - b).abs() < 1e-4;
+    TRIGGER_PRESETS.iter().position(|(_, _, preset)| {
+        if preset.is_empty() {
+            points.is_empty() && close(curve, 1.0)
+        } else {
+            points.len() == preset.len()
+                && points
+                    .iter()
+                    .zip(preset.iter())
+                    .all(|(point, &(pull, output))| {
+                        close(point.pull, pull) && close(point.output, output)
+                    })
+        }
+    })
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct CurvePoint {
     pub(crate) pull: f32,
@@ -930,6 +956,26 @@ pub(crate) fn trigger_axis_button(axis: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shape_dropdown_names_only_an_untouched_preset() {
+        let soft = [
+            CurvePoint {
+                pull: 0.35,
+                output: 0.10,
+            },
+            CurvePoint {
+                pull: 0.65,
+                output: 0.40,
+            },
+        ];
+        assert_eq!(trigger_preset_index(1.0, &[]), Some(0));
+        assert_eq!(trigger_preset_index(1.8, &[]), None);
+        assert_eq!(trigger_preset_index(1.8, &soft), Some(1));
+        let mut tweaked = soft;
+        tweaked[1].output = 0.45;
+        assert_eq!(trigger_preset_index(1.0, &tweaked), None);
+    }
 
     #[test]
     fn trigger_shape_matches_daemon_math() {

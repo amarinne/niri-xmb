@@ -1489,6 +1489,7 @@ pub struct GamepadPointerConfig {
     pub speed: f32,
     /// Maximum pointer movement emitted in one frame.
     pub max_step: f32,
+    pub invert_x: bool,
     pub invert_y: bool,
     pub scroll_stick: GamepadPointerStick,
     pub scroll_deadzone: f32,
@@ -1496,6 +1497,8 @@ pub struct GamepadPointerConfig {
     pub scroll_curve: f32,
     /// Wheel steps per second at full deflection.
     pub scroll_speed: f32,
+    /// Flips horizontal scrolling from the scroll stick's X axis.
+    pub scroll_invert_x: bool,
     pub scroll_invert_y: bool,
     /// Analog trigger threshold used by hold_axes layers.
     pub trigger_threshold: f32,
@@ -1535,11 +1538,13 @@ impl Default for GamepadPointerConfig {
             curve: 1.6,
             speed: 1200.0,
             max_step: 48.0,
+            invert_x: false,
             invert_y: false,
             scroll_stick: GamepadPointerStick::Right,
             scroll_deadzone: 0.20,
             scroll_curve: 1.0,
             scroll_speed: 6.0,
+            scroll_invert_x: false,
             scroll_invert_y: false,
             trigger_threshold: 0.35,
             trigger_deadzone: 0.08,

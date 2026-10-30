@@ -383,7 +383,7 @@ impl StudioApp {
             .checkbox(&mut synced, "Sync pointer and scroll")
             .on_hover_text(
                 "Scroll uses the pointer's deadzone, curve and pedal multipliers. \
-                 Source, stick, speed and Invert Y stay separate.",
+                 Source, stick, speed and invert stay separate.",
             );
         if toggle.changed() && synced {
             copy_pointer_response_to_scroll(&mut self.model);
@@ -399,22 +399,24 @@ impl StudioApp {
         }
     }
 
-    /// One stick graph and one Deadzone/Curve pair while Sync is on.
+    /// One stick graph and one Deadzone/Curve pair while Sync is on. The
+    /// graph keeps its one-column size; the fields sit beside it.
     fn shared_stick_response(&mut self, ui: &mut Ui, view: &GamepadLiveView) {
         consumer_frame(false).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                let (cursor, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                draw_cursor_icon(ui.painter(), cursor, ACCENT);
-                let (wheel, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                draw_scroll_wheel_icon(ui.painter(), wheel, OK);
-                ui.add_space(2.0);
-                ui.label(RichText::new("Pointer and Scroll").size(12.5).strong());
-            });
-            ui.add_space(2.0);
-            self.response_graph(ui, Consumer::Pointer, view);
             self.columns_or_stack(ui, |app, ui, column| {
                 if column == 0 {
+                    ui.horizontal(|ui| {
+                        let (cursor, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                        draw_cursor_icon(ui.painter(), cursor, ACCENT);
+                        let (wheel, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                        draw_scroll_wheel_icon(ui.painter(), wheel, OK);
+                        ui.add_space(2.0);
+                        ui.label(RichText::new("Pointer and Scroll").size(12.5).strong());
+                    });
+                    ui.add_space(2.0);
+                    app.response_graph(ui, Consumer::Pointer, view);
+                } else {
                     app.f32_field(
                         ui,
                         "gamepad.navi.pointer.deadzone",
@@ -423,7 +425,6 @@ impl StudioApp {
                         1.0,
                         0.01,
                     );
-                } else {
                     app.f32_field(ui, "gamepad.navi.pointer.curve", "Curve", 0.25, 3.0, 0.05);
                 }
             });
@@ -571,6 +572,7 @@ impl StudioApp {
                         96.0,
                         1.0,
                     );
+                    self.bool_field(ui, "gamepad.navi.pointer.invert_x", "Invert X");
                     self.bool_field(ui, "gamepad.navi.pointer.invert_y", "Invert Y");
                 } else {
                     self.f32_field(
@@ -581,6 +583,7 @@ impl StudioApp {
                         30.0,
                         1.0,
                     );
+                    self.bool_field(ui, "gamepad.navi.pointer.scroll_invert_x", "Invert X");
                     self.bool_field(ui, "gamepad.navi.pointer.scroll_invert_y", "Invert Y");
                 }
             }
@@ -628,10 +631,13 @@ impl StudioApp {
         ui.add_space(4.0);
         let y_max = self.pedal_y_max();
         if synced {
+            // The merged graph keeps its one-column size; its multipliers
+            // sit beside it instead of stretching it across the card.
             let base = "gamepad.navi.pointer.accel";
-            self.trigger_graph(ui, None, base, y_max, view);
             self.columns_or_stack(ui, |app, ui, column| {
                 if column == 0 {
+                    app.trigger_graph(ui, None, base, y_max, view);
+                } else {
                     app.bool_field(ui, &format!("{base}.enabled"), "Enabled");
                     app.f32_field(
                         ui,
@@ -641,7 +647,6 @@ impl StudioApp {
                         1.0,
                         0.01,
                     );
-                } else {
                     app.f32_field(
                         ui,
                         &format!("{base}.boost_cap"),
@@ -1127,7 +1132,7 @@ pub(super) fn copy_pointer_response_to_scroll(model: &mut Value) {
 /// Car-gauge glyph for the pedals: a dial wedge from 9:00 over the top to
 /// about 2:00, pivoting at the right end of its flat base. Brake points the
 /// needle low-left with the ticks to its right; gas points it up-right with
-/// the ticks to its left.
+/// the ticks to its left. The needle reaches a little past the dial.
 pub(crate) fn draw_gauge_icon(painter: &egui::Painter, rect: Rect, color: Color32, gas: bool) {
     const FROM: f32 = 180.0;
     const TO: f32 = 35.0;
@@ -1156,15 +1161,15 @@ pub(crate) fn draw_gauge_icon(painter: &egui::Painter, rect: Rect, color: Color3
         line,
     ));
     let (needle, ticks) = if gas {
-        (63.0_f32, [165.0_f32, 125.0, 90.0])
+        (63.0_f32, [125.0_f32, 90.0])
     } else {
-        (160.0, [125.0, 90.0, 55.0])
+        (160.0, [125.0, 90.0])
     };
     for tick in ticks {
         painter.line_segment([at(tick, radius * 0.6), at(tick, radius * 0.82)], line);
     }
     painter.line_segment(
-        [hub, at(needle, radius * 0.8)],
+        [hub, at(needle, radius * 1.2)],
         Stroke::new(1.8 * scale, color),
     );
     painter.circle_filled(hub, 1.6 * scale, color);

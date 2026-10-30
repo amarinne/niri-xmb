@@ -163,6 +163,10 @@ D-pad scroll directions integrate every tick like stick motion, while the
 press still credits one step so a quick tap matches the old behaviour.
 Release removes the direction, the next tick contributes zero, and the
 existing 0.01-step remainder threshold still emits a pending partial step.
+The scroll stick's X axis scrolls horizontally through the same deadzone,
+curve, speed, and multiplier; digital scroll bindings stay vertical.
+`invert_x`/`invert_y` flip the pointer axes and
+`scroll_invert_x`/`scroll_invert_y` flip the scroll axes.
 `scroll_enabled` and `scroll_invert_y` keep their existing meanings. Configs
 that already bound scroll to the D-pad keep their one-step tap, but holding the
 direction now scrolls continuously instead of stopping after one step; that is

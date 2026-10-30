@@ -604,7 +604,7 @@ impl DaemonState {
                     }
                     NaviAction::Scroll(direction) => {
                         if self.panel.mode() != PopupMode::Manual {
-                            surfaces.pointer_scroll(f64::from(direction));
+                            surfaces.pointer_scroll(f64::from(direction), 0.0);
                         }
                     }
                     NaviAction::Pointer(_) | NaviAction::Move(..) | NaviAction::Key(_) => {}
@@ -632,10 +632,10 @@ impl DaemonState {
                     self.gamepad_pointer_buttons.remove(&button);
                 }
             }
-            GamepadEvent::PointerScroll { steps } => {
+            GamepadEvent::PointerScroll { steps, horizontal } => {
                 if self.gamepad_mode == GamepadMode::Navi && self.panel.mode() != PopupMode::Manual
                 {
-                    surfaces.pointer_scroll(f64::from(steps));
+                    surfaces.pointer_scroll(f64::from(steps), f64::from(horizontal));
                 }
             }
             GamepadEvent::Keyboard { code, pressed } => {
