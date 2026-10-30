@@ -179,11 +179,11 @@
       "label": "Hold buttons"
     },
     "gamepad.navi.pointer.accel.boost_cap": {
-      "description": "Pointer speed multiplier at full RT gas. 2.5× means 250% of baseline speed; between 1 and 10.",
+      "description": "Pointer speed multiplier at full RT gas. 2.5× means 250% of baseline speed; between 1 and 100. The slider covers 1–10; type a larger value.",
       "label": "Full gas ×"
     },
     "gamepad.navi.pointer.accel.decel_floor": {
-      "description": "Pointer speed multiplier at full LT brake. 0.30× means 30% of baseline speed; must be above 0 and at most 1.",
+      "description": "Pointer speed multiplier at full LT brake. 0.30× means 30% of baseline speed; between 0 and 1. 0 is a full brake that stops motion.",
       "label": "Full brake ×"
     },
     "gamepad.navi.pointer.accel.enabled": {
@@ -227,11 +227,11 @@
       "label": "Max step"
     },
     "gamepad.navi.pointer.scroll_accel.boost_cap": {
-      "description": "Scroll speed multiplier at full RT gas. 3.0× means 300% of baseline speed; between 1 and 10.",
+      "description": "Scroll speed multiplier at full RT gas. 3.0× means 300% of baseline speed; between 1 and 100. The slider covers 1–10; type a larger value.",
       "label": "Full gas ×"
     },
     "gamepad.navi.pointer.scroll_accel.decel_floor": {
-      "description": "Scroll speed multiplier at full LT brake. 0.35× means 35% of baseline speed; must be above 0 and at most 1.",
+      "description": "Scroll speed multiplier at full LT brake. 0.35× means 35% of baseline speed; between 0 and 1. 0 is a full brake that stops motion.",
       "label": "Full brake ×"
     },
     "gamepad.navi.pointer.scroll_accel.enabled": {
