@@ -353,6 +353,8 @@ impl StudioApp {
     }
 
     /// Shared multiplier scale so the pointer and scroll pedal graphs compare.
+    /// It follows the gas slider range (up to 10×); a larger typed gas value
+    /// runs off the top of the graph instead of flattening the brake curve.
     pub(crate) fn pedal_y_max(&self) -> f32 {
         let cap = |path: &str, default: f32| {
             get_path(&self.model, path)
@@ -367,14 +369,13 @@ impl StudioApp {
             "gamepad.navi.pointer.scroll_accel.boost_cap",
             defaults::scroll_accel().boost_cap,
         );
-        (pointer_cap.max(scroll_cap) * 1.15).max(1.5)
+        (pointer_cap.max(scroll_cap).min(10.0) * 1.15).max(1.5)
     }
 
-    /// `consumer` is `None` while Sync shows one graph for both consumers.
     pub(crate) fn trigger_graph(
         &mut self,
         ui: &mut Ui,
-        consumer: Option<Consumer>,
+        consumer: Consumer,
         accel_path: &str,
         y_max: f32,
         view: &GamepadLiveView,
@@ -393,12 +394,12 @@ impl StudioApp {
             .and_then(Value::as_f64)
             .unwrap_or_else(|| f64::from(defaults::pointer_accel().decel_floor))
             as f32;
-        let decel_floor = decel_floor.clamp(0.01, 1.0);
+        let decel_floor = decel_floor.clamp(0.0, 1.0);
         let boost_cap = get_path(&self.model, &format!("{accel_path}.boost_cap"))
             .and_then(Value::as_f64)
             .unwrap_or_else(|| f64::from(defaults::pointer_accel().boost_cap))
             as f32;
-        let boost_cap = boost_cap.clamp(1.0, 10.0);
+        let boost_cap = boost_cap.clamp(1.0, 100.0);
         let enabled = get_path(&self.model, &format!("{accel_path}.enabled"))
             .and_then(Value::as_bool)
             .unwrap_or(true);
@@ -408,16 +409,12 @@ impl StudioApp {
         let accel_label = trigger_axis_label(&accel_axis);
 
         ui.horizontal(|ui| {
-            if consumer != Some(Consumer::Scroll) {
-                let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
-                draw_cursor_icon(ui.painter(), icon_rect, ACCENT);
+            let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+            match consumer {
+                Consumer::Pointer => draw_cursor_icon(ui.painter(), icon_rect, ACCENT),
+                Consumer::Scroll => draw_scroll_wheel_icon(ui.painter(), icon_rect, OK),
             }
-            if consumer != Some(Consumer::Pointer) {
-                let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
-                draw_scroll_wheel_icon(ui.painter(), icon_rect, OK);
-            }
-            let label = consumer.map_or("Pointer and Scroll", Consumer::label);
-            ui.label(RichText::new(label).size(11.5).strong());
+            ui.label(RichText::new(consumer.label()).size(11.5).strong());
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if !enabled {
                     ui.label(RichText::new("off").size(10.0).color(WARN));
@@ -607,7 +604,7 @@ impl StudioApp {
         if lt_response.dragged()
             && let Some(position) = lt_response.interact_pointer_pos()
         {
-            let value = to_multiplier(position.y).clamp(0.01, 1.0);
+            let value = to_multiplier(position.y).clamp(0.0, 1.0);
             set_json_path(
                 &mut self.model,
                 &format!("{accel_path}.decel_floor"),
@@ -622,7 +619,7 @@ impl StudioApp {
         if rt_response.dragged()
             && let Some(position) = rt_response.interact_pointer_pos()
         {
-            let value = to_multiplier(position.y).clamp(1.0, 10.0);
+            let value = to_multiplier(position.y).clamp(1.0, 100.0);
             set_json_path(
                 &mut self.model,
                 &format!("{accel_path}.boost_cap"),

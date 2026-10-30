@@ -344,9 +344,10 @@ impl StudioApp {
         }
     }
 
-    /// Pointer & Scroll tab: the two stick consumers, then the shared pedals.
+    /// Pointer & Scroll tab: the two stick consumers, each with its own graph.
     /// Sync makes scroll follow the pointer's deadzone, curve and pedal
-    /// multipliers; speed, source, stick and invert stay per consumer.
+    /// multipliers, edited once below the cards; speed, source, stick and
+    /// invert stay per consumer. Each graph keeps its own live readout.
     pub(super) fn analog_tab(&mut self, ui: &mut Ui, view: &GamepadLiveView) -> Option<Rect> {
         let synced = self.sync_row(ui);
         if self.source_prompt_ui(ui) {
@@ -367,7 +368,7 @@ impl StudioApp {
         }
         if synced {
             ui.add_space(8.0);
-            self.shared_stick_response(ui, view);
+            self.shared_stick_response(ui);
         }
         self.keep_synced(synced);
         target
@@ -407,24 +408,15 @@ impl StudioApp {
         }
     }
 
-    /// One stick graph and one Deadzone/Curve pair while Sync is on. The
-    /// graph keeps its one-column size; the fields sit beside it.
-    fn shared_stick_response(&mut self, ui: &mut Ui, view: &GamepadLiveView) {
+    /// The one Deadzone/Curve pair both consumers follow while Sync is on.
+    /// The graphs stay in their cards: each consumer's live input only moves
+    /// its own graph.
+    fn shared_stick_response(&mut self, ui: &mut Ui) {
         consumer_frame(false).show(ui, |ui| {
             ui.set_width(ui.available_width());
+            shared_header(ui, "Shared stick response");
             self.columns_or_stack(ui, |app, ui, column| {
                 if column == 0 {
-                    ui.horizontal(|ui| {
-                        let (cursor, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                        draw_cursor_icon(ui.painter(), cursor, ACCENT);
-                        let (wheel, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                        draw_scroll_wheel_icon(ui.painter(), wheel, OK);
-                        ui.add_space(2.0);
-                        ui.label(RichText::new("Pointer and Scroll").size(12.5).strong());
-                    });
-                    ui.add_space(2.0);
-                    app.response_graph(ui, Consumer::Pointer, view);
-                } else {
                     app.f32_field(
                         ui,
                         "gamepad.navi.pointer.deadzone",
@@ -433,6 +425,7 @@ impl StudioApp {
                         1.0,
                         0.01,
                     );
+                } else {
                     app.f32_field(ui, "gamepad.navi.pointer.curve", "Curve", 0.25, 3.0, 0.05);
                 }
             });
@@ -549,9 +542,9 @@ impl StudioApp {
             }
 
             if sections.tuning {
+                ui.add_space(4.0);
+                self.response_graph(ui, consumer, view);
                 if !synced {
-                    ui.add_space(4.0);
-                    self.response_graph(ui, consumer, view);
                     let (deadzone, curve, curve_min, curve_max) = if is_pointer {
                         (
                             "gamepad.navi.pointer.deadzone",
@@ -638,73 +631,28 @@ impl StudioApp {
         self.trigger_presets(ui);
         ui.add_space(4.0);
         let y_max = self.pedal_y_max();
+        // One graph per consumer even when synced: live trigger pulls are
+        // shared, but each graph shows its own consumer's multipliers.
+        let bases = [
+            (Consumer::Pointer, "gamepad.navi.pointer.accel"),
+            (Consumer::Scroll, "gamepad.navi.pointer.scroll_accel"),
+        ];
+        self.columns_or_stack(ui, |app, ui, column| {
+            let (consumer, base) = bases[column];
+            app.trigger_graph(ui, consumer, base, y_max, view);
+            if !synced {
+                app.pedal_fields(ui, base, 0..4);
+            }
+        });
         if synced {
-            // The merged graph keeps its one-column size; its multipliers
-            // sit beside it instead of stretching it across the card.
-            let base = "gamepad.navi.pointer.accel";
-            self.columns_or_stack(ui, |app, ui, column| {
-                if column == 0 {
-                    app.trigger_graph(ui, None, base, y_max, view);
-                } else {
-                    app.bool_field(ui, &format!("{base}.enabled"), "Enabled");
-                    app.f32_field(
-                        ui,
-                        &format!("{base}.decel_floor"),
-                        "Full brake ×",
-                        0.01,
-                        1.0,
-                        0.01,
-                    );
-                    app.f32_field(
-                        ui,
-                        &format!("{base}.boost_cap"),
-                        "Full gas ×",
-                        1.0,
-                        10.0,
-                        0.05,
-                    );
-                    app.f32_field(
-                        ui,
-                        &format!("{base}.smoothing_ms"),
-                        "Smoothing ms",
-                        0.0,
-                        500.0,
-                        1.0,
-                    );
-                }
-            });
-        } else {
-            self.columns_or_stack(ui, |app, ui, column| {
-                let (consumer, base) = [
-                    (Consumer::Pointer, "gamepad.navi.pointer.accel"),
-                    (Consumer::Scroll, "gamepad.navi.pointer.scroll_accel"),
-                ][column];
-                app.trigger_graph(ui, Some(consumer), base, y_max, view);
-                app.bool_field(ui, &format!("{base}.enabled"), "Enabled");
-                app.f32_field(
-                    ui,
-                    &format!("{base}.decel_floor"),
-                    "Full brake ×",
-                    0.01,
-                    1.0,
-                    0.01,
-                );
-                app.f32_field(
-                    ui,
-                    &format!("{base}.boost_cap"),
-                    "Full gas ×",
-                    1.0,
-                    10.0,
-                    0.05,
-                );
-                app.f32_field(
-                    ui,
-                    &format!("{base}.smoothing_ms"),
-                    "Smoothing ms",
-                    0.0,
-                    500.0,
-                    1.0,
-                );
+            // Sync writes the pointer's pedal fields to scroll as well.
+            ui.add_space(4.0);
+            consumer_frame(false).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                shared_header(ui, "Shared pedal multipliers");
+                self.columns_or_stack(ui, |app, ui, column| {
+                    app.pedal_fields(ui, bases[0].1, [0..2, 2..4][column].clone());
+                });
             });
         }
         if let Some(error) = self.trigger_points_error() {
@@ -754,6 +702,41 @@ impl StudioApp {
         header
     }
 
+    /// Enabled, Full brake, Full gas and Smoothing rows of one pedal block,
+    /// limited to `rows`. The sliders cover the everyday range; the typed
+    /// value may go to the daemon limits (brake 0–1, gas 1–100).
+    fn pedal_fields(&mut self, ui: &mut Ui, base: &str, rows: std::ops::Range<usize>) {
+        for row in rows {
+            match row {
+                0 => self.bool_field(ui, &format!("{base}.enabled"), "Enabled"),
+                1 => self.f32_field(
+                    ui,
+                    &format!("{base}.decel_floor"),
+                    "Full brake ×",
+                    0.0,
+                    1.0,
+                    0.01,
+                ),
+                2 => self.f32_field(
+                    ui,
+                    &format!("{base}.boost_cap"),
+                    "Full gas ×",
+                    1.0,
+                    10.0,
+                    0.05,
+                ),
+                _ => self.f32_field(
+                    ui,
+                    &format!("{base}.smoothing_ms"),
+                    "Smoothing ms",
+                    0.0,
+                    500.0,
+                    1.0,
+                ),
+            }
+        }
+    }
+
     /// Two side-by-side columns, or one stacked column when the card is too
     /// narrow for two label + slider rows.
     fn columns_or_stack(&mut self, ui: &mut Ui, mut add: impl FnMut(&mut Self, &mut Ui, usize)) {
@@ -778,27 +761,24 @@ impl StudioApp {
                 .and_then(Value::as_f64)
                 .map_or(default, |value| value as f32)
         };
-        let (deadzone, curve, speed, stick_path) = match consumer {
+        let (deadzone, curve, speed) = match consumer {
             Consumer::Pointer => (
                 read("deadzone", 0.15),
                 read("curve", 1.6),
                 read("speed", 1200.0),
-                format!("{pointer}.stick"),
             ),
             Consumer::Scroll => (
                 read("scroll_deadzone", 0.2),
                 read("scroll_curve", 1.0),
                 read("scroll_speed", 6.0),
-                format!("{pointer}.scroll_stick"),
             ),
         };
-        let left = get_path(&self.model, &stick_path).and_then(Value::as_str) != Some("right");
-        let (x, y) = view.stick(left);
-        let input = match consumer {
-            Consumer::Pointer => (x * x + y * y).sqrt(),
-            Consumer::Scroll => y.abs(),
-        };
-        speed * axis_shape(input, deadzone, curve)
+        speed
+            * axis_shape(
+                consumer_stick_input(&self.model, consumer, view),
+                deadzone,
+                curve,
+            )
     }
 
     pub(super) fn speed_meter(&mut self, ui: &mut Ui, view: &GamepadLiveView) {
@@ -929,7 +909,7 @@ impl StudioApp {
 
     fn response_graph(&self, ui: &mut Ui, consumer: Consumer, view: &GamepadLiveView) {
         let pointer = "gamepad.navi.pointer";
-        let (deadzone, curve, speed, stick_path, icon_pointer) = match consumer {
+        let (deadzone, curve, speed, icon_pointer) = match consumer {
             Consumer::Pointer => (
                 get_path(&self.model, &format!("{pointer}.deadzone"))
                     .and_then(Value::as_f64)
@@ -940,7 +920,6 @@ impl StudioApp {
                 get_path(&self.model, &format!("{pointer}.speed"))
                     .and_then(Value::as_f64)
                     .unwrap_or(1200.0) as f32,
-                format!("{pointer}.stick"),
                 true,
             ),
             Consumer::Scroll => (
@@ -953,21 +932,10 @@ impl StudioApp {
                 get_path(&self.model, &format!("{pointer}.scroll_speed"))
                     .and_then(Value::as_f64)
                     .unwrap_or(6.0) as f32,
-                format!("{pointer}.scroll_stick"),
                 false,
             ),
         };
-        let stick = get_path(&self.model, &stick_path)
-            .and_then(Value::as_str)
-            .unwrap_or("left");
-        let left = stick != "right";
-        let (x, y) = view.stick(left);
-        let input = if icon_pointer {
-            (x * x + y * y).sqrt()
-        } else {
-            y.abs()
-        }
-        .clamp(0.0, 1.0);
+        let input = consumer_stick_input(&self.model, consumer, view);
         let output = axis_shape(input, deadzone, curve);
 
         let width = ui.available_width();
@@ -1051,6 +1019,32 @@ impl StudioApp {
             );
         });
     }
+}
+
+/// Live deflection of the stick `consumer` reads: the pointer's radial
+/// magnitude, or the scroll stick's vertical axis. Each graph's readout
+/// uses its own consumer's stick, so it never shows the other's motion.
+fn consumer_stick_input(model: &Value, consumer: Consumer, view: &GamepadLiveView) -> f32 {
+    let left = get_path(model, consumer.stick_path()).and_then(Value::as_str) != Some("right");
+    let (x, y) = view.stick(left);
+    match consumer {
+        Consumer::Pointer => (x * x + y * y).sqrt(),
+        Consumer::Scroll => y.abs(),
+    }
+    .clamp(0.0, 1.0)
+}
+
+/// Title row for a block both consumers share while Sync is on.
+fn shared_header(ui: &mut Ui, title: &str) {
+    ui.horizontal(|ui| {
+        let (cursor, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+        draw_cursor_icon(ui.painter(), cursor, ACCENT);
+        let (wheel, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+        draw_scroll_wheel_icon(ui.painter(), wheel, OK);
+        ui.add_space(2.0);
+        ui.label(RichText::new(title).size(12.5).strong());
+    });
+    ui.add_space(2.0);
 }
 
 fn consumer_frame(active: bool) -> egui::Frame {
@@ -1238,6 +1232,25 @@ mod tests {
         assert_eq!(pointer["scroll_accel"]["boost_cap"], 2.25);
         assert_eq!(pointer["scroll_accel"]["enabled"], true);
         assert_eq!(pointer["scroll_speed"], 300.0, "speed stays per consumer");
+    }
+
+    #[test]
+    fn each_graph_reads_its_own_consumers_stick() {
+        // Pointer on the left stick, scroll on the right: a left-stick push
+        // moves only the pointer graph, a right-stick push only the scroll one.
+        let model = serde_json::json!({"gamepad": {"navi": {"pointer": {
+            "stick": "left", "scroll_stick": "right"
+        }}}});
+        let mut view = GamepadLiveView::default();
+        view.axes.insert("ABS_X".into(), 0.6);
+        view.axes.insert("ABS_Y".into(), 0.8);
+        assert!((consumer_stick_input(&model, Consumer::Pointer, &view) - 1.0).abs() < 1e-6);
+        assert_eq!(consumer_stick_input(&model, Consumer::Scroll, &view), 0.0);
+
+        let mut view = GamepadLiveView::default();
+        view.axes.insert("ABS_RY".into(), -0.5);
+        assert_eq!(consumer_stick_input(&model, Consumer::Pointer, &view), 0.0);
+        assert!((consumer_stick_input(&model, Consumer::Scroll, &view) - 0.5).abs() < 1e-6);
     }
 
     #[test]

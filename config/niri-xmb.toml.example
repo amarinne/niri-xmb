@@ -214,6 +214,8 @@ accel_axis = "ABS_RZ"
 
 # decel_axis slows/precises the pointer; accel_axis accelerates. The
 # multiplier is decel_floor^decel * boost_cap^accel, smoothed over smoothing_ms.
+# decel_floor is 0.0-1.0 (0.0 is a full brake that stops the pointer);
+# boost_cap is 1.0-100.0.
 [gamepad.navi.pointer.accel]
 enabled = true
 decel_floor = 0.30
