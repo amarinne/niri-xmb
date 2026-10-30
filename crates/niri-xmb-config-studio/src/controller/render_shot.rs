@@ -62,13 +62,13 @@ fn render_studio_png() {
         };
     }
     app.controller_tab = match env_or("SHOT_TAB", "bindings").as_str() {
-        "analog" | "pedals" => ControllerTab::Analog,
+        "analog" | "pedals" | "accel" => ControllerTab::Analog,
         "diagnostics" => ControllerTab::Diagnostics,
         "device" => ControllerTab::Device,
         _ => ControllerTab::Bindings,
     };
     app.analog_view = match env_or("SHOT_TAB", "bindings").as_str() {
-        "pedals" => AnalogView::Pedals,
+        "pedals" | "accel" => AnalogView::Acceleration,
         _ => AnalogView::Stick,
     };
     app.template = match env_or("SHOT_TEMPLATE", "xbox").as_str() {

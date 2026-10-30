@@ -36,7 +36,7 @@ pub(crate) enum ControllerTab {
 pub(crate) enum AnalogView {
     #[default]
     Stick,
-    Pedals,
+    Acceleration,
 }
 
 impl ControllerTab {
@@ -151,7 +151,7 @@ impl StudioApp {
         }
         if self.selected != selected_before && self.controller_tab.is_analog() {
             if matches!(self.selected, "LT" | "RT" | "L2" | "R2") {
-                self.analog_view = AnalogView::Pedals;
+                self.analog_view = AnalogView::Acceleration;
             } else if is_left_stick(self.selected) || is_right_stick(self.selected) {
                 self.analog_view = AnalogView::Stick;
             }
