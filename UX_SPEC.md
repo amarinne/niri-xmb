@@ -324,3 +324,14 @@ The active daemon must keep its current configuration after validation failure.
 A referenced theme may contain a partial `[style]` table.
 Theme fields must override matching fields from the main configuration.
 Absent theme fields must keep main configuration or built-in values.
+
+## Config studio save controls
+
+The sidebar footer holds the save controls: one status text, undo and redo, the Changes button, a Manual / Hot save switch, and the Save button.
+Manual and Hot save exclude each other.
+The Save button appears only in Manual mode; Hot save mode saves and restarts after each valid edit.
+The studio remembers the chosen mode between runs.
+The Changes button opens a popover beside the footer. It lists each pending config key with its old and new value, and it validates the edits with the daemon.
+The popover opens the validated TOML or the saved config file in the default text editor, or the config folder in the file manager.
+It never embeds a TOML view.
+A window narrower than 700 px replaces the sidebar with a bottom bar that has the same controls.
