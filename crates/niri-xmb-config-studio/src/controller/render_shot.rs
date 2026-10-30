@@ -11,7 +11,8 @@
 //! `SHOT_TAB` (bindings | analog | pedals | diagnostics | device),
 //! `SHOT_SEL` (control id such as `L STICK` or `RT`), `SHOT_TEMPLATE`
 //! (xbox | ds4 | switch), `SHOT_SECTION` (controller | popup),
-//! `SHOT_POPUP_TAB` (theme | panel | behavior | bars), `SHOT_SYNC` (0 | 1), and
+//! `SHOT_POPUP_TAB` (theme | panel | behavior | bars), `SHOT_SYNC` (0 | 1), `SHOT_HOT` (any value: Hot save mode), `SHOT_CHANGES` (any value: edit a few
+//! keys and open the Changes popover), and
 //! `SHOT_NIRI_XMB` (daemon binary that loads the config; default: the
 //! installed one, which may predate the validator under test).
 //! It never starts a window, so a running studio is left alone.
@@ -89,6 +90,17 @@ fn render_studio_png() {
         }
         let id = egui::Id::new(("analog-sync", harness.state().sha256.clone()));
         harness.ctx.data_mut(|data| data.insert_temp(id, synced));
+    }
+    if std::env::var_os("SHOT_CHANGES").is_some() {
+        let app = harness.state_mut();
+        app.model["gamepad"]["navi"]["pointer"]["scroll_invert_x"] = serde_json::json!(true);
+        app.model["gamepad"]["navi"]["pointer"]["scroll_deadzone"] = serde_json::json!(0.1);
+        app.model["popup"]["width"] = serde_json::json!("32%");
+        app.model["peek"]["enabled"] = serde_json::json!(false);
+        app.show_changes = true;
+    }
+    if std::env::var_os("SHOT_HOT").is_some() {
+        harness.state_mut().hot_save = true;
     }
     for _ in 0..6 {
         harness.step();

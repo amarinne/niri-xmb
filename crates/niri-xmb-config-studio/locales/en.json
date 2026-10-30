@@ -591,7 +591,7 @@
       "label": "Cancel"
     },
     "ui.action.changes": {
-      "description": "Show or hide the list of pending config paths and the validated TOML.",
+      "description": "Show what changed: each pending config key with its old and new value, plus buttons to open the TOML in your editor.",
       "label": "Changes"
     },
     "ui.action.clear_points": {
@@ -601,10 +601,6 @@
     "ui.action.convert_curve": {
       "description": "Turn the smooth Shape curve into three draggable points (at 25%, 50% and 75% pull) that keep its current shape, so you can bend it by hand. Clear goes back to the curve.",
       "label": "Edit as points"
-    },
-    "ui.action.copy_toml": {
-      "description": "Copy the validated TOML to the clipboard.",
-      "label": "Copy TOML"
     },
     "ui.action.delete": {
       "description": "Delete this entry. The change is only written on Save.",
@@ -657,14 +653,6 @@
     "ui.action.save_restart": {
       "description": "Save, then restart the daemon so the new config takes effect.",
       "label": "Save & Restart"
-    },
-    "ui.action.validate": {
-      "description": "Check the edited config with the daemon's config checker without saving.",
-      "label": "Validate"
-    },
-    "ui.action.view_toml": {
-      "description": "Show the validated TOML that Save would write.",
-      "label": "View TOML"
     },
     "ui.app.config": {
       "description": "Short subtitle of the config studio window.",

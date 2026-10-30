@@ -10,6 +10,7 @@
 //! & Restart.
 
 mod bindings;
+mod changes;
 mod controller;
 mod curves;
 mod i18n;
@@ -259,7 +260,7 @@ struct StudioApp {
     sha256: String,
     section: Section,
     show_changes: bool,
-    show_candidate: bool,
+    checked_patch: String,
     template: Template,
     selected: &'static str,
     context: String,
@@ -303,7 +304,7 @@ impl StudioApp {
             sha256: String::new(),
             section: Section::Controller,
             show_changes: false,
-            show_candidate: false,
+            checked_patch: String::new(),
             template: Template::Xbox,
             selected: Template::Xbox.default_control(),
             context: "base".to_string(),
@@ -363,7 +364,7 @@ impl StudioApp {
                 .unwrap_or("load failed")
                 .to_string();
             self.show_changes = false;
-            self.show_candidate = false;
+            self.checked_patch.clear();
             return;
         }
         self.model = result["config"].clone();
@@ -380,7 +381,7 @@ impl StudioApp {
         self.numeric_text.clear();
         self.candidate.clear();
         self.show_changes = false;
-        self.show_candidate = false;
+        self.checked_patch.clear();
     }
 
     fn dirty(&self) -> bool {
@@ -594,7 +595,7 @@ impl StudioApp {
         self.candidate = result["candidate"].as_str().unwrap_or("").to_string();
         self.error.clear();
         self.show_changes = false;
-        self.show_candidate = false;
+        self.checked_patch.clear();
         if restart_after {
             let result = restart(&self.niri_xmb, &json!({"path": self.config_path}));
             if result["ok"] != true {
@@ -650,10 +651,10 @@ impl StudioApp {
             });
     }
 
-    /// Bottom panel: the full action bar when there is no sidebar to hold it
-    /// (narrow window), otherwise just the pending-changes drawer while open.
+    /// Bottom bar, shown only when the window is too narrow for the sidebar.
+    /// It carries the same controls as the sidebar footer, in one row.
     fn action_bar(&mut self, ctx: &egui::Context, wide: bool) {
-        if wide && !self.show_changes {
+        if wide {
             return;
         }
         egui::TopBottomPanel::bottom("action-bar")
@@ -664,31 +665,20 @@ impl StudioApp {
                     .stroke(Stroke::new(1.0_f32, BORDER)),
             )
             .show(ctx, |ui| {
-                if !wide {
-                    ui.horizontal_wrapped(|ui| {
-                        self.action_status(ui);
-                        self.action_buttons(ui);
-                    });
-                    if self.show_changes {
-                        ui.separator();
-                    }
-                }
-                if self.show_changes {
-                    self.changes_drawer(ui);
-                }
+                ui.horizontal_wrapped(|ui| {
+                    self.action_status(ui);
+                    self.history_and_changes(ui);
+                    ui.separator();
+                    self.apply_mode_switch(ui, 78.0);
+                    self.save_control(ui, 70.0);
+                });
             });
     }
 
-    /// Sidebar footer: status line, undo/redo and the pending-changes toggle,
-    /// Validate, Hot save, and a full-width Save. Pinned to the bottom of the
-    /// rail so the content area keeps its height.
+    /// Sidebar footer: status line, undo/redo + Changes, one Manual / Hot save
+    /// switch, and the Save button only while saving is manual. Pinned to the
+    /// bottom of the rail so the content area keeps its height.
     fn sidebar_actions(&mut self, ui: &mut Ui) {
-        let dirty = self.dirty() && self.field_errors.is_empty();
-        let invalid = !self.error.is_empty() || !self.field_errors.is_empty();
-        let pending = {
-            let patch = self.patch();
-            patch.set.len() + patch.remove.len()
-        };
         egui::Frame::new()
             .fill(CARD)
             .stroke(Stroke::new(1.0_f32, BORDER))
@@ -697,133 +687,122 @@ impl StudioApp {
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                    ui.horizontal(|ui| {
-                        self.action_status(ui);
-                        let (text, color) = if invalid {
-                            let count = self.field_errors.len().max(1);
-                            (format!("{count} to fix"), ERROR)
-                        } else if pending > 0 {
-                            (format!("{pending} unsaved"), WARN)
-                        } else {
-                            ("All saved".to_string(), TEXT_MUTED)
-                        };
-                        ui.label(RichText::new(text).size(11.5).color(color));
-                    });
+                    self.action_status(ui);
                     ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        // Three controls must fit the 184 px rail without widening it.
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        let can_undo = !self.history_undo.is_empty();
-                        let can_redo = !self.history_redo.is_empty();
-                        if history_icon_button(ui, can_undo, false, "ui.action.undo").clicked() {
-                            self.undo();
-                        }
-                        if history_icon_button(ui, can_redo, true, "ui.action.redo").clicked() {
-                            self.redo();
-                        }
-                        if tt(
-                            ui.selectable_label(self.show_changes, "☷ Changes"),
-                            "ui.action.changes",
-                        )
-                        .clicked()
-                        {
-                            self.show_changes = !self.show_changes;
-                        }
-                    });
+                    self.history_and_changes(ui);
+                    ui.add_space(8.0);
+                    ui.label(RichText::new("Save mode").size(10.0).color(TEXT_DIM));
+                    let half = (ui.available_width() - ui.spacing().item_spacing.x) / 2.0;
+                    self.apply_mode_switch(ui, half);
                     ui.add_space(4.0);
-                    if tt(
-                        ui.add_sized(
-                            [ui.available_width(), 24.0],
-                            egui::Button::new("✓ Validate"),
-                        ),
-                        "ui.action.validate",
-                    )
-                    .clicked()
-                        && self.model != Value::Null
-                    {
-                        self.validate();
-                    }
-                    self.hot_save_checkbox(ui, dirty);
-                    let save = egui::Button::new(RichText::new("Save").strong().color(if dirty {
-                        Color32::WHITE
-                    } else {
-                        TEXT_DIM
-                    }))
-                    .fill(if dirty {
-                        ACCENT.gamma_multiply(0.55)
-                    } else {
-                        FIELD_BG
-                    });
-                    if tt(
-                        ui.add_enabled(dirty, save.min_size(Vec2::new(ui.available_width(), 28.0))),
-                        "ui.action.save_restart",
-                    )
-                    .clicked()
-                    {
-                        self.save(true);
-                    }
+                    let width = ui.available_width();
+                    self.save_control(ui, width);
                 });
             });
     }
 
-    /// Hot save switch. The choice is stored, so it survives a restart.
-    fn hot_save_checkbox(&mut self, ui: &mut Ui, dirty: bool) {
-        let changed = ui
-            .checkbox(&mut self.hot_save, "Hot save")
-            .on_hover_text(
-                "Automatically save and restart after each valid edit. Remembered                  between runs.",
+    /// Status line: pending count, invalid-field count, or "All saved",
+    /// coloured to match. One text, no extra indicator.
+    fn action_status(&self, ui: &mut Ui) {
+        let (text, color) = if !self.error.is_empty() || !self.field_errors.is_empty() {
+            (format!("{} to fix", self.field_errors.len().max(1)), ERROR)
+        } else if let n @ 1.. = self.pending_count() {
+            (format!("{n} unsaved"), WARN)
+        } else {
+            ("All saved".to_string(), OK)
+        };
+        ui.label(RichText::new(text).size(11.5).color(color));
+    }
+
+    fn pending_count(&self) -> usize {
+        let patch = self.patch();
+        patch.set.len() + patch.remove.len()
+    }
+
+    fn history_and_changes(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            // Three controls must fit the 184 px rail without widening it.
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let can_undo = !self.history_undo.is_empty();
+            let can_redo = !self.history_redo.is_empty();
+            if history_icon_button(ui, can_undo, false, "ui.action.undo").clicked() {
+                self.undo();
+            }
+            if history_icon_button(ui, can_redo, true, "ui.action.redo").clicked() {
+                self.redo();
+            }
+            if tt(
+                ui.selectable_label(self.show_changes, "Changes"),
+                "ui.action.changes",
             )
-            .changed();
-        if changed {
+            .clicked()
+            {
+                self.show_changes = !self.show_changes;
+            }
+        });
+    }
+
+    /// Manual and Hot save are alternatives, so they are one two-way switch.
+    /// The choice is stored and survives a restart. Switching to Hot save
+    /// applies the edits that are already pending.
+    fn apply_mode_switch(&mut self, ui: &mut Ui, width: f32) {
+        let before = self.hot_save;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            for (hot, label, hover) in [
+                (false, "Manual", "Edits wait until you press Save (Ctrl+S)."),
+                (
+                    true,
+                    "Hot save",
+                    "Save and restart automatically after each valid edit.",
+                ),
+            ] {
+                let button = egui::Button::selectable(self.hot_save == hot, label);
+                if ui
+                    .add_sized([width, 22.0], button)
+                    .on_hover_text(hover)
+                    .clicked()
+                {
+                    self.hot_save = hot;
+                }
+            }
+        });
+        if self.hot_save != before {
             prefs::store_hot_save(self.hot_save);
-            if self.hot_save && dirty {
+            if self.hot_save && self.dirty() && self.field_errors.is_empty() {
                 self.save(true);
             }
         }
     }
 
-    fn action_status(&self, ui: &mut Ui) {
-        let dot = if !self.error.is_empty() || !self.field_errors.is_empty() {
-            ERROR
-        } else if !self.patch().is_empty() {
-            WARN
-        } else {
-            OK
-        };
-        let (rect, _) = ui.allocate_exact_size(Vec2::splat(9.0), Sense::hover());
-        ui.painter().circle_filled(rect.center(), 3.5, dot);
-    }
-
-    fn action_buttons(&mut self, ui: &mut Ui) {
+    /// Save button in Manual mode; a short note in Hot save mode, where the
+    /// button would only duplicate what happens on every edit.
+    fn save_control(&mut self, ui: &mut Ui, width: f32) {
+        if self.hot_save {
+            ui.add_sized(
+                [width, 28.0],
+                egui::Label::new(
+                    RichText::new("Saves after every valid edit")
+                        .size(10.5)
+                        .color(TEXT_DIM),
+                )
+                .wrap(),
+            );
+            return;
+        }
         let dirty = self.dirty() && self.field_errors.is_empty();
-        let can_undo = !self.history_undo.is_empty();
-        let can_redo = !self.history_redo.is_empty();
-        if history_icon_button(ui, can_undo, false, "ui.action.undo").clicked() {
-            self.undo();
-        }
-        if history_icon_button(ui, can_redo, true, "ui.action.redo").clicked() {
-            self.redo();
-        }
-        ui.separator();
+        let save = egui::Button::new(RichText::new("Save").strong().color(if dirty {
+            Color32::WHITE
+        } else {
+            TEXT_DIM
+        }))
+        .fill(if dirty {
+            ACCENT.gamma_multiply(0.55)
+        } else {
+            FIELD_BG
+        });
         if tt(
-            ui.selectable_label(self.show_changes, "☷ Changes"),
-            "ui.action.changes",
-        )
-        .clicked()
-        {
-            self.show_changes = !self.show_changes;
-        }
-        if tt(
-            ui.add_enabled(self.model != Value::Null, egui::Button::new("✓ Validate")),
-            "ui.action.validate",
-        )
-        .clicked()
-        {
-            self.validate();
-        }
-        self.hot_save_checkbox(ui, dirty);
-        if tt(
-            ui.add_enabled(dirty, egui::Button::new("Save")),
+            ui.add_enabled(dirty, save.min_size(Vec2::new(width, 28.0))),
             "ui.action.save_restart",
         )
         .clicked()
@@ -832,52 +811,112 @@ impl StudioApp {
         }
     }
 
-    fn changes_drawer(&mut self, ui: &mut Ui) {
+    /// Pending changes as a popover beside the sidebar footer. It floats over
+    /// the content instead of taking a dock, and it re-validates (with the
+    /// daemon) whenever the edits change, so there is no Validate button.
+    fn changes_popover(&mut self, ctx: &egui::Context, wide: bool) {
+        if !self.show_changes {
+            return;
+        }
         let patch = self.patch();
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Pending changes").size(11.0).strong());
-            if !self.candidate.is_empty() {
-                if ui
-                    .selectable_label(self.show_candidate, "View TOML")
-                    .clicked()
-                {
-                    self.show_candidate = !self.show_candidate;
+        let key = patch.to_json().to_string();
+        let settled = !ctx.input(|input| input.pointer.any_down());
+        if settled && self.checked_patch != key {
+            self.validate();
+            self.checked_patch = key;
+        }
+        let rows = changes::change_rows(&self.loaded, &patch);
+        let offset = if wide { [192.0, -8.0] } else { [8.0, -48.0] };
+        let max_list = (ctx.screen_rect().height() * 0.5).max(120.0);
+        let mut open = true;
+        egui::Window::new("Pending changes")
+            .anchor(Align2::LEFT_BOTTOM, offset)
+            .collapsible(false)
+            .resizable(false)
+            .title_bar(false)
+            .min_width(400.0)
+            .max_width(400.0)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Pending changes").size(12.0).strong());
+                    ui.label(
+                        RichText::new(rows.len().to_string())
+                            .size(11.0)
+                            .color(TEXT_MUTED),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.small_button("Close").clicked() {
+                            open = false;
+                        }
+                    });
+                });
+                if rows.is_empty() {
+                    ui.label(RichText::new("Nothing to save.").color(TEXT_DIM));
+                } else {
+                    let (text, color) = if self.error.is_empty() {
+                        ("Valid, ready to save".to_string(), OK)
+                    } else {
+                        (self.error.lines().next().unwrap_or("").to_string(), ERROR)
+                    };
+                    ui.add(egui::Label::new(RichText::new(text).size(10.5).color(color)).wrap());
+                    ui.add_space(4.0);
+                    ScrollArea::vertical()
+                        .id_salt("patch-paths")
+                        .max_height(max_list)
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            for row in &rows {
+                                change_row(ui, row);
+                            }
+                        });
+                    ui.add_space(4.0);
+                    self.open_actions(ui);
                 }
-                if tt(ui.small_button("Copy TOML"), "ui.action.copy_toml").clicked() {
-                    ui.ctx().copy_text(self.candidate.clone());
+            });
+        if !open {
+            self.show_changes = false;
+        }
+    }
+
+    /// Open the validated candidate or the live file in the default editor, or
+    /// the config folder in the file manager.
+    fn open_actions(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            if ui
+                .small_button("Open preview")
+                .on_hover_text("Open the TOML as it will be saved in your default text editor.")
+                .clicked()
+            {
+                if self.candidate.is_empty() {
+                    self.validate();
+                }
+                let path = changes::preview_path();
+                let result = std::fs::write(&path, &self.candidate)
+                    .map_err(|error| format!("{}: {error}", path.display()))
+                    .and_then(|()| changes::open_external(&path));
+                if let Err(error) = result {
+                    self.error = error;
                 }
             }
+            if ui
+                .small_button("Open config")
+                .on_hover_text("Open the saved config file in your default text editor.")
+                .clicked()
+                && let Err(error) = changes::open_external(&expand_home(&self.config_path))
+            {
+                self.error = error;
+            }
+            if ui
+                .small_button("Show folder")
+                .on_hover_text("Open the config folder in your file manager.")
+                .clicked()
+                && let Some(folder) = expand_home(&self.config_path).parent()
+                && let Err(error) = changes::open_external(folder)
+            {
+                self.error = error;
+            }
         });
-        if !patch.is_empty() {
-            ScrollArea::vertical()
-                .id_salt("patch-paths")
-                .max_height(100.0)
-                .show(ui, |ui| {
-                    for path in patch.set.keys() {
-                        ui.label(
-                            RichText::new(format!("set    {path}"))
-                                .monospace()
-                                .size(9.5),
-                        );
-                    }
-                    for path in &patch.remove {
-                        ui.label(
-                            RichText::new(format!("remove {path}"))
-                                .monospace()
-                                .size(9.5),
-                        );
-                    }
-                });
-        }
-        if self.show_candidate && !self.candidate.is_empty() {
-            let mut candidate = self.candidate.clone();
-            ui.add(
-                egui::TextEdit::multiline(&mut candidate)
-                    .code_editor()
-                    .desired_rows(10)
-                    .interactive(false),
-            );
-        }
     }
 
     fn nav_rail(&mut self, ctx: &egui::Context) {
@@ -1034,6 +1073,56 @@ fn metric_chip(ui: &mut Ui, label: &str, value: impl ToString) {
         });
 }
 
+/// One pending change: the key (parent path dim, key name bold) over
+/// `old → new`.
+fn change_row(ui: &mut Ui, row: &changes::ChangeRow) {
+    let (parent, name) = row.path.rsplit_once('.').unwrap_or(("", &row.path));
+    ui.spacing_mut().item_spacing.y = 1.0;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        if !parent.is_empty() {
+            ui.label(
+                RichText::new(format!("{parent}."))
+                    .monospace()
+                    .size(9.5)
+                    .color(TEXT_DIM),
+            );
+        }
+        ui.label(RichText::new(name).monospace().size(10.5).strong());
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 5.0;
+        ui.label(
+            RichText::new(&row.before)
+                .monospace()
+                .size(10.5)
+                .color(TEXT_MUTED)
+                .strikethrough(),
+        );
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(14.0, 12.0), Sense::hover());
+        let (left, right, mid) = (
+            rect.left_center() + Vec2::X,
+            rect.right_center() - Vec2::X,
+            rect.center_top().y.min(rect.center().y - 3.0),
+        );
+        let stroke = Stroke::new(1.2_f32, TEXT_DIM);
+        let painter = ui.painter();
+        painter.line_segment([left, right], stroke);
+        painter.line_segment([right, Pos2::new(right.x - 3.5, mid)], stroke);
+        painter.line_segment(
+            [right, Pos2::new(right.x - 3.5, rect.center().y + 3.0)],
+            stroke,
+        );
+        ui.label(
+            RichText::new(&row.after)
+                .monospace()
+                .size(10.5)
+                .color(if row.removed { WARN } else { OK }),
+        );
+    });
+    ui.add_space(4.0);
+}
+
 fn on_off(value: Option<bool>) -> &'static str {
     if value.unwrap_or(false) { "on" } else { "off" }
 }
@@ -1061,6 +1150,7 @@ impl eframe::App for StudioApp {
         self.command_bar(ctx);
         let wide = ctx.screen_rect().width() >= 700.0;
         self.action_bar(ctx, wide);
+        self.changes_popover(ctx, wide);
         if wide {
             self.nav_rail(ctx);
         } else {

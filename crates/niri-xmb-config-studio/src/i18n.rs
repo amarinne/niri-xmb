@@ -945,17 +945,12 @@ pub static CATALOG: &[Entry] = &[
     e!(
         "ui.action.changes",
         "Changes",
-        "Show or hide the list of pending config paths and the validated TOML."
+        "Show what changed: each pending config key with its old and new value, plus buttons to open the TOML in your editor."
     ),
     e!(
         "ui.action.preview",
         "Preview",
         "Go to the Preview section with the live popup render."
-    ),
-    e!(
-        "ui.action.validate",
-        "Validate",
-        "Check the edited config with the daemon's config checker without saving."
     ),
     e!(
         "ui.action.save",
@@ -976,16 +971,6 @@ pub static CATALOG: &[Entry] = &[
         "ui.action.dismiss",
         "Dismiss",
         "Hide this error message. The error itself is not fixed by dismissing it."
-    ),
-    e!(
-        "ui.action.view_toml",
-        "View TOML",
-        "Show the validated TOML that Save would write."
-    ),
-    e!(
-        "ui.action.copy_toml",
-        "Copy TOML",
-        "Copy the validated TOML to the clipboard."
     ),
     e!(
         "ui.action.add_binding",
