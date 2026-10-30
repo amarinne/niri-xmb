@@ -84,7 +84,7 @@ impl StudioApp {
         if width >= 960.0 {
             let stage_width = (width * 0.44).clamp(420.0, 560.0);
             let mut hotspot = None;
-            let mut row = None;
+            let mut rows = Vec::new();
             // Both cards stretch to the taller column, measured on the previous
             // frame, so the page ends on one line.
             let height_id = ui.id().with("controller-columns-height");
@@ -108,7 +108,7 @@ impl StudioApp {
                         // Set before the content: the minimum is measured from the cursor.
                         ui.set_min_height(target);
                         let top = ui.cursor().min.y;
-                        row = self.controller_tabs_panel(ui, &live, &view);
+                        rows = self.controller_tabs_panel(ui, &live, &view);
                         tallest = tallest.max(ui.cursor().min.y - top);
                     });
                 });
@@ -117,27 +117,31 @@ impl StudioApp {
                 ui.data_mut(|data| data.insert_temp(height_id, tallest));
                 ui.ctx().request_repaint();
             }
-            if let (Some(from), Some(to)) = (hotspot, row)
+            if let Some(from) = hotspot
                 && self.controller_tab != ControllerTab::Diagnostics
                 && self.controller_tab != ControllerTab::Device
             {
-                paint_binding_link(ui, from, to);
+                for to in rows {
+                    paint_binding_link(ui, from, to);
+                }
             }
         } else {
             let mut hotspot = None;
-            let mut row = None;
+            let mut rows = Vec::new();
             card(ui, |ui| {
                 hotspot = self.controller_stage(ui, &live, &view);
             });
             ui.add_space(4.0);
             card(ui, |ui| {
-                row = self.controller_tabs_panel(ui, &live, &view);
+                rows = self.controller_tabs_panel(ui, &live, &view);
             });
-            if let (Some(from), Some(to)) = (hotspot, row)
+            if let Some(from) = hotspot
                 && self.controller_tab != ControllerTab::Diagnostics
                 && self.controller_tab != ControllerTab::Device
             {
-                paint_binding_link(ui, from, to);
+                for to in rows {
+                    paint_binding_link(ui, from, to);
+                }
             }
         }
         if self.selected != selected_before && self.controller_tab.is_analog() {
@@ -163,13 +167,12 @@ impl StudioApp {
         let hotspot = self.controller_map_body(ui, view);
         ui.add_space(6.0);
         self.controller_paddles_strip(ui, view);
-        ui.add_space(8.0);
-        ui.separator();
-        ui.add_space(6.0);
+        // Bindings needs no inspector here: the link points at the rows.
         if self.controller_tab.is_analog() {
+            ui.add_space(8.0);
+            ui.separator();
+            ui.add_space(6.0);
             self.speed_meter(ui, view);
-        } else {
-            self.inspector_body(ui);
         }
         hotspot
     }
@@ -257,8 +260,8 @@ impl StudioApp {
         ui: &mut Ui,
         live: &LiveState,
         view: &GamepadLiveView,
-    ) -> Option<Rect> {
-        let mut row = None;
+    ) -> Vec<Rect> {
+        let mut rows = Vec::new();
         // Wraps at the minimum window width instead of widening the card.
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
@@ -272,13 +275,13 @@ impl StudioApp {
 
         match self.controller_tab {
             ControllerTab::Bindings => {
-                row = self.merged_bindings(ui);
+                rows = self.merged_bindings(ui);
             }
             ControllerTab::Analog => {
-                row = self.analog_tab(ui, view);
+                rows.extend(self.analog_tab(ui, view));
             }
             ControllerTab::Pedals => {
-                row = self.pedals_tab(ui, view);
+                rows.extend(self.pedals_tab(ui, view));
             }
             ControllerTab::Diagnostics => {
                 self.gamepad_diagnostics_body(ui, live, view);
@@ -287,7 +290,7 @@ impl StudioApp {
                 self.device_fields(ui);
             }
         }
-        row
+        rows
     }
 
     fn is_left_stick_selected(&self) -> bool {

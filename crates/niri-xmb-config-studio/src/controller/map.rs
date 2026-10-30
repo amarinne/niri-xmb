@@ -1,17 +1,15 @@
 //! Controller map body, stage header, paddle strip and diagnostics.
 
 use super::artwork::DpadVectorArtwork;
-use super::hotspots::{Hotspot, HotspotShape, Template, control_hint};
+use super::hotspots::{Hotspot, HotspotShape, Template};
 use crate::bindings::BUTTONS;
 use crate::live::{GamepadLiveView, LiveState, axes_list};
-use crate::model::{binding_path, get_path};
-use crate::{ACCENT, BORDER, FIELD_BG, OK, StudioApp, TEXT, TEXT_DIM, TEXT_MUTED, metric_chip};
+use crate::{ACCENT, BORDER, FIELD_BG, StudioApp, TEXT, TEXT_DIM, TEXT_MUTED, metric_chip};
 use eframe::egui;
 use egui::{
     Align2, Color32, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, TextureHandle, Ui,
     Vec2,
 };
-use serde_json::Value;
 
 fn diagnostics_label(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).size(10.0).strong().color(TEXT_MUTED));
@@ -514,53 +512,6 @@ impl StudioApp {
                 "Paddle 4" => Some("BTN_TRIGGER_HAPPY4"),
                 _ => None,
             })
-    }
-
-    pub(super) fn inspector_body(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new("Selected")
-                    .size(11.0)
-                    .strong()
-                    .color(TEXT_MUTED),
-            );
-            let code = self.selected_code();
-            if let Some(code) = code {
-                let map_path = binding_path(&self.context);
-                let is_bound = get_path(&self.model, &map_path)
-                    .and_then(Value::as_object)
-                    .and_then(|map| map.get(code))
-                    .is_some();
-                let (status_text, status_color) = if is_bound {
-                    ("bound", OK)
-                } else {
-                    ("unbound", TEXT_MUTED)
-                };
-                ui.label(
-                    RichText::new(format!("({status_text} in {})", self.context))
-                        .size(10.0)
-                        .color(status_color),
-                );
-            } else {
-                ui.label(RichText::new("(unmapped)").size(10.0).color(TEXT_MUTED));
-            }
-        });
-        ui.add_space(2.0);
-        let code = self.selected_code();
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(self.selected).size(18.0).strong());
-            if let Some(code) = code {
-                ui.label(RichText::new(code).monospace().size(10.5).color(TEXT_MUTED));
-            }
-        });
-        ui.add_space(6.0);
-        if let Some(code) = code {
-            self.binding_editor(ui, code);
-        }
-        if let Some(hint) = control_hint(self.template, self.selected) {
-            ui.add_space(4.0);
-            ui.label(RichText::new(hint).size(11.5).color(TEXT_MUTED));
-        }
     }
 
     /// Tester-style live readout: device identity, every button value,
