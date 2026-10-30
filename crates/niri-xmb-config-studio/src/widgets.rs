@@ -344,7 +344,7 @@ pub(super) fn static_unit_label(ui: &mut Ui, suffix: &str) {
 
 /// Sliders stop growing here: a wider track makes a value far from its label
 /// and crowds out whatever shares the row.
-const MAX_SLIDER_WIDTH: f32 = 240.0;
+const MAX_SLIDER_WIDTH: f32 = 160.0;
 
 pub(super) fn numeric_slider_width(ui: &Ui, suffix: &str) -> f32 {
     let unit_reserve = if suffix.trim().is_empty() { 0.0 } else { 24.0 };
