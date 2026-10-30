@@ -180,11 +180,11 @@
     },
     "gamepad.navi.pointer.accel.boost_cap": {
       "description": "Pointer speed multiplier at full RT accel. 2.5× means 250% of baseline speed; between 1 and 100. The slider covers 1–10; type a larger value.",
-      "label": "Full accel ×"
+      "label": "Full accel"
     },
     "gamepad.navi.pointer.accel.decel_floor": {
       "description": "Pointer speed multiplier at full LT decel. 0.30× means 30% of baseline speed; between 0 and 1. 0 is a full stop: the decel input slows the cursor along the curve and stops it completely at full pull.",
-      "label": "Full decel ×"
+      "label": "Full decel"
     },
     "gamepad.navi.pointer.accel.enabled": {
       "description": "Let the triggers modulate pointer speed: LT decelerates, RT accelerates.",
@@ -192,10 +192,10 @@
     },
     "gamepad.navi.pointer.accel.smoothing_ms": {
       "description": "How fast the pointer speed multiplier eases toward its target, in milliseconds. Higher is smoother and laggier; 0 is instant.",
-      "label": "Smoothing ms"
+      "label": "Smoothing"
     },
     "gamepad.navi.pointer.accel_axis": {
-      "description": "Input that accelerates pointer and scroll speed: an analog trigger (ABS_Z left, ABS_RZ right) or any button, which acts as a binary 0/1 pedal. Smoothing ms ramps a button press. Must differ from the decel input.",
+      "description": "Input that accelerates pointer and scroll speed: an analog trigger (ABS_Z left, ABS_RZ right) or any button, which acts as a binary 0/1 pedal. Smoothing ramps a button press. Must differ from the decel input.",
       "label": "Accel input"
     },
     "gamepad.navi.pointer.curve": {
@@ -207,7 +207,7 @@
       "label": "Deadzone"
     },
     "gamepad.navi.pointer.decel_axis": {
-      "description": "Input that decelerates pointer and scroll speed: an analog trigger (ABS_Z left, ABS_RZ right) or any button, which acts as a binary 0/1 pedal. Smoothing ms ramps a button press. Must differ from the accel input.",
+      "description": "Input that decelerates pointer and scroll speed: an analog trigger (ABS_Z left, ABS_RZ right) or any button, which acts as a binary 0/1 pedal. Smoothing ramps a button press. Must differ from the accel input.",
       "label": "Decel input"
     },
     "gamepad.navi.pointer.enabled": {
@@ -228,11 +228,11 @@
     },
     "gamepad.navi.pointer.scroll_accel.boost_cap": {
       "description": "Scroll speed multiplier at full RT accel. 3.0× means 300% of baseline speed; between 1 and 100. The slider covers 1–10; type a larger value.",
-      "label": "Full accel ×"
+      "label": "Full accel"
     },
     "gamepad.navi.pointer.scroll_accel.decel_floor": {
       "description": "Scroll speed multiplier at full LT decel. 0.35× means 35% of baseline speed; between 0 and 1. 0 is a full stop: the decel input slows scrolling along the curve and stops it completely at full pull.",
-      "label": "Full decel ×"
+      "label": "Full decel"
     },
     "gamepad.navi.pointer.scroll_accel.enabled": {
       "description": "Let the triggers modulate scroll speed: LT decelerates, RT accelerates.",
@@ -240,7 +240,7 @@
     },
     "gamepad.navi.pointer.scroll_accel.smoothing_ms": {
       "description": "How fast the scroll speed multiplier eases toward its target, in milliseconds. Higher is smoother and laggier; 0 is instant.",
-      "label": "Smoothing ms"
+      "label": "Smoothing"
     },
     "gamepad.navi.pointer.scroll_curve": {
       "description": "Scroll response exponent applied after the deadzone. 1.0 is linear; higher keeps small tilts slower.",
