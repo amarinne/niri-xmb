@@ -198,7 +198,7 @@ trigger_threshold = 0.35  # layer hold_axes only
 trigger_deadzone = 0.08   # analog trigger speed curve
 trigger_curve = 1.35      # fallback when trigger_points is empty
 speed_socd = "multiply" # last|first|cancel|multiply|prio_decel|prio_accel
-# Which analog trigger axis brakes and which boosts pointer/scroll speed.
+# Which analog trigger input decelerates and which accelerates pointer/scroll speed.
 # ABS_Z is the left trigger (LT), ABS_RZ the right (RT). Either can also be any
 # button (e.g. "BTN_TL"), read as a binary 0/1 pedal. The two must differ.
 decel_axis = "ABS_Z"
@@ -216,7 +216,7 @@ accel_axis = "ABS_RZ"
 # decel_axis slows/precises the pointer; accel_axis accelerates. The
 # multiplier is decel_floor^decel * boost_cap^accel, smoothed over smoothing_ms.
 # decel_floor is 0.0-1.0; boost_cap is 1.0-100.0. A decel_floor of 0.0 is a
-# full stop: the brake falls along the curve to exactly 0 at full pull.
+# full stop: the decel factor falls along the curve to exactly 0 at full pull.
 [gamepad.navi.pointer.accel]
 enabled = true
 decel_floor = 0.30

@@ -2,7 +2,7 @@
 
 use super::AnalogView;
 use super::hotspots::navi_map_for_context;
-use crate::curves::{axis_shape, brake_multiplier, pedal_pull, trigger_axis_label, trigger_shape};
+use crate::curves::{axis_shape, decel_multiplier, pedal_pull, trigger_axis_label, trigger_shape};
 use crate::live::GamepadLiveView;
 use crate::model::{
     ConflictSeverity, Consumer, ConsumerSource, DirectionBind, apply_consumer_source, binding_path,
@@ -604,7 +604,7 @@ impl StudioApp {
         target
     }
 
-    /// Brake and gas pedals: shape presets, one graph per consumer (one when
+    /// Decel and accel pedals: shape presets, one graph per consumer (one when
     /// synced) with its multipliers, then the trigger settings both share.
     /// Returns the header rect so a selected trigger can link to it.
     fn pedals_section(&mut self, ui: &mut Ui, view: &GamepadLiveView, synced: bool) -> Rect {
@@ -618,13 +618,13 @@ impl StudioApp {
         // target) with the input it reads, then how the two combine.
         let header = ui
             .horizontal_wrapped(|ui| {
-                for (key, gas, color, role) in [
-                    ("decel_axis", false, WARN, "Brake"),
-                    ("accel_axis", true, OK, "Gas"),
+                for (key, accel, color, role) in [
+                    ("decel_axis", false, WARN, "Decel"),
+                    ("accel_axis", true, OK, "Accel"),
                 ] {
                     let axis = self.trigger_axis(key);
                     let (icon, _) = ui.allocate_exact_size(Vec2::new(20.0, 16.0), Sense::hover());
-                    draw_gauge_icon(ui.painter(), icon, color, gas);
+                    draw_gauge_icon(ui.painter(), icon, color, accel);
                     let text_color = if selected_axis == Some(axis.as_str()) {
                         ACCENT
                     } else {
@@ -686,14 +686,18 @@ impl StudioApp {
         ui.add_space(6.0);
         let pointer = "gamepad.navi.pointer";
         self.trigger_deadzone_field(ui);
-        self.f32_field(
-            ui,
-            &format!("{pointer}.trigger_curve"),
-            "Shape curve",
-            0.05,
-            5.0,
-            0.05,
-        );
+        // Shape points replace the power curve; its slider only applies
+        // while there are none.
+        if self.trigger_points().is_empty() {
+            self.f32_field(
+                ui,
+                &format!("{pointer}.trigger_curve"),
+                "Shape curve",
+                0.05,
+                5.0,
+                0.05,
+            );
+        }
         self.f32_field(
             ui,
             &format!("{pointer}.trigger_threshold"),
@@ -705,7 +709,7 @@ impl StudioApp {
         header
     }
 
-    /// Brake or gas input picker. The two analog triggers come first, then
+    /// Decel or accel input picker. The two analog triggers come first, then
     /// every controller button, which the daemon reads as a binary 0/1 pedal.
     /// The other pedal's input is disabled so the pair cannot collide.
     fn pedal_input_combo(&mut self, ui: &mut Ui, key: &str) {
@@ -757,9 +761,9 @@ impl StudioApp {
         }
     }
 
-    /// Enabled, Full brake, Full gas and Smoothing rows of one pedal block,
+    /// Enabled, Full decel, Full accel and Smoothing rows of one pedal block,
     /// limited to `rows`. The sliders cover the everyday range; the typed
-    /// value may go to the daemon limits (brake 0 to 1, gas 1–100). A brake of
+    /// value may go to the daemon limits (decel 0 to 1, accel 1–100). A decel of
     /// 0 is a full stop at full pull.
     fn pedal_fields(&mut self, ui: &mut Ui, base: &str, rows: std::ops::Range<usize>) {
         for row in rows {
@@ -768,7 +772,7 @@ impl StudioApp {
                 1 => self.f32_field(
                     ui,
                     &format!("{base}.decel_floor"),
-                    "Full brake ×",
+                    "Full decel ×",
                     0.0,
                     1.0,
                     0.01,
@@ -776,7 +780,7 @@ impl StudioApp {
                 2 => self.f32_field(
                     ui,
                     &format!("{base}.boost_cap"),
-                    "Full gas ×",
+                    "Full accel ×",
                     1.0,
                     10.0,
                     0.05,
@@ -901,7 +905,7 @@ impl StudioApp {
                                 .and_then(Value::as_bool)
                                 .unwrap_or(true);
                             let net = if enabled {
-                                brake_multiplier(read("decel_floor", 0.3), lt_shape)
+                                decel_multiplier(read("decel_floor", 0.3), lt_shape)
                                     * read("boost_cap", 2.5).powf(rt_shape)
                             } else {
                                 1.0
@@ -1112,7 +1116,7 @@ fn consumer_frame(active: bool) -> egui::Frame {
 }
 
 /// Effective values of the fields Sync shares: deadzone, curve, then the
-/// pedal block (enabled, full brake, full gas, smoothing).
+/// pedal block (enabled, full decel, full accel, smoothing).
 fn shared_response(model: &Value, scroll: bool) -> [f64; 6] {
     let defaults = niri_xmb::config::GamepadPointerConfig::default();
     let (prefix, deadzone, curve, accel) = if scroll {
@@ -1188,10 +1192,10 @@ pub(super) fn copy_pointer_response_to_scroll(model: &mut Value) {
 }
 
 /// Car-gauge glyph for the pedals: a dial wedge from 9:00 over the top to
-/// about 2:00, pivoting at the right end of its flat base. Brake points the
-/// needle low-left with the ticks to its right; gas points it up-right with
+/// about 2:00, pivoting at the right end of its flat base. Decel points the
+/// needle low-left with the ticks to its right; accel points it up-right with
 /// the ticks to its left. The needle reaches a little past the dial.
-pub(crate) fn draw_gauge_icon(painter: &egui::Painter, rect: Rect, color: Color32, gas: bool) {
+pub(crate) fn draw_gauge_icon(painter: &egui::Painter, rect: Rect, color: Color32, accel: bool) {
     const FROM: f32 = 180.0;
     const TO: f32 = 35.0;
     let scale = rect.height() / 16.0;
@@ -1218,7 +1222,7 @@ pub(crate) fn draw_gauge_icon(painter: &egui::Painter, rect: Rect, color: Color3
         color.gamma_multiply(0.12),
         line,
     ));
-    let (needle, ticks) = if gas {
+    let (needle, ticks) = if accel {
         (63.0_f32, [125.0_f32, 90.0])
     } else {
         (160.0, [125.0, 90.0])
