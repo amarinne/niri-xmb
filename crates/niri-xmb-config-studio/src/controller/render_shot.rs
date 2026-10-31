@@ -157,7 +157,11 @@ fn render_studio_png() {
         if synced {
             copy_pointer_response_to_scroll(&mut harness.state_mut().model);
         }
-        let id = egui::Id::new(("analog-sync", harness.state().sha256.clone()));
+        let id = egui::Id::new((
+            "analog-sync",
+            harness.state().sha256.clone(),
+            harness.state().ui_epoch,
+        ));
         harness.ctx.data_mut(|data| data.insert_temp(id, synced));
     }
     if std::env::var_os("SHOT_CHANGES").is_some() {
