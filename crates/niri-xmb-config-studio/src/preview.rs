@@ -13,12 +13,14 @@ use niri_xmb::config::Config;
 use niri_xmb::preview::{
     PopupPreview, PreviewFrame, PreviewSelection, PreviewTarget, snapshot_from_json,
 };
+use std::path::Path;
 use std::process::Command;
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
 use std::time::{Duration, Instant};
 
 /// Everything the live popup preview remembers between frames.
 pub(crate) struct PreviewState {
-    renderer: Option<PopupPreview>,
     texture: Option<TextureHandle>,
     frame: Option<PreviewFrame>,
     key: String,
@@ -28,12 +30,17 @@ pub(crate) struct PreviewState {
     selection_at: Instant,
     /// Local-only urgent styling simulation for the live preview.
     urgent: bool,
+    /// Resolved config is reused until the editor model changes. Resolution
+    /// includes the daemon's theme overlay and validation.
+    config_revision: u64,
+    config: Option<niri_xmb::config::Config>,
+    render_generation: u64,
+    render_rx: Option<Receiver<(u64, Option<PreviewFrame>)>>,
 }
 
 impl PreviewState {
     pub(crate) fn new() -> Self {
         Self {
-            renderer: None,
             texture: None,
             frame: None,
             key: String::new(),
@@ -42,6 +49,10 @@ impl PreviewState {
             selection: None,
             selection_at: Instant::now(),
             urgent: false,
+            config_revision: u64::MAX,
+            config: None,
+            render_generation: 0,
+            render_rx: None,
         }
     }
 }
@@ -171,6 +182,7 @@ impl StudioApp {
     }
 
     fn live_xmb_preview(&mut self, ui: &mut Ui, max: Vec2) {
+        self.poll_preview(ui.ctx());
         let live = self
             .live
             .lock()
@@ -192,7 +204,16 @@ impl StudioApp {
             );
             return;
         }
-        let Ok(config) = serde_json::from_value::<Config>(self.model.clone()) else {
+        if self.preview.config_revision != self.model_revision {
+            let config_dir = crate::model::expand_home(&self.config_path)
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| Path::new(".").to_path_buf());
+            self.preview.config =
+                niri_xmb::config::Config::from_json_value(&self.model, &config_dir).ok();
+            self.preview.config_revision = self.model_revision;
+        }
+        let Some(config) = self.preview.config.clone() else {
             ui.label(
                 RichText::new("Preview cannot read the current config")
                     .size(10.0)
@@ -217,15 +238,9 @@ impl StudioApp {
         let mode = live.status["mode"].as_str().unwrap_or("hidden");
         let input_active = matches!(mode, "manual" | "peek_armed");
         let key = format!(
-            "{}\n{}\n{:?}\n{}\n{input_active}\nurgent={}\nstage={:.0}x{:.0}",
-            self.model, live.snapshot, selection, mode, self.preview.urgent, max.x, max.y
+            "revision={}\n{}\n{:?}\n{}\n{input_active}\nurgent={}\nstage={:.0}x{:.0}",
+            self.model_revision, live.snapshot, selection, mode, self.preview.urgent, max.x, max.y
         );
-        if self.preview.renderer.is_none() {
-            self.preview.renderer = Some(PopupPreview::new());
-        }
-        if let Some(preview) = self.preview.renderer.as_mut() {
-            preview.set_input_active(input_active);
-        }
         let render_snapshot = if self.preview.urgent {
             let mut snapshot = snapshot.clone();
             Self::mark_preview_urgent(&mut snapshot, selection.as_ref());
@@ -233,10 +248,19 @@ impl StudioApp {
         } else {
             snapshot.clone()
         };
-        if key != self.preview.key || self.preview.texture.is_none() {
+        if key != self.preview.key
+            || (self.preview.texture.is_none() && self.preview.render_rx.is_none())
+        {
             self.preview.key = key;
             self.invalidate_preview();
-            self.render_live_preview(ui.ctx(), &config, &render_snapshot, selection.as_ref());
+            self.request_preview_render(
+                ui.ctx(),
+                &config,
+                &render_snapshot,
+                selection.as_ref(),
+                input_active,
+                None,
+            );
         }
         let Some(frame) = self.preview.frame.as_ref() else {
             ui.label(
@@ -265,14 +289,14 @@ impl StudioApp {
             pointer.and_then(|(x, y)| self.preview.frame.as_ref()?.target_at(x, y).cloned());
         if target != self.preview.hover {
             self.preview.hover = target.clone();
-            let changed = self
-                .preview
-                .renderer
-                .as_mut()
-                .is_some_and(|preview| preview.set_pointer(pointer));
-            if changed {
-                self.render_live_preview(ui.ctx(), &config, &render_snapshot, selection.as_ref());
-            }
+            self.request_preview_render(
+                ui.ctx(),
+                &config,
+                &render_snapshot,
+                selection.as_ref(),
+                input_active,
+                pointer,
+            );
         }
         if matches!(
             target,
@@ -320,17 +344,48 @@ impl StudioApp {
         }
     }
 
-    fn render_live_preview(
+    fn request_preview_render(
         &mut self,
         ctx: &egui::Context,
         config: &Config,
         snapshot: &niri_xmb::model::Snapshot,
         selection: Option<&PreviewSelection>,
+        input_active: bool,
+        pointer: Option<(f32, f32)>,
     ) {
-        let Some(preview) = self.preview.renderer.as_mut() else {
+        let generation = self.preview.render_generation.wrapping_add(1);
+        self.preview.render_generation = generation;
+        let (tx, rx) = mpsc::channel();
+        self.preview.render_rx = Some(rx);
+        let config = config.clone();
+        let snapshot = snapshot.clone();
+        let selection = selection.cloned();
+        thread::spawn(move || {
+            let mut renderer = PopupPreview::new();
+            renderer.set_input_active(input_active);
+            renderer.set_pointer(pointer);
+            let frame = renderer.render(&config, &snapshot, selection.as_ref());
+            let _ = tx.send((generation, frame));
+        });
+        ctx.request_repaint();
+    }
+
+    fn poll_preview(&mut self, ctx: &egui::Context) {
+        let Some(rx) = self.preview.render_rx.as_ref() else {
             return;
         };
-        let Some(frame) = preview.render(config, snapshot, selection) else {
+        let mut latest = None;
+        while let Ok(result) = rx.try_recv() {
+            latest = Some(result);
+        }
+        let Some((generation, frame)) = latest else {
+            return;
+        };
+        self.preview.render_rx = None;
+        if generation != self.preview.render_generation {
+            return;
+        }
+        let Some(frame) = frame else {
             self.preview.texture = None;
             self.preview.frame = None;
             return;
@@ -347,12 +402,8 @@ impl StudioApp {
         self.preview.frame = Some(frame);
     }
 
-    /// Drop the persistent renderer and image together. The shared renderer
-    /// reuses a monitor-sized canvas, so a changed panel size or preview scale
-    /// must start from a blank canvas or old pixels can survive outside the new
-    /// damage rectangle.
+    /// Drop the current image while a latest-request-wins render is pending.
     fn invalidate_preview(&mut self) {
-        self.preview.renderer = Some(PopupPreview::new());
         self.preview.texture = None;
         self.preview.frame = None;
         self.preview.hover = None;

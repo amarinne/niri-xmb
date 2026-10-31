@@ -114,7 +114,12 @@ fn error_path(message: &str) -> String {
     studio_path(token)
 }
 
+#[cfg(test)]
 pub fn field_errors(model: &Value) -> Vec<FieldError> {
+    field_errors_with_dir(model, Path::new("."))
+}
+
+pub fn field_errors_with_dir(model: &Value, config_dir: &Path) -> Vec<FieldError> {
     let mut errors: Vec<FieldError> = Vec::new();
     if model.is_null() {
         return errors;
@@ -358,7 +363,11 @@ pub fn field_errors(model: &Value) -> Vec<FieldError> {
     }
 
     // Daemon semantic validation, when the model parses at all.
-    match serde_json::from_value::<Config>(model.clone()) {
+    let resolved = match Config::from_json_value(model, config_dir) {
+        Ok(config) => Ok(config),
+        Err(_) => serde_json::from_value::<Config>(model.clone()),
+    };
+    match resolved {
         Ok(config) => {
             for message in config.validate_all() {
                 let path = error_path(&message);
