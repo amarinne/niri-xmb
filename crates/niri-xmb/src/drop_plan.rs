@@ -13,6 +13,11 @@ pub enum DropTarget {
     Workspace {
         workspace_id: u64,
     },
+    /// Insert the window into a new workspace at `index` (1-based) on `output`.
+    WorkspaceInsert {
+        output: String,
+        index: usize,
+    },
     Canvas {
         workspace_id: u64,
         point: DropPoint,
@@ -68,6 +73,13 @@ pub enum DropDestination {
         y: f64,
         make_floating: bool,
     },
+    /// Move the window into the trailing empty workspace, then move that
+    /// workspace to `index` (1-based) so the window ends up in a new workspace
+    /// at that position.
+    NewWorkspace {
+        holder_workspace_id: u64,
+        index: usize,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,6 +91,7 @@ pub enum DropProjection {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProjectionLimit {
     JoinNeedsLiveValidation,
+    NewWorkspaceNeedsLiveValidation,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,6 +100,10 @@ pub enum DropConfirmation {
     JoinedWith {
         workspace_id: u64,
         target_window_id: u64,
+    },
+    InsertedWorkspace {
+        output: String,
+        index: usize,
     },
 }
 
@@ -109,6 +126,10 @@ pub enum DropPlanError {
     MissingOutput,
     MissingFloatingCanvas,
     InvalidCoordinate,
+    InvalidInsertionIndex,
+    /// Niri keeps an empty workspace at the end of each output. A window
+    /// cannot be inserted into a new position without that free slot.
+    MissingInsertionWorkspace,
     PanelTarget,
 }
 
@@ -124,6 +145,8 @@ impl std::fmt::Display for DropPlanError {
             Self::MissingOutput => "no output hosts the target workspace",
             Self::MissingFloatingCanvas => "floating target lacks canvas position",
             Self::InvalidCoordinate => "invalid drop coordinate",
+            Self::InvalidInsertionIndex => "invalid workspace insertion index",
+            Self::MissingInsertionWorkspace => "no empty workspace for insertion",
             Self::PanelTarget => "panel is not a drop target",
         };
         f.write_str(reason)
@@ -144,6 +167,9 @@ impl DropTarget {
         match self {
             Self::Panel => "panel".to_string(),
             Self::Workspace { workspace_id } => format!("workspace {workspace_id}"),
+            Self::WorkspaceInsert { output, index } => {
+                format!("insert workspace {index} on {output}")
+            }
             Self::Canvas {
                 workspace_id,
                 point,
@@ -167,6 +193,9 @@ impl DropConfirmation {
                 workspace_id,
                 target_window_id,
             } => format!("joined with window {target_window_id} in workspace {workspace_id}"),
+            Self::InsertedWorkspace { output, index } => {
+                format!("inserted workspace at position {index} on {output}")
+            }
         }
     }
 }
@@ -200,6 +229,17 @@ impl DropPlan {
                 x,
                 y,
                 make_floating,
+                restore_focus: self.restore_focus,
+                restore_cursor: self.restore_cursor,
+            },
+            DropDestination::NewWorkspace {
+                holder_workspace_id,
+                index,
+            } => NiriCommand::MoveNewWorkspace {
+                window_id: self.source_window_id,
+                holder_workspace_id,
+                insert_index: index,
+                source_joined: self.source_joined,
                 restore_focus: self.restore_focus,
                 restore_cursor: self.restore_cursor,
             },
@@ -243,6 +283,20 @@ impl DropPlan {
                     && source.column.is_some()
                     && source.column == target.column
             }
+            DropConfirmation::InsertedWorkspace { output, index } => {
+                let Some(workspace) = snapshot
+                    .outputs
+                    .get(output)
+                    .and_then(|output| output.workspaces.get(index.saturating_sub(1)))
+                else {
+                    return false;
+                };
+                workspace.windows().count() == 1
+                    && workspace
+                        .windows()
+                        .next()
+                        .is_some_and(|window| window.id == self.source_window_id)
+            }
         }
     }
 }
@@ -282,6 +336,9 @@ pub fn plan_drop(snapshot: &Snapshot, request: DropRequest) -> Result<DropPlan, 
                 column: workspace.columns.len() + 1,
                 join: None,
             }
+        }
+        DropTarget::WorkspaceInsert { output, index } => {
+            insertion_destination(snapshot, source_workspace_id, &output, index)?
         }
         DropTarget::Canvas {
             workspace_id,
@@ -384,20 +441,30 @@ pub fn plan_drop(snapshot: &Snapshot, request: DropRequest) -> Result<DropPlan, 
         source_workspace_id,
         &destination,
     )?;
-    let confirmation = match (&projection, confirmation_target) {
-        (DropProjection::Exact(_), _) => DropConfirmation::ExactProjection,
-        (
-            DropProjection::Unsupported(ProjectionLimit::JoinNeedsLiveValidation),
-            DropTarget::Window {
+    let confirmation = if let DropDestination::NewWorkspace { index, .. } = &destination {
+        let DropTarget::WorkspaceInsert { output, .. } = &confirmation_target else {
+            unreachable!("only an insert target plans a new workspace");
+        };
+        DropConfirmation::InsertedWorkspace {
+            output: output.clone(),
+            index: *index,
+        }
+    } else {
+        match (&projection, confirmation_target) {
+            (DropProjection::Exact(_), _) => DropConfirmation::ExactProjection,
+            (
+                DropProjection::Unsupported(ProjectionLimit::JoinNeedsLiveValidation),
+                DropTarget::Window {
+                    workspace_id,
+                    window_id,
+                    ..
+                },
+            ) => DropConfirmation::JoinedWith {
                 workspace_id,
-                window_id,
-                ..
+                target_window_id: window_id,
             },
-        ) => DropConfirmation::JoinedWith {
-            workspace_id,
-            target_window_id: window_id,
-        },
-        _ => return Err(DropPlanError::MissingTargetWindow),
+            _ => return Err(DropPlanError::MissingTargetWindow),
+        }
     };
     Ok(DropPlan {
         base_generation: snapshot.generation,
@@ -409,6 +476,55 @@ pub fn plan_drop(snapshot: &Snapshot, request: DropRequest) -> Result<DropPlan, 
         confirmation,
         restore_focus,
         restore_cursor: request.restore_cursor,
+    })
+}
+
+fn insertion_destination(
+    snapshot: &Snapshot,
+    source_workspace_id: u64,
+    output_name: &str,
+    requested_index: usize,
+) -> Result<DropDestination, DropPlanError> {
+    let output = snapshot
+        .outputs
+        .get(output_name)
+        .ok_or(DropPlanError::MissingOutput)?;
+    let len = output.workspaces.len();
+    if len == 0 {
+        return Err(DropPlanError::MissingWorkspace);
+    }
+    if requested_index == 0 || requested_index > len + 1 {
+        return Err(DropPlanError::InvalidInsertionIndex);
+    }
+    let holder = output
+        .workspaces
+        .last()
+        .expect("a nonempty workspace list has a last workspace");
+    // The inserted workspace is carved out of Niri's trailing empty slot. A
+    // named or occupied last workspace cannot be moved without taking its
+    // contents or its configured place with it.
+    if holder.name.is_some() || holder.windows().next().is_some() {
+        return Err(DropPlanError::MissingInsertionWorkspace);
+    }
+    let mut index = requested_index.min(len);
+    let source_slot = output
+        .workspaces
+        .iter()
+        .position(|workspace| workspace.id == source_workspace_id);
+    // Niri removes an unnamed workspace that loses its last window. When that
+    // workspace sits above the drop slot, the slot moves up with the rows
+    // that follow it.
+    let source_disappears = source_slot.is_some_and(|slot| {
+        slot + 1 < len
+            && output.workspaces[slot].windows().count() == 1
+            && output.workspaces[slot].name.is_none()
+    });
+    if source_disappears && source_slot.is_some_and(|slot| slot + 1 < index) {
+        index = index.saturating_sub(1).max(1);
+    }
+    Ok(DropDestination::NewWorkspace {
+        holder_workspace_id: holder.id,
+        index,
     })
 }
 
@@ -437,9 +553,18 @@ fn project_drop(
             ProjectionLimit::JoinNeedsLiveValidation,
         ));
     }
+    if matches!(destination, DropDestination::NewWorkspace { .. }) {
+        // The new workspace has no live id until Niri creates it.
+        return Ok(DropProjection::Unsupported(
+            ProjectionLimit::NewWorkspaceNeedsLiveValidation,
+        ));
+    }
     let target_workspace_id = match destination {
         DropDestination::Tiled { workspace_id, .. }
         | DropDestination::Floating { workspace_id, .. } => *workspace_id,
+        DropDestination::NewWorkspace { .. } => {
+            unreachable!("new-workspace drops are not projected")
+        }
     };
     let mut source = projected_workspace(snapshot, source_workspace_id)?;
     remove_window(&mut source, source_window_id);
@@ -495,6 +620,7 @@ fn insert_destination(
         }
         DropDestination::Floating { .. } => workspace.floating.push(source_window_id),
         DropDestination::Tiled { join: Some(_), .. } => {}
+        DropDestination::NewWorkspace { .. } => {}
     }
 }
 
@@ -693,6 +819,45 @@ mod tests {
         }
     }
 
+    /// Three workspace rows on one output, with Niri's trailing empty row.
+    fn insert_snapshot() -> Snapshot {
+        Snapshot {
+            outputs: BTreeMap::from([(
+                "left".into(),
+                OutputModel {
+                    name: "left".into(),
+                    x: 0,
+                    y: 0,
+                    width: 1600,
+                    height: 900,
+                    workspaces: vec![
+                        workspace(
+                            1,
+                            &[
+                                (1, vec![window(11, 1, Some(1), false)]),
+                                (2, vec![window(12, 1, Some(2), false)]),
+                            ],
+                            Vec::new(),
+                        ),
+                        workspace(2, &[(1, vec![window(21, 2, Some(1), false)])], Vec::new()),
+                        workspace(3, &[], Vec::new()),
+                    ],
+                },
+            )]),
+            focused_window: Some(11),
+            overview_open: false,
+            generation: 1,
+            content_revision: 0,
+        }
+    }
+
+    fn insert_target(index: usize) -> DropTarget {
+        DropTarget::WorkspaceInsert {
+            output: "left".into(),
+            index,
+        }
+    }
+
     fn policy() -> DropPolicy {
         DropPolicy {
             allow_column_join: false,
@@ -878,6 +1043,162 @@ mod tests {
                 column: 2,
                 join: None,
             }
+        );
+    }
+
+    #[test]
+    fn workspace_insert_above_first_uses_the_trailing_empty_slot() {
+        let plan = plan_drop(&insert_snapshot(), request(11, insert_target(1))).unwrap();
+        assert_eq!(
+            plan.destination,
+            DropDestination::NewWorkspace {
+                holder_workspace_id: 3,
+                index: 1,
+            }
+        );
+        assert_eq!(
+            plan.confirmation,
+            DropConfirmation::InsertedWorkspace {
+                output: "left".into(),
+                index: 1,
+            }
+        );
+        assert_eq!(
+            plan.projection,
+            DropProjection::Unsupported(ProjectionLimit::NewWorkspaceNeedsLiveValidation)
+        );
+        assert!(matches!(
+            plan.into_command(),
+            NiriCommand::MoveNewWorkspace {
+                window_id: 11,
+                holder_workspace_id: 3,
+                insert_index: 1,
+                source_joined: false,
+                restore_focus: Some(99),
+                restore_cursor: Some((50.0, 60.0)),
+            }
+        ));
+    }
+
+    #[test]
+    fn workspace_insert_between_rows_keeps_the_requested_slot() {
+        let plan = plan_drop(&insert_snapshot(), request(11, insert_target(2))).unwrap();
+        assert_eq!(
+            plan.destination,
+            DropDestination::NewWorkspace {
+                holder_workspace_id: 3,
+                index: 2,
+            }
+        );
+        assert_eq!(
+            plan.confirmation,
+            DropConfirmation::InsertedWorkspace {
+                output: "left".into(),
+                index: 2,
+            }
+        );
+    }
+
+    #[test]
+    fn workspace_insert_below_last_row_clamps_before_the_trailing_empty() {
+        // Slot 3 is the gap before the trailing empty workspace; slot 4 is
+        // below it. Both must append before the empty row instead of putting a
+        // windowed workspace after an empty one.
+        for index in [3, 4] {
+            let plan = plan_drop(&insert_snapshot(), request(11, insert_target(index))).unwrap();
+            assert_eq!(
+                plan.destination,
+                DropDestination::NewWorkspace {
+                    holder_workspace_id: 3,
+                    index: 3,
+                },
+                "slot {index}"
+            );
+        }
+    }
+
+    #[test]
+    fn workspace_insert_follows_up_when_the_source_workspace_disappears() {
+        // Window 21 is the only window on workspace 2. Moving it out destroys
+        // that row, so a slot below it moves up by one.
+        let between_first_and_source =
+            plan_drop(&insert_snapshot(), request(21, insert_target(2))).unwrap();
+        assert_eq!(
+            between_first_and_source.destination,
+            DropDestination::NewWorkspace {
+                holder_workspace_id: 3,
+                index: 2,
+            }
+        );
+        let below_source = plan_drop(&insert_snapshot(), request(21, insert_target(3))).unwrap();
+        assert_eq!(
+            below_source.destination,
+            DropDestination::NewWorkspace {
+                holder_workspace_id: 3,
+                index: 2,
+            }
+        );
+        let above_first = plan_drop(&insert_snapshot(), request(21, insert_target(1))).unwrap();
+        assert_eq!(
+            above_first.destination,
+            DropDestination::NewWorkspace {
+                holder_workspace_id: 3,
+                index: 1,
+            }
+        );
+    }
+
+    #[test]
+    fn workspace_insert_confirms_against_the_new_row() {
+        let plan = plan_drop(&insert_snapshot(), request(11, insert_target(1))).unwrap();
+        let mut moved = insert_snapshot();
+        let output = moved.outputs.get_mut("left").unwrap();
+        // Niri fills the trailing empty workspace, moves it to slot 1, and
+        // appends a fresh empty row.
+        let mut inserted = workspace(3, &[(1, vec![window(11, 3, Some(1), false)])], Vec::new());
+        inserted.index = 1;
+        let mut tail = workspace(4, &[], Vec::new());
+        tail.index = 4;
+        output.workspaces = vec![
+            inserted,
+            workspace(1, &[(1, vec![window(12, 1, Some(1), false)])], Vec::new()),
+            workspace(2, &[(1, vec![window(21, 2, Some(1), false)])], Vec::new()),
+            tail,
+        ];
+        assert!(plan.postcondition_matches(&moved));
+
+        moved.outputs.get_mut("left").unwrap().workspaces.swap(0, 1);
+        assert!(
+            !plan.postcondition_matches(&moved),
+            "the new workspace must sit at the requested row"
+        );
+    }
+
+    #[test]
+    fn workspace_insert_rejects_bad_targets() {
+        for index in [0, 5] {
+            assert_eq!(
+                plan_drop(&insert_snapshot(), request(11, insert_target(index))),
+                Err(DropPlanError::InvalidInsertionIndex)
+            );
+        }
+        assert_eq!(
+            plan_drop(
+                &insert_snapshot(),
+                request(
+                    11,
+                    DropTarget::WorkspaceInsert {
+                        output: "missing".into(),
+                        index: 1,
+                    }
+                )
+            ),
+            Err(DropPlanError::MissingOutput)
+        );
+        // The default fixture has no trailing empty workspace.
+        assert_eq!(
+            plan_drop(&snapshot(), request(11, insert_target(1))),
+            Err(DropPlanError::MissingInsertionWorkspace)
         );
     }
 
@@ -1228,6 +1549,14 @@ mod tests {
             "invalid drop coordinate"
         );
         assert_eq!(
+            DropPlanError::InvalidInsertionIndex.to_string(),
+            "invalid workspace insertion index"
+        );
+        assert_eq!(
+            DropPlanError::MissingInsertionWorkspace.to_string(),
+            "no empty workspace for insertion"
+        );
+        assert_eq!(
             DropPlanError::PanelTarget.to_string(),
             "panel is not a drop target"
         );
@@ -1239,6 +1568,14 @@ mod tests {
         assert_eq!(
             DropTarget::Workspace { workspace_id: 2 }.describe(),
             "workspace 2"
+        );
+        assert_eq!(
+            DropTarget::WorkspaceInsert {
+                output: "DP-1".into(),
+                index: 2,
+            }
+            .describe(),
+            "insert workspace 2 on DP-1"
         );
         assert_eq!(
             DropTarget::Canvas {
@@ -1269,6 +1606,14 @@ mod tests {
             }
             .describe(),
             "joined with window 13 in workspace 2"
+        );
+        assert_eq!(
+            DropConfirmation::InsertedWorkspace {
+                output: "DP-1".into(),
+                index: 2,
+            }
+            .describe(),
+            "inserted workspace at position 2 on DP-1"
         );
     }
 

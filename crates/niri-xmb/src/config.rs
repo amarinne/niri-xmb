@@ -947,6 +947,10 @@ pub struct StyleConfig {
     pub shadow_offset: f32,
     /// Extra spread of the outer, softer shadow pass.
     pub shadow_spread: f32,
+    /// Draw the hover outline around the workspace row under the pointer.
+    pub workspace_hover_outline: bool,
+    /// Draw the hover outline around the window icon under the pointer.
+    pub icon_outline: bool,
     /// Radius of the dot standing in for an empty workspace.
     pub empty_dot_radius: f32,
     /// Font size for workspace and output names.
@@ -994,6 +998,8 @@ impl Default for StyleConfig {
             row_gap: 15.0,
             shadow_offset: 0.0,
             shadow_spread: 4.0,
+            workspace_hover_outline: true,
+            icon_outline: true,
             empty_dot_radius: 1.0,
             label_font_size: 12.0,
             title_font_size: 12.0,
@@ -1595,7 +1601,7 @@ pub struct GamepadPointerConfig {
     pub curve: f32,
     /// Logical pixels per second at full deflection.
     pub speed: f32,
-    /// Maximum pointer movement emitted in one frame.
+    /// Maximum pointer movement emitted in one frame. Zero disables the cap.
     pub max_step: f32,
     pub invert_x: bool,
     pub invert_y: bool,

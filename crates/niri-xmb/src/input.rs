@@ -172,7 +172,7 @@ impl DaemonState {
                                 self.panel.outputs_mut().clear();
                             }
                         }
-                        HitTarget::Canvas { .. } => {}
+                        HitTarget::WorkspaceInsert { .. } | HitTarget::Canvas { .. } => {}
                         HitTarget::Panel => {
                             let can_move = self.panel.mode() == PopupMode::Manual
                                 && config.behavior.move_popup
@@ -887,6 +887,13 @@ fn drop_target_from_hit(
         HitTarget::Workspace { workspace_id, .. } => (
             DropTarget::Workspace {
                 workspace_id: *workspace_id,
+            },
+            false,
+        ),
+        HitTarget::WorkspaceInsert { output, index } => (
+            DropTarget::WorkspaceInsert {
+                output: output.clone(),
+                index: *index,
             },
             false,
         ),

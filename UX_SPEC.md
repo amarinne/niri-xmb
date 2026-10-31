@@ -238,6 +238,15 @@ When column joining is disabled, a window target must have two zones.
 The left zone inserts before the target. The right zone inserts after the target.
 No target zone may create a joined Niri column in this mode.
 
+A drop in the gap between two workspace rows must insert the window into a new
+workspace at that position. A drop above the first row must insert at the top.
+A drop below the last row must append before Niri's trailing empty workspace.
+The empty space above the first row and below the last row belongs to the
+adjacent insertion slot, not to the empty-canvas floating drop.
+A drop on a workspace row keeps its existing move and insertion behavior.
+While an insertion gap is the live target, the popup must draw an insertion
+line at that position.
+
 ## Noctalia taskbar integration
 
 Each taskbar widget must target one Niri output.
@@ -304,6 +313,11 @@ Manual panels must use `style.accent` while XMB owns keyboard input.
 Armed peek panels must use `style.accent` after they claim pointer input.
 Normal peek panels must use `style.border`.
 The fixed focal icon, scale, and opacity must indicate selection.
+`style.workspace_hover_outline` (default true) controls the outline around the
+hovered workspace row. `style.icon_outline` (default true) controls the outline
+around the hovered window icon. Setting either key to false must remove only
+that hover outline; selection scale, urgency indicators, and the drag
+placeholder keep their current appearance.
 
 Panel fill uses `style.background_mode`: `flat` paints `style.background`,
 `linear` blends to `style.background_end` using `style.background_angle` in CSS

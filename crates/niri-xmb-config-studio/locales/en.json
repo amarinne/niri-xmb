@@ -470,6 +470,10 @@
       "description": "General gap between popup elements in logical pixels.",
       "label": "Gap"
     },
+    "style.icon_outline": {
+      "description": "Draw an outline around the window icon under the pointer.",
+      "label": "Icon outline"
+    },
     "style.icon_size": {
       "description": "Window icon size in logical pixels for unfocused workspaces.",
       "label": "Icon size"
@@ -565,6 +569,10 @@
     "style.urgent_ring_width": {
       "description": "Urgent ring thickness in logical pixels (Urgent indicator: ring).",
       "label": "Urgent ring"
+    },
+    "style.workspace_hover_outline": {
+      "description": "Draw an outline around the workspace row under the pointer.",
+      "label": "Workspace hover outline"
     },
     "theme": {
       "description": "Path to a theme TOML merged over the built-in style. Editing style fields below writes the base config value.",

@@ -498,6 +498,16 @@ pub static CATALOG: &[Entry] = &[
         "Window icon size in logical pixels for unfocused workspaces."
     ),
     e!(
+        "style.workspace_hover_outline",
+        "Workspace hover outline",
+        "Draw an outline around the workspace row under the pointer."
+    ),
+    e!(
+        "style.icon_outline",
+        "Icon outline",
+        "Draw an outline around the window icon under the pointer."
+    ),
+    e!(
         "style.icon_size_focused",
         "Focused icon size",
         "Window icon size in logical pixels for the focused workspace."

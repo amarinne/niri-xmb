@@ -826,10 +826,12 @@ fn shape(value: f32, curve: f32) -> f32 {
 }
 
 fn clamp_step(value: f32, max_step: f32) -> f32 {
-    if max_step <= 0.0 {
-        0.0
-    } else {
+    // Validation rejects negative values, so zero is the documented "no cap"
+    // value. Returning zero here used to stop the pointer completely.
+    if max_step > 0.0 {
         value.clamp(-max_step, max_step)
+    } else {
+        value
     }
 }
 
@@ -1308,6 +1310,20 @@ mod tests {
         tracker.update(&key(KeyCode::BTN_TR, 0));
         tracker.last_tick = Instant::now() - Duration::from_millis(8);
         assert!((pointer_dx(&tracker.tick()) - base).abs() < 1e-3);
+    }
+
+    #[test]
+    fn zero_max_step_disables_the_cap() {
+        let mut config = GamepadConfig::default();
+        config.navi.pointer.max_step = 0.0;
+        let mut tracker = navi_tracker_from(config);
+        tracker.update(&abs(AbsoluteAxisCode::ABS_X, 32767));
+        tracker.last_tick = Instant::now() - Duration::from_millis(20);
+        let dx = pointer_dx(&tracker.tick());
+        assert!(
+            dx > 0.0,
+            "a held stick must move the pointer when the cap is disabled: {dx}"
+        );
     }
 
     #[test]

@@ -274,6 +274,7 @@ fn action_step_name(step: ActionStep) -> &'static str {
         ActionStep::MoveToWorkspace => "move-to-workspace",
         ActionStep::FocusMovedWindow => "focus-moved-window",
         ActionStep::MoveColumn => "move-column",
+        ActionStep::MoveWorkspaceToIndex => "move-workspace-to-index",
         ActionStep::JoinLeft => "join-left",
         ActionStep::MoveFloatingWindow => "move-floating-window",
         ActionStep::RestoreFocus => "restore-focus",
