@@ -115,17 +115,51 @@ impl Config {
         }
         let source = std::fs::read_to_string(path)
             .with_context(|| format!("failed to read {}", path.display()))?;
-        let mut value: toml::Value = toml::from_str(&source)
-            .with_context(|| format!("failed to parse {}", path.display()))?;
+        Self::from_toml_str(&source, path.parent().unwrap_or_else(|| Path::new(".")))
+            .with_context(|| format!("while loading {}", path.display()))
+    }
 
+    /// Resolve and validate configuration text exactly as daemon startup does.
+    /// The directory is used for relative theme references.
+    pub fn from_toml_str(source: &str, config_dir: &Path) -> Result<Self> {
+        let value: toml::Value = toml::from_str(source).context("failed to parse config")?;
+        Self::resolve_toml_value(value, config_dir)
+    }
+
+    /// Resolve and validate a JSON editor model exactly as daemon startup does.
+    /// This is used by the config studio preview after edits that have not yet
+    /// been written to a TOML file.
+    pub fn from_json_value(value: &serde_json::Value, config_dir: &Path) -> Result<Self> {
+        let mut config: Self =
+            serde_json::from_value(value.clone()).context("failed to parse config")?;
+        if config.theme.is_none() {
+            config.reconcile_legacy_switches();
+            config.validate().context("invalid configuration")?;
+            return Ok(config);
+        }
+        let value = toml::Value::try_from(config).context("failed to encode config")?;
+        Self::resolve_toml_value(value, config_dir)
+    }
+
+    /// Return the validated theme path and style keys for the active theme.
+    /// Theme inspection uses the same loader and validation as [`Self::load`].
+    pub fn theme_style_keys(theme: &str, config_dir: &Path) -> Result<(PathBuf, Vec<String>)> {
+        let (path, value) = load_validated_theme(theme, config_dir)?;
+        let keys = value
+            .get("style")
+            .and_then(toml::Value::as_table)
+            .map(|table| table.keys().cloned().collect())
+            .unwrap_or_default();
+        Ok((path, keys))
+    }
+
+    fn resolve_toml_value(mut value: toml::Value, config_dir: &Path) -> Result<Self> {
         let theme_path = value
             .get("theme")
             .and_then(toml::Value::as_str)
             .map(str::to_owned);
         if let Some(theme) = theme_path {
-            let config_dir = path.parent().unwrap_or_else(|| Path::new("."));
             let (_resolved, theme_value) = load_validated_theme(&theme, config_dir)?;
-
             let table = value
                 .as_table_mut()
                 .expect("top-level config is always a table");
@@ -137,14 +171,9 @@ impl Config {
                 .expect("validated theme has a style table");
             merge_style(style, theme_style);
         }
-
-        let mut config: Self = value
-            .try_into()
-            .with_context(|| format!("failed to parse {}", path.display()))?;
+        let mut config: Self = value.try_into().context("failed to parse config")?;
         config.reconcile_legacy_switches();
-        config
-            .validate()
-            .with_context(|| format!("invalid configuration in {}", path.display()))?;
+        config.validate().context("invalid configuration")?;
         Ok(config)
     }
 
@@ -2821,6 +2850,33 @@ mod tests {
                 assert_eq!(actual.to_string().to_uppercase(), expected.to_uppercase());
             }
         }
+    }
+
+    #[test]
+    fn json_resolution_matches_daemon_theme_merge() {
+        let dir = std::env::temp_dir().join(format!(
+            "niri-xmb-config-json-theme-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let config_path = dir.join("config.toml");
+        let theme_path = dir.join("theme.toml");
+        std::fs::write(&theme_path, "[style]\nbackground = \"#ff112233\"\n").unwrap();
+        let source = "theme = \"theme.toml\"\n[style]\nbackground = \"#ffabcdef\"\n";
+        std::fs::write(&config_path, source).unwrap();
+        let daemon = Config::load(&config_path).unwrap();
+        let json = serde_json::to_value(toml::from_str::<Config>(source).unwrap()).unwrap();
+        let preview = Config::from_json_value(&json, &dir).unwrap();
+        assert_eq!(preview.style.background, daemon.style.background);
+        assert_eq!(
+            preview.style.background,
+            StyleColor::parse("#ff112233").unwrap()
+        );
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// Colours are parsed once at load, so an invalid one is refused there
