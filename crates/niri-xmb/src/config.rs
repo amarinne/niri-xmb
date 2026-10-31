@@ -1602,11 +1602,11 @@ impl Default for GamepadPointerConfig {
             scroll_invert_y: false,
             trigger_threshold: 0.35,
             trigger_deadzone: 0.08,
-            trigger_full_pull: 0.98,
+            trigger_full_pull: 1.0,
             trigger_curve: 1.35,
             trigger_points: Vec::new(),
             scroll_trigger_deadzone: 0.08,
-            scroll_trigger_full_pull: 0.98,
+            scroll_trigger_full_pull: 1.0,
             scroll_trigger_curve: 1.35,
             scroll_trigger_points: Vec::new(),
             decel_axis: default_decel_axis(),
@@ -3319,7 +3319,7 @@ mod tests {
                 r#"[{ pull = 0.25, output = 0.40 }, { pull = 0.50, output = 0.20 }]"#,
                 r#"[{ pull = 0.05, output = 0.10 }]"#,
                 r#"[{ pull = 0.20, output = 0.10 }, { pull = 0.29, output = 0.20 }]"#,
-                r#"[{ pull = 0.98, output = 0.90 }]"#,
+                r#"[{ pull = 1.0, output = 0.90 }]"#,
             ] {
                 let error = load_source(
                     &format!(

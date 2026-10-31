@@ -5,7 +5,7 @@ use super::hotspots::navi_map_for_context;
 use crate::curves::{axis_shape, decel_multiplier, pedal_pull, shape_path, trigger_axis_label};
 use crate::live::GamepadLiveView;
 use crate::model::{
-    ConflictSeverity, Consumer, ConsumerSource, DirectionBind, apply_consumer_source, binding_path,
+    ConflictSeverity, Consumer, ConsumerSource, DirectionBind, apply_consumer_source,
     consumer_conflicts, consumer_source, cross_map_direction_binds, direction_binds,
     direction_replacements, get_path, reset_consumer as reset_consumer_model, set_json_path,
 };
@@ -281,6 +281,9 @@ impl StudioApp {
         }
     }
 
+    /// Whether the selected control is one this consumer's card edits: the
+    /// stick the consumer reads. Buttons never link to a card, even when they
+    /// are bound to a pointer action; those are edited on the Bindings tab.
     fn consumer_is_active(&self, consumer: Consumer) -> bool {
         let enabled_path = if consumer == Consumer::Pointer {
             "gamepad.navi.pointer.enabled"
@@ -293,61 +296,13 @@ impl StudioApp {
         {
             return false;
         }
-        let map_path = binding_path("base");
-        let action = self.selected_code().and_then(|code| {
-            get_path(&self.model, &map_path)
-                .and_then(Value::as_object)
-                .and_then(|map| map.get(code))
+        consumer_source(&self.model, consumer) != ConsumerSource::Dpad
+            && get_path(&self.model, consumer.stick_path())
                 .and_then(Value::as_str)
-        });
-        let source = consumer_source(&self.model, consumer);
-        match consumer {
-            Consumer::Pointer => {
-                if matches!(
-                    action,
-                    Some(
-                        "pointer.left"
-                            | "pointer.right"
-                            | "pointer.middle"
-                            | "pointer.back"
-                            | "pointer.forward"
-                            | "pointer.move-up"
-                            | "pointer.move-down"
-                            | "pointer.move-left"
-                            | "pointer.move-right"
-                    )
-                ) {
-                    return true;
-                }
-                source != ConsumerSource::Dpad
-                    && get_path(&self.model, consumer.stick_path())
-                        .and_then(Value::as_str)
-                        .is_some_and(|stick| {
-                            (stick == "left" && self.is_left_stick_selected())
-                                || (stick == "right" && self.is_right_stick_selected())
-                        })
-            }
-            Consumer::Scroll => {
-                if matches!(
-                    action,
-                    Some(
-                        "pointer.scroll-up"
-                            | "pointer.scroll-down"
-                            | "pointer.scroll-left"
-                            | "pointer.scroll-right"
-                    )
-                ) {
-                    return true;
-                }
-                source != ConsumerSource::Dpad
-                    && get_path(&self.model, consumer.stick_path())
-                        .and_then(Value::as_str)
-                        .is_some_and(|stick| {
-                            (stick == "left" && self.is_left_stick_selected())
-                                || (stick == "right" && self.is_right_stick_selected())
-                        })
-            }
-        }
+                .is_some_and(|stick| {
+                    (stick == "left" && self.is_left_stick_selected())
+                        || (stick == "right" && self.is_right_stick_selected())
+                })
     }
 
     /// Analog tab: the two stick consumers as cards (source, stick, speed,
