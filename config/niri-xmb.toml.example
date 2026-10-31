@@ -149,15 +149,17 @@ devices = []
 open_combo = ["BTN_SELECT", "BTN_START"]
 
 [gamepad.buttons]
-# BTN_SOUTH = "confirm"
-# BTN_EAST = "close"
-# "0x130" = "close"     # numeric overrides work too
-# BTN_DPAD_UP = "up"
-# BTN_DPAD_DOWN = "down"
-# BTN_DPAD_LEFT = "left"
-# BTN_DPAD_RIGHT = "right"
-# BTN_TL = "back"
-# BTN_TR = "tab"
+# XMB bindings while the popup is open. Default template: D-pad navigates,
+# South confirms, East goes back, West closes, North opens, Start cycles outputs.
+BTN_DPAD_UP = "up"
+BTN_DPAD_DOWN = "down"
+BTN_DPAD_LEFT = "left"
+BTN_DPAD_RIGHT = "right"
+BTN_SOUTH = "confirm"     # A / Cross
+BTN_EAST = "back"         # B / Circle
+BTN_WEST = "close"        # X / Square
+BTN_NORTH = "open"        # Y / Triangle
+BTN_START = "tab"         # Start / Options
 
 # Game/navi mode. The controller is not grabbed in game mode; navi mode grabs
 # it so games do not also receive navigation input. Toggle requires two unique
@@ -242,10 +244,10 @@ BTN_SOUTH = "pointer.left"          # A / Cross
 BTN_EAST = "pointer.right"          # B / Circle
 BTN_WEST = "pointer.middle"         # X / Square
 BTN_NORTH = "xmb.open"              # Y / Triangle
+BTN_SELECT = "key.esc"              # Back / Share
 BTN_START = "niri.toggle-overview"
 # Keyboard output uses Linux evdev names through the daemon's virtual keyboard.
 # Examples: key.esc, key.leftctrl, key.enter, key.space, key.a, key.f12.
-# BTN_BACK = "key.esc"
 
 # Hold layers. D-pad actions call Niri directly, so they are immediate.
 [gamepad.navi.layers.workspace]

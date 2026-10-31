@@ -279,6 +279,57 @@ pub(super) fn compute_patch(before: &Value, after: &Value) -> Patch {
     patch
 }
 
+/// The daemon's complete default configuration, used as the template for keys
+/// that a user file omits. Cached because the editor asks for it on edits.
+pub(super) fn template_model() -> &'static Value {
+    static TEMPLATE: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+    TEMPLATE.get_or_init(|| {
+        serde_json::to_value(niri_xmb::config::Config::default())
+            .expect("daemon default config serializes")
+    })
+}
+
+/// Fill missing keys in the edited table from the daemon defaults.
+///
+/// A user file may omit keys that the daemon falls back to. When the first
+/// edit touches such a table, writing only the edited leaf leaves the saved
+/// file incomplete; seed its siblings from [`template_model`] so the saved
+/// table is complete and matches what the editor showed. Existing values and
+/// binding maps are never replaced or extended.
+pub(super) fn seed_missing_template_siblings(
+    model: &mut Value,
+    before: &Value,
+    patch: &Patch,
+) -> Vec<String> {
+    let template = template_model();
+    let mut seeded = Vec::new();
+    let is_binding_map = |path: &str| {
+        path == "gamepad.buttons" || path == "gamepad.navi.bindings" || path.ends_with(".bindings")
+    };
+    let parents = patch
+        .set
+        .keys()
+        .filter(|path| get_path(before, path).is_none())
+        .filter(|path| !is_binding_map(path))
+        .filter_map(|path| path.rsplit_once('.').map(|(parent, _)| parent.to_string()))
+        .filter(|parent| !is_binding_map(parent) && parent != "gamepad.navi.layers")
+        .collect::<BTreeSet<_>>();
+    for parent in parents {
+        let Some(template_table) = get_path(template, &parent).and_then(Value::as_object) else {
+            continue;
+        };
+        let table = ensure_object_path(model, &parent);
+        for (key, value) in template_table {
+            if table.contains_key(key) || key == "layers" {
+                continue;
+            }
+            table.insert(key.clone(), value.clone());
+            seeded.push(format!("{parent}.{key}"));
+        }
+    }
+    seeded
+}
+
 fn diff(before: &Value, after: &Value, path: &str, patch: &mut Patch) {
     if before == after {
         return;
@@ -1541,6 +1592,79 @@ mod source_tests {
             "pointer.scroll-up"
         );
         assert!(!patch.set.contains_key("gamepad.navi.pointer.stick"));
+    }
+
+    #[test]
+    fn editing_an_absent_key_writes_it_through_patch() {
+        let before = json!({"gamepad": {"navi": {"pointer": {"enabled": true}}}});
+        let mut after = before.clone();
+        set_json_path(
+            &mut after,
+            "gamepad.navi.pointer.scroll_trigger_curve",
+            json!(2.5),
+        );
+        let patch = compute_patch(&before, &after);
+        assert_eq!(
+            patch.set.get("gamepad.navi.pointer.scroll_trigger_curve"),
+            Some(&json!(2.5))
+        );
+        let source = "[gamepad.navi.pointer]\nenabled = true\n";
+        let output = apply_patch(source, &patch.to_json()).unwrap();
+        assert!(
+            output.contains("scroll_trigger_curve = 2.5"),
+            "patched file omitted the edited key:\n{output}"
+        );
+    }
+
+    #[test]
+    fn first_edit_seeds_absent_siblings_from_the_default_template() {
+        let before = json!({"gamepad": {"navi": {"pointer": {"enabled": false}}}});
+        let mut after = before.clone();
+        set_json_path(
+            &mut after,
+            "gamepad.navi.pointer.scroll_trigger_curve",
+            json!(2.5),
+        );
+        let patch = compute_patch(&before, &after);
+        let seeded = seed_missing_template_siblings(&mut after, &before, &patch);
+        assert!(
+            seeded.contains(&"gamepad.navi.pointer.scroll_trigger_deadzone".to_string()),
+            "{seeded:?}"
+        );
+        assert!(seeded.contains(&"gamepad.navi.pointer.scroll_trigger_full_pull".to_string()));
+        let template = template_model();
+        assert_eq!(
+            get_path(&after, "gamepad.navi.pointer.scroll_trigger_deadzone"),
+            get_path(template, "gamepad.navi.pointer.scroll_trigger_deadzone")
+        );
+        // Seeded siblings never overwrite an explicit user value.
+        assert_eq!(
+            get_path(&after, "gamepad.navi.pointer.enabled"),
+            Some(&json!(false))
+        );
+        let completed = compute_patch(&before, &after);
+        assert!(
+            completed
+                .set
+                .contains_key("gamepad.navi.pointer.scroll_trigger_deadzone")
+        );
+        let source = "[gamepad.navi.pointer]\nenabled = false\n";
+        let output = apply_patch(source, &completed.to_json()).unwrap();
+        assert!(output.contains("scroll_trigger_deadzone = 0.1"), "{output}");
+    }
+
+    #[test]
+    fn seeding_does_not_add_bindings_the_user_did_not_choose() {
+        let before = json!({"gamepad": {}});
+        let mut after = before.clone();
+        set_json_path(&mut after, "gamepad.buttons.BTN_SOUTH", json!("confirm"));
+        let patch = compute_patch(&before, &after);
+        let seeded = seed_missing_template_siblings(&mut after, &before, &patch);
+        assert!(seeded.is_empty(), "{seeded:?}");
+        assert_eq!(
+            get_path(&after, "gamepad.buttons"),
+            Some(&json!({"BTN_SOUTH": "confirm"}))
+        );
     }
 
     #[test]

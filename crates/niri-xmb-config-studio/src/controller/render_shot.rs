@@ -8,6 +8,7 @@
 //!
 //! Optional variables: `SHOT_CONFIG` (default: the example config),
 //! `SHOT_W`/`SHOT_H` (window size, default 1440x920), `SHOT_PPP` (scale),
+//! `SHOT_ZOOM` (UI zoom factor, on top of the default studio zoom),
 //! `SHOT_TAB` (bindings | analog | pedals | diagnostics | device),
 //! `SHOT_SEL` (control id such as `L STICK` or `RT`), `SHOT_TEMPLATE`
 //! (xbox | ds4 | switch), `SHOT_SECTION` (controller | popup),
@@ -119,6 +120,11 @@ fn render_studio_png() {
         .with_pixels_per_point(env_or("SHOT_PPP", "1").parse().expect("SHOT_PPP"))
         .wgpu()
         .build_eframe(|cc| StudioApp::new(cc, config, niri_xmb));
+    if let Ok(zoom) = std::env::var("SHOT_ZOOM") {
+        harness
+            .ctx
+            .set_zoom_factor(zoom.parse().expect("SHOT_ZOOM"));
+    }
     harness.step();
     let app = harness.state_mut();
     app.section = match env_or("SHOT_SECTION", "controller").as_str() {
