@@ -310,13 +310,16 @@ impl StudioApp {
 
     pub(crate) fn point_inspector(&mut self, ui: &mut Ui, consumer: Consumer) {
         let points = self.trigger_points(consumer);
-        let Some(index) = self
-            .selected_point
-            .filter(|(owner, index)| *owner == consumer && *index < points.len())
-            .map(|(_, index)| index)
-        else {
+        let Some((owner, index)) = self.selected_point else {
             return;
         };
+        if owner != consumer {
+            return;
+        }
+        if index >= points.len() {
+            self.selected_point = None;
+            return;
+        }
         let start = ui.cursor().min;
         let invalid = self.trigger_points_error(consumer);
         let point = points[index];

@@ -74,6 +74,17 @@ impl ControllerTab {
 }
 
 impl StudioApp {
+    pub(super) fn follow_selected_analog_view(&mut self) {
+        if !self.controller_tab.is_analog() {
+            return;
+        }
+        if matches!(self.selected, "LT" | "RT" | "L2" | "R2") {
+            self.analog_view = AnalogView::Acceleration;
+        } else if is_left_stick(self.selected) || is_right_stick(self.selected) {
+            self.analog_view = AnalogView::Stick;
+        }
+    }
+
     pub(super) fn controller_section(&mut self, ui: &mut Ui) {
         self.section_header(ui);
 
@@ -304,7 +315,8 @@ impl StudioApp {
     }
 
     fn select_stick(&mut self, stick: &str) {
-        self.selected = stick_control_for_template(self.template, stick);
+        self.select_control(stick_control_for_template(self.template, stick));
+        self.follow_selected_analog_view();
     }
 
     fn controller_tab_button(&mut self, ui: &mut Ui, tab: ControllerTab) {
@@ -354,6 +366,9 @@ impl StudioApp {
             color,
         );
         if response.clicked() {
+            if self.controller_tab != tab {
+                self.selected_point = None;
+            }
             self.controller_tab = tab;
         }
     }

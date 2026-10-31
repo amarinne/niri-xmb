@@ -153,7 +153,8 @@ impl StudioApp {
                     text_color,
                 );
                 if resp.clicked() {
-                    self.selected = name;
+                    self.select_control(name);
+                    self.follow_selected_analog_view();
                 }
             }
         });
@@ -464,7 +465,8 @@ impl StudioApp {
                 ui.painter().galley(text_pos, galley, text_color);
             }
             if response.clicked() {
-                self.selected = hotspot.control;
+                self.select_control(hotspot.control);
+                self.follow_selected_analog_view();
             }
         }
         selected_rect
@@ -499,7 +501,8 @@ impl StudioApp {
             .or_else(|| template.counterpart(self.selected))
             .unwrap_or_else(|| template.default_control());
         self.template = template;
-        self.selected = next;
+        self.select_control(next);
+        self.follow_selected_analog_view();
     }
 
     pub(crate) fn selected_code(&self) -> Option<&'static str> {
