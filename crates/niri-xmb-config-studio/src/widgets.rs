@@ -10,6 +10,7 @@ use crate::model::{
 };
 use crate::{BORDER, CARD, ERROR, StudioApp, TEXT_MUTED, WARN, color_to_hex, style_color};
 use eframe::egui;
+use egui::color_picker::Alpha;
 use egui::{Align2, ComboBox, FontId, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
 use niri_xmb::config::ConfigLengthKind;
 use niri_xmb::preview::snapshot_from_json;
@@ -740,8 +741,7 @@ impl StudioApp {
             // Interactive swatch: picking a colour writes it back as hex,
             // typing hex updates the swatch on the next frame.
             let mut swatch = style_color(&value);
-            if ui
-                .color_edit_button_srgba(&mut swatch)
+            if egui::color_picker::color_edit_button_srgba(ui, &mut swatch, Alpha::OnlyBlend)
                 .on_hover_text("Pick a colour")
                 .changed()
             {
