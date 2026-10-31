@@ -593,6 +593,16 @@ pub static CATALOG: &[Entry] = &[
         "Popup background colour (hex, e.g. #101216)."
     ),
     e!(
+        "style.background_mode",
+        "Panel fill",
+        "Panel background: flat, a linear gradient, or a radial gradient."
+    ),
+    e!(
+        "style.background_angle",
+        "Angle",
+        "Direction of a linear panel gradient in degrees; 180 is top to bottom and 90 is left to right."
+    ),
+    e!(
         "style.background_end",
         "Background end",
         "Second colour of the popup background gradient."
