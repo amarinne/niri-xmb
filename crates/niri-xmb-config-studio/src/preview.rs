@@ -327,6 +327,19 @@ impl StudioApp {
                 )
             })
         });
+        let pointer = pointer.or_else(|| {
+            (std::env::var("SHOT_HOVER").ok().as_deref() == Some("workspace"))
+                .then(|| {
+                    self.preview
+                        .frame
+                        .as_ref()?
+                        .zones
+                        .iter()
+                        .find(|zone| matches!(zone.target, PreviewTarget::Workspace { .. }))
+                        .map(|zone| (zone.x + zone.width * 0.5, zone.y + zone.height * 0.5))
+                })
+                .flatten()
+        });
         let target =
             pointer.and_then(|(x, y)| self.preview.frame.as_ref()?.target_at(x, y).cloned());
         if target != self.preview.hover {

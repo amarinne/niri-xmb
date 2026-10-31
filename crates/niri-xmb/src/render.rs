@@ -1,10 +1,11 @@
 use crate::anim::{Animator, Timing, lerp};
 use crate::config::{
-    AnchorX, AnchorY, BarConfig, Config, Edge, PopupOutputs, PopupPosition, UrgentIndicator,
+    AnchorX, AnchorY, BackgroundMode, BarConfig, Config, Edge, PopupOutputs, PopupPosition,
+    UrgentIndicator,
 };
 use crate::draw::{
-    blit_icon_alpha, fill_circle, fill_gradient_rounded_rect, fill_radial_glow, fill_rect,
-    fill_rounded_rect, stroke_rounded_rect,
+    RoundedFill, RoundedRect, blit_icon_alpha, fill_circle, fill_radial_glow, fill_rect,
+    fill_rounded_fill, fill_rounded_rect, stroke_rounded_rect,
 };
 use crate::icons::IconCache;
 use crate::model::{OutputModel, Snapshot, WindowModel, WindowSlot, WorkspaceModel};
@@ -121,17 +122,51 @@ fn draw_panel_chrome(
         shadow,
         scale,
     );
-    fill_gradient_rounded_rect(
-        pixmap,
-        panel.x,
-        panel.y,
-        panel.width,
-        panel.height,
-        radius,
-        config.style.background.get(),
-        config.style.background_end.get(),
-        scale,
-    );
+    match config.style.background_mode {
+        BackgroundMode::Flat => fill_rounded_fill(
+            pixmap,
+            RoundedRect {
+                x: panel.x,
+                y: panel.y,
+                w: panel.width,
+                h: panel.height,
+                r: radius,
+            },
+            RoundedFill::Flat(config.style.background.get()),
+            scale,
+        ),
+        BackgroundMode::Linear => fill_rounded_fill(
+            pixmap,
+            RoundedRect {
+                x: panel.x,
+                y: panel.y,
+                w: panel.width,
+                h: panel.height,
+                r: radius,
+            },
+            RoundedFill::Linear {
+                start: config.style.background.get(),
+                end: config.style.background_end.get(),
+                angle: config.style.background_angle,
+            },
+            scale,
+        ),
+        BackgroundMode::Radial => fill_rounded_fill(
+            pixmap,
+            RoundedRect {
+                x: panel.x,
+                y: panel.y,
+                w: panel.width,
+                h: panel.height,
+                r: radius,
+            },
+            RoundedFill::Radial {
+                start: config.style.background.get(),
+                end: config.style.background_end.get(),
+            },
+            scale,
+        ),
+    }
     stroke_rounded_rect(
         pixmap,
         panel.x + 0.5,
@@ -2074,6 +2109,40 @@ mod tests {
         assert_eq!(plain.y, with_labels.y);
         assert_eq!(plain.width, with_labels.width);
         assert_eq!(plain.height, with_labels.height);
+    }
+
+    #[test]
+    fn panel_fill_modes_change_pixels_and_legacy_linear_is_identical() {
+        use crate::config::BackgroundMode;
+
+        let snapshot = row_snapshot(&[]);
+        let surface = popup_surface();
+        let mut legacy = still_config();
+        let mut explicit = legacy.clone();
+        explicit.style.background_mode = BackgroundMode::Linear;
+        explicit.style.background_angle = 180.0;
+        let mut flat = explicit.clone();
+        flat.style.background_mode = BackgroundMode::Flat;
+        let mut radial = explicit.clone();
+        radial.style.background_mode = BackgroundMode::Radial;
+
+        let render = |config: &Config| {
+            let mut renderer = Renderer::new();
+            settle(&mut renderer, &snapshot, config);
+            renderer
+                .render(&surface, &snapshot, config, None, None)
+                .expect("popup renders")
+                .pixels
+                .to_vec()
+        };
+        let legacy_pixels = render(&legacy);
+        let explicit_pixels = render(&explicit);
+        assert_eq!(legacy_pixels, explicit_pixels);
+        assert_ne!(legacy_pixels, render(&flat));
+        assert_ne!(legacy_pixels, render(&radial));
+        legacy.style.background_mode = BackgroundMode::Linear;
+        legacy.style.background_angle = 90.0;
+        assert_ne!(legacy_pixels, render(&legacy));
     }
 
     #[test]
