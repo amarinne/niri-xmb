@@ -1260,6 +1260,9 @@ impl Renderer {
                 width: canvas.width,
                 height: workspace_step,
             };
+            if self.workspace_hovered(workspace.id) {
+                self.draw_hover_row(pixmap, clamp_rect(row, canvas), config);
+            }
             if self.drag_source.is_some() && self.drag_target_workspace == Some(workspace.id) {
                 self.draw_drop_row_highlight(pixmap, clamp_rect(row, canvas), config);
             }
@@ -1411,6 +1414,9 @@ impl Renderer {
         if window.floating {
             self.draw_floating_backing(pixmap, rect, config, alpha);
         }
+        if self.window_hovered(window.id) {
+            self.draw_hover_window(pixmap, rect, config);
+        }
         if self.drag_source == Some(window.id) {
             // The dragged window's slot is where a release would put it. It
             // stays on screen, dimmed and outlined, so the gap reads as "this
@@ -1505,6 +1511,63 @@ impl Renderer {
             y + 0.5,
             w - 1.0,
             h - 1.0,
+            config.style.radius,
+            line,
+            1.0,
+            self.render_scale,
+        );
+    }
+
+    fn draw_hover_row(&mut self, pixmap: &mut Pixmap, row: Rect, config: &Config) {
+        let mut fill = config.style.surface_hover.get();
+        fill.set_alpha(fill.alpha() * 0.16);
+        let mut line = config.style.surface_hover.get();
+        line.set_alpha(line.alpha() * 0.75);
+        let (x, y, w, h) = (row.x + 2.0, row.y + 2.0, row.width - 4.0, row.height - 4.0);
+        fill_rounded_rect(
+            pixmap,
+            x,
+            y,
+            w,
+            h,
+            config.style.radius,
+            fill,
+            self.render_scale,
+        );
+        stroke_rounded_rect(
+            pixmap,
+            x + 0.5,
+            y + 0.5,
+            w - 1.0,
+            h - 1.0,
+            config.style.radius,
+            line,
+            1.0,
+            self.render_scale,
+        );
+    }
+
+    fn draw_hover_window(&mut self, pixmap: &mut Pixmap, rect: Rect, config: &Config) {
+        let mut fill = config.style.surface_hover.get();
+        fill.set_alpha(fill.alpha() * 0.24);
+        fill_rounded_rect(
+            pixmap,
+            rect.x - 3.0,
+            rect.y - 3.0,
+            rect.width + 6.0,
+            rect.height + 6.0,
+            config.style.radius,
+            fill,
+            self.render_scale,
+        );
+        let mut line = config.style.surface_hover.get();
+        line.set_alpha(line.alpha() * 0.9);
+        stroke_rounded_rect(
+            pixmap,
+            rect.x - 3.0,
+            rect.y - 3.0,
+            rect.width + 6.0,
+            rect.height + 6.0,
             config.style.radius,
             line,
             1.0,
