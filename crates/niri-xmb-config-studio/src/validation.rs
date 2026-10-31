@@ -626,7 +626,7 @@ mod tests {
             assert!(
                 errors.iter().any(|error| {
                     error.path == "gamepad.navi.pointer.scroll_accel.decel_floor"
-                        && error.message.contains("between 0.0 and 1.0")
+                        && error.message.contains("between 0 and 1")
                 }),
                 "{floor}: {errors:?}"
             );

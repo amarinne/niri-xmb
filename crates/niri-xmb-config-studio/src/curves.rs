@@ -2,7 +2,7 @@
 
 use crate::live::GamepadLiveView;
 use crate::model::{Consumer, defaults, get_path, set_json_path};
-use crate::widgets::{NumericSpec, field_row_path, numeric_slider};
+use crate::widgets::{NumericSpec, Unit, field_row_path, numeric_slider};
 use crate::{
     ACCENT, BORDER, ERROR, FIELD_BG, OK, StudioApp, TEXT_DIM, TEXT_MUTED, WARN, paint_handle, tt,
 };
@@ -199,7 +199,11 @@ impl StudioApp {
             .and_then(Value::as_f64)
             .unwrap_or_else(defaults::trigger_deadzone);
         let changed = field_row_path(ui, Some(&deadzone_path), "Pull deadzone", |ui| {
-            numeric_slider(ui, &mut value, NumericSpec::new(0.0, max as f64, 0.01, ""))
+            numeric_slider(
+                ui,
+                &mut value,
+                NumericSpec::new(0.0, max as f64 * 100.0, 1.0, Unit::Percent),
+            )
         });
         if changed {
             set_json_path(
@@ -230,7 +234,11 @@ impl StudioApp {
             .and_then(Value::as_f64)
             .unwrap_or_else(defaults::trigger_full_pull);
         let changed = field_row_path(ui, Some(&path), "Pull cap", |ui| {
-            numeric_slider(ui, &mut value, NumericSpec::new(min, 1.0, 0.01, ""))
+            numeric_slider(
+                ui,
+                &mut value,
+                NumericSpec::new(min * 100.0, 100.0, 1.0, Unit::Percent),
+            )
         });
         if changed {
             set_json_path(&mut self.model, &path, json!(value));
@@ -366,15 +374,19 @@ impl StudioApp {
                 ui,
                 &mut pull,
                 NumericSpec::new(
-                    (deadzone + 0.001) as f64,
-                    f64::from(full) - 0.001,
-                    0.005,
-                    "",
+                    f64::from(deadzone + 0.001) * 100.0,
+                    f64::from(full - 0.001) * 100.0,
+                    0.5,
+                    Unit::Percent,
                 ),
             )
         });
         let output_changed = field_row_path(ui, None, "Shape", |ui| {
-            numeric_slider(ui, &mut output, NumericSpec::new(0.0, 1.0, 0.005, ""))
+            numeric_slider(
+                ui,
+                &mut output,
+                NumericSpec::new(0.0, 100.0, 0.5, Unit::Percent),
+            )
         });
         if pull_changed || output_changed {
             let mut next = points.clone();
@@ -401,7 +413,7 @@ impl StudioApp {
         }
         ui.label(
             RichText::new(format!(
-                "Pull {:.0}% → shape {:.0}%",
+                "Pull {:.0}% -> shape {:.0}%",
                 point.pull * 100.0,
                 shape * 100.0
             ))
@@ -965,7 +977,7 @@ impl StudioApp {
             }
             if response.hovered() {
                 response.on_hover_text(format!(
-                    "P{}: pull {:.0}% → shape {:.0}% (right-click to delete)",
+                    "P{}: pull {:.0}% -> shape {:.0}% (right-click to delete)",
                     index + 1,
                     point.pull * 100.0,
                     point.output * 100.0

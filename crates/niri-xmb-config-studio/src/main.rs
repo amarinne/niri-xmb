@@ -61,10 +61,10 @@ const WIDGET_INACTIVE_BG: Color32 = Color32::from_rgb(32, 37, 45);
 const WIDGET_HOVERED_BG: Color32 = Color32::from_rgb(42, 49, 60);
 const WIDGET_ACTIVE_BG: Color32 = Color32::from_rgb(46, 56, 72);
 
-// Keep the common snappy setup easy to reach. Paired text editors still
-// accept every value permitted by the daemon validator.
-const TIMING_SLIDER_MIN_MS: u64 = 25;
-const TIMING_SLIDER_MAX_MS: u64 = 300;
+// Numeric rows cover the daemon's full validated range. Text boxes accept
+// every value the validator allows, so typing is never narrower than the slider.
+const TIMING_SLIDER_MIN_MS: u64 = 0;
+const TIMING_SLIDER_MAX_MS: u64 = niri_xmb::config::MAX_DURATION_MS;
 const TIMING_SLIDER_STEP_MS: u64 = 5;
 const ANIMATION_SLIDER_MIN_MS: f64 = TIMING_SLIDER_MIN_MS as f64;
 const ANIMATION_SLIDER_MAX_MS: f64 = TIMING_SLIDER_MAX_MS as f64;
@@ -72,8 +72,8 @@ const ANIMATION_SLIDER_STEP_MS: f64 = TIMING_SLIDER_STEP_MS as f64;
 const HOT_SAVE_SETTLE: Duration = Duration::from_millis(150);
 
 const _: () = {
-    assert!(TIMING_SLIDER_MIN_MS <= 50);
-    assert!(TIMING_SLIDER_MAX_MS >= 200);
+    assert!(TIMING_SLIDER_MIN_MS == 0);
+    assert!(TIMING_SLIDER_MAX_MS == niri_xmb::config::MAX_DURATION_MS);
     assert!(ANIMATION_SLIDER_STEP_MS == 5.0);
 };
 
@@ -818,26 +818,52 @@ impl StudioApp {
 }
 
 fn metric_chip(ui: &mut Ui, label: &str, value: impl ToString) {
-    egui::Frame::new()
-        .fill(FIELD_BG)
-        .stroke(Stroke::new(1.0_f32, BORDER))
-        .corner_radius(4.0)
-        .inner_margin(egui::Margin::symmetric(6, 2))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(label).size(8.5).color(TEXT_DIM));
-                ui.label(
-                    RichText::new(value.to_string())
-                        .monospace()
-                        .size(9.0)
-                        .color(TEXT),
-                );
-            });
-        });
+    struct Chip {
+        label: String,
+        value: String,
+    }
+
+    impl egui::Widget for Chip {
+        fn ui(self, ui: &mut Ui) -> egui::Response {
+            let label =
+                ui.painter()
+                    .layout_no_wrap(self.label, FontId::proportional(8.5), TEXT_DIM);
+            let value = ui
+                .painter()
+                .layout_no_wrap(self.value, FontId::monospace(9.0), TEXT);
+            let padding = 6.0;
+            let gap = 4.0;
+            let size = Vec2::new(padding * 2.0 + label.size().x + gap + value.size().x, 18.0);
+            let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+            ui.painter().rect(
+                rect,
+                4.0,
+                FIELD_BG,
+                Stroke::new(1.0_f32, BORDER),
+                StrokeKind::Inside,
+            );
+            let label_pos = Pos2::new(
+                rect.left() + padding,
+                rect.center().y - label.size().y * 0.5,
+            );
+            let value_pos = Pos2::new(
+                rect.left() + padding + label.size().x + gap,
+                rect.center().y - value.size().y * 0.5,
+            );
+            ui.painter().galley(label_pos, label, TEXT_DIM);
+            ui.painter().galley(value_pos, value, TEXT);
+            response
+        }
+    }
+
+    ui.add(Chip {
+        label: label.to_string(),
+        value: value.to_string(),
+    });
 }
 
 /// One pending change: the key (parent path dim, key name bold) over
-/// `old → new`.
+/// `old -> new`.
 fn change_row(ui: &mut Ui, row: &changes::ChangeRow) {
     let (parent, name) = row.path.rsplit_once('.').unwrap_or(("", &row.path));
     ui.spacing_mut().item_spacing.y = 1.0;
@@ -980,17 +1006,22 @@ fn configure(ctx: &egui::Context) {
     ctx.set_style(style);
 }
 
-fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
-    let response = egui::Frame::new()
+/// Shared surface for every card in the studio, so nested sections, page
+/// cards and popup cards share one border, radius and inset.
+pub(crate) fn card_frame() -> egui::Frame {
+    egui::Frame::new()
         .fill(CARD)
         .stroke(Stroke::new(1.0_f32, BORDER))
         .corner_radius(8.0)
-        .inner_margin(egui::Margin::same(12))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            add(ui)
-        });
-    ui.add_space(10.0);
+        .inner_margin(egui::Margin::same(10))
+}
+
+fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let response = card_frame().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        add(ui)
+    });
+    ui.add_space(8.0);
     response.inner
 }
 

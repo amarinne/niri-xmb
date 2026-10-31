@@ -1,11 +1,11 @@
 //! Theme and colors page body plus theme file discovery and creation.
 
 use crate::model::{expand_home, get_path, set_json_path};
-use crate::widgets::{field_row_path, input_width, section_card};
+use crate::widgets::{NumericSpec, Unit, field_row_path, input_width, section_card};
 use crate::{StudioApp, TEXT_MUTED, tt, two_columns};
 use eframe::egui;
 use egui::{ComboBox, RichText, Ui};
-use niri_xmb::config::Config;
+use niri_xmb::config::{Config, STYLE_FONT_SIZE_MAX, STYLE_ICON_SIZE_MAX, STYLE_LENGTH_MAX};
 use serde_json::Value;
 use std::env;
 use std::fs;
@@ -16,13 +16,42 @@ const PANEL_COLORS: &[(&str, &str)] = &[
     ("style.shadow", "Shadow"),
     ("style.floating_backing", "Floating backing"),
 ];
-const PANEL_NUMBERS: &[(&str, &str, f64, f64, f64)] = &[
-    ("style.panel_radius", "Panel radius", 0.0, 64.0, 0.5),
-    ("style.border_width", "Border width", 0.0, 8.0, 0.1),
-    ("style.panel_padding", "Panel padding", 0.0, 64.0, 0.5),
-    ("style.shadow_offset", "Shadow offset", -32.0, 32.0, 0.5),
-    ("style.shadow_spread", "Shadow spread", 0.0, 32.0, 0.5),
-    ("style.dim_alpha", "Dim alpha", 0.0, 1.0, 0.01),
+const PANEL_NUMBERS: &[(&str, &str, NumericSpec<f64>)] = &[
+    (
+        "style.panel_radius",
+        "Panel radius",
+        NumericSpec::new(0.0, STYLE_LENGTH_MAX as f64, 0.5, Unit::Px),
+    ),
+    (
+        "style.border_width",
+        "Border width",
+        NumericSpec::new(0.0, STYLE_LENGTH_MAX as f64, 0.1, Unit::Px),
+    ),
+    (
+        "style.panel_padding",
+        "Panel padding",
+        NumericSpec::new(0.0, STYLE_LENGTH_MAX as f64, 0.5, Unit::Px),
+    ),
+    (
+        "style.shadow_offset",
+        "Shadow offset",
+        NumericSpec::new(
+            -(STYLE_LENGTH_MAX as f64),
+            STYLE_LENGTH_MAX as f64,
+            0.5,
+            Unit::Px,
+        ),
+    ),
+    (
+        "style.shadow_spread",
+        "Shadow spread",
+        NumericSpec::new(0.0, STYLE_LENGTH_MAX as f64, 0.5, Unit::Px),
+    ),
+    (
+        "style.dim_alpha",
+        "Dim alpha",
+        NumericSpec::new(0.0, 100.0, 1.0, Unit::Percent),
+    ),
 ];
 const ITEM_COLORS: &[(&str, &str)] = &[
     ("style.surface", "Surface"),
@@ -31,43 +60,100 @@ const ITEM_COLORS: &[(&str, &str)] = &[
     ("style.accent", "Accent"),
     ("style.selection_border", "Selection"),
 ];
-const ITEM_NUMBERS: &[(&str, &str, f64, f64, f64)] = &[
-    ("style.radius", "Small radius", 0.0, 64.0, 0.5),
-    ("style.empty_dot_radius", "Empty dot", 0.0, 16.0, 0.5),
+const ITEM_NUMBERS: &[(&str, &str, NumericSpec<f64>)] = &[
+    (
+        "style.radius",
+        "Small radius",
+        NumericSpec::new(0.0, STYLE_LENGTH_MAX as f64, 0.5, Unit::Px),
+    ),
+    (
+        "style.empty_dot_radius",
+        "Empty dot",
+        NumericSpec::new(0.0, STYLE_LENGTH_MAX as f64, 0.5, Unit::Px),
+    ),
 ];
-const ITEM_SIZES: &[(&str, &str, u64, u64)] = &[
-    ("style.icon_size", "Icon size", 1, 128),
-    ("style.icon_size_focused", "Focused icon size", 1, 128),
+const ITEM_SIZES: &[(&str, &str, NumericSpec<u64>)] = &[
+    (
+        "style.icon_size",
+        "Icon size",
+        NumericSpec::new(1, STYLE_ICON_SIZE_MAX as u64, 1.0, Unit::Px),
+    ),
+    (
+        "style.icon_size_focused",
+        "Focused icon size",
+        NumericSpec::new(1, STYLE_ICON_SIZE_MAX as u64, 1.0, Unit::Px),
+    ),
 ];
 const TEXT_COLORS: &[(&str, &str)] = &[("style.text", "Text"), ("style.muted", "Muted")];
-const TEXT_NUMBERS: &[(&str, &str, f64, f64, f64)] = &[
-    ("style.label_font_size", "Label size", 1.0, 32.0, 0.5),
-    ("style.title_font_size", "Title size", 1.0, 32.0, 0.5),
+const TEXT_NUMBERS: &[(&str, &str, NumericSpec<f64>)] = &[
+    (
+        "style.label_font_size",
+        "Label size",
+        NumericSpec::new(1.0, STYLE_FONT_SIZE_MAX as f64, 0.5, Unit::Px),
+    ),
+    (
+        "style.title_font_size",
+        "Title size",
+        NumericSpec::new(1.0, STYLE_FONT_SIZE_MAX as f64, 0.5, Unit::Px),
+    ),
 ];
-const LAYOUT_NUMBERS: &[(&str, &str, f64, f64, f64)] = &[
-    ("style.gap", "Gap", 0.0, 64.0, 0.5),
-    ("style.canvas_gap", "Canvas gap", 0.0, 64.0, 0.5),
-    ("style.column_gap", "Column gap", 0.0, 64.0, 0.5),
-    ("style.stack_gap", "Stack gap", 0.0, 64.0, 0.5),
-    ("style.row_gap", "Row gap", 0.0, 64.0, 0.5),
+const LAYOUT_NUMBERS: &[(&str, &str, NumericSpec<f64>)] = &[
+    (
+        "style.gap",
+        "Gap",
+        NumericSpec::new(0.0, STYLE_LENGTH_MAX as f64, 0.5, Unit::Px),
+    ),
+    (
+        "style.canvas_gap",
+        "Canvas gap",
+        NumericSpec::new(0.0, STYLE_LENGTH_MAX as f64, 0.5, Unit::Px),
+    ),
+    (
+        "style.column_gap",
+        "Column gap",
+        NumericSpec::new(0.0, STYLE_LENGTH_MAX as f64, 0.5, Unit::Px),
+    ),
+    (
+        "style.stack_gap",
+        "Stack gap",
+        NumericSpec::new(0.0, STYLE_LENGTH_MAX as f64, 0.5, Unit::Px),
+    ),
+    (
+        "style.row_gap",
+        "Row gap",
+        NumericSpec::new(0.0, STYLE_LENGTH_MAX as f64, 0.5, Unit::Px),
+    ),
 ];
 const URGENT_COLORS: &[(&str, &str)] = &[("style.urgent", "Urgent")];
-const URGENT_RING_NUMBERS: &[(&str, &str, f64, f64, f64)] = &[
-    ("style.urgent_ring_width", "Urgent ring", 0.0, 8.0, 0.1),
+const URGENT_RING_NUMBERS: &[(&str, &str, NumericSpec<f64>)] = &[
+    (
+        "style.urgent_ring_width",
+        "Urgent ring",
+        NumericSpec::new(0.0, STYLE_LENGTH_MAX as f64, 0.1, Unit::Px),
+    ),
     (
         "style.urgent_ring_padding",
         "Urgent padding",
-        0.0,
-        16.0,
-        0.1,
+        NumericSpec::new(0.0, STYLE_LENGTH_MAX as f64, 0.1, Unit::Px),
     ),
 ];
-const URGENT_GLOW_NUMBERS: &[(&str, &str, f64, f64, f64)] = &[
-    ("style.urgent_glow_spread", "Urgent spread", 0.0, 32.0, 0.1),
-    ("style.urgent_glow_alpha", "Urgent alpha", 0.0, 1.0, 0.01),
+const URGENT_GLOW_NUMBERS: &[(&str, &str, NumericSpec<f64>)] = &[
+    (
+        "style.urgent_glow_spread",
+        "Urgent spread",
+        NumericSpec::new(0.0, STYLE_LENGTH_MAX as f64, 0.1, Unit::Px),
+    ),
+    (
+        "style.urgent_glow_alpha",
+        "Urgent alpha",
+        NumericSpec::new(0.0, 100.0, 1.0, Unit::Percent),
+    ),
 ];
-const URGENT_BADGE_NUMBERS: &[(&str, &str, f64, f64, f64)] =
-    &[("style.urgent_badge_radius", "Urgent badge", 0.0, 16.0, 0.1)];
+const URGENT_BADGE_NUMBERS: &[(&str, &str, NumericSpec<f64>)] = &[(
+    "style.urgent_badge_radius",
+    "Urgent badge",
+    NumericSpec::new(0.0, STYLE_LENGTH_MAX as f64, 0.1, Unit::Px),
+)];
 
 impl StudioApp {
     pub(super) fn style_fields(&mut self, ui: &mut Ui) {
@@ -87,7 +173,12 @@ impl StudioApp {
             self.style_colors(ui, PANEL_COLORS);
             self.style_numbers(ui, PANEL_NUMBERS);
             if show_angle {
-                self.slider_f32_field(ui, "style.background_angle", "Angle", 0.0, 360.0, 1.0, "°");
+                self.f32_field(
+                    ui,
+                    "style.background_angle",
+                    "Angle",
+                    NumericSpec::new(0.0, 360.0, 1.0, Unit::Deg),
+                );
             }
         });
         section_card(ui, "Items / Selection", |ui| {
@@ -128,21 +219,17 @@ impl StudioApp {
         });
     }
 
-    fn style_numbers(&mut self, ui: &mut Ui, fields: &[(&str, &str, f64, f64, f64)]) {
+    fn style_numbers(&mut self, ui: &mut Ui, fields: &[(&str, &str, NumericSpec<f64>)]) {
         let wide = ui.available_width() >= 480.0;
-        two_columns(ui, wide, fields, |ui, &(path, label, min, max, step)| {
-            if matches!(path, "style.dim_alpha" | "style.urgent_glow_alpha") {
-                self.slider_f32_field(ui, path, label, min, max, step, "");
-            } else {
-                self.f32_field(ui, path, label, min, max, step);
-            }
+        two_columns(ui, wide, fields, |ui, &(path, label, spec)| {
+            self.f32_field(ui, path, label, spec);
         });
     }
 
-    fn style_u64s(&mut self, ui: &mut Ui, fields: &[(&str, &str, u64, u64)]) {
+    fn style_u64s(&mut self, ui: &mut Ui, fields: &[(&str, &str, NumericSpec<u64>)]) {
         let wide = ui.available_width() >= 480.0;
-        two_columns(ui, wide, fields, |ui, &(path, label, min, max)| {
-            self.u64_field(ui, path, label, min, max)
+        two_columns(ui, wide, fields, |ui, &(path, label, spec)| {
+            self.u64_field(ui, path, label, spec);
         });
     }
 
