@@ -451,7 +451,7 @@ impl StudioApp {
             .find(|h| h.code == Some(code))
             .map(|h| h.control)
         {
-            self.selected = control;
+            self.select_control(control);
         }
     }
 
