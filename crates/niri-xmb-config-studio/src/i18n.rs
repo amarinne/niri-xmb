@@ -586,11 +586,6 @@ pub static CATALOG: &[Entry] = &[
         "Hold buttons",
         "Buttons that must all be held to activate this layer. While held, the layer's bindings replace the base navi bindings."
     ),
-    e!(
-        "ui.layer.hold_axes",
-        "Hold axis",
-        "Analog axis and pull threshold (0–1) that must also be held to activate this layer, e.g. ABS_Z at 0.35 for a half-pulled trigger."
-    ),
     // -- Style colours ------------------------------------------------------------------
     e!(
         "style.background",
@@ -751,11 +746,6 @@ pub static CATALOG: &[Entry] = &[
         "Urgent badge radius in logical pixels (Urgent indicator: badge)."
     ),
     e!(
-        "ui.bindings.xmb",
-        "XMB buttons",
-        "Bindings used while the XMB popup is open: up/down/left/right/tab/back/confirm/close/open."
-    ),
-    e!(
         "ui.bindings.navi_base",
         "Navi base",
         "Bindings used on the desktop in navi mode when no hold layer is active: pointer clicks, scroll, xmb.open, and niri.* actions."
@@ -766,19 +756,9 @@ pub static CATALOG: &[Entry] = &[
         "Bindings in this layer, used instead of Navi base while the layer is held."
     ),
     e!(
-        "ui.card.detected_controller",
-        "Detected controller",
-        "Controllers the running daemon currently sees. This is live status, not config."
-    ),
-    e!(
         "ui.card.controller_map",
         "Controller map",
         "Click a control on the controller picture to edit its binding in the inspector."
-    ),
-    e!(
-        "ui.card.xmb_panel",
-        "XMB panel",
-        "Live popup render using the edited config. Hover previews emphasis; clicking a window or workspace focuses it."
     ),
     e!(
         "ui.card.model",
@@ -790,11 +770,6 @@ pub static CATALOG: &[Entry] = &[
         "ui.section.controller",
         "Controller",
         "Gamepad device, pointer, bindings, and layers."
-    ),
-    e!(
-        "ui.section.trigger",
-        "Trigger Lab",
-        "Analog-trigger response curve and LT/RT speed tuning."
     ),
     e!(
         "ui.section.popup",
@@ -822,11 +797,6 @@ pub static CATALOG: &[Entry] = &[
         "Stick or D-pad scrolling in navi mode, with its own deadzone, curve, speed, and trigger speed range."
     ),
     e!(
-        "ui.card.analog_response",
-        "Analog Response",
-        "Deadzones, transfer curves, live stick markers, the LT/RT speed meter, and the shared trigger graphs."
-    ),
-    e!(
         "ui.card.trigger",
         "Acceleration",
         "Shared trigger shaping used by pointer and scroll speed modulation: which trigger decelerates or accelerates, presets, deadzone, curve, SOCD, and custom points."
@@ -845,11 +815,6 @@ pub static CATALOG: &[Entry] = &[
         "ui.card.response",
         "Response",
         "Trigger response graph: pull on the horizontal axis, shaped output on the vertical. Double-click to add a point, drag to move, right-click to delete."
-    ),
-    e!(
-        "ui.card.tune",
-        "Tune",
-        "Trigger pedals simulation and numeric speed-accel settings."
     ),
     e!(
         "ui.card.panel",
@@ -887,19 +852,9 @@ pub static CATALOG: &[Entry] = &[
         "Style colours as hex values. The square shows the parsed colour."
     ),
     e!(
-        "ui.card.geometry",
-        "Geometry",
-        "Style sizes, gaps, and radii in logical pixels unless an entry says otherwise."
-    ),
-    e!(
         "ui.card.bars",
         "Bars",
         "Built-in per-output workspace bars. Disabled in many setups, where the Noctalia dock plugin draws the strip instead."
-    ),
-    e!(
-        "ui.heading.motion",
-        "Motion",
-        "Settings for moving the pointer with an analog stick."
     ),
     e!(
         "ui.heading.scroll",
@@ -910,16 +865,6 @@ pub static CATALOG: &[Entry] = &[
         "ui.heading.trigger",
         "Trigger",
         "Shared LT/RT trigger shaping used by both pointer and scroll speed modulation."
-    ),
-    e!(
-        "ui.heading.pointer_accel",
-        "Pointer accel",
-        "Trigger speed modulation for pointer motion."
-    ),
-    e!(
-        "ui.heading.scroll_accel",
-        "Scroll accel",
-        "Trigger speed modulation for scrolling."
     ),
     e!(
         "ui.heading.input",
@@ -961,11 +906,6 @@ pub static CATALOG: &[Entry] = &[
         "ui.action.save_restart",
         "Save & Restart",
         "Save, then restart the daemon so the new config takes effect."
-    ),
-    e!(
-        "ui.action.revert",
-        "Revert",
-        "Discard all edits and restore the last loaded or saved config."
     ),
     e!(
         "ui.action.dismiss",
@@ -1059,45 +999,15 @@ pub static CATALOG: &[Entry] = &[
         "What the selected button does in this context. unbound removes the binding."
     ),
     e!(
-        "ui.inspector.selected",
-        "Selected",
-        "The controller control selected on the map. Click another control to edit it."
-    ),
-    e!(
-        "ui.inspector.bindings_in_context",
-        "Bindings in context",
-        "All bindings in the selected context, button → action."
-    ),
-    e!(
-        "ui.status.no_changes",
-        "No changes",
-        "The edited model matches the loaded file."
-    ),
-    e!(
         "ui.status.no_bindings",
         "No bindings",
         "This map is empty. Add a binding below."
-    ),
-    e!(
-        "ui.status.no_layers",
-        "No layers",
-        "No hold layers defined. Add one below."
     ),
     e!("ui.status.no_bars", "No bars", "No built-in bars defined."),
     e!(
         "ui.status.no_placements",
         "No placements",
         "No per-output placements. The popup uses Position for every output."
-    ),
-    e!(
-        "ui.status.daemon_offline",
-        "daemon offline",
-        "The daemon is not answering status requests."
-    ),
-    e!(
-        "ui.status.no_controller",
-        "no controller",
-        "The daemon is running but no controller is connected."
     ),
     e!(
         "ui.status.not_detected",
@@ -1110,39 +1020,9 @@ pub static CATALOG: &[Entry] = &[
         "A controller is connected and visible to the daemon."
     ),
     e!(
-        "ui.status.no_controller_connected",
-        "No controller connected",
-        "Connect a controller to test navi bindings and pointer settings live."
-    ),
-    e!(
         "ui.status.waiting_snapshot",
         "Waiting for niri-xmb live snapshot",
         "The preview polls the daemon about once a second."
-    ),
-    e!(
-        "ui.status.confirm_restart",
-        "Save and restart niri-xmb?",
-        "Saving writes the file; restarting replaces the running daemon with the new config."
-    ),
-    e!(
-        "ui.status.confirm_save",
-        "Save this TOML?",
-        "The file is validated again and replaced atomically."
-    ),
-    e!(
-        "ui.graph.hint",
-        "Double-click the graph to add a point; drag points; right-click to delete.",
-        "Response graph editing. Points must stay at least 10% of pull apart and outputs must not decrease."
-    ),
-    e!(
-        "ui.graph.lt_brake_rt_gas",
-        "LT decel · RT accel · 1.0× baseline",
-        "Left trigger slows (decel), right trigger speeds up (accel); 1.0× is the unmodulated baseline speed."
-    ),
-    e!(
-        "ui.sim.offline",
-        "Simulated pull · offline",
-        "These pedals simulate trigger pull locally. They are not live controller input."
     ),
     e!(
         "ui.app.name",
@@ -1175,11 +1055,6 @@ pub static CATALOG: &[Entry] = &[
         "Every standard button already has a binding in this map."
     ),
     e!(
-        "ui.status.bars_disabled",
-        "Bars disabled",
-        "The built-in bars are off (Popup → Bars → Enabled). This preview section follows that setting."
-    ),
-    e!(
         "ui.status.no_outputs",
         "No outputs in live snapshot",
         "The daemon snapshot lists no monitors, so there is nothing to render."
@@ -1192,7 +1067,7 @@ pub static CATALOG: &[Entry] = &[
     e!(
         "ui.status.preview_config_error",
         "Preview cannot read the current config",
-        "The edited model does not parse as a valid config, so the preview cannot render. Validate shows the error."
+        "The edited model does not parse as a valid config, so the preview cannot render. The error banner shows the cause."
     ),
     e!(
         "ui.trigger.shape",

@@ -642,10 +642,6 @@
       "description": "Reset the simulated trigger pedals to rest.",
       "label": "Reset"
     },
-    "ui.action.revert": {
-      "description": "Discard all edits and restore the last loaded or saved config.",
-      "label": "Revert"
-    },
     "ui.action.save": {
       "description": "Validate and write the config file. Does not restart the daemon.",
       "label": "Save"
@@ -674,14 +670,6 @@
       "description": "Bindings used on the desktop in navi mode when no hold layer is active: pointer clicks, scroll, xmb.open, and niri.* actions.",
       "label": "Navi base"
     },
-    "ui.bindings.xmb": {
-      "description": "Bindings used while the XMB popup is open: up/down/left/right/tab/back/confirm/close/open.",
-      "label": "XMB buttons"
-    },
-    "ui.card.analog_response": {
-      "description": "Deadzones, transfer curves, live stick markers, the LT/RT speed meter, and the shared trigger graphs.",
-      "label": "Analog Response"
-    },
     "ui.card.animation": {
       "description": "Popup animation durations and opening scale.",
       "label": "Animation"
@@ -706,17 +694,9 @@
       "description": "Click a control on the controller picture to edit its binding in the inspector.",
       "label": "Controller map"
     },
-    "ui.card.detected_controller": {
-      "description": "Controllers the running daemon currently sees. This is live status, not config.",
-      "label": "Detected controller"
-    },
     "ui.card.device": {
       "description": "Which controllers are read and how game/navi mode works.",
       "label": "Device"
-    },
-    "ui.card.geometry": {
-      "description": "Style sizes, gaps, and radii in logical pixels unless an entry says otherwise.",
-      "label": "Geometry"
     },
     "ui.card.layers": {
       "description": "Extra binding maps active only while their hold buttons or axes are held, like a modifier key.",
@@ -758,25 +738,9 @@
       "description": "Shared trigger shaping used by pointer and scroll speed modulation: which trigger decelerates or accelerates, presets, deadzone, curve, SOCD, and custom points.",
       "label": "Acceleration"
     },
-    "ui.card.tune": {
-      "description": "Trigger pedals simulation and numeric speed-accel settings.",
-      "label": "Tune"
-    },
-    "ui.card.xmb_panel": {
-      "description": "Live popup render using the edited config. Hover previews emphasis; clicking a window or workspace focuses it.",
-      "label": "XMB panel"
-    },
     "ui.dialog.confirm": {
       "description": "Title of the save confirmation dialog.",
       "label": "Confirm"
-    },
-    "ui.graph.hint": {
-      "description": "Response graph editing. Points must stay at least 10% of pull apart and outputs must not decrease.",
-      "label": "Double-click the graph to add a point; drag points; right-click to delete."
-    },
-    "ui.graph.lt_brake_rt_gas": {
-      "description": "Left trigger slows (decel), right trigger speeds up (accel); 1.0× is the unmodulated baseline speed.",
-      "label": "LT decel · RT accel · 1.0× baseline"
     },
     "ui.heading.close_when": {
       "description": "Events that close the manual popup.",
@@ -790,21 +754,9 @@
       "description": "How popup navigation and dragging behave.",
       "label": "Input"
     },
-    "ui.heading.motion": {
-      "description": "Settings for moving the pointer with an analog stick.",
-      "label": "Motion"
-    },
-    "ui.heading.pointer_accel": {
-      "description": "Trigger speed modulation for pointer motion.",
-      "label": "Pointer accel"
-    },
     "ui.heading.scroll": {
       "description": "Settings for scrolling with an analog stick.",
       "label": "Scroll"
-    },
-    "ui.heading.scroll_accel": {
-      "description": "Trigger speed modulation for scrolling.",
-      "label": "Scroll accel"
     },
     "ui.heading.trigger": {
       "description": "Shared LT/RT trigger shaping used by both pointer and scroll speed modulation.",
@@ -814,21 +766,9 @@
       "description": "What the selected button does in this context. unbound removes the binding.",
       "label": "Action"
     },
-    "ui.inspector.bindings_in_context": {
-      "description": "All bindings in the selected context, button → action.",
-      "label": "Bindings in context"
-    },
     "ui.inspector.context": {
       "description": "Which binding map the Action below edits: base (desktop navi), xmb (popup open), or a named hold layer.",
       "label": "Context"
-    },
-    "ui.inspector.selected": {
-      "description": "The controller control selected on the map. Click another control to edit it.",
-      "label": "Selected"
-    },
-    "ui.layer.hold_axes": {
-      "description": "Analog axis and pull threshold (0–1) that must also be held to activate this layer, e.g. ABS_Z at 0.35 for a half-pulled trigger.",
-      "label": "Hold axis"
     },
     "ui.preset.precise": {
       "description": "Trigger preset: very gentle early response for fine speed control, still reaching full pull.",
@@ -854,37 +794,13 @@
       "description": "Live daemon snapshot rendered with the edited config.",
       "label": "Preview"
     },
-    "ui.section.trigger": {
-      "description": "Analog-trigger response curve and LT/RT speed tuning.",
-      "label": "Trigger Lab"
-    },
-    "ui.sim.offline": {
-      "description": "These pedals simulate trigger pull locally. They are not live controller input.",
-      "label": "Simulated pull · offline"
-    },
     "ui.status.all_buttons_bound": {
       "description": "Every standard button already has a binding in this map.",
       "label": "All standard buttons are bound"
     },
-    "ui.status.bars_disabled": {
-      "description": "The built-in bars are off (Popup → Bars → Enabled). This preview section follows that setting.",
-      "label": "Bars disabled"
-    },
-    "ui.status.confirm_restart": {
-      "description": "Saving writes the file; restarting replaces the running daemon with the new config.",
-      "label": "Save and restart niri-xmb?"
-    },
-    "ui.status.confirm_save": {
-      "description": "The file is validated again and replaced atomically.",
-      "label": "Save this TOML?"
-    },
     "ui.status.connected": {
       "description": "A controller is connected and visible to the daemon.",
       "label": "connected"
-    },
-    "ui.status.daemon_offline": {
-      "description": "The daemon is not answering status requests.",
-      "label": "daemon offline"
     },
     "ui.status.error": {
       "description": "Heading of the error banner. The message below it is a daemon or validation error, shown untranslated.",
@@ -897,22 +813,6 @@
     "ui.status.no_bindings": {
       "description": "This map is empty. Add a binding below.",
       "label": "No bindings"
-    },
-    "ui.status.no_changes": {
-      "description": "The edited model matches the loaded file.",
-      "label": "No changes"
-    },
-    "ui.status.no_controller": {
-      "description": "The daemon is running but no controller is connected.",
-      "label": "no controller"
-    },
-    "ui.status.no_controller_connected": {
-      "description": "Connect a controller to test navi bindings and pointer settings live.",
-      "label": "No controller connected"
-    },
-    "ui.status.no_layers": {
-      "description": "No hold layers defined. Add one below.",
-      "label": "No layers"
     },
     "ui.status.no_outputs": {
       "description": "The daemon snapshot lists no monitors, so there is nothing to render.",
@@ -939,7 +839,7 @@
       "label": "Popup could not be rendered"
     },
     "ui.status.preview_config_error": {
-      "description": "The edited model does not parse as a valid config, so the preview cannot render. Validate shows the error.",
+      "description": "The edited model does not parse as a valid config, so the preview cannot render. The error banner shows the cause.",
       "label": "Preview cannot read the current config"
     },
     "ui.status.waiting_snapshot": {

@@ -172,7 +172,7 @@ impl StudioApp {
             self.select_stick(stick);
         }
         if source == ConsumerSource::Dpad {
-            self.selected = "D-pad up";
+            self.select_control("D-pad up");
         }
     }
 
@@ -370,6 +370,7 @@ impl StudioApp {
         view: &GamepadLiveView,
         synced: bool,
     ) -> Option<Rect> {
+        let view_before = self.analog_view;
         let switcher = ui
             .horizontal(|ui| {
                 ui.label(RichText::new("Response").size(12.5).strong());
@@ -383,6 +384,9 @@ impl StudioApp {
             })
             .response
             .rect;
+        if self.analog_view != view_before {
+            self.selected_point = None;
+        }
         ui.add_space(6.0);
         match self.analog_view {
             AnalogView::Stick => {
@@ -431,7 +435,9 @@ impl StudioApp {
     /// Sync is view state inferred from the config: on when scroll already
     /// matches the pointer. Turning it on copies the pointer's values.
     fn sync_row(&mut self, ui: &mut Ui) -> bool {
-        let sync_id = egui::Id::new(("analog-sync", self.sha256.clone()));
+        // The live file hash stays unchanged while edits are pending. Include
+        // the load generation so a reload cannot inherit the old checkbox.
+        let sync_id = egui::Id::new(("analog-sync", self.sha256.clone(), self.ui_epoch));
         let mut synced = ui
             .data(|data| data.get_temp::<bool>(sync_id))
             .unwrap_or_else(|| responses_match(&self.model));
@@ -884,24 +890,7 @@ impl StudioApp {
     /// Speed in the daemon's own unit (pointer px/s, scroll steps/s) at the
     /// live stick deflection, before trigger modulation.
     fn consumer_base_rate(&self, consumer: Consumer, view: &GamepadLiveView) -> f32 {
-        let pointer = "gamepad.navi.pointer";
-        let read = |key: &str, default: f32| {
-            get_path(&self.model, &format!("{pointer}.{key}"))
-                .and_then(Value::as_f64)
-                .map_or(default, |value| value as f32)
-        };
-        let (deadzone, curve, speed) = match consumer {
-            Consumer::Pointer => (
-                read("deadzone", 0.15),
-                read("curve", 1.6),
-                read("speed", 1200.0),
-            ),
-            Consumer::Scroll => (
-                read("scroll_deadzone", 0.2),
-                read("scroll_curve", 1.0),
-                read("scroll_speed", 6.0),
-            ),
-        };
+        let (deadzone, curve, speed, _) = self.stick_response_settings(consumer);
         speed
             * axis_shape(
                 consumer_stick_input(&self.model, consumer, view),
@@ -985,6 +974,7 @@ impl StudioApp {
                                     draw_scroll_wheel_icon(ui.painter(), icon, OK);
                                 }
                             }
+
                             let value = |ui: &mut Ui, rate: f32, color: Color32| {
                                 ui.label(
                                     RichText::new(format!("{rate:>7.precision$} {unit:<7}"))
@@ -1029,34 +1019,45 @@ impl StudioApp {
         ui.end_row();
     }
 
-    fn response_graph(&self, ui: &mut Ui, consumer: Consumer, view: &GamepadLiveView) {
-        let pointer = "gamepad.navi.pointer";
-        let (deadzone, curve, speed, icon_pointer) = match consumer {
-            Consumer::Pointer => (
-                get_path(&self.model, &format!("{pointer}.deadzone"))
-                    .and_then(Value::as_f64)
-                    .unwrap_or(0.15) as f32,
-                get_path(&self.model, &format!("{pointer}.curve"))
-                    .and_then(Value::as_f64)
-                    .unwrap_or(1.6) as f32,
-                get_path(&self.model, &format!("{pointer}.speed"))
-                    .and_then(Value::as_f64)
-                    .unwrap_or(1200.0) as f32,
-                true,
-            ),
+    /// Read the consumer-specific stick fields once for both the rate meter
+    /// and response graph. The layout stays shared; only paths and defaults vary.
+    fn stick_response_settings(&self, consumer: Consumer) -> (f32, f32, f32, Color32) {
+        let (
+            deadzone_key,
+            curve_key,
+            speed_key,
+            color,
+            deadzone_default,
+            curve_default,
+            speed_default,
+        ) = match consumer {
+            Consumer::Pointer => ("deadzone", "curve", "speed", ACCENT, 0.15, 1.6, 1200.0),
             Consumer::Scroll => (
-                get_path(&self.model, &format!("{pointer}.scroll_deadzone"))
-                    .and_then(Value::as_f64)
-                    .unwrap_or(0.2) as f32,
-                get_path(&self.model, &format!("{pointer}.scroll_curve"))
-                    .and_then(Value::as_f64)
-                    .unwrap_or(1.0) as f32,
-                get_path(&self.model, &format!("{pointer}.scroll_speed"))
-                    .and_then(Value::as_f64)
-                    .unwrap_or(6.0) as f32,
-                false,
+                "scroll_deadzone",
+                "scroll_curve",
+                "scroll_speed",
+                OK,
+                0.2,
+                1.0,
+                6.0,
             ),
         };
+        let read = |key: &str, default: f32| {
+            get_path(&self.model, &format!("gamepad.navi.pointer.{key}"))
+                .and_then(Value::as_f64)
+                .map_or(default, |value| value as f32)
+        };
+        (
+            read(deadzone_key, deadzone_default),
+            read(curve_key, curve_default),
+            read(speed_key, speed_default),
+            color,
+        )
+    }
+
+    fn response_graph(&self, ui: &mut Ui, consumer: Consumer, view: &GamepadLiveView) {
+        let (deadzone, curve, speed, color) = self.stick_response_settings(consumer);
+        let icon_pointer = consumer == Consumer::Pointer;
         let input = consumer_stick_input(&self.model, consumer, view);
         let output = axis_shape(input, deadzone, curve);
 
@@ -1084,7 +1085,6 @@ impl StudioApp {
             0.0,
             Color32::from_rgba_unmultiplied(WARN.r(), WARN.g(), WARN.b(), 22),
         );
-        let color = if icon_pointer { ACCENT } else { OK };
         let curve_points = (0..=64)
             .map(|index| {
                 let value = index as f32 / 64.0;
