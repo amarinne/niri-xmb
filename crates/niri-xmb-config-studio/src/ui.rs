@@ -189,7 +189,7 @@ impl StudioApp {
             return;
         }
         let dirty = self.dirty() && self.field_errors.is_empty();
-        let save = egui::Button::new(RichText::new("Save").strong().color(if dirty {
+        let save = egui::Button::new(RichText::new("Save & Restart").strong().color(if dirty {
             Color32::WHITE
         } else {
             TEXT_DIM

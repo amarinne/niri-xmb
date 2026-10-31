@@ -1,9 +1,10 @@
 //! Bars page body and the small bar preview.
 
-use crate::widgets::section_card;
+use crate::widgets::{NumericSpec, Unit, section_card};
 use crate::{StudioApp, TEXT_MUTED, style_color, tt, validation};
 use eframe::egui;
 use egui::{Align, Layout, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
+use niri_xmb::config::{MAX_BAR_SCROLL_REPEAT_MS, MAX_BAR_THICKNESS_PX, MAX_LOGICAL_DIMENSION_PX};
 use serde_json::Value;
 
 impl StudioApp {
@@ -44,9 +45,15 @@ impl StudioApp {
                 let base = format!("bars.{index}");
                 let edge = self.model["bars"][index]["edge"].as_str().unwrap_or("top");
                 let (max_width, max_height) = if matches!(edge, "left" | "right") {
-                    (512, 8192)
+                    (
+                        u64::from(MAX_BAR_THICKNESS_PX),
+                        u64::from(MAX_LOGICAL_DIMENSION_PX),
+                    )
                 } else {
-                    (8192, 512)
+                    (
+                        u64::from(MAX_LOGICAL_DIMENSION_PX),
+                        u64::from(MAX_BAR_THICKNESS_PX),
+                    )
                 };
                 let wide = ui.available_width() >= 480.0;
                 if wide {
@@ -93,18 +100,31 @@ impl StudioApp {
             ui,
             &format!("{base}.width"),
             "Width",
-            1,
-            max_width.min(1920),
+            NumericSpec::new(1, max_width, 1.0, Unit::Px),
         );
         self.u64_field(
             ui,
             &format!("{base}.height"),
             "Height",
-            1,
-            max_height.min(512),
+            NumericSpec::new(1, max_height, 1.0, Unit::Px),
         );
-        self.i64_field(ui, &format!("{base}.margin"), "Margin", 0, 128);
-        self.i64_field(ui, &format!("{base}.offset"), "Offset", -256, 256);
+        self.i64_field(
+            ui,
+            &format!("{base}.margin"),
+            "Margin",
+            NumericSpec::new(0, i64::from(MAX_LOGICAL_DIMENSION_PX), 1.0, Unit::Px),
+        );
+        self.i64_field(
+            ui,
+            &format!("{base}.offset"),
+            "Offset",
+            NumericSpec::new(
+                -i64::from(MAX_LOGICAL_DIMENSION_PX),
+                i64::from(MAX_LOGICAL_DIMENSION_PX),
+                1.0,
+                Unit::Px,
+            ),
+        );
         self.bool_field(ui, &format!("{base}.allow_column_join"), "Column join");
     }
 
@@ -127,9 +147,8 @@ impl StudioApp {
         self.u64_field(
             ui,
             &format!("{base}.scroll_repeat_ms"),
-            "Wheel repeat ms",
-            0,
-            5_000,
+            "Wheel repeat",
+            NumericSpec::new(0, MAX_BAR_SCROLL_REPEAT_MS, 1.0, Unit::Ms),
         );
     }
 

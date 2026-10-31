@@ -8,7 +8,7 @@ use crate::model::{
     parse_number_value, parse_signed_value, parse_unsigned_value, set_json_path,
     toggle_length_value,
 };
-use crate::{BORDER, CARD, ERROR, StudioApp, TEXT_MUTED, WARN, color_to_hex, style_color};
+use crate::{ERROR, StudioApp, TEXT_MUTED, WARN, card_frame, color_to_hex, style_color};
 use eframe::egui;
 use egui::color_picker::Alpha;
 use egui::{Align2, ComboBox, FontId, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
@@ -17,24 +17,18 @@ use niri_xmb::preview::snapshot_from_json;
 use serde_json::{Value, json};
 
 pub(super) fn section_card(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
-    egui::Frame::new()
-        .fill(CARD)
-        .stroke(Stroke::new(1.0_f32, BORDER))
-        .corner_radius(8.0)
-        .inner_margin(egui::Margin::same(10))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            let title_response = ui.add(
-                egui::Label::new(RichText::new(title).size(12.5).strong()).sense(Sense::hover()),
-            );
-            if let Some(hover) = i18n::hover_for(None, title) {
-                title_response.on_hover_text(hover);
-            }
-            ui.add_space(4.0);
-            ui.separator();
-            ui.add_space(6.0);
-            add(ui);
-        });
+    card_frame().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        let title_response = ui
+            .add(egui::Label::new(RichText::new(title).size(12.5).strong()).sense(Sense::hover()));
+        if let Some(hover) = i18n::hover_for(None, title) {
+            title_response.on_hover_text(hover);
+        }
+        ui.add_space(4.0);
+        ui.separator();
+        ui.add_space(6.0);
+        add(ui);
+    });
     ui.add_space(8.0);
 }
 
@@ -140,10 +134,6 @@ pub(super) fn field_row_path(
 /// Numeric types the numeric editors drive. Each keeps the text the user
 /// typed visible until it parses, and only then writes a JSON number back.
 pub(super) trait NumericValue: egui::emath::Numeric {
-    /// `f64` editors right-align their text so decimal points line up;
-    /// integer editors stay left-aligned like the surrounding form rows.
-    const RIGHT_ALIGNED: bool;
-
     fn parse(text: &str) -> Option<Self>;
 
     /// Canonical text for a value the slider or drag box produced.
@@ -155,8 +145,6 @@ pub(super) trait NumericValue: egui::emath::Numeric {
 }
 
 impl NumericValue for f64 {
-    const RIGHT_ALIGNED: bool = true;
-
     fn parse(text: &str) -> Option<Self> {
         text.trim()
             .parse::<f64>()
@@ -174,8 +162,6 @@ impl NumericValue for f64 {
 }
 
 impl NumericValue for u64 {
-    const RIGHT_ALIGNED: bool = false;
-
     fn parse(text: &str) -> Option<Self> {
         text.trim().parse::<u64>().ok()
     }
@@ -190,8 +176,6 @@ impl NumericValue for u64 {
 }
 
 impl NumericValue for i64 {
-    const RIGHT_ALIGNED: bool = false;
-
     fn parse(text: &str) -> Option<Self> {
         text.trim().parse::<i64>().ok()
     }
@@ -205,24 +189,99 @@ impl NumericValue for i64 {
     }
 }
 
+/// Display unit for one numeric row. Bounds, steps and typed text are in
+/// these display units; `Percent` converts a stored 0..1 fraction to 0..100.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Unit {
+    Px,
+    /// Stored as a 0..1 fraction, displayed and typed as 0..100.
+    Percent,
+    /// Stored and displayed as 0..100, for length percentages.
+    PercentValue,
+    Ms,
+    Deg,
+    X,
+    PxPerSecond,
+    StepsPerSecond,
+}
+
+impl Unit {
+    pub(super) const fn suffix(self) -> &'static str {
+        match self {
+            Self::Px => "px",
+            Self::Percent | Self::PercentValue => "%",
+            Self::Ms => "ms",
+            Self::Deg => "deg",
+            Self::X => "x",
+            Self::PxPerSecond => "px/s",
+            Self::StepsPerSecond => "steps/s",
+        }
+    }
+
+    const fn scale(self) -> f64 {
+        match self {
+            Self::Percent => 100.0,
+            _ => 1.0,
+        }
+    }
+}
+
 /// Bounds, step and unit for one numeric row, so the editor, slider and
-/// field wrappers do not repeat four arguments each.
+/// field wrappers do not repeat four arguments each. All three numbers are
+/// in display units, as shown in the value box and its unit label.
 #[derive(Clone, Copy)]
 pub(super) struct NumericSpec<T> {
     min: T,
     max: T,
     step: f64,
-    suffix: &'static str,
+    unit: Unit,
 }
 
-impl<T> NumericSpec<T> {
-    pub(super) const fn new(min: T, max: T, step: f64, suffix: &'static str) -> Self {
+impl<T: NumericValue> NumericSpec<T> {
+    pub(super) const fn new(min: T, max: T, step: f64, unit: Unit) -> Self {
         Self {
             min,
             max,
             step,
-            suffix,
+            unit,
         }
+    }
+
+    /// Text shown in the value box: stored units converted to display units.
+    fn display(&self, stored: T) -> String {
+        let scaled = self.to_display(stored);
+        if self.unit.scale() == 1.0 {
+            return stored.editor_text();
+        }
+        T::from_f64((scaled * 1_000_000.0).round() / 1_000_000.0).editor_text()
+    }
+
+    /// Stored value in display units, for the slider.
+    fn to_display(self, stored: T) -> f64 {
+        stored.to_f64() * self.unit.scale()
+    }
+
+    /// Stored value for a number typed in display units.
+    fn to_stored(self, display: f64) -> T {
+        T::from_f64(display / self.unit.scale())
+    }
+
+    /// Parse text typed in display units back to the stored value.
+    fn parse_display(&self, text: &str) -> Option<T> {
+        T::parse(text).map(|value| self.to_stored(value.to_f64()))
+    }
+
+    /// JSON value for the current text; unparsable text stays a string so
+    /// the inline field error remains visible while editing.
+    fn to_json(self, text: &str) -> Value {
+        let scale = self.unit.scale();
+        if scale == 1.0 {
+            return T::to_json(text);
+        }
+        text.trim().parse::<f64>().map_or_else(
+            |_| Value::String(text.to_string()),
+            |value| json!(value / scale),
+        )
     }
 }
 
@@ -257,20 +316,35 @@ fn clamp<T: PartialOrd + Copy>(value: T, min: T, max: T) -> T {
     }
 }
 
-/// A compact slider paired with an unrestricted numeric editor. The slider
-/// covers the useful everyday range; typing remains available for larger or
-/// more precise values accepted by the daemon validator.
+/// A compact slider paired with an editable value box. Both cover the
+/// daemon's full validated range, so a value can never be entered here that
+/// the daemon later rejects.
 pub(super) fn numeric_editor<T: NumericValue>(
     ui: &mut Ui,
     text: &mut String,
     spec: NumericSpec<T>,
 ) -> bool {
+    numeric_editor_with_suffix(ui, text, spec, |ui| static_unit_label(ui, spec.unit))
+}
+
+/// Numeric editor whose trailing unit can be an interactive control, used by
+/// length rows where the unit itself switches between px and percent.
+fn numeric_editor_with_suffix<T: NumericValue>(
+    ui: &mut Ui,
+    text: &mut String,
+    spec: NumericSpec<T>,
+    suffix: impl FnOnce(&mut Ui),
+) -> bool {
     let before = text.clone();
-    let parsed = T::parse(text);
+    let parsed = spec.parse_display(text);
     ui.horizontal(|ui| {
-        let width = numeric_slider_width(ui, spec.suffix);
-        let mut slider_value = clamp(parsed.unwrap_or(spec.min), spec.min, spec.max);
-        let slider = egui::Slider::new(&mut slider_value, spec.min..=spec.max)
+        let (width, value_width) = numeric_widths(ui, spec.unit);
+        let mut slider_value = clamp(
+            parsed.map_or(spec.min.to_f64(), |value| spec.to_display(value)),
+            spec.min.to_f64(),
+            spec.max.to_f64(),
+        );
+        let slider = egui::Slider::new(&mut slider_value, spec.min.to_f64()..=spec.max.to_f64())
             .step_by(spec.step)
             .show_value(false);
         // A slider sizes itself from `slider_width`, not from `add_sized`.
@@ -280,21 +354,26 @@ pub(super) fn numeric_editor<T: NumericValue>(
             .inner
             .changed();
         if slider_changed {
-            *text = snap_to_step(slider_value, spec).editor_text();
+            *text = snap_to_step(T::from_f64(slider_value), spec).editor_text();
         }
-        let mut edit = egui::TextEdit::singleline(text);
-        if T::RIGHT_ALIGNED {
-            edit = edit.horizontal_align(egui::Align::RIGHT);
-        }
-        let response = ui.add_sized([64.0, 20.0], edit);
+        let response = numeric_text_box(ui, text, value_width);
         paint_invalid_border(
             ui,
             response.rect,
             !is_intermediate_numeric(text) && parsed.is_none(),
         );
-        static_unit_label(ui, spec.suffix);
+        suffix(ui);
     });
     *text != before
+}
+
+/// The one numeric text box: right-aligned so digits and decimal points line
+/// up across every section. The width shrinks with the row.
+fn numeric_text_box(ui: &mut Ui, text: &mut String, width: f32) -> egui::Response {
+    ui.add_sized(
+        [width, 20.0],
+        egui::TextEdit::singleline(text).horizontal_align(egui::Align::RIGHT),
+    )
 }
 
 pub(super) fn paint_invalid_border(ui: &mut Ui, rect: Rect, invalid: bool) {
@@ -308,7 +387,7 @@ pub(super) fn paint_invalid_border(ui: &mut Ui, rect: Rect, invalid: bool) {
     }
 }
 
-/// Slider plus drag box for a value that is always valid, used by the
+/// Slider plus drag value for a value that is always valid, used by the
 /// trigger curve and axis threshold editors.
 pub(super) fn numeric_slider<T: NumericValue>(
     ui: &mut Ui,
@@ -316,42 +395,55 @@ pub(super) fn numeric_slider<T: NumericValue>(
     spec: NumericSpec<T>,
 ) -> bool {
     let before = *value;
+    let mut shown = value.to_f64() * spec.unit.scale();
+    let min = spec.min.to_f64();
+    let max = spec.max.to_f64();
     ui.horizontal(|ui| {
-        let width = numeric_slider_width(ui, spec.suffix);
+        let (width, value_width) = numeric_widths(ui, spec.unit);
         ui.spacing_mut().slider_width = width;
         ui.add_sized(
             [width, 20.0],
-            egui::Slider::new(&mut *value, spec.min..=spec.max)
+            egui::Slider::new(&mut shown, min..=max)
                 .step_by(spec.step)
                 .show_value(false),
         );
-        ui.add(
-            egui::DragValue::new(value)
-                .speed(spec.step)
-                .range(spec.min..=spec.max),
+        // Right-to-left layout makes the drag value right-align its digits,
+        // matching the text box in `numeric_editor`.
+        ui.allocate_ui_with_layout(
+            Vec2::new(value_width, 20.0),
+            egui::Layout::right_to_left(egui::Align::Center),
+            |ui| {
+                ui.add_sized(
+                    [value_width, 20.0],
+                    egui::DragValue::new(&mut shown)
+                        .speed(spec.step)
+                        .range(min..=max),
+                );
+            },
         );
-        static_unit_label(ui, spec.suffix);
+        static_unit_label(ui, spec.unit);
     });
-    *value = snap_to_step(*value, spec);
+    *value = spec.to_stored(snap_to_step(T::from_f64(shown), spec).to_f64());
     *value != before
 }
 
-pub(super) fn static_unit_label(ui: &mut Ui, suffix: &str) {
-    let unit = suffix.trim();
-    if !unit.is_empty() {
-        ui.label(RichText::new(unit).color(TEXT_MUTED));
-    }
+pub(super) fn static_unit_label(ui: &mut Ui, unit: Unit) {
+    ui.label(RichText::new(unit.suffix()).color(TEXT_MUTED));
 }
 
-/// Sliders stop growing here: a wider track makes a value far from its label
-/// and crowds out whatever shares the row.
 const MAX_SLIDER_WIDTH: f32 = 160.0;
 
-pub(super) fn numeric_slider_width(ui: &Ui, suffix: &str) -> f32 {
-    // Room for the unit text after the value box (about 6.5 px a glyph).
-    let unit = suffix.trim().chars().count() as f32;
-    let unit_reserve = if unit == 0.0 { 0.0 } else { unit * 6.5 + 10.0 };
-    (ui.available_width() - 84.0 - unit_reserve).clamp(40.0, MAX_SLIDER_WIDTH)
+/// Width of the slider and the value box for one numeric row. Both shrink
+/// together in a narrow column, so a row never paints over its neighbor.
+pub(super) fn numeric_widths(ui: &Ui, unit: Unit) -> (f32, f32) {
+    let spacing = ui.spacing().item_spacing.x;
+    let glyphs = unit.suffix().chars().count() as f32;
+    // Room for the unit text or the compact unit button after the value box.
+    let unit_reserve = glyphs * 7.0 + 20.0;
+    let available = ui.available_width();
+    let value = (available * 0.25).clamp(44.0, 64.0);
+    let slider = (available - value - unit_reserve - spacing * 2.0).clamp(24.0, MAX_SLIDER_WIDTH);
+    (slider, value)
 }
 
 /// Form label with its right edge flush against the input that follows.
@@ -442,15 +534,15 @@ impl StudioApp {
         label: &str,
         spec: NumericSpec<T>,
     ) {
-        let initial =
-            get_path(&self.model, path).map_or_else(|| "0".to_string(), numeric_value_text);
+        let raw = get_path(&self.model, path).map_or_else(|| "0".to_string(), numeric_value_text);
+        let initial = T::parse(&raw).map_or(raw, |value| spec.display(value));
         let mut text = self.numeric_text.get(path).cloned().unwrap_or(initial);
         let changed = field_row_path(ui, Some(path), label, |ui| {
             numeric_editor(ui, &mut text, spec)
         });
         if changed {
             self.numeric_text.insert(path.to_string(), text.clone());
-            set_json_path(&mut self.model, path, T::to_json(&text));
+            set_json_path(&mut self.model, path, spec.to_json(&text));
         }
         self.show_theme_override(ui, path);
         self.show_field_error(ui, path);
@@ -461,52 +553,29 @@ impl StudioApp {
         ui: &mut Ui,
         path: &str,
         label: &str,
-        min: f64,
-        max: f64,
-        speed: f64,
+        spec: NumericSpec<f64>,
     ) {
-        self.numeric_field(ui, path, label, NumericSpec::new(min, max, speed, ""));
+        self.numeric_field(ui, path, label, spec);
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn slider_f32_field(
+    pub(super) fn u64_field(
         &mut self,
         ui: &mut Ui,
         path: &str,
         label: &str,
-        min: f64,
-        max: f64,
-        step: f64,
-        suffix: &'static str,
+        spec: NumericSpec<u64>,
     ) {
-        self.numeric_field(ui, path, label, NumericSpec::new(min, max, step, suffix));
+        self.numeric_field(ui, path, label, spec);
     }
 
-    pub(super) fn u64_field(&mut self, ui: &mut Ui, path: &str, label: &str, min: u64, max: u64) {
-        self.numeric_field(ui, path, label, NumericSpec::new(min, max, 1.0, ""));
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn slider_u64_field(
+    pub(super) fn i64_field(
         &mut self,
         ui: &mut Ui,
         path: &str,
         label: &str,
-        min: u64,
-        max: u64,
-        step: u64,
-        suffix: &'static str,
+        spec: NumericSpec<i64>,
     ) {
-        self.numeric_field(
-            ui,
-            path,
-            label,
-            NumericSpec::new(min, max, step as f64, suffix),
-        );
-    }
-
-    pub(super) fn i64_field(&mut self, ui: &mut Ui, path: &str, label: &str, min: i64, max: i64) {
-        self.numeric_field(ui, path, label, NumericSpec::new(min, max, 1.0, ""));
+        self.numeric_field(ui, path, label, spec);
     }
 
     pub(super) fn combo_field(&mut self, ui: &mut Ui, path: &str, label: &str, options: &[&str]) {
@@ -668,45 +737,42 @@ impl StudioApp {
         let mut text = self.numeric_text.get(path).cloned().unwrap_or(initial_text);
         let reference_extent = self.length_reference_extent(path);
         let changed = field_row_path(ui, Some(path), label, |ui| {
-            ui.horizontal(|ui| {
-                let mut changed;
-                if text.trim().parse::<f64>().is_ok() {
-                    let (min, max) = length_slider_bounds(bounds, unit);
-                    changed = numeric_editor(ui, &mut text, NumericSpec::new(min, max, 1.0, ""));
-                } else {
-                    let response =
-                        ui.add(egui::TextEdit::singleline(&mut text).desired_width(120.0));
-                    if !is_intermediate_numeric(&text) {
-                        paint_invalid_border(
-                            ui,
-                            response.rect,
-                            text.trim().parse::<f64>().is_err(),
-                        );
-                    }
-                    changed = response.changed();
-                }
+            let (min, max) = length_slider_bounds(bounds, unit);
+            let spec = NumericSpec::new(
+                min,
+                max,
+                1.0,
+                match unit {
+                    LengthUnit::Pixels => Unit::Px,
+                    LengthUnit::Percent => Unit::PercentValue,
+                },
+            );
+            let mut switched = false;
+            let changed = numeric_editor_with_suffix(ui, &mut text, spec, |ui| {
                 let next = match unit {
                     LengthUnit::Pixels => LengthUnit::Percent,
                     LengthUnit::Percent => LengthUnit::Pixels,
                 };
-                if ui
-                    .small_button(unit.label())
+                switched = ui
+                    .small_button(spec.unit.suffix())
                     .on_hover_text(format!("Switch to {}", next.label()))
-                    .clicked()
-                {
-                    if let Ok(number) = text.trim().parse::<f64>() {
-                        let (next_unit, converted) =
-                            toggle_length_value(unit, number, reference_extent, bounds);
-                        unit = next_unit;
-                        text = format_f64_editor_value(converted);
-                    } else {
-                        unit = next;
-                    }
-                    changed = true;
+                    .clicked();
+            });
+            if switched {
+                let next = match unit {
+                    LengthUnit::Pixels => LengthUnit::Percent,
+                    LengthUnit::Percent => LengthUnit::Pixels,
+                };
+                if let Ok(number) = text.trim().parse::<f64>() {
+                    let (next_unit, converted) =
+                        toggle_length_value(unit, number, reference_extent, bounds);
+                    unit = next_unit;
+                    text = format_f64_editor_value(converted);
+                } else {
+                    unit = next;
                 }
-                changed
-            })
-            .inner
+            }
+            changed || switched
         });
         if changed {
             self.numeric_text.insert(path.to_string(), text.clone());
@@ -785,14 +851,48 @@ mod tests {
 
     #[test]
     fn slider_values_snap_to_clean_steps() {
-        let spec = NumericSpec::new(0.01, 1.0, 0.01, "");
+        let spec = NumericSpec::new(0.01, 1.0, 0.01, Unit::X);
         assert_eq!(snap_to_step(0.099_999_9, spec).editor_text(), "0.1");
         assert_eq!(snap_to_step(0.30000000000000004, spec).editor_text(), "0.3");
         assert_eq!(snap_to_step(5.0, spec).editor_text(), "1");
-        let coarse = NumericSpec::new(1.0, 10.0, 0.05, "");
+        let coarse = NumericSpec::new(1.0, 10.0, 0.05, Unit::X);
         assert_eq!(snap_to_step(2.199_999_8, coarse).editor_text(), "2.2");
-        let whole = NumericSpec::new(0u64, 500, 1.0, "");
+        let whole = NumericSpec::new(0u64, 500, 1.0, Unit::Px);
         assert_eq!(snap_to_step(100u64, whole), 100);
+    }
+
+    #[test]
+    fn percent_specs_round_trip_between_stored_fraction_and_percent_text() {
+        let spec = NumericSpec::new(0.0_f64, 100.0, 1.0, Unit::Percent);
+        assert_eq!(spec.display(0.255), "25.5");
+        assert_eq!(spec.to_display(0.255), 25.5);
+        assert_eq!(spec.parse_display("25.5"), Some(0.255));
+        assert_eq!(spec.to_json("25.5"), json!(0.255));
+        assert_eq!(spec.display(1.0), "100");
+
+        // Length percentages are already stored 0..100; they must not be
+        // divided a second time.
+        let literal = NumericSpec::new(0.0_f64, 100.0, 1.0, Unit::PercentValue);
+        assert_eq!(literal.parse_display("80"), Some(80.0));
+        assert_eq!(literal.to_json("80"), json!(80.0));
+    }
+
+    #[test]
+    fn every_unit_has_a_suffix() {
+        for unit in [
+            Unit::Px,
+            Unit::Percent,
+            Unit::PercentValue,
+            Unit::Ms,
+            Unit::Deg,
+            Unit::X,
+            Unit::PxPerSecond,
+            Unit::StepsPerSecond,
+        ] {
+            assert!(!unit.suffix().is_empty());
+        }
+        assert_eq!(Unit::Percent.suffix(), "%");
+        assert_eq!(Unit::PercentValue.suffix(), "%");
     }
 
     #[test]

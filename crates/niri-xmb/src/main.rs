@@ -1468,10 +1468,12 @@ mod ui_tests {
     }
 
     #[test]
-    fn peek_is_off_unless_enabled() {
-        let config = Config::default();
+    fn peek_defaults_on_and_respects_enabled() {
+        let mut config = Config::default();
         let snapshot = snapshot();
-        assert!(!config.peek.enabled, "peek must default to off");
+        assert!(config.peek.enabled, "peek defaults on");
+        assert!(!peek_should_skip(&config, &snapshot, PopupMode::Hidden));
+        config.peek.enabled = false;
         assert!(peek_should_skip(&config, &snapshot, PopupMode::Hidden));
     }
 

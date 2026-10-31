@@ -6,7 +6,7 @@ use crate::model::{
     set_map_value,
 };
 use crate::validation;
-use crate::widgets::{NumericSpec, numeric_slider};
+use crate::widgets::{NumericSpec, Unit, numeric_slider};
 use crate::{ACTIONS, StudioApp, TEXT_MUTED, XMB_ACTIONS, i18n, tt};
 use eframe::egui;
 use egui::{Align, Color32, ComboBox, Layout, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2};
@@ -687,14 +687,18 @@ impl StudioApp {
                 let mut threshold = get_path(&self.model, &format!("{axis_path}.threshold"))
                     .and_then(Value::as_f64)
                     .unwrap_or(0.0);
-                if numeric_slider(ui, &mut threshold, NumericSpec::new(0.0, 1.0, 0.001, "")) {
+                if numeric_slider(
+                    ui,
+                    &mut threshold,
+                    NumericSpec::new(0.0, 100.0, 1.0, Unit::Percent),
+                ) {
                     set_json_path(
                         &mut self.model,
                         &format!("{axis_path}.threshold"),
                         json!(threshold),
                     );
                 }
-                if ui.small_button("x").clicked() {
+                if ui.small_button("Delete").clicked() {
                     remove_axis = Some(index);
                 }
             });
