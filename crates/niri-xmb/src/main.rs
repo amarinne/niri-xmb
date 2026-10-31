@@ -767,6 +767,16 @@ impl DaemonState {
                                 .preview
                                 .as_ref()
                                 .and_then(|preview| preview.target_workspace),
+                            insert: press.preview.as_ref().and_then(|preview| {
+                                let DropTarget::WorkspaceInsert { output, index } = &preview.target
+                                else {
+                                    return None;
+                                };
+                                Some(render::InsertVisual {
+                                    output: output.clone(),
+                                    index: *index,
+                                })
+                            }),
                             invalid: press
                                 .preview
                                 .as_ref()

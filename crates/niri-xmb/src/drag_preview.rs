@@ -8,7 +8,8 @@
 //! request.
 
 use crate::drop_plan::{
-    DropPlanError, DropProjection, DropRequest, DropTarget, ProjectedWorkspace, plan_drop,
+    DropPlanError, DropProjection, DropRequest, DropTarget, ProjectedWorkspace, ProjectionLimit,
+    plan_drop,
 };
 use crate::model::{Snapshot, WindowModel};
 use std::collections::{BTreeMap, HashMap};
@@ -22,6 +23,9 @@ pub enum PreviewOutcome {
     Unchanged,
     /// Valid, but the result needs live validation, so no layout is shown.
     Join,
+    /// The release creates a workspace at the requested position. The renderer
+    /// shows the gap; the new workspace has no id until Niri creates it.
+    Insert,
     /// The planner refuses this target.
     Invalid,
 }
@@ -58,6 +62,7 @@ fn target_workspace(target: &DropTarget) -> Option<u64> {
         DropTarget::Workspace { workspace_id }
         | DropTarget::Canvas { workspace_id, .. }
         | DropTarget::Window { workspace_id, .. } => Some(*workspace_id),
+        DropTarget::WorkspaceInsert { .. } => None,
     }
 }
 
@@ -88,6 +93,9 @@ pub fn preview_for(
     let outcome = match plan_drop(snapshot, request) {
         Ok(plan) => match plan.projection {
             DropProjection::Exact(projection) => PreviewOutcome::Move(projection),
+            DropProjection::Unsupported(ProjectionLimit::NewWorkspaceNeedsLiveValidation) => {
+                PreviewOutcome::Insert
+            }
             DropProjection::Unsupported(_) => PreviewOutcome::Join,
         },
         Err(error) if error.is_noop() => PreviewOutcome::Unchanged,

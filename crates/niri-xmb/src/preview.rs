@@ -257,6 +257,9 @@ impl PopupPreview {
                 HitTarget::Panel => PreviewTarget::Panel,
                 HitTarget::Canvas { workspace_id, .. } => PreviewTarget::Canvas { workspace_id },
                 HitTarget::Workspace { workspace_id } => PreviewTarget::Workspace { workspace_id },
+                // The studio preview has no drag gesture; an insertion gap
+                // behaves like panel chrome there.
+                HitTarget::WorkspaceInsert { .. } => PreviewTarget::Panel,
                 HitTarget::Window {
                     workspace_id,
                     window_id,
