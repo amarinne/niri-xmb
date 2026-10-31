@@ -422,9 +422,17 @@
       "description": "Popup background colour (hex, e.g. #101216).",
       "label": "Background"
     },
+    "style.background_angle": {
+      "description": "Direction of a linear panel gradient in degrees; 180 is top to bottom and 90 is left to right.",
+      "label": "Angle"
+    },
     "style.background_end": {
       "description": "Second colour of the popup background gradient.",
       "label": "Background end"
+    },
+    "style.background_mode": {
+      "description": "Panel background: flat, a linear gradient, or a radial gradient.",
+      "label": "Panel fill"
     },
     "style.border": {
       "description": "Panel and tile border colour.",

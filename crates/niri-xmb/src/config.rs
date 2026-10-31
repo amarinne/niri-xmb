@@ -844,6 +844,15 @@ pub enum UrgentIndicator {
     Badge,
 }
 
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum BackgroundMode {
+    Flat,
+    #[default]
+    Linear,
+    Radial,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct StyleConfig {
@@ -851,6 +860,10 @@ pub struct StyleConfig {
     /// Bottom stop of the popup's vertical background gradient. Set equal to
     /// `background` for a flat panel.
     pub background_end: StyleColor,
+    /// Panel fill mode. Linear preserves the original top-to-bottom gradient.
+    pub background_mode: BackgroundMode,
+    /// CSS-style angle for a linear panel fill, from 0 through 360 degrees.
+    pub background_angle: f32,
     pub surface: StyleColor,
     pub surface_hover: StyleColor,
     pub border: StyleColor,
@@ -925,6 +938,8 @@ impl Default for StyleConfig {
         Self {
             background: StyleColor::parse("#f21b2530").expect("built-in colour"),
             background_end: StyleColor::parse("#f20d1117").expect("built-in colour"),
+            background_mode: BackgroundMode::Linear,
+            background_angle: 180.0,
             surface: StyleColor::parse("#661d2022").expect("built-in colour"),
             surface_hover: StyleColor::parse("#266ed2ff").expect("built-in colour"),
             border: StyleColor::parse("#5c8aa5c0").expect("built-in colour"),
@@ -1005,6 +1020,7 @@ impl StyleConfig {
             ),
             validate_range("style.dim_alpha", self.dim_alpha, 0.0, 1.0),
             validate_range("style.urgent_glow_alpha", self.urgent_glow_alpha, 0.0, 1.0),
+            validate_range("style.background_angle", self.background_angle, 0.0, 360.0),
             validate_range(
                 "style.label_font_size",
                 self.label_font_size,
@@ -2383,6 +2399,44 @@ mod tests {
     fn default_config_round_trips() {
         let encoded = toml::to_string_pretty(&Config::default()).unwrap();
         toml::from_str::<Config>(&encoded).unwrap();
+    }
+
+    #[test]
+    fn background_mode_defaults_preserve_the_original_gradient() {
+        let config = Config::default();
+        assert_eq!(config.style.background_mode, BackgroundMode::Linear);
+        assert_eq!(config.style.background_angle, 180.0);
+        let parsed = toml::from_str::<Config>("[style]\n").unwrap();
+        assert_eq!(parsed.style.background_mode, BackgroundMode::Linear);
+        assert_eq!(parsed.style.background_angle, 180.0);
+    }
+
+    #[test]
+    fn background_angle_is_validated_at_the_config_boundary() {
+        for angle in [-0.1, 360.1, f32::NAN, f32::INFINITY] {
+            let mut config = Config::default();
+            config.style.background_angle = angle;
+            assert!(
+                config.validate().is_err(),
+                "angle {angle:?} must be rejected"
+            );
+        }
+        for angle in [0.0, 180.0, 360.0] {
+            let mut config = Config::default();
+            config.style.background_angle = angle;
+            config.validate().unwrap();
+        }
+    }
+
+    #[test]
+    fn background_mode_theme_keys_merge_with_the_base_style() {
+        let config = load_source(
+            "theme = \"theme.toml\"\n[style]\nbackground_mode = \"flat\"\nbackground_angle = 90\n",
+            Some("[style]\nbackground_mode = \"radial\"\nbackground_angle = 270\n"),
+        )
+        .unwrap();
+        assert_eq!(config.style.background_mode, BackgroundMode::Radial);
+        assert_eq!(config.style.background_angle, 270.0);
     }
 
     #[test]

@@ -300,6 +300,8 @@ open_scale = 0.94   # opening scale, 0.1-2.0; 1.0 disables scale
 [style]
 background = "#f21b2530"       # popup gradient, top stop
 background_end = "#f20d1117"   # popup gradient, bottom stop
+background_mode = "linear"      # flat, linear, or radial
+background_angle = 180.0         # linear angle in degrees; 180 is top to bottom
 surface = "#661d2022"           # secondary surface/floating backing colour
 surface_hover = "#266ed2ff"     # pointer-hover overlay
 border = "#5c8aa5c0"            # primary outline

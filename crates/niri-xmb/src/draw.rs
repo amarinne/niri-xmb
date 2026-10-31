@@ -126,22 +126,90 @@ pub fn fill_gradient_rounded_rect(
     bottom: Color,
     scale: f32,
 ) {
+    fill_rounded_fill(
+        pixmap,
+        RoundedRect { x, y, w, h, r },
+        RoundedFill::Linear {
+            start: top,
+            end: bottom,
+            angle: 180.0,
+        },
+        scale,
+    );
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct RoundedRect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub r: f32,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum RoundedFill {
+    Flat(Color),
+    /// CSS-angle linear fill: 180 degrees is top to bottom, 90 is left to right.
+    Linear {
+        start: Color,
+        end: Color,
+        angle: f32,
+    },
+    Radial {
+        start: Color,
+        end: Color,
+    },
+}
+
+pub fn fill_rounded_fill(pixmap: &mut Pixmap, rect: RoundedRect, fill: RoundedFill, scale: f32) {
+    let RoundedRect { x, y, w, h, r } = rect;
     if w <= 0.0 || h <= 0.0 {
         return;
     }
-    if top == bottom {
-        fill_rounded_rect(pixmap, x, y, w, h, r, top, scale);
+    let (start, end, angle, radial) = match fill {
+        RoundedFill::Flat(color) => {
+            fill_rounded_rect(pixmap, x, y, w, h, r, color, scale);
+            return;
+        }
+        RoundedFill::Linear { start, end, angle } => (start, end, angle, false),
+        RoundedFill::Radial { start, end } => (start, end, 0.0, true),
+    };
+    if start == end {
+        fill_rounded_rect(pixmap, x, y, w, h, r, start, scale);
         return;
     }
-    let shader = LinearGradient::new(
-        Point::from_xy(x, y),
-        Point::from_xy(x, y + h),
-        vec![GradientStop::new(0.0, top), GradientStop::new(1.0, bottom)],
-        SpreadMode::Pad,
-        Transform::identity(),
-    );
+    let center = Point::from_xy(x + w * 0.5, y + h * 0.5);
+    let shader = if radial {
+        let radius = (w * w + h * h).sqrt() * 0.5;
+        RadialGradient::new(
+            center,
+            center,
+            radius,
+            vec![GradientStop::new(0.0, start), GradientStop::new(1.0, end)],
+            SpreadMode::Pad,
+            Transform::identity(),
+        )
+    } else {
+        let radians = angle.rem_euclid(360.0).to_radians();
+        let direction = (radians.sin(), -radians.cos());
+        let extent = direction.0.abs() * w * 0.5 + direction.1.abs() * h * 0.5;
+        LinearGradient::new(
+            Point::from_xy(
+                center.x - direction.0 * extent,
+                center.y - direction.1 * extent,
+            ),
+            Point::from_xy(
+                center.x + direction.0 * extent,
+                center.y + direction.1 * extent,
+            ),
+            vec![GradientStop::new(0.0, start), GradientStop::new(1.0, end)],
+            SpreadMode::Pad,
+            Transform::identity(),
+        )
+    };
     let Some(shader) = shader else {
-        fill_rounded_rect(pixmap, x, y, w, h, r, top, scale);
+        fill_rounded_rect(pixmap, x, y, w, h, r, start, scale);
         return;
     };
     let Some(path) = rounded_rect_path(x, y, w, h, r.max(0.0).min(w * 0.5).min(h * 0.5)) else {

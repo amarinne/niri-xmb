@@ -305,6 +305,12 @@ Armed peek panels must use `style.accent` after they claim pointer input.
 Normal peek panels must use `style.border`.
 The fixed focal icon, scale, and opacity must indicate selection.
 
+Panel fill uses `style.background_mode`: `flat` paints `style.background`,
+`linear` blends to `style.background_end` using `style.background_angle` in CSS
+convention (`180` is top to bottom and `90` is left to right), and `radial`
+blends from the centre to the edge without an angle. The default is `linear`
+with angle `180`, so existing configurations keep their current appearance.
+
 When `popup.show_titles` is true, a vertical stack must show titles on the right.
 Each title must fit inside the canvas.
 The below-icon title position applies only outside vertical stacks.
@@ -324,6 +330,8 @@ The active daemon must keep its current configuration after validation failure.
 A referenced theme may contain a partial `[style]` table.
 Theme fields must override matching fields from the main configuration.
 Absent theme fields must keep main configuration or built-in values.
+Theme files may set `background_mode` and `background_angle` alongside the
+other `[style]` keys. The same mode and angle validation applies after merge.
 
 ## Config studio save controls
 
