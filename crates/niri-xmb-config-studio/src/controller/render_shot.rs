@@ -24,9 +24,78 @@ use crate::{PopupTab, Section, StudioApp};
 use eframe::egui;
 use egui_kittest::Harness;
 use std::path::PathBuf;
+use std::thread;
+use std::time::Instant;
 
 fn env_or(key: &str, default: &str) -> String {
     std::env::var(key).unwrap_or_else(|_| default.to_string())
+}
+
+#[test]
+#[ignore = "reports stage timings for the popup theme edit path"]
+fn timing_popup_theme_edits() {
+    let example = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../config/niri-xmb.toml.example"
+    );
+    let config = PathBuf::from(env_or("SHOT_CONFIG", example));
+    let niri_xmb = PathBuf::from(env_or("SHOT_NIRI_XMB", &default_niri_xmb()));
+    let mut harness = Harness::builder()
+        .with_size([1440.0, 920.0])
+        .wgpu()
+        .build_eframe(|cc| StudioApp::new(cc, config, niri_xmb));
+    harness.step();
+    {
+        let app = harness.state_mut();
+        app.section = Section::Popup;
+        app.popup_tab = PopupTab::Theme;
+        app.live.lock().unwrap().snapshot = serde_json::json!({
+            "generation": 1,
+            "focused_window": 7,
+            "outputs": [{"name":"DP-1","width":1920,"height":1080,
+                "workspaces":[{"id":1,"index":1,"active":true,"focused":true,
+                "active_window":7,"windows":[{"id":7,"workspace_id":1,"app_id":"kitty","title":"Terminal","focused":true,"column":0,"row":0}]}]}]
+        });
+    }
+    for _ in 0..3 {
+        harness.step();
+    }
+    let mut totals = [0u128; 5];
+    let iterations = 20;
+    for index in 0..iterations {
+        harness.state_mut().model["style"]["background"] =
+            serde_json::json!(format!("#FF{:02X}1122", index));
+        let app = harness.state_mut();
+        let start = Instant::now();
+        app.sync_history();
+        totals[2] += start.elapsed().as_nanos();
+        let start = Instant::now();
+        app.refresh_validation();
+        totals[0] += start.elapsed().as_nanos();
+        let start = Instant::now();
+        let _ = app.patch();
+        totals[1] += start.elapsed().as_nanos();
+        let config =
+            niri_xmb::config::Config::from_json_value(&app.model, std::path::Path::new("."))
+                .unwrap();
+        let snapshot =
+            niri_xmb::preview::snapshot_from_json(&app.live.lock().unwrap().snapshot).unwrap();
+        let start = Instant::now();
+        let mut preview = niri_xmb::preview::PopupPreview::new();
+        let _ = preview.render(&config, &snapshot, None);
+        totals[3] += start.elapsed().as_nanos();
+        let start = Instant::now();
+        harness.step();
+        totals[4] += start.elapsed().as_nanos();
+    }
+    println!(
+        "TIMING N={iterations} validation={:.3} patch={:.3} history={:.3} preview={:.3} paint={:.3} ms/frame",
+        totals[0] as f64 / iterations as f64 / 1e6,
+        totals[1] as f64 / iterations as f64 / 1e6,
+        totals[2] as f64 / iterations as f64 / 1e6,
+        totals[3] as f64 / iterations as f64 / 1e6,
+        totals[4] as f64 / iterations as f64 / 1e6
+    );
 }
 
 #[test]
@@ -108,6 +177,13 @@ fn render_studio_png() {
     }
     for _ in 0..6 {
         harness.step();
+    }
+    // The production preview renders off-thread; give the headless capture
+    // one worker turn before taking its deterministic image.
+    thread::sleep(std::time::Duration::from_secs(10));
+    for _ in 0..3 {
+        harness.step();
+        thread::sleep(std::time::Duration::from_millis(20));
     }
     let image = harness.render().expect("render");
     image.save(&out).expect("save png");

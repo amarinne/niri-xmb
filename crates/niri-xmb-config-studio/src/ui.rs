@@ -101,7 +101,7 @@ impl StudioApp {
 
     /// Status line: pending count, invalid-field count, or "All saved",
     /// coloured to match. One text, no extra indicator.
-    fn action_status(&self, ui: &mut Ui) {
+    fn action_status(&mut self, ui: &mut Ui) {
         let (text, color) = if !self.error.is_empty() || !self.field_errors.is_empty() {
             (format!("{} to fix", self.field_errors.len().max(1)), ERROR)
         } else if let n @ 1.. = self.pending_count() {
@@ -112,8 +112,8 @@ impl StudioApp {
         ui.label(RichText::new(text).size(11.5).color(color));
     }
 
-    fn pending_count(&self) -> usize {
-        let patch = self.patch();
+    fn pending_count(&mut self) -> usize {
+        let patch = self.patch().clone();
         patch.set.len() + patch.remove.len()
     }
 
@@ -216,7 +216,7 @@ impl StudioApp {
         if !self.show_changes {
             return;
         }
-        let patch = self.patch();
+        let patch = self.patch().clone();
         let key = patch.to_json().to_string();
         let settled = !ctx.input(|input| input.pointer.any_down());
         if settled && self.checked_patch != key {
