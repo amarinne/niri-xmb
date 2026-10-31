@@ -70,6 +70,9 @@ const ANIMATION_SLIDER_MIN_MS: f64 = TIMING_SLIDER_MIN_MS as f64;
 const ANIMATION_SLIDER_MAX_MS: f64 = TIMING_SLIDER_MAX_MS as f64;
 const ANIMATION_SLIDER_STEP_MS: f64 = TIMING_SLIDER_STEP_MS as f64;
 const HOT_SAVE_SETTLE: Duration = Duration::from_millis(150);
+/// The studio opens at a readable size instead of making the owner press
+/// Ctrl+plus on first launch. Ctrl+plus/minus still change it from here.
+const DEFAULT_UI_ZOOM: f32 = 1.2;
 
 const _: () = {
     assert!(TIMING_SLIDER_MIN_MS == 0);
@@ -182,7 +185,7 @@ use controller::{AnalogView, ControllerTab, Template};
 use live::{LiveState, spawn_live};
 use model::{
     Consumer, ConsumerSource, DirectionBind, Patch, compute_patch, default_niri_xmb, expand_home,
-    get_path, load_config, restart, validate_patch,
+    get_path, load_config, restart, seed_missing_template_siblings, validate_patch,
 };
 use preview::PreviewState;
 
@@ -634,6 +637,11 @@ impl StudioApp {
     /// or text edit into a single useful step.
     fn sync_history(&mut self) {
         if self.model != self.history_cursor {
+            // Seed omitted keys in the edited table before recording the step,
+            // so one edit writes a complete table and matches what the editor
+            // displayed. Skipped when the daemon already supplied every key.
+            let patch = compute_patch(&self.history_cursor, &self.model);
+            seed_missing_template_siblings(&mut self.model, &self.history_cursor, &patch);
             self.invalidate_validation_cache();
             self.history_undo.push(self.history_cursor.clone());
             if self.history_undo.len() > 50 {
@@ -1004,6 +1012,7 @@ fn configure(ctx: &egui::Context) {
     style.spacing.button_padding = Vec2::new(10.0, 4.0);
     style.spacing.interact_size.y = 22.0;
     ctx.set_style(style);
+    ctx.set_zoom_factor(DEFAULT_UI_ZOOM);
 }
 
 /// Shared surface for every card in the studio, so nested sections, page
@@ -1050,13 +1059,13 @@ fn history_icon_button(ui: &mut Ui, enabled: bool, redo: bool, key: &str) -> egu
     );
     let rect = response.rect.shrink2(Vec2::new(7.0, 5.0));
     let color = if enabled { TEXT } else { TEXT_DIM };
-    let stroke = Stroke::new(1.7_f32, color);
-    let center = rect.center();
-    let radius = (rect.width().min(rect.height()) * 0.48).max(3.0);
-    let arc_rect = Rect::from_center_size(
-        Pos2::new(center.x, center.y),
-        Vec2::new(radius * 2.0, radius * 1.65),
+    let stroke = Stroke::new(snap_stroke(ui.painter(), 1.7_f32), color);
+    let center = snap_pos_center(ui.painter(), rect.center());
+    let radius = snap_to_pixel(
+        ui.painter(),
+        (rect.width().min(rect.height()) * 0.48).max(3.0),
     );
+    let arc_rect = Rect::from_center_size(center, Vec2::new(radius * 2.0, radius * 1.65));
     let start = -std::f32::consts::FRAC_PI_2;
     let sweep = std::f32::consts::PI * 1.5;
     let mut points = Vec::with_capacity(25);
@@ -1071,25 +1080,63 @@ fn history_icon_button(ui: &mut Ui, enabled: bool, redo: bool, key: &str) -> egu
             },
             arc_rect.center().y + unit.y * arc_rect.height() * 0.5,
         );
-        points.push(point);
+        points.push(snap_pos(ui.painter(), point));
     }
     ui.painter().add(egui::Shape::line(points.clone(), stroke));
     let tip = points[points.len() - 1];
     let direction = if redo { 1.0 } else { -1.0 };
-    ui.painter()
-        .line_segment([tip, tip + Vec2::new(-direction * 4.0, -3.0)], stroke);
-    ui.painter()
-        .line_segment([tip, tip + Vec2::new(-direction * 4.0, 3.0)], stroke);
+    let arrow = |dx: f32, dy: f32| snap_pos(ui.painter(), tip + Vec2::new(-direction * dx, dy));
+    ui.painter().line_segment([tip, arrow(4.0, -3.0)], stroke);
+    ui.painter().line_segment([tip, arrow(4.0, 3.0)], stroke);
     tt(response, key)
+}
+
+/// Round a value to the physical pixel grid.
+fn snap_to_pixel(painter: &egui::Painter, value: f32) -> f32 {
+    let ppp = painter.pixels_per_point();
+    (value * ppp).round() / ppp
+}
+
+fn snap_pos(painter: &egui::Painter, pos: Pos2) -> Pos2 {
+    Pos2::new(snap_to_pixel(painter, pos.x), snap_to_pixel(painter, pos.y))
+}
+
+fn snap_pos_center(painter: &egui::Painter, pos: Pos2) -> Pos2 {
+    let ppp = painter.pixels_per_point();
+    Pos2::new(
+        ((pos.x * ppp - 0.5).round() + 0.5) / ppp,
+        ((pos.y * ppp - 0.5).round() + 0.5) / ppp,
+    )
+}
+
+/// Round an icon extent to an even number of physical pixels so a shape
+/// centred on a pixel centre has both edges on pixel centres. One-pixel
+/// strokes then land on whole pixels instead of blurring across two.
+fn snap_even_extent(painter: &egui::Painter, value: f32) -> f32 {
+    let ppp = painter.pixels_per_point();
+    let pixels = (value * ppp).round().max(1.0);
+    let pixels = if (pixels as u32).is_multiple_of(2) {
+        pixels
+    } else {
+        pixels + 1.0
+    };
+    pixels / ppp
+}
+
+/// Stroke width in whole physical pixels, never thinner than one pixel.
+fn snap_stroke(painter: &egui::Painter, width: f32) -> f32 {
+    let ppp = painter.pixels_per_point();
+    (width * ppp).round().max(1.0) / ppp
 }
 
 /// Both consumer icons scale with the rect's shorter side so a pair on one
 /// line (pointer and wheel) has the same height and the same centre line.
 fn draw_cursor_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
-    let size = rect.width().min(rect.height()) * 0.9;
+    let center = snap_pos_center(painter, rect.center());
+    let size = snap_even_extent(painter, rect.width().min(rect.height()) * 0.9);
     // The arrow's bounding box centre is (0.41, 0.54) of `size`; centre that,
     // not the polygon origin, so it sits level with the wheel.
-    let origin = rect.center() - Vec2::new(size * 0.41, size * 0.54);
+    let origin = snap_pos(painter, center - Vec2::new(size * 0.41, size * 0.54));
     let pts = [
         origin + Vec2::new(0.0, 0.0),
         origin + Vec2::new(size * 0.82, size * 0.60),
@@ -1098,19 +1145,21 @@ fn draw_cursor_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
         origin + Vec2::new(size * 0.52, size * 1.08),
         origin + Vec2::new(size * 0.32, size * 0.68),
         origin + Vec2::new(0.0, size * 0.85),
-    ];
+    ]
+    .map(|point| snap_pos(painter, point));
     painter.add(egui::Shape::convex_polygon(
         pts.to_vec(),
         Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 45),
-        Stroke::new(1.4_f32, color),
+        Stroke::new(snap_stroke(painter, 1.4_f32), color),
     ));
 }
 
 fn draw_scroll_wheel_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
-    let center = rect.center();
-    let h = rect.width().min(rect.height()) * 0.96;
-    let w = h * 0.62;
+    let center = snap_pos_center(painter, rect.center());
+    let h = snap_even_extent(painter, rect.width().min(rect.height()) * 0.96);
+    let w = snap_even_extent(painter, h * 0.62);
     let body_rect = Rect::from_center_size(center, Vec2::new(w, h));
+    let stroke = snap_stroke(painter, 1.3_f32);
     painter.rect_filled(
         body_rect,
         w * 0.42,
@@ -1119,23 +1168,26 @@ fn draw_scroll_wheel_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
     painter.rect_stroke(
         body_rect,
         w * 0.42,
-        Stroke::new(1.3_f32, color),
+        Stroke::new(stroke, color),
         StrokeKind::Inside,
     );
     // Upper centre wheel capsule
+    let wheel_center = snap_pos_center(painter, Pos2::new(center.x, center.y - h * 0.18));
     let wheel_rect = Rect::from_center_size(
-        Pos2::new(center.x, center.y - h * 0.18),
-        Vec2::new(w * 0.25, h * 0.33),
+        wheel_center,
+        Vec2::new(
+            snap_even_extent(painter, w * 0.25),
+            snap_even_extent(painter, h * 0.33),
+        ),
     );
     painter.rect_filled(wheel_rect, w * 0.125, color);
     // Subtle tick line below the wheel
+    let tick_top = snap_pos_center(painter, Pos2::new(center.x, center.y + h * 0.14));
+    let tick_bottom = snap_pos_center(painter, Pos2::new(center.x, center.y + h * 0.31));
     painter.line_segment(
-        [
-            Pos2::new(center.x, center.y + h * 0.14),
-            Pos2::new(center.x, center.y + h * 0.31),
-        ],
+        [tick_top, tick_bottom],
         Stroke::new(
-            1.0_f32,
+            snap_stroke(painter, 1.0_f32),
             Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 120),
         ),
     );

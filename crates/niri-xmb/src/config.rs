@@ -1465,7 +1465,7 @@ pub enum GamepadAction {
 ///
 /// Gamepads are read outside the Wayland seat. The daemon only grabs the
 /// device while navi mode is active.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct GamepadConfig {
     pub enabled: bool,
@@ -1735,10 +1735,44 @@ fn default_navi_bindings() -> BTreeMap<String, String> {
         ("BTN_EAST", "pointer.right"),
         ("BTN_WEST", "pointer.middle"),
         ("BTN_NORTH", "xmb.open"),
+        ("BTN_SELECT", "key.esc"),
         ("BTN_START", "niri.toggle-overview"),
     ]
     .into_iter()
     .map(|(button, action)| (button.to_string(), action.to_string()))
+    .collect()
+}
+
+impl Default for GamepadConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            preset: GamepadPreset::default(),
+            devices: Vec::new(),
+            buttons: default_xmb_bindings(),
+            open_combo: Vec::new(),
+            mode: GamepadModeConfig::default(),
+            navi: GamepadNaviConfig::default(),
+        }
+    }
+}
+
+/// Default XMB bindings. Each button has one action; face buttons cover the
+/// essential confirm, back, close, and open steps.
+fn default_xmb_bindings() -> BTreeMap<String, GamepadAction> {
+    [
+        ("BTN_DPAD_UP", GamepadAction::Up),
+        ("BTN_DPAD_DOWN", GamepadAction::Down),
+        ("BTN_DPAD_LEFT", GamepadAction::Left),
+        ("BTN_DPAD_RIGHT", GamepadAction::Right),
+        ("BTN_SOUTH", GamepadAction::Confirm),
+        ("BTN_EAST", GamepadAction::Back),
+        ("BTN_WEST", GamepadAction::Close),
+        ("BTN_NORTH", GamepadAction::Open),
+        ("BTN_START", GamepadAction::Tab),
+    ]
+    .into_iter()
+    .map(|(button, action)| (button.to_string(), action))
     .collect()
 }
 
@@ -2986,7 +3020,8 @@ mod tests {
         assert!(!config.gamepad.enabled);
         assert_eq!(config.gamepad.preset, GamepadPreset::None);
         assert!(config.gamepad.devices.is_empty());
-        assert!(config.gamepad.buttons.is_empty());
+        assert_eq!(config.gamepad.buttons, default_xmb_bindings());
+        assert!(!config.gamepad.buttons.is_empty());
         assert!(config.gamepad.open_combo.is_empty());
         assert_eq!(config.gamepad.mode.default, GamepadMode::Game);
         assert!(config.gamepad.navi.pointer.enabled);
@@ -2994,6 +3029,10 @@ mod tests {
         assert_eq!(config.gamepad.navi.pointer.accel.boost_cap, 3.0);
         assert_eq!(config.gamepad.navi.pointer.scroll_accel.boost_cap, 3.0);
         assert!(config.gamepad.navi.bindings.contains_key("BTN_SOUTH"));
+        assert_eq!(
+            config.gamepad.navi.bindings.get("BTN_SELECT"),
+            Some(&"key.esc".to_string())
+        );
         assert!(config.gamepad.navi.layers.contains_key("workspace"));
         config.validate().unwrap();
     }
@@ -3091,7 +3130,11 @@ mod tests {
             [gamepad]
             enabled = true
             devices = ["/dev/input/event0"]
-            navi = { pointer = { enabled = false }, bindings = {}, layers = {} }
+            [gamepad.buttons]
+            [gamepad.navi]
+            pointer = { enabled = false }
+            bindings = {}
+            layers = {}
             "#,
             None,
         )
@@ -3130,6 +3173,7 @@ mod tests {
                     enabled = true
                     preset = "{name}"
                     devices = ["/dev/input/event0"]
+                    [gamepad.buttons]
                     "#
                 ),
                 None,
