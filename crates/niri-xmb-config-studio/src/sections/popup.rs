@@ -1,6 +1,6 @@
 //! Panel, placements, behavior, peek and animation page bodies.
 
-use crate::widgets::section_card;
+use crate::widgets::{NumericSpec, Unit, section_card};
 use crate::{
     ANIMATION_SLIDER_MAX_MS, ANIMATION_SLIDER_MIN_MS, ANIMATION_SLIDER_STEP_MS, PopupTab,
     StudioApp, TEXT_DIM, TEXT_MUTED, TIMING_SLIDER_MAX_MS, TIMING_SLIDER_MIN_MS,
@@ -8,7 +8,7 @@ use crate::{
 };
 use eframe::egui;
 use egui::{Align, Layout, RichText, Ui, Vec2};
-use niri_xmb::config::ConfigLengthKind;
+use niri_xmb::config::{ConfigLengthKind, MAX_DURATION_MS, MAX_LOGICAL_DIMENSION_PX};
 
 impl StudioApp {
     fn behavior_fields(&mut self, ui: &mut Ui) {
@@ -40,17 +40,13 @@ impl StudioApp {
             ui,
             "behavior.popup_grab_region",
             "Grab region",
-            0.0,
-            96.0,
-            1.0,
+            NumericSpec::new(0.0, f64::from(MAX_LOGICAL_DIMENSION_PX), 1.0, Unit::Px),
         );
         self.f32_field(
             ui,
             "behavior.drag_threshold",
             "Drag threshold",
-            0.0,
-            96.0,
-            0.5,
+            NumericSpec::new(0.0, f64::from(MAX_LOGICAL_DIMENSION_PX), 0.5, Unit::Px),
         );
     }
 
@@ -139,14 +135,6 @@ impl StudioApp {
 
     fn popup_panel_fields(&mut self, ui: &mut Ui) {
         self.show_exact_field_error(ui, "popup");
-        ui.label(
-            RichText::new(
-                "Panel size controls the popup card. Canvas size is used only when Outputs is Combined.",
-            )
-            .size(10.5)
-            .color(TEXT_MUTED),
-        );
-        ui.add_space(4.0);
         let combined = self.model["popup"]["outputs"]
             .as_str()
             .is_some_and(|outputs| outputs == "combined");
@@ -197,14 +185,16 @@ impl StudioApp {
     }
 
     fn panel_timing(&mut self, ui: &mut Ui) {
-        self.slider_u64_field(
+        self.u64_field(
             ui,
             "popup.follow_delay_ms",
             "Follow delay",
-            TIMING_SLIDER_MIN_MS,
-            TIMING_SLIDER_MAX_MS,
-            TIMING_SLIDER_STEP_MS,
-            " ms",
+            NumericSpec::new(
+                TIMING_SLIDER_MIN_MS,
+                TIMING_SLIDER_MAX_MS,
+                TIMING_SLIDER_STEP_MS as f64,
+                Unit::Ms,
+            ),
         );
     }
 
@@ -256,29 +246,38 @@ impl StudioApp {
 
     fn peek_linger(&mut self, ui: &mut Ui) {
         self.bool_field(ui, "peek.enabled", "Enabled");
-        self.slider_u64_field(ui, "peek.duration_ms", "Peek linger", 0, 2000, 25, " ms");
+        self.u64_field(
+            ui,
+            "peek.duration_ms",
+            "Peek linger",
+            NumericSpec::new(0, MAX_DURATION_MS, 25.0, Unit::Ms),
+        );
         self.bool_field(ui, "peek.pointer_promote", "Pointer promote");
     }
 
     fn peek_grace(&mut self, ui: &mut Ui) {
         self.bool_field(ui, "peek.move_popup", "Border move");
-        self.slider_u64_field(
+        self.u64_field(
             ui,
             "peek.arm_grace_ms",
             "Arm grace",
-            TIMING_SLIDER_MIN_MS,
-            TIMING_SLIDER_MAX_MS,
-            TIMING_SLIDER_STEP_MS,
-            " ms",
+            NumericSpec::new(
+                TIMING_SLIDER_MIN_MS,
+                TIMING_SLIDER_MAX_MS,
+                TIMING_SLIDER_STEP_MS as f64,
+                Unit::Ms,
+            ),
         );
-        self.slider_u64_field(
+        self.u64_field(
             ui,
             "peek.demote_ms",
             "Demote linger",
-            TIMING_SLIDER_MIN_MS,
-            500,
-            25,
-            " ms",
+            NumericSpec::new(
+                TIMING_SLIDER_MIN_MS,
+                TIMING_SLIDER_MAX_MS,
+                TIMING_SLIDER_STEP_MS as f64,
+                Unit::Ms,
+            ),
         );
     }
 
@@ -297,44 +296,47 @@ impl StudioApp {
 
     fn animation_transition(&mut self, ui: &mut Ui) {
         self.bool_field(ui, "animation.enabled", "Enabled");
-        self.slider_f32_field(
+        self.f32_field(
             ui,
             "animation.panel_ms",
             "Panel transition",
-            ANIMATION_SLIDER_MIN_MS,
-            ANIMATION_SLIDER_MAX_MS,
-            ANIMATION_SLIDER_STEP_MS,
-            " ms",
+            NumericSpec::new(
+                ANIMATION_SLIDER_MIN_MS,
+                ANIMATION_SLIDER_MAX_MS,
+                ANIMATION_SLIDER_STEP_MS,
+                Unit::Ms,
+            ),
         );
-        self.slider_f32_field(
+        self.f32_field(
             ui,
             "animation.emphasis_ms",
             "Selection emphasis",
-            ANIMATION_SLIDER_MIN_MS,
-            ANIMATION_SLIDER_MAX_MS,
-            ANIMATION_SLIDER_STEP_MS,
-            " ms",
+            NumericSpec::new(
+                ANIMATION_SLIDER_MIN_MS,
+                ANIMATION_SLIDER_MAX_MS,
+                ANIMATION_SLIDER_STEP_MS,
+                Unit::Ms,
+            ),
         );
     }
 
     fn animation_scroll(&mut self, ui: &mut Ui) {
-        self.slider_f32_field(
+        self.f32_field(
             ui,
             "animation.scroll_ms",
             "Canvas scroll",
-            ANIMATION_SLIDER_MIN_MS,
-            ANIMATION_SLIDER_MAX_MS,
-            ANIMATION_SLIDER_STEP_MS,
-            " ms",
+            NumericSpec::new(
+                ANIMATION_SLIDER_MIN_MS,
+                ANIMATION_SLIDER_MAX_MS,
+                ANIMATION_SLIDER_STEP_MS,
+                Unit::Ms,
+            ),
         );
-        self.slider_f32_field(
+        self.f32_field(
             ui,
             "animation.open_scale",
             "Open scale",
-            0.1,
-            2.0,
-            0.01,
-            "×",
+            NumericSpec::new(0.1, 2.0, 0.01, Unit::X),
         );
     }
 

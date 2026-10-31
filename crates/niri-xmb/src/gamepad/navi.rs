@@ -1407,13 +1407,14 @@ mod tests {
             1.0
         );
 
-        // Ten 50 ms ticks integrate scroll_speed * 0.5 = 3.0 steps.
+        // Ten 50 ms ticks integrate scroll_speed * 0.5 steps.
+        let expected = GamepadConfig::default().navi.pointer.scroll_speed * 0.5;
         let mut total = 0.0;
         for _ in 0..10 {
             tracker.last_tick = Instant::now() - Duration::from_millis(60);
             total += scroll_steps(&tracker.tick());
         }
-        assert!((total - 3.0).abs() < 0.05, "{total}");
+        assert!((total - expected).abs() < 0.05, "{total}");
 
         // RT raises the magnitude of the same hold through scroll_accel.
         tracker.update(&abs(AbsoluteAxisCode::ABS_RZ, 255));
@@ -1532,7 +1533,8 @@ mod tests {
             let mut tracker = navi_tracker_from(config);
             tracker.update(&abs(AbsoluteAxisCode::ABS_RY, 22938)); // 0.7
             tracker.last_tick = Instant::now() - Duration::from_millis(60);
-            let expected = apply_deadzone(0.7, deadzone) * 6.0 * 0.05;
+            let speed = GamepadConfig::default().navi.pointer.scroll_speed;
+            let expected = apply_deadzone(0.7, deadzone) * speed * 0.05;
             assert!(
                 (scroll_steps(&tracker.tick()) - expected).abs() < 1e-3,
                 "deadzone {deadzone}"
@@ -1554,7 +1556,8 @@ mod tests {
         };
         let linear = tick_with_curve(1.0);
         let squared = tick_with_curve(2.0);
-        assert!((linear - 0.15).abs() < 1e-3, "{linear}");
-        assert!((squared - 0.075).abs() < 1e-3, "{squared}");
+        let base = 0.5 * GamepadConfig::default().navi.pointer.scroll_speed * 0.05;
+        assert!((linear - base).abs() < 1e-3, "{linear}");
+        assert!((squared - base / 2.0).abs() < 1e-3, "{squared}");
     }
 }

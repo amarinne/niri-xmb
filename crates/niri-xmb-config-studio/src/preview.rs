@@ -131,17 +131,26 @@ impl StudioApp {
                 available.x.max(220.0)
             };
             if wide {
+                let meta_width = (available.x - preview_width - 14.0).max(160.0);
                 ui.horizontal_top(|ui| {
                     ui.allocate_ui_with_layout(
                         Vec2::new(preview_width, preview_height),
                         Layout::top_down(Align::Min),
                         |ui| {
+                            ui.set_min_width(preview_width);
                             ui.set_min_height(preview_height);
                             self.live_xmb_preview(ui, Vec2::new(preview_width, preview_height));
                         },
                     );
                     ui.add_space(14.0);
-                    self.popup_preview_meta(ui);
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(meta_width, preview_height),
+                        Layout::top_down(Align::Min),
+                        |ui| {
+                            ui.set_max_width(meta_width);
+                            self.popup_preview_meta(ui);
+                        },
+                    );
                 });
             } else {
                 self.live_xmb_preview(ui, Vec2::new(preview_width, preview_height));
@@ -153,7 +162,6 @@ impl StudioApp {
 
     fn popup_preview_meta(&self, ui: &mut Ui) {
         ui.vertical(|ui| {
-            ui.set_width(ui.available_width());
             ui.label(RichText::new("Current panel").size(12.0).strong());
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {

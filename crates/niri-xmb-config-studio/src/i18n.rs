@@ -108,7 +108,7 @@ pub static CATALOG: &[Entry] = &[
     e!(
         "gamepad.navi.pointer.deadzone",
         "Deadzone",
-        "Stick tilt below this fraction (0–1) is ignored, so a resting or drifting stick does not move the pointer. Higher needs a bigger push to start."
+        "Stick tilt below this percentage is ignored, so a resting or drifting stick does not move the pointer. Higher needs a bigger push to start."
     ),
     e!(
         "gamepad.navi.pointer.curve",
@@ -164,7 +164,7 @@ pub static CATALOG: &[Entry] = &[
     e!(
         "gamepad.navi.pointer.scroll_deadzone",
         "Scroll deadzone",
-        "Stick tilt below this fraction (0–1) is ignored for scrolling, so a resting stick does not scroll. Higher needs a bigger push to start."
+        "Stick tilt below this percentage is ignored for scrolling, so a resting stick does not scroll. Higher needs a bigger push to start."
     ),
     e!(
         "gamepad.navi.pointer.scroll_speed",
@@ -180,7 +180,7 @@ pub static CATALOG: &[Entry] = &[
     e!(
         "gamepad.navi.pointer.trigger_deadzone",
         "Pull deadzone",
-        "Initial analog-trigger travel ignored before LT/RT speed modulation starts, as a fraction (0–1) of full pull."
+        "Initial analog-trigger travel ignored before LT/RT speed modulation starts, as a percentage of full pull."
     ),
     e!(
         "gamepad.navi.pointer.trigger_full_pull",
@@ -200,7 +200,7 @@ pub static CATALOG: &[Entry] = &[
     e!(
         "gamepad.navi.pointer.scroll_trigger_deadzone",
         "Pull deadzone",
-        "Initial analog-trigger travel ignored before LT/RT scroll-speed modulation starts, as a fraction (0–1) of full pull. Scroll's own; Sync copies the pointer's."
+        "Initial analog-trigger travel ignored before LT/RT scroll-speed modulation starts, as a percentage of full pull. Scroll's own; Sync copies the pointer's."
     ),
     e!(
         "gamepad.navi.pointer.scroll_trigger_curve",
@@ -215,7 +215,7 @@ pub static CATALOG: &[Entry] = &[
     e!(
         "gamepad.navi.pointer.trigger_threshold",
         "Layer threshold",
-        "Analog axis pull (0–1) at which a layer hold_axes entry counts as held."
+        "Analog axis pull, in percent, at which a layer hold_axes entry counts as held."
     ),
     e!(
         "gamepad.navi.pointer.decel_axis",
@@ -235,12 +235,12 @@ pub static CATALOG: &[Entry] = &[
     e!(
         "gamepad.navi.pointer.accel.decel_floor",
         "Full decel",
-        "Pointer speed multiplier at full LT decel. 0.30× means 30% of baseline speed; between 0 and 1. 0 is a full stop: the decel input slows the cursor along the curve (toward 0.01×) and stops it completely at full pull."
+        "Pointer speed multiplier at full brake. 0 stops the pointer; 1 keeps baseline speed. Range 0–1, shown in x."
     ),
     e!(
         "gamepad.navi.pointer.accel.boost_cap",
         "Full accel",
-        "Pointer speed multiplier at full RT accel. 2.5× means 250% of baseline speed; between 1 and 100. The slider covers 1–10; type a larger value."
+        "Pointer speed multiplier at full gas. 1 keeps baseline speed; values above 1 speed the pointer up. Range 1–100, shown in x."
     ),
     e!(
         "gamepad.navi.pointer.accel.smoothing_ms",
@@ -255,12 +255,12 @@ pub static CATALOG: &[Entry] = &[
     e!(
         "gamepad.navi.pointer.scroll_accel.decel_floor",
         "Full decel",
-        "Scroll speed multiplier at full LT decel. 0.35× means 35% of baseline speed; between 0 and 1. 0 is a full stop: the decel input slows scrolling along the curve (toward 0.01×) and stops it completely at full pull."
+        "Scroll speed multiplier at full brake. 0 stops scrolling; 1 keeps baseline speed. Range 0–1, shown in x."
     ),
     e!(
         "gamepad.navi.pointer.scroll_accel.boost_cap",
         "Full accel",
-        "Scroll speed multiplier at full RT accel. 3.0× means 300% of baseline speed; between 1 and 100. The slider covers 1–10; type a larger value."
+        "Scroll speed multiplier at full gas. 1 keeps baseline speed; values above 1 speed scrolling up. Range 1–100, shown in x."
     ),
     e!(
         "gamepad.navi.pointer.scroll_accel.smoothing_ms",
@@ -357,7 +357,7 @@ pub static CATALOG: &[Entry] = &[
     e!(
         "popup.position",
         "Position",
-        "Where the popup appears: at the cursor, at fixed coordinates, centred, or anchored to an edge placement."
+        "Where the popup appears: at the cursor, at fixed coordinates, centered, or anchored to an edge placement."
     ),
     e!(
         "popup.width",
@@ -372,7 +372,7 @@ pub static CATALOG: &[Entry] = &[
     e!(
         "popup.follow_delay_ms",
         "Follow delay",
-        "Delay before a follow_active surface moves to the newly active output; the slider is tuned for 50–200 ms and typed values use daemon limits."
+        "Delay in milliseconds before a follow_active surface moves to the newly active output."
     ),
     e!(
         "popup.fixed_x",
@@ -433,7 +433,7 @@ pub static CATALOG: &[Entry] = &[
     e!(
         "peek.duration_ms",
         "Peek linger",
-        "How long peek lingers after the last focus change; the slider is tuned for a snappy 50–200 ms setup and typed values use daemon limits."
+        "How long peek lingers after the last focus change, in milliseconds."
     ),
     e!(
         "peek.pointer_promote",
@@ -448,12 +448,12 @@ pub static CATALOG: &[Entry] = &[
     e!(
         "peek.arm_grace_ms",
         "Arm grace",
-        "How long peek stays click-through after appearing; the slider keeps the common 50–200 ms range easy to reach."
+        "How long peek stays click-through after appearing, in milliseconds."
     ),
     e!(
         "peek.demote_ms",
         "Demote linger",
-        "How long peek lingers after the pointer leaves it; a short 50–200 ms delay keeps pointer promotion responsive."
+        "How long peek lingers after the pointer leaves it, in milliseconds."
     ),
     // -- Popup: animation ---------------------------------------------------------
     e!(
@@ -464,24 +464,24 @@ pub static CATALOG: &[Entry] = &[
     e!(
         "animation.panel_ms",
         "Panel transition",
-        "Panel open/close duration; the slider is centered on a snappy 50–200 ms range and typed values use daemon limits."
+        "Panel open and close duration, in milliseconds."
     ),
     e!(
         "animation.emphasis_ms",
         "Selection emphasis",
-        "Hover/selection emphasis duration; the slider is centered on a snappy 50–200 ms range and typed values use daemon limits."
+        "Hover and selection emphasis duration, in milliseconds."
     ),
     e!(
         "animation.scroll_ms",
         "Canvas scroll",
-        "Popup scroll duration; the slider is centered on a snappy 50–200 ms range and typed values use daemon limits."
+        "Popup scroll duration, in milliseconds."
     ),
     e!(
         "animation.open_scale",
         "Open scale",
-        "Scale the popup starts from when opening, as a fraction of full size. 0.94 starts at 94%; 1.0 disables the zoom."
+        "Scale the popup starts from when opening, shown in x. 0.94 starts at 94%; 1 disables the zoom."
     ),
-    // -- Popup appearance (theme, colours, geometry, bars) --------------------------
+    // -- Popup appearance (theme, colors, geometry, bars) --------------------------
     e!(
         "theme",
         "Theme file",
@@ -577,7 +577,7 @@ pub static CATALOG: &[Entry] = &[
     ),
     e!(
         "bars.*.scroll_repeat_ms",
-        "Wheel repeat ms",
+        "Wheel repeat",
         "Minimum milliseconds between wheel-triggered workspace switches. Higher stops one scroll flick skipping several workspaces."
     ),
     // -- Layers -----------------------------------------------------------------------
@@ -586,11 +586,11 @@ pub static CATALOG: &[Entry] = &[
         "Hold buttons",
         "Buttons that must all be held to activate this layer. While held, the layer's bindings replace the base navi bindings."
     ),
-    // -- Style colours ------------------------------------------------------------------
+    // -- Style colors ------------------------------------------------------------------
     e!(
         "style.background",
         "Background",
-        "Popup background colour (hex, e.g. #101216)."
+        "Popup background color (hex, e.g. #101216)."
     ),
     e!(
         "style.background_mode",
@@ -605,39 +605,39 @@ pub static CATALOG: &[Entry] = &[
     e!(
         "style.background_end",
         "Background end",
-        "Second colour of the popup background gradient."
+        "Second color of the popup background gradient."
     ),
     e!(
         "style.surface",
         "Surface",
-        "Workspace and window tile background colour."
+        "Workspace and window tile background color."
     ),
     e!(
         "style.surface_hover",
         "Surface hover",
-        "Tile background colour under the pointer."
+        "Tile background color under the pointer."
     ),
-    e!("style.border", "Border", "Panel and tile border colour."),
+    e!("style.border", "Border", "Panel and tile border color."),
     e!(
         "style.border_soft",
         "Soft border",
-        "Subtler border colour used inside tiles."
+        "Subtler border color used inside tiles."
     ),
     e!(
         "style.accent",
         "Accent",
-        "Accent colour for selection and active indicators."
+        "Accent color for selection and active indicators."
     ),
     e!(
         "style.selection_border",
         "Selection",
-        "Border colour of the selected tile."
+        "Border color of the selected tile."
     ),
-    e!("style.text", "Text", "Primary label text colour."),
+    e!("style.text", "Text", "Primary label text color."),
     e!(
         "style.muted",
         "Muted",
-        "Secondary, de-emphasised text colour."
+        "Secondary, de-emphasized text color."
     ),
     e!(
         "style.urgent",
@@ -647,12 +647,12 @@ pub static CATALOG: &[Entry] = &[
     e!(
         "style.shadow",
         "Shadow",
-        "Popup drop-shadow colour, usually with alpha."
+        "Popup drop-shadow color, usually with alpha."
     ),
     e!(
         "style.floating_backing",
         "Floating backing",
-        "Backing colour behind floating windows in the popup."
+        "Backing color behind floating windows in the popup."
     ),
     // -- Style geometry -------------------------------------------------------------------
     e!(
@@ -673,7 +673,7 @@ pub static CATALOG: &[Entry] = &[
     e!(
         "style.dim_alpha",
         "Dim alpha",
-        "Opacity (0–1) of the dimmed backdrop behind the popup. 0 is transparent, 1 is solid."
+        "Opacity of the dimmed backdrop behind the popup, in percent. 0 is transparent, 100 is solid."
     ),
     e!(
         "style.panel_padding",
@@ -748,7 +748,7 @@ pub static CATALOG: &[Entry] = &[
     e!(
         "style.urgent_glow_alpha",
         "Urgent alpha",
-        "Urgent glow opacity (0–1)."
+        "Urgent glow opacity in percent."
     ),
     e!(
         "style.urgent_badge_radius",
@@ -784,7 +784,7 @@ pub static CATALOG: &[Entry] = &[
     e!(
         "ui.section.popup",
         "Popup",
-        "XMB popup panel, behaviour, peek, animation, theme, colours, and bars."
+        "XMB popup panel, behavior, peek, animation, theme, colors, and bars."
     ),
     e!(
         "ui.section.preview",
@@ -839,7 +839,7 @@ pub static CATALOG: &[Entry] = &[
     e!(
         "ui.card.behavior",
         "Behavior",
-        "Popup input, closing, and drag-and-drop behaviour."
+        "Popup input, closing, and drag-and-drop behavior."
     ),
     e!(
         "ui.card.peek",
@@ -859,7 +859,7 @@ pub static CATALOG: &[Entry] = &[
     e!(
         "ui.card.colors",
         "Colors",
-        "Style colours as hex values. The square shows the parsed colour."
+        "Style colors as hex values. The square shows the parsed color."
     ),
     e!(
         "ui.card.bars",
@@ -908,14 +908,9 @@ pub static CATALOG: &[Entry] = &[
         "Go to the Preview section with the live popup render."
     ),
     e!(
-        "ui.action.save",
-        "Save",
-        "Validate and write the config file. Does not restart the daemon."
-    ),
-    e!(
         "ui.action.save_restart",
         "Save & Restart",
-        "Save, then restart the daemon so the new config takes effect."
+        "Validate and write the config file, then restart the daemon so it takes effect."
     ),
     e!(
         "ui.action.dismiss",
@@ -1097,7 +1092,7 @@ pub static CATALOG: &[Entry] = &[
     e!(
         "ui.preset.soft_start",
         "Soft start",
-        "Trigger preset: gentle response early, catching up later. Two points at 35%→10% and 65%→40%."
+        "Trigger preset: gentle response early, catching up later. Two points at 35% to 10% and 65% to 40%."
     ),
     e!(
         "ui.preset.precise",
@@ -1323,6 +1318,35 @@ mod tests {
             missing.is_empty(),
             "field paths missing from i18n catalog: {missing:?}"
         );
+    }
+
+    #[test]
+    fn descriptions_state_function_not_slider_design_notes() {
+        // Owner guidance: tooltips say what a setting does. Tuning notes,
+        // "snappy" ranges and design rationale belong in the design process,
+        // not in the shipped UI.
+        const BANNED: &[&str] = &[
+            "slider is tuned",
+            "slider is centered",
+            "slider keeps",
+            "slider covers",
+            "tuned for",
+            "easy to reach",
+            "still being tuned",
+            "working principle",
+            "design principle",
+            "snappy 50",
+        ];
+        for entry in CATALOG {
+            let description = entry.description.to_lowercase();
+            for phrase in BANNED {
+                assert!(
+                    !description.contains(phrase),
+                    "{} description contains design-rationale wording: {phrase:?}",
+                    entry.key
+                );
+            }
+        }
     }
 
     #[test]
