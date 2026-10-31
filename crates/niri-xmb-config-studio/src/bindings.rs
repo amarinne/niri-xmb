@@ -165,10 +165,11 @@ fn default_action_for_code<'a>(path: &str, actions: &[&'a str], code: &str) -> &
             "BTN_DPAD_DOWN" => "down",
             "BTN_DPAD_LEFT" => "left",
             "BTN_DPAD_RIGHT" => "right",
-            "BTN_SOUTH" | "BTN_START" | "BTN_TR" => "confirm",
-            "BTN_EAST" | "BTN_MODE" => "close",
-            "BTN_WEST" | "BTN_SELECT" | "BTN_TL" => "back",
-            "BTN_NORTH" => "tab",
+            "BTN_SOUTH" => "confirm",
+            "BTN_EAST" => "back",
+            "BTN_WEST" => "close",
+            "BTN_NORTH" => "open",
+            "BTN_START" => "tab",
             _ => "confirm",
         }
     } else {
@@ -238,6 +239,18 @@ pub(super) fn paint_binding_link(ui: &Ui, from: Rect, to: Rect) {
     }
 }
 
+/// Replace the three gamepad binding maps with the daemon default template.
+/// The caller records one history step for the whole replacement.
+fn reset_bindings_model(model: &mut Value) {
+    let defaults = niri_xmb::config::GamepadConfig::default();
+    let buttons = serde_json::to_value(defaults.buttons).unwrap_or(Value::Null);
+    let bindings = serde_json::to_value(defaults.navi.bindings).unwrap_or(Value::Null);
+    let layers = serde_json::to_value(defaults.navi.layers).unwrap_or(Value::Null);
+    set_json_path(model, "gamepad.buttons", buttons);
+    set_json_path(model, "gamepad.navi.bindings", bindings);
+    set_json_path(model, "gamepad.navi.layers", layers);
+}
+
 impl StudioApp {
     /// Every binding map in one flat list: XMB, Navi, then each hold layer
     /// with its hold inputs. Returns the rows (or the staged row) for the
@@ -297,12 +310,33 @@ impl StudioApp {
             rects.extend(self.layer_editor(ui, name, target, staged));
         }
         section_gap(ui);
+        let mut reset = false;
+        ui.horizontal(|ui| {
+            if ui.button("Reset bindings to template").clicked() {
+                reset = true;
+            }
+            ui.label(
+                RichText::new("Replaces XMB, Navi, and layer bindings with the defaults.")
+                    .size(10.5)
+                    .color(TEXT_MUTED),
+            );
+        });
+        if reset {
+            self.reset_bindings_to_template();
+        }
         ui.horizontal(|ui| {
             if let Some(name) = self.add_layer_button(ui) {
                 self.context = name;
             }
         });
         rects
+    }
+
+    /// Replace every gamepad binding map with the daemon default template as
+    /// one model edit, so the normal history and patch paths apply it.
+    fn reset_bindings_to_template(&mut self) {
+        reset_bindings_model(&mut self.model);
+        self.context = "base".to_string();
     }
 
     /// Seed a fresh layer object with an unused name; returns the name so the
@@ -815,7 +849,7 @@ mod tests {
         // When 'A' (BTN_SOUTH) is already bound, next binding cycles hotspots in selection order.
         // In XBOX_HOTSPOTS order, after "A" comes "SELECT" (BTN_SELECT).
         let entry = next_binding_entry(Template::Xbox, "A", "gamepad.buttons", XMB_ACTIONS, &used);
-        assert_eq!(entry, Some(("BTN_SELECT", "back")));
+        assert_eq!(entry, Some(("BTN_SELECT", "confirm")));
 
         let used_two = vec!["BTN_SOUTH".to_string(), "BTN_SELECT".to_string()];
         let entry = next_binding_entry(
@@ -826,7 +860,7 @@ mod tests {
             &used_two,
         );
         // After "SELECT" comes "START" (BTN_START).
-        assert_eq!(entry, Some(("BTN_START", "confirm")));
+        assert_eq!(entry, Some(("BTN_START", "tab")));
     }
 
     #[test]
@@ -859,6 +893,37 @@ mod tests {
         let (code, action) = entry.unwrap();
         assert!(!code.is_empty());
         assert!(XMB_ACTIONS.contains(&action));
+    }
+
+    #[test]
+    fn reset_replaces_all_binding_maps_with_the_template() {
+        let mut model = json!({
+            "gamepad": {
+                "buttons": {"BTN_NORTH": "confirm"},
+                "navi": {
+                    "bindings": {"BTN_NORTH": "pointer.middle"},
+                    "layers": {"custom": {"hold": ["BTN_MODE"], "bindings": {}}}
+                }
+            }
+        });
+        reset_bindings_model(&mut model);
+        let defaults = niri_xmb::config::GamepadConfig::default();
+        assert_eq!(
+            get_path(&model, "gamepad.buttons"),
+            serde_json::to_value(defaults.buttons).ok().as_ref()
+        );
+        assert_eq!(
+            get_path(&model, "gamepad.navi.bindings"),
+            serde_json::to_value(defaults.navi.bindings).ok().as_ref()
+        );
+        assert_eq!(
+            get_path(&model, "gamepad.navi.layers"),
+            serde_json::to_value(defaults.navi.layers).ok().as_ref()
+        );
+        assert_eq!(
+            get_path(&model, "gamepad.navi.bindings.BTN_NORTH"),
+            Some(&json!("xmb.open"))
+        );
     }
 
     #[test]

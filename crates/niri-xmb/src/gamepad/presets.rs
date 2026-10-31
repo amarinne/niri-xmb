@@ -32,14 +32,10 @@ const XBOX_PRESET: &[(&str, GamepadAction)] = &[
     ("BTN_DPAD_LEFT", GamepadAction::Left),
     ("BTN_DPAD_RIGHT", GamepadAction::Right),
     ("BTN_SOUTH", GamepadAction::Confirm),
-    ("BTN_EAST", GamepadAction::Close),
-    ("BTN_WEST", GamepadAction::Back),
-    ("BTN_NORTH", GamepadAction::Tab),
-    ("BTN_TL", GamepadAction::Back),
-    ("BTN_TR", GamepadAction::Tab),
-    ("BTN_SELECT", GamepadAction::Back),
-    ("BTN_START", GamepadAction::Confirm),
-    ("BTN_MODE", GamepadAction::Close),
+    ("BTN_EAST", GamepadAction::Back),
+    ("BTN_WEST", GamepadAction::Close),
+    ("BTN_NORTH", GamepadAction::Open),
+    ("BTN_START", GamepadAction::Tab),
 ];
 
 /// Explicit Flydigi profile: Xbox-compatible face controls plus native M1-M4
@@ -52,14 +48,10 @@ const FLYDIGI_PRESET: &[(&str, GamepadAction)] = &[
     ("BTN_DPAD_LEFT", GamepadAction::Left),
     ("BTN_DPAD_RIGHT", GamepadAction::Right),
     ("BTN_SOUTH", GamepadAction::Confirm),
-    ("BTN_EAST", GamepadAction::Close),
-    ("BTN_WEST", GamepadAction::Back),
-    ("BTN_NORTH", GamepadAction::Tab),
-    ("BTN_TL", GamepadAction::Back),
-    ("BTN_TR", GamepadAction::Tab),
-    ("BTN_SELECT", GamepadAction::Back),
-    ("BTN_START", GamepadAction::Confirm),
-    ("BTN_MODE", GamepadAction::Close),
+    ("BTN_EAST", GamepadAction::Back),
+    ("BTN_WEST", GamepadAction::Close),
+    ("BTN_NORTH", GamepadAction::Open),
+    ("BTN_START", GamepadAction::Tab),
     ("BTN_TRIGGER_HAPPY1", GamepadAction::Left),
     ("BTN_TRIGGER_HAPPY2", GamepadAction::Right),
     ("BTN_TRIGGER_HAPPY3", GamepadAction::Back),
@@ -76,14 +68,10 @@ const DS4_PRESET: &[(&str, GamepadAction)] = &[
     ("BTN_DPAD_LEFT", GamepadAction::Left),
     ("BTN_DPAD_RIGHT", GamepadAction::Right),
     ("BTN_SOUTH", GamepadAction::Confirm),
-    ("BTN_EAST", GamepadAction::Close),
-    ("BTN_WEST", GamepadAction::Back),
-    ("BTN_NORTH", GamepadAction::Tab),
-    ("BTN_TL", GamepadAction::Back),
-    ("BTN_TR", GamepadAction::Tab),
-    ("BTN_SELECT", GamepadAction::Back),
-    ("BTN_START", GamepadAction::Confirm),
-    ("BTN_MODE", GamepadAction::Close),
+    ("BTN_EAST", GamepadAction::Back),
+    ("BTN_WEST", GamepadAction::Close),
+    ("BTN_NORTH", GamepadAction::Open),
+    ("BTN_START", GamepadAction::Tab),
 ];
 
 pub(super) fn has_gamepad_input(
@@ -279,14 +267,10 @@ mod tests {
             map.get(&KeyCode::BTN_SOUTH.0),
             Some(&GamepadAction::Confirm)
         );
-        assert_eq!(map.get(&KeyCode::BTN_EAST.0), Some(&GamepadAction::Close));
-        assert_eq!(map.get(&KeyCode::BTN_WEST.0), Some(&GamepadAction::Back));
-        assert_eq!(map.get(&KeyCode::BTN_NORTH.0), Some(&GamepadAction::Tab));
-        assert_eq!(
-            map.get(&KeyCode::BTN_START.0),
-            Some(&GamepadAction::Confirm)
-        );
-        assert_eq!(map.get(&KeyCode::BTN_MODE.0), Some(&GamepadAction::Close));
+        assert_eq!(map.get(&KeyCode::BTN_EAST.0), Some(&GamepadAction::Back));
+        assert_eq!(map.get(&KeyCode::BTN_WEST.0), Some(&GamepadAction::Close));
+        assert_eq!(map.get(&KeyCode::BTN_NORTH.0), Some(&GamepadAction::Open));
+        assert_eq!(map.get(&KeyCode::BTN_START.0), Some(&GamepadAction::Tab));
         assert_eq!(map.len(), XBOX_PRESET.len());
     }
 
@@ -302,11 +286,10 @@ mod tests {
             map.get(&KeyCode::BTN_SOUTH.0),
             Some(&GamepadAction::Confirm)
         );
-        assert_eq!(map.get(&KeyCode::BTN_EAST.0), Some(&GamepadAction::Close));
-        assert_eq!(
-            map.get(&KeyCode::BTN_START.0),
-            Some(&GamepadAction::Confirm)
-        );
+        assert_eq!(map.get(&KeyCode::BTN_EAST.0), Some(&GamepadAction::Back));
+        assert_eq!(map.get(&KeyCode::BTN_WEST.0), Some(&GamepadAction::Close));
+        assert_eq!(map.get(&KeyCode::BTN_NORTH.0), Some(&GamepadAction::Open));
+        assert_eq!(map.get(&KeyCode::BTN_START.0), Some(&GamepadAction::Tab));
         assert_eq!(map.len(), DS4_PRESET.len());
     }
 

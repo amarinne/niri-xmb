@@ -1333,20 +1333,26 @@ pub(crate) fn draw_gauge_icon(painter: &egui::Painter, rect: Rect, color: Color3
     const FROM: f32 = 180.0;
     const TO: f32 = 35.0;
     let scale = rect.height() / 16.0;
-    let radius = 10.0 * scale;
+    let radius = crate::snap_to_pixel(painter, 10.0 * scale);
     let width = radius * (1.0 + TO.to_radians().cos());
-    let hub = Pos2::new(
-        rect.center().x - width / 2.0 + radius,
-        rect.min.y + 13.5 * scale,
+    let hub = crate::snap_pos_center(
+        painter,
+        Pos2::new(
+            rect.center().x - width / 2.0 + radius,
+            rect.min.y + 13.5 * scale,
+        ),
     );
     let at = |degrees: f32, distance: f32| {
         let angle = degrees.to_radians();
-        Pos2::new(
-            hub.x + angle.cos() * distance,
-            hub.y - angle.sin() * distance,
+        crate::snap_pos_center(
+            painter,
+            Pos2::new(
+                hub.x + angle.cos() * distance,
+                hub.y - angle.sin() * distance,
+            ),
         )
     };
-    let line = Stroke::new(1.4 * scale, color);
+    let line = Stroke::new(crate::snap_stroke(painter, 1.4 * scale), color);
     let mut wedge: Vec<Pos2> = (0..=24)
         .map(|step| at(FROM + (TO - FROM) * step as f32 / 24.0, radius))
         .collect();
@@ -1366,9 +1372,13 @@ pub(crate) fn draw_gauge_icon(painter: &egui::Painter, rect: Rect, color: Color3
     }
     painter.line_segment(
         [hub, at(needle, radius * 1.2)],
-        Stroke::new(1.8 * scale, color),
+        Stroke::new(crate::snap_stroke(painter, 1.8 * scale), color),
     );
-    painter.circle_filled(hub, 1.6 * scale, color);
+    painter.circle_filled(
+        hub,
+        crate::snap_to_pixel(painter, 1.6 * scale).max(1.0),
+        color,
+    );
 }
 
 #[cfg(test)]
