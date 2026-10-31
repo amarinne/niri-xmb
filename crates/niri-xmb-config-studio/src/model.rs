@@ -262,7 +262,7 @@ pub(super) fn parse_signed_value(text: &str) -> Value {
         .map_or_else(|_| Value::String(text.to_string()), |value| json!(value))
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Patch {
     pub(super) set: Map<String, Value>,
     pub(super) remove: Vec<String>,
