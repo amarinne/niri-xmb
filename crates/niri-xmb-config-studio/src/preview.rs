@@ -15,7 +15,7 @@ use niri_xmb::preview::{
 };
 use std::path::Path;
 use std::process::Command;
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -35,11 +35,51 @@ pub(crate) struct PreviewState {
     config_revision: u64,
     config: Option<niri_xmb::config::Config>,
     render_generation: u64,
-    render_rx: Option<Receiver<(u64, Option<PreviewFrame>)>>,
+    render_tx: Sender<PreviewRequest>,
+    render_rx: Receiver<PreviewResult>,
+    render_pending: bool,
+    render_error: Option<String>,
+}
+
+struct PreviewRequest {
+    generation: u64,
+    config: Config,
+    snapshot: niri_xmb::model::Snapshot,
+    selection: Option<PreviewSelection>,
+    input_active: bool,
+    pointer: Option<(f32, f32)>,
+}
+
+struct PreviewResult {
+    generation: u64,
+    frame: Option<PreviewFrame>,
 }
 
 impl PreviewState {
     pub(crate) fn new() -> Self {
+        let (request_tx, request_rx) = mpsc::channel::<PreviewRequest>();
+        let (result_tx, result_rx) = mpsc::channel::<PreviewResult>();
+        thread::spawn(move || {
+            let mut renderer = PopupPreview::new();
+            while let Ok(mut request) = request_rx.recv() {
+                // A colour drag can enqueue several edits before the renderer
+                // finishes. Only the newest request has any value.
+                while let Ok(next) = request_rx.try_recv() {
+                    request = next;
+                }
+                renderer.set_input_active(request.input_active);
+                renderer.set_pointer(request.pointer);
+                let frame = renderer.render(
+                    &request.config,
+                    &request.snapshot,
+                    request.selection.as_ref(),
+                );
+                let _ = result_tx.send(PreviewResult {
+                    generation: request.generation,
+                    frame,
+                });
+            }
+        });
         Self {
             texture: None,
             frame: None,
@@ -52,7 +92,10 @@ impl PreviewState {
             config_revision: u64::MAX,
             config: None,
             render_generation: 0,
-            render_rx: None,
+            render_tx: request_tx,
+            render_rx: result_rx,
+            render_pending: false,
+            render_error: None,
         }
     }
 }
@@ -249,10 +292,9 @@ impl StudioApp {
             snapshot.clone()
         };
         if key != self.preview.key
-            || (self.preview.texture.is_none() && self.preview.render_rx.is_none())
+            || (self.preview.texture.is_none() && !self.preview.render_pending)
         {
             self.preview.key = key;
-            self.invalidate_preview();
             self.request_preview_render(
                 ui.ctx(),
                 &config,
@@ -321,6 +363,14 @@ impl StudioApp {
             );
         }
 
+        if let Some(error) = &self.preview.render_error {
+            ui.label(
+                RichText::new(format!("Preview update failed: {error}"))
+                    .size(9.0)
+                    .color(WARN),
+            );
+        }
+
         if response.clicked()
             && let Some(pos) = response.interact_pointer_pos()
         {
@@ -355,41 +405,39 @@ impl StudioApp {
     ) {
         let generation = self.preview.render_generation.wrapping_add(1);
         self.preview.render_generation = generation;
-        let (tx, rx) = mpsc::channel();
-        self.preview.render_rx = Some(rx);
-        let config = config.clone();
-        let snapshot = snapshot.clone();
-        let selection = selection.cloned();
-        thread::spawn(move || {
-            let mut renderer = PopupPreview::new();
-            renderer.set_input_active(input_active);
-            renderer.set_pointer(pointer);
-            let frame = renderer.render(&config, &snapshot, selection.as_ref());
-            let _ = tx.send((generation, frame));
+        self.preview.render_pending = true;
+        self.preview.render_error = None;
+        let _ = self.preview.render_tx.send(PreviewRequest {
+            generation,
+            config: config.clone(),
+            snapshot: snapshot.clone(),
+            selection: selection.cloned(),
+            input_active,
+            pointer,
         });
         ctx.request_repaint();
     }
 
     fn poll_preview(&mut self, ctx: &egui::Context) {
-        let Some(rx) = self.preview.render_rx.as_ref() else {
-            return;
-        };
         let mut latest = None;
-        while let Ok(result) = rx.try_recv() {
+        while let Ok(result) = self.preview.render_rx.try_recv() {
             latest = Some(result);
         }
-        let Some((generation, frame)) = latest else {
+        let Some(result) = latest else {
+            if self.preview.render_pending {
+                ctx.request_repaint();
+            }
             return;
         };
-        self.preview.render_rx = None;
-        if generation != self.preview.render_generation {
+        if result.generation != self.preview.render_generation {
             return;
         }
-        let Some(frame) = frame else {
-            self.preview.texture = None;
-            self.preview.frame = None;
+        self.preview.render_pending = false;
+        let Some(frame) = result.frame else {
+            self.preview.render_error = Some("renderer returned no frame".to_string());
             return;
         };
+        self.preview.render_error = None;
         let image = ColorImage::from_rgba_premultiplied(
             [frame.width as usize, frame.height as usize],
             &frame.rgba,
@@ -399,15 +447,8 @@ impl StudioApp {
             image,
             TextureOptions::LINEAR,
         ));
-        self.preview.frame = Some(frame);
-    }
-
-    /// Drop the current image while a latest-request-wins render is pending.
-    fn invalidate_preview(&mut self) {
-        self.preview.texture = None;
-        self.preview.frame = None;
-        self.preview.hover = None;
         self.preview.texture_generation = self.preview.texture_generation.wrapping_add(1);
+        self.preview.frame = Some(frame);
     }
 
     fn preview_click(&mut self, target: PreviewTarget, output: Option<String>) {

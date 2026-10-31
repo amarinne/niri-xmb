@@ -62,6 +62,7 @@ fn timing_popup_theme_edits() {
     }
     let mut totals = [0u128; 5];
     let iterations = 20;
+    let mut preview = niri_xmb::preview::PopupPreview::new();
     for index in 0..iterations {
         harness.state_mut().model["style"]["background"] =
             serde_json::json!(format!("#FF{:02X}1122", index));
@@ -81,7 +82,6 @@ fn timing_popup_theme_edits() {
         let snapshot =
             niri_xmb::preview::snapshot_from_json(&app.live.lock().unwrap().snapshot).unwrap();
         let start = Instant::now();
-        let mut preview = niri_xmb::preview::PopupPreview::new();
         let _ = preview.render(&config, &snapshot, None);
         totals[3] += start.elapsed().as_nanos();
         let start = Instant::now();
