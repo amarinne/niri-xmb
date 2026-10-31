@@ -186,7 +186,7 @@ stick = "left"
 deadzone = 0.10
 curve = 3.0
 speed = 3200.0
-max_step = 96.0
+max_step = 96.0           # pointer pixels per frame cap; 0 disables the cap
 invert_x = false
 invert_y = false
 scroll_stick = "right"
@@ -321,6 +321,8 @@ urgent_glow_alpha = 0.8         # glow opacity from 0.0 to 1.0
 urgent_badge_radius = 6.0       # top-right badge-dot radius in logical pixels
 shadow = "#4e000000"           # panel drop shadow
 floating_backing = "#be0c1016" # disc behind floating icons and the drag ghost
+workspace_hover_outline = true # outline the hovered workspace row
+icon_outline = true            # outline the hovered window icon
 
 radius = 12.0       # small elements, e.g. the urgency ring
 panel_radius = 16.0 # the popup panel itself

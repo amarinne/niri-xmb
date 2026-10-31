@@ -86,6 +86,32 @@ fn visible_hit_rect(rect: Rect, canvas: Rect) -> Option<Rect> {
     (visible.width > 0.0 && visible.height > 0.0).then_some(visible)
 }
 
+fn push_insert_zone(
+    zones: &mut Vec<HitZone>,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    output: &OutputModel,
+    index: usize,
+) {
+    if width <= 0.0 || height <= 0.5 {
+        return;
+    }
+    zones.push(HitZone {
+        rect: Rect {
+            x,
+            y,
+            width,
+            height,
+        },
+        target: HitTarget::WorkspaceInsert {
+            output: output.name.clone(),
+            index,
+        },
+    });
+}
+
 /// Panel background: soft drop shadow, vertical gradient body, hairline edge.
 fn draw_panel_chrome(
     pixmap: &mut Pixmap,
@@ -253,6 +279,11 @@ pub enum HitTarget {
     Workspace {
         workspace_id: u64,
     },
+    /// The gap between two workspace rows, or the space above the first row.
+    WorkspaceInsert {
+        output: String,
+        index: usize,
+    },
     Canvas {
         workspace_id: u64,
         rect: Rect,
@@ -271,6 +302,14 @@ pub struct HitZone {
     pub target: HitTarget,
 }
 
+/// A gap between workspace rows where a release inserts a new workspace.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InsertVisual {
+    pub output: String,
+    /// 1-based insertion slot.
+    pub index: usize,
+}
+
 #[derive(Debug, Clone)]
 pub struct DragVisual {
     pub window_id: u64,
@@ -280,6 +319,8 @@ pub struct DragVisual {
     /// Workspace the drop would land on, highlighted while the pointer is
     /// over it.
     pub target_workspace: Option<u64>,
+    /// New-workspace gap under the pointer, drawn as an insertion line.
+    pub insert: Option<InsertVisual>,
     /// The planner rejects a release here; the ghost says so before the
     /// release rather than after.
     pub invalid: bool,
@@ -340,6 +381,8 @@ pub struct Renderer {
     /// parameter through every draw call.
     drag_source: Option<u64>,
     drag_target_workspace: Option<u64>,
+    drag_insert: Option<InsertVisual>,
+    drag_invalid: bool,
     anim: Animator,
     /// Scratch buffers and damage history belong to one Wayland surface.
     ///
@@ -397,6 +440,8 @@ impl Renderer {
             panel_input_active: false,
             drag_source: None,
             drag_target_workspace: None,
+            drag_insert: None,
+            drag_invalid: false,
             anim: Animator::new(),
             surfaces: HashMap::new(),
             blanked: std::collections::HashSet::new(),
@@ -568,7 +613,7 @@ impl Renderer {
             HitTarget::Workspace { workspace_id, .. }
             | HitTarget::Canvas { workspace_id, .. }
             | HitTarget::Window { workspace_id, .. } => Some(*workspace_id),
-            HitTarget::Panel => None,
+            HitTarget::WorkspaceInsert { .. } | HitTarget::Panel => None,
         }
     }
     pub fn panel_input_rect(
@@ -619,7 +664,7 @@ impl Renderer {
                     Some(HoverTarget::Workspace(*workspace_id))
                 }
                 HitTarget::Window { window_id, .. } => Some(HoverTarget::Window(*window_id)),
-                HitTarget::Panel => None,
+                HitTarget::WorkspaceInsert { .. } | HitTarget::Panel => None,
             });
         let changed = self.hovered_surface != Some(surface_id) || self.hovered_target != target;
         self.hovered_surface = Some(surface_id);
@@ -767,6 +812,8 @@ impl Renderer {
         self.render_surface = Some(surface.id);
         self.drag_source = drag.map(|drag| drag.window_id);
         self.drag_target_workspace = drag.and_then(|drag| drag.target_workspace);
+        self.drag_insert = drag.and_then(|drag| drag.insert.clone());
+        self.drag_invalid = drag.is_some_and(|drag| drag.invalid);
         let mut zones = Vec::new();
         let mut damage = None;
 
@@ -1280,6 +1327,8 @@ impl Renderer {
         let focal_y = canvas.y + canvas.height * 0.5;
         let scroll_y = self.anim.column_scroll(&output.name);
         let workspace_step = metrics.workspace_step(output);
+        let content_half = (workspace_step - metrics.workspace_gap.max(0.0)).max(0.0) * 0.5;
+        let mut visible_rows: Vec<(usize, f32)> = Vec::new();
 
         for (index, workspace) in output.workspaces.iter().enumerate() {
             let row_y = focal_y + index as f32 * workspace_step - scroll_y;
@@ -1288,6 +1337,7 @@ impl Renderer {
             {
                 continue;
             }
+            visible_rows.push((index, row_y));
             let emphasis = self.anim.workspace(workspace.id);
             let row = Rect {
                 x: canvas.x,
@@ -1295,7 +1345,7 @@ impl Renderer {
                 width: canvas.width,
                 height: workspace_step,
             };
-            if self.workspace_hovered(workspace.id) {
+            if config.style.workspace_hover_outline && self.workspace_hovered(workspace.id) {
                 self.draw_hover_row(pixmap, clamp_rect(row, canvas), config);
             }
             if self.drag_source.is_some() && self.drag_target_workspace == Some(workspace.id) {
@@ -1332,6 +1382,102 @@ impl Renderer {
                 zones,
             );
         }
+
+        // Gap zones sit between the icon bands and in the empty space above
+        // and below the rows. They are pushed after the row zones so a drop in
+        // a gap inserts a workspace instead of landing on the adjacent row.
+        let canvas_bottom = canvas.y + canvas.height;
+        if let Some(&(first_index, first_y)) = visible_rows.first() {
+            let bottom = first_y - content_half;
+            push_insert_zone(
+                zones,
+                canvas.x,
+                canvas.y,
+                canvas.width,
+                bottom.min(canvas_bottom) - canvas.y,
+                output,
+                first_index + 1,
+            );
+        }
+        for pair in visible_rows.windows(2) {
+            let (index, upper_y) = pair[0];
+            let (_, lower_y) = pair[1];
+            let top = upper_y + content_half;
+            let bottom = lower_y - content_half;
+            push_insert_zone(
+                zones,
+                canvas.x,
+                top.max(canvas.y),
+                canvas.width,
+                bottom.min(canvas_bottom) - top.max(canvas.y),
+                output,
+                index + 2,
+            );
+        }
+        if let Some(&(last_index, last_y)) = visible_rows.last() {
+            let top = last_y + content_half;
+            push_insert_zone(
+                zones,
+                canvas.x,
+                top.max(canvas.y),
+                canvas.width,
+                canvas_bottom - top.max(canvas.y),
+                output,
+                last_index + 2,
+            );
+        }
+        self.draw_insert_indicator(pixmap, output, canvas, config, workspace_step, content_half);
+    }
+
+    /// Draw the line where a new workspace would open between rows.
+    fn draw_insert_indicator(
+        &mut self,
+        pixmap: &mut Pixmap,
+        output: &OutputModel,
+        canvas: Rect,
+        config: &Config,
+        workspace_step: f32,
+        content_half: f32,
+    ) {
+        let Some(insert) = self
+            .drag_insert
+            .as_ref()
+            .filter(|insert| insert.output == output.name)
+        else {
+            return;
+        };
+        if output.workspaces.is_empty() {
+            return;
+        }
+        let index = insert.index.clamp(1, output.workspaces.len());
+        let scroll_y = self.anim.column_scroll(&output.name);
+        let focal_y = canvas.y + canvas.height * 0.5;
+        let y = if index <= 1 {
+            focal_y - scroll_y - content_half - config.style.row_gap.max(0.0) * 0.5
+        } else {
+            focal_y + (index as f32 - 1.5) * workspace_step - scroll_y
+        };
+        if y < canvas.y || y > canvas.y + canvas.height {
+            return;
+        }
+        let mut color = if self.drag_invalid {
+            config.style.urgent.get()
+        } else {
+            config.style.selection_border.get()
+        };
+        color.set_alpha(0.9);
+        let x = canvas.x + 6.0;
+        let width = (canvas.width - 12.0).max(2.0);
+        fill_rounded_rect(
+            pixmap,
+            x,
+            y - 1.0,
+            width,
+            2.0,
+            1.0,
+            color,
+            self.render_scale,
+        );
     }
 
     /// One workspace's windows, laid out rightward from `start_x`.
@@ -1449,7 +1595,7 @@ impl Renderer {
         if window.floating {
             self.draw_floating_backing(pixmap, rect, config, alpha);
         }
-        if self.window_hovered(window.id) {
+        if config.style.icon_outline && self.window_hovered(window.id) {
             self.draw_hover_window(pixmap, rect, config);
         }
         if self.drag_source == Some(window.id) {
@@ -2355,6 +2501,7 @@ mod tests {
             global_x: 800.0,
             global_y: 450.0,
             target_workspace: Some(1),
+            insert: None,
             invalid: false,
         }
     }
@@ -2434,6 +2581,172 @@ mod tests {
         assert!(
             mid > start && mid < start + target + 0.5,
             "mid-slide x {mid} sits between {start} and the new slot"
+        );
+    }
+
+    #[test]
+    fn workspace_gaps_map_to_insertion_targets() {
+        let mut snapshot = row_snapshot(&[1, 2, 3]);
+        let output = snapshot.outputs.get_mut("eDP-1").unwrap();
+        let mut second = output.workspaces[0].clone();
+        second.id = 2;
+        second.index = 2;
+        second.active = false;
+        second.focused = false;
+        second.active_window = Some(21);
+        second.columns = BTreeMap::from([(1, BTreeMap::from([(1, drag_window(21, 2))]))]);
+        output.workspaces.push(second);
+
+        let config = still_config();
+        let surface = popup_surface();
+        let mut renderer = Renderer::new();
+        settle(&mut renderer, &snapshot, &config);
+        renderer
+            .render(&surface, &snapshot, &config, None, None)
+            .expect("popup renders");
+
+        let gap = renderer
+            .hit_zones(surface.id)
+            .iter()
+            .find(|zone| matches!(zone.target, HitTarget::WorkspaceInsert { index: 2, .. }))
+            .expect("the gap between the two rows is a drop target");
+        let (x, y) = (
+            f64::from(gap.rect.x + gap.rect.width * 0.5),
+            f64::from(gap.rect.y + gap.rect.height * 0.5),
+        );
+        assert!(matches!(
+            renderer.hit_test(surface.id, x, y),
+            Some(HitTarget::WorkspaceInsert { output, index: 2 }) if output == "eDP-1"
+        ));
+
+        // The empty space above the first row is the slot above slot 1.
+        let above = renderer
+            .hit_zones(surface.id)
+            .iter()
+            .find(|zone| matches!(zone.target, HitTarget::WorkspaceInsert { index: 1, .. }))
+            .expect("space above the first row is a drop target");
+        assert!(above.rect.y <= gap.rect.y);
+    }
+
+    #[test]
+    fn the_insert_line_is_drawn_for_a_new_workspace_gap() {
+        let snapshot = row_snapshot(&[1, 2, 3]);
+        let surface = popup_surface();
+        let config = still_config();
+        let render_with = |insert: Option<InsertVisual>| {
+            let mut renderer = Renderer::new();
+            settle(&mut renderer, &snapshot, &config);
+            renderer
+                .render(
+                    &surface,
+                    &snapshot,
+                    &config,
+                    Some(&DragVisual {
+                        insert,
+                        ..drag_of(2)
+                    }),
+                    None,
+                )
+                .expect("popup renders")
+                .pixels
+                .to_vec()
+        };
+        assert_ne!(
+            render_with(None),
+            render_with(Some(InsertVisual {
+                output: "eDP-1".into(),
+                index: 1,
+            }))
+        );
+    }
+
+    fn render_with_hover(
+        snapshot: &Snapshot,
+        config: &Config,
+        surface: &SurfaceInfo,
+        hover: Option<(f64, f64)>,
+    ) -> Vec<u8> {
+        let mut renderer = Renderer::new();
+        settle(&mut renderer, snapshot, config);
+        renderer
+            .render(surface, snapshot, config, None, None)
+            .expect("popup renders");
+        if let Some((x, y)) = hover {
+            renderer.update_hover(surface.id, x, y);
+        }
+        renderer
+            .render(surface, snapshot, config, None, None)
+            .expect("popup renders")
+            .pixels
+            .to_vec()
+    }
+
+    fn row_hover_point(renderer: &Renderer) -> (f64, f64) {
+        let row = renderer
+            .hit_zones(9)
+            .iter()
+            .find_map(|zone| match zone.target {
+                HitTarget::Canvas { .. } => Some(zone.rect),
+                _ => None,
+            })
+            .expect("workspace row zone");
+        (
+            f64::from(row.x) + 1.0,
+            f64::from(row.y) + f64::from(row.height) * 0.5,
+        )
+    }
+
+    #[test]
+    fn the_workspace_hover_outline_can_be_disabled() {
+        let snapshot = row_snapshot(&[1, 2, 3]);
+        let surface = popup_surface();
+        let on = still_config();
+        let mut off = on.clone();
+        off.style.workspace_hover_outline = false;
+
+        let mut probe = Renderer::new();
+        settle(&mut probe, &snapshot, &on);
+        probe
+            .render(&surface, &snapshot, &on, None, None)
+            .expect("popup renders");
+        let hover = row_hover_point(&probe);
+
+        let plain = render_with_hover(&snapshot, &on, &surface, None);
+        let outlined = render_with_hover(&snapshot, &on, &surface, Some(hover));
+        let hidden = render_with_hover(&snapshot, &off, &surface, Some(hover));
+        assert_ne!(plain, outlined, "the hover outline changes pixels");
+        assert_eq!(
+            plain, hidden,
+            "disabling the outline must restore the plain render"
+        );
+    }
+
+    #[test]
+    fn the_icon_outline_can_be_disabled() {
+        let snapshot = row_snapshot(&[1, 2, 3]);
+        let surface = popup_surface();
+        let on = still_config();
+        let mut off = on.clone();
+        off.style.icon_outline = false;
+
+        let mut probe = Renderer::new();
+        settle(&mut probe, &snapshot, &on);
+        probe
+            .render(&surface, &snapshot, &on, None, None)
+            .expect("popup renders");
+        let icon = window_rect(&probe, 2);
+        let hover = (
+            f64::from(icon.x + icon.width * 0.5),
+            f64::from(icon.y + icon.height * 0.5),
+        );
+
+        let plain = render_with_hover(&snapshot, &on, &surface, None);
+        let outlined = render_with_hover(&snapshot, &on, &surface, Some(hover));
+        let hidden = render_with_hover(&snapshot, &off, &surface, Some(hover));
+        assert_ne!(plain, outlined, "the icon outline changes pixels");
+        assert_eq!(
+            plain, hidden,
+            "disabling the outline must restore the plain render"
         );
     }
 
