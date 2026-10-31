@@ -1,10 +1,11 @@
 use crate::anim::{Animator, Timing, lerp};
 use crate::config::{
-    AnchorX, AnchorY, BarConfig, Config, Edge, PopupOutputs, PopupPosition, UrgentIndicator,
+    AnchorX, AnchorY, BackgroundMode, BarConfig, Config, Edge, PopupOutputs, PopupPosition,
+    UrgentIndicator,
 };
 use crate::draw::{
-    blit_icon_alpha, fill_circle, fill_gradient_rounded_rect, fill_radial_glow, fill_rect,
-    fill_rounded_rect, stroke_rounded_rect,
+    RoundedFill, RoundedRect, blit_icon_alpha, fill_circle, fill_radial_glow, fill_rect,
+    fill_rounded_fill, fill_rounded_rect, stroke_rounded_rect,
 };
 use crate::icons::IconCache;
 use crate::model::{OutputModel, Snapshot, WindowModel, WindowSlot, WorkspaceModel};
@@ -121,17 +122,51 @@ fn draw_panel_chrome(
         shadow,
         scale,
     );
-    fill_gradient_rounded_rect(
-        pixmap,
-        panel.x,
-        panel.y,
-        panel.width,
-        panel.height,
-        radius,
-        config.style.background.get(),
-        config.style.background_end.get(),
-        scale,
-    );
+    match config.style.background_mode {
+        BackgroundMode::Flat => fill_rounded_fill(
+            pixmap,
+            RoundedRect {
+                x: panel.x,
+                y: panel.y,
+                w: panel.width,
+                h: panel.height,
+                r: radius,
+            },
+            RoundedFill::Flat(config.style.background.get()),
+            scale,
+        ),
+        BackgroundMode::Linear => fill_rounded_fill(
+            pixmap,
+            RoundedRect {
+                x: panel.x,
+                y: panel.y,
+                w: panel.width,
+                h: panel.height,
+                r: radius,
+            },
+            RoundedFill::Linear {
+                start: config.style.background.get(),
+                end: config.style.background_end.get(),
+                angle: config.style.background_angle,
+            },
+            scale,
+        ),
+        BackgroundMode::Radial => fill_rounded_fill(
+            pixmap,
+            RoundedRect {
+                x: panel.x,
+                y: panel.y,
+                w: panel.width,
+                h: panel.height,
+                r: radius,
+            },
+            RoundedFill::Radial {
+                start: config.style.background.get(),
+                end: config.style.background_end.get(),
+            },
+            scale,
+        ),
+    }
     stroke_rounded_rect(
         pixmap,
         panel.x + 0.5,
@@ -1260,6 +1295,9 @@ impl Renderer {
                 width: canvas.width,
                 height: workspace_step,
             };
+            if self.workspace_hovered(workspace.id) {
+                self.draw_hover_row(pixmap, clamp_rect(row, canvas), config);
+            }
             if self.drag_source.is_some() && self.drag_target_workspace == Some(workspace.id) {
                 self.draw_drop_row_highlight(pixmap, clamp_rect(row, canvas), config);
             }
@@ -1411,6 +1449,9 @@ impl Renderer {
         if window.floating {
             self.draw_floating_backing(pixmap, rect, config, alpha);
         }
+        if self.window_hovered(window.id) {
+            self.draw_hover_window(pixmap, rect, config);
+        }
         if self.drag_source == Some(window.id) {
             // The dragged window's slot is where a release would put it. It
             // stays on screen, dimmed and outlined, so the gap reads as "this
@@ -1505,6 +1546,63 @@ impl Renderer {
             y + 0.5,
             w - 1.0,
             h - 1.0,
+            config.style.radius,
+            line,
+            1.0,
+            self.render_scale,
+        );
+    }
+
+    fn draw_hover_row(&mut self, pixmap: &mut Pixmap, row: Rect, config: &Config) {
+        let mut fill = config.style.surface_hover.get();
+        fill.set_alpha(fill.alpha() * 0.16);
+        let mut line = config.style.surface_hover.get();
+        line.set_alpha(line.alpha() * 0.75);
+        let (x, y, w, h) = (row.x + 2.0, row.y + 2.0, row.width - 4.0, row.height - 4.0);
+        fill_rounded_rect(
+            pixmap,
+            x,
+            y,
+            w,
+            h,
+            config.style.radius,
+            fill,
+            self.render_scale,
+        );
+        stroke_rounded_rect(
+            pixmap,
+            x + 0.5,
+            y + 0.5,
+            w - 1.0,
+            h - 1.0,
+            config.style.radius,
+            line,
+            1.0,
+            self.render_scale,
+        );
+    }
+
+    fn draw_hover_window(&mut self, pixmap: &mut Pixmap, rect: Rect, config: &Config) {
+        let mut fill = config.style.surface_hover.get();
+        fill.set_alpha(fill.alpha() * 0.24);
+        fill_rounded_rect(
+            pixmap,
+            rect.x - 3.0,
+            rect.y - 3.0,
+            rect.width + 6.0,
+            rect.height + 6.0,
+            config.style.radius,
+            fill,
+            self.render_scale,
+        );
+        let mut line = config.style.surface_hover.get();
+        line.set_alpha(line.alpha() * 0.9);
+        stroke_rounded_rect(
+            pixmap,
+            rect.x - 3.0,
+            rect.y - 3.0,
+            rect.width + 6.0,
+            rect.height + 6.0,
             config.style.radius,
             line,
             1.0,
@@ -2011,6 +2109,40 @@ mod tests {
         assert_eq!(plain.y, with_labels.y);
         assert_eq!(plain.width, with_labels.width);
         assert_eq!(plain.height, with_labels.height);
+    }
+
+    #[test]
+    fn panel_fill_modes_change_pixels_and_legacy_linear_is_identical() {
+        use crate::config::BackgroundMode;
+
+        let snapshot = row_snapshot(&[]);
+        let surface = popup_surface();
+        let mut legacy = still_config();
+        let mut explicit = legacy.clone();
+        explicit.style.background_mode = BackgroundMode::Linear;
+        explicit.style.background_angle = 180.0;
+        let mut flat = explicit.clone();
+        flat.style.background_mode = BackgroundMode::Flat;
+        let mut radial = explicit.clone();
+        radial.style.background_mode = BackgroundMode::Radial;
+
+        let render = |config: &Config| {
+            let mut renderer = Renderer::new();
+            settle(&mut renderer, &snapshot, config);
+            renderer
+                .render(&surface, &snapshot, config, None, None)
+                .expect("popup renders")
+                .pixels
+                .to_vec()
+        };
+        let legacy_pixels = render(&legacy);
+        let explicit_pixels = render(&explicit);
+        assert_eq!(legacy_pixels, explicit_pixels);
+        assert_ne!(legacy_pixels, render(&flat));
+        assert_ne!(legacy_pixels, render(&radial));
+        legacy.style.background_mode = BackgroundMode::Linear;
+        legacy.style.background_angle = 90.0;
+        assert_ne!(legacy_pixels, render(&legacy));
     }
 
     #[test]

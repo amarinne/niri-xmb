@@ -533,6 +533,43 @@ mod tests {
         }
     }
 
+    fn hover_snapshot() -> Snapshot {
+        let mut snapshot = snapshot();
+        let second = WindowModel {
+            id: 8,
+            workspace_id: 2,
+            app_id: "editor".into(),
+            title: "Editor".into(),
+            focused: false,
+            urgent: false,
+            floating: false,
+            column: Some(0),
+            tile_width: 1280.0,
+            tile_height: 720.0,
+            x: None,
+            y: None,
+        };
+        let mut columns = BTreeMap::new();
+        columns.insert(0, BTreeMap::from([(0, second)]));
+        snapshot
+            .outputs
+            .get_mut("DP-1")
+            .unwrap()
+            .workspaces
+            .push(WorkspaceModel {
+                id: 2,
+                index: 2,
+                name: None,
+                active: false,
+                focused: false,
+                urgent: false,
+                active_window: Some(8),
+                columns,
+                floating: Vec::new(),
+            });
+        snapshot
+    }
+
     #[test]
     fn preview_keeps_workspace_selection_when_window_closed() {
         // The daemon normalizes a closed selected window back to its
@@ -672,6 +709,123 @@ mod tests {
             frame.rgba, expected,
             "preview frame must equal the daemon renderer output"
         );
+    }
+
+    #[test]
+    fn hovered_workspace_and_window_match_daemon_renderer() {
+        use crate::render::Renderer;
+        use crate::surface::{SurfaceInfo, SurfaceKind};
+        use std::collections::HashSet;
+
+        let snapshot = hover_snapshot();
+        let mut config = Config::default();
+        config.animation.enabled = false;
+        let open_outputs: HashSet<String> = snapshot.outputs.keys().cloned().collect();
+        let mut preview = PopupPreview::new();
+        let first = preview
+            .render(&config, &snapshot, None)
+            .expect("preview renders");
+
+        for expected in [
+            PreviewTarget::Workspace { workspace_id: 2 },
+            PreviewTarget::Window {
+                workspace_id: 2,
+                window_id: 8,
+            },
+        ] {
+            let zone = first
+                .zones
+                .iter()
+                .find(|zone| zone.target == expected)
+                .expect("hover target zone");
+            let pointer = (zone.x + zone.width * 0.5, zone.y + zone.height * 0.5);
+            preview.set_pointer(Some(pointer));
+            let hovered = preview
+                .render(&config, &snapshot, None)
+                .expect("hovered preview renders");
+
+            let mut renderer = Renderer::new();
+            for _ in 0..3 {
+                renderer.update_animations(&snapshot, &config, None, &open_outputs);
+            }
+            let surface = SurfaceInfo {
+                id: 7,
+                kind: SurfaceKind::Popup,
+                output: "DP-1".into(),
+                global_x: 0.0,
+                global_y: 0.0,
+                width: 2560,
+                height: 1440,
+                configured: true,
+                frame_ready: true,
+                needs_full_redraw: false,
+                scale_factor: 1,
+            };
+            renderer
+                .render(&surface, &snapshot, &config, None, None)
+                .expect("reference render");
+            let reference_zone = renderer
+                .hit_zones(7)
+                .iter()
+                .find(|zone| match (&zone.target, &expected) {
+                    (
+                        crate::render::HitTarget::Workspace { workspace_id },
+                        PreviewTarget::Workspace {
+                            workspace_id: expected,
+                        },
+                    ) => workspace_id == expected,
+                    (
+                        crate::render::HitTarget::Window {
+                            workspace_id,
+                            window_id,
+                            ..
+                        },
+                        PreviewTarget::Window {
+                            workspace_id: expected_workspace,
+                            window_id: expected_window,
+                        },
+                    ) => workspace_id == expected_workspace && window_id == expected_window,
+                    _ => false,
+                })
+                .expect("reference hover zone")
+                .rect;
+            renderer.update_hover(
+                7,
+                f64::from(reference_zone.x + reference_zone.width * 0.5),
+                f64::from(reference_zone.y + reference_zone.height * 0.5),
+            );
+            for _ in 0..3 {
+                renderer.update_animations(&snapshot, &config, None, &open_outputs);
+            }
+            let rendered = renderer
+                .render(&surface, &snapshot, &config, None, None)
+                .expect("reference hovered render");
+            let pixels = rendered.pixels.to_vec();
+            let zones = renderer.hit_zones(7).to_vec();
+            let panel = zones
+                .iter()
+                .find(|zone| matches!(zone.target, crate::render::HitTarget::Panel))
+                .unwrap()
+                .rect;
+            let padding = (config.style.shadow_spread + config.style.shadow_offset.abs() + 4.0)
+                .clamp(0.0, 64.0);
+            let x0 = (panel.x - padding).floor().clamp(0.0, 2560.0);
+            let y0 = (panel.y - padding).floor().clamp(0.0, 1440.0);
+            let x1 = (panel.x + panel.width + padding).ceil().clamp(0.0, 2560.0);
+            let y1 = (panel.y + panel.height + padding).ceil().clamp(0.0, 1440.0);
+            let width = (x1 - x0).max(1.0) as u32;
+            let height = (y1 - y0).max(1.0) as u32;
+            let stride = 2560usize * 4;
+            let mut expected_pixels = Vec::with_capacity(width as usize * height as usize * 4);
+            for row in 0..height {
+                let start = (y0 as usize + row as usize) * stride + x0 as usize * 4;
+                expected_pixels.extend_from_slice(&pixels[start..start + width as usize * 4]);
+            }
+            assert_eq!(hovered.width, width);
+            assert_eq!(hovered.height, height);
+            assert_eq!(hovered.rgba, expected_pixels);
+            assert_ne!(hovered.rgba, first.rgba, "hovering must be visible");
+        }
     }
 
     #[test]

@@ -15,6 +15,8 @@
 //! keys and open the Changes popover), and
 //! `SHOT_NIRI_XMB` (daemon binary that loads the config; default: the
 //! installed one, which may predate the validator under test).
+//! Set `SHOT_HOVER=workspace` to seed a deterministic snapshot and render a
+//! hovered workspace in the popup preview.
 //! It never starts a window, so a running studio is left alone.
 
 use super::pods::copy_pointer_response_to_scroll;
@@ -62,6 +64,7 @@ fn timing_popup_theme_edits() {
     }
     let mut totals = [0u128; 5];
     let iterations = 20;
+    let mut preview = niri_xmb::preview::PopupPreview::new();
     for index in 0..iterations {
         harness.state_mut().model["style"]["background"] =
             serde_json::json!(format!("#FF{:02X}1122", index));
@@ -81,7 +84,6 @@ fn timing_popup_theme_edits() {
         let snapshot =
             niri_xmb::preview::snapshot_from_json(&app.live.lock().unwrap().snapshot).unwrap();
         let start = Instant::now();
-        let mut preview = niri_xmb::preview::PopupPreview::new();
         let _ = preview.render(&config, &snapshot, None);
         totals[3] += start.elapsed().as_nanos();
         let start = Instant::now();
@@ -148,6 +150,19 @@ fn render_studio_png() {
     };
     if std::env::var_os("SHOT_SEL").is_none() {
         app.selected = app.template.default_control();
+    }
+    if std::env::var_os("SHOT_HOVER").is_some() {
+        app.live.lock().unwrap().snapshot = serde_json::json!({
+            "generation": 1,
+            "focused_window": 7,
+            "outputs": [{"name":"DP-1","width":1920,"height":1080,
+                "workspaces":[
+                    {"id":1,"index":1,"active":true,"focused":true,"active_window":7,
+                     "windows":[{"id":7,"workspace_id":1,"app_id":"kitty","title":"Terminal","focused":true,"column":0,"row":0}]},
+                    {"id":2,"index":2,"active":false,"focused":false,"active_window":8,
+                     "windows":[{"id":8,"workspace_id":2,"app_id":"editor","title":"Editor","column":0,"row":0}]}
+                ]}]
+        });
     }
     if let Ok(selected) = std::env::var("SHOT_SEL") {
         app.selected = Box::leak(selected.into_boxed_str());

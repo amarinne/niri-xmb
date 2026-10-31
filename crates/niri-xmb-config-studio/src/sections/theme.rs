@@ -12,8 +12,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 const PANEL_COLORS: &[(&str, &str)] = &[
-    ("style.background", "Background"),
-    ("style.background_end", "Background end"),
     ("style.border", "Border"),
     ("style.shadow", "Shadow"),
     ("style.floating_backing", "Floating backing"),
@@ -77,8 +75,20 @@ impl StudioApp {
             self.theme_selector(ui);
         });
         section_card(ui, "Panel", |ui| {
+            self.background_mode_field(ui);
+            self.color_field(ui, "style.background", "Background");
+            let mode = get_path(&self.model, "style.background_mode")
+                .and_then(Value::as_str)
+                .unwrap_or("linear");
+            let (show_end, show_angle) = background_fields_visible(mode);
+            if show_end {
+                self.color_field(ui, "style.background_end", "Background end");
+            }
             self.style_colors(ui, PANEL_COLORS);
             self.style_numbers(ui, PANEL_NUMBERS);
+            if show_angle {
+                self.slider_f32_field(ui, "style.background_angle", "Angle", 0.0, 360.0, 1.0, "°");
+            }
         });
         section_card(ui, "Items / Selection", |ui| {
             self.style_colors(ui, ITEM_COLORS);
@@ -134,6 +144,41 @@ impl StudioApp {
         two_columns(ui, wide, fields, |ui, &(path, label, min, max)| {
             self.u64_field(ui, path, label, min, max)
         });
+    }
+
+    fn background_mode_field(&mut self, ui: &mut Ui) {
+        let mut mode = get_path(&self.model, "style.background_mode")
+            .and_then(Value::as_str)
+            .unwrap_or("linear")
+            .to_string();
+        let old = mode.clone();
+        let changed = field_row_path(ui, Some("style.background_mode"), "Panel fill", |ui| {
+            let mut changed = false;
+            ComboBox::from_id_salt("style.background_mode")
+                .width(input_width(ui).clamp(90.0, 280.0))
+                .selected_text(fill_mode_label(&mode))
+                .show_ui(ui, |ui| {
+                    for option in ["flat", "linear", "radial"] {
+                        changed |= ui
+                            .selectable_value(
+                                &mut mode,
+                                option.to_string(),
+                                fill_mode_label(option),
+                            )
+                            .changed();
+                    }
+                });
+            changed
+        });
+        if changed || mode != old {
+            set_json_path(
+                &mut self.model,
+                "style.background_mode",
+                Value::String(mode),
+            );
+        }
+        self.show_theme_override(ui, "style.background_mode");
+        self.show_field_error(ui, "style.background_mode");
     }
 
     /// Theme picker: a dropdown of the theme files beside the config when
@@ -220,6 +265,18 @@ impl StudioApp {
             );
         });
     }
+}
+
+fn fill_mode_label(mode: &str) -> &'static str {
+    match mode {
+        "flat" => "Flat",
+        "radial" => "Radial",
+        _ => "Linear",
+    }
+}
+
+fn background_fields_visible(mode: &str) -> (bool, bool) {
+    (mode != "flat", mode == "linear")
 }
 
 /// Directory containing the config file, with `~` expanded.
@@ -371,6 +428,13 @@ mod tests {
             fs::remove_file(&seed_path).ok();
         }
         fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn background_mode_controls_studio_field_visibility() {
+        assert_eq!(background_fields_visible("flat"), (false, false));
+        assert_eq!(background_fields_visible("linear"), (true, true));
+        assert_eq!(background_fields_visible("radial"), (true, false));
     }
 
     #[test]
