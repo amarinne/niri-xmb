@@ -3,7 +3,7 @@
   "locale": "en",
   "messages": {
     "animation.emphasis_ms": {
-      "description": "Hover/selection emphasis duration; the slider is centered on a snappy 50–200 ms range and typed values use daemon limits.",
+      "description": "Hover and selection emphasis duration, in milliseconds.",
       "label": "Selection emphasis"
     },
     "animation.enabled": {
@@ -11,15 +11,15 @@
       "label": "Enabled"
     },
     "animation.open_scale": {
-      "description": "Scale the popup starts from when opening, as a fraction of full size. 0.94 starts at 94%; 1.0 disables the zoom.",
+      "description": "Scale the popup starts from when opening, shown in x. 0.94 starts at 94%; 1 disables the zoom.",
       "label": "Open scale"
     },
     "animation.panel_ms": {
-      "description": "Panel open/close duration; the slider is centered on a snappy 50–200 ms range and typed values use daemon limits.",
+      "description": "Panel open and close duration, in milliseconds.",
       "label": "Panel transition"
     },
     "animation.scroll_ms": {
-      "description": "Popup scroll duration; the slider is centered on a snappy 50–200 ms range and typed values use daemon limits.",
+      "description": "Popup scroll duration, in milliseconds.",
       "label": "Canvas scroll"
     },
     "bars.*.align": {
@@ -56,7 +56,7 @@
     },
     "bars.*.scroll_repeat_ms": {
       "description": "Minimum milliseconds between wheel-triggered workspace switches. Higher stops one scroll flick skipping several workspaces.",
-      "label": "Wheel repeat ms"
+      "label": "Wheel repeat"
     },
     "bars.*.scroll_reverse": {
       "description": "Reverse the wheel direction for workspace switching.",
@@ -179,11 +179,11 @@
       "label": "Hold buttons"
     },
     "gamepad.navi.pointer.accel.boost_cap": {
-      "description": "Pointer speed multiplier at full RT accel. 2.5× means 250% of baseline speed; between 1 and 100. The slider covers 1–10; type a larger value.",
+      "description": "Pointer speed multiplier at full gas. 1 keeps baseline speed; values above 1 speed the pointer up. Range 1–100, shown in x.",
       "label": "Full accel"
     },
     "gamepad.navi.pointer.accel.decel_floor": {
-      "description": "Pointer speed multiplier at full LT decel. 0.30× means 30% of baseline speed; between 0 and 1. 0 is a full stop: the decel input slows the cursor along the curve (toward 0.01×) and stops it completely at full pull.",
+      "description": "Pointer speed multiplier at full brake. 0 stops the pointer; 1 keeps baseline speed. Range 0–1, shown in x.",
       "label": "Full decel"
     },
     "gamepad.navi.pointer.accel.enabled": {
@@ -203,7 +203,7 @@
       "label": "Curve"
     },
     "gamepad.navi.pointer.deadzone": {
-      "description": "Stick tilt below this fraction (0–1) is ignored, so a resting or drifting stick does not move the pointer. Higher needs a bigger push to start.",
+      "description": "Stick tilt below this percentage is ignored, so a resting or drifting stick does not move the pointer. Higher needs a bigger push to start.",
       "label": "Deadzone"
     },
     "gamepad.navi.pointer.decel_axis": {
@@ -227,11 +227,11 @@
       "label": "Max step"
     },
     "gamepad.navi.pointer.scroll_accel.boost_cap": {
-      "description": "Scroll speed multiplier at full RT accel. 3.0× means 300% of baseline speed; between 1 and 100. The slider covers 1–10; type a larger value.",
+      "description": "Scroll speed multiplier at full gas. 1 keeps baseline speed; values above 1 speed scrolling up. Range 1–100, shown in x.",
       "label": "Full accel"
     },
     "gamepad.navi.pointer.scroll_accel.decel_floor": {
-      "description": "Scroll speed multiplier at full LT decel. 0.35× means 35% of baseline speed; between 0 and 1. 0 is a full stop: the decel input slows scrolling along the curve (toward 0.01×) and stops it completely at full pull.",
+      "description": "Scroll speed multiplier at full brake. 0 stops scrolling; 1 keeps baseline speed. Range 0–1, shown in x.",
       "label": "Full decel"
     },
     "gamepad.navi.pointer.scroll_accel.enabled": {
@@ -247,7 +247,7 @@
       "label": "Curve"
     },
     "gamepad.navi.pointer.scroll_deadzone": {
-      "description": "Stick tilt below this fraction (0–1) is ignored for scrolling, so a resting stick does not scroll. Higher needs a bigger push to start.",
+      "description": "Stick tilt below this percentage is ignored for scrolling, so a resting stick does not scroll. Higher needs a bigger push to start.",
       "label": "Scroll deadzone"
     },
     "gamepad.navi.pointer.scroll_enabled": {
@@ -279,7 +279,7 @@
       "label": "Shape curve"
     },
     "gamepad.navi.pointer.scroll_trigger_deadzone": {
-      "description": "Initial analog-trigger travel ignored before LT/RT scroll-speed modulation starts, as a fraction (0–1) of full pull. Scroll's own; Sync copies the pointer's.",
+      "description": "Initial analog-trigger travel ignored before LT/RT scroll-speed modulation starts, as a percentage of full pull. Scroll's own; Sync copies the pointer's.",
       "label": "Pull deadzone"
     },
     "gamepad.navi.pointer.scroll_trigger_full_pull": {
@@ -307,7 +307,7 @@
       "label": "Shape curve"
     },
     "gamepad.navi.pointer.trigger_deadzone": {
-      "description": "Initial analog-trigger travel ignored before LT/RT speed modulation starts, as a fraction (0–1) of full pull.",
+      "description": "Initial analog-trigger travel ignored before LT/RT speed modulation starts, as a percentage of full pull.",
       "label": "Pull deadzone"
     },
     "gamepad.navi.pointer.trigger_full_pull": {
@@ -315,7 +315,7 @@
       "label": "Pull cap"
     },
     "gamepad.navi.pointer.trigger_threshold": {
-      "description": "Analog axis pull (0–1) at which a layer hold_axes entry counts as held.",
+      "description": "Analog axis pull, in percent, at which a layer hold_axes entry counts as held.",
       "label": "Layer threshold"
     },
     "gamepad.open_combo": {
@@ -327,15 +327,15 @@
       "label": "Preset"
     },
     "peek.arm_grace_ms": {
-      "description": "How long peek stays click-through after appearing; the slider keeps the common 50–200 ms range easy to reach.",
+      "description": "How long peek stays click-through after appearing, in milliseconds.",
       "label": "Arm grace"
     },
     "peek.demote_ms": {
-      "description": "How long peek lingers after the pointer leaves it; a short 50–200 ms delay keeps pointer promotion responsive.",
+      "description": "How long peek lingers after the pointer leaves it, in milliseconds.",
       "label": "Demote linger"
     },
     "peek.duration_ms": {
-      "description": "How long peek lingers after the last focus change; the slider is tuned for a snappy 50–200 ms setup and typed values use daemon limits.",
+      "description": "How long peek lingers after the last focus change, in milliseconds.",
       "label": "Peek linger"
     },
     "peek.enabled": {
@@ -367,7 +367,7 @@
       "label": "Fixed Y"
     },
     "popup.follow_delay_ms": {
-      "description": "Delay before a follow_active surface moves to the newly active output; the slider is tuned for 50–200 ms and typed values use daemon limits.",
+      "description": "Delay in milliseconds before a follow_active surface moves to the newly active output.",
       "label": "Follow delay"
     },
     "popup.height": {
@@ -395,7 +395,7 @@
       "label": "Y"
     },
     "popup.position": {
-      "description": "Where the popup appears: at the cursor, at fixed coordinates, centred, or anchored to an edge placement.",
+      "description": "Where the popup appears: at the cursor, at fixed coordinates, centered, or anchored to an edge placement.",
       "label": "Position"
     },
     "popup.show_labels": {
@@ -415,11 +415,11 @@
       "label": "Panel width"
     },
     "style.accent": {
-      "description": "Accent colour for selection and active indicators.",
+      "description": "Accent color for selection and active indicators.",
       "label": "Accent"
     },
     "style.background": {
-      "description": "Popup background colour (hex, e.g. #101216).",
+      "description": "Popup background color (hex, e.g. #101216).",
       "label": "Background"
     },
     "style.background_angle": {
@@ -427,7 +427,7 @@
       "label": "Angle"
     },
     "style.background_end": {
-      "description": "Second colour of the popup background gradient.",
+      "description": "Second color of the popup background gradient.",
       "label": "Background end"
     },
     "style.background_mode": {
@@ -435,11 +435,11 @@
       "label": "Panel fill"
     },
     "style.border": {
-      "description": "Panel and tile border colour.",
+      "description": "Panel and tile border color.",
       "label": "Border"
     },
     "style.border_soft": {
-      "description": "Subtler border colour used inside tiles.",
+      "description": "Subtler border color used inside tiles.",
       "label": "Soft border"
     },
     "style.border_width": {
@@ -455,7 +455,7 @@
       "label": "Column gap"
     },
     "style.dim_alpha": {
-      "description": "Opacity (0–1) of the dimmed backdrop behind the popup. 0 is transparent, 1 is solid.",
+      "description": "Opacity of the dimmed backdrop behind the popup, in percent. 0 is transparent, 100 is solid.",
       "label": "Dim alpha"
     },
     "style.empty_dot_radius": {
@@ -463,7 +463,7 @@
       "label": "Empty dot"
     },
     "style.floating_backing": {
-      "description": "Backing colour behind floating windows in the popup.",
+      "description": "Backing color behind floating windows in the popup.",
       "label": "Floating backing"
     },
     "style.gap": {
@@ -483,7 +483,7 @@
       "label": "Label size"
     },
     "style.muted": {
-      "description": "Secondary, de-emphasised text colour.",
+      "description": "Secondary, de-emphasized text color.",
       "label": "Muted"
     },
     "style.panel_padding": {
@@ -503,11 +503,11 @@
       "label": "Row gap"
     },
     "style.selection_border": {
-      "description": "Border colour of the selected tile.",
+      "description": "Border color of the selected tile.",
       "label": "Selection"
     },
     "style.shadow": {
-      "description": "Popup drop-shadow colour, usually with alpha.",
+      "description": "Popup drop-shadow color, usually with alpha.",
       "label": "Shadow"
     },
     "style.shadow_offset": {
@@ -523,15 +523,15 @@
       "label": "Stack gap"
     },
     "style.surface": {
-      "description": "Workspace and window tile background colour.",
+      "description": "Workspace and window tile background color.",
       "label": "Surface"
     },
     "style.surface_hover": {
-      "description": "Tile background colour under the pointer.",
+      "description": "Tile background color under the pointer.",
       "label": "Surface hover"
     },
     "style.text": {
-      "description": "Primary label text colour.",
+      "description": "Primary label text color.",
       "label": "Text"
     },
     "style.title_font_size": {
@@ -547,7 +547,7 @@
       "label": "Urgent badge"
     },
     "style.urgent_glow_alpha": {
-      "description": "Urgent glow opacity (0–1).",
+      "description": "Urgent glow opacity in percent.",
       "label": "Urgent alpha"
     },
     "style.urgent_glow_spread": {
@@ -650,12 +650,8 @@
       "description": "Reset the simulated trigger pedals to rest.",
       "label": "Reset"
     },
-    "ui.action.save": {
-      "description": "Validate and write the config file. Does not restart the daemon.",
-      "label": "Save"
-    },
     "ui.action.save_restart": {
-      "description": "Save, then restart the daemon so the new config takes effect.",
+      "description": "Validate and write the config file, then restart the daemon so it takes effect.",
       "label": "Save & Restart"
     },
     "ui.app.config": {
@@ -687,7 +683,7 @@
       "label": "Bars"
     },
     "ui.card.behavior": {
-      "description": "Popup input, closing, and drag-and-drop behaviour.",
+      "description": "Popup input, closing, and drag-and-drop behavior.",
       "label": "Behavior"
     },
     "ui.card.bindings": {
@@ -695,7 +691,7 @@
       "label": "Bindings"
     },
     "ui.card.colors": {
-      "description": "Style colours as hex values. The square shows the parsed colour.",
+      "description": "Style colors as hex values. The square shows the parsed color.",
       "label": "Colors"
     },
     "ui.card.controller_map": {
@@ -787,7 +783,7 @@
       "label": "Snappy"
     },
     "ui.preset.soft_start": {
-      "description": "Trigger preset: gentle response early, catching up later. Two points at 35%→10% and 65%→40%.",
+      "description": "Trigger preset: gentle response early, catching up later. Two points at 35% to 10% and 65% to 40%.",
       "label": "Soft start"
     },
     "ui.section.controller": {
@@ -795,7 +791,7 @@
       "label": "Controller"
     },
     "ui.section.popup": {
-      "description": "XMB popup panel, behaviour, peek, animation, theme, colours, and bars.",
+      "description": "XMB popup panel, behavior, peek, animation, theme, colors, and bars.",
       "label": "Popup"
     },
     "ui.section.preview": {

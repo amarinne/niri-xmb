@@ -74,10 +74,10 @@ Windows, bars, and docks outside those regions must receive normal pointer input
 Dock magnification and drag operations must work while the popup is open.
 
 `close_on_external_focus_change` controls external focus handling.
-Manual mode always captures and closes on an outside click. The legacy
-`close_on_outside_click` setting is deprecated and ignored. `replay_outside_click`
-independently controls whether the daemon replays that click after dismissal.
-Click replay cannot reproduce hover or drag motion.
+`close_on_outside_click` controls whether an outside click on the manual popup
+closes it. `replay_outside_click` independently controls whether the daemon
+replays that click after dismissal. Click replay cannot reproduce hover or
+drag motion.
 
 An outside press does not close while a press begun inside the panel is active.
 The release resolves the click or drag first; a completed drag follows the
@@ -308,8 +308,7 @@ The fixed focal icon, scale, and opacity must indicate selection.
 Panel fill uses `style.background_mode`: `flat` paints `style.background`,
 `linear` blends to `style.background_end` using `style.background_angle` in CSS
 convention (`180` is top to bottom and `90` is left to right), and `radial`
-blends from the centre to the edge without an angle. The default is `linear`
-with angle `180`, so existing configurations keep their current appearance.
+blends from the centre to the edge without an angle. The default is `radial`.
 
 When `popup.show_titles` is true, a vertical stack must show titles on the right.
 Each title must fit inside the canvas.

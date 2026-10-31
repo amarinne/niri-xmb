@@ -15,13 +15,35 @@ const MAX_COMPACT_SIZE_PX: u32 = 512;
 pub const MAX_BAR_THICKNESS_PX: u32 = MAX_COMPACT_SIZE_PX;
 /// Longest timeout, in milliseconds, accepted for delays and animations.
 pub const MAX_DURATION_MS: u64 = 60_000;
+/// Longest wheel-switch repeat interval accepted for a bar.
+pub const MAX_BAR_SCROLL_REPEAT_MS: u64 = 5_000;
+
+/// Pointer and scroll tuning bounds shared with the config studio sliders.
+pub const POINTER_CURVE_MIN: f32 = 0.05;
+pub const POINTER_CURVE_MAX: f32 = 5.0;
+pub const POINTER_SPEED_MAX: f32 = 8000.0;
+pub const POINTER_MAX_STEP_MAX: f32 = 512.0;
+pub const SCROLL_SPEED_MAX: f32 = 1000.0;
+/// Smallest and largest multiplier at full decel.
+pub const ACCEL_DECEL_MIN: f32 = 0.0;
+pub const ACCEL_DECEL_MAX: f32 = 1.0;
+/// Smallest and largest multiplier at full accel.
+pub const ACCEL_BOOST_MIN: f32 = 1.0;
+pub const ACCEL_BOOST_MAX: f32 = 100.0;
+pub const ACCEL_SMOOTHING_MAX: f32 = 500.0;
+/// Largest analog pull accepted for a layer hold threshold.
+pub const TRIGGER_THRESHOLD_MAX: f32 = 1.0;
+
+/// Largest logical-pixel style length accepted by the daemon.
+pub const STYLE_LENGTH_MAX: f32 = 2048.0;
+/// Largest style font size in logical pixels.
+pub const STYLE_FONT_SIZE_MAX: f32 = MAX_COMPACT_SIZE_PX as f32;
+/// Largest style icon size in logical pixels.
+pub const STYLE_ICON_SIZE_MAX: u32 = 1024;
 
 const MAX_LOGICAL_DIMENSION: f32 = MAX_LOGICAL_DIMENSION_PX as f32;
 const MAX_OFFSET: f32 = MAX_LOGICAL_DIMENSION;
 const MAX_ANIMATION_MS: f32 = MAX_DURATION_MS as f32;
-const MAX_STYLE_LENGTH: f32 = 2048.0;
-const MAX_FONT_SIZE: f32 = MAX_COMPACT_SIZE_PX as f32;
-const MAX_ICON_SIZE: u32 = 1024;
 
 /// Valid ranges for a [`ConfigLength`] field. The studio uses this same
 /// schema so its unit controls cannot drift from daemon validation.
@@ -260,7 +282,7 @@ impl Config {
                     &format!("bars[{index}].scroll_repeat_ms"),
                     bar.scroll_repeat_ms,
                     0,
-                    5_000,
+                    MAX_BAR_SCROLL_REPEAT_MS,
                 ),
             );
         }
@@ -746,19 +768,19 @@ pub struct PopupConfig {
 impl Default for PopupConfig {
     fn default() -> Self {
         Self {
-            outputs: PopupOutputs::Focused,
-            surface_mode: PopupSurfaceMode::FollowActive,
-            follow_delay_ms: 180,
-            position: PopupPosition::Cursor,
-            width: ConfigLength::pixels(920.0),
-            height: ConfigLength::pixels(250.0),
-            fixed_x: ConfigLength::pixels(80.0),
+            outputs: PopupOutputs::Combined,
+            surface_mode: PopupSurfaceMode::Mirror,
+            follow_delay_ms: 250,
+            position: PopupPosition::Anchored,
+            width: ConfigLength::Percent(30.0),
+            height: ConfigLength::pixels(370.0),
+            fixed_x: ConfigLength::pixels(96.0),
             fixed_y: ConfigLength::pixels(80.0),
             placements: Vec::new(),
-            canvas_width: ConfigLength::pixels(300.0),
-            canvas_height: ConfigLength::pixels(190.0),
+            canvas_width: ConfigLength::Percent(25.0),
+            canvas_height: ConfigLength::Percent(17.0),
             show_labels: false,
-            show_titles: false,
+            show_titles: true,
         }
     }
 }
@@ -839,8 +861,8 @@ impl Default for PopupPlacement {
 pub enum UrgentIndicator {
     None,
     Ring,
-    #[default]
     Glow,
+    #[default]
     Badge,
 }
 
@@ -848,8 +870,8 @@ pub enum UrgentIndicator {
 #[serde(rename_all = "snake_case")]
 pub enum BackgroundMode {
     Flat,
-    #[default]
     Linear,
+    #[default]
     Radial,
 }
 
@@ -938,7 +960,7 @@ impl Default for StyleConfig {
         Self {
             background: StyleColor::parse("#f21b2530").expect("built-in colour"),
             background_end: StyleColor::parse("#f20d1117").expect("built-in colour"),
-            background_mode: BackgroundMode::Linear,
+            background_mode: BackgroundMode::Radial,
             background_angle: 180.0,
             surface: StyleColor::parse("#661d2022").expect("built-in colour"),
             surface_hover: StyleColor::parse("#266ed2ff").expect("built-in colour"),
@@ -949,32 +971,32 @@ impl Default for StyleConfig {
             text: StyleColor::parse("#ffe1e2e5").expect("built-in colour"),
             muted: StyleColor::parse("#ffc0c7cd").expect("built-in colour"),
             urgent: StyleColor::parse("#ffffb4ab").expect("built-in colour"),
-            urgent_indicator: UrgentIndicator::Glow,
+            urgent_indicator: UrgentIndicator::Badge,
             show_urgent_ring: None,
-            urgent_ring_width: 1.25,
-            urgent_ring_padding: 2.0,
-            urgent_glow_spread: 6.0,
-            urgent_glow_alpha: 0.18,
-            urgent_badge_radius: 3.5,
+            urgent_ring_width: 1.5,
+            urgent_ring_padding: 4.0,
+            urgent_glow_spread: 8.0,
+            urgent_glow_alpha: 0.8,
+            urgent_badge_radius: 6.0,
             shadow: StyleColor::parse("#4e000000").expect("built-in colour"),
             floating_backing: StyleColor::parse("#be0c1016").expect("built-in colour"),
-            radius: 14.0,
-            panel_radius: 20.0,
-            border_width: 1.0,
-            icon_size: 28,
+            radius: 12.0,
+            panel_radius: 16.0,
+            border_width: 1.5,
+            icon_size: 32,
             icon_size_focused: 40,
-            dim_alpha: 0.45,
-            gap: 8.0,
-            panel_padding: 14.0,
+            dim_alpha: 0.5,
+            gap: 10.0,
+            panel_padding: 6.0,
             canvas_gap: 12.0,
             column_gap: 10.0,
-            stack_gap: 6.0,
-            row_gap: 16.0,
-            shadow_offset: 6.0,
+            stack_gap: 15.0,
+            row_gap: 15.0,
+            shadow_offset: 0.0,
             shadow_spread: 4.0,
-            empty_dot_radius: 3.0,
-            label_font_size: 11.0,
-            title_font_size: 10.0,
+            empty_dot_radius: 1.0,
+            label_font_size: 12.0,
+            title_font_size: 12.0,
         }
     }
 }
@@ -1008,15 +1030,15 @@ impl StyleConfig {
         ] {
             collect(
                 &mut errors,
-                validate_range(field, value, 0.0, MAX_STYLE_LENGTH),
+                validate_range(field, value, 0.0, STYLE_LENGTH_MAX),
             );
         }
         for result in [
             validate_range(
                 "style.shadow_offset",
                 self.shadow_offset,
-                -MAX_STYLE_LENGTH,
-                MAX_STYLE_LENGTH,
+                -STYLE_LENGTH_MAX,
+                STYLE_LENGTH_MAX,
             ),
             validate_range("style.dim_alpha", self.dim_alpha, 0.0, 1.0),
             validate_range("style.urgent_glow_alpha", self.urgent_glow_alpha, 0.0, 1.0),
@@ -1025,20 +1047,20 @@ impl StyleConfig {
                 "style.label_font_size",
                 self.label_font_size,
                 1.0,
-                MAX_FONT_SIZE,
+                STYLE_FONT_SIZE_MAX,
             ),
             validate_range(
                 "style.title_font_size",
                 self.title_font_size,
                 1.0,
-                MAX_FONT_SIZE,
+                STYLE_FONT_SIZE_MAX,
             ),
-            validate_range("style.icon_size", self.icon_size, 1, MAX_ICON_SIZE),
+            validate_range("style.icon_size", self.icon_size, 1, STYLE_ICON_SIZE_MAX),
             validate_range(
                 "style.icon_size_focused",
                 self.icon_size_focused,
                 1,
-                MAX_ICON_SIZE,
+                STYLE_ICON_SIZE_MAX,
             ),
         ] {
             collect(&mut errors, result);
@@ -1067,10 +1089,10 @@ impl Default for AnimationConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            panel_ms: 140.0,
-            emphasis_ms: 180.0,
-            scroll_ms: 165.0,
-            open_scale: 0.94,
+            panel_ms: 100.0,
+            emphasis_ms: 30.0,
+            scroll_ms: 110.0,
+            open_scale: 0.55,
         }
     }
 }
@@ -1095,8 +1117,7 @@ pub struct PeekConfig {
     /// keybinds that raised the overlay keep working while the pointer rests on
     /// it.
     ///
-    /// Off by default: it trades a click-through panel for a grabbable one, and
-    /// that is a change of character rather than a refinement.
+    /// On by default: a click on the overlay promotes it in place.
     pub pointer_promote: bool,
     /// Allow moving an armed peek from its border. Off keeps peek passive.
     pub move_popup: bool,
@@ -1115,12 +1136,12 @@ pub struct PeekConfig {
 impl Default for PeekConfig {
     fn default() -> Self {
         Self {
-            enabled: false,
-            duration_ms: 1200,
-            pointer_promote: false,
-            move_popup: false,
-            arm_grace_ms: 150,
-            demote_ms: 400,
+            enabled: true,
+            duration_ms: 2000,
+            pointer_promote: true,
+            move_popup: true,
+            arm_grace_ms: 500,
+            demote_ms: 1500,
         }
     }
 }
@@ -1166,20 +1187,20 @@ pub struct BehaviorConfig {
 impl Default for BehaviorConfig {
     fn default() -> Self {
         Self {
-            navigation: NavigationMode::Deferred,
-            drag_threshold: 7.0,
-            move_popup: false,
-            popup_grab_region: 24.0,
+            navigation: NavigationMode::Live,
+            drag_threshold: 5.0,
+            move_popup: true,
+            popup_grab_region: 96.0,
             empty_drop_floats: false,
-            floating_drop_tiles: true,
+            floating_drop_tiles: false,
             focus_after_drop: false,
-            snap_cursor_after_drop: false,
+            snap_cursor_after_drop: true,
             close_on_window_click: true,
             close_on_workspace_click: false,
             close_on_drop: false,
             close_on_external_focus_change: false,
             close_on_outside_click: true,
-            replay_outside_click: true,
+            replay_outside_click: false,
             close_on_escape: true,
         }
     }
@@ -1520,9 +1541,9 @@ impl Default for GamepadPointerAccelConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            decel_floor: 0.30,
-            boost_cap: 2.50,
-            smoothing_ms: 90.0,
+            decel_floor: 0.05,
+            boost_cap: 3.0,
+            smoothing_ms: 100.0,
         }
     }
 }
@@ -1633,37 +1654,32 @@ impl Default for GamepadPointerConfig {
             source: PointerSource::Auto,
             scroll_source: PointerSource::Auto,
             stick: GamepadPointerStick::Left,
-            deadzone: 0.15,
-            curve: 1.6,
-            speed: 1200.0,
-            max_step: 48.0,
+            deadzone: 0.10,
+            curve: 3.0,
+            speed: 3200.0,
+            max_step: 96.0,
             invert_x: false,
             invert_y: false,
             scroll_stick: GamepadPointerStick::Right,
-            scroll_deadzone: 0.20,
-            scroll_curve: 1.0,
-            scroll_speed: 6.0,
+            scroll_deadzone: 0.10,
+            scroll_curve: 3.0,
+            scroll_speed: 250.0,
             scroll_invert_x: false,
             scroll_invert_y: false,
-            trigger_threshold: 0.35,
-            trigger_deadzone: 0.08,
+            trigger_threshold: 0.25,
+            trigger_deadzone: 0.10,
             trigger_full_pull: 1.0,
-            trigger_curve: 1.35,
+            trigger_curve: 4.0,
             trigger_points: Vec::new(),
-            scroll_trigger_deadzone: 0.08,
+            scroll_trigger_deadzone: 0.10,
             scroll_trigger_full_pull: 1.0,
-            scroll_trigger_curve: 1.35,
+            scroll_trigger_curve: 4.0,
             scroll_trigger_points: Vec::new(),
             decel_axis: default_decel_axis(),
             accel_axis: default_accel_axis(),
-            speed_socd: SpeedSocd::Multiply,
+            speed_socd: SpeedSocd::Last,
             accel: GamepadPointerAccelConfig::default(),
-            scroll_accel: GamepadPointerAccelConfig {
-                decel_floor: 0.35,
-                boost_cap: 3.0,
-                smoothing_ms: 120.0,
-                ..GamepadPointerAccelConfig::default()
-            },
+            scroll_accel: GamepadPointerAccelConfig::default(),
         }
     }
 }
@@ -1676,7 +1692,7 @@ pub struct GamepadAxisHold {
 }
 
 fn default_trigger_threshold() -> f32 {
-    0.35
+    0.25
 }
 
 fn default_decel_axis() -> String {
@@ -1882,27 +1898,40 @@ impl GamepadNaviConfig {
         for (name, value) in [
             ("deadzone", pointer.deadzone),
             ("scroll_deadzone", pointer.scroll_deadzone),
-            ("trigger_threshold", pointer.trigger_threshold),
         ] {
-            if !(0.0..=1.0).contains(&value) {
+            if !value.is_finite() || !(0.0..=1.0).contains(&value) {
                 errors.push(format!(
                     "gamepad.navi.pointer.{name} must be between 0.0 and 1.0"
                 ));
             }
         }
+        if !pointer.trigger_threshold.is_finite()
+            || !(0.0..=TRIGGER_THRESHOLD_MAX).contains(&pointer.trigger_threshold)
+        {
+            errors.push(format!(
+                "gamepad.navi.pointer.trigger_threshold must be between 0.0 and {TRIGGER_THRESHOLD_MAX}"
+            ));
+        }
         for (name, value) in [
             ("curve", pointer.curve),
-            ("speed", pointer.speed),
-            ("max_step", pointer.max_step),
-            ("scroll_speed", pointer.scroll_speed),
+            ("scroll_curve", pointer.scroll_curve),
         ] {
-            if !value.is_finite() || value < 0.0 || (name == "curve" && value == 0.0) {
-                errors.push(format!("gamepad.navi.pointer.{name} is invalid"));
+            if !value.is_finite() || !(POINTER_CURVE_MIN..=POINTER_CURVE_MAX).contains(&value) {
+                errors.push(format!(
+                    "gamepad.navi.pointer.{name} must be between {POINTER_CURVE_MIN} and {POINTER_CURVE_MAX}"
+                ));
             }
         }
-        if !pointer.scroll_curve.is_finite() || !(0.05..=5.0).contains(&pointer.scroll_curve) {
-            errors
-                .push("gamepad.navi.pointer.scroll_curve must be between 0.05 and 5.0".to_string());
+        for (name, value, max) in [
+            ("speed", pointer.speed, POINTER_SPEED_MAX),
+            ("max_step", pointer.max_step, POINTER_MAX_STEP_MAX),
+            ("scroll_speed", pointer.scroll_speed, SCROLL_SPEED_MAX),
+        ] {
+            if !value.is_finite() || !(0.0..=max).contains(&value) {
+                errors.push(format!(
+                    "gamepad.navi.pointer.{name} must be between 0.0 and {max}"
+                ));
+            }
         }
         errors.extend(validate_trigger_shape(
             pointer.trigger_deadzone,
@@ -1923,14 +1952,26 @@ impl GamepadNaviConfig {
             ("scroll_accel", &pointer.scroll_accel),
         ] {
             let label = format!("gamepad.navi.pointer.{name}");
-            if !accel.decel_floor.is_finite() || !(0.0..=1.0).contains(&accel.decel_floor) {
-                errors.push(format!("{label}.decel_floor must be between 0.0 and 1.0"));
+            if !accel.decel_floor.is_finite()
+                || !(ACCEL_DECEL_MIN..=ACCEL_DECEL_MAX).contains(&accel.decel_floor)
+            {
+                errors.push(format!(
+                    "{label}.decel_floor must be between {ACCEL_DECEL_MIN} and {ACCEL_DECEL_MAX}"
+                ));
             }
-            if !accel.boost_cap.is_finite() || !(1.0..=100.0).contains(&accel.boost_cap) {
-                errors.push(format!("{label}.boost_cap must be between 1.0 and 100.0"));
+            if !accel.boost_cap.is_finite()
+                || !(ACCEL_BOOST_MIN..=ACCEL_BOOST_MAX).contains(&accel.boost_cap)
+            {
+                errors.push(format!(
+                    "{label}.boost_cap must be between {ACCEL_BOOST_MIN} and {ACCEL_BOOST_MAX}"
+                ));
             }
-            if !accel.smoothing_ms.is_finite() || !(0.0..=500.0).contains(&accel.smoothing_ms) {
-                errors.push(format!("{label}.smoothing_ms must be between 0 and 500"));
+            if !accel.smoothing_ms.is_finite()
+                || !(0.0..=ACCEL_SMOOTHING_MAX).contains(&accel.smoothing_ms)
+            {
+                errors.push(format!(
+                    "{label}.smoothing_ms must be between 0 and {ACCEL_SMOOTHING_MAX}"
+                ));
             }
         }
         let mut speed_inputs = Vec::new();
@@ -2028,11 +2069,10 @@ fn validate_trigger_shape(
             "{full_pull_key} must be greater than {deadzone_key} + 0.10"
         ));
     }
-    if !curve.is_finite() || curve < 0.0 {
-        errors.push(format!("{curve_key} is invalid"));
-    }
-    if !(0.05..=5.0).contains(&curve) {
-        errors.push(format!("{curve_key} must be between 0.05 and 5.0"));
+    if !curve.is_finite() || !(POINTER_CURVE_MIN..=POINTER_CURVE_MAX).contains(&curve) {
+        errors.push(format!(
+            "{curve_key} must be between {POINTER_CURVE_MIN} and {POINTER_CURVE_MAX}"
+        ));
     }
     if points.len() > 5 {
         errors.push(format!("{points_key} supports at most 5 interior points"));
@@ -2332,8 +2372,6 @@ mod tests {
         ("gamepad.open_combo.0", "BTN_SELECT", "<unset>"),
         ("gamepad.open_combo.1", "BTN_START", "<unset>"),
         ("gamepad.preset", "auto", "none"),
-        ("popup.height", "850", "250"),
-        ("popup.outputs", "combined", "focused"),
         ("popup.placements.0.margin", "48", "<unset>"),
         ("popup.placements.0.output", "HDMI-A-1", "<unset>"),
         ("popup.placements.0.x", "right", "<unset>"),
@@ -2342,8 +2380,6 @@ mod tests {
         ("popup.placements.1.output", "HDMI-A-2", "<unset>"),
         ("popup.placements.1.x", "left", "<unset>"),
         ("popup.placements.1.y", "center", "<unset>"),
-        ("popup.position", "anchored", "cursor"),
-        ("popup.width", "1600", "920"),
     ];
 
     #[test]
@@ -2402,12 +2438,12 @@ mod tests {
     }
 
     #[test]
-    fn background_mode_defaults_preserve_the_original_gradient() {
+    fn background_mode_defaults_to_radial() {
         let config = Config::default();
-        assert_eq!(config.style.background_mode, BackgroundMode::Linear);
+        assert_eq!(config.style.background_mode, BackgroundMode::Radial);
         assert_eq!(config.style.background_angle, 180.0);
         let parsed = toml::from_str::<Config>("[style]\n").unwrap();
-        assert_eq!(parsed.style.background_mode, BackgroundMode::Linear);
+        assert_eq!(parsed.style.background_mode, BackgroundMode::Radial);
         assert_eq!(parsed.style.background_angle, 180.0);
     }
 
@@ -2954,8 +2990,8 @@ mod tests {
         assert!(config.gamepad.open_combo.is_empty());
         assert_eq!(config.gamepad.mode.default, GamepadMode::Game);
         assert!(config.gamepad.navi.pointer.enabled);
-        assert_eq!(config.gamepad.navi.pointer.accel.decel_floor, 0.30);
-        assert_eq!(config.gamepad.navi.pointer.accel.boost_cap, 2.50);
+        assert_eq!(config.gamepad.navi.pointer.accel.decel_floor, 0.05);
+        assert_eq!(config.gamepad.navi.pointer.accel.boost_cap, 3.0);
         assert_eq!(config.gamepad.navi.pointer.scroll_accel.boost_cap, 3.0);
         assert!(config.gamepad.navi.bindings.contains_key("BTN_SOUTH"));
         assert!(config.gamepad.navi.layers.contains_key("workspace"));
@@ -2967,7 +3003,7 @@ mod tests {
         let pointer = GamepadPointerConfig::default();
         assert_eq!(pointer.source, PointerSource::Auto);
         assert_eq!(pointer.scroll_source, PointerSource::Auto);
-        assert_eq!(pointer.scroll_curve, 1.0);
+        assert_eq!(pointer.scroll_curve, 3.0);
 
         let parsed = toml::from_str::<Config>("[gamepad.navi.pointer]\nenabled = true\n").unwrap();
         assert_eq!(parsed.gamepad.navi.pointer.source, PointerSource::Auto);
@@ -2975,7 +3011,7 @@ mod tests {
             parsed.gamepad.navi.pointer.scroll_source,
             PointerSource::Auto
         );
-        assert_eq!(parsed.gamepad.navi.pointer.scroll_curve, 1.0);
+        assert_eq!(parsed.gamepad.navi.pointer.scroll_curve, 3.0);
     }
 
     #[test]
@@ -3301,10 +3337,7 @@ mod tests {
             let config = load_source(&source, None).unwrap();
             assert_eq!(config.gamepad.navi.pointer.speed_socd, expected);
         }
-        assert_eq!(
-            GamepadPointerConfig::default().speed_socd,
-            SpeedSocd::Multiply
-        );
+        assert_eq!(GamepadPointerConfig::default().speed_socd, SpeedSocd::Last);
     }
 
     #[test]
@@ -3647,7 +3680,7 @@ mod tests {
             .unwrap_err();
             assert!(
                 format!("{error:#}").contains(
-                    "gamepad.navi.pointer.scroll_accel.decel_floor must be between 0.0 and 1.0"
+                    "gamepad.navi.pointer.scroll_accel.decel_floor must be between 0 and 1"
                 ),
                 "{floor}: {error:#}"
             );

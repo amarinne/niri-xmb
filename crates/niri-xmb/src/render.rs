@@ -2112,18 +2112,17 @@ mod tests {
     }
 
     #[test]
-    fn panel_fill_modes_change_pixels_and_legacy_linear_is_identical() {
+    fn panel_fill_modes_change_pixels() {
         use crate::config::BackgroundMode;
 
         let snapshot = row_snapshot(&[]);
         let surface = popup_surface();
         let mut legacy = still_config();
-        let mut explicit = legacy.clone();
-        explicit.style.background_mode = BackgroundMode::Linear;
-        explicit.style.background_angle = 180.0;
-        let mut flat = explicit.clone();
+        legacy.style.background_mode = BackgroundMode::Linear;
+        legacy.style.background_angle = 180.0;
+        let mut flat = legacy.clone();
         flat.style.background_mode = BackgroundMode::Flat;
-        let mut radial = explicit.clone();
+        let mut radial = legacy.clone();
         radial.style.background_mode = BackgroundMode::Radial;
 
         let render = |config: &Config| {
@@ -2136,8 +2135,6 @@ mod tests {
                 .to_vec()
         };
         let legacy_pixels = render(&legacy);
-        let explicit_pixels = render(&explicit);
-        assert_eq!(legacy_pixels, explicit_pixels);
         assert_ne!(legacy_pixels, render(&flat));
         assert_ne!(legacy_pixels, render(&radial));
         legacy.style.background_mode = BackgroundMode::Linear;

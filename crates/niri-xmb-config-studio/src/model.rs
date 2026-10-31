@@ -118,15 +118,10 @@ pub(super) fn toggle_length_value(
 }
 
 pub(super) fn length_slider_bounds(bounds: ConfigLengthBounds, unit: LengthUnit) -> (f64, f64) {
-    let (min, max) = match unit {
+    match unit {
         LengthUnit::Pixels => (bounds.min_pixels as f64, bounds.max_pixels as f64),
         LengthUnit::Percent => (bounds.min_percent as f64, bounds.max_percent as f64),
-    };
-    // Keep the common range easy to scan while retaining the complete daemon
-    // range in the editable DragValue.
-    let min = if min < 0.0 { min.max(-1200.0) } else { min };
-    let max = if max > 1200.0 { max.min(1200.0) } else { max };
-    (min.min(max), max.max(min))
+    }
 }
 
 #[cfg(test)]
@@ -1459,7 +1454,7 @@ mod source_tests {
     #[test]
     fn reset_consumer_is_single_undo_step() {
         let mut before = model();
-        set_json_path(&mut before, "gamepad.navi.pointer.curve", json!(3.0));
+        set_json_path(&mut before, "gamepad.navi.pointer.curve", json!(2.0));
         set_json_path(&mut before, "gamepad.navi.pointer.deadzone", json!(0.4));
         set_json_path(&mut before, "gamepad.navi.pointer.source", json!("dpad"));
         set_json_path(
@@ -1470,8 +1465,8 @@ mod source_tests {
         let mut after = before.clone();
         reset_consumer(&mut after, Consumer::Pointer);
         let patch = compute_patch(&before, &after);
-        assert!((patch.set["gamepad.navi.pointer.curve"].as_f64().unwrap() - 1.6).abs() < 1e-6);
-        assert!((patch.set["gamepad.navi.pointer.deadzone"].as_f64().unwrap() - 0.15).abs() < 1e-6);
+        assert!((patch.set["gamepad.navi.pointer.curve"].as_f64().unwrap() - 3.0).abs() < 1e-6);
+        assert!((patch.set["gamepad.navi.pointer.deadzone"].as_f64().unwrap() - 0.10).abs() < 1e-6);
         assert!(!patch.set.contains_key("gamepad.navi.pointer.source"));
         assert_eq!(
             get_path(&after, "gamepad.navi.pointer.accel.enabled").and_then(Value::as_bool),
@@ -1483,7 +1478,7 @@ mod source_tests {
         assert!(patch.set.contains_key("gamepad.navi.pointer.max_step"));
         assert_eq!(
             get_path(&after, "gamepad.navi.pointer.curve"),
-            Some(&json!(1.600000023841858))
+            Some(&json!(3.0))
         );
     }
 
@@ -1510,7 +1505,7 @@ mod source_tests {
         );
         assert_eq!(
             get_path(&model, "gamepad.navi.pointer.accel.decel_floor").and_then(Value::as_f64),
-            Some(f64::from(0.30_f32))
+            Some(f64::from(0.05_f32))
         );
         assert_eq!(
             get_path(&model, &unknown),

@@ -9,7 +9,9 @@ use crate::model::{
     consumer_conflicts, consumer_source, cross_map_direction_binds, direction_binds,
     direction_replacements, get_path, reset_consumer as reset_consumer_model, set_json_path,
 };
-use crate::widgets::{conflict_banner, field_row_path, paint_invalid_border, source_selector};
+use crate::widgets::{
+    NumericSpec, Unit, conflict_banner, field_row_path, paint_invalid_border, source_selector,
+};
 use crate::{
     ACCENT, BORDER, CARD, FIELD_BG, OK, SourcePrompt, StudioApp, TEXT, TEXT_DIM, TEXT_MUTED, WARN,
     draw_cursor_icon, draw_scroll_wheel_icon, tt,
@@ -18,6 +20,10 @@ use eframe::egui;
 use egui::{
     Align, Align2, Color32, FontId, Layout, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui,
     Vec2,
+};
+use niri_xmb::config::{
+    ACCEL_BOOST_MAX, ACCEL_DECEL_MAX, ACCEL_SMOOTHING_MAX, POINTER_CURVE_MAX, POINTER_CURVE_MIN,
+    POINTER_MAX_STEP_MAX, POINTER_SPEED_MAX, SCROLL_SPEED_MAX, TRIGGER_THRESHOLD_MAX,
 };
 use serde_json::Value;
 
@@ -408,22 +414,33 @@ impl StudioApp {
             consumer_label(ui, consumer);
             app.response_graph(ui, consumer, view);
             if !synced {
-                let (deadzone, curve, curve_min, curve_max) = match consumer {
+                let (deadzone, curve) = match consumer {
                     Consumer::Pointer => (
                         "gamepad.navi.pointer.deadzone",
                         "gamepad.navi.pointer.curve",
-                        0.25,
-                        3.0,
                     ),
                     Consumer::Scroll => (
                         "gamepad.navi.pointer.scroll_deadzone",
                         "gamepad.navi.pointer.scroll_curve",
-                        0.05,
-                        5.0,
                     ),
                 };
-                app.f32_field(ui, deadzone, "Deadzone", 0.0, 1.0, 0.01);
-                app.f32_field(ui, curve, "Curve", curve_min, curve_max, 0.05);
+                app.f32_field(
+                    ui,
+                    deadzone,
+                    "Deadzone",
+                    NumericSpec::new(0.0, 100.0, 1.0, Unit::Percent),
+                );
+                app.f32_field(
+                    ui,
+                    curve,
+                    "Curve",
+                    NumericSpec::new(
+                        f64::from(POINTER_CURVE_MIN),
+                        f64::from(POINTER_CURVE_MAX),
+                        0.05,
+                        Unit::X,
+                    ),
+                );
             }
         });
         if synced {
@@ -469,12 +486,20 @@ impl StudioApp {
                     ui,
                     "gamepad.navi.pointer.deadzone",
                     "Deadzone",
-                    0.0,
-                    1.0,
-                    0.01,
+                    NumericSpec::new(0.0, 100.0, 1.0, Unit::Percent),
                 );
             } else {
-                app.f32_field(ui, "gamepad.navi.pointer.curve", "Curve", 0.25, 3.0, 0.05);
+                app.f32_field(
+                    ui,
+                    "gamepad.navi.pointer.curve",
+                    "Curve",
+                    NumericSpec::new(
+                        f64::from(POINTER_CURVE_MIN),
+                        f64::from(POINTER_CURVE_MAX),
+                        0.05,
+                        Unit::X,
+                    ),
+                );
             }
         });
     }
@@ -526,7 +551,7 @@ impl StudioApp {
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if enabled {
-                        let reset = ui.small_button("↺").on_hover_text(format!(
+                        let reset = ui.small_button("Reset").on_hover_text(format!(
                             "Restore {} defaults, keeping the chosen source",
                             consumer.label().to_lowercase()
                         ));
@@ -574,35 +599,36 @@ impl StudioApp {
             if sections.tuning {
                 ui.add_space(4.0);
                 if is_pointer {
-                    self.slider_f32_field(
+                    self.f32_field(
                         ui,
                         "gamepad.navi.pointer.speed",
                         "Speed",
-                        0.0,
-                        2400.0,
-                        10.0,
-                        " px/s",
+                        NumericSpec::new(
+                            0.0,
+                            f64::from(POINTER_SPEED_MAX),
+                            10.0,
+                            Unit::PxPerSecond,
+                        ),
                     );
-                    self.slider_f32_field(
+                    self.f32_field(
                         ui,
                         "gamepad.navi.pointer.max_step",
                         "Max step",
-                        1.0,
-                        96.0,
-                        1.0,
-                        " px",
+                        NumericSpec::new(0.0, f64::from(POINTER_MAX_STEP_MAX), 1.0, Unit::Px),
                     );
                     self.bool_field(ui, "gamepad.navi.pointer.invert_x", "Invert X");
                     self.bool_field(ui, "gamepad.navi.pointer.invert_y", "Invert Y");
                 } else {
-                    self.slider_f32_field(
+                    self.f32_field(
                         ui,
                         "gamepad.navi.pointer.scroll_speed",
                         "Full-stick speed",
-                        0.0,
-                        30.0,
-                        1.0,
-                        " steps/s",
+                        NumericSpec::new(
+                            0.0,
+                            f64::from(SCROLL_SPEED_MAX),
+                            1.0,
+                            Unit::StepsPerSecond,
+                        ),
                     );
                     self.bool_field(ui, "gamepad.navi.pointer.scroll_invert_x", "Invert X");
                     self.bool_field(ui, "gamepad.navi.pointer.scroll_invert_y", "Invert Y");
@@ -706,9 +732,12 @@ impl StudioApp {
                 ui,
                 &shape_path(consumer, "curve"),
                 "Shape curve",
-                0.05,
-                5.0,
-                0.05,
+                NumericSpec::new(
+                    f64::from(POINTER_CURVE_MIN),
+                    f64::from(POINTER_CURVE_MAX),
+                    0.05,
+                    Unit::X,
+                ),
             );
         }
     }
@@ -718,9 +747,12 @@ impl StudioApp {
             ui,
             "gamepad.navi.pointer.trigger_threshold",
             "Layer threshold",
-            0.0,
-            1.0,
-            0.01,
+            NumericSpec::new(
+                0.0,
+                f64::from(TRIGGER_THRESHOLD_MAX * 100.0),
+                1.0,
+                Unit::Percent,
+            ),
         );
     }
 
@@ -835,38 +867,28 @@ impl StudioApp {
     }
 
     /// Full decel, Full accel and Smoothing rows of one pedal block, limited
-    /// to `rows`. The sliders cover the everyday range; the typed value may
-    /// go to the daemon limits (decel 0 to 1, accel 1–100). A decel of 0 is
-    /// a full stop at full pull.
+    /// to `rows`. Every row covers the full daemon range. A decel of 0 is a
+    /// full stop at full pull.
     fn pedal_fields(&mut self, ui: &mut Ui, base: &str, rows: std::ops::Range<usize>) {
         for row in rows {
             match row {
-                0 => self.slider_f32_field(
+                0 => self.f32_field(
                     ui,
                     &format!("{base}.decel_floor"),
                     "Full decel",
-                    0.0,
-                    1.0,
-                    0.01,
-                    " ×",
+                    NumericSpec::new(0.0, f64::from(ACCEL_DECEL_MAX), 0.01, Unit::X),
                 ),
-                1 => self.slider_f32_field(
+                1 => self.f32_field(
                     ui,
                     &format!("{base}.boost_cap"),
                     "Full accel",
-                    1.0,
-                    10.0,
-                    0.05,
-                    " ×",
+                    NumericSpec::new(1.0, f64::from(ACCEL_BOOST_MAX), 0.05, Unit::X),
                 ),
-                _ => self.slider_f32_field(
+                _ => self.f32_field(
                     ui,
                     &format!("{base}.smoothing_ms"),
                     "Smoothing",
-                    0.0,
-                    500.0,
-                    1.0,
-                    " ms",
+                    NumericSpec::new(0.0, f64::from(ACCEL_SMOOTHING_MAX), 1.0, Unit::Ms),
                 ),
             }
         }
@@ -984,7 +1006,7 @@ impl StudioApp {
                                 );
                             };
                             value(ui, base, TEXT_MUTED);
-                            ui.label(RichText::new("→").size(10.0).color(TEXT_DIM));
+                            ui.label(RichText::new("->").size(10.0).color(TEXT_DIM));
                             let changed = (net - 1.0).abs() > 0.01;
                             value(ui, base * net, if changed { ACCENT } else { TEXT });
                             ui.label(
@@ -999,7 +1021,7 @@ impl StudioApp {
             });
     }
 
-    /// One trigger row: label, pull bar, then pull → shaped percentages in
+    /// One trigger row: label, pull bar, then pull to shaped percentages in
     /// fixed-width columns so rows line up.
     fn meter_row(ui: &mut Ui, label: &str, pull: f32, shape: f32, width: f32, color: Color32) {
         ui.label(RichText::new(label).size(10.0).strong().color(TEXT_MUTED));
@@ -1011,7 +1033,7 @@ impl StudioApp {
         );
         ui.painter().rect_filled(filled, 3.0, color);
         ui.label(
-            RichText::new(format!("{:>3.0}% → {:>3.0}%", pull * 100.0, shape * 100.0))
+            RichText::new(format!("{:>3.0}% -> {:>3.0}%", pull * 100.0, shape * 100.0))
                 .monospace()
                 .size(9.5)
                 .color(TEXT_DIM),
