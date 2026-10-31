@@ -32,10 +32,11 @@ use egui::{
 };
 use niri_xmb::preview::snapshot_from_json;
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::env;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -67,12 +68,28 @@ const TIMING_SLIDER_STEP_MS: u64 = 5;
 const ANIMATION_SLIDER_MIN_MS: f64 = TIMING_SLIDER_MIN_MS as f64;
 const ANIMATION_SLIDER_MAX_MS: f64 = TIMING_SLIDER_MAX_MS as f64;
 const ANIMATION_SLIDER_STEP_MS: f64 = TIMING_SLIDER_STEP_MS as f64;
+const HOT_SAVE_SETTLE: Duration = Duration::from_millis(150);
 
 const _: () = {
     assert!(TIMING_SLIDER_MIN_MS <= 50);
     assert!(TIMING_SLIDER_MAX_MS >= 200);
     assert!(ANIMATION_SLIDER_STEP_MS == 5.0);
 };
+
+fn revision_cache_stale(cached: u64, current: u64) -> bool {
+    cached != current
+}
+
+fn hot_save_ready(
+    pending: bool,
+    last_edit_at: Option<Instant>,
+    pointer_down: bool,
+    now: Instant,
+) -> bool {
+    pending
+        && !pointer_down
+        && last_edit_at.is_some_and(|at| now.saturating_duration_since(at) >= HOT_SAVE_SETTLE)
+}
 
 const ACTIONS: &[&str] = &[
     "pointer.left",
@@ -240,6 +257,12 @@ struct SourcePrompt {
     cross: Vec<DirectionBind>,
 }
 
+struct SaveResult {
+    generation: u64,
+    model: Value,
+    result: Value,
+}
+
 impl Drop for StudioApp {
     fn drop(&mut self) {
         self.live_stop.store(true, Ordering::Relaxed);
@@ -257,6 +280,16 @@ struct StudioApp {
     history_undo: Vec<Value>,
     history_redo: Vec<Value>,
     history_cursor: Value,
+    model_revision: u64,
+    cached_patch_revision: u64,
+    cached_patch: Patch,
+    is_dirty: bool,
+    last_edit_at: Option<Instant>,
+    hot_save_pending: bool,
+    save_generation: u64,
+    save_in_flight: bool,
+    save_tx: Sender<SaveResult>,
+    save_rx: Receiver<SaveResult>,
     sha256: String,
     section: Section,
     show_changes: bool,
@@ -281,18 +314,23 @@ struct StudioApp {
     /// Text buffers keep typed precision and invalid input visible between
     /// frames while the JSON model stores validated numeric values.
     numeric_text: HashMap<String, String>,
+    color_drafts: HashMap<String, (String, Instant)>,
     keymap: keymap::NiriKeymap,
     keymap_at: Instant,
     keymap_search: String,
     keymap_selected: Option<String>,
     field_errors: Vec<validation::FieldError>,
     validated_model: Value,
+    validated_model_revision: u64,
     validated_path: String,
+    theme_style_keys: HashSet<String>,
+    theme_file_name: String,
 }
 
 impl StudioApp {
     fn new(cc: &eframe::CreationContext<'_>, config: PathBuf, niri_xmb: PathBuf) -> Self {
         configure(&cc.egui_ctx);
+        let (save_tx, save_rx) = mpsc::channel();
         let mut app = Self {
             niri_xmb: niri_xmb.clone(),
             config_path: config.display().to_string(),
@@ -301,6 +339,16 @@ impl StudioApp {
             history_undo: Vec::new(),
             history_redo: Vec::new(),
             history_cursor: Value::Null,
+            model_revision: 0,
+            cached_patch_revision: u64::MAX,
+            cached_patch: Patch::default(),
+            is_dirty: false,
+            last_edit_at: None,
+            hot_save_pending: false,
+            save_generation: 0,
+            save_in_flight: false,
+            save_tx,
+            save_rx,
             sha256: String::new(),
             section: Section::Controller,
             show_changes: false,
@@ -323,13 +371,17 @@ impl StudioApp {
             ds4_texture: None,
             preview: PreviewState::new(),
             numeric_text: HashMap::new(),
+            color_drafts: HashMap::new(),
             keymap: keymap::NiriKeymap::load_default(),
             keymap_at: Instant::now(),
             keymap_search: String::new(),
             keymap_selected: None,
             field_errors: Vec::new(),
             validated_model: Value::Null,
+            validated_model_revision: u64::MAX,
             validated_path: String::new(),
+            theme_style_keys: HashSet::new(),
+            theme_file_name: String::new(),
         };
         app.live_thread = Some(spawn_live(
             cc.egui_ctx.clone(),
@@ -358,6 +410,7 @@ impl StudioApp {
             self.loaded = Value::Null;
             self.sha256.clear();
             self.numeric_text.clear();
+            self.color_drafts.clear();
             self.candidate.clear();
             self.error = result["error"]
                 .as_str()
@@ -372,6 +425,11 @@ impl StudioApp {
         self.history_undo.clear();
         self.history_redo.clear();
         self.history_cursor = self.model.clone();
+        self.model_revision = self.model_revision.wrapping_add(1);
+        self.cached_patch_revision = u64::MAX;
+        self.is_dirty = false;
+        self.last_edit_at = None;
+        self.hot_save_pending = false;
         self.sha256 = result["sha256"].as_str().unwrap_or("").to_string();
         self.config_path = result["path"]
             .as_str()
@@ -379,24 +437,33 @@ impl StudioApp {
             .to_string();
         self.error.clear();
         self.numeric_text.clear();
+        self.color_drafts.clear();
         self.candidate.clear();
         self.show_changes = false;
         self.checked_patch.clear();
+        self.refresh_theme_info();
     }
 
     fn dirty(&self) -> bool {
-        self.model != Value::Null && self.model != self.loaded
+        self.is_dirty && self.model != Value::Null
     }
 
     /// Recompute inline field errors from the current model. Runs once per
     /// frame; the daemon validator is the single source of truth.
     fn refresh_validation(&mut self) {
-        if self.validated_model == self.model && self.validated_path == self.config_path {
+        if !revision_cache_stale(self.validated_model_revision, self.model_revision)
+            && self.validated_path == self.config_path
+        {
             return;
         }
         self.validated_model = self.model.clone();
+        self.validated_model_revision = self.model_revision;
         self.validated_path = self.config_path.clone();
-        self.field_errors = validation::field_errors(&self.model);
+        let config_dir = expand_home(&self.config_path)
+            .parent()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."));
+        self.field_errors = validation::field_errors_with_dir(&self.model, &config_dir);
         if let Some(theme) = get_path(&self.model, "theme").and_then(Value::as_str)
             && let Some(message) = validation::theme_error(theme, &self.config_path)
             && !self.field_errors.iter().any(|error| error.path == "theme")
@@ -406,6 +473,7 @@ impl StudioApp {
                 message,
             });
         }
+        self.refresh_theme_info();
         // Field errors are rendered beside their inputs. Do not repeat them
         // in the global banner, which is reserved for unattributed failures.
         if let Some(error) = self.field_errors.iter().find(|error| error.path.is_empty()) {
@@ -422,9 +490,54 @@ impl StudioApp {
             .map(|error| error.message.as_str())
     }
 
+    fn refresh_theme_info(&mut self) {
+        let theme = get_path(&self.model, "theme")
+            .and_then(Value::as_str)
+            .filter(|theme| !theme.trim().is_empty());
+        let Some(theme) = theme else {
+            self.theme_style_keys.clear();
+            self.theme_file_name.clear();
+            return;
+        };
+        let config_path = expand_home(&self.config_path);
+        let config_dir = config_path
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new("."));
+        match niri_xmb::config::Config::theme_style_keys(theme, config_dir) {
+            Ok((path, keys)) => {
+                self.theme_style_keys = keys.into_iter().collect();
+                self.theme_file_name = path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or(theme)
+                    .to_string();
+            }
+            Err(_) => {
+                self.theme_style_keys.clear();
+                self.theme_file_name.clear();
+            }
+        }
+    }
+
+    pub(crate) fn theme_override_note(&self, path: &str) -> Option<String> {
+        let key = path.strip_prefix(&["style", ""].join("."))?;
+        self.theme_style_keys.contains(key).then(|| {
+            format!(
+                "Set by theme {}; this value is ignored",
+                self.theme_file_name
+            )
+        })
+    }
+
     fn show_field_error(&self, ui: &mut Ui, path: &str) {
         if let Some(message) = self.field_error(path) {
             ui.label(RichText::new(message).size(10.0).color(ERROR));
+        }
+    }
+
+    pub(crate) fn show_theme_override(&self, ui: &mut Ui, path: &str) {
+        if let Some(note) = self.theme_override_note(path) {
+            ui.label(RichText::new(note).size(10.0).color(TEXT_MUTED));
         }
     }
 
@@ -492,9 +605,11 @@ impl StudioApp {
             }
             self.history_cursor = self.model.clone();
             self.history_redo.clear();
-            if self.hot_save {
-                self.save(true);
-            }
+            self.model_revision = self.model_revision.wrapping_add(1);
+            self.cached_patch_revision = u64::MAX;
+            self.is_dirty = true;
+            self.last_edit_at = Some(Instant::now());
+            self.hot_save_pending = true;
         }
     }
 
@@ -504,6 +619,11 @@ impl StudioApp {
             self.model = previous;
             self.history_cursor = self.model.clone();
             self.candidate.clear();
+            self.model_revision = self.model_revision.wrapping_add(1);
+            self.cached_patch_revision = u64::MAX;
+            self.is_dirty = true;
+            self.last_edit_at = Some(Instant::now());
+            self.hot_save_pending = true;
         }
     }
 
@@ -513,11 +633,20 @@ impl StudioApp {
             self.model = next;
             self.history_cursor = self.model.clone();
             self.candidate.clear();
+            self.model_revision = self.model_revision.wrapping_add(1);
+            self.cached_patch_revision = u64::MAX;
+            self.is_dirty = true;
+            self.last_edit_at = Some(Instant::now());
+            self.hot_save_pending = true;
         }
     }
 
-    fn patch(&self) -> Patch {
-        compute_patch(&self.loaded, &self.model)
+    fn patch(&mut self) -> &Patch {
+        if revision_cache_stale(self.cached_patch_revision, self.model_revision) {
+            self.cached_patch = compute_patch(&self.loaded, &self.model);
+            self.cached_patch_revision = self.model_revision;
+        }
+        &self.cached_patch
     }
 
     fn validate(&mut self) {
@@ -531,18 +660,18 @@ impl StudioApp {
             self.error = error;
             return;
         }
-        let patch = self.patch();
-        if patch.is_empty() {
+        if self.patch().is_empty() {
             self.error.clear();
             self.candidate.clear();
             return;
         }
+        let patch = self.patch().to_json();
         let result = validate_patch(
             &self.niri_xmb,
             &json!({
                 "path": self.config_path,
                 "sha256": self.sha256,
-                "patch": patch.to_json()
+                "patch": patch
             }),
             false,
         );
@@ -569,41 +698,80 @@ impl StudioApp {
             self.error = error;
             return;
         }
-        let patch = self.patch();
-        if patch.is_empty() {
+        if self.save_in_flight {
             return;
         }
-        let result = validate_patch(
-            &self.niri_xmb,
-            &json!({
-                "path": self.config_path,
-                "sha256": self.sha256,
-                "patch": patch.to_json()
-            }),
-            true,
-        );
-        if result["ok"] != true {
-            self.error = result["error"]
+        if self.patch().is_empty() {
+            return;
+        }
+        let patch = self.patch().to_json();
+        let payload = json!({
+            "path": self.config_path,
+            "sha256": self.sha256,
+            "patch": patch
+        });
+        let niri_xmb = self.niri_xmb.clone();
+        let model = self.model.clone();
+        let tx = self.save_tx.clone();
+        let generation = self.save_generation.wrapping_add(1);
+        self.save_generation = generation;
+        self.save_in_flight = true;
+        std::thread::spawn(move || {
+            let mut result = validate_patch(&niri_xmb, &payload, true);
+            if result["ok"] == true && restart_after {
+                let restart_result = restart(&niri_xmb, &json!({"path": payload["path"]}));
+                if restart_result["ok"] != true {
+                    result["saved"] = json!(true);
+                    result["ok"] = json!(false);
+                    result["error"] = restart_result["error"].clone();
+                }
+            }
+            let _ = tx.send(SaveResult {
+                generation,
+                model,
+                result,
+            });
+        });
+    }
+
+    fn poll_save(&mut self) {
+        let mut latest = None;
+        while let Ok(result) = self.save_rx.try_recv() {
+            latest = Some(result);
+        }
+        let Some(result) = latest else {
+            return;
+        };
+        if result.generation != self.save_generation {
+            return;
+        }
+        self.save_in_flight = false;
+        let saved = result.result["ok"] == true || result.result["saved"] == true;
+        if let Some(candidate) = result.result["candidate"].as_str() {
+            self.candidate = candidate.to_string();
+        }
+        if saved {
+            self.sha256 = result.result["sha256"]
+                .as_str()
+                .unwrap_or(&self.sha256)
+                .to_string();
+            if result.model == self.model {
+                self.loaded = result.model.clone();
+                self.is_dirty = false;
+                self.cached_patch_revision = u64::MAX;
+                self.hot_save_pending = false;
+                self.last_edit_at = None;
+                self.show_changes = false;
+                self.checked_patch.clear();
+            }
+        }
+        if result.result["ok"] != true {
+            self.error = result.result["error"]
                 .as_str()
                 .unwrap_or("save failed")
                 .to_string();
-            self.candidate = result["candidate"].as_str().unwrap_or("").to_string();
-            return;
-        }
-        self.loaded = self.model.clone();
-        self.sha256 = result["sha256"].as_str().unwrap_or("").to_string();
-        self.candidate = result["candidate"].as_str().unwrap_or("").to_string();
-        self.error.clear();
-        self.show_changes = false;
-        self.checked_patch.clear();
-        if restart_after {
-            let result = restart(&self.niri_xmb, &json!({"path": self.config_path}));
-            if result["ok"] != true {
-                self.error = result["error"]
-                    .as_str()
-                    .unwrap_or("restart failed")
-                    .to_string();
-            }
+        } else if result.model == self.model {
+            self.error.clear();
         }
     }
 
@@ -703,7 +871,7 @@ impl StudioApp {
 
     /// Status line: pending count, invalid-field count, or "All saved",
     /// coloured to match. One text, no extra indicator.
-    fn action_status(&self, ui: &mut Ui) {
+    fn action_status(&mut self, ui: &mut Ui) {
         let (text, color) = if !self.error.is_empty() || !self.field_errors.is_empty() {
             (format!("{} to fix", self.field_errors.len().max(1)), ERROR)
         } else if let n @ 1.. = self.pending_count() {
@@ -714,7 +882,7 @@ impl StudioApp {
         ui.label(RichText::new(text).size(11.5).color(color));
     }
 
-    fn pending_count(&self) -> usize {
+    fn pending_count(&mut self) -> usize {
         let patch = self.patch();
         patch.set.len() + patch.remove.len()
     }
@@ -818,7 +986,7 @@ impl StudioApp {
         if !self.show_changes {
             return;
         }
-        let patch = self.patch();
+        let patch = self.patch().clone();
         let key = patch.to_json().to_string();
         let settled = !ctx.input(|input| input.pointer.any_down());
         if settled && self.checked_patch != key {
@@ -1129,6 +1297,11 @@ fn on_off(value: Option<bool>) -> &'static str {
 
 impl eframe::App for StudioApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll_save();
+        // Capture changes made by test harnesses or command handlers before
+        // derived state is read. Normal field edits are captured again after
+        // the form is painted below.
+        self.sync_history();
         let (undo, redo, save) = ctx.input_mut(|input| {
             let ctrl = input.modifiers.matches_logically(Modifiers::CTRL);
             (
@@ -1158,6 +1331,16 @@ impl eframe::App for StudioApp {
         }
         self.content(ctx);
         self.sync_history();
+        if hot_save_ready(
+            self.hot_save_pending,
+            self.last_edit_at,
+            ctx.input(|input| input.pointer.any_down()),
+            Instant::now(),
+        ) && self.hot_save
+        {
+            self.save(true);
+            self.hot_save_pending = self.save_in_flight;
+        }
         // Live frames wake egui from the stream thread as they arrive.
         // This slow tick only ages the "last frame" readout and covers the
         // popup/keyboard views, which have no pushed feed of their own.
@@ -1527,5 +1710,30 @@ mod tests {
         }
         // Invalid input never panics; it previews as transparent.
         assert_eq!(style_color("not a colour"), Color32::TRANSPARENT);
+    }
+
+    #[test]
+    fn derived_caches_invalidate_only_after_a_revision_change() {
+        assert!(!revision_cache_stale(7, 7));
+        assert!(revision_cache_stale(7, 8));
+    }
+
+    #[test]
+    fn hot_save_waits_for_pointer_release_and_quiet_period() {
+        let at = Instant::now();
+        assert!(!hot_save_ready(true, Some(at), true, at + HOT_SAVE_SETTLE));
+        assert!(!hot_save_ready(
+            true,
+            Some(at),
+            false,
+            at + HOT_SAVE_SETTLE / 2
+        ));
+        assert!(hot_save_ready(true, Some(at), false, at + HOT_SAVE_SETTLE));
+        assert!(!hot_save_ready(
+            false,
+            Some(at),
+            false,
+            at + HOT_SAVE_SETTLE
+        ));
     }
 }

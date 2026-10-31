@@ -418,6 +418,7 @@ impl StudioApp {
                 set_json_path(&mut self.model, path, Value::String(value));
             }
         }
+        self.show_theme_override(ui, path);
         self.show_field_error(ui, path);
     }
 
@@ -450,6 +451,7 @@ impl StudioApp {
             self.numeric_text.insert(path.to_string(), text.clone());
             set_json_path(&mut self.model, path, T::to_json(&text));
         }
+        self.show_theme_override(ui, path);
         self.show_field_error(ui, path);
     }
 
@@ -529,6 +531,7 @@ impl StudioApp {
         if changed || value != old {
             set_json_path(&mut self.model, path, Value::String(value));
         }
+        self.show_theme_override(ui, path);
         self.show_field_error(ui, path);
     }
 
@@ -562,6 +565,7 @@ impl StudioApp {
         if changed || value != old {
             set_json_path(&mut self.model, path, Value::String(value));
         }
+        self.show_theme_override(ui, path);
         self.show_field_error(ui, path);
     }
 
@@ -590,6 +594,7 @@ impl StudioApp {
                 .collect::<Vec<_>>();
             set_json_path(&mut self.model, path, Value::Array(values));
         }
+        self.show_theme_override(ui, path);
         self.show_field_error(ui, path);
     }
 
@@ -632,6 +637,7 @@ impl StudioApp {
         {
             items.push(json!(button));
         }
+        self.show_theme_override(ui, path);
         self.show_field_error(ui, path);
     }
 
@@ -705,22 +711,32 @@ impl StudioApp {
             self.numeric_text.insert(path.to_string(), text.clone());
             set_json_path(&mut self.model, path, format_length_value(unit, &text));
         }
+        self.show_theme_override(ui, path);
         self.show_field_error(ui, path);
     }
 
     pub(super) fn color_field(&mut self, ui: &mut Ui, path: &str, label: &str) {
-        let mut value = get_path(&self.model, path)
+        let model_value = get_path(&self.model, path)
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
+        let draft = self
+            .color_drafts
+            .entry(path.to_string())
+            .or_insert_with(|| (model_value.clone(), std::time::Instant::now()));
+        if draft.0 != model_value && !ui.input(|input| input.pointer.any_down()) {
+            draft.0 = model_value.clone();
+        }
+        let mut value = draft.0.clone();
         let changed = field_row_path(ui, Some(path), label, |ui| {
             // Fixed compact text width: the swatch shares the row, and an
             // adaptive width lets the row overflow narrow columns and paint
             // over the neighbouring column when zoomed.
             let text_width = 132.0_f32.min(ui.available_width()).max(64.0);
-            let mut changed = ui
+            let text_changed = ui
                 .add(egui::TextEdit::singleline(&mut value).desired_width(text_width))
                 .changed();
+            let mut changed = text_changed;
             // Interactive swatch: picking a colour writes it back as hex,
             // typing hex updates the swatch on the next frame.
             let mut swatch = style_color(&value);
@@ -734,11 +750,31 @@ impl StudioApp {
             }
             changed
         });
+        let now = std::time::Instant::now();
+        let pointer_down = ui.input(|input| input.pointer.any_down());
+        let draft = self.color_drafts.get_mut(path).expect("colour draft");
         if changed {
-            set_json_path(&mut self.model, path, Value::String(value));
+            draft.0 = value;
         }
+        if changed && !pointer_down {
+            draft.1 = now;
+        }
+        if draft.0 != model_value && should_commit_color_draft(pointer_down, draft.1, now) {
+            set_json_path(&mut self.model, path, Value::String(draft.0.clone()));
+            draft.1 = now;
+        }
+        self.show_theme_override(ui, path);
         self.show_field_error(ui, path);
     }
+}
+
+fn should_commit_color_draft(
+    pointer_down: bool,
+    last_commit: std::time::Instant,
+    now: std::time::Instant,
+) -> bool {
+    !pointer_down
+        || now.saturating_duration_since(last_commit) >= std::time::Duration::from_millis(50)
 }
 
 #[cfg(test)]
@@ -757,6 +793,22 @@ mod tests {
         assert_eq!(snap_to_step(2.199_999_8, coarse).editor_text(), "2.2");
         let whole = NumericSpec::new(0u64, 500, 1.0, "");
         assert_eq!(snap_to_step(100u64, whole), 100);
+    }
+
+    #[test]
+    fn colour_draft_waits_during_drag_but_commits_on_release() {
+        let at = std::time::Instant::now();
+        assert!(!should_commit_color_draft(
+            true,
+            at,
+            at + std::time::Duration::from_millis(20)
+        ));
+        assert!(should_commit_color_draft(
+            true,
+            at,
+            at + std::time::Duration::from_millis(50)
+        ));
+        assert!(should_commit_color_draft(false, at, at));
     }
 
     #[test]
