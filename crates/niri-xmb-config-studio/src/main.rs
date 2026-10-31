@@ -21,14 +21,15 @@ mod prefs;
 mod preview;
 mod sections;
 mod single_instance;
+mod ui;
 mod validation;
 mod widgets;
 
 use anyhow::{Context, Result};
 use eframe::egui;
 use egui::{
-    Align, Align2, Color32, FontId, Key, Layout, Modifiers, Pos2, Rect, RichText, ScrollArea,
-    Sense, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui, Vec2,
+    Align2, Color32, FontId, Key, Modifiers, Pos2, Rect, RichText, Sense, Stroke, StrokeKind,
+    TextureHandle, TextureOptions, Ui, Vec2,
 };
 use niri_xmb::preview::snapshot_from_json;
 use serde_json::{Value, json};
@@ -288,6 +289,8 @@ struct StudioApp {
     field_errors: Vec<validation::FieldError>,
     validated_model: Value,
     validated_path: String,
+    /// Generation for UI-local state whose meaning depends on the loaded model.
+    ui_epoch: u64,
 }
 
 impl StudioApp {
@@ -330,6 +333,7 @@ impl StudioApp {
             field_errors: Vec::new(),
             validated_model: Value::Null,
             validated_path: String::new(),
+            ui_epoch: 0,
         };
         app.live_thread = Some(spawn_live(
             cc.egui_ctx.clone(),
@@ -350,21 +354,48 @@ impl StudioApp {
         }
     }
 
-    fn load(&mut self) {
+    /// Clear state that belongs to a model or selection which may no longer exist.
+    /// The next frame derives validation and link targets from the current model.
+    pub(crate) fn invalidate_transient_ui(&mut self) {
         self.source_prompt = None;
+        self.invalidate_validation_cache();
+        self.selected_point = None;
+        self.ui_epoch = self.ui_epoch.wrapping_add(1);
+    }
+
+    fn invalidate_validation_cache(&mut self) {
+        self.checked_patch.clear();
+        self.candidate.clear();
+        self.validated_model = Value::Null;
+        self.validated_path.clear();
+    }
+
+    pub(crate) fn select_control(&mut self, control: &'static str) {
+        if self.selected != control {
+            self.selected = control;
+            self.selected_point = None;
+        }
+    }
+
+    fn load(&mut self) {
+        self.invalidate_transient_ui();
         let result = load_config(&self.niri_xmb, &json!({"path": self.config_path}));
         if result["ok"] != true {
             self.model = Value::Null;
             self.loaded = Value::Null;
+            self.history_undo.clear();
+            self.history_redo.clear();
+            self.history_cursor = Value::Null;
             self.sha256.clear();
             self.numeric_text.clear();
-            self.candidate.clear();
+            self.field_errors.clear();
+            self.validated_model = Value::Null;
+            self.validated_path.clear();
             self.error = result["error"]
                 .as_str()
                 .unwrap_or("load failed")
                 .to_string();
             self.show_changes = false;
-            self.checked_patch.clear();
             return;
         }
         self.model = result["config"].clone();
@@ -379,9 +410,9 @@ impl StudioApp {
             .to_string();
         self.error.clear();
         self.numeric_text.clear();
-        self.candidate.clear();
         self.show_changes = false;
-        self.checked_patch.clear();
+        self.validated_model = Value::Null;
+        self.validated_path.clear();
     }
 
     fn dirty(&self) -> bool {
@@ -442,7 +473,7 @@ impl StudioApp {
         }
     }
 
-    /// Gate Validate/Save on inline errors so the daemon validator is a
+    /// Gate saving on inline errors so the daemon validator remains a
     /// backstop, not the first place a bad field is reported.
     fn inline_error(&mut self) -> Option<String> {
         self.refresh_validation();
@@ -486,6 +517,7 @@ impl StudioApp {
     /// or text edit into a single useful step.
     fn sync_history(&mut self) {
         if self.model != self.history_cursor {
+            self.invalidate_validation_cache();
             self.history_undo.push(self.history_cursor.clone());
             if self.history_undo.len() > 50 {
                 self.history_undo.remove(0);
@@ -503,7 +535,7 @@ impl StudioApp {
             self.history_redo.push(self.model.clone());
             self.model = previous;
             self.history_cursor = self.model.clone();
-            self.candidate.clear();
+            self.invalidate_transient_ui();
         }
     }
 
@@ -512,7 +544,7 @@ impl StudioApp {
             self.history_undo.push(self.model.clone());
             self.model = next;
             self.history_cursor = self.model.clone();
-            self.candidate.clear();
+            self.invalidate_transient_ui();
         }
     }
 
@@ -521,6 +553,9 @@ impl StudioApp {
     }
 
     fn validate(&mut self) {
+        // A candidate belongs to the exact patch that was checked. Never
+        // leave the previous candidate available after a new edit fails.
+        self.candidate.clear();
         if self.model == Value::Null {
             return;
         }
@@ -606,448 +641,6 @@ impl StudioApp {
             }
         }
     }
-
-    fn command_bar(&mut self, ctx: &egui::Context) {
-        egui::TopBottomPanel::top("command-bar")
-            .frame(
-                egui::Frame::new()
-                    .fill(PANEL)
-                    .inner_margin(egui::Margin::symmetric(12, 7))
-                    .stroke(Stroke::new(1.0_f32, BORDER)),
-            )
-            .show(ctx, |ui| {
-                let wide = ui.available_width() >= 760.0;
-                if wide {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("niri-xmb").size(15.0).strong());
-                        ui.label(RichText::new("Config").size(10.5).color(TEXT_DIM));
-                        ui.add_space(8.0);
-                        let path_width = (ui.available_width() - 390.0).clamp(140.0, 620.0);
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.config_path)
-                                .desired_width(path_width)
-                                .hint_text("~/.config/niri-xmb/config.toml"),
-                        );
-                        if tt(ui.button("Load"), "ui.action.load").clicked() {
-                            self.load();
-                        }
-                    });
-                } else {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("niri-xmb").size(15.0).strong());
-                    });
-                    ui.horizontal(|ui| {
-                        let path_width = (ui.available_width() - 58.0).max(80.0);
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.config_path)
-                                .desired_width(path_width)
-                                .hint_text("~/.config/niri-xmb/config.toml"),
-                        );
-                        if tt(ui.button("Load"), "ui.action.load").clicked() {
-                            self.load();
-                        }
-                    });
-                }
-            });
-    }
-
-    /// Bottom bar, shown only when the window is too narrow for the sidebar.
-    /// It carries the same controls as the sidebar footer, in one row.
-    fn action_bar(&mut self, ctx: &egui::Context, wide: bool) {
-        if wide {
-            return;
-        }
-        egui::TopBottomPanel::bottom("action-bar")
-            .frame(
-                egui::Frame::new()
-                    .fill(PANEL)
-                    .inner_margin(egui::Margin::symmetric(12, 7))
-                    .stroke(Stroke::new(1.0_f32, BORDER)),
-            )
-            .show(ctx, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    self.action_status(ui);
-                    self.history_and_changes(ui);
-                    ui.separator();
-                    self.apply_mode_switch(ui, 78.0);
-                    self.save_control(ui, 70.0);
-                });
-            });
-    }
-
-    /// Sidebar footer: status line, undo/redo + Changes, one Manual / Hot save
-    /// switch, and the Save button only while saving is manual. Pinned to the
-    /// bottom of the rail so the content area keeps its height.
-    fn sidebar_actions(&mut self, ui: &mut Ui) {
-        egui::Frame::new()
-            .fill(CARD)
-            .stroke(Stroke::new(1.0_f32, BORDER))
-            .corner_radius(8.0)
-            .inner_margin(egui::Margin::same(8))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                    self.action_status(ui);
-                    ui.add_space(6.0);
-                    self.history_and_changes(ui);
-                    ui.add_space(8.0);
-                    ui.label(RichText::new("Save mode").size(10.0).color(TEXT_DIM));
-                    let half = (ui.available_width() - ui.spacing().item_spacing.x) / 2.0;
-                    self.apply_mode_switch(ui, half);
-                    ui.add_space(4.0);
-                    let width = ui.available_width();
-                    self.save_control(ui, width);
-                });
-            });
-    }
-
-    /// Status line: pending count, invalid-field count, or "All saved",
-    /// coloured to match. One text, no extra indicator.
-    fn action_status(&self, ui: &mut Ui) {
-        let (text, color) = if !self.error.is_empty() || !self.field_errors.is_empty() {
-            (format!("{} to fix", self.field_errors.len().max(1)), ERROR)
-        } else if let n @ 1.. = self.pending_count() {
-            (format!("{n} unsaved"), WARN)
-        } else {
-            ("All saved".to_string(), OK)
-        };
-        ui.label(RichText::new(text).size(11.5).color(color));
-    }
-
-    fn pending_count(&self) -> usize {
-        let patch = self.patch();
-        patch.set.len() + patch.remove.len()
-    }
-
-    fn history_and_changes(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            // Three controls must fit the 184 px rail without widening it.
-            ui.spacing_mut().item_spacing.x = 4.0;
-            let can_undo = !self.history_undo.is_empty();
-            let can_redo = !self.history_redo.is_empty();
-            if history_icon_button(ui, can_undo, false, "ui.action.undo").clicked() {
-                self.undo();
-            }
-            if history_icon_button(ui, can_redo, true, "ui.action.redo").clicked() {
-                self.redo();
-            }
-            if tt(
-                ui.selectable_label(self.show_changes, "Changes"),
-                "ui.action.changes",
-            )
-            .clicked()
-            {
-                self.show_changes = !self.show_changes;
-            }
-        });
-    }
-
-    /// Manual and Hot save are alternatives, so they are one two-way switch.
-    /// The choice is stored and survives a restart. Switching to Hot save
-    /// applies the edits that are already pending.
-    fn apply_mode_switch(&mut self, ui: &mut Ui, width: f32) {
-        let before = self.hot_save;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
-            for (hot, label, hover) in [
-                (false, "Manual", "Edits wait until you press Save (Ctrl+S)."),
-                (
-                    true,
-                    "Hot save",
-                    "Save and restart automatically after each valid edit.",
-                ),
-            ] {
-                let button = egui::Button::selectable(self.hot_save == hot, label);
-                if ui
-                    .add_sized([width, 22.0], button)
-                    .on_hover_text(hover)
-                    .clicked()
-                {
-                    self.hot_save = hot;
-                }
-            }
-        });
-        if self.hot_save != before {
-            prefs::store_hot_save(self.hot_save);
-            if self.hot_save && self.dirty() && self.field_errors.is_empty() {
-                self.save(true);
-            }
-        }
-    }
-
-    /// Save button in Manual mode; a short note in Hot save mode, where the
-    /// button would only duplicate what happens on every edit.
-    fn save_control(&mut self, ui: &mut Ui, width: f32) {
-        if self.hot_save {
-            ui.add_sized(
-                [width, 28.0],
-                egui::Label::new(
-                    RichText::new("Saves after every valid edit")
-                        .size(10.5)
-                        .color(TEXT_DIM),
-                )
-                .wrap(),
-            );
-            return;
-        }
-        let dirty = self.dirty() && self.field_errors.is_empty();
-        let save = egui::Button::new(RichText::new("Save").strong().color(if dirty {
-            Color32::WHITE
-        } else {
-            TEXT_DIM
-        }))
-        .fill(if dirty {
-            ACCENT.gamma_multiply(0.55)
-        } else {
-            FIELD_BG
-        });
-        if tt(
-            ui.add_enabled(dirty, save.min_size(Vec2::new(width, 28.0))),
-            "ui.action.save_restart",
-        )
-        .clicked()
-        {
-            self.save(true);
-        }
-    }
-
-    /// Pending changes as a popover beside the sidebar footer. It floats over
-    /// the content instead of taking a dock, and it re-validates (with the
-    /// daemon) whenever the edits change, so there is no Validate button.
-    fn changes_popover(&mut self, ctx: &egui::Context, wide: bool) {
-        if !self.show_changes {
-            return;
-        }
-        let patch = self.patch();
-        let key = patch.to_json().to_string();
-        let settled = !ctx.input(|input| input.pointer.any_down());
-        if settled && self.checked_patch != key {
-            self.validate();
-            self.checked_patch = key;
-        }
-        let rows = changes::change_rows(&self.loaded, &patch);
-        let offset = if wide { [192.0, -8.0] } else { [8.0, -48.0] };
-        let max_list = (ctx.screen_rect().height() * 0.5).max(120.0);
-        let mut open = true;
-        egui::Window::new("Pending changes")
-            .anchor(Align2::LEFT_BOTTOM, offset)
-            .collapsible(false)
-            .resizable(false)
-            .title_bar(false)
-            .min_width(400.0)
-            .max_width(400.0)
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Pending changes").size(12.0).strong());
-                    ui.label(
-                        RichText::new(rows.len().to_string())
-                            .size(11.0)
-                            .color(TEXT_MUTED),
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.small_button("Close").clicked() {
-                            open = false;
-                        }
-                    });
-                });
-                if rows.is_empty() {
-                    ui.label(RichText::new("Nothing to save.").color(TEXT_DIM));
-                } else {
-                    let (text, color) = if self.error.is_empty() {
-                        ("Valid, ready to save".to_string(), OK)
-                    } else {
-                        (self.error.lines().next().unwrap_or("").to_string(), ERROR)
-                    };
-                    ui.add(egui::Label::new(RichText::new(text).size(10.5).color(color)).wrap());
-                    ui.add_space(4.0);
-                    ScrollArea::vertical()
-                        .id_salt("patch-paths")
-                        .max_height(max_list)
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            for row in &rows {
-                                change_row(ui, row);
-                            }
-                        });
-                    ui.add_space(4.0);
-                    self.open_actions(ui);
-                }
-            });
-        if !open {
-            self.show_changes = false;
-        }
-    }
-
-    /// Open the validated candidate or the live file in the default editor, or
-    /// the config folder in the file manager.
-    fn open_actions(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            if ui
-                .small_button("Open preview")
-                .on_hover_text("Open the TOML as it will be saved in your default text editor.")
-                .clicked()
-            {
-                if self.candidate.is_empty() {
-                    self.validate();
-                }
-                let path = changes::preview_path();
-                let result = std::fs::write(&path, &self.candidate)
-                    .map_err(|error| format!("{}: {error}", path.display()))
-                    .and_then(|()| changes::open_external(&path));
-                if let Err(error) = result {
-                    self.error = error;
-                }
-            }
-            if ui
-                .small_button("Open config")
-                .on_hover_text("Open the saved config file in your default text editor.")
-                .clicked()
-                && let Err(error) = changes::open_external(&expand_home(&self.config_path))
-            {
-                self.error = error;
-            }
-            if ui
-                .small_button("Show folder")
-                .on_hover_text("Open the config folder in your file manager.")
-                .clicked()
-                && let Some(folder) = expand_home(&self.config_path).parent()
-                && let Err(error) = changes::open_external(folder)
-            {
-                self.error = error;
-            }
-        });
-    }
-
-    fn nav_rail(&mut self, ctx: &egui::Context) {
-        egui::SidePanel::left("nav-rail")
-            .exact_width(184.0)
-            .resizable(false)
-            .frame(
-                egui::Frame::new()
-                    .fill(PANEL)
-                    .inner_margin(egui::Margin::symmetric(10, 12))
-                    .stroke(Stroke::new(1.0_f32, BORDER)),
-            )
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(9.0), Sense::hover());
-                    ui.painter().rect_filled(rect, 2.0, ACCENT);
-                    ui.label(RichText::new("niri-xmb").size(16.0).strong());
-                });
-                ui.label(RichText::new("Config studio").size(10.5).color(TEXT_DIM));
-                ui.add_space(14.0);
-                for (section, label) in Section::ALL {
-                    if nav_item(ui, self.section == section, label).clicked() {
-                        self.section = section;
-                    }
-                    ui.add_space(2.0);
-                }
-                // Push the actions card to the bottom of the rail. Its height
-                // is measured the frame before, so the spacer follows it.
-                let height_id = ui.id().with("actions-height");
-                let height: f32 = ui.data(|data| data.get_temp(height_id)).unwrap_or(150.0);
-                ui.add_space((ui.available_height() - height).max(8.0));
-                let top = ui.cursor().min.y;
-                self.sidebar_actions(ui);
-                let used = ui.cursor().min.y - top;
-                if (used - height).abs() > 0.5 {
-                    ui.data_mut(|data| data.insert_temp(height_id, used));
-                    ui.ctx().request_repaint();
-                }
-            });
-    }
-
-    fn nav_strip(&mut self, ctx: &egui::Context) {
-        egui::TopBottomPanel::top("nav-strip")
-            .frame(
-                egui::Frame::new()
-                    .fill(PANEL)
-                    .inner_margin(egui::Margin::symmetric(10, 5))
-                    .stroke(Stroke::new(1.0_f32, BORDER)),
-            )
-            .show(ctx, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    for (section, label) in Section::ALL {
-                        if ui
-                            .selectable_label(self.section == section, label)
-                            .clicked()
-                        {
-                            self.section = section;
-                        }
-                    }
-                });
-            });
-    }
-
-    fn error_banner(&mut self, ui: &mut Ui) {
-        if self.error.is_empty() {
-            return;
-        }
-        egui::Frame::new()
-            .fill(Color32::from_rgb(44, 25, 28))
-            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(94, 44, 50)))
-            .corner_radius(8.0)
-            .inner_margin(egui::Margin::same(10))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Error").strong().color(ERROR));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if tt(ui.small_button("Dismiss"), "ui.action.dismiss").clicked() {
-                            self.error.clear();
-                        }
-                    });
-                });
-                ui.label(
-                    RichText::new(&self.error)
-                        .size(11.5)
-                        .color(Color32::from_rgb(240, 190, 190)),
-                );
-            });
-        ui.add_space(8.0);
-    }
-
-    fn content(&mut self, ctx: &egui::Context) {
-        egui::CentralPanel::default()
-            .frame(
-                egui::Frame::new()
-                    .fill(BG)
-                    .inner_margin(egui::Margin::same(14)),
-            )
-            .show(ctx, |ui| {
-                self.error_banner(ui);
-                ScrollArea::vertical()
-                    .id_salt("section-scroll")
-                    .scroll_source(egui::containers::scroll_area::ScrollSource {
-                        drag: false,
-                        ..Default::default()
-                    })
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        match self.section {
-                            Section::Controller => self.controller_section(ui),
-                            Section::Popup => self.popup_section(ui),
-                            Section::Keyboard => self.keyboard_section(ui),
-                        }
-                        ui.add_space(24.0);
-                    });
-            });
-    }
-
-    fn section_header(&self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(self.section.title()).size(20.0).strong());
-            ui.add_space(2.0);
-            ui.label(
-                RichText::new(self.section.hint())
-                    .size(11.0)
-                    .color(TEXT_DIM),
-            );
-        });
-        ui.add_space(10.0);
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1129,6 +722,11 @@ fn on_off(value: Option<bool>) -> &'static str {
 
 impl eframe::App for StudioApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Edits from the previous frame must invalidate the candidate before
+        // any popover or action can read it.
+        if self.model != self.history_cursor {
+            self.invalidate_validation_cache();
+        }
         let (undo, redo, save) = ctx.input_mut(|input| {
             let ctrl = input.modifiers.matches_logically(Modifiers::CTRL);
             (
