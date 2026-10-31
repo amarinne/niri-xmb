@@ -722,6 +722,11 @@ fn on_off(value: Option<bool>) -> &'static str {
 
 impl eframe::App for StudioApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Edits from the previous frame must invalidate the candidate before
+        // any popover or action can read it.
+        if self.model != self.history_cursor {
+            self.invalidate_validation_cache();
+        }
         let (undo, redo, save) = ctx.input_mut(|input| {
             let ctrl = input.modifiers.matches_logically(Modifiers::CTRL);
             (
