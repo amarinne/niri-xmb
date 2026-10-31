@@ -185,7 +185,7 @@ mod tests {
         assert_eq!(tracker.update(&key(KeyCode::BTN_SELECT, 1), &map), None);
         assert_eq!(tracker.update(&key(KeyCode::BTN_SELECT, 0), &map), None);
         assert_eq!(
-            tracker.update(&key(KeyCode::BTN_START, 1), &map),
+            tracker.update(&key(KeyCode::BTN_TR, 1), &map),
             Some(GamepadAction::Tab)
         );
         assert_eq!(tracker.update(&key(KeyCode::BTN_START, 0), &map), None);
@@ -240,11 +240,11 @@ mod tests {
         let mut tracker = HatTracker::default();
 
         assert_eq!(
-            tracker.update(&key(KeyCode::BTN_WEST, 1), &map),
+            tracker.update(&key(KeyCode::BTN_EAST, 1), &map),
             Some(GamepadAction::Close)
         );
         assert_eq!(
-            tracker.update(&key(KeyCode::BTN_START, 1), &map),
+            tracker.update(&key(KeyCode::BTN_TR, 1), &map),
             Some(GamepadAction::Tab)
         );
     }

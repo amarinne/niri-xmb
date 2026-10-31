@@ -150,16 +150,17 @@ open_combo = ["BTN_SELECT", "BTN_START"]
 
 [gamepad.buttons]
 # XMB bindings while the popup is open. Default template: D-pad navigates,
-# South confirms, East goes back, West closes, North opens, Start cycles outputs.
+# South confirms, East closes, North opens, the bumpers step to the previous
+# and next output.
 BTN_DPAD_UP = "up"
 BTN_DPAD_DOWN = "down"
 BTN_DPAD_LEFT = "left"
 BTN_DPAD_RIGHT = "right"
 BTN_SOUTH = "confirm"     # A / Cross
-BTN_EAST = "back"         # B / Circle
-BTN_WEST = "close"        # X / Square
+BTN_EAST = "close"        # B / Circle
 BTN_NORTH = "open"        # Y / Triangle
-BTN_START = "tab"         # Start / Options
+BTN_TL = "back"           # LB / L1: previous output
+BTN_TR = "tab"            # RB / R1: next output
 
 # Game/navi mode. The controller is not grabbed in game mode; navi mode grabs
 # it so games do not also receive navigation input. Toggle requires two unique

@@ -135,10 +135,13 @@ action, so no action appears twice in the default map.
 | --- | --- |
 | D-pad | Up, down, left, right navigation |
 | South / Cross | Confirm |
-| East / Circle | Back |
-| West / Square | Close |
+| East / Circle | Close |
 | North / Triangle | Open |
-| Start / Options | Next output (`tab`) |
+| LB / L1 | Previous output (`back`) |
+| RB / R1 | Next output (`tab`) |
+
+Start and Select stay unbound in the XMB map because the default open combo
+uses them together.
 
 The studio's **Reset bindings to template** action replaces the XMB, Navi, and
 layer maps with this template in one undoable edit.
