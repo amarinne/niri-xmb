@@ -58,6 +58,15 @@ pub enum NiriCommand {
         restore_focus: Option<u64>,
         restore_cursor: Option<(f64, f64)>,
     },
+    /// Put a window into a new workspace at `insert_index`.
+    MoveNewWorkspace {
+        window_id: u64,
+        holder_workspace_id: u64,
+        insert_index: usize,
+        source_joined: bool,
+        restore_focus: Option<u64>,
+        restore_cursor: Option<(f64, f64)>,
+    },
     Navi(NaviNiriAction),
 }
 
@@ -89,6 +98,7 @@ pub enum ActionStep {
     MoveToWorkspace,
     FocusMovedWindow,
     MoveColumn,
+    MoveWorkspaceToIndex,
     JoinLeft,
     MoveFloatingWindow,
     RestoreFocus,
@@ -391,9 +401,9 @@ fn apply_event(state: &mut NiriState, event: Event) -> bool {
 impl NiriCommand {
     fn restore_cursor(&self) -> Option<(f64, f64)> {
         match self {
-            Self::MoveTiled { restore_cursor, .. } | Self::MoveFloating { restore_cursor, .. } => {
-                *restore_cursor
-            }
+            Self::MoveTiled { restore_cursor, .. }
+            | Self::MoveFloating { restore_cursor, .. }
+            | Self::MoveNewWorkspace { restore_cursor, .. } => *restore_cursor,
             Self::FocusWindow(_) | Self::FocusWorkspace(_) | Self::Navi(_) => None,
         }
     }
@@ -401,9 +411,9 @@ impl NiriCommand {
     /// The window a move acts on, if the command moves one.
     fn window_id(&self) -> Option<u64> {
         match self {
-            Self::MoveTiled { window_id, .. } | Self::MoveFloating { window_id, .. } => {
-                Some(*window_id)
-            }
+            Self::MoveTiled { window_id, .. }
+            | Self::MoveFloating { window_id, .. }
+            | Self::MoveNewWorkspace { window_id, .. } => Some(*window_id),
             Self::FocusWindow(_) | Self::FocusWorkspace(_) | Self::Navi(_) => None,
         }
     }
@@ -411,9 +421,9 @@ impl NiriCommand {
     /// The window focus should return to if the move fails partway.
     fn restore_focus(&self) -> Option<u64> {
         match self {
-            Self::MoveTiled { restore_focus, .. } | Self::MoveFloating { restore_focus, .. } => {
-                *restore_focus
-            }
+            Self::MoveTiled { restore_focus, .. }
+            | Self::MoveFloating { restore_focus, .. }
+            | Self::MoveNewWorkspace { restore_focus, .. } => *restore_focus,
             Self::FocusWindow(_) | Self::FocusWorkspace(_) | Self::Navi(_) => None,
         }
     }
@@ -477,6 +487,7 @@ impl CommandExecution {
         let focus_restoration = match command {
             NiriCommand::MoveTiled { restore_focus, .. }
             | NiriCommand::MoveFloating { restore_focus, .. }
+            | NiriCommand::MoveNewWorkspace { restore_focus, .. }
                 if restore_focus.is_some() =>
             {
                 RestorationStatus::Failed("focus restoration did not run".into())
@@ -701,6 +712,57 @@ fn command_steps(command: &NiriCommand) -> Vec<(ActionStep, Action)> {
             }
             steps
         }
+        NiriCommand::MoveNewWorkspace {
+            window_id,
+            holder_workspace_id,
+            insert_index,
+            source_joined,
+            restore_focus,
+            restore_cursor: _,
+        } => {
+            let window_id = *window_id;
+            let mut steps = Vec::with_capacity(6);
+            if *source_joined {
+                steps.push((
+                    ActionStep::DetachJoinedSource,
+                    Action::ConsumeOrExpelWindowLeft {
+                        id: Some(window_id),
+                    },
+                ));
+            }
+            steps.push((
+                ActionStep::MoveToTiling,
+                Action::MoveWindowToTiling {
+                    id: Some(window_id),
+                },
+            ));
+            // Niri keeps an empty workspace at the end of each output. The
+            // window fills that slot, which creates the next empty one, and
+            // the reorder moves the now-filled workspace into the gap.
+            steps.push((
+                ActionStep::MoveToWorkspace,
+                Action::MoveWindowToWorkspace {
+                    window_id: Some(window_id),
+                    reference: WorkspaceReferenceArg::Id(*holder_workspace_id),
+                    focus: false,
+                },
+            ));
+            steps.push((
+                ActionStep::MoveWorkspaceToIndex,
+                Action::MoveWorkspaceToIndex {
+                    index: (*insert_index).max(1),
+                    reference: Some(WorkspaceReferenceArg::Id(*holder_workspace_id)),
+                },
+            ));
+            steps.push((
+                ActionStep::FocusMovedWindow,
+                Action::FocusWindow { id: window_id },
+            ));
+            if let Some(id) = restore_focus.filter(|id| *id != window_id) {
+                steps.push((ActionStep::RestoreFocus, Action::FocusWindow { id }));
+            }
+            steps
+        }
     }
 }
 
@@ -806,6 +868,46 @@ mod tests {
                 ActionStep::RestoreFocus,
             ]
         );
+    }
+
+    /// A new-workspace insert fills Niri's trailing empty workspace, then
+    /// moves that workspace into the requested gap.
+    #[test]
+    fn a_new_workspace_insert_reorders_the_filled_holder() {
+        let steps = command_steps(&NiriCommand::MoveNewWorkspace {
+            window_id: 5,
+            holder_workspace_id: 9,
+            insert_index: 2,
+            source_joined: false,
+            restore_focus: Some(9),
+            restore_cursor: None,
+        });
+
+        let order: Vec<ActionStep> = steps.iter().map(|(step, _)| *step).collect();
+        assert_eq!(
+            order,
+            vec![
+                ActionStep::MoveToTiling,
+                ActionStep::MoveToWorkspace,
+                ActionStep::MoveWorkspaceToIndex,
+                ActionStep::FocusMovedWindow,
+                ActionStep::RestoreFocus,
+            ]
+        );
+        assert!(matches!(
+            steps[1].1,
+            Action::MoveWindowToWorkspace {
+                reference: WorkspaceReferenceArg::Id(9),
+                ..
+            }
+        ));
+        assert!(matches!(
+            steps[2].1,
+            Action::MoveWorkspaceToIndex {
+                index: 2,
+                reference: Some(WorkspaceReferenceArg::Id(9)),
+            }
+        ));
     }
 
     /// A move that stays on its own workspace skips the workspace hop, and a

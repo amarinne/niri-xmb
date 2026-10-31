@@ -185,6 +185,14 @@ impl StudioApp {
             self.style_colors(ui, ITEM_COLORS);
             self.style_numbers(ui, ITEM_NUMBERS);
             self.style_u64s(ui, ITEM_SIZES);
+            self.bool_field(
+                ui,
+                "style.workspace_hover_outline",
+                "Workspace hover outline",
+            );
+            self.show_theme_override(ui, "style.workspace_hover_outline");
+            self.bool_field(ui, "style.icon_outline", "Icon outline");
+            self.show_theme_override(ui, "style.icon_outline");
         });
         section_card(ui, "Text", |ui| {
             self.style_colors(ui, TEXT_COLORS);
