@@ -1757,8 +1757,8 @@ impl Default for GamepadConfig {
     }
 }
 
-/// Default XMB bindings. Each button has one action; face buttons cover the
-/// essential confirm, back, close, and open steps.
+/// Default XMB bindings. Each button has one action; South confirms, East closes, North
+/// opens, and the bumpers step to the previous and next output.
 fn default_xmb_bindings() -> BTreeMap<String, GamepadAction> {
     [
         ("BTN_DPAD_UP", GamepadAction::Up),
@@ -1766,10 +1766,10 @@ fn default_xmb_bindings() -> BTreeMap<String, GamepadAction> {
         ("BTN_DPAD_LEFT", GamepadAction::Left),
         ("BTN_DPAD_RIGHT", GamepadAction::Right),
         ("BTN_SOUTH", GamepadAction::Confirm),
-        ("BTN_EAST", GamepadAction::Back),
-        ("BTN_WEST", GamepadAction::Close),
+        ("BTN_EAST", GamepadAction::Close),
         ("BTN_NORTH", GamepadAction::Open),
-        ("BTN_START", GamepadAction::Tab),
+        ("BTN_TL", GamepadAction::Back),
+        ("BTN_TR", GamepadAction::Tab),
     ]
     .into_iter()
     .map(|(button, action)| (button.to_string(), action))
