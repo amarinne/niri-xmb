@@ -182,21 +182,15 @@ mod tests {
         let map = preset_map(GamepadPreset::Xbox);
         let mut tracker = combo_tracker(&[KeyCode::BTN_SELECT, KeyCode::BTN_START]);
 
-        assert_eq!(
-            tracker.update(&key(KeyCode::BTN_SELECT, 1), &map),
-            Some(GamepadAction::Back)
-        );
+        assert_eq!(tracker.update(&key(KeyCode::BTN_SELECT, 1), &map), None);
         assert_eq!(tracker.update(&key(KeyCode::BTN_SELECT, 0), &map), None);
         assert_eq!(
             tracker.update(&key(KeyCode::BTN_START, 1), &map),
-            Some(GamepadAction::Confirm)
+            Some(GamepadAction::Tab)
         );
         assert_eq!(tracker.update(&key(KeyCode::BTN_START, 0), &map), None);
 
-        assert_eq!(
-            tracker.update(&key(KeyCode::BTN_SELECT, 1), &map),
-            Some(GamepadAction::Back)
-        );
+        assert_eq!(tracker.update(&key(KeyCode::BTN_SELECT, 1), &map), None);
         assert_eq!(
             tracker.update(&key(KeyCode::BTN_START, 1), &map),
             Some(GamepadAction::Open)
@@ -232,14 +226,11 @@ mod tests {
         let map = preset_map(GamepadPreset::Xbox);
         let mut tracker = combo_tracker(&[KeyCode::BTN_SELECT, KeyCode::BTN_START]);
 
-        assert_eq!(
-            tracker.update(&key(KeyCode::BTN_SELECT, 1), &map),
-            Some(GamepadAction::Back)
-        );
+        assert_eq!(tracker.update(&key(KeyCode::BTN_SELECT, 1), &map), None);
         assert_eq!(
             tracker.update(&key(KeyCode::BTN_START, 1), &map),
             Some(GamepadAction::Open),
-            "the completing press must not also confirm"
+            "the completing press must not also cycle outputs"
         );
     }
 
@@ -249,12 +240,12 @@ mod tests {
         let mut tracker = HatTracker::default();
 
         assert_eq!(
-            tracker.update(&key(KeyCode::BTN_SELECT, 1), &map),
-            Some(GamepadAction::Back)
+            tracker.update(&key(KeyCode::BTN_WEST, 1), &map),
+            Some(GamepadAction::Close)
         );
         assert_eq!(
             tracker.update(&key(KeyCode::BTN_START, 1), &map),
-            Some(GamepadAction::Confirm)
+            Some(GamepadAction::Tab)
         );
     }
 

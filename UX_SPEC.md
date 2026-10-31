@@ -121,12 +121,27 @@ toggle press is consumed; a device that disconnects resets the mode to game.
 Navi mode maps stick motion, clicks, and scroll through the Wayland virtual
 pointer. The default base bindings are left stick pointer, right stick scroll,
 South/Cross left click, East/Circle right click, West/Square middle click,
-North/Triangle open XMB, and Start toggle the Niri overview. Hold layers are
-configured under `gamepad.navi.layers`: by default TL focuses workspaces and
-windows, TR moves windows/columns, and holding both analog triggers focuses or
-moves between monitors. D-pad hats and `BTN_DPAD_*` events both resolve these
-layers. Navi actions call Niri directly, so workspace/output changes are
-immediate rather than deferred.
+North/Triangle open XMB, Select/Share send Escape, and Start toggle the Niri
+overview. Hold layers are configured under `gamepad.navi.layers`: by default TL
+focuses workspaces and windows, TR moves windows/columns, and holding both
+analog triggers focuses or moves between monitors. D-pad hats and
+`BTN_DPAD_*` events both resolve these layers. Navi actions call Niri directly,
+so workspace/output changes are immediate rather than deferred.
+
+The default XMB bindings apply while the popup is open. Each button has one
+action, so no action appears twice in the default map.
+
+| Button | Default XMB action |
+| --- | --- |
+| D-pad | Up, down, left, right navigation |
+| South / Cross | Confirm |
+| East / Circle | Back |
+| West / Square | Close |
+| North / Triangle | Open |
+| Start / Options | Next output (`tab`) |
+
+The studio's **Reset bindings to template** action replaces the XMB, Navi, and
+layer maps with this template in one undoable edit.
 
 Pointer and scroll each have one explicit source. `gamepad.navi.pointer.source`
 and `scroll_source` accept `auto`, `stick`, or `dpad`; omitting them means
