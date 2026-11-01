@@ -722,6 +722,11 @@ impl ControllerConfig {
         Ok(out)
     }
 
+    /// Raw blob this profile was parsed from, if any.
+    pub fn raw(&self) -> &[u8] {
+        &self.raw
+    }
+
     /// Return the profile name in the same form Space Station displays.
     pub fn display_name(&self) -> &str {
         if self.name.is_empty() {

@@ -10,7 +10,7 @@ use crate::widgets::section_card;
 use crate::{ACCENT, CARD, ERROR, OK, TEXT_DIM, TEXT_MUTED, tt};
 use eframe::egui;
 use egui::{ComboBox, DragValue, RichText, Ui};
-use niri_xmb::flydigi::cli::{write_led, write_slot};
+use niri_xmb::flydigi::cli::{read_led_stable, read_stable, write_led, write_slot};
 use niri_xmb::flydigi::config::{
     AutoTrigger, ControllerConfig, Curve, JOY_TARGETS, KEY_NAMES, KeyTarget, Macro, MacroStep,
     MotionConfig, PROFILE_SLOTS, Trigger, TriggerMotorSet,
@@ -313,15 +313,13 @@ fn worker(jobs: Receiver<Job>, events: Sender<Event>) {
             Job::Refresh => Event::Summary(refresh()),
             Job::Load(slot) => match FlydigiTransport::open() {
                 Ok(mut transport) => {
-                    let config = transport
-                        .read_config(slot as u8)
+                    let config = read_stable(&mut transport, slot as u8)
                         .map_err(|error| format!("{error:#}"))
                         .and_then(|blob| {
                             ControllerConfig::parse(&blob).map_err(|error| format!("{error:#}"))
                         })
                         .map(Box::new);
-                    let led = transport
-                        .read_led_config(slot as u8)
+                    let led = read_led_stable(&mut transport, slot as u8)
                         .map_err(|error| format!("{error:#}"))
                         .and_then(|blob| {
                             LedConfigV2::parse(&blob).map_err(|error| format!("{error:#}"))
@@ -337,19 +335,22 @@ fn worker(jobs: Receiver<Job>, events: Sender<Event>) {
             },
             Job::Save { slot, config, led } => match FlydigiTransport::open() {
                 Ok(mut transport) => {
-                    let result = write_slot(&mut transport, slot, &config, true)
-                        .map_err(|error| format!("{error:#}"))
-                        .and_then(|()| match led {
-                            Some(led) => write_led(&mut transport, slot as u8, &led)
-                                .map(|path| {
-                                    format!(
-                                        "Slot {slot} saved; lighting saved (backup {})",
-                                        path.display()
-                                    )
-                                })
-                                .map_err(|error| format!("{error:#}")),
-                            None => Ok(format!("Slot {slot} saved and verified")),
-                        });
+                    let result =
+                        write_slot(&mut transport, slot, &config, true, Some(config.raw()))
+                            .map_err(|error| format!("{error:#}"))
+                            .and_then(|()| match led {
+                                Some(led) => {
+                                    write_led(&mut transport, slot as u8, &led, Some(led.raw()))
+                                        .map(|path| {
+                                            format!(
+                                                "Slot {slot} saved; lighting saved (backup {})",
+                                                path.display()
+                                            )
+                                        })
+                                        .map_err(|error| format!("{error:#}"))
+                                }
+                                None => Ok(format!("Slot {slot} saved and verified")),
+                            });
                     Event::Saved(result)
                 }
                 Err(error) => Event::Saved(Err(format!("{error:#}"))),

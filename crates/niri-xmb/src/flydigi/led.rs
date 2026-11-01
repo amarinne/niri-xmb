@@ -116,6 +116,12 @@ impl LedConfigV2 {
         Ok(out)
     }
 
+    /// Raw blob this configuration was parsed from, if any.
+    #[allow(dead_code)] // Used by the config studio, not the CLI binary.
+    pub fn raw(&self) -> &[u8] {
+        &self.raw
+    }
+
     /// Set every unit to one color. This is the quick "make the light bar this
     /// color" operation; advanced users can edit individual groups in JSON.
     pub fn set_all(&mut self, rgb: Rgb) {
