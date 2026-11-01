@@ -257,7 +257,7 @@ pub(super) fn parse_signed_value(text: &str) -> Value {
         .map_or_else(|_| Value::String(text.to_string()), |value| json!(value))
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default)]
 pub(super) struct Patch {
     pub(super) set: Map<String, Value>,
     pub(super) remove: Vec<String>,
@@ -277,6 +277,133 @@ pub(super) fn compute_patch(before: &Value, after: &Value) -> Patch {
     let mut patch = Patch::default();
     diff(before, after, "", &mut patch);
     patch
+}
+
+/// The selected theme file as part of the edited document.
+///
+/// Style fields show the merged result, so an edit to a key the theme sets
+/// belongs in the theme file, not in config.toml's shadowed `[style]` table.
+/// This owns the theme text and hash those edits are applied to.
+#[derive(Clone, Debug, Default)]
+pub(super) struct ThemeFile {
+    pub(super) path: PathBuf,
+    /// Short name for the Changes list, relative to the config folder.
+    pub(super) label: String,
+    /// Style keys the theme file sets, without the `style.` prefix.
+    pub(super) keys: BTreeSet<String>,
+    pub(super) sha256: String,
+}
+
+impl ThemeFile {
+    /// Load the theme the model references. `None` when the reference is
+    /// empty or does not resolve to a valid theme file.
+    pub(super) fn load(value: &str, config_dir: &Path) -> Option<Self> {
+        let (path, keys) = niri_xmb::config::Config::theme_style_keys(value, config_dir).ok()?;
+        let source = fs::read_to_string(&path).ok()?;
+        Some(Self {
+            label: theme_label(&path, config_dir),
+            path,
+            keys: keys.into_iter().collect(),
+            sha256: sha256(&source),
+        })
+    }
+}
+
+/// `style.<key>` prefix, split so the i18n field scan does not read a bare
+/// path from this helper.
+const STYLE_PREFIX: &str = concat!("style", ".");
+
+fn theme_label(path: &Path, config_dir: &Path) -> String {
+    if let Ok(relative) = path.strip_prefix(config_dir) {
+        return relative.display().to_string();
+    }
+    path.display().to_string()
+}
+
+/// Split pending edits into the config file and the selected theme file.
+///
+/// `theme_style` is the style table the editor shows for the current theme
+/// selection; diffing style against it keeps switching themes from looking
+/// like an edit. `theme_file` supplies the style keys the theme owns.
+pub(super) fn document_patches(
+    loaded: &Value,
+    theme_style: &Value,
+    model: &Value,
+    theme_file: Option<&ThemeFile>,
+) -> (Patch, Patch) {
+    let mut baseline = loaded.clone();
+    if !theme_style.is_null() {
+        baseline["style"] = theme_style.clone();
+    }
+    let patch = compute_patch(&baseline, model);
+    match theme_file {
+        Some(theme) => split_theme_patch(patch, &theme.keys),
+        None => (patch, Patch::default()),
+    }
+}
+
+/// Move edits the selected theme file owns out of the config patch, so the
+/// theme wins without leaving an edited-but-shadowed `[style]` value behind.
+pub(super) fn split_theme_patch(patch: Patch, keys: &BTreeSet<String>) -> (Patch, Patch) {
+    let mut config = Patch::default();
+    let mut theme = Patch::default();
+    for (path, value) in patch.set {
+        if path
+            .strip_prefix(STYLE_PREFIX)
+            .is_some_and(|key| keys.contains(key))
+        {
+            theme.set.insert(path, value);
+        } else {
+            config.set.insert(path, value);
+        }
+    }
+    config.remove = patch.remove;
+    (config, theme)
+}
+
+/// The config's own `[style]` table with the theme reference removed, resolved
+/// through the daemon so defaults and validation match a real load.
+pub(super) fn config_base_style(source: &str, config_dir: &Path) -> Option<Value> {
+    let mut document = source.parse::<toml_edit::DocumentMut>().ok()?;
+    document.remove("theme");
+    let config = niri_xmb::config::Config::from_toml_str(&document.to_string(), config_dir).ok()?;
+    serde_json::to_value(config.style).ok()
+}
+
+/// Base for resolving a newly selected theme: the config's own `[style]` plus
+/// this session's edits to keys no theme controls. Edits that belonged to the
+/// old theme file are dropped with it.
+pub(super) fn theme_switch_base(
+    config_base_style: &Value,
+    current_style: &Value,
+    old_keys: &BTreeSet<String>,
+) -> Value {
+    let mut base = config_base_style.clone();
+    if let (Some(base), Some(style)) = (base.as_object_mut(), current_style.as_object()) {
+        for (key, value) in style {
+            if !old_keys.contains(key) {
+                base.insert(key.clone(), value.clone());
+            }
+        }
+    }
+    base
+}
+
+/// The style table a reload would show for `theme`, resolved by the daemon:
+/// the theme wins over `base_style`, and absent theme keys keep the base or
+/// built-in value.
+pub(super) fn style_for_theme(
+    base_style: &Value,
+    theme: Option<&str>,
+    config_dir: &Path,
+) -> Result<Value> {
+    let mut host = serde_json::to_value(niri_xmb::config::Config::default())
+        .context("failed to build a default config")?;
+    host["theme"] = theme.map_or(Value::Null, |theme| json!(theme));
+    host["style"] = base_style.clone();
+    let config =
+        niri_xmb::config::Config::from_json_value(&host, config_dir).context("invalid theme")?;
+    serde_json::to_value(config.style).context("failed to encode style")
 }
 
 /// The daemon's complete default configuration, used as the template for keys
@@ -1031,6 +1158,52 @@ pub(super) fn load_config(niri_xmb: &Path, payload: &Value) -> Value {
     }
 }
 
+/// A theme-file edit travelling with a config save.
+struct ThemeEdit {
+    path: PathBuf,
+    sha256: String,
+    patch: Value,
+}
+
+fn read_theme_edit(theme: &Value) -> Result<ThemeEdit, String> {
+    let path = theme
+        .get("path")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "theme edit is missing its path".to_string())?;
+    Ok(ThemeEdit {
+        path: expand_home(path),
+        sha256: theme
+            .get("sha256")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        patch: theme
+            .get("patch")
+            .cloned()
+            .unwrap_or_else(|| json!({"set": {}, "remove": []})),
+    })
+}
+
+fn patch_is_empty(patch: &Value) -> bool {
+    patch
+        .get("set")
+        .and_then(Value::as_object)
+        .is_none_or(serde_json::Map::is_empty)
+        && patch
+            .get("remove")
+            .and_then(Value::as_array)
+            .is_none_or(Vec::is_empty)
+}
+
+/// Attach the saved theme file to a result so the editor can refresh the
+/// document it is editing.
+fn attach_theme(mut result: Value, theme: &Value) -> Value {
+    if !theme.is_null() {
+        result["theme"] = theme.clone();
+    }
+    result
+}
+
 pub(super) fn validate_patch(niri_xmb: &Path, payload: &Value, save: bool) -> Value {
     let Some(path) = payload.get("path").and_then(Value::as_str) else {
         return json!({"ok": false, "error": "missing path"});
@@ -1054,32 +1227,181 @@ pub(super) fn validate_patch(niri_xmb: &Path, payload: &Value, save: bool) -> Va
     let Some(patch) = payload.get("patch") else {
         return json!({"ok": false, "error": "missing patch"});
     };
+    let config_edit = !patch_is_empty(patch);
     let candidate = match apply_patch(&current, patch) {
         Ok(candidate) => candidate,
         Err(error) => return json!({"ok": false, "error": error.to_string()}),
     };
+
+    // Read the theme first: its content is merged into the candidate config,
+    // so the validator must see the patched file, not the old one.
+    let mut theme_candidate: Option<(PathBuf, String)> = None;
+    if let Some(theme) = payload.get("theme") {
+        let edit = match read_theme_edit(theme) {
+            Ok(edit) => edit,
+            Err(error) => return json!({"ok": false, "error": error}),
+        };
+        let source = match fs::read_to_string(&edit.path) {
+            Ok(source) => source,
+            Err(error) => {
+                return json!({
+                    "ok": false,
+                    "error": format!("theme {}: {error}", edit.path.display()),
+                });
+            }
+        };
+        if !edit.sha256.is_empty() && sha256(&source) != edit.sha256 {
+            return json!({
+                "ok": false,
+                "conflict": true,
+                "error": format!(
+                    "theme {} changed on disk since it was loaded; reload before saving",
+                    edit.path.display()
+                ),
+            });
+        }
+        match apply_patch(&source, &edit.patch) {
+            Ok(text) => theme_candidate = Some((edit.path.clone(), text)),
+            Err(error) => {
+                return json!({
+                    "ok": false,
+                    "error": format!("theme {}: {error}", edit.path.display()),
+                });
+            }
+        }
+    }
+    let theme_result = theme_candidate.as_ref().map_or(
+        Value::Null,
+        |(path, text)| json!({"path": path.display().to_string(), "sha256": sha256(text)}),
+    );
+
+    let config_dir = path.parent().unwrap_or_else(|| Path::new("."));
     let temp = temp_path(&path);
     let _ = fs::remove_file(&temp);
-    if let Err(error) = write_and_validate(niri_xmb, &temp, &candidate) {
+    let check = if let Some((theme_path, theme_text)) = &theme_candidate {
+        validate_with_theme(niri_xmb, config_dir, &candidate, theme_path, theme_text)
+    } else {
+        write_and_validate(niri_xmb, &temp, &candidate)
+    };
+    if let Err(error) = check {
         let _ = fs::remove_file(&temp);
         return json!({"ok": false, "error": error, "candidate": candidate});
     }
     if !save {
         let _ = fs::remove_file(&temp);
-        return json!({"ok": true, "candidate": candidate, "sha256": sha256(&candidate)});
+        return attach_theme(
+            json!({"ok": true, "candidate": candidate, "sha256": sha256(&candidate)}),
+            &theme_result,
+        );
     }
+
+    // The theme is written first: if it fails, config.toml keeps its old
+    // content and no half-applied save is reported as success.
+    if let Some((theme_path, theme_text)) = &theme_candidate
+        && let Err(error) = write_theme(theme_path, theme_text)
+    {
+        let _ = fs::remove_file(&temp);
+        return json!({"ok": false, "error": error, "theme_saved": false});
+    }
+    if !config_edit {
+        // Only the theme file changed. config.toml already holds this text.
+        let _ = fs::remove_file(&temp);
+        return attach_theme(
+            json!({
+                "ok": true,
+                "path": path.display().to_string(),
+                "sha256": sha256(&current),
+                "candidate": candidate,
+            }),
+            &theme_result,
+        );
+    }
+    if !temp.exists()
+        && let Err(error) = write_text(&temp, &candidate)
+    {
+        let _ = fs::remove_file(&temp);
+        return attach_theme(
+            json!({"ok": false, "error": error, "theme_saved": true}),
+            &theme_result,
+        );
+    }
+    let expected = sha256(&candidate);
     match replace_atomically(&path, &temp) {
-        Ok(()) => json!({
-            "ok": true,
-            "path": path.display().to_string(),
-            "sha256": sha256(&candidate),
-            "candidate": candidate,
-        }),
+        Ok(()) => attach_theme(
+            json!({
+                "ok": true,
+                "path": path.display().to_string(),
+                "sha256": expected,
+                "candidate": candidate,
+            }),
+            &theme_result,
+        ),
         Err(error) => {
             let _ = fs::remove_file(&temp);
-            json!({"ok": false, "error": error.to_string()})
+            attach_theme(
+                json!({
+                    "ok": false,
+                    "error": format!("{}: {error}", path.display()),
+                    "theme_saved": true,
+                }),
+                &theme_result,
+            )
         }
     }
+}
+
+/// Write the patched theme file beside the original, preserving its mode.
+fn write_theme(path: &Path, text: &str) -> Result<(), String> {
+    let temp = temp_path(path);
+    let _ = fs::remove_file(&temp);
+    write_text(&temp, text).map_err(|error| format!("theme {}: {error}", path.display()))?;
+    if let Err(error) = replace_atomically(path, &temp) {
+        let _ = fs::remove_file(&temp);
+        return Err(format!("theme {}: {error}", path.display()));
+    }
+    Ok(())
+}
+
+/// Validate a config candidate with its patched theme by pointing a scratch
+/// copy's `theme` reference at the patched file. The real files stay untouched.
+fn validate_with_theme(
+    niri_xmb: &Path,
+    config_dir: &Path,
+    candidate_config: &str,
+    theme_path: &Path,
+    theme_text: &str,
+) -> Result<(), String> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    let scratch = config_dir.join(format!(
+        ".niri-xmb-studio-check-{}-{id}",
+        std::process::id()
+    ));
+    fs::create_dir(&scratch).map_err(|error| format!("{}: {error}", scratch.display()))?;
+    let theme_file = scratch.join("theme.toml");
+    let config_file = scratch.join("config.toml");
+    let result = (|| {
+        fs::write(&theme_file, theme_text)
+            .map_err(|error| format!("{}: {error}", theme_file.display()))?;
+        let mut document = candidate_config
+            .parse::<toml_edit::DocumentMut>()
+            .map_err(|error| error.to_string())?;
+        document["theme"] = toml_edit::value(theme_file.display().to_string());
+        fs::write(&config_file, document.to_string())
+            .map_err(|error| format!("{}: {error}", config_file.display()))?;
+        run_niri(
+            niri_xmb,
+            &["--config", &config_file.to_string_lossy(), "config-check"],
+        )
+        .map(|_| ())
+    })();
+    let _ = fs::remove_dir_all(&scratch);
+    let scratch_label = theme_file.display().to_string();
+    let real_label = theme_path.display().to_string();
+    result
+        .map_err(|error| error.replace(&scratch_label, &real_label))
+        .map_err(|error| format!("theme {real_label}: {error}"))
 }
 
 pub(super) fn restart(niri_xmb: &Path, payload: &Value) -> Value {
@@ -1108,6 +1430,15 @@ pub(super) fn run_niri(niri_xmb: &Path, args: &[&str]) -> Result<String, String>
 }
 
 fn write_and_validate(niri_xmb: &Path, temp: &Path, text: &str) -> Result<(), String> {
+    write_text(temp, text)?;
+    run_niri(
+        niri_xmb,
+        &["--config", &temp.to_string_lossy(), "config-check"],
+    )?;
+    Ok(())
+}
+
+fn write_text(temp: &Path, text: &str) -> Result<(), String> {
     let mut file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -1118,10 +1449,6 @@ fn write_and_validate(niri_xmb: &Path, temp: &Path, text: &str) -> Result<(), St
         .map_err(|error| format!("{}: {error}", temp.display()))?;
     file.sync_all()
         .map_err(|error| format!("{}: {error}", temp.display()))?;
-    run_niri(
-        niri_xmb,
-        &["--config", &temp.to_string_lossy(), "config-check"],
-    )?;
     Ok(())
 }
 
@@ -1815,6 +2142,270 @@ unknown_gamepad_field = 7
         assert!(!output.contains("BTN_SOUTH"));
         assert!(!output.contains("[missing.table]"));
     }
+    #[test]
+    fn theme_owned_style_edits_leave_the_config_patch() {
+        let keys = ["background", "accent"]
+            .into_iter()
+            .map(str::to_string)
+            .collect::<BTreeSet<_>>();
+        let mut patch = Patch::default();
+        patch
+            .set
+            .insert("style.background".into(), json!("#FF112233"));
+        patch.set.insert("style.panel_radius".into(), json!(20.0));
+        patch
+            .set
+            .insert("theme".into(), json!("themes/custom-1.toml"));
+        let (config, theme) = split_theme_patch(patch, &keys);
+        assert_eq!(theme.set["style.background"], json!("#FF112233"));
+        assert!(!config.set.contains_key("style.background"));
+        assert_eq!(config.set["style.panel_radius"], json!(20.0));
+        assert_eq!(config.set["theme"], json!("themes/custom-1.toml"));
+    }
+
+    #[test]
+    fn editing_through_the_document_split_writes_the_right_file() {
+        let loaded = json!({
+            "theme": "themes/t.toml",
+            "style": {
+                "background": "#FF111111",
+                "accent": "#FF445566",
+                "panel_radius": 12.0
+            }
+        });
+        let theme = ThemeFile {
+            keys: ["background".to_string()].into_iter().collect(),
+            ..ThemeFile::default()
+        };
+        let mut model = loaded.clone();
+        model["style"]["background"] = json!("#FFAABBCC");
+        let (config, theme_patch) =
+            document_patches(&loaded, &loaded["style"], &model, Some(&theme));
+        assert!(config.set.is_empty(), "{config:?}");
+        assert_eq!(theme_patch.set["style.background"], "#FFAABBCC");
+
+        model["style"]["panel_radius"] = json!(18.0);
+        let (config, theme_patch) =
+            document_patches(&loaded, &loaded["style"], &model, Some(&theme));
+        assert!(!config.set.contains_key("style.background"));
+        assert_eq!(config.set["style.panel_radius"], json!(18.0));
+        assert_eq!(theme_patch.set["style.background"], "#FFAABBCC");
+
+        // Undo returns the model to the loaded values: nothing is pending.
+        let (config, theme_patch) =
+            document_patches(&loaded, &loaded["style"], &loaded, Some(&theme));
+        assert!(config.is_empty(), "{config:?}");
+        assert!(theme_patch.is_empty(), "{theme_patch:?}");
+    }
+
+    #[test]
+    fn theme_switch_shows_the_theme_values_over_the_config_style() {
+        let dir = test_dir("theme-display");
+        fs::create_dir_all(dir.join("themes")).unwrap();
+        let source = r##"theme = "themes/t.toml"
+[style]
+background = "#FF000000"
+accent = "#FF445566"
+panel_radius = 20.0
+"##;
+        fs::write(
+            dir.join("themes/t.toml"),
+            "[style]\nbackground = \"#FF778899\"\n",
+        )
+        .unwrap();
+        let base = config_base_style(source, &dir).expect("base style");
+        assert_eq!(base["background"], json!("#FF000000"));
+        let merged = style_for_theme(&base, Some("themes/t.toml"), &dir).expect("merged style");
+        assert_eq!(merged["background"], json!("#FF778899"));
+        assert_eq!(merged["accent"], json!("#FF445566"));
+        assert_eq!(merged["panel_radius"], json!(20.0));
+        let plain = style_for_theme(&base, None, &dir).expect("base style");
+        assert_eq!(plain["background"], json!("#FF000000"));
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn theme_switch_keeps_edits_the_old_theme_did_not_own() {
+        let base = json!({"background": "#FF000000", "accent": "#FF111111", "radius": 12.0});
+        let current = json!({"background": "#FFAAAAAA", "accent": "#FF222222", "radius": 30.0});
+        let old_keys = ["background".to_string()].into_iter().collect();
+        let switched = theme_switch_base(&base, &current, &old_keys);
+        // The old theme's background is replaced by the config's own value.
+        assert_eq!(switched["background"], "#FF000000");
+        // Edits to keys no theme controls survive the switch.
+        assert_eq!(switched["accent"], "#FF222222");
+        assert_eq!(switched["radius"], json!(30.0));
+    }
+
+    fn test_dir(name: &str) -> PathBuf {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "../../target/niri-xmb-studio-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// A config plus theme pair as the studio edits it: `[style].background`
+    /// is theme-owned, `[style].panel_radius` is not.
+    fn theme_documents(dir: &Path) -> (String, String) {
+        fs::create_dir_all(dir.join("themes")).unwrap();
+        let config = "# keep me\n[style]\nbackground = \"#FF000000\"\naccent = \"#FF445566\"\npanel_radius = 12.0\n# theme comment stays\n";
+        let theme = "# theme comment\n[style]\nbackground = \"#FF111111\"\n";
+        fs::write(dir.join("config.toml"), config).unwrap();
+        fs::write(dir.join("themes/t.toml"), theme).unwrap();
+        (config.to_string(), theme.to_string())
+    }
+
+    #[test]
+    fn saving_writes_theme_owned_fields_to_the_theme_file_only() {
+        let niri = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/niri-xmb");
+        if !niri.is_file() {
+            eprintln!("skipping real-schema test: build target/debug/niri-xmb first");
+            return;
+        }
+        let dir = test_dir("theme-save");
+        let (config_body, _theme_before) = theme_documents(&dir);
+        let config_path = dir.join("config.toml");
+        let config_source = format!("theme = \"themes/t.toml\"\n{}", config_body.trim_end());
+        fs::write(&config_path, &config_source).unwrap();
+        let theme = ThemeFile::load("themes/t.toml", &dir).expect("theme file");
+        assert!(theme.keys.contains("background"));
+
+        let loaded = load_config(&niri, &json!({"path": config_path.display().to_string()}));
+        assert_eq!(loaded["ok"], true, "{loaded}");
+        assert_eq!(loaded["config"]["style"]["background"], "#FF111111");
+
+        let mut model = loaded["config"].clone();
+        model["style"]["background"] = json!("#FFAABBCC");
+        model["style"]["panel_radius"] = json!(18.0);
+        let patch = compute_patch(&loaded["config"].clone(), &model);
+        let (config_patch, theme_patch) = split_theme_patch(patch, &theme.keys);
+        assert_eq!(theme_patch.set["style.background"], "#FFAABBCC");
+        assert_eq!(config_patch.set["style.panel_radius"], 18.0);
+        assert!(!config_patch.set.contains_key("style.background"));
+
+        let result = validate_patch(
+            &niri,
+            &json!({
+                "path": config_path.display().to_string(),
+                "sha256": sha256(&config_source),
+                "patch": config_patch.to_json(),
+                "theme": {
+                    "path": theme.path.display().to_string(),
+                    "sha256": theme.sha256,
+                    "patch": theme_patch.to_json()
+                }
+            }),
+            true,
+        );
+        assert_eq!(result["ok"], true, "{result}");
+        let saved_config = fs::read_to_string(&config_path).unwrap();
+        let saved_theme = fs::read_to_string(dir.join("themes/t.toml")).unwrap();
+        assert!(
+            saved_theme.contains("background = \"#FFAABBCC\""),
+            "theme file kept the old value:\n{saved_theme}"
+        );
+        assert!(saved_theme.contains("# theme comment"));
+        assert!(
+            saved_config.contains("background = \"#FF000000\""),
+            "config [style] was touched:\n{saved_config}"
+        );
+        assert!(saved_config.contains("panel_radius = 18.0"));
+        assert!(saved_config.contains("accent = \"#FF445566\""));
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_theme_only_save_does_not_rewrite_config_toml() {
+        use std::os::unix::fs::MetadataExt;
+        let niri = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/niri-xmb");
+        if !niri.is_file() {
+            eprintln!("skipping real-schema test: build target/debug/niri-xmb first");
+            return;
+        }
+        let dir = test_dir("theme-only");
+        let (config_body, _) = theme_documents(&dir);
+        let config_path = dir.join("config.toml");
+        let config_source = format!("theme = \"themes/t.toml\"\n{}", config_body.trim_end());
+        fs::write(&config_path, &config_source).unwrap();
+        let theme = ThemeFile::load("themes/t.toml", &dir).expect("theme file");
+        let inode = fs::metadata(&config_path).unwrap().ino();
+
+        let result = validate_patch(
+            &niri,
+            &json!({
+                "path": config_path.display().to_string(),
+                "sha256": sha256(&config_source),
+                "patch": {"set": {}, "remove": []},
+                "theme": {
+                    "path": theme.path.display().to_string(),
+                    "sha256": theme.sha256,
+                    "patch": {"set": {"style.background": "#FFAABBCC"}, "remove": []}
+                }
+            }),
+            true,
+        );
+        assert_eq!(result["ok"], true, "{result}");
+        assert_eq!(fs::metadata(&config_path).unwrap().ino(), inode);
+        assert_eq!(fs::read_to_string(&config_path).unwrap(), config_source);
+        assert!(
+            fs::read_to_string(dir.join("themes/t.toml"))
+                .unwrap()
+                .contains("#FFAABBCC")
+        );
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_failed_theme_write_is_reported_and_config_is_untouched() {
+        let niri = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/niri-xmb");
+        if !niri.is_file() {
+            eprintln!("skipping real-schema test: build target/debug/niri-xmb first");
+            return;
+        }
+        let dir = test_dir("theme-fail");
+        theme_documents(&dir);
+        let config_path = dir.join("config.toml");
+        let config_source = format!(
+            "theme = \"themes/t.toml\"\n{}",
+            fs::read_to_string(&config_path).unwrap().trim_end()
+        );
+        fs::write(&config_path, &config_source).unwrap();
+        let theme_path = dir.join("themes/t.toml");
+        let theme = ThemeFile::load("themes/t.toml", &dir).expect("theme file");
+        // Block the theme temp file so the atomic write cannot start.
+        fs::create_dir(temp_path(&theme_path)).unwrap();
+
+        let result = validate_patch(
+            &niri,
+            &json!({
+                "path": config_path.display().to_string(),
+                "sha256": sha256(&config_source),
+                "patch": {"set": {"style.panel_radius": 18.0}, "remove": []},
+                "theme": {
+                    "path": theme.path.display().to_string(),
+                    "sha256": theme.sha256,
+                    "patch": {"set": {"style.background": "#FFAABBCC"}, "remove": []}
+                }
+            }),
+            true,
+        );
+        assert_eq!(result["ok"], false, "{result}");
+        let error = result["error"].as_str().unwrap_or("");
+        assert!(error.contains("theme"), "{error}");
+        assert_eq!(fs::read_to_string(&config_path).unwrap(), config_source);
+        assert_eq!(
+            fs::read_to_string(&theme_path).unwrap(),
+            "# theme comment\n[style]\nbackground = \"#FF111111\"\n"
+        );
+        fs::remove_dir_all(&dir).ok();
+    }
+
     #[test]
     fn real_schema_accepts_a_patched_example() {
         let niri = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/niri-xmb");

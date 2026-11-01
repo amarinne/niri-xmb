@@ -114,7 +114,8 @@ impl StudioApp {
 
     fn pending_count(&mut self) -> usize {
         let patch = self.patch().clone();
-        patch.set.len() + patch.remove.len()
+        let theme = self.theme_patch().clone();
+        patch.set.len() + patch.remove.len() + theme.set.len() + theme.remove.len()
     }
 
     fn history_and_changes(&mut self, ui: &mut Ui) {
@@ -217,13 +218,21 @@ impl StudioApp {
             return;
         }
         let patch = self.patch().clone();
-        let key = patch.to_json().to_string();
+        let theme_patch = self.theme_patch().clone();
+        let key = format!("{}\n{}", patch.to_json(), theme_patch.to_json());
         let settled = !ctx.input(|input| input.pointer.any_down());
         if settled && self.checked_patch != key {
             self.validate();
             self.checked_patch = key;
         }
-        let rows = changes::change_rows(&self.loaded, &patch);
+        let mut rows = changes::change_rows(&self.loaded, &patch, "config.toml");
+        rows.extend(changes::change_rows(
+            &self.theme_baseline(),
+            &theme_patch,
+            self.theme_file
+                .as_ref()
+                .map_or("theme file", |theme| theme.label.as_str()),
+        ));
         let offset = if wide { [192.0, -8.0] } else { [8.0, -48.0] };
         let max_list = (ctx.screen_rect().height() * 0.5).max(120.0);
         let mut open = true;
@@ -263,7 +272,21 @@ impl StudioApp {
                         .max_height(max_list)
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
+                            let mut last_file: Option<&str> = None;
                             for row in &rows {
+                                if last_file != Some(row.file.as_str()) {
+                                    if last_file.is_some() {
+                                        ui.add_space(6.0);
+                                    }
+                                    ui.label(
+                                        RichText::new(&row.file)
+                                            .monospace()
+                                            .size(9.5)
+                                            .color(TEXT_MUTED),
+                                    );
+                                    ui.add_space(2.0);
+                                    last_file = Some(row.file.as_str());
+                                }
                                 change_row(ui, row);
                             }
                         });
