@@ -21,7 +21,7 @@
 //! It never starts a window, so a running studio is left alone.
 
 use super::pods::copy_pointer_response_to_scroll;
-use super::{AnalogView, ControllerTab, Template};
+use super::{ControllerTab, Template};
 use crate::model::default_niri_xmb;
 use crate::{PopupTab, Section, StudioApp};
 use eframe::egui;
@@ -149,10 +149,15 @@ fn render_studio_png() {
         "device" => ControllerTab::Device,
         _ => ControllerTab::Bindings,
     };
-    app.analog_view = match env_or("SHOT_TAB", "bindings").as_str() {
-        "pedals" | "accel" => AnalogView::Acceleration,
-        _ => AnalogView::Stick,
-    };
+    if let Ok(collapsed) = std::env::var("SHOT_COLLAPSE") {
+        for id in collapsed
+            .split(',')
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        {
+            app.collapsed.insert(id.to_string(), true);
+        }
+    }
     app.template = match env_or("SHOT_TEMPLATE", "xbox").as_str() {
         "ds4" => Template::Ds4,
         "switch" => Template::Switch,

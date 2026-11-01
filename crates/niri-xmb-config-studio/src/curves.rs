@@ -501,7 +501,9 @@ impl StudioApp {
         let decel_label = trigger_axis_label(&decel_axis);
         let accel_label = trigger_axis_label(&accel_axis);
 
-        let width = ui.available_width();
+        // Cap the plot so a wide row cannot outgrow its card and clip at the
+        // window edge; narrower columns still use their full width.
+        let width = ui.available_width().min(512.0);
         let height = 194.0;
         let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
         let plot = Rect::from_min_max(

@@ -33,7 +33,7 @@ use egui::{
 };
 use niri_xmb::preview::snapshot_from_json;
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::env;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -181,7 +181,7 @@ const XMB_ACTIONS: &[&str] = &[
     "up", "down", "left", "right", "tab", "back", "confirm", "close", "open",
 ];
 
-use controller::{AnalogView, ControllerTab, Template};
+use controller::{ControllerTab, Template};
 use live::{LiveState, spawn_live};
 use model::{
     Consumer, ConsumerSource, DirectionBind, Patch, compute_patch, default_niri_xmb, expand_home,
@@ -302,12 +302,12 @@ struct StudioApp {
     selected: &'static str,
     context: String,
     controller_tab: ControllerTab,
-    analog_view: AnalogView,
     popup_tab: PopupTab,
     source_prompt: Option<SourcePrompt>,
     error: String,
     candidate: String,
     hot_save: bool,
+    collapsed: BTreeMap<String, bool>,
     selected_point: Option<(model::Consumer, usize)>,
     live: Arc<Mutex<LiveState>>,
     live_stop: Arc<AtomicBool>,
@@ -363,12 +363,12 @@ impl StudioApp {
             selected: Template::Xbox.default_control(),
             context: "base".to_string(),
             controller_tab: ControllerTab::Bindings,
-            analog_view: AnalogView::default(),
             popup_tab: PopupTab::PanelPlacements,
             source_prompt: None,
             error: String::new(),
             candidate: String::new(),
             hot_save: prefs::load_hot_save(),
+            collapsed: prefs::load_collapsed(),
             selected_point: None,
             live: Arc::new(Mutex::new(LiveState::default())),
             live_stop: Arc::new(AtomicBool::new(false)),
@@ -926,6 +926,11 @@ fn on_off(value: Option<bool>) -> &'static str {
 
 impl eframe::App for StudioApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Section headers read and write this temp map while drawing; the
+        // studio owns the values so a toggle can be persisted after the frame.
+        ctx.data_mut(|data| {
+            data.insert_temp(widgets::collapse_state_id(), self.collapsed.clone());
+        });
         self.poll_save();
         // Capture command-handler and harness edits before derived state is read.
         self.sync_history();
@@ -957,6 +962,13 @@ impl eframe::App for StudioApp {
             self.nav_strip(ctx);
         }
         self.content(ctx);
+        let collapsed = ctx
+            .data(|data| data.get_temp::<BTreeMap<String, bool>>(widgets::collapse_state_id()))
+            .unwrap_or_default();
+        if collapsed != self.collapsed {
+            self.collapsed = collapsed;
+            prefs::store_collapsed(&self.collapsed);
+        }
         self.sync_history();
         if hot_save_ready(
             self.hot_save_pending,
@@ -1026,8 +1038,10 @@ pub(crate) fn card_frame() -> egui::Frame {
 }
 
 fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
-    let response = card_frame().show(ui, |ui| {
-        ui.set_width(ui.available_width());
+    let frame = card_frame();
+    let margin = frame.inner_margin.sum().x;
+    let response = frame.show(ui, |ui| {
+        ui.set_width((ui.available_width() - margin).max(0.0));
         add(ui)
     });
     ui.add_space(8.0);
@@ -1191,23 +1205,6 @@ fn draw_scroll_wheel_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
             Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 120),
         ),
     );
-}
-
-/// Lay a fixed field table out in two columns when `wide`, else in one, so a
-/// wide and a narrow layout share a single copy of the list.
-fn two_columns<T>(ui: &mut Ui, wide: bool, items: &[T], mut add: impl FnMut(&mut Ui, &T)) {
-    if wide {
-        let left = items.len().div_ceil(2);
-        ui.columns(2, |cols| {
-            for (index, item) in items.iter().enumerate() {
-                add(&mut cols[usize::from(index >= left)], item);
-            }
-        });
-    } else {
-        for item in items {
-            add(ui, item);
-        }
-    }
 }
 
 fn mini_heading(ui: &mut Ui, text: &str) {
