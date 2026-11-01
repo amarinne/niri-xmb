@@ -11,8 +11,11 @@ fi
 
 install -Dm644 "$root/udev/60-niri-xmb-gamepad.rules" \
     "$rules_dir/60-niri-xmb-gamepad.rules"
+install -Dm644 "$root/udev/61-niri-xmb-flydigi-usb.rules" \
+    "$rules_dir/61-niri-xmb-flydigi-usb.rules"
 if command -v udevadm >/dev/null 2>&1; then
     udevadm control --reload-rules
     udevadm trigger --subsystem-match=input
+    udevadm trigger --subsystem-match=usb
 fi
-echo "Installed niri-xmb gamepad uaccess rule in $rules_dir"
+echo "Installed niri-xmb gamepad and Flydigi USB uaccess rules in $rules_dir"

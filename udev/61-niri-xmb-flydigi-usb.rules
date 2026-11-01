@@ -1,0 +1,5 @@
+# Flydigi Vader 4 in XInput mode: the controller's configuration protocol
+# lives on vendor interface 0, behind xpad. Grant the active seat user access
+# to the USB device node so niri-xmb can detach xpad for a maintenance
+# read/write and reattach it. Normal gameplay does not use this path.
+ACTION=="add|change", SUBSYSTEM=="usb", ATTRS{idVendor}=="045e", ATTRS{idProduct}=="028e", ATTRS{manufacturer}=="Flydigi", TAG+="uaccess"

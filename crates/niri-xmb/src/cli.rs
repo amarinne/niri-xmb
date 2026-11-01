@@ -95,6 +95,11 @@ enum Command {
     ConfigJson,
     /// Stream daemon state as NDJSON frames until interrupted.
     Subscribe,
+    /// Read and write FlyDigi Vader 4 controller profiles.
+    Controller {
+        #[command(subcommand)]
+        action: crate::flydigi::cli::ControllerCommand,
+    },
 }
 
 pub fn run() -> Result<()> {
@@ -176,6 +181,9 @@ pub fn run() -> Result<()> {
         Command::PrintDefaultConfig => {
             print!("{}", include_str!("../../../config/niri-xmb.toml.example"));
             Ok(())
+        }
+        Command::Controller { action } => {
+            crate::flydigi::cli::run(crate::flydigi::cli::ControllerArgs { command: action })
         }
     }
 }
