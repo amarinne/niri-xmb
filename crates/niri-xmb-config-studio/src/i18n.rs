@@ -776,6 +776,51 @@ pub static CATALOG: &[Entry] = &[
         "Bindings in this layer, used instead of Navi base while the layer is held."
     ),
     e!(
+        "ui.bindings.hint",
+        "Select a control on the controller to highlight its rows in every card.",
+        "Each card marks the selected button where that situation binds it."
+    ),
+    e!(
+        "ui.bindings.popup_open",
+        "Popup open",
+        "These bindings apply while the XMB popup is open."
+    ),
+    e!(
+        "ui.bindings.pointer_mode",
+        "Pointer mode",
+        "These bindings apply while the popup is closed and the pad drives the pointer."
+    ),
+    e!(
+        "ui.bindings.used",
+        "Used",
+        "Buttons bound in this situation. Click one to highlight it on the controller."
+    ),
+    e!(
+        "ui.bindings.not_bound",
+        "Not bound here",
+        "The selected controller button has no binding in this situation."
+    ),
+    e!(
+        "ui.bindings.hold_layers",
+        "Hold layers",
+        "Layers that apply while their hold buttons or axes are held."
+    ),
+    e!(
+        "ui.bindings.while_holding",
+        "While holding",
+        "This layer applies while its hold buttons or axes are active."
+    ),
+    e!(
+        "ui.bindings.chord",
+        "Chord",
+        "A chord layer holds more than one button or axis at the same time."
+    ),
+    e!(
+        "ui.bindings.layer_statement",
+        "Overrides pointer mode",
+        "The layer bindings replace the pointer mode bindings while the hold is active."
+    ),
+    e!(
         "ui.card.controller_map",
         "Controller map",
         "Click a control on the controller picture to edit its binding in the inspector."
@@ -946,6 +991,16 @@ pub static CATALOG: &[Entry] = &[
         "ui.action.add_layer",
         "Add layer",
         "Add a hold-to-activate binding layer."
+    ),
+    e!(
+        "ui.action.add_chord",
+        "Add chord",
+        "Add a layer held by two inputs: Start plus another button, or one button plus a trigger."
+    ),
+    e!(
+        "ui.action.reset_bindings",
+        "Reset bindings to template",
+        "Replace the popup, pointer mode, and layer bindings with the daemon's default template."
     ),
     e!(
         "ui.action.add_hold_axis",
@@ -1150,6 +1205,14 @@ pub fn entry_for_label(label: &str) -> Option<&'static Entry> {
 /// Displayed label for a field: catalog by path, else the fallback literal.
 pub fn label_for_path<'a>(path: &str, fallback: &'a str) -> &'a str {
     entry_for_path(path).map_or(fallback, |entry| entry.label)
+}
+
+/// Displayed label for a `ui.*` key, else the fallback literal.
+pub fn label_for_key<'a>(key: &str, fallback: &'a str) -> &'a str {
+    CATALOG
+        .iter()
+        .find(|entry| entry.key == key)
+        .map_or(fallback, |entry| entry.label)
 }
 
 /// Hover text for a widget: catalog by config path first, then by label.
