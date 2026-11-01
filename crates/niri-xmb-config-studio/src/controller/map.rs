@@ -97,6 +97,9 @@ fn stick_reticle(ui: &mut Ui, title: &str, x_label: &str, x: f32, y_label: &str,
 
 impl StudioApp {
     pub(super) fn controller_paddles_strip(&mut self, ui: &mut Ui, live: &GamepadLiveView) {
+        let hover_code = (self.controller_tab == super::ControllerTab::Bindings)
+            .then(|| crate::bindings::hovered_code(ui.ctx()))
+            .flatten();
         let btn_width = 68.0_f32;
         let btn_height = 22.0_f32;
         let spacing = 8.0_f32;
@@ -116,13 +119,14 @@ impl StudioApp {
             ] {
                 let is_pressed = live.button(code);
                 let is_selected = self.selected == name;
+                let is_hovered = hover_code.as_deref() == Some(code);
                 let (rect, resp) =
                     ui.allocate_exact_size(Vec2::new(btn_width, btn_height), Sense::click());
                 let fill = if is_pressed {
                     Color32::from_rgba_unmultiplied(116, 162, 255, 120)
                 } else if is_selected {
                     Color32::from_rgba_unmultiplied(116, 162, 255, 45)
-                } else if resp.hovered() {
+                } else if resp.hovered() || is_hovered {
                     Color32::from_rgba_unmultiplied(116, 162, 255, 20)
                 } else {
                     FIELD_BG
@@ -131,7 +135,7 @@ impl StudioApp {
                     Stroke::new(1.8_f32, Color32::WHITE)
                 } else if is_selected {
                     Stroke::new(1.5_f32, ACCENT)
-                } else if resp.hovered() {
+                } else if resp.hovered() || is_hovered {
                     Stroke::new(1.0_f32, Color32::from_rgb(220, 230, 245))
                 } else {
                     Stroke::new(1.0_f32, BORDER)
@@ -166,6 +170,9 @@ impl StudioApp {
         live: &GamepadLiveView,
     ) -> Option<Rect> {
         let template = self.template;
+        let hover_code = (self.controller_tab == super::ControllerTab::Bindings)
+            .then(|| crate::bindings::hovered_code(ui.ctx()))
+            .flatten();
         let width = ui.available_width().min(560.0);
         let height = (width * 0.72).clamp(220.0, 340.0);
         let (box_rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
@@ -229,7 +236,8 @@ impl StudioApp {
                 Sense::click(),
             );
             let is_pressed = self.hotspot_pressed(hotspot, live);
-            let (shape_fill, shape_stroke) = match (is_pressed, selected, response.hovered()) {
+            let hovered = response.hovered() || hover_code.as_deref() == hotspot.code;
+            let (shape_fill, shape_stroke) = match (is_pressed, selected, hovered) {
                 (true, true, _) => (
                     Color32::from_rgba_unmultiplied(116, 162, 255, 120),
                     Stroke::new(2.5_f32, Color32::WHITE),
@@ -395,7 +403,7 @@ impl StudioApp {
                             Color32::from_rgba_unmultiplied(116, 162, 255, 72)
                         } else if selected {
                             Color32::from_rgba_unmultiplied(116, 162, 255, 30)
-                        } else if response.hovered() {
+                        } else if hovered {
                             Color32::from_rgba_unmultiplied(116, 162, 255, 20)
                         } else {
                             art.fill_color
@@ -404,7 +412,7 @@ impl StudioApp {
                             Stroke::new((1.8 * scale).max(1.5), Color32::WHITE)
                         } else if selected {
                             Stroke::new((2.0 * scale).max(1.5), ACCENT)
-                        } else if response.hovered() {
+                        } else if hovered {
                             Stroke::new((1.5 * scale).max(1.2), Color32::from_rgb(220, 230, 245))
                         } else {
                             Stroke::new((art.stroke_width * scale).max(1.0), art.stroke_color)
@@ -420,7 +428,7 @@ impl StudioApp {
                     Color32::WHITE
                 } else if selected {
                     ACCENT
-                } else if response.hovered() {
+                } else if hovered {
                     Color32::from_rgb(230, 240, 255)
                 } else {
                     DpadVectorArtwork::global().arrow_color
@@ -454,7 +462,7 @@ impl StudioApp {
                 };
                 let pill_stroke = if selected {
                     Stroke::new(1.5_f32, ACCENT)
-                } else if response.hovered() {
+                } else if hovered {
                     Stroke::new(1.0_f32, Color32::from_rgb(220, 230, 245))
                 } else {
                     Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(193, 215, 238, 70))
