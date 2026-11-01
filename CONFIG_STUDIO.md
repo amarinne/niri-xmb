@@ -65,9 +65,11 @@ entry appears as **niri-xmb Config**.
 - Selecting a control on the drawing highlights its row in every card where it
   is bound. Hovering a row or a Used chip rings that control on the drawing.
   The bindings tab paints no connector lines across the card text.
-- Layers show their hold buttons or axes in the card title ("While holding
-  LB + RB", "While holding LT 25%") and their bindings override pointer mode
-  while held. `+ Layer` seeds a trigger axis hold, `+ Chord` seeds Start, and
+- Layers show their hold inputs in the card title ("While holding
+  LB + RB", "While holding LT") and their bindings replace pointer mode for
+  the buttons they bind while held. The active layer with the most held inputs
+  wins, and the hold threshold is shared by every trigger at 50% by default.
+  `+ Layer` seeds a trigger hold, `+ Chord` seeds Start, and
   `Reset bindings to template` replaces the popup, pointer mode, and layer maps
   in one undo step.
 - Binding rows pick the button from a dropdown of standard gamepad codes,
@@ -76,7 +78,7 @@ entry appears as **niri-xmb Config**.
 - **Trigger Lab:** the graphs and point inspector live in the left Analog
   Response panel; the **Acceleration** group (cursor + wheel icons) holds the
   shared brake/boost axis pickers, presets, pull deadzone, shape curve, speed
-  SOCD, layer threshold, and the point list. The meter shows the configured
+  SOCD, the shared hold threshold, and the point list. The meter shows the configured
   brake and boost pulls, their multipliers, and the net multiplier for the
   selected consumer.
 - **Acceleration graphs:** each graph plots trigger pull (0–100%) against
@@ -122,7 +124,8 @@ entry appears as **niri-xmb Config**.
 - Acceleration Lab's compact pedals use the same points and speed-SOCD policy;
   they are simulation, not live controller input. `speed_socd` selects `last`,
   `first`, `cancel`, `multiply`, `prio_decel`, or `prio_accel` for simultaneous
-  speed inputs. This does not alter trigger bindings or layer hold_axes.
+  speed inputs. This does not alter trigger bindings or hold layers; every
+  trigger hold shares `gamepad.navi.pointer.trigger_threshold`.
 - Below 700 px the rail becomes a top strip; below 900/1000 px the controller,
   trigger, and appearance grids stack.
 
@@ -142,7 +145,7 @@ entry appears as **niri-xmb Config**.
   `niri_xmb::config::slider_typical` or the editor's own spec; curve-point
   sliders span their whole valid envelope because a point may sit anywhere.
 - `Add bar` / `Add placement` seed an unused live output name (falling
-  back to `eDP-1`, `HDMI-A-1`, …), `Add layer` seeds a hold axis, and
+  back to `eDP-1`, `HDMI-A-1`, …), `Add layer` seeds a trigger hold, and
   `Add hold axis` picks an unused axis, so new items are valid on
   creation instead of failing at save time.
 - While any field is invalid, Save and Save & Restart are disabled and
@@ -154,6 +157,12 @@ entry appears as **niri-xmb Config**.
 
 - `Load` reads the TOML and gets the real model from
   `niri-xmb --config PATH config-json`.
+- Daemon startup and `config-check` run the controller bindings migration
+  after parsing and before validation. It fills preset Popup tables, moves
+  `hold_axes` into `hold`, moves Popup `open` to desktop `xmb.open`, and copies
+  old desktop keys into Popup actions. `config-check` prints one note for each
+  behaviour change, and `config-json` returns the migrated model. Migration is
+  in memory: the file keeps its old tables until a save writes them.
 - Edits build a patch of changed paths only. Unknown fields and unrelated
   tables remain in the source document.
 - The selected theme file is part of the edited document. The style fields

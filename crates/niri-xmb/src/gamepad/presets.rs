@@ -22,72 +22,11 @@ struct ControllerProfile {
     preset: GamepadPreset,
 }
 
-/// Standard Xbox/xpad positional layout.
-///
-/// The Flydigi VADER4 exposes this profile through xpad even though its
-/// D-pad arrives as `ABS_HAT0X/Y` rather than `BTN_DPAD_*` key events.
-const XBOX_PRESET: &[(&str, GamepadAction)] = &[
-    ("BTN_DPAD_UP", GamepadAction::Up),
-    ("BTN_DPAD_DOWN", GamepadAction::Down),
-    ("BTN_DPAD_LEFT", GamepadAction::Left),
-    ("BTN_DPAD_RIGHT", GamepadAction::Right),
-    ("BTN_SOUTH", GamepadAction::Confirm),
-    ("BTN_EAST", GamepadAction::Close),
-    ("BTN_NORTH", GamepadAction::Open),
-    ("BTN_TL", GamepadAction::Back),
-    ("BTN_TR", GamepadAction::Tab),
-];
-
-/// Explicit Flydigi profile: Xbox-compatible face controls plus native M1-M4
-/// paddle events. Automatic detection deliberately selects `Xbox` for a
-/// Flydigi pad in Xbox/xpad mode; users who want the paddles can opt into this
-/// profile with `preset = "flydigi"`.
-const FLYDIGI_PRESET: &[(&str, GamepadAction)] = &[
-    ("BTN_DPAD_UP", GamepadAction::Up),
-    ("BTN_DPAD_DOWN", GamepadAction::Down),
-    ("BTN_DPAD_LEFT", GamepadAction::Left),
-    ("BTN_DPAD_RIGHT", GamepadAction::Right),
-    ("BTN_SOUTH", GamepadAction::Confirm),
-    ("BTN_EAST", GamepadAction::Close),
-    ("BTN_NORTH", GamepadAction::Open),
-    ("BTN_TL", GamepadAction::Back),
-    ("BTN_TR", GamepadAction::Tab),
-    ("BTN_TRIGGER_HAPPY1", GamepadAction::Left),
-    ("BTN_TRIGGER_HAPPY2", GamepadAction::Right),
-    ("BTN_TRIGGER_HAPPY3", GamepadAction::Back),
-    ("BTN_TRIGGER_HAPPY4", GamepadAction::Confirm),
-];
-
-/// Standard DualShock 4 positional layout.
-///
-/// Linux exposes the same positional key codes as Xbox. The preset is kept
-/// separate so the two families can diverge without changing user overrides.
-const DS4_PRESET: &[(&str, GamepadAction)] = &[
-    ("BTN_DPAD_UP", GamepadAction::Up),
-    ("BTN_DPAD_DOWN", GamepadAction::Down),
-    ("BTN_DPAD_LEFT", GamepadAction::Left),
-    ("BTN_DPAD_RIGHT", GamepadAction::Right),
-    ("BTN_SOUTH", GamepadAction::Confirm),
-    ("BTN_EAST", GamepadAction::Close),
-    ("BTN_NORTH", GamepadAction::Open),
-    ("BTN_TL", GamepadAction::Back),
-    ("BTN_TR", GamepadAction::Tab),
-];
-
 pub(super) fn has_gamepad_input(
     bindings: &HashMap<u16, GamepadAction>,
     combo_codes: &HashSet<u16>,
 ) -> bool {
     !bindings.is_empty() || !combo_codes.is_empty()
-}
-
-fn preset_bindings(preset: GamepadPreset) -> &'static [(&'static str, GamepadAction)] {
-    match preset {
-        GamepadPreset::Xbox => XBOX_PRESET,
-        GamepadPreset::Ds4 => DS4_PRESET,
-        GamepadPreset::Flydigi => FLYDIGI_PRESET,
-        GamepadPreset::None | GamepadPreset::Auto => &[],
-    }
 }
 
 /// xpad reports Xbox X/Y at the numeric codes that Linux aliases as
@@ -110,16 +49,13 @@ pub(super) fn normalize_event_for_preset(event: &InputEvent, preset: GamepadPres
     InputEvent::new(event.event_type().0, code, event.value())
 }
 
-/// Merge a preset with the explicit config map. Explicit entries win by
-/// evdev code, so `0x130` overrides a preset's `BTN_SOUTH` entry.
-pub(super) fn binding_map_for(
-    config: &GamepadConfig,
-    preset: GamepadPreset,
-) -> Result<HashMap<u16, GamepadAction>> {
+/// Build the runtime Popup table from explicit `buttons` entries only.
+///
+/// Presets no longer add bindings at runtime; migration M4 writes their
+/// entries into `gamepad.buttons`, so the config table is the one reference.
+/// `preset` still selects detection, the Xbox North/West swap, and the drawing.
+pub(super) fn binding_map_for(config: &GamepadConfig) -> Result<HashMap<u16, GamepadAction>> {
     let mut bindings = HashMap::new();
-    for (name, action) in preset_bindings(preset) {
-        bindings.insert(gamepad_button_code(name)?, *action);
-    }
     for (name, action) in &config.buttons {
         bindings.insert(gamepad_button_code(name)?, *action);
     }
@@ -227,7 +163,7 @@ pub(super) fn record_controller(_path: &Path, device: &Device, preset: GamepadPr
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gamepad::test_support::{explicit_bindings, key, preset_map};
+    use crate::gamepad::test_support::{default_popup_map, explicit_bindings, key};
     use std::collections::BTreeMap;
 
     #[test]
@@ -248,8 +184,8 @@ mod tests {
     }
 
     #[test]
-    fn xbox_preset_covers_dpad_face_and_system_buttons() {
-        let map = preset_map(GamepadPreset::Xbox);
+    fn default_popup_table_covers_dpad_face_and_system_buttons() {
+        let map = default_popup_map();
         assert_eq!(map.get(&KeyCode::BTN_DPAD_UP.0), Some(&GamepadAction::Up));
         assert_eq!(
             map.get(&KeyCode::BTN_DPAD_DOWN.0),
@@ -268,54 +204,18 @@ mod tests {
             Some(&GamepadAction::Confirm)
         );
         assert_eq!(map.get(&KeyCode::BTN_EAST.0), Some(&GamepadAction::Close));
-        assert_eq!(map.get(&KeyCode::BTN_NORTH.0), Some(&GamepadAction::Open));
-        assert_eq!(map.get(&KeyCode::BTN_TL.0), Some(&GamepadAction::Back));
-        assert_eq!(map.get(&KeyCode::BTN_TR.0), Some(&GamepadAction::Tab));
-        assert_eq!(map.len(), XBOX_PRESET.len());
-    }
-
-    #[test]
-    fn ds4_preset_covers_dpad_face_and_system_buttons() {
-        let map = preset_map(GamepadPreset::Ds4);
-        assert_eq!(map.get(&KeyCode::BTN_DPAD_UP.0), Some(&GamepadAction::Up));
         assert_eq!(
-            map.get(&KeyCode::BTN_DPAD_LEFT.0),
-            Some(&GamepadAction::Left)
-        );
-        assert_eq!(
-            map.get(&KeyCode::BTN_SOUTH.0),
+            map.get(&KeyCode::BTN_NORTH.0),
             Some(&GamepadAction::Confirm)
         );
-        assert_eq!(map.get(&KeyCode::BTN_EAST.0), Some(&GamepadAction::Close));
-        assert_eq!(map.get(&KeyCode::BTN_NORTH.0), Some(&GamepadAction::Open));
+        assert_eq!(map.get(&KeyCode::BTN_SELECT.0), Some(&GamepadAction::Close));
         assert_eq!(map.get(&KeyCode::BTN_TL.0), Some(&GamepadAction::Back));
         assert_eq!(map.get(&KeyCode::BTN_TR.0), Some(&GamepadAction::Tab));
-        assert_eq!(map.len(), DS4_PRESET.len());
+        assert_eq!(map.len(), GamepadConfig::default().buttons.len());
     }
 
     #[test]
-    fn xbox_and_ds4_presets_are_intentionally_positionally_identical() {
-        // Linux exposes both families through the same positional key codes.
-        // Keep separate constants for future divergence; this catches an
-        // accidental one-sided edit without treating the duplication as drift.
-        assert_eq!(XBOX_PRESET, DS4_PRESET);
-    }
-
-    #[test]
-    fn flydigi_preset_includes_native_paddles() {
-        let map = preset_map(GamepadPreset::Flydigi);
-        assert_eq!(
-            map.get(&KeyCode::BTN_TRIGGER_HAPPY1.0),
-            Some(&GamepadAction::Left)
-        );
-        assert_eq!(
-            map.get(&KeyCode::BTN_TRIGGER_HAPPY4.0),
-            Some(&GamepadAction::Confirm)
-        );
-    }
-
-    #[test]
-    fn explicit_overrides_win_over_a_preset_by_code() {
+    fn explicit_bindings_replace_the_default_table() {
         let config = GamepadConfig {
             enabled: true,
             preset: GamepadPreset::Xbox,
@@ -327,7 +227,7 @@ mod tests {
             open_combo: Vec::new(),
             ..GamepadConfig::default()
         };
-        let map = binding_map_for(&config, GamepadPreset::Xbox).unwrap();
+        let map = binding_map_for(&config).unwrap();
         assert_eq!(map.get(&KeyCode::BTN_SOUTH.0), Some(&GamepadAction::Close));
         assert_eq!(map.get(&KeyCode::BTN_EAST.0), Some(&GamepadAction::Tab));
     }
