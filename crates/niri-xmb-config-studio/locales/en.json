@@ -586,6 +586,10 @@
       "description": "Bind another standard button in this map. Only unbound buttons are offered.",
       "label": "Add binding"
     },
+    "ui.action.add_chord": {
+      "description": "Add a layer held by two inputs: Start plus another button, or one button plus a trigger.",
+      "label": "Add chord"
+    },
     "ui.action.add_hold_axis": {
       "description": "Add an analog axis (e.g. a trigger) that must be pulled past its threshold to hold this layer.",
       "label": "Add hold axis"
@@ -650,6 +654,10 @@
       "description": "Remove this button from the list.",
       "label": "Remove"
     },
+    "ui.action.reset_bindings": {
+      "description": "Replace the popup, pointer mode, and layer bindings with the daemon's default template.",
+      "label": "Reset bindings to template"
+    },
     "ui.action.reset_consumer": {
       "description": "Restore this consumer's deadzone, curve, speed, invert, and trigger speed fields to their defaults, keeping the chosen source and the trigger speed switch.",
       "label": "Reset"
@@ -674,13 +682,49 @@
       "description": "Application name. Do not translate.",
       "label": "niri-xmb"
     },
+    "ui.bindings.chord": {
+      "description": "A chord layer holds more than one button or axis at the same time.",
+      "label": "Chord"
+    },
+    "ui.bindings.hint": {
+      "description": "Each card marks the selected button where that situation binds it.",
+      "label": "Select a control on the controller to highlight its rows in every card."
+    },
+    "ui.bindings.hold_layers": {
+      "description": "Layers that apply while their hold buttons or axes are held.",
+      "label": "Hold layers"
+    },
     "ui.bindings.layer": {
       "description": "Bindings in this layer, used instead of Navi base while the layer is held.",
       "label": "Bindings"
     },
+    "ui.bindings.layer_statement": {
+      "description": "The layer bindings replace the pointer mode bindings while the hold is active.",
+      "label": "Overrides pointer mode"
+    },
     "ui.bindings.navi_base": {
       "description": "Bindings used on the desktop in navi mode when no hold layer is active: pointer clicks, scroll, xmb.open, and niri.* actions.",
       "label": "Navi base"
+    },
+    "ui.bindings.not_bound": {
+      "description": "The selected controller button has no binding in this situation.",
+      "label": "Not bound here"
+    },
+    "ui.bindings.pointer_mode": {
+      "description": "These bindings apply while the popup is closed and the pad drives the pointer.",
+      "label": "Pointer mode"
+    },
+    "ui.bindings.popup_open": {
+      "description": "These bindings apply while the XMB popup is open.",
+      "label": "Popup open"
+    },
+    "ui.bindings.used": {
+      "description": "Buttons bound in this situation. Click one to highlight it on the controller.",
+      "label": "Used"
+    },
+    "ui.bindings.while_holding": {
+      "description": "This layer applies while its hold buttons or axes are active.",
+      "label": "While holding"
     },
     "ui.card.animation": {
       "description": "Popup animation durations and opening scale.",

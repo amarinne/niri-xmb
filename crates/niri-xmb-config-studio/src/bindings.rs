@@ -1,4 +1,6 @@
-//! Bindings and hold-layer editor: rows, dropdowns, add-binding and conflict marking.
+//! Bindings and hold-layer editor: one card per situation, controller face
+//! labels, readable action names, and the hold layers that override pointer
+//! mode.
 
 use crate::controller::Template;
 use crate::model::{
@@ -7,9 +9,14 @@ use crate::model::{
 };
 use crate::validation;
 use crate::widgets::{NumericSpec, Unit, numeric_slider};
-use crate::{ACTIONS, StudioApp, TEXT_MUTED, XMB_ACTIONS, i18n, tt};
+use crate::{
+    ACCENT, ACTIONS, BORDER, FIELD_BG, StudioApp, TEXT_DIM, TEXT_MUTED, XMB_ACTIONS, card_frame,
+    i18n, tt,
+};
 use eframe::egui;
-use egui::{Align, Color32, ComboBox, Layout, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2};
+use egui::{
+    Align, Color32, ComboBox, FontId, Layout, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2,
+};
 use niri_xmb::config::slider_typical;
 use serde_json::{Value, json};
 
@@ -39,6 +46,13 @@ pub(crate) const BUTTONS: &[(&str, &str)] = &[
     ("BTN_TRIGGER_HAPPY3", "Paddle 3"),
     ("BTN_TRIGGER_HAPPY4", "Paddle 4"),
 ];
+
+/// egui temp-data key for the binding row under the pointer, so the drawing
+/// can highlight it even though the controller is painted before the tab.
+const HOVER_CODE_KEY: &str = "niri-xmb-studio-binding-hover-code";
+
+/// A row shows its raw evdev code only when there is room beside the action.
+const CODE_LABEL_MIN_WIDTH: f32 = 540.0;
 
 /// Standard buttons that are not bound yet, so one physical button never
 /// lands on two rows of the same map.
@@ -81,13 +95,244 @@ pub(crate) fn button_menu(ui: &mut Ui, title: &str, used: &[String]) -> Option<&
     .flatten()
 }
 
-/// One binding map in the flat list: its context key, config path, the
-/// actions it accepts, and its heading (layers draw their own header).
+/// The face label printed on the controller for a button code in the selected
+/// template. Custom codes return `?`; the raw code stays beside the row.
+fn button_face_label(template: Template, code: &str) -> &'static str {
+    match (template, code) {
+        (Template::Ds4, "BTN_SOUTH") => "Cross",
+        (Template::Ds4, "BTN_EAST") => "Circle",
+        (Template::Ds4, "BTN_WEST") => "Square",
+        (Template::Ds4, "BTN_NORTH") => "Triangle",
+        (Template::Ds4, "BTN_TL") => "L1",
+        (Template::Ds4, "BTN_TR") => "R1",
+        (Template::Ds4, "BTN_TL2") => "L2",
+        (Template::Ds4, "BTN_TR2") => "R2",
+        (Template::Ds4, "BTN_SELECT") => "Share",
+        (Template::Ds4, "BTN_START") => "Options",
+        (Template::Ds4, "BTN_MODE") => "PS",
+        (Template::Switch, "BTN_SOUTH") => "B",
+        (Template::Switch, "BTN_EAST") => "A",
+        (Template::Switch, "BTN_WEST") => "Y",
+        (Template::Switch, "BTN_NORTH") => "X",
+        (Template::Switch, "BTN_TL") => "L",
+        (Template::Switch, "BTN_TR") => "R",
+        (Template::Switch, "BTN_TL2") => "ZL",
+        (Template::Switch, "BTN_TR2") => "ZR",
+        (Template::Switch, "BTN_SELECT") => "-",
+        (Template::Switch, "BTN_START") => "+",
+        (Template::Switch, "BTN_MODE") => "Home",
+        (_, "BTN_SOUTH") => "A",
+        (_, "BTN_EAST") => "B",
+        (_, "BTN_WEST") => "X",
+        (_, "BTN_NORTH") => "Y",
+        (_, "BTN_TL") => "LB",
+        (_, "BTN_TR") => "RB",
+        (_, "BTN_TL2") => "LT",
+        (_, "BTN_TR2") => "RT",
+        (_, "BTN_SELECT") => "Select",
+        (_, "BTN_START") => "Start",
+        (_, "BTN_MODE") => "Guide",
+        (_, "BTN_DPAD_UP") => "D-pad up",
+        (_, "BTN_DPAD_DOWN") => "D-pad down",
+        (_, "BTN_DPAD_LEFT") => "D-pad left",
+        (_, "BTN_DPAD_RIGHT") => "D-pad right",
+        (_, "BTN_THUMBL") => "L3",
+        (_, "BTN_THUMBR") => "R3",
+        (_, "BTN_TRIGGER_HAPPY1") => "P1",
+        (_, "BTN_TRIGGER_HAPPY2") => "P2",
+        (_, "BTN_TRIGGER_HAPPY3") => "P3",
+        (_, "BTN_TRIGGER_HAPPY4") => "P4",
+        _ => "?",
+    }
+}
+
+/// Trigger or stick axis in the selected template's terms.
+fn axis_label(template: Template, axis: &str) -> String {
+    let label = match axis {
+        "ABS_Z" => match template {
+            Template::Ds4 => "L2",
+            Template::Switch => "ZL",
+            Template::Xbox => "LT",
+        },
+        "ABS_RZ" => match template {
+            Template::Ds4 => "R2",
+            Template::Switch => "ZR",
+            Template::Xbox => "RT",
+        },
+        "ABS_X" => "Left stick X",
+        "ABS_Y" => "Left stick Y",
+        "ABS_RX" => "Right stick X",
+        "ABS_RY" => "Right stick Y",
+        other => other,
+    };
+    label.to_string()
+}
+
+/// What a bound action does, in plain words. Custom or unknown ids stay raw so
+/// a hand-written value is never hidden.
+fn action_label(action: &str) -> String {
+    if let Some(key) = action.strip_prefix("key.") {
+        let name = match key {
+            "esc" => "Esc".to_string(),
+            "enter" | "return" => "Enter".to_string(),
+            "space" => "Space".to_string(),
+            "tab" => "Tab".to_string(),
+            "leftctrl" => "Ctrl".to_string(),
+            "leftshift" => "Shift".to_string(),
+            "leftalt" => "Alt".to_string(),
+            "leftmeta" => "Super".to_string(),
+            "backspace" => "Backspace".to_string(),
+            "delete" | "del" => "Delete".to_string(),
+            "up" => "Up".to_string(),
+            "down" => "Down".to_string(),
+            "left" => "Left".to_string(),
+            "right" => "Right".to_string(),
+            other => other.to_ascii_uppercase(),
+        };
+        return format!("Press {name}");
+    }
+    let label = match action {
+        "up" => "Select up",
+        "down" => "Select down",
+        "left" => "Select left",
+        "right" => "Select right",
+        "tab" => "Next output",
+        "back" => "Previous output",
+        "confirm" => "Activate selection",
+        "close" => "Close popup",
+        "open" => "Open popup",
+        "pointer.left" => "Left click",
+        "pointer.right" => "Right click",
+        "pointer.middle" => "Middle click",
+        "pointer.back" => "Back mouse button",
+        "pointer.forward" => "Forward mouse button",
+        "pointer.move-up" => "Move pointer up",
+        "pointer.move-down" => "Move pointer down",
+        "pointer.move-left" => "Move pointer left",
+        "pointer.move-right" => "Move pointer right",
+        "pointer.scroll-up" => "Scroll up",
+        "pointer.scroll-down" => "Scroll down",
+        "pointer.scroll-left" => "Scroll left",
+        "pointer.scroll-right" => "Scroll right",
+        "xmb.open" => "Open popup",
+        "niri.focus-workspace-prev" => "Previous workspace",
+        "niri.focus-workspace-next" => "Next workspace",
+        "niri.focus-window-prev" => "Previous window",
+        "niri.focus-window-next" => "Next window",
+        "niri.move-window-workspace-prev" => "Move window to previous workspace",
+        "niri.move-window-workspace-next" => "Move window to next workspace",
+        "niri.move-column-left" => "Move column left",
+        "niri.move-column-right" => "Move column right",
+        "niri.focus-monitor-prev" => "Previous monitor",
+        "niri.focus-monitor-next" => "Next monitor",
+        "niri.move-window-monitor-prev" => "Move window to previous monitor",
+        "niri.move-window-monitor-next" => "Move window to next monitor",
+        "niri.toggle-overview" => "Toggle overview",
+        "niri.close-window" => "Close window",
+        _ => return action.to_string(),
+    };
+    label.to_string()
+}
+
+/// Title of the two base situations. Layer names are not accepted here.
+fn context_title(context: &str) -> Option<&'static str> {
+    match context {
+        "xmb" => Some(i18n::label_for_key("ui.bindings.popup_open", "Popup open")),
+        "base" => Some(i18n::label_for_key(
+            "ui.bindings.pointer_mode",
+            "Pointer mode",
+        )),
+        _ => None,
+    }
+}
+
+/// "While holding LB" / "While holding LB + RB" / "While holding LT 25%".
+fn layer_title(template: Template, layer: &Value) -> String {
+    let prefix = i18n::label_for_key("ui.bindings.while_holding", "While holding");
+    let mut parts = Vec::new();
+    if let Some(holds) = layer["hold"].as_array() {
+        for hold in holds.iter().filter_map(Value::as_str) {
+            parts.push(button_face_label(template, hold).to_string());
+        }
+    }
+    if let Some(axes) = layer["hold_axes"].as_array() {
+        for axis in axes {
+            let name = axis["axis"].as_str().unwrap_or("");
+            let threshold = axis["threshold"].as_f64().unwrap_or(0.0);
+            parts.push(format!(
+                "{} {:.0}%",
+                axis_label(template, name),
+                threshold * 100.0
+            ));
+        }
+    }
+    if parts.is_empty() {
+        format!("{prefix} (no input)")
+    } else {
+        format!("{prefix} {}", parts.join(" + "))
+    }
+}
+
+/// Whether a layer's hold list already uses a button code.
+fn layer_holds(layer: &Value, code: &str) -> bool {
+    layer["hold"]
+        .as_array()
+        .is_some_and(|holds| holds.iter().any(|hold| hold.as_str() == Some(code)))
+}
+
+/// A chord is held by more than one input, with at least one button so a
+/// two-trigger layer (the monitor layer) is not labelled as a button chord.
+fn is_chord_layer(layer: &Value) -> bool {
+    let holds = layer["hold"].as_array().map_or(0, Vec::len);
+    let axes = layer["hold_axes"].as_array().map_or(0, Vec::len);
+    holds > 1 || (holds == 1 && axes > 0)
+}
+
+/// Button codes in the controller's own reading order, then any custom code.
+fn ordered_codes(template: Template, codes: &[String]) -> Vec<String> {
+    let mut ordered: Vec<String> = Vec::new();
+    for hotspot in template.hotspots() {
+        if let Some(code) = hotspot.code
+            && codes.iter().any(|value| value == code)
+            && !ordered.iter().any(|value| value == code)
+        {
+            ordered.push(code.to_string());
+        }
+    }
+    for code in codes {
+        if !ordered.contains(code) {
+            ordered.push(code.clone());
+        }
+    }
+    ordered
+}
+
+/// Remember which row the pointer is over so the controller drawing can ring
+/// the same button. The drawing is painted before this tab, so it reads the
+/// value from the previous frame.
+pub(super) fn set_hover_code(ctx: &egui::Context, code: &str) {
+    ctx.data_mut(|data| {
+        data.insert_temp(egui::Id::new(HOVER_CODE_KEY), code.to_string());
+    });
+}
+
+pub(super) fn clear_hover_code(ctx: &egui::Context) {
+    ctx.data_mut(|data| {
+        data.remove::<String>(egui::Id::new(HOVER_CODE_KEY));
+    });
+}
+
+pub(super) fn hovered_code(ctx: &egui::Context) -> Option<String> {
+    ctx.data(|data| data.get_temp::<String>(egui::Id::new(HOVER_CODE_KEY)))
+}
+
+/// One binding map in the list: its context key, config path, the actions it
+/// accepts, and the daemon's name for it (blank for layers).
 struct BindingSection<'a> {
     context: &'a str,
     path: &'a str,
     actions: &'a [&'a str],
-    title: Option<&'a str>,
+    config_name: &'a str,
 }
 
 fn section_gap(ui: &mut Ui) {
@@ -253,9 +498,8 @@ fn reset_bindings_model(model: &mut Value) {
 }
 
 impl StudioApp {
-    /// Every binding map in one flat list: XMB, Navi, then each hold layer
-    /// with its hold inputs. Returns the rows (or the staged row) for the
-    /// selected controller button so the card can link each to the control.
+    /// Every binding map as a card for the situation it applies in: the XMB
+    /// popup, pointer mode, and each hold layer nested under pointer mode.
     ///
     /// A selected button bound nowhere gets a staged row in the section used
     /// last (Navi by default): its button is filled in and its action is
@@ -282,55 +526,58 @@ impl StudioApp {
                         .is_some_and(|map| map.contains_key(*code))
                 })
         });
+        clear_hover_code(ui.ctx());
 
-        let mut rects = self.bindings_ui(
-            ui,
-            BindingSection {
-                context: "xmb",
-                path: "gamepad.buttons",
-                actions: XMB_ACTIONS,
-                title: Some("XMB"),
-            },
-            target,
-            staged,
+        ui.label(
+            RichText::new(i18n::label_for_key(
+                "ui.bindings.hint",
+                "Select a control on the controller to highlight its rows here.",
+            ))
+            .size(10.0)
+            .color(TEXT_DIM),
         );
-        section_gap(ui);
-        rects.extend(self.bindings_ui(
-            ui,
-            BindingSection {
-                context: "base",
-                path: "gamepad.navi.bindings",
-                actions: ACTIONS,
-                title: Some("Navi"),
-            },
-            target,
-            staged,
-        ));
-        for name in &layers {
-            section_gap(ui);
-            rects.extend(self.layer_editor(ui, name, target, staged));
-        }
-        section_gap(ui);
+        ui.add_space(6.0);
+
+        let popup_section = BindingSection {
+            context: "xmb",
+            path: "gamepad.buttons",
+            actions: XMB_ACTIONS,
+            config_name: "XMB",
+        };
+        let pointer_section = BindingSection {
+            context: "base",
+            path: "gamepad.navi.bindings",
+            actions: ACTIONS,
+            config_name: "Navi",
+        };
+        self.context_card(ui, &popup_section, target, staged, &[]);
+        self.context_card(ui, &pointer_section, target, staged, &layers);
+
+        ui.add_space(2.0);
         let mut reset = false;
         ui.horizontal(|ui| {
-            if ui.button("Reset bindings to template").clicked() {
+            if tt(
+                ui.add(egui::Button::new("Reset bindings to template")),
+                "ui.action.reset_bindings",
+            )
+            .clicked()
+            {
                 reset = true;
             }
             ui.label(
-                RichText::new("Replaces XMB, Navi, and layer bindings with the defaults.")
-                    .size(10.5)
-                    .color(TEXT_MUTED),
+                RichText::new(
+                    "Replaces the popup, pointer mode, and layer bindings with the template.",
+                )
+                .size(10.5)
+                .color(TEXT_MUTED),
             );
         });
         if reset {
             self.reset_bindings_to_template();
         }
-        ui.horizontal(|ui| {
-            if let Some(name) = self.add_layer_button(ui) {
-                self.context = name;
-            }
-        });
-        rects
+        // The cards replace connector lines: the selected and hovered rows
+        // ring their button on the drawing instead.
+        Vec::new()
     }
 
     /// Replace every gamepad binding map with the daemon default template as
@@ -341,7 +588,7 @@ impl StudioApp {
     }
 
     /// Seed a fresh layer object with an unused name; returns the name so the
-    /// caller can jump to its tab.
+    /// caller can select its context.
     fn add_layer_object(&mut self, chord: bool) -> Option<String> {
         let layers = ensure_object_path(&mut self.model, "gamepad.navi.layers");
         let seed: fn() -> Value = if chord {
@@ -360,21 +607,6 @@ impl StudioApp {
         Some(name)
     }
 
-    fn add_layer_button(&mut self, ui: &mut Ui) -> Option<String> {
-        let mut added = None;
-        if tt(ui.add(egui::Button::new("+ Layer")), "ui.action.add_layer").clicked() {
-            added = self.add_layer_object(false);
-        }
-        if ui
-            .button("+ Chord")
-            .on_hover_text("Create a valid layer holding Start, then bind another button")
-            .clicked()
-        {
-            added = self.add_layer_object(true);
-        }
-        added
-    }
-
     fn next_binding_entry<'a>(
         &self,
         path: &str,
@@ -388,20 +620,120 @@ impl StudioApp {
         default_action_for_code(path, actions, code)
     }
 
+    /// One situation card: plain-language title, the daemon's name for the
+    /// section, when it applies, the buttons it uses, and its rows.
+    fn context_card(
+        &mut self,
+        ui: &mut Ui,
+        section: &BindingSection<'_>,
+        highlight: Option<&str>,
+        staged: Option<&'static str>,
+        layers: &[String],
+    ) {
+        let title = context_title(section.context).unwrap_or("Bindings");
+        let statement = i18n::hover_for_key(match section.context {
+            "xmb" => "ui.bindings.popup_open",
+            _ => "ui.bindings.pointer_mode",
+        })
+        .unwrap_or("");
+        let frame = card_frame().inner_margin(egui::Margin::symmetric(10, 8));
+        let width = ui.available_width();
+        let margin = frame.inner_margin.sum().x;
+        frame.show(ui, |ui| {
+            ui.set_width((width - margin).max(0.0));
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(title).size(13.0).strong());
+                ui.label(
+                    RichText::new(section.config_name)
+                        .monospace()
+                        .size(9.5)
+                        .color(TEXT_DIM),
+                );
+            });
+            if !statement.is_empty() {
+                ui.label(RichText::new(statement).size(10.5).color(TEXT_MUTED));
+            }
+            ui.add_space(5.0);
+            self.used_buttons_strip(ui, section, highlight);
+            ui.add_space(3.0);
+            self.bindings_ui(ui, section, highlight, staged);
+            if section.context == "base" {
+                self.hold_layers_section(ui, layers, highlight, staged);
+            }
+        });
+        ui.add_space(8.0);
+    }
+
+    /// Compact strip of the buttons a card binds, in controller order.
+    fn used_buttons_strip(
+        &mut self,
+        ui: &mut Ui,
+        section: &BindingSection<'_>,
+        highlight: Option<&str>,
+    ) {
+        let codes = get_path(&self.model, section.path)
+            .and_then(Value::as_object)
+            .map(|map| map.keys().cloned().collect::<Vec<_>>())
+            .unwrap_or_default();
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.label(
+                RichText::new(i18n::label_for_key("ui.bindings.used", "Used"))
+                    .size(9.5)
+                    .color(TEXT_DIM),
+            );
+            if codes.is_empty() {
+                ui.label(RichText::new("none").size(9.5).color(TEXT_DIM));
+            }
+            for code in ordered_codes(self.template, &codes) {
+                let selected = highlight == Some(code.as_str());
+                let response = button_chip(ui, self.template, &code, selected, false);
+                if response.hovered() {
+                    set_hover_code(ui.ctx(), &code);
+                }
+                if response.clicked() {
+                    self.select_code(&code);
+                    self.context = section.context.to_string();
+                }
+            }
+            if let Some(highlight) = highlight
+                && !codes.iter().any(|code| code == highlight)
+                && !self.layer_holds_code(section.context, highlight)
+            {
+                let response = button_chip(ui, self.template, highlight, false, true);
+                if response.hovered() {
+                    set_hover_code(ui.ctx(), highlight);
+                }
+                if response.clicked() {
+                    self.select_code(highlight);
+                    self.context = section.context.to_string();
+                }
+                response.on_hover_text(
+                    i18n::hover_for_key("ui.bindings.not_bound").unwrap_or(
+                        "The selected controller button has no binding in this situation.",
+                    ),
+                );
+            }
+        });
+    }
+
+    /// Whether a layer's hold list already uses `code`, so its Used strip does
+    /// not mark the selected hold as an unbound binding.
+    fn layer_holds_code(&self, context: &str, code: &str) -> bool {
+        if context == "base" || context == "xmb" {
+            return false;
+        }
+        layer_holds(&self.model["gamepad"]["navi"]["layers"][context], code)
+    }
+
     fn bindings_ui(
         &mut self,
         ui: &mut Ui,
-        section: BindingSection<'_>,
+        section: &BindingSection<'_>,
         highlight: Option<&str>,
         staged: Option<&'static str>,
-    ) -> Vec<Rect> {
-        let BindingSection {
-            context,
-            path,
-            actions,
-            title,
-        } = section;
-        let entries = get_path(&self.model, path)
+    ) {
+        let entries = get_path(&self.model, section.path)
             .and_then(Value::as_object)
             .map(|map| {
                 map.iter()
@@ -409,47 +741,43 @@ impl StudioApp {
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
-        if let Some(title) = title {
-            let title_response = ui.add(
-                egui::Label::new(RichText::new(title).size(11.5).strong()).sense(Sense::hover()),
-            );
-            if let Some(hover) = i18n::hover_for(None, title) {
-                title_response.on_hover_text(hover);
-            }
-            ui.add_space(3.0);
-        }
-        let mut targets = Vec::new();
+        // Rows read in the controller's order, not the config's alphabetical
+        // key order, so the list matches the drawing and the Used strip.
+        let order = ordered_codes(
+            self.template,
+            &entries
+                .iter()
+                .map(|(code, _)| code.clone())
+                .collect::<Vec<_>>(),
+        );
+        let mut entries = entries;
+        entries.sort_by_key(|(code, _)| {
+            order
+                .iter()
+                .position(|ordered| ordered == code)
+                .unwrap_or(usize::MAX)
+        });
         let mut touched = false;
         if entries.is_empty() {
-            ui.label(RichText::new("No bindings").size(11.0).color(TEXT_MUTED));
-        } else if ui.available_width() >= 640.0 && entries.len() > 1 {
-            let left = entries.len().div_ceil(2);
-            ui.columns(2, |cols| {
-                for (index, (code, action)) in entries.iter().enumerate() {
-                    let column = if index < left { 0 } else { 1 };
-                    let (rect, interacted) =
-                        self.binding_row(&mut cols[column], path, actions, code, action, highlight);
-                    targets.extend(rect);
-                    touched |= interacted;
-                }
-            });
+            ui.label(
+                RichText::new(i18n::label_for_key("ui.status.no_bindings", "No bindings"))
+                    .size(11.0)
+                    .color(TEXT_MUTED),
+            );
         } else {
             for (code, action) in &entries {
-                let (rect, interacted) =
-                    self.binding_row(ui, path, actions, code, action, highlight);
-                targets.extend(rect);
-                touched |= interacted;
+                touched |= self.binding_row(ui, section, code, action, highlight);
             }
         }
-        self.show_errors_for_prefix(ui, path);
-        if let Some(code) = staged.filter(|_| self.context == context) {
-            targets.push(self.staged_row(ui, path, actions, code));
+        self.show_errors_for_prefix(ui, section.path);
+        if let Some(code) = staged.filter(|_| self.context == section.context) {
+            touched |= self.staged_row(ui, section, code);
         }
         let used = entries
             .iter()
             .map(|(code, _)| code.clone())
             .collect::<Vec<_>>();
-        let candidate = self.next_binding_entry(path, actions, &used);
+        let candidate = self.next_binding_entry(section.path, section.actions, &used);
         ui.horizontal(|ui| {
             let can_add = candidate.is_some();
             let add_btn = ui.add_enabled(can_add, egui::Button::new("Add binding"));
@@ -458,23 +786,22 @@ impl StudioApp {
                 && let Some((code, action)) = candidate
             {
                 touched = true;
-                set_map_value(&mut self.model, path, code, action);
+                set_map_value(&mut self.model, section.path, code, action);
                 self.select_code(code);
             }
             if !can_add {
                 response.on_disabled_hover_text("All standard buttons are bound in this map");
             }
-            if let Some(code) = button_menu(ui, "▾", &used) {
+            if let Some(code) = button_menu(ui, "Choose button", &used) {
                 touched = true;
-                let action = self.default_action_for_code(path, actions, code);
-                set_map_value(&mut self.model, path, code, action);
+                let action = self.default_action_for_code(section.path, section.actions, code);
+                set_map_value(&mut self.model, section.path, code, action);
                 self.select_code(code);
             }
         });
         if touched {
-            self.context = context.to_string();
+            self.context = section.context.to_string();
         }
-        targets
     }
 
     /// Select the controller hotspot that carries `code`, if the template has one.
@@ -487,14 +814,42 @@ impl StudioApp {
             .map(|h| h.control)
         {
             self.select_control(control);
+            return;
         }
+        // Paddles live outside the artwork hotspot sets.
+        if let Some(name) = match code {
+            "BTN_TRIGGER_HAPPY1" => Some("Paddle 1"),
+            "BTN_TRIGGER_HAPPY2" => Some("Paddle 2"),
+            "BTN_TRIGGER_HAPPY3" => Some("Paddle 3"),
+            "BTN_TRIGGER_HAPPY4" => Some("Paddle 4"),
+            _ => None,
+        } {
+            self.select_control(name);
+        }
+    }
+
+    /// Widths for one binding row, so the face picker, action picker, raw code,
+    /// and remove button always fit inside the card.
+    fn row_widths(ui: &Ui, remove: bool) -> (f32, f32, f32) {
+        let total = ui.available_width();
+        let spacing = ui.spacing().item_spacing.x;
+        let code = if total >= CODE_LABEL_MIN_WIDTH {
+            112.0
+        } else {
+            0.0
+        };
+        let trailing = if remove { 22.0 } else { 0.0 };
+        let widgets = 2.0 + f32::from(code > 0.0) + f32::from(remove);
+        let gaps = (widgets - 1.0) * spacing;
+        let action = (total - 74.0 - code - trailing - gaps).max(120.0);
+        (74.0, action, code)
     }
 
     /// Row for a selected button that has no binding yet: the button is
     /// filled in, the action starts blank, and picking one writes the binding.
-    fn staged_row(&mut self, ui: &mut Ui, path: &str, actions: &[&str], code: &str) -> Rect {
+    fn staged_row(&mut self, ui: &mut Ui, section: &BindingSection<'_>, code: &str) -> bool {
         let mut action = String::new();
-        let frame = egui::Frame::new()
+        egui::Frame::new()
             .fill(Color32::from_rgba_unmultiplied(116, 162, 255, 30))
             .stroke(Stroke::new(
                 1.0_f32,
@@ -504,48 +859,61 @@ impl StudioApp {
             .inner_margin(egui::Margin::symmetric(4, 1))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
+                    let (face_width, action_width, code_width) = Self::row_widths(ui, false);
                     ui.add_enabled_ui(false, |ui| {
-                        ComboBox::from_id_salt(("staged-code", path))
+                        ComboBox::from_id_salt(("staged-code", section.path))
                             .truncate()
-                            .width(120.0)
-                            .selected_text(RichText::new(code).monospace())
+                            .width(face_width)
+                            .selected_text(
+                                RichText::new(button_face_label(self.template, code)).size(10.5),
+                            )
                             .show_ui(ui, |_| {});
                     });
-                    // Cap the combo so a long action name truncates instead of
-                    // widening the row (and with it the whole card).
-                    ui.scope(|ui| {
-                        ui.set_max_width((ui.available_width() - 34.0).max(100.0));
-                        ComboBox::from_id_salt(("staged-action", path, code))
-                            .truncate()
-                            .width(ui.available_width())
-                            .selected_text("")
-                            .show_ui(ui, |ui| {
-                                for option in actions {
-                                    ui.selectable_value(
-                                        &mut action,
-                                        (*option).to_string(),
-                                        *option,
-                                    );
-                                }
-                            });
-                    });
+                    ComboBox::from_id_salt(("staged-action", section.path, code))
+                        .truncate()
+                        .width(action_width)
+                        .selected_text(RichText::new("Choose action").size(10.5))
+                        .show_ui(ui, |ui| {
+                            for option in section.actions {
+                                ui.selectable_value(&mut action, (*option).to_string(), {
+                                    RichText::new(format!("{}   {option}", action_label(option)))
+                                        .size(11.0)
+                                });
+                            }
+                        });
+                    if code_width > 0.0 {
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(code_width, 18.0),
+                            Layout::left_to_right(Align::Center),
+                            |ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(code).monospace().size(9.5).color(TEXT_DIM),
+                                    )
+                                    .truncate(),
+                                );
+                            },
+                        );
+                    }
                 });
             });
         if !action.is_empty() {
-            set_map_value(&mut self.model, path, code, &action);
+            set_map_value(&mut self.model, section.path, code, &action);
+            self.select_code(code);
+            return true;
         }
-        frame.response.rect
+        false
     }
 
     fn binding_row(
         &mut self,
         ui: &mut Ui,
-        path: &str,
-        actions: &[&str],
+        section: &BindingSection<'_>,
         code: &str,
         action: &str,
         highlight: Option<&str>,
-    ) -> (Option<Rect>, bool) {
+    ) -> bool {
+        let path = section.path;
         let mut next_code = code.to_string();
         let mut next_action = action.to_string();
         let mut remove = false;
@@ -564,6 +932,7 @@ impl StudioApp {
             Sense::click(),
         );
         row_interacted |= row_response.clicked();
+        let mut row_hovered = row_response.hovered();
         // Every other row's code, so the dropdown only offers free buttons.
         let used = get_path(&self.model, path)
             .and_then(Value::as_object)
@@ -589,18 +958,25 @@ impl StudioApp {
             .inner_margin(egui::Margin::symmetric(4, 1))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
+                    let (face_width, action_width, code_width) = Self::row_widths(ui, true);
                     let mut code_changed = false;
                     let code_response = ComboBox::from_id_salt(("binding-code", path, code))
                         .truncate()
-                        .width(120.0)
-                        .selected_text(RichText::new(&next_code).monospace())
+                        .width(face_width)
+                        .selected_text(
+                            RichText::new(button_face_label(self.template, &next_code)).size(10.5),
+                        )
                         .show_ui(ui, |ui| {
                             if !BUTTONS.iter().any(|(name, _)| *name == next_code) {
                                 let current = next_code.clone();
                                 ui.selectable_value(
                                     &mut next_code,
                                     current.clone(),
-                                    RichText::new(current).monospace(),
+                                    RichText::new(format!(
+                                        "{}   {current}",
+                                        button_face_label(self.template, &current)
+                                    ))
+                                    .size(11.0),
                                 )
                                 .on_hover_text("Custom button code from the config");
                             }
@@ -609,40 +985,76 @@ impl StudioApp {
                                     .selectable_value(
                                         &mut next_code,
                                         option.to_string(),
-                                        RichText::new(format!("{option}   {label}"))
-                                            .monospace()
-                                            .size(11.0),
+                                        RichText::new(format!(
+                                            "{}   {option}   {label}",
+                                            button_face_label(self.template, option)
+                                        ))
+                                        .size(11.0),
                                     )
                                     .changed();
                             }
                         });
-                    row_interacted |= code_response.response.clicked() || code_changed;
+                    row_hovered |= code_response.response.hovered();
+                    let code_clicked = code_response.response.clicked();
+                    code_response.response.on_hover_text(format!(
+                        "{}  ({next_code})",
+                        button_face_label(self.template, &next_code)
+                    ));
+                    row_interacted |= code_clicked || code_changed;
                     let mut action_changed = false;
-                    let action_response = ui
-                        .scope(|ui| {
-                            // Cap the combo so a long action name truncates
-                            // instead of widening the row (and the card).
-                            ui.set_max_width((ui.available_width() - 34.0).max(100.0));
-                            ComboBox::from_id_salt(("binding", path, code))
-                                .truncate()
-                                .width(ui.available_width())
-                                .selected_text(&next_action)
-                                .show_ui(ui, |ui| {
-                                    for option in actions {
-                                        action_changed |= ui
-                                            .selectable_value(
-                                                &mut next_action,
-                                                (*option).to_string(),
-                                                *option,
-                                            )
-                                            .changed();
-                                    }
-                                })
-                        })
-                        .inner;
-                    row_interacted |= action_response.response.clicked() || action_changed;
+                    let action_response = ComboBox::from_id_salt(("binding", path, code))
+                        .truncate()
+                        .width(action_width)
+                        .selected_text(RichText::new(action_label(&next_action)).size(10.5))
+                        .show_ui(ui, |ui| {
+                            if !section.actions.contains(&next_action.as_str()) {
+                                let current = next_action.clone();
+                                ui.selectable_value(
+                                    &mut next_action,
+                                    current.clone(),
+                                    RichText::new(format!(
+                                        "{}   {current}",
+                                        action_label(&current)
+                                    ))
+                                    .size(11.0),
+                                )
+                                .on_hover_text("Custom action from the config");
+                            }
+                            for option in section.actions {
+                                action_changed |= ui
+                                    .selectable_value(
+                                        &mut next_action,
+                                        (*option).to_string(),
+                                        RichText::new(format!(
+                                            "{}   {option}",
+                                            action_label(option)
+                                        ))
+                                        .size(11.0),
+                                    )
+                                    .changed();
+                            }
+                        });
+                    row_hovered |= action_response.response.hovered();
+                    let action_clicked = action_response.response.clicked();
+                    action_response.response.on_hover_text(next_action.clone());
+                    row_interacted |= action_clicked || action_changed;
+                    if code_width > 0.0 {
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(code_width, 18.0),
+                            Layout::left_to_right(Align::Center),
+                            |ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(code).monospace().size(9.5).color(TEXT_DIM),
+                                    )
+                                    .truncate(),
+                                )
+                                .on_hover_text(format!("Controller code {code}"));
+                            },
+                        );
+                    }
                     remove = ui
-                        .small_button("x")
+                        .add_sized([22.0, 18.0], egui::Button::new("x").small())
                         .on_hover_text("Remove binding")
                         .clicked();
                     row_interacted |= remove;
@@ -650,6 +1062,9 @@ impl StudioApp {
                 })
                 .inner
             });
+        if row_hovered {
+            set_hover_code(ui.ctx(), code);
+        }
         // Do not call `frame.response.interact` here. `Frame::show` returns a
         // response after its children have been created, and `interact` adds
         // another full-row widget at that point. Egui gives the last widget
@@ -668,33 +1083,196 @@ impl StudioApp {
         } else if frame.inner || next_action != action {
             set_map_value(&mut self.model, path, code, &next_action);
         }
-        (selected.then_some(frame.response.rect), row_interacted)
+        row_interacted
     }
 
-    /// A single hold layer: name + delete, hold buttons and axes, and its
-    /// bindings. One section of the flat list in `merged_bindings`.
-    fn layer_editor(
+    /// Hold layers under pointer mode: each one replaces the pointer-mode
+    /// rows while its hold inputs are active.
+    fn hold_layers_section(
+        &mut self,
+        ui: &mut Ui,
+        layers: &[String],
+        highlight: Option<&str>,
+        staged: Option<&'static str>,
+    ) {
+        section_gap(ui);
+        let mut added = None;
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(i18n::label_for_key(
+                    "ui.bindings.hold_layers",
+                    "Hold layers",
+                ))
+                .size(11.5)
+                .strong(),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if tt(ui.add(egui::Button::new("+ Chord")), "ui.action.add_chord").clicked() {
+                    added = self.add_layer_object(true);
+                }
+                if tt(ui.add(egui::Button::new("+ Layer")), "ui.action.add_layer").clicked() {
+                    added = self.add_layer_object(false);
+                }
+            });
+        });
+        ui.add_space(4.0);
+        if layers.is_empty() {
+            ui.label(
+                RichText::new("No hold layers. + Layer adds one with a trigger hold.")
+                    .size(10.5)
+                    .color(TEXT_MUTED),
+            );
+        } else {
+            let inner = ui.indent("bindings-hold-layers", |ui| {
+                for name in layers {
+                    self.layer_card(ui, name, highlight, staged);
+                }
+            });
+            let rect = inner.response.rect;
+            ui.painter().line_segment(
+                [
+                    Pos2::new(rect.left() - 9.0, rect.top()),
+                    Pos2::new(rect.left() - 9.0, (rect.bottom() - 6.0).max(rect.top())),
+                ],
+                Stroke::new(2.0_f32, Color32::from_rgba_unmultiplied(116, 162, 255, 90)),
+            );
+        }
+        if let Some(name) = added {
+            self.context = name;
+        }
+    }
+
+    /// A single hold layer: the hold that activates it, its bindings, and its
+    /// delete action. Nested under pointer mode by `hold_layers_section`.
+    fn layer_card(
         &mut self,
         ui: &mut Ui,
         name: &str,
         target: Option<&str>,
         staged: Option<&'static str>,
-    ) -> Vec<Rect> {
-        let mut remove_layer = None;
+    ) {
         let path = format!("gamepad.navi.layers.{name}");
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Layer").size(11.5).strong());
-            ui.label(RichText::new(name).monospace().size(11.5).strong());
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.small_button("Delete").clicked() {
-                    remove_layer = Some(name.to_string());
-                    self.context = "base".to_string();
+        let layer = self.model["gamepad"]["navi"]["layers"][name].clone();
+        let title = layer_title(self.template, &layer);
+        let is_chord = is_chord_layer(&layer);
+        let mut remove_layer = false;
+        let frame = card_frame().inner_margin(egui::Margin::symmetric(10, 8));
+        let width = ui.available_width();
+        let margin = frame.inner_margin.sum().x;
+        frame.show(ui, |ui| {
+            ui.set_width((width - margin).max(0.0));
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(&title).size(12.0).strong());
+                if is_chord {
+                    ui.label(
+                        RichText::new(i18n::label_for_key("ui.bindings.chord", "Chord"))
+                            .size(9.0)
+                            .color(TEXT_DIM),
+                    );
                 }
+                ui.label(RichText::new(name).monospace().size(9.5).color(TEXT_DIM));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.small_button("Delete").clicked() {
+                        remove_layer = true;
+                    }
+                });
             });
+            ui.label(
+                RichText::new(
+                    i18n::hover_for_key("ui.bindings.layer_statement")
+                        .unwrap_or("Replaces the pointer mode bindings while the hold is active."),
+                )
+                .size(10.5)
+                .color(TEXT_MUTED),
+            );
+            ui.add_space(4.0);
+            self.hold_buttons_field(ui, &format!("{path}.hold"));
+            self.hold_axes_editor(ui, &path, name);
+            self.show_exact_field_error(ui, &path);
+            ui.add_space(4.0);
+            let bindings_path = format!("{path}.bindings");
+            let section = BindingSection {
+                context: name,
+                path: &bindings_path,
+                actions: ACTIONS,
+                config_name: "",
+            };
+            self.used_buttons_strip(ui, &section, target);
+            ui.add_space(3.0);
+            self.bindings_ui(ui, &section, target, staged);
         });
-        ui.add_space(4.0);
-        self.button_list_field(ui, &format!("{path}.hold"), "Hold buttons");
-        let axes_count = self.model["gamepad"]["navi"]["layers"][&name]["hold_axes"]
+        ui.add_space(6.0);
+        if remove_layer {
+            self.context = "base".to_string();
+            if let Some(layers) = self.model["gamepad"]["navi"]["layers"].as_object_mut() {
+                layers.remove(name);
+            }
+        }
+    }
+
+    /// Hold buttons as face-labelled chips; the picker only offers free
+    /// standard buttons and a custom code can still be typed in the TOML.
+    fn hold_buttons_field(&mut self, ui: &mut Ui, path: &str) {
+        let values = get_path(&self.model, path)
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let mut removed = None;
+        let mut added = None;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.label(
+                RichText::new(i18n::label_for_path(
+                    "gamepad.navi.layers.*.hold",
+                    "Hold buttons",
+                ))
+                .size(10.5)
+                .color(TEXT_MUTED),
+            );
+            for (index, value) in values.iter().enumerate() {
+                let response = button_chip(ui, self.template, value, false, false);
+                if response.hovered() {
+                    set_hover_code(ui.ctx(), value);
+                }
+                if response.clicked() {
+                    self.select_code(value);
+                }
+                if ui
+                    .small_button("x")
+                    .on_hover_text(format!("Remove {value}"))
+                    .clicked()
+                {
+                    removed = Some(index);
+                }
+            }
+            added = button_menu(ui, "+ Add", &values);
+        });
+        if let Some(index) = removed {
+            if let Some(items) =
+                crate::model::get_path_mut(&mut self.model, path).and_then(Value::as_array_mut)
+                && index < items.len()
+            {
+                items.remove(index);
+            }
+        } else if let Some(button) = added
+            && let Some(items) =
+                crate::model::get_path_mut(&mut self.model, path).and_then(Value::as_array_mut)
+        {
+            items.push(json!(button));
+            self.select_code(button);
+        }
+        self.show_field_error(ui, path);
+    }
+
+    /// Analog holds for one layer: axis name, threshold, remove, and add.
+    fn hold_axes_editor(&mut self, ui: &mut Ui, path: &str, name: &str) {
+        let axes_count = self.model["gamepad"]["navi"]["layers"][name]["hold_axes"]
             .as_array()
             .map_or(0, Vec::len);
         let mut remove_axis = None;
@@ -705,12 +1283,18 @@ impl StudioApp {
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string();
+                ui.label(
+                    RichText::new(axis_label(self.template, &axis))
+                        .size(10.5)
+                        .color(TEXT_MUTED),
+                );
                 if ui
                     .add(
                         egui::TextEdit::singleline(&mut axis)
-                            .desired_width(90.0)
+                            .desired_width(76.0)
                             .font(egui::TextStyle::Monospace),
                     )
+                    .on_hover_text("evdev axis, for example ABS_Z")
                     .changed()
                 {
                     set_json_path(
@@ -747,12 +1331,12 @@ impl StudioApp {
         }
         if let Some(index) = remove_axis
             && let Some(axes) =
-                self.model["gamepad"]["navi"]["layers"][&name]["hold_axes"].as_array_mut()
+                self.model["gamepad"]["navi"]["layers"][name]["hold_axes"].as_array_mut()
         {
             axes.remove(index);
         }
         if tt(ui.button("Add hold axis"), "ui.action.add_hold_axis").clicked() {
-            let used_axes = self.model["gamepad"]["navi"]["layers"][&name]["hold_axes"]
+            let used_axes = self.model["gamepad"]["navi"]["layers"][name]["hold_axes"]
                 .as_array()
                 .map(|axes| {
                     axes.iter()
@@ -766,38 +1350,69 @@ impl StudioApp {
                 .find(|candidate| !used_axes.iter().any(|used| used == candidate))
                 .unwrap_or("ABS_Z");
             if let Some(axes) =
-                self.model["gamepad"]["navi"]["layers"][&name]["hold_axes"].as_array_mut()
+                self.model["gamepad"]["navi"]["layers"][name]["hold_axes"].as_array_mut()
             {
                 axes.push(json!({"axis": axis, "threshold": defaults::trigger_threshold()}));
             }
         }
-        self.show_exact_field_error(ui, &path);
-        ui.add_space(4.0);
-        let bindings_path = format!("{path}.bindings");
-        let rects = self.bindings_ui(
-            ui,
-            BindingSection {
-                context: name,
-                path: &bindings_path,
-                actions: ACTIONS,
-                title: None,
-            },
-            target,
-            staged,
-        );
-        if let Some(name) = remove_layer
-            && let Some(layers) = self.model["gamepad"]["navi"]["layers"].as_object_mut()
-        {
-            layers.remove(&name);
-        }
-        rects
     }
+}
+
+/// A face-labelled button chip used by the per-card strip and hold lists.
+fn button_chip(
+    ui: &mut Ui,
+    template: Template,
+    code: &str,
+    selected: bool,
+    missing: bool,
+) -> egui::Response {
+    let face = button_face_label(template, code);
+    let color = if selected {
+        Color32::WHITE
+    } else if missing {
+        TEXT_DIM
+    } else {
+        TEXT_MUTED
+    };
+    let galley = ui
+        .painter()
+        .layout_no_wrap(face.to_string(), FontId::proportional(9.5), color);
+    let width = (galley.size().x + 12.0).max(24.0);
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 18.0), Sense::click());
+    let fill = if selected {
+        Color32::from_rgba_unmultiplied(116, 162, 255, 70)
+    } else if missing {
+        Color32::TRANSPARENT
+    } else {
+        FIELD_BG
+    };
+    let stroke = if selected {
+        Stroke::new(1.2_f32, ACCENT)
+    } else if missing {
+        Stroke::new(1.0_f32, TEXT_DIM)
+    } else if response.hovered() {
+        Stroke::new(1.0_f32, Color32::from_rgb(220, 230, 245))
+    } else {
+        Stroke::new(1.0_f32, BORDER)
+    };
+    let painter = ui.painter();
+    painter.rect(rect, 4.0, fill, stroke, egui::StrokeKind::Inside);
+    painter.galley(
+        Pos2::new(
+            rect.center().x - galley.size().x * 0.5,
+            rect.center().y - galley.size().y * 0.5,
+        ),
+        galley,
+        color,
+    );
+    response.on_hover_text(format!("{face}  ({code})"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use niri_xmb::config::Config;
+
     #[test]
     fn binding_dropdown_lists_standard_buttons_only() {
         let used = vec!["BTN_SOUTH".to_string(), "0x130".to_string()];
@@ -942,5 +1557,154 @@ mod tests {
         // Context "base" or layers must use ACTIONS
         assert!(ACTIONS.contains(&"pointer.left"));
         assert!(!ACTIONS.contains(&"confirm"));
+    }
+
+    #[test]
+    fn face_labels_follow_the_selected_template() {
+        assert_eq!(button_face_label(Template::Xbox, "BTN_SOUTH"), "A");
+        assert_eq!(button_face_label(Template::Xbox, "BTN_EAST"), "B");
+        assert_eq!(button_face_label(Template::Xbox, "BTN_WEST"), "X");
+        assert_eq!(button_face_label(Template::Xbox, "BTN_NORTH"), "Y");
+        assert_eq!(button_face_label(Template::Xbox, "BTN_TL"), "LB");
+        assert_eq!(button_face_label(Template::Xbox, "BTN_SELECT"), "Select");
+        assert_eq!(button_face_label(Template::Ds4, "BTN_SOUTH"), "Cross");
+        assert_eq!(button_face_label(Template::Ds4, "BTN_EAST"), "Circle");
+        assert_eq!(button_face_label(Template::Ds4, "BTN_WEST"), "Square");
+        assert_eq!(button_face_label(Template::Ds4, "BTN_NORTH"), "Triangle");
+        assert_eq!(button_face_label(Template::Ds4, "BTN_TL"), "L1");
+        assert_eq!(button_face_label(Template::Ds4, "BTN_START"), "Options");
+        // Switch prints its face buttons by position: X top, Y left, A right,
+        // B bottom, while evdev keeps the Xbox code names.
+        assert_eq!(button_face_label(Template::Switch, "BTN_SOUTH"), "B");
+        assert_eq!(button_face_label(Template::Switch, "BTN_EAST"), "A");
+        assert_eq!(button_face_label(Template::Switch, "BTN_WEST"), "Y");
+        assert_eq!(button_face_label(Template::Switch, "BTN_NORTH"), "X");
+        assert_eq!(button_face_label(Template::Switch, "BTN_TL"), "L");
+        assert_eq!(button_face_label(Template::Switch, "BTN_TR2"), "ZR");
+        assert_eq!(button_face_label(Template::Xbox, "0x130"), "?");
+
+        // Every standard button has a real face label in every template.
+        for template in [Template::Xbox, Template::Ds4, Template::Switch] {
+            for (code, _) in BUTTONS {
+                assert_ne!(
+                    button_face_label(template, code),
+                    "?",
+                    "{code} has no face label for {}",
+                    match template {
+                        Template::Xbox => "Xbox",
+                        Template::Ds4 => "DS4",
+                        Template::Switch => "Switch",
+                    }
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn action_labels_state_what_the_action_does() {
+        assert_eq!(action_label("tab"), "Next output");
+        assert_eq!(action_label("back"), "Previous output");
+        assert_eq!(action_label("close"), "Close popup");
+        assert_eq!(action_label("open"), "Open popup");
+        assert_eq!(action_label("confirm"), "Activate selection");
+        assert_eq!(action_label("pointer.left"), "Left click");
+        assert_eq!(action_label("pointer.scroll-down"), "Scroll down");
+        assert_eq!(action_label("niri.focus-workspace-next"), "Next workspace");
+        assert_eq!(
+            action_label("niri.move-window-monitor-prev"),
+            "Move window to previous monitor"
+        );
+        assert_eq!(action_label("key.esc"), "Press Esc");
+        assert_eq!(action_label("key.f10"), "Press F10");
+        assert_eq!(action_label("key.a"), "Press A");
+        // Custom values stay visible instead of being hidden behind a label.
+        assert_eq!(action_label("custom.action"), "custom.action");
+    }
+
+    #[test]
+    fn context_titles_name_the_situation() {
+        assert_eq!(context_title("xmb"), Some("Popup open"));
+        assert_eq!(context_title("base"), Some("Pointer mode"));
+        assert_eq!(context_title("monitor"), None);
+
+        let hold = json!({"hold": ["BTN_TL"], "hold_axes": []});
+        assert_eq!(layer_title(Template::Xbox, &hold), "While holding LB");
+        let chord = json!({"hold": ["BTN_TL", "BTN_TR"], "hold_axes": []});
+        assert_eq!(layer_title(Template::Xbox, &chord), "While holding LB + RB");
+        let axis = json!({
+            "hold": [],
+            "hold_axes": [{"axis": "ABS_Z", "threshold": 0.25}]
+        });
+        assert_eq!(layer_title(Template::Xbox, &axis), "While holding LT 25%");
+        assert_eq!(layer_title(Template::Ds4, &axis), "While holding L2 25%");
+        let empty = json!({"hold": [], "hold_axes": []});
+        assert_eq!(
+            layer_title(Template::Xbox, &empty),
+            "While holding (no input)"
+        );
+    }
+
+    #[test]
+    fn used_buttons_follow_controller_order() {
+        let codes = vec![
+            "BTN_SOUTH".to_string(),
+            "BTN_TL".to_string(),
+            "BTN_DPAD_UP".to_string(),
+        ];
+        assert_eq!(
+            ordered_codes(Template::Xbox, &codes),
+            vec!["BTN_TL", "BTN_DPAD_UP", "BTN_SOUTH"]
+        );
+        // Unknown codes append in config order instead of disappearing.
+        let mut with_custom = codes.clone();
+        with_custom.push("0x130".to_string());
+        assert_eq!(
+            ordered_codes(Template::Xbox, &with_custom).last(),
+            Some(&"0x130".to_string())
+        );
+    }
+
+    #[test]
+    fn chord_layers_need_two_inputs_with_at_least_one_button() {
+        let two_buttons = json!({"hold": ["BTN_START", "BTN_SELECT"], "hold_axes": []});
+        assert!(is_chord_layer(&two_buttons));
+        let button_and_axis = json!({
+            "hold": ["BTN_START"],
+            "hold_axes": [{"axis": "ABS_Z", "threshold": 0.25}]
+        });
+        assert!(is_chord_layer(&button_and_axis));
+        // Two triggers only is the monitor-style layer, not a button chord.
+        let two_axes = json!({
+            "hold": [],
+            "hold_axes": [
+                {"axis": "ABS_Z", "threshold": 0.25},
+                {"axis": "ABS_RZ", "threshold": 0.25}
+            ]
+        });
+        assert!(!is_chord_layer(&two_axes));
+        let one_button = json!({"hold": ["BTN_TL"], "hold_axes": []});
+        assert!(!is_chord_layer(&one_button));
+        assert!(!is_chord_layer(&json!({})));
+    }
+
+    #[test]
+    fn layer_holds_recognize_the_hold_button_not_a_binding() {
+        let layer =
+            json!({"hold": ["BTN_START", "BTN_SELECT"], "bindings": {"BTN_SOUTH": "xmb.open"}});
+        assert!(layer_holds(&layer, "BTN_START"));
+        assert!(layer_holds(&layer, "BTN_SELECT"));
+        assert!(!layer_holds(&layer, "BTN_SOUTH"));
+        assert!(!layer_holds(&json!({"hold": []}), "BTN_START"));
+    }
+
+    #[test]
+    fn dropdown_hover_code_round_trips_through_egui_data() {
+        let ctx = egui::Context::default();
+        clear_hover_code(&ctx);
+        assert_eq!(hovered_code(&ctx), None);
+        set_hover_code(&ctx, "BTN_SOUTH");
+        assert_eq!(hovered_code(&ctx).as_deref(), Some("BTN_SOUTH"));
+        clear_hover_code(&ctx);
+        assert_eq!(hovered_code(&ctx), None);
     }
 }

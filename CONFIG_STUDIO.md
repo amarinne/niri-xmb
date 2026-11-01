@@ -35,7 +35,7 @@ entry appears as **niri-xmb Config**.
   acceleration graphs, and the point inspector). The right column holds the
   merged control area: one Pointer group and one Scroll group, each with its
   own source, stick, deadzone, curve, speed, invert, and trigger speed range,
-  followed by the shared Acceleration group, context pills, and binding lists.
+  followed by the shared Acceleration group.
 - **Navi source:** `Pointer` and `Scroll Wheel` each choose one source:
   `Automatic (legacy)`, `Left Stick`, `Right Stick`, or `D-pad`. An explicit
   choice writes `gamepad.navi.pointer.source` / `scroll_source` so the daemon
@@ -47,14 +47,25 @@ entry appears as **niri-xmb Config**.
   partial D-pad maps without ever mutating the file on load. Disabling a card
   collapses it to its header (icon, title, enable switch); enabling it expands
   its source, stick, and tuning options.
-- Binding rows pick the button from a dropdown of standard gamepad codes
-  (labeled A/Cross, LB/L1, and so on), filtered to buttons not already bound in
-  that map. Open combo, mode toggle, and layer hold lists use the same picker,
-  so button codes never need typing.
-- Selecting a hotspot highlights its row in the matching list (base or XMB,
-  following the inspector context) and draws a link from the control to the
-  row. A layer context has no link because those bindings live in the Layers
-  card.
+- **Bindings & Layers** shows one card per situation: **Popup open** (config
+  section `XMB`), **Pointer mode** (config section `Navi`), and one **While
+  holding …** card for each hold layer, nested inside Pointer mode. Each card
+  states when it applies and lists the controller buttons it binds.
+- Binding rows show the printed button for the selected template (A/B/X/Y,
+  L1/R1, L2/R2, D-pad, Share/Options, …) with the evdev code in small text,
+  and the action in plain words (for example *Next output*, *Left click*),
+  with the raw action id in the dropdown and tooltip.
+- Selecting a control on the drawing highlights its row in every card where it
+  is bound. Hovering a row or a Used chip rings that control on the drawing.
+  The bindings tab paints no connector lines across the card text.
+- Layers show their hold buttons or axes in the card title ("While holding
+  LB + RB", "While holding LT 25%") and their bindings override pointer mode
+  while held. `+ Layer` seeds a trigger axis hold, `+ Chord` seeds Start, and
+  `Reset bindings to template` replaces the popup, pointer mode, and layer maps
+  in one undo step.
+- Binding rows pick the button from a dropdown of standard gamepad codes,
+  filtered to buttons not already bound in that card. Open combo, mode toggle,
+  and layer hold lists use the same picker, so button codes never need typing.
 - **Trigger Lab:** the graphs and point inspector live in the left Analog
   Response panel; the **Acceleration** group (cursor + wheel icons) holds the
   shared brake/boost axis pickers, presets, pull deadzone, shape curve, speed
@@ -96,12 +107,11 @@ entry appears as **niri-xmb Config**.
   Validate, Save, Save & Restart, and Revert. Preview opens the dock's Popup
   tab. Changes opens the patch list grouped by target file and the validated
   TOML view.
-- Controller hotspots select a control; the inspector edits the active Navi
-  base, XMB, or layer binding. Both templates use the same display box.
-- Binding rows pick the button from a dropdown of standard gamepad codes
-  (labeled A/Cross, LB/L1, and so on), filtered to buttons not already bound in
-  that map. Open combo, mode toggle, and layer hold lists use the same picker,
-  so button codes never need typing.
+- Controller hotspots select a control and mark its binding rows in the
+  Bindings & Layers situation cards. Both templates use the same display box.
+- Binding rows show the selected template's printed button and a
+  plain-language action; the dropdown offers only buttons unbound in that
+  card, and open combo, mode toggle, and layer hold lists share the picker.
 - Acceleration Lab's compact pedals use the same points and speed-SOCD policy;
   they are simulation, not live controller input. `speed_socd` selects `last`,
   `first`, `cancel`, `multiply`, `prio_decel`, or `prio_accel` for simultaneous

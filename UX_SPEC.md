@@ -146,6 +146,19 @@ uses them together.
 The studio's **Reset bindings to template** action replaces the XMB, Navi, and
 layer maps with this template in one undoable edit.
 
+The studio's **Bindings & Layers** tab shows one card per situation. **Popup
+open** (`XMB`) applies while the popup is open; **Pointer mode** (`Navi`)
+applies while the popup is closed and the pad drives the pointer. Each hold
+layer under `gamepad.navi.layers` is a **While holding …** card nested inside
+Pointer mode, titled by its hold buttons and axes (for example `LB`, or
+`LT 25% + RT 25%`); its bindings replace the pointer-mode bindings while the
+hold is active. Rows show the selected template's printed button (`A`/`Cross`,
+`LB`/`L1`, `D-pad up`, …) with the evdev code as secondary text, and the
+action in plain words (`Next output`, `Previous output`, `Left click`) with
+the raw action id in the dropdown. Selecting a control on the drawing marks
+its row in every card; hovering a row or a `Used` chip marks the control on
+the drawing.
+
 Pointer and scroll each have one explicit source. `gamepad.navi.pointer.source`
 and `scroll_source` accept `auto`, `stick`, or `dpad`; omitting them means
 `auto`, which keeps the legacy additive behaviour where the configured stick
