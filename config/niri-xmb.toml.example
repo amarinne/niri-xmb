@@ -131,17 +131,18 @@ close_on_escape = true       # Escape closes the popup
 # (udev/60-niri-xmb-gamepad.rules) or use the "input" group.
 #
 # preset: "none" uses only the buttons map; "auto" detects each device from its
-# identity; "flydigi" adds native VADER paddle bindings.
 # name, USB identity, and capabilities (Flydigi VADER4 and xpad-compatible pads
-# use "xbox"; Sony/DualShock/DualSense use "ds4"); "xbox" and "ds4" force a
-# layout. Explicit buttons below override preset entries by evdev code.
+# use "xbox"; Sony/DualShock/DualSense use "ds4"); "xbox", "ds4", and "flydigi"
+# force a layout. At runtime only [gamepad.buttons] is used. On load, migration
+# writes the preset table into that map for entries the config does not already
+# set, so the file below is the complete Popup table.
 # D-pad hat axes (ABS_HAT0X/Y) are translated to the configured BTN_DPAD_*
 # actions, so controllers without BTN_DPAD_* key events work.
-# Actions: up, down, left, right, tab, back (previous output), confirm, close,
-# and open (show the manual popup from hidden/peek). open_combo holds at least
-# two unique button names/codes together; empty disables it. The completing
-# press emits open instead of that button's action, and repeats are suppressed
-# until a combo button is released.
+# Actions: up, down, left, right, tab, back (previous output), confirm, and
+# close. "open" is desktop-only: bind xmb.open in [gamepad.navi.bindings].
+# open_combo holds at least two unique button names/codes together; empty
+# disables it. The completing press opens the popup instead of running that
+# button's action, and repeats are suppressed until a combo button is released.
 [gamepad]
 enabled = false
 preset = "auto"
@@ -149,16 +150,19 @@ devices = []
 open_combo = ["BTN_SELECT", "BTN_START"]
 
 [gamepad.buttons]
-# XMB bindings while the popup is open. Default template: D-pad navigates,
-# South confirms, East closes, North opens, the bumpers step to the previous
-# and next output.
+# Popup actions. While the popup is open, only this table acts: desktop keys do
+# not pass through, and new key presses are dropped. D-pad navigates, South and
+# North confirm, East and Select close, and the bumpers step to the previous
+# and next output. Start and Guide stay unbound because the open combo and the
+# mode toggle use them.
 BTN_DPAD_UP = "up"
 BTN_DPAD_DOWN = "down"
 BTN_DPAD_LEFT = "left"
 BTN_DPAD_RIGHT = "right"
 BTN_SOUTH = "confirm"     # A / Cross
+BTN_NORTH = "confirm"     # Y / Triangle
 BTN_EAST = "close"        # B / Circle
-BTN_NORTH = "open"        # Y / Triangle
+BTN_SELECT = "close"      # Back / Share
 BTN_TL = "back"           # LB / L1: previous output
 BTN_TR = "tab"            # RB / R1: next output
 
@@ -171,8 +175,8 @@ toggle = ["BTN_MODE", "BTN_START"]
 grab_in_navi = true
 reset_on_disconnect = true
 
-# Desktop pointer and scroll. Navi bindings are active only outside the manual
-# XMB; while the XMB is open, [gamepad.buttons] takes precedence.
+# Desktop pointer and scroll. Navi bindings act only outside the manual popup;
+# while the popup is open, [gamepad.buttons] takes precedence.
 [gamepad.navi.pointer]
 enabled = true
 # Explicit input source for pointer motion: "auto" | "stick" | "dpad".
@@ -196,13 +200,13 @@ scroll_speed = 250.0
 # The scroll stick's X axis scrolls horizontally; Y scrolls vertically.
 scroll_invert_x = false
 scroll_invert_y = false
-trigger_threshold = 0.25  # layer hold_axes only
+trigger_threshold = 0.5   # shared pull point for ABS_Z/ABS_RZ hold layers
 trigger_deadzone = 0.10   # analog trigger speed curve
 trigger_full_pull = 1.0   # pull treated as fully pressed by the speed curve
 trigger_curve = 4.0       # fallback when trigger_points is empty
 speed_socd = "last" # last|first|cancel|multiply|prio_decel|prio_accel
 # Which analog trigger input decelerates and which accelerates pointer/scroll speed.
-# ABS_Z is the left trigger (LT), ABS_RZ the right (RT). Either can also be any
+# ABS_Z is the left trigger (LT), ABS_RZ the right trigger (RT). Either can also be any
 # button (e.g. "BTN_TL"), read as a binary 0/1 pedal. The two must differ.
 decel_axis = "ABS_Z"
 accel_axis = "ABS_RZ"
@@ -244,13 +248,24 @@ smoothing_ms = 100
 BTN_SOUTH = "pointer.left"          # A / Cross
 BTN_EAST = "pointer.right"          # B / Circle
 BTN_WEST = "pointer.middle"         # X / Square
-BTN_NORTH = "xmb.open"              # Y / Triangle
+BTN_NORTH = "xmb.open"              # Y / Triangle: open the manual popup
 BTN_SELECT = "key.esc"              # Back / Share
-BTN_START = "niri.toggle-overview"
+BTN_START = "key.leftmeta"          # Start: desktop Super
+BTN_TL = "pointer.back"             # LB / L1
+BTN_TR = "pointer.forward"          # RB / R1
+BTN_DPAD_UP = "key.up"
+BTN_DPAD_DOWN = "key.down"
+BTN_DPAD_LEFT = "key.left"
+BTN_DPAD_RIGHT = "key.right"
 # Keyboard output uses Linux evdev names through the daemon's virtual keyboard.
 # Examples: key.esc, key.leftctrl, key.enter, key.space, key.a, key.f12.
+# A hold or combo member also runs its own action on release when its layer
+# action was not used, so a plain tap of LB/RB still sends back/forward.
 
-# Hold layers. D-pad actions call Niri directly, so they are immediate.
+# Hold layers. Each layer has one `hold` list of buttons and/or ABS_Z/ABS_RZ
+# (one or two inputs). The layer with the most matching inputs wins; layers
+# with equal hold sets are rejected. All trigger inputs share
+# gamepad.navi.pointer.trigger_threshold.
 [gamepad.navi.layers.workspace]
 hold = ["BTN_TL"]
 [gamepad.navi.layers.workspace.bindings]
@@ -275,13 +290,11 @@ BTN_DPAD_RIGHT = "niri.move-window-workspace-next"
 BTN_DPAD_UP = "niri.move-column-left"
 BTN_DPAD_DOWN = "niri.move-column-right"
 
-# Analog triggers normalize to 0.0..1.0; holding LT+RT activates the monitor
-# layer. D-pad left/right focuses outputs, up/down moves the focused window.
+# Analog triggers normalize to 0.0..1.0; pulling both past the shared
+# trigger_threshold activates the monitor layer. D-pad left/right focuses
+# outputs, up/down moves the focused window.
 [gamepad.navi.layers.monitor]
-hold_axes = [
-  { axis = "ABS_Z", threshold = 0.25 },
-  { axis = "ABS_RZ", threshold = 0.25 },
-]
+hold = ["ABS_Z", "ABS_RZ"]
 [gamepad.navi.layers.monitor.bindings]
 BTN_DPAD_LEFT = "niri.focus-monitor-prev"
 BTN_DPAD_RIGHT = "niri.focus-monitor-next"

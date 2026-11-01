@@ -245,6 +245,63 @@ pub struct ControllerArgs {
     pub command: ControllerCommand,
 }
 
+/// Fields shared by the stick, trigger, and motion curve editors.
+struct CurveArgs {
+    type_: Option<u8>,
+    zero: Option<u8>,
+    p0x: Option<u8>,
+    p0y: Option<u8>,
+    p1x: Option<u8>,
+    p1y: Option<u8>,
+    end: Option<u8>,
+}
+
+struct StickArgs {
+    curve: CurveArgs,
+    points: Option<String>,
+    round_type: Option<u8>,
+    edge: Option<u8>,
+}
+
+struct TriggerArgs {
+    curve: CurveArgs,
+    points: Option<String>,
+}
+
+struct MotionArgs {
+    map_type: Option<u8>,
+    open_key: Option<String>,
+    open_method: Option<u8>,
+    zero: Option<u8>,
+    sensitivity: Option<u8>,
+    sensitivity_y: Option<u8>,
+    mode: Option<u8>,
+    ext_key: Option<String>,
+    curve: CurveArgs,
+}
+
+struct VibrationArgs {
+    main_switch: Option<bool>,
+    left_type: Option<u8>,
+    left_min: Option<u8>,
+    left_max: Option<u8>,
+    left_scale: Option<u8>,
+    right_type: Option<u8>,
+    right_min: Option<u8>,
+    right_max: Option<u8>,
+    right_scale: Option<u8>,
+}
+
+struct LedSetArgs {
+    file: Option<PathBuf>,
+    color: Option<String>,
+    mode: Option<u8>,
+    brightness: Option<u8>,
+    loop_start: Option<u8>,
+    loop_end: Option<u8>,
+    loop_time: Option<u8>,
+}
+
 pub fn run(args: ControllerArgs) -> Result<()> {
     match args.command {
         ControllerCommand::Status => status(),
@@ -293,7 +350,22 @@ pub fn run(args: ControllerArgs) -> Result<()> {
             round_type,
             edge,
         } => set_stick(
-            slot, &side, curve_type, zero, p0x, p0y, p1x, p1y, end, points, round_type, edge,
+            slot,
+            &side,
+            StickArgs {
+                curve: CurveArgs {
+                    type_: curve_type,
+                    zero,
+                    p0x,
+                    p0y,
+                    p1x,
+                    p1y,
+                    end,
+                },
+                points,
+                round_type,
+                edge,
+            },
         ),
         ControllerCommand::SetTrigger {
             slot,
@@ -307,7 +379,20 @@ pub fn run(args: ControllerArgs) -> Result<()> {
             end,
             points,
         } => set_trigger(
-            slot, &side, curve_type, zero, p0x, p0y, p1x, p1y, end, points,
+            slot,
+            &side,
+            TriggerArgs {
+                curve: CurveArgs {
+                    type_: curve_type,
+                    zero,
+                    p0x,
+                    p0y,
+                    p1x,
+                    p1y,
+                    end,
+                },
+                points,
+            },
         ),
         ControllerCommand::SetMotion {
             slot,
@@ -327,20 +412,25 @@ pub fn run(args: ControllerArgs) -> Result<()> {
             end,
         } => set_motion(
             slot,
-            map_type,
-            open_key.as_deref(),
-            open_method,
-            zero,
-            sensitivity,
-            sensitivity_y,
-            mode,
-            ext_key.as_deref(),
-            curve_zero,
-            p0x,
-            p0y,
-            p1x,
-            p1y,
-            end,
+            MotionArgs {
+                map_type,
+                open_key,
+                open_method,
+                zero,
+                sensitivity,
+                sensitivity_y,
+                mode,
+                ext_key,
+                curve: CurveArgs {
+                    type_: curve_zero,
+                    zero: None,
+                    p0x,
+                    p0y,
+                    p1x,
+                    p1y,
+                    end,
+                },
+            },
         ),
         ControllerCommand::SetVibration {
             slot,
@@ -355,15 +445,17 @@ pub fn run(args: ControllerArgs) -> Result<()> {
             right_scale,
         } => set_vibration(
             slot,
-            main_switch,
-            left_type,
-            left_min,
-            left_max,
-            left_scale,
-            right_type,
-            right_min,
-            right_max,
-            right_scale,
+            VibrationArgs {
+                main_switch,
+                left_type,
+                left_min,
+                left_max,
+                left_scale,
+                right_type,
+                right_min,
+                right_max,
+                right_scale,
+            },
         ),
         ControllerCommand::LedGet { slot, output } => led_get(slot, output),
         ControllerCommand::LedSet {
@@ -377,13 +469,15 @@ pub fn run(args: ControllerArgs) -> Result<()> {
             loop_time,
         } => led_set(
             slot,
-            file.as_deref(),
-            color.as_deref(),
-            mode,
-            brightness,
-            loop_start,
-            loop_end,
-            loop_time,
+            LedSetArgs {
+                file,
+                color,
+                mode,
+                brightness,
+                loop_start,
+                loop_end,
+                loop_time,
+            },
         ),
         ControllerCommand::Raw { slot, output } => raw(slot, output),
         ControllerCommand::Backup { directory } => backup(&directory, None),
@@ -621,21 +715,13 @@ fn set_led(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-fn set_stick(
-    slot: u8,
-    side: &str,
-    curve_type: Option<u8>,
-    zero: Option<u8>,
-    p0x: Option<u8>,
-    p0y: Option<u8>,
-    p1x: Option<u8>,
-    p1y: Option<u8>,
-    end: Option<u8>,
-    points: Option<String>,
-    round_type: Option<u8>,
-    edge: Option<u8>,
-) -> Result<()> {
+fn set_stick(slot: u8, side: &str, args: StickArgs) -> Result<()> {
+    let StickArgs {
+        curve,
+        points,
+        round_type,
+        edge,
+    } = args;
     let mut transport = FlydigiTransport::open()?;
     let mut config = read_slot(&mut transport, slot)?;
     let stick = if side == "left" {
@@ -643,7 +729,7 @@ fn set_stick(
     } else {
         &mut config.sticks.right
     };
-    apply_curve(&mut stick.curve, curve_type, zero, p0x, p0y, p1x, p1y, end);
+    apply_curve(&mut stick.curve, curve);
     if let Some(points) = points {
         stick.points = parse_points::<9>(&points)?;
     }
@@ -664,19 +750,8 @@ fn set_stick(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-fn set_trigger(
-    slot: u8,
-    side: &str,
-    curve_type: Option<u8>,
-    zero: Option<u8>,
-    p0x: Option<u8>,
-    p0y: Option<u8>,
-    p1x: Option<u8>,
-    p1y: Option<u8>,
-    end: Option<u8>,
-    points: Option<String>,
-) -> Result<()> {
+fn set_trigger(slot: u8, side: &str, args: TriggerArgs) -> Result<()> {
+    let TriggerArgs { curve, points } = args;
     let mut transport = FlydigiTransport::open()?;
     let mut config = read_slot(&mut transport, slot)?;
     let trigger = if side == "left" {
@@ -684,16 +759,7 @@ fn set_trigger(
     } else {
         &mut config.triggers.right
     };
-    apply_curve(
-        &mut trigger.curve.curve,
-        curve_type,
-        zero,
-        p0x,
-        p0y,
-        p1x,
-        p1y,
-        end,
-    );
+    apply_curve(&mut trigger.curve.curve, curve);
     if let Some(points) = points {
         trigger.curve.points = parse_points::<5>(&points)?;
     }
@@ -708,24 +774,18 @@ fn set_trigger(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-fn set_motion(
-    slot: u8,
-    map_type: Option<u8>,
-    open_key: Option<&str>,
-    open_method: Option<u8>,
-    zero: Option<u8>,
-    sensitivity: Option<u8>,
-    sensitivity_y: Option<u8>,
-    mode: Option<u8>,
-    ext_key: Option<&str>,
-    curve_zero: Option<u8>,
-    p0x: Option<u8>,
-    p0y: Option<u8>,
-    p1x: Option<u8>,
-    p1y: Option<u8>,
-    end: Option<u8>,
-) -> Result<()> {
+fn set_motion(slot: u8, args: MotionArgs) -> Result<()> {
+    let MotionArgs {
+        map_type,
+        open_key,
+        open_method,
+        zero,
+        sensitivity,
+        sensitivity_y,
+        mode,
+        ext_key,
+        curve,
+    } = args;
     let mut transport = FlydigiTransport::open()?;
     let mut config = read_slot(&mut transport, slot)?;
     let motion = &mut config.motion;
@@ -733,7 +793,7 @@ fn set_motion(
         motion.map_type = map_type;
     }
     if let Some(open_key) = open_key {
-        motion.open_key_id = KeyTarget::parse(open_key)?.id();
+        motion.open_key_id = KeyTarget::parse(&open_key)?.id();
     }
     if let Some(open_method) = open_method {
         motion.open_method = open_method;
@@ -751,24 +811,24 @@ fn set_motion(
         motion.mode = mode;
     }
     if let Some(ext_key) = ext_key {
-        motion.ext_key_id = KeyTarget::parse(ext_key)?.id();
+        motion.ext_key_id = KeyTarget::parse(&ext_key)?.id();
     }
-    if let Some(curve_zero) = curve_zero {
+    if let Some(curve_zero) = curve.type_ {
         motion.curve.zero = curve_zero;
     }
-    if let Some(p0x) = p0x {
+    if let Some(p0x) = curve.p0x {
         motion.curve.p0x = p0x;
     }
-    if let Some(p0y) = p0y {
+    if let Some(p0y) = curve.p0y {
         motion.curve.p0y = p0y;
     }
-    if let Some(p1x) = p1x {
+    if let Some(p1x) = curve.p1x {
         motion.curve.p1x = p1x;
     }
-    if let Some(p1y) = p1y {
+    if let Some(p1y) = curve.p1y {
         motion.curve.p1y = p1y;
     }
-    if let Some(end) = end {
+    if let Some(end) = curve.end {
         motion.curve.end = end;
     }
     write_slot(
@@ -782,19 +842,18 @@ fn set_motion(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-fn set_vibration(
-    slot: u8,
-    main_switch: Option<bool>,
-    left_type: Option<u8>,
-    left_min: Option<u8>,
-    left_max: Option<u8>,
-    left_scale: Option<u8>,
-    right_type: Option<u8>,
-    right_min: Option<u8>,
-    right_max: Option<u8>,
-    right_scale: Option<u8>,
-) -> Result<()> {
+fn set_vibration(slot: u8, args: VibrationArgs) -> Result<()> {
+    let VibrationArgs {
+        main_switch,
+        left_type,
+        left_min,
+        left_max,
+        left_scale,
+        right_type,
+        right_min,
+        right_max,
+        right_scale,
+    } = args;
     let mut transport = FlydigiTransport::open()?;
     let mut config = read_slot(&mut transport, slot)?;
     let vibration = &mut config.vibration;
@@ -854,22 +913,21 @@ fn led_get(slot: u8, output: Option<PathBuf>) -> Result<()> {
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-fn led_set(
-    slot: u8,
-    file: Option<&Path>,
-    color: Option<&str>,
-    mode: Option<u8>,
-    brightness: Option<u8>,
-    loop_start: Option<u8>,
-    loop_end: Option<u8>,
-    loop_time: Option<u8>,
-) -> Result<()> {
+fn led_set(slot: u8, args: LedSetArgs) -> Result<()> {
+    let LedSetArgs {
+        file,
+        color,
+        mode,
+        brightness,
+        loop_start,
+        loop_end,
+        loop_time,
+    } = args;
     let mut transport = FlydigiTransport::open()?;
     let original = read_led_stable(&mut transport, slot)?;
     let mut config = match file {
         Some(path) => {
-            let bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
+            let bytes = std::fs::read(&path).with_context(|| format!("read {}", path.display()))?;
             let looks_json = matches!(
                 bytes.iter().find(|byte| !byte.is_ascii_whitespace()),
                 Some(b'{')
@@ -885,7 +943,7 @@ fn led_set(
         None => LedConfigV2::parse(&original)?,
     };
     if let Some(color) = color {
-        let [r, g, b] = parse_rgb(color)?;
+        let [r, g, b] = parse_rgb(&color)?;
         config.set_all(Rgb::new(r, g, b));
     }
     if let Some(mode) = mode {
@@ -1183,17 +1241,16 @@ fn led_backup_path() -> PathBuf {
         .join("led.bin")
 }
 
-#[allow(clippy::too_many_arguments)]
-fn apply_curve(
-    curve: &mut super::config::Curve,
-    type_: Option<u8>,
-    zero: Option<u8>,
-    p0x: Option<u8>,
-    p0y: Option<u8>,
-    p1x: Option<u8>,
-    p1y: Option<u8>,
-    end: Option<u8>,
-) {
+fn apply_curve(curve: &mut super::config::Curve, args: CurveArgs) {
+    let CurveArgs {
+        type_,
+        zero,
+        p0x,
+        p0y,
+        p1x,
+        p1y,
+        end,
+    } = args;
     if let Some(value) = type_ {
         curve.type_ = value;
     }

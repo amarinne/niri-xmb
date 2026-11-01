@@ -121,27 +121,30 @@ toggle press is consumed; a device that disconnects resets the mode to game.
 Navi mode maps stick motion, clicks, and scroll through the Wayland virtual
 pointer. The default base bindings are left stick pointer, right stick scroll,
 South/Cross left click, East/Circle right click, West/Square middle click,
-North/Triangle open XMB, Select/Share send Escape, and Start toggle the Niri
-overview. Hold layers are configured under `gamepad.navi.layers`: by default TL
-focuses workspaces and windows, TR moves windows/columns, and holding both
-analog triggers focuses or moves between monitors. D-pad hats and
-`BTN_DPAD_*` events both resolve these layers. Navi actions call Niri directly,
-so workspace/output changes are immediate rather than deferred.
+North/Triangle open the manual popup, Select/Share send Escape, Start send
+Super, LB/RB send pointer back/forward, and the D-pad sends arrow keys. Hold
+layers are configured under `gamepad.navi.layers`: by default TL focuses
+workspaces and windows, TR moves windows/columns, and holding both analog
+triggers focuses or moves between monitors. D-pad hats and `BTN_DPAD_*` events
+both resolve these layers. Navi actions call Niri directly, so workspace/output
+changes are immediate rather than deferred.
 
-The default XMB bindings apply while the popup is open. Each button has one
-action, so no action appears twice in the default map.
+The Popup table (`gamepad.buttons`) applies only while the popup is open. Each
+button has one action, so no action appears twice in the default map.
 
-| Button | Default XMB action |
+| Button | Default Popup action |
 | --- | --- |
 | D-pad | Up, down, left, right navigation |
 | South / Cross | Confirm |
+| North / Triangle | Confirm |
 | East / Circle | Close |
-| North / Triangle | Open |
+| Select / Share | Close |
 | LB / L1 | Previous output (`back`) |
 | RB / R1 | Next output (`tab`) |
 
-Start and Select stay unbound in the XMB map because the default open combo
-uses them together.
+Start and Guide stay unbound in the Popup table because the default open combo
+and mode toggle use them. The table has no `open` action: opening belongs to the
+desktop `xmb.open` binding.
 
 The studio's **Reset bindings to template** action replaces the XMB, Navi, and
 layer maps with this template in one undoable edit.
@@ -150,14 +153,16 @@ The studio's **Bindings & Layers** tab shows one card per situation. **Popup
 open** (`XMB`) applies while the popup is open; **Pointer mode** (`Navi`)
 applies while the popup is closed and the pad drives the pointer. Each hold
 layer under `gamepad.navi.layers` is a **While holding …** card nested inside
-Pointer mode, titled by its hold buttons and axes (for example `LB`, or
-`LT 25% + RT 25%`); its bindings replace the pointer-mode bindings while the
-hold is active. Rows show the selected template's printed button (`A`/`Cross`,
-`LB`/`L1`, `D-pad up`, …) with the evdev code as secondary text, and the
-action in plain words (`Next output`, `Previous output`, `Left click`) with
-the raw action id in the dropdown. Selecting a control on the drawing marks
-its row in every card; hovering a row or a `Used` chip marks the control on
-the drawing.
+Pointer mode, titled by its hold inputs (for example `LB`, or
+`LT 50% + RT 50%`). A layer has one `hold` list of one or two buttons and/or
+`ABS_Z`/`ABS_RZ`; the active layer with the most held inputs wins, and two
+layers with the same hold set are rejected. Its bindings replace the
+pointer-mode bindings for the buttons it binds, and other buttons fall through.
+Rows show the selected template's printed button (`A`/`Cross`, `LB`/`L1`,
+`D-pad up`, …) with the evdev code as secondary text, and the action in plain
+words (`Next output`, `Previous output`, `Left click`) with the raw action id in
+the dropdown. Selecting a control on the drawing marks its row in every card;
+hovering a row or a `Used` chip marks the control on the drawing.
 
 Pointer and scroll each have one explicit source. `gamepad.navi.pointer.source`
 and `scroll_source` accept `auto`, `stick`, or `dpad`; omitting them means
@@ -175,8 +180,8 @@ trigger) is a boost; either can be swapped to the other analog trigger or to
 any controller button, which acts as a binary 0/1 pedal (`smoothing_ms` ramps
 it), and the two must differ. The Analog tab's Acceleration view puts the
 Enabled tick first in each block, then both inputs with their multipliers, smoothing, `speed_socd`
-and the layer threshold in one frame, with the chart beside it (below when narrow). With Sync off, a
-"Shared" frame holds the inputs, SOCD, layer threshold and the pull shape (deadzone, curve, points)
+and the shared hold threshold in one frame, with the chart beside it (below when narrow). With Sync off, a
+"Shared" frame holds the inputs, SOCD, hold threshold and the pull shape (deadzone, curve, points)
 because both consumers read them; each consumer then has its own Enabled, multipliers and chart. A
 selected trigger links to the input row that reads it. Trigger depth is
 deadzoned and shaped, then combined multiplicatively with separate deceleration
@@ -189,11 +194,12 @@ the legacy power curve or an optional ordered list of up to five piecewise-linea
 `trigger_points`; empty points preserve the legacy behavior. Each consumer has its own pull shape (`trigger_*` for the pointer, `scroll_trigger_*` for scroll; Sync copies the pointer's) with a pull cap (`*_trigger_full_pull`, default 1.0): pull at or above it counts as 100%, so a trigger that never reaches 1.0 still gets the full effect, including the zero-floor full stop. `speed_socd`
 controls simultaneous decel/accel speed modulation: `last` (most recent press),
 `first` (earliest held), `cancel` (neither), `multiply` (both factors),
-`prio_decel` (decel wins), or `prio_accel` (accel wins). Trigger bindings and layer
-hold_axes still see both raw triggers. The speed multiplier
+`prio_decel` (decel wins), or `prio_accel` (accel wins). Trigger bindings and
+hold layers still see both raw triggers. The speed multiplier
 is smoothed, not the stick position, so trigger ADC noise does not step the
-pointer. Both triggers also participate in the monitor layer's hold_axes; layer
-actions take precedence when the D-pad is used.
+pointer. Both triggers can also form the monitor layer's hold set, and the one
+shared `gamepad.navi.pointer.trigger_threshold` (default 0.5) decides when a
+trigger counts as held. Layer actions take precedence when the D-pad is used.
 
 Scrolling follows the pointer's held-input model. The stick axis is
 deadzoned, shaped by `scroll_curve` (0.05–5.0; `1.0` is linear and preserves
@@ -214,36 +220,41 @@ direction now scrolls continuously instead of stopping after one step; that is
 the intended parity change, and `scroll_source = "stick"` opts a consumer out
 of digital input entirely.
 
-While the manual XMB is open, the existing `gamepad.buttons` mapping owns the
-face/D-pad context; navi pointer motion remains available but pointer clicks and
-Niri actions are suppressed. When the XMB closes, navi base/layers resume.
+While the manual XMB is open, only the `gamepad.buttons` Popup table acts. Navi
+pointer motion remains available, but pointer clicks and Niri actions are
+suppressed. New desktop key presses from the pad are dropped, and keys still
+held when the popup opens are released first, so nothing sticks in the focused
+app. When the XMB closes, navi base/layers resume.
 `gamepad.open_combo` is active only in navi mode. Presses trigger one action;
-releases and repeats are ignored except for pointer holds and mode/layer
-releases. Gamepad input is disabled by default.
+releases and repeats are ignored, except that a hold or combo member runs its
+own desktop action on release when its hold or combo was not used. A quick tap
+of LB/RB/Select/Start therefore still sends Back/Forward/Escape/Super on
+release, while LB + D-pad sends only the layer action. Gamepad input is
+disabled by default.
 
 The current xpad interface exposes standard Xbox controls only. Full Vader 4
 paddles and gyro are a follow-up DInput/vendor-HID source; they are not inferred
 from the standard axes.
 
-`gamepad.preset` selects `none`, `auto`, `xbox`, `ds4`, or `flydigi`. Explicit
-`gamepad.buttons` entries override preset entries by evdev code. `auto` maps
-Flydigi VADER4 devices in Xbox/xpad mode to `xbox`, other xpad-compatible pads with face buttons to `xbox`, and
-Sony/DualShock/DualSense devices to `ds4`; it falls back to explicit bindings
-for devices without a recognized layout. Both presets map the D-pad to
-navigation, South/Cross to confirm, East/Circle to close, West/Square to back,
-North/Triangle to tab, TL/Select to back, TR/Start to confirm, and Mode to
-close. D-pad `ABS_HAT0X`/`ABS_HAT0Y` axes are translated to the configured
-`BTN_DPAD_*` actions, with neutral values acting as releases and no repeat
-while a direction is held. A device that reports both hat axes and D-pad key
-events produces one action per direction.
+`gamepad.preset` selects `none`, `auto`, `xbox`, `ds4`, or `flydigi`. At
+runtime only `gamepad.buttons` is used: on load, migration writes the preset
+table into that map for entries the config does not already set. `preset` still
+selects identity detection, the Xbox North/West swap, and the studio drawing.
+`auto` maps Flydigi VADER4 devices in Xbox/xpad mode to `xbox`, other
+xpad-compatible pads with face buttons to `xbox`, and Sony/DualShock/DualSense
+devices to `ds4`; it falls back to explicit bindings for devices without a
+recognized layout. D-pad `ABS_HAT0X`/`ABS_HAT0Y` axes are translated to the
+configured `BTN_DPAD_*` actions, with neutral values acting as releases and no
+repeat while a direction is held. A device that reports both hat axes and D-pad
+key events produces one action per direction.
 
 `gamepad.open_combo` lists at least two unique evdev button names or 16-bit
-codes. Holding them simultaneously on one device emits one `open` action,
-which shows and promotes the manual popup from hidden or peek, using the same
-path as the `show` control command, and does nothing when the manual popup is
-already open. The press that completes the combo emits `open` instead of that
-button's configured action; further repeats are suppressed until one combo
-button is released. An empty list disables the combo.
+codes. Holding them simultaneously on one device opens the manual popup from
+hidden or peek through the same desktop `xmb.open` path as a button binding,
+and does nothing when the manual popup is already open. The press that
+completes the combo does not run that button's own action, and its members do
+not tap their own actions on release. Further repeats are suppressed until one
+combo button is released. An empty list disables the combo.
 
 The daemon rescans `/dev/input/by-id` every 500 ms, starts a reader when a
 controller appears, and stops/joins readers when it disappears. Configured
