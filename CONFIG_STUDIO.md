@@ -28,14 +28,17 @@ entry appears as **niri-xmb Config**.
 
 ## Behavior
 
-- **Controller:** one card pair. The left column holds the detected-controller
-  status, the controller map with hotspots, paddles, the selected-control
-  inspector, and a dedicated **Analog Response** panel below it (brake/boost
-  speed meter, pointer and scroll transfer graphs with live markers, shared
-  acceleration graphs, and the point inspector). The right column holds the
-  merged control area: one Pointer group and one Scroll group, each with its
-  own source, stick, deadzone, curve, speed, invert, and trigger speed range,
-  followed by the shared Acceleration group.
+- **Controller:** the **Buttons** tab takes the full width as one card (see
+  below); Analog, Diagnostics, and Device Settings keep the controller drawing
+  beside their panel when space allows. The left
+  column holds the detected-controller status, the controller map with
+  hotspots, paddles, the selected-control inspector, and a dedicated **Analog
+  Response** panel below it (brake/boost speed meter, pointer and scroll
+  transfer graphs with live markers, shared acceleration graphs, and the point
+  inspector). The right column holds the merged control area: one Pointer group
+  and one Scroll group, each with its own source, stick, deadzone, curve,
+  speed, invert, and trigger speed range, followed by the shared Acceleration
+  group.
 - **FlyDigi:** reads and writes the four on-device Vader 4 profiles. Pick a
   slot, then edit its name, the 32-key mapping table with turbo, stick and
   trigger curves, motion/gyro, body and trigger vibration, and macros. A
@@ -54,31 +57,37 @@ entry appears as **niri-xmb Config**.
   partial D-pad maps without ever mutating the file on load. Disabling a card
   collapses it to its header (icon, title, enable switch); enabling it expands
   its source, stick, and tuning options.
-- **Bindings & Layers** shows one card per situation: **Popup open** (config
-  section `XMB`), **Pointer mode** (config section `Navi`), and one **While
-  holding …** card for each hold layer, nested inside Pointer mode. Each card
-  states when it applies and lists the controller buttons it binds.
-- Binding rows show the printed button for the selected template (A/B/X/Y,
-  L1/R1, L2/R2, D-pad, Share/Options, …) with the evdev code in small text,
-  and the action in plain words (for example *Next output*, *Left click*),
-  with the raw action id in the dropdown and tooltip.
-- Selecting a control on the drawing highlights its row in every card where it
-  is bound. Hovering a row or a Used chip rings that control on the drawing.
-  The bindings tab paints no connector lines across the card text.
-- Layers show their hold inputs in the card title ("While holding
-  LB + RB", "While holding LT") and their bindings replace pointer mode for
-  the buttons they bind while held. The active layer with the most held inputs
-  wins, and the hold threshold is shared by every trigger at 50% by default.
-  `+ Layer` seeds a trigger hold, `+ Chord` seeds Start, and
-  `Reset bindings to template` replaces the popup, pointer mode, and layer maps
-  in one undo step.
-- Binding rows pick the button from a dropdown of standard gamepad codes,
-  filtered to buttons not already bound in that card. Open combo, mode toggle,
-  and layer hold lists use the same picker, so button codes never need typing.
+- **Buttons** is one full-width card. A segmented switch selects **Desktop**
+  (`gamepad.navi.bindings`), **Popup open** (`gamepad.buttons`), each **Hold …**
+  layer, or **+ Hold**, which seeds a layer from a chosen first input (a
+  single-input hold unless that exact hold already exists). Above 820 px the
+  controller drawing sits between callout columns (L2/L1/Select/D-pad/L3 and
+  R2/R1/Start/Guide/face/R3); below it the drawing stacks above two callout
+  columns. Callouts show the printed control, its plain-language action, a
+  change badge, and for a Hold the Desktop fallback when it does not rebind
+  that control. Clicking a callout or the drawing selects the control and opens
+  a searchable action picker beside it. Desktop and Hold pickers offer Mouse,
+  Keys, Desktop, and Popup (`xmb.open` only); the Popup picker offers Move
+  selection, Output, Activate, and Close and never `open`. An inspector line
+  lists the selected control's Desktop, Popup, and per-Hold actions with
+  **Reset <control> to defaults**.
+- **Press together** edits the open-popup combo and the game/desktop toggle as
+  two-input pairs, seeded with valid inputs and guarded against the same pair;
+  the shared **Trigger counts as held at** slider writes
+  `gamepad.navi.pointer.trigger_threshold`. The header chip reads **Defaults ·
+  N changes** against the built-in defaults, **Show** lists each changed
+  binding, hold, or combo with **Revert**, **Reset all** restores every
+  binding, hold, and combo in one undo step, and **Layout** switches the
+  drawing between Xbox, DualShock, and Switch labels without touching the
+  config.
+- Binding rows pick the action from a plain-language dropdown; open combo,
+  mode toggle, and hold lists use the shared input picker, so button codes
+  never need typing. The hover ring and selection highlight use the same
+  control ids as the drawing.
 - **Trigger Lab:** the graphs and point inspector live in the left Analog
   Response panel; the **Acceleration** group (cursor + wheel icons) holds the
   shared brake/boost axis pickers, presets, pull deadzone, shape curve, speed
-  SOCD, the shared hold threshold, and the point list. The meter shows the configured
+  SOCD, and the point list. The meter shows the configured
   brake and boost pulls, their multipliers, and the net multiplier for the
   selected consumer.
 - **Acceleration graphs:** each graph plots trigger pull (0–100%) against
@@ -99,10 +108,10 @@ entry appears as **niri-xmb Config**.
     status/snapshot, so icons, layout, emphasis, and hit zones match the real
     panel. Hovering highlights the same target; clicking a window or workspace
     sends the existing `focus-window` / `focus-workspace` command.
-  - **Controller:** the current template with live pressed-button highlights,
-    trigger bars, and each control's Navi/XMB binding plus the Navi layers that
-    hold or rebind it. Live state comes from `gamepad.live` in `niri-xmb
-    status`.
+  - **Controller:** the current layout with live pressed-button highlights,
+    trigger bars, and each control's Desktop and Popup binding plus the hold
+    layers that hold or rebind it. Live state comes from `gamepad.live` in
+    `niri-xmb status`.
   - **Keyboard:** the full Niri keybind map read from `~/.config/niri/config.kdl`
     and its includes. The full-size ANSI board (104 keys: main block,
     navigation cluster, and numpad, square caps) scales to the available
@@ -116,17 +125,17 @@ entry appears as **niri-xmb Config**.
   Validate, Save, Save & Restart, and Revert. Preview opens the dock's Popup
   tab. Changes opens the patch list grouped by target file and the validated
   TOML view.
-- Controller hotspots select a control and mark its binding rows in the
-  Bindings & Layers situation cards. Both templates use the same display box.
-- Binding rows show the selected template's printed button and a
-  plain-language action; the dropdown offers only buttons unbound in that
-  card, and open combo, mode toggle, and layer hold lists share the picker.
+- Controller hotspots select a control and highlight its callout on the
+  Buttons page. Both layouts use the same display box.
+- Callouts show the selected layout's printed button and a plain-language
+  action; open combo, mode toggle, and hold lists share the picker.
 - Acceleration Lab's compact pedals use the same points and speed-SOCD policy;
   they are simulation, not live controller input. `speed_socd` selects `last`,
   `first`, `cancel`, `multiply`, `prio_decel`, or `prio_accel` for simultaneous
   speed inputs. This does not alter trigger bindings or hold layers; every
   trigger hold shares `gamepad.navi.pointer.trigger_threshold`.
-- Below 700 px the rail becomes a top strip; below 900/1000 px the controller,
+- Below 820 px the Buttons drawing stacks above two callout columns; below
+  700 px the rail becomes a top strip, and below 900/1000 px the controller,
   trigger, and appearance grids stack.
 
 ## Inline validation
@@ -145,9 +154,8 @@ entry appears as **niri-xmb Config**.
   `niri_xmb::config::slider_typical` or the editor's own spec; curve-point
   sliders span their whole valid envelope because a point may sit anywhere.
 - `Add bar` / `Add placement` seed an unused live output name (falling
-  back to `eDP-1`, `HDMI-A-1`, …), `Add layer` seeds a trigger hold, and
-  `Add hold axis` picks an unused axis, so new items are valid on
-  creation instead of failing at save time.
+  back to `eDP-1`, `HDMI-A-1`, …) and `+ Hold` seeds a valid single-input
+  hold, so new items are valid on creation instead of failing at save time.
 - While any field is invalid, Save and Save & Restart are disabled and
   the action bar counts the invalid fields. Choosing `(none)` in the
   `Theme file` dropdown removes the theme reference instead of writing an
@@ -158,11 +166,15 @@ entry appears as **niri-xmb Config**.
 - `Load` reads the TOML and gets the real model from
   `niri-xmb --config PATH config-json`.
 - Daemon startup and `config-check` run the controller bindings migration
-  after parsing and before validation. It fills preset Popup tables, moves
-  `hold_axes` into `hold`, moves Popup `open` to desktop `xmb.open`, and copies
-  old desktop keys into Popup actions. `config-check` prints one note for each
-  behaviour change, and `config-json` returns the migrated model. Migration is
-  in memory: the file keeps its old tables until a save writes them.
+  after parsing and before validation. It fills preset Popup tables (`xbox`,
+  `ds4`, and `flydigi`), moves `hold_axes` into `hold`, moves Popup `open` to
+  desktop `xmb.open`, and copies old desktop keys into Popup actions.
+  `config-check` prints one note for each behaviour change, and `config-json`
+  returns the migrated model. Migration is in memory: the file keeps its old
+  tables until a save writes them.
+- The studio runs the same migration on load. The Changes popover lists each
+  note with **Revert**, which restores the pre-migration controller map, and
+  that original map is a single undo step.
 - Edits build a patch of changed paths only. Unknown fields and unrelated
   tables remain in the source document.
 - The selected theme file is part of the edited document. The style fields

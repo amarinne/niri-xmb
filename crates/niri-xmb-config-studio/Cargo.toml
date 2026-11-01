@@ -18,6 +18,7 @@ libc = "0.2"
 niri-xmb = { path = "../niri-xmb" }
 serde_json = { workspace = true }
 sha2 = "0.10"
+toml = "0.8"
 toml_edit = "0.22"
 
 [dev-dependencies]
