@@ -237,11 +237,6 @@ pub enum ControllerCommand {
         #[arg(long, value_parser = clap::value_parser!(u8).range(0..4))]
         slot: Option<u8>,
     },
-    /// Ask the controller to switch its active profile.
-    Switch {
-        #[arg(value_parser = clap::value_parser!(u8).range(0..4))]
-        slot: u8,
-    },
 }
 
 #[derive(Debug, Args)]
@@ -393,7 +388,6 @@ pub fn run(args: ControllerArgs) -> Result<()> {
         ControllerCommand::Raw { slot, output } => raw(slot, output),
         ControllerCommand::Backup { directory } => backup(&directory, None),
         ControllerCommand::Restore { directory, slot } => restore(&directory, slot),
-        ControllerCommand::Switch { slot } => switch(slot),
     }
 }
 
@@ -418,7 +412,10 @@ fn list() -> Result<()> {
         "slot", "name", "version", "mapped", "turbo"
     );
     for slot in 0..PROFILE_SLOTS {
-        let config = read_slot(&mut transport, slot as u8)?;
+        // Listing is read-only; a single read is enough to show the names.
+        let blob = transport.read_config(slot as u8)?;
+        let config = ControllerConfig::parse(&blob)
+            .with_context(|| format!("parse profile slot {slot} ({} bytes)", blob.len()))?;
         let mapped = config
             .keys
             .iter()
@@ -509,7 +506,7 @@ fn import(file: &Path, slot: Option<u8>, dry_run: bool, no_backup: bool) -> Resu
 
     let mut transport = FlydigiTransport::open()?;
     for (index, config) in profiles.drain(..).enumerate() {
-        write_slot(&mut transport, start + index, &config, !no_backup)?;
+        write_slot(&mut transport, start + index, &config, !no_backup, None)?;
     }
     Ok(())
 }
@@ -524,7 +521,13 @@ fn set_key(slot: u8, key: &str, map: &str, turbo: u8, turbo_type: u8) -> Result<
         .position(|name| name.eq_ignore_ascii_case(key.trim()))
         .expect("set_key validated the key");
     config.keys[index].turbo_type = turbo_type;
-    write_slot(&mut transport, slot as usize, &config, true)?;
+    write_slot(
+        &mut transport,
+        slot as usize,
+        &config,
+        true,
+        Some(config.raw()),
+    )?;
     println!("slot {slot}: {key} -> {target} (turbo {turbo}, type {turbo_type})");
     Ok(())
 }
@@ -535,7 +538,13 @@ fn set_name(slot: u8, name: &str) -> Result<()> {
     config.name = name.to_string();
     // Validate encoding before touching the device.
     config.to_bytes()?;
-    write_slot(&mut transport, slot as usize, &config, true)?;
+    write_slot(
+        &mut transport,
+        slot as usize,
+        &config,
+        true,
+        Some(config.raw()),
+    )?;
     println!("slot {slot}: renamed to {name}");
     Ok(())
 }
@@ -558,7 +567,13 @@ fn set_macros(slot: u8, file: &Path) -> Result<()> {
     config.macros = macros;
     // Validate the whole record area before touching the device.
     config.to_bytes()?;
-    write_slot(&mut transport, slot as usize, &config, true)?;
+    write_slot(
+        &mut transport,
+        slot as usize,
+        &config,
+        true,
+        Some(config.raw()),
+    )?;
     println!("slot {slot}: {} macro(s) saved", config.macros.len());
     Ok(())
 }
@@ -588,7 +603,13 @@ fn set_led(
     if let Some(rgb) = rgb1 {
         config.led.rgb1 = parse_rgb(&rgb)?;
     }
-    write_slot(&mut transport, slot as usize, &config, true)?;
+    write_slot(
+        &mut transport,
+        slot as usize,
+        &config,
+        true,
+        Some(config.raw()),
+    )?;
     println!(
         "slot {slot}: led mode {} period {} light {} rgb0 {} rgb1 {}",
         config.led.mode,
@@ -632,7 +653,13 @@ fn set_stick(
     if let Some(edge) = edge {
         stick.edge = edge;
     }
-    write_slot(&mut transport, slot as usize, &config, true)?;
+    write_slot(
+        &mut transport,
+        slot as usize,
+        &config,
+        true,
+        Some(config.raw()),
+    )?;
     println!("slot {slot}: {side} stick updated");
     Ok(())
 }
@@ -670,7 +697,13 @@ fn set_trigger(
     if let Some(points) = points {
         trigger.curve.points = parse_points::<5>(&points)?;
     }
-    write_slot(&mut transport, slot as usize, &config, true)?;
+    write_slot(
+        &mut transport,
+        slot as usize,
+        &config,
+        true,
+        Some(config.raw()),
+    )?;
     println!("slot {slot}: {side} trigger updated");
     Ok(())
 }
@@ -738,7 +771,13 @@ fn set_motion(
     if let Some(end) = end {
         motion.curve.end = end;
     }
-    write_slot(&mut transport, slot as usize, &config, true)?;
+    write_slot(
+        &mut transport,
+        slot as usize,
+        &config,
+        true,
+        Some(config.raw()),
+    )?;
     println!("slot {slot}: motion settings updated");
     Ok(())
 }
@@ -786,14 +825,20 @@ fn set_vibration(
     if let Some(value) = right_scale {
         vibration.right.scale = value;
     }
-    write_slot(&mut transport, slot as usize, &config, true)?;
+    write_slot(
+        &mut transport,
+        slot as usize,
+        &config,
+        true,
+        Some(config.raw()),
+    )?;
     println!("slot {slot}: vibration settings updated");
     Ok(())
 }
 
 fn led_get(slot: u8, output: Option<PathBuf>) -> Result<()> {
     let mut transport = FlydigiTransport::open()?;
-    let blob = transport.read_led_config(slot)?;
+    let blob = read_led_stable(&mut transport, slot)?;
     let config = LedConfigV2::parse(&blob)?;
     if let Some(path) = output {
         if path.extension().is_some_and(|extension| extension == "bin") {
@@ -821,7 +866,7 @@ fn led_set(
     loop_time: Option<u8>,
 ) -> Result<()> {
     let mut transport = FlydigiTransport::open()?;
-    let original = transport.read_led_config(slot)?;
+    let original = read_led_stable(&mut transport, slot)?;
     let mut config = match file {
         Some(path) => {
             let bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
@@ -858,7 +903,7 @@ fn led_set(
     if let Some(loop_time) = loop_time {
         config.loop_time = loop_time;
     }
-    let backup = write_led(&mut transport, slot, &config)?;
+    let backup = write_led(&mut transport, slot, &config, Some(&original))?;
     println!(
         "LED config written and verified: mode {} brightness {} (backup {})",
         config.led_mode,
@@ -874,8 +919,12 @@ pub fn write_led(
     transport: &mut FlydigiTransport,
     slot: u8,
     config: &LedConfigV2,
+    original: Option<&[u8]>,
 ) -> Result<PathBuf> {
-    let original = transport.read_led_config(slot)?;
+    let original = match original {
+        Some(blob) if blob.len() == LED_BYTES => blob.to_vec(),
+        _ => read_led_stable(transport, slot)?,
+    };
     let blob = config.to_bytes()?;
     if blob.len() != LED_BYTES {
         bail!(
@@ -892,16 +941,15 @@ pub fn write_led(
         .with_context(|| format!("write backup {}", backup.display()))?;
 
     transport.write_led_config(slot, &blob)?;
-    std::thread::sleep(Duration::from_millis(120));
+    // One matching read is strong evidence; only a mismatch needs a second
+    // read and a rollback.
     let mut readback = transport.read_led_config(slot)?;
-    for _ in 0..2 {
-        if readback == blob {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(150));
+    if readback != blob {
+        transport.settle();
         readback = transport.read_led_config(slot)?;
     }
     if readback != blob {
+        transport.settle();
         let _ = transport.write_led_config(slot, &original);
         bail!(
             "LED config did not verify; restored the previous lighting. Backup: {}",
@@ -913,7 +961,7 @@ pub fn write_led(
 
 fn raw(slot: u8, output: Option<PathBuf>) -> Result<()> {
     let mut transport = FlydigiTransport::open()?;
-    let blob = transport.read_config(slot)?;
+    let blob = read_stable(&mut transport, slot)?;
     if let Some(path) = output {
         std::fs::write(&path, &blob).with_context(|| format!("write {}", path.display()))?;
         println!("slot {slot}: {} bytes -> {}", blob.len(), path.display());
@@ -923,31 +971,20 @@ fn raw(slot: u8, output: Option<PathBuf>) -> Result<()> {
     Ok(())
 }
 
-fn switch(slot: u8) -> Result<()> {
-    let mut transport = FlydigiTransport::open()?;
-    transport.switch_profile(slot)?;
-    let info = transport.identify()?;
-    println!(
-        "requested profile {slot}; controller reports {}",
-        info.selected_profile
-    );
-    Ok(())
-}
-
 fn backup(directory: &Path, only_slot: Option<u8>) -> Result<()> {
     let mut transport = FlydigiTransport::open()?;
     std::fs::create_dir_all(directory)
         .with_context(|| format!("create backup directory {}", directory.display()))?;
     let slots: Vec<u8> = only_slot.map_or_else(|| (0..PROFILE_SLOTS as u8).collect(), |s| vec![s]);
     for slot in &slots {
-        let blob = transport.read_config(*slot)?;
+        let blob = read_stable(&mut transport, *slot)?;
         let path = directory.join(format!("slot{slot}.bin"));
         std::fs::write(&path, &blob).with_context(|| format!("write {}", path.display()))?;
         println!("slot {slot}: {} bytes -> {}", blob.len(), path.display());
     }
     // The advanced LED blob is stored per profile slot.
     for slot in &slots {
-        let blob = transport.read_led_config(*slot)?;
+        let blob = read_led_stable(&mut transport, *slot)?;
         let path = directory.join(format!("led{slot}.bin"));
         std::fs::write(&path, &blob).with_context(|| format!("write {}", path.display()))?;
         println!(
@@ -973,7 +1010,7 @@ fn restore(directory: &Path, only_slot: Option<u8>) -> Result<()> {
             );
         }
         let config = ControllerConfig::parse(&blob)?;
-        write_slot(&mut transport, *slot as usize, &config, true)?;
+        write_slot(&mut transport, *slot as usize, &config, true, None)?;
     }
     for slot in &slots {
         let Some(path) = led_restore_path(directory, *slot) else {
@@ -988,7 +1025,7 @@ fn restore(directory: &Path, only_slot: Option<u8>) -> Result<()> {
             );
         }
         let config = LedConfigV2::parse(&blob)?;
-        write_led(&mut transport, *slot, &config)?;
+        write_led(&mut transport, *slot, &config, None)?;
         println!("LED slot {slot}: restored and verified");
     }
     Ok(())
@@ -1010,9 +1047,38 @@ fn led_restore_path(directory: &Path, slot: u8) -> Option<PathBuf> {
 }
 
 fn read_slot(transport: &mut FlydigiTransport, slot: u8) -> Result<ControllerConfig> {
-    let blob = transport.read_config(slot)?;
+    let blob = read_stable(transport, slot)?;
     ControllerConfig::parse(&blob)
         .with_context(|| format!("parse profile slot {slot} ({} bytes)", blob.len()))
+}
+
+/// Read a profile twice and require identical bytes. A single read can be
+/// unreliable while the controller is still committing the previous write.
+pub fn read_stable(transport: &mut FlydigiTransport, slot: u8) -> Result<Vec<u8>> {
+    let mut previous = transport.read_config(slot)?;
+    for _ in 0..4 {
+        std::thread::sleep(Duration::from_millis(120));
+        let next = transport.read_config(slot)?;
+        if next == previous {
+            return Ok(previous);
+        }
+        previous = next;
+    }
+    bail!("profile slot {slot} did not return a stable read; nothing was written")
+}
+
+/// Read the advanced LED blob twice and require identical bytes.
+pub fn read_led_stable(transport: &mut FlydigiTransport, slot: u8) -> Result<Vec<u8>> {
+    let mut previous = transport.read_led_config(slot)?;
+    for _ in 0..4 {
+        std::thread::sleep(Duration::from_millis(120));
+        let next = transport.read_led_config(slot)?;
+        if next == previous {
+            return Ok(previous);
+        }
+        previous = next;
+    }
+    bail!("LED slot {slot} did not return a stable read; nothing was written")
 }
 
 pub fn write_slot(
@@ -1020,6 +1086,7 @@ pub fn write_slot(
     slot: usize,
     config: &ControllerConfig,
     backup: bool,
+    original: Option<&[u8]>,
 ) -> Result<()> {
     if slot >= PROFILE_SLOTS {
         bail!("profile slot {slot} is out of range");
@@ -1031,7 +1098,10 @@ pub fn write_slot(
             blob.len()
         );
     }
-    let original = transport.read_config(slot as u8)?;
+    let original = match original {
+        Some(blob) if blob.len() == PROFILE_BYTES => blob.to_vec(),
+        _ => read_stable(transport, slot as u8)?,
+    };
     if backup {
         let path = backup_path(slot as u8);
         if let Some(parent) = path.parent() {
@@ -1046,20 +1116,15 @@ pub fn write_slot(
     transport
         .write_config(slot as u8, &blob)
         .with_context(|| format!("write profile slot {slot}"))?;
-    // The controller finishes committing shortly after the last ACK; give it a
-    // moment and allow a transiently short read before declaring failure.
-    std::thread::sleep(Duration::from_millis(120));
+    // The controller finishes committing shortly after the last ACK. A second
+    // identical read is required before the write counts as verified.
     let mut readback = transport.read_config(slot as u8)?;
-    for _ in 0..2 {
-        if readback == blob {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(150));
+    if readback != blob {
+        transport.settle();
         readback = transport.read_config(slot as u8)?;
     }
     if readback != blob {
-        // Put the original back so a failed experiment cannot leave a broken
-        // profile behind.
+        transport.settle();
         let _ = transport.write_config(slot as u8, &original);
         let differences: Vec<String> = blob
             .iter()

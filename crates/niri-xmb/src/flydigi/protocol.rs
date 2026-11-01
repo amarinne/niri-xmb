@@ -31,7 +31,6 @@ pub const CMD_READ_LED: u8 = 38;
 pub const CMD_READ_LED_ACK: u8 = 39;
 pub const CMD_WRITE_LED_START: u8 = 42;
 pub const CMD_WRITE_LED_DATA: u8 = 41;
-pub const CMD_SWITCH_PROFILE: u8 = 80;
 
 const READ_TIMEOUT: Duration = Duration::from_millis(300);
 const REPLY_TIMEOUT: Duration = Duration::from_millis(500);
@@ -156,8 +155,27 @@ impl FlydigiTransport {
         }
     }
 
+    /// Discard stale replies left over from the previous transaction and give
+    /// the controller a moment to finish committing a write.
+    fn drain_replies(&mut self) {
+        for _ in 0..32 {
+            match self.read_reply(Duration::from_millis(15)) {
+                Ok(Some(_)) => {}
+                _ => break,
+            }
+        }
+    }
+
+    /// Wait for the controller to finish a commit, then discard its duplicate
+    /// acknowledgements.
+    pub fn settle(&mut self) {
+        std::thread::sleep(Duration::from_millis(180));
+        self.drain_replies();
+    }
+
     /// Read command 16 and return the controller identity.
     pub fn identify(&mut self) -> Result<DeviceInfo> {
+        self.drain_replies();
         self.write_packet(&frame(CMD_IDENTIFY, &[]))?;
         let deadline = Instant::now() + Duration::from_millis(800);
         while Instant::now() < deadline {
@@ -210,6 +228,7 @@ impl FlydigiTransport {
     }
 
     fn read_config_once(&mut self, slot: u8) -> Result<Vec<u8>> {
+        self.drain_replies();
         self.write_packet(&frame(CMD_READ_CONFIG, &[slot]))?;
         let mut packets: BTreeMap<u8, Vec<u8>> = BTreeMap::new();
         let mut last_packet = Instant::now();
@@ -270,6 +289,7 @@ impl FlydigiTransport {
             );
         }
 
+        self.drain_replies();
         // Start frame: [A5, 37, packetCount, 0xA0, slot]. The controller
         // acknowledges it as chunk 0, then each data packet as chunk 1..=84.
         let start = frame(CMD_WRITE_START, &[packets.len() as u8, 0xA0, slot]);
@@ -289,6 +309,7 @@ impl FlydigiTransport {
                 bail!("controller did not acknowledge config packet {index}");
             }
         }
+        self.settle();
         Ok(())
     }
 
@@ -317,6 +338,7 @@ impl FlydigiTransport {
     }
 
     fn read_led_once(&mut self, slot: u8) -> Result<Vec<u8>> {
+        self.drain_replies();
         self.write_packet(&frame(CMD_READ_LED, &[slot]))?;
         let mut packets: BTreeMap<u8, Vec<u8>> = BTreeMap::new();
         let mut last_packet = Instant::now();
@@ -375,6 +397,7 @@ impl FlydigiTransport {
                 packets.len()
             );
         }
+        self.drain_replies();
         // LED start frame: [A5, 42, slot, packetCount].
         let start = frame(CMD_WRITE_LED_START, &[slot, packets.len() as u8]);
         if !self.send_with_ack(&start, &[CMD_WRITE_LED_START], 0)? {
@@ -392,6 +415,7 @@ impl FlydigiTransport {
                 bail!("controller did not acknowledge LED packet {index}");
             }
         }
+        self.settle();
         Ok(())
     }
 
@@ -427,19 +451,6 @@ impl FlydigiTransport {
             }
         }
         Ok(None)
-    }
-
-    /// Send the legacy profile-switch command.
-    ///
-    /// The controller normally switches profiles with its physical button;
-    /// this mirrors the same command Space Station sends.
-    pub fn switch_profile(&mut self, slot: u8) -> Result<()> {
-        if slot >= 4 {
-            bail!("profile slot must be 0..=3, got {slot}");
-        }
-        self.write_packet(&frame(CMD_SWITCH_PROFILE, &[slot]))?;
-        std::thread::sleep(Duration::from_millis(120));
-        Ok(())
     }
 }
 
