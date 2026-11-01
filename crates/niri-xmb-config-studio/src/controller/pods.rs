@@ -23,8 +23,7 @@ use egui::{
 };
 use niri_xmb::config::{
     ACCEL_BOOST_MAX, ACCEL_DECEL_MAX, ACCEL_DECEL_MIN, ACCEL_SMOOTHING_MAX, POINTER_CURVE_MAX,
-    POINTER_CURVE_MIN, POINTER_MAX_STEP_MAX, POINTER_SPEED_MAX, SCROLL_SPEED_MAX,
-    TRIGGER_THRESHOLD_MAX, slider_typical,
+    POINTER_CURVE_MIN, POINTER_MAX_STEP_MAX, POINTER_SPEED_MAX, SCROLL_SPEED_MAX, slider_typical,
 };
 use serde_json::Value;
 
@@ -70,13 +69,6 @@ const SCROLL_SPEED_SPEC: NumericSpec<f64> = NumericSpec::new(
     slider_typical::NAVI_SCROLL_SPEED,
     1.0,
     Unit::StepsPerSecond,
-);
-const LAYER_THRESHOLD_SPEC: NumericSpec<f64> = NumericSpec::new(
-    0.0,
-    (TRIGGER_THRESHOLD_MAX * 100.0) as f64,
-    slider_typical::NAVI_TRIGGER_THRESHOLD,
-    1.0,
-    Unit::Percent,
 );
 const DECEL_FLOOR_SPEC: NumericSpec<f64> = NumericSpec::new(
     ACCEL_DECEL_MIN as f64,
@@ -362,7 +354,7 @@ impl StudioApp {
 
     /// Whether the selected control is one this consumer's card edits: the
     /// stick the consumer reads. Buttons never link to a card, even when they
-    /// are bound to a pointer action; those are edited on the Bindings tab.
+    /// are bound to a pointer action; those are edited on the Buttons tab.
     fn consumer_is_active(&self, consumer: Consumer) -> bool {
         let enabled_path = if consumer == Consumer::Pointer {
             "gamepad.navi.pointer.enabled"
@@ -667,7 +659,6 @@ impl StudioApp {
                         rows.accel = Some(app.pedal_input_row(ui, "accel_axis"));
                         app.pedal_fields(ui, base, 1..3);
                         app.speed_socd_row(ui);
-                        app.layer_threshold_field(ui);
                     });
                 } else {
                     app.trigger_presets(ui, Consumer::Pointer);
@@ -692,7 +683,6 @@ impl StudioApp {
                     rows.accel = Some(app.pedal_input_row(ui, "accel_axis"));
                 } else {
                     app.speed_socd_row(ui);
-                    app.layer_threshold_field(ui);
                 }
             });
         });
@@ -733,15 +723,6 @@ impl StudioApp {
                 TRIGGER_CURVE_SPEC,
             );
         }
-    }
-
-    fn layer_threshold_field(&mut self, ui: &mut Ui) {
-        self.f32_field(
-            ui,
-            "gamepad.navi.pointer.trigger_threshold",
-            "Layer threshold",
-            LAYER_THRESHOLD_SPEC,
-        );
     }
 
     /// Header of one acceleration block: the Enabled tick first, since it
@@ -1483,11 +1464,6 @@ mod tests {
                 "Shape curve",
                 TRIGGER_CURVE_SPEC,
                 f64::from(defaults.trigger_curve),
-            ),
-            (
-                "Layer threshold",
-                LAYER_THRESHOLD_SPEC,
-                f64::from(defaults.trigger_threshold),
             ),
             ("Full decel", DECEL_FLOOR_SPEC, f64::from(accel.decel_floor)),
             ("Full accel", BOOST_CAP_SPEC, f64::from(accel.boost_cap)),

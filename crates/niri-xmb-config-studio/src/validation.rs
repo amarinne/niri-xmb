@@ -314,46 +314,70 @@ pub fn field_errors_with_dir(model: &Value, config_dir: &Path) -> Vec<FieldError
         }
     }
 
-    // Layer hold axes: free-text axis names.
+    // Hold inputs: free-text buttons and trigger axes. The daemon accepts at
+    // most two distinct inputs per hold and rejects equal hold sets.
     if let Some(layers) = get(model, "gamepad.navi.layers").and_then(Value::as_object) {
+        let mut holds: Vec<(String, HashSet<niri_xmb::config::GamepadHoldInput>)> = Vec::new();
         for (name, layer) in layers {
-            let hold_empty = layer
-                .get("hold")
-                .and_then(Value::as_array)
-                .is_none_or(Vec::is_empty);
-            let axes = layer.get("hold_axes").and_then(Value::as_array);
-            if hold_empty && axes.is_none_or(Vec::is_empty) {
+            let label = format!("gamepad.navi.layers.{name}");
+            let entries = layer.get("hold").and_then(Value::as_array);
+            if entries.is_none_or(Vec::is_empty) {
                 push_unique(
                     &mut errors,
                     FieldError::new(
-                        format!("gamepad.navi.layers.{name}"),
-                        format!("gamepad.navi.layers.{name} must define hold or hold_axes"),
+                        format!("{label}.hold"),
+                        format!("{label}.hold must name at least one button or trigger"),
+                    ),
+                );
+            } else if entries.is_some_and(|entries| entries.len() > 2) {
+                push_unique(
+                    &mut errors,
+                    FieldError::new(
+                        format!("{label}.hold"),
+                        format!("{label}.hold supports at most two inputs"),
                     ),
                 );
             }
-            if let Some(axes) = axes {
-                let mut seen = HashSet::new();
-                for (index, axis) in axes.iter().enumerate() {
-                    let path = format!("gamepad.navi.layers.{name}.hold_axes.{index}.axis");
-                    let text = axis.get("axis").and_then(Value::as_str).unwrap_or("");
-                    if !is_axis_name(text) {
+            let mut inputs = HashSet::new();
+            for input in entries.into_iter().flatten() {
+                let text = input.as_str().unwrap_or("");
+                match niri_xmb::config::gamepad_hold_input(text) {
+                    Ok(code) => {
+                        if !inputs.insert(code) {
+                            push_unique(
+                                &mut errors,
+                                FieldError::new(
+                                    format!("{label}.hold"),
+                                    format!("{label}.hold contains duplicate input {text:?}"),
+                                ),
+                            );
+                        }
+                    }
+                    Err(error) => push_unique(
+                        &mut errors,
+                        FieldError::new(
+                            format!("{label}.hold.{text}"),
+                            format!("{label}.hold.{text}: {error:#}"),
+                        ),
+                    ),
+                }
+            }
+            if !inputs.is_empty() {
+                holds.push((name.clone(), inputs));
+            }
+        }
+        for (index, (name, hold)) in holds.iter().enumerate() {
+            for (other, other_hold) in &holds[index + 1..] {
+                if hold == other_hold {
+                    let message = format!(
+                        "gamepad.navi.layers.{name} and gamepad.navi.layers.{other} hold the same inputs"
+                    );
+                    for layer in [name, other] {
                         push_unique(
                             &mut errors,
                             FieldError::new(
-                                path,
-                                format!(
-                                    "unknown gamepad axis {text:?}; use an ABS name or a 16-bit code"
-                                ),
-                            ),
-                        );
-                    } else if !seen.insert(text) {
-                        push_unique(
-                            &mut errors,
-                            FieldError::new(
-                                format!("gamepad.navi.layers.{name}.hold_axes"),
-                                format!(
-                                    "gamepad.navi.layers.{name}.hold_axes contains duplicate axis {text:?}"
-                                ),
+                                format!("gamepad.navi.layers.{layer}"),
+                                message.clone(),
                             ),
                         );
                     }
@@ -392,20 +416,6 @@ pub fn field_errors_with_dir(model: &Value, config_dir: &Path) -> Vec<FieldError
         }
     }
     errors
-}
-
-fn is_axis_name(text: &str) -> bool {
-    let text = text.trim();
-    if matches!(
-        text,
-        "ABS_X" | "ABS_Y" | "ABS_Z" | "ABS_RX" | "ABS_RY" | "ABS_RZ"
-    ) {
-        return true;
-    }
-    if let Some(hex) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
-        return u16::from_str_radix(hex, 16).is_ok();
-    }
-    text.parse::<u16>().is_ok()
 }
 
 #[derive(Clone, Copy)]
@@ -525,20 +535,6 @@ pub fn default_bar(output: String) -> Value {
 
 pub fn default_placement(output: String) -> Value {
     json!({"output": output, "x": "center", "y": "center", "margin": 48})
-}
-
-/// A new layer starts as a trigger hold, which the daemon accepts on creation.
-pub fn default_layer() -> Value {
-    json!({
-        "hold": ["ABS_Z"],
-        "hold_axes": [],
-        "bindings": {},
-    })
-}
-
-/// A button chord starts valid and is ready for a second-button binding.
-pub fn default_chord_layer() -> Value {
-    json!({"hold": ["BTN_START"], "hold_axes": [], "bindings": {}})
 }
 
 #[cfg(test)]
@@ -722,18 +718,6 @@ mod tests {
     }
 
     #[test]
-    fn default_layer_is_valid() {
-        let model = json!({"gamepad": {"navi": {"layers": {"layer": default_layer()}}}});
-        let errors = errors_for(model);
-        assert!(
-            !errors
-                .iter()
-                .any(|error| error.path.starts_with("gamepad.navi.layers")),
-            "{errors:?}"
-        );
-    }
-
-    #[test]
     fn invalid_theme_files_are_flagged() {
         assert!(
             theme_error("does-not-exist.toml", "/tmp/niri-xmb-test/config.toml")
@@ -758,18 +742,41 @@ mod tests {
     }
 
     #[test]
-    fn relative_device_and_bad_axis_are_flagged() {
+    fn relative_device_and_bad_hold_are_flagged() {
         let model = json!({
             "gamepad": {
                 "devices": ["relative/path"],
-                "navi": {"layers": {"x": {"hold": [], "hold_axes": [{"axis": "NOPE", "threshold": 0.5}], "bindings": {}}}}
+                "navi": {"layers": {"x": {"hold": ["ABS_Y"], "bindings": {}}}}
             }
         });
         let errors = errors_for(model);
         assert!(paths(&errors).contains(&"gamepad.devices"), "{errors:?}");
         assert!(
-            paths(&errors).contains(&"gamepad.navi.layers.x.hold_axes.0.axis"),
+            errors
+                .iter()
+                .any(|error| error.path == "gamepad.navi.layers.x.hold.ABS_Y"
+                    && error.message.contains("only ABS_Z and ABS_RZ can be held")),
             "{errors:?}"
         );
+    }
+
+    #[test]
+    fn equal_holds_are_flagged_once() {
+        let model = json!({
+            "gamepad": {"navi": {"layers": {
+                "one": {"hold": ["BTN_TL"], "bindings": {}},
+                "two": {"hold": ["BTN_TL"], "bindings": {}}
+            }}}
+        });
+        let errors = errors_for(model);
+        for layer in ["one", "two"] {
+            assert!(
+                errors
+                    .iter()
+                    .any(|error| error.path == format!("gamepad.navi.layers.{layer}")
+                        && error.message.contains("hold the same inputs")),
+                "{errors:?}"
+            );
+        }
     }
 }

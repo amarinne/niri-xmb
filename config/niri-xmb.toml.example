@@ -176,7 +176,8 @@ grab_in_navi = true
 reset_on_disconnect = true
 
 # Desktop pointer and scroll. Navi bindings act only outside the manual popup;
-# while the popup is open, [gamepad.buttons] takes precedence.
+# while the popup is open, only [gamepad.buttons] acts and desktop keys do not
+# pass through.
 [gamepad.navi.pointer]
 enabled = true
 # Explicit input source for pointer motion: "auto" | "stick" | "dpad".

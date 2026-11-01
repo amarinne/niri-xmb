@@ -606,7 +606,7 @@ pub(crate) enum Template {
 }
 
 impl Template {
-    pub(super) fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Xbox => "Xbox",
             Self::Ds4 => "DS4",

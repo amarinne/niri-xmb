@@ -257,6 +257,42 @@ impl StudioApp {
                         }
                     });
                 });
+                if !self.migration_notes.is_empty() {
+                    let notes = self.migration_notes.clone();
+                    let mut revert = false;
+                    egui::Frame::new()
+                        .fill(FIELD_BG)
+                        .stroke(Stroke::new(1.0_f32, BORDER))
+                        .corner_radius(6.0)
+                        .inner_margin(egui::Margin::same(8))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "Updated {} controller settings",
+                                        notes.len()
+                                    ))
+                                    .size(10.5)
+                                    .strong(),
+                                );
+                                if ui.small_button("Revert").clicked() {
+                                    revert = true;
+                                }
+                            });
+                            for note in &notes {
+                                ui.label(
+                                    RichText::new(format!("· {note}"))
+                                        .size(9.5)
+                                        .color(TEXT_MUTED),
+                                );
+                            }
+                        });
+                    ui.add_space(4.0);
+                    if revert {
+                        self.revert_migration();
+                    }
+                }
                 if rows.is_empty() {
                     ui.label(RichText::new("Nothing to save.").color(TEXT_DIM));
                 } else {

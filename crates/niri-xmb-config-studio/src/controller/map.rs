@@ -12,6 +12,14 @@ use egui::{
     Vec2,
 };
 
+/// What the drawing produced this frame: its box, the selected hotspot, and
+/// the hotspot the user just clicked.
+pub(crate) struct MapBody {
+    pub(crate) rect: Rect,
+    pub(crate) selected: Option<Rect>,
+    pub(crate) clicked: Option<&'static str>,
+}
+
 fn diagnostics_label(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).size(10.0).strong().color(TEXT_MUTED));
     ui.add_space(4.0);
@@ -164,11 +172,7 @@ impl StudioApp {
         });
     }
 
-    pub(super) fn controller_map_body(
-        &mut self,
-        ui: &mut Ui,
-        live: &GamepadLiveView,
-    ) -> Option<Rect> {
+    pub(crate) fn controller_map_body(&mut self, ui: &mut Ui, live: &GamepadLiveView) -> MapBody {
         let template = self.template;
         let hover_code = (self.controller_tab == super::ControllerTab::Bindings)
             .then(|| crate::bindings::hovered_code(ui.ctx()))
@@ -208,6 +212,7 @@ impl StudioApp {
             DpadVectorArtwork::paint_switch_overlay(ui.painter(), rect, template.hotspots());
         }
         let mut selected_rect = None;
+        let mut clicked = None;
         for hotspot in template.hotspots() {
             let center = Pos2::new(
                 rect.min.x + hotspot.x * rect.width(),
@@ -474,16 +479,21 @@ impl StudioApp {
             }
             if response.clicked() {
                 self.select_control(hotspot.control);
+                clicked = Some(hotspot.control);
             }
         }
-        selected_rect
+        MapBody {
+            rect: box_rect,
+            selected: selected_rect,
+            clicked,
+        }
     }
 
     pub(super) fn hotspot_pressed(&self, hotspot: &Hotspot, live: &GamepadLiveView) -> bool {
         hotspot.is_pressed(live)
     }
 
-    pub(super) fn switch_template(&mut self, template: Template) {
+    pub(crate) fn switch_template(&mut self, template: Template) {
         if template == self.template {
             return;
         }
@@ -637,10 +647,9 @@ impl StudioApp {
             ui,
             "gamepad.preset",
             "Preset",
-            &["none", "auto", "xbox", "ds4"],
+            &["none", "auto", "xbox", "ds4", "flydigi"],
         );
         self.list_field(ui, "gamepad.devices", "Devices");
-        self.button_list_field(ui, "gamepad.open_combo", "Open combo");
     }
 
     fn device_mode(&mut self, ui: &mut Ui) {
@@ -650,7 +659,6 @@ impl StudioApp {
             "Default mode",
             &["game", "navi"],
         );
-        self.button_list_field(ui, "gamepad.mode.toggle", "Mode toggle");
         self.bool_field(ui, "gamepad.mode.grab_in_navi", "Grab in navi");
         self.bool_field(
             ui,
