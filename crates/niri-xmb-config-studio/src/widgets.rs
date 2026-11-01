@@ -794,7 +794,6 @@ impl StudioApp {
                 set_json_path(&mut self.model, path, Value::String(value));
             }
         }
-        self.show_theme_override(ui, path);
         self.show_field_error(ui, path);
     }
 
@@ -827,7 +826,6 @@ impl StudioApp {
             self.numeric_text.insert(path.to_string(), text.clone());
             set_json_path(&mut self.model, path, spec.to_json(&text));
         }
-        self.show_theme_override(ui, path);
         self.show_field_error(ui, path);
     }
 
@@ -884,7 +882,6 @@ impl StudioApp {
         if changed || value != old {
             set_json_path(&mut self.model, path, Value::String(value));
         }
-        self.show_theme_override(ui, path);
         self.show_field_error(ui, path);
     }
 
@@ -918,7 +915,6 @@ impl StudioApp {
         if changed || value != old {
             set_json_path(&mut self.model, path, Value::String(value));
         }
-        self.show_theme_override(ui, path);
         self.show_field_error(ui, path);
     }
 
@@ -947,7 +943,6 @@ impl StudioApp {
                 .collect::<Vec<_>>();
             set_json_path(&mut self.model, path, Value::Array(values));
         }
-        self.show_theme_override(ui, path);
         self.show_field_error(ui, path);
     }
 
@@ -990,7 +985,6 @@ impl StudioApp {
         {
             items.push(json!(button));
         }
-        self.show_theme_override(ui, path);
         self.show_field_error(ui, path);
     }
 
@@ -1061,7 +1055,6 @@ impl StudioApp {
             self.numeric_text.insert(path.to_string(), text.clone());
             set_json_path(&mut self.model, path, format_length_value(unit, &text));
         }
-        self.show_theme_override(ui, path);
         self.show_field_error(ui, path);
     }
 
@@ -1112,7 +1105,6 @@ impl StudioApp {
             set_json_path(&mut self.model, path, Value::String(draft.0.clone()));
             draft.1 = now;
         }
-        self.show_theme_override(ui, path);
         self.show_field_error(ui, path);
     }
 }

@@ -66,9 +66,11 @@ entry appears as **niri-xmb Config**.
   the configured brake/boost inputs directly on each curve, and marks the live
   trigger positions when a controller is connected.
 - **Popup:** always-docked live preview beside the editor, panel, placements, behavior grouped into
-  Input / Close when / Drop behavior, peek, animation, then theme (dropdown
-  when several theme files exist, plus `+ New theme`), colors, geometry, and
-  bar configuration.
+  Input / Close when / Drop behavior, peek, animation, then theme (one
+  `Theme file` dropdown listing the themes beside the config plus `(none)`,
+  with `+ New theme`), colors, geometry, and bar configuration. The selected
+  theme supplies the displayed style values, and a field the theme sets is
+  edited in the theme file.
 - **Live dock:** persistent bottom panel with three tabs. Drag the grip on its
   top edge to resize (the height survives tab switches), double-click the grip
   or press Hide to collapse it to the header. Follow switches tabs with the
@@ -92,7 +94,8 @@ entry appears as **niri-xmb Config**.
 - The top command bar holds the config path, Load, and live daemon status. A
   persistent bottom action bar holds change count/SHA, Changes, Preview,
   Validate, Save, Save & Restart, and Revert. Preview opens the dock's Popup
-  tab. Changes opens the patch-path drawer and the validated TOML view.
+  tab. Changes opens the patch list grouped by target file and the validated
+  TOML view.
 - Controller hotspots select a control; the inspector edits the active Navi
   base, XMB, or layer binding. Both templates use the same display box.
 - Binding rows pick the button from a dropdown of standard gamepad codes
@@ -111,7 +114,7 @@ entry appears as **niri-xmb Config**.
 - Every field is validated as it is edited, under the input itself.
   The checks call the daemon's `Config::validate_all`, so messages and
   limits match `config-check` exactly; free-text fields (output names,
-  colours, lengths, device paths, axis names, theme file) are checked
+  colours, lengths, device paths, axis names) are checked
   directly so one bad field never hides another.
 - Widget ranges match the daemon ranges (bar size depends on edge,
   `scroll_repeat_ms` ≤ 5000, `animation.open_scale` 0.1–2.0, …).
@@ -120,8 +123,9 @@ entry appears as **niri-xmb Config**.
   `Add hold axis` picks an unused axis, so new items are valid on
   creation instead of failing at save time.
 - While any field is invalid, Save and Save & Restart are disabled and
-  the action bar counts the invalid fields. Clearing the Theme field
-  removes the theme instead of writing an empty path.
+  the action bar counts the invalid fields. Choosing `(none)` in the
+  `Theme file` dropdown removes the theme reference instead of writing an
+  empty path.
 
 ## Save
 
@@ -129,11 +133,22 @@ entry appears as **niri-xmb Config**.
   `niri-xmb --config PATH config-json`.
 - Edits build a patch of changed paths only. Unknown fields and unrelated
   tables remain in the source document.
+- The selected theme file is part of the edited document. The style fields
+  show the merged values, so editing a field the theme sets writes that
+  theme file under `themes/`; a field the theme does not set writes
+  config.toml's `[style]` as before. A theme set field is never shown as
+  ignored.
+- The Changes list names the file each change goes to (`config.toml` or the
+  theme file).
 - `Validate` writes a temporary file beside the config, runs
-  `niri-xmb --config TMP config-check`, and shows errors before saving.
-- `Save` asks for confirmation, rechecks the loaded SHA-256, validates again,
-  writes a same-directory temporary file, preserves the target mode, and
-  renames it atomically.
+  `niri-xmb --config TMP config-check`, and shows errors before saving. With
+  theme edits, the validation copy points at the patched theme, so the
+  merged result is checked.
+- `Save` asks for confirmation, rechecks the loaded SHA-256 of both files,
+  validates again, writes each file through a same-directory temporary file,
+  preserves the target mode, and renames it atomically. The theme file is
+  written first; if either write fails the error names that file and the save
+  is not reported as successful.
 - `Save & Restart` saves first, then invokes the existing
   `niri-xmb --config PATH restart` path. Saving alone does not restart the
   daemon.
@@ -141,8 +156,8 @@ entry appears as **niri-xmb Config**.
 
 Comments outside edited scalar fields and unknown sections are preserved.
 Comments attached to an edited scalar may be normalized by `toml_edit`. The
-loaded style includes the theme merge; editing a style field writes the base
-`[style]` value while preserving the `theme` path.
+loaded style includes the theme merge; editing a theme-owned style field
+writes the theme file and leaves the shadowed config `[style]` value alone.
 
 `assets/controller-render.png` is the CC0 Xbox Controller.svg render from
 Wikimedia Commons.

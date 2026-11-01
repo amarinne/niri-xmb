@@ -364,6 +364,15 @@ Absent theme fields must keep main configuration or built-in values.
 Theme files may set `background_mode` and `background_angle` alongside the
 other `[style]` keys. The same mode and angle validation applies after merge.
 
+The config studio edits the referenced theme as part of the document.
+The Theme page shows the selected theme's values in every style field, so a
+field the theme sets is never presented as ignored.
+Editing a field the theme sets writes that theme file; editing a field it
+does not set writes the config's own `[style]`.
+The Changes list names the file each change goes to, and Save writes every
+changed file or reports the failure of the file that did not save.
+Switching the `Theme file` dropdown re-reads the style values for display.
+
 ## Config studio save controls
 
 The sidebar footer holds the save controls: one status text, undo and redo, the Changes button, a Manual / Hot save switch, and the Save button.
