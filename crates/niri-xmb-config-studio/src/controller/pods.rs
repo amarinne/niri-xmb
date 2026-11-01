@@ -1,6 +1,5 @@
 //! Pointer/scroll pods, acceleration settings and response graphs.
 
-use super::AnalogView;
 use super::hotspots::navi_map_for_context;
 use crate::curves::{axis_shape, decel_multiplier, pedal_pull, shape_path, trigger_axis_label};
 use crate::live::GamepadLiveView;
@@ -10,10 +9,11 @@ use crate::model::{
     direction_replacements, get_path, reset_consumer as reset_consumer_model, set_json_path,
 };
 use crate::widgets::{
-    NumericSpec, Unit, conflict_banner, field_row_path, paint_invalid_border, source_selector,
+    NumericSpec, SectionId, Unit, collapsible_frame, conflict_banner, field_row_path,
+    paint_invalid_border, responsive_group_columns, responsive_group_columns_min, source_selector,
 };
 use crate::{
-    ACCENT, BORDER, CARD, FIELD_BG, OK, SourcePrompt, StudioApp, TEXT, TEXT_DIM, TEXT_MUTED, WARN,
+    ACCENT, BORDER, FIELD_BG, OK, SourcePrompt, StudioApp, TEXT, TEXT_DIM, TEXT_MUTED, WARN,
     draw_cursor_icon, draw_scroll_wheel_icon, tt,
 };
 use eframe::egui;
@@ -312,39 +312,28 @@ impl StudioApp {
     }
 
     /// Analog tab: the two stick consumers as cards (source, stick, speed,
-    /// invert: nothing Sync can merge), then one Response panel below them
-    /// that switches between the stick curves and the pedals that scale them.
-    /// Sync makes scroll follow the pointer's deadzone, curve and pedal
-    /// multipliers, so those are edited once in the panel.
+    /// invert: nothing Sync can merge), then the trigger acceleration that
+    /// scales their speed. The stick curves and live readout share one panel
+    /// beside the map, so this card no longer needs its own tab strip.
     pub(super) fn analog_tab(&mut self, ui: &mut Ui, view: &GamepadLiveView) -> Option<Rect> {
         let synced = self.sync_row(ui);
         if self.source_prompt_ui(ui) {
             ui.add_space(4.0);
         }
         let mut target = None;
-        if ui.available_width() >= 520.0 {
-            ui.columns(2, |cols| {
-                let pointer = self.consumer_card(&mut cols[0], Consumer::Pointer);
-                let scroll = self.consumer_card(&mut cols[1], Consumer::Scroll);
-                target = pointer.or(scroll);
-            });
-        } else {
-            let pointer = self.consumer_card(ui, Consumer::Pointer);
-            ui.add_space(6.0);
-            let scroll = self.consumer_card(ui, Consumer::Scroll);
-            target = pointer.or(scroll);
-        }
+        responsive_group_columns(self, ui, 2, 2, |app, ui, group| {
+            let consumer = [Consumer::Pointer, Consumer::Scroll][group];
+            let rect = app.consumer_card(ui, consumer);
+            if rect.is_some() {
+                target = rect;
+            }
+        });
         ui.add_space(8.0);
-        let pedals = consumer_frame(false)
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                self.response_panel(ui, view, synced)
-            })
-            .inner;
+        let rows = self.acceleration_section(ui, view, synced);
         self.keep_synced(synced);
         // A clicked trigger links to its pedal input row; a stick to its card.
         if matches!(self.selected, "LT" | "RT" | "L2" | "R2") {
-            pedals.or(target)
+            self.trigger_link_target(&rows).or(target)
         } else {
             target
         }
@@ -367,43 +356,16 @@ impl StudioApp {
         }
     }
 
-    /// Switch between the stick response and the acceleration settings.
-    /// Returns the rect a selected trigger links to while acceleration is
-    /// shown: its input row, or the switcher when no pedal reads it.
-    fn response_panel(
-        &mut self,
-        ui: &mut Ui,
-        view: &GamepadLiveView,
-        synced: bool,
-    ) -> Option<Rect> {
-        let view_before = self.analog_view;
-        let switcher = ui
-            .horizontal(|ui| {
-                ui.label(RichText::new("Response").size(12.5).strong());
-                ui.add_space(8.0);
-                ui.selectable_value(&mut self.analog_view, AnalogView::Stick, "Stick response");
-                ui.selectable_value(
-                    &mut self.analog_view,
-                    AnalogView::Acceleration,
-                    "Acceleration",
-                );
-            })
-            .response
-            .rect;
-        if self.analog_view != view_before {
-            self.selected_point = None;
-        }
+    /// Live numbers and the stick curves in one panel: trigger pull and the
+    /// pointer/scroll rate it produces, then the two response graphs with
+    /// their deadzone and curve. The graph captions keep In/Out; the rates
+    /// above carry the speed values so they are not repeated under each plot.
+    pub(super) fn stick_live_panel(&mut self, ui: &mut Ui, view: &GamepadLiveView, synced: bool) {
+        self.live_readout(ui, view);
         ui.add_space(6.0);
-        match self.analog_view {
-            AnalogView::Stick => {
-                self.stick_response(ui, view, synced);
-                None
-            }
-            AnalogView::Acceleration => {
-                let rows = self.acceleration_section(ui, view, synced);
-                Some(self.trigger_link_target(&rows).unwrap_or(switcher))
-            }
-        }
+        ui.separator();
+        ui.add_space(6.0);
+        self.stick_response(ui, view, synced);
     }
 
     /// Stick graphs: one per consumer, because each reads its own stick. With
@@ -452,12 +414,7 @@ impl StudioApp {
     /// Sync is view state inferred from the config: on when scroll already
     /// matches the pointer. Turning it on copies the pointer's values.
     fn sync_row(&mut self, ui: &mut Ui) -> bool {
-        // The live file hash stays unchanged while edits are pending. Include
-        // the load generation so a reload cannot inherit the old checkbox.
-        let sync_id = egui::Id::new(("analog-sync", self.sha256.clone(), self.ui_epoch));
-        let mut synced = ui
-            .data(|data| data.get_temp::<bool>(sync_id))
-            .unwrap_or_else(|| responses_match(&self.model));
+        let mut synced = self.analog_sync_state(ui);
         let toggle = ui
             .checkbox(&mut synced, "Sync pointer and scroll")
             .on_hover_text(
@@ -467,9 +424,18 @@ impl StudioApp {
         if toggle.changed() && synced {
             copy_pointer_response_to_scroll(&mut self.model);
         }
+        let sync_id = egui::Id::new(("analog-sync", self.sha256.clone(), self.ui_epoch));
         ui.data_mut(|data| data.insert_temp(sync_id, synced));
         ui.add_space(6.0);
         synced
+    }
+
+    /// The Sync checkbox lives in the Acceleration card, but the stick panel
+    /// is drawn first; read the same frame state without drawing a second box.
+    pub(super) fn analog_sync_state(&self, ui: &Ui) -> bool {
+        let sync_id = egui::Id::new(("analog-sync", self.sha256.clone(), self.ui_epoch));
+        ui.data(|data| data.get_temp::<bool>(sync_id))
+            .unwrap_or_else(|| responses_match(&self.model))
     }
 
     fn keep_synced(&mut self, synced: bool) {
@@ -519,8 +485,17 @@ impl StudioApp {
         let mut enabled = get_path(&self.model, enabled_path)
             .and_then(Value::as_bool)
             .unwrap_or(true);
-        consumer_frame(active).show(ui, |ui| {
-            ui.set_width(ui.available_width());
+        let id = if is_pointer {
+            SectionId::ControllerPointer.key()
+        } else {
+            SectionId::ControllerScroll.key()
+        };
+        let title = if is_pointer {
+            "Pointer"
+        } else {
+            "Scroll Wheel"
+        };
+        collapsible_frame(ui, consumer_frame(active), id, title, |ui| {
             ui.horizontal(|ui| {
                 let (icon_rect, _) = ui.allocate_exact_size(Vec2::new(18.0, 18.0), Sense::hover());
                 if is_pointer {
@@ -529,24 +504,14 @@ impl StudioApp {
                     draw_scroll_wheel_icon(ui.painter(), icon_rect, icon_color);
                 }
                 ui.add_space(2.0);
-                let title = ui.label(
-                    RichText::new(if is_pointer {
-                        "Pointer"
+                let toggle = ui.checkbox(&mut enabled, "Enabled");
+                let toggle =
+                    if let Some(hover) = crate::i18n::hover_for(Some(enabled_path), "Enabled") {
+                        toggle.on_hover_text(hover)
                     } else {
-                        "Scroll Wheel"
-                    })
-                    .size(12.5)
-                    .strong(),
-                );
-                tt(
-                    title,
-                    if is_pointer {
-                        "ui.card.pointer"
-                    } else {
-                        "ui.card.scroll"
-                    },
-                );
-                if ui.checkbox(&mut enabled, "").changed() {
+                        toggle
+                    };
+                if toggle.changed() {
                     set_json_path(&mut self.model, enabled_path, Value::Bool(enabled));
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -660,10 +625,10 @@ impl StudioApp {
             // multipliers are written to scroll as well.
             let (_, base) = bases[0];
             self.pedal_header(ui, base, None);
-            self.columns_or_stack(ui, |app, ui, column| {
+            self.acceleration_columns(ui, |app, ui, column| {
                 if column == 0 {
                     consumer_frame(false).show(ui, |ui| {
-                        ui.set_width(ui.available_width());
+                        ui.set_max_width((ui.available_width() - 16.0).max(0.0));
                         rows.decel = Some(app.pedal_input_row(ui, "decel_axis"));
                         app.pedal_fields(ui, base, 0..1);
                         rows.accel = Some(app.pedal_input_row(ui, "accel_axis"));
@@ -681,14 +646,14 @@ impl StudioApp {
             return rows;
         }
         consumer_frame(false).show(ui, |ui| {
-            ui.set_width(ui.available_width());
+            ui.set_max_width((ui.available_width() - 16.0).max(0.0));
             ui.label(
                 RichText::new("Shared by Pointer and Scroll")
                     .size(11.5)
                     .strong(),
             );
             ui.add_space(2.0);
-            self.columns_or_stack(ui, |app, ui, column| {
+            self.acceleration_columns(ui, |app, ui, column| {
                 if column == 0 {
                     rows.decel = Some(app.pedal_input_row(ui, "decel_axis"));
                     rows.accel = Some(app.pedal_input_row(ui, "accel_axis"));
@@ -699,10 +664,10 @@ impl StudioApp {
             });
         });
         ui.add_space(6.0);
-        self.columns_or_stack(ui, |app, ui, column| {
+        self.acceleration_columns(ui, |app, ui, column| {
             let (consumer, base) = bases[column];
             consumer_frame(false).show(ui, |ui| {
-                ui.set_width(ui.available_width());
+                ui.set_max_width((ui.available_width() - 16.0).max(0.0));
                 app.pedal_header(ui, base, Some(consumer));
                 app.pedal_fields(ui, base, 0..3);
                 ui.add_space(4.0);
@@ -894,19 +859,16 @@ impl StudioApp {
         }
     }
 
-    /// Two side-by-side columns, or one stacked column when the card is too
-    /// narrow for two label + slider rows.
-    fn columns_or_stack(&mut self, ui: &mut Ui, mut add: impl FnMut(&mut Self, &mut Ui, usize)) {
-        if ui.available_width() >= 520.0 {
-            ui.columns(2, |cols| {
-                for (column, ui) in cols.iter_mut().enumerate() {
-                    add(self, ui, column);
-                }
-            });
-        } else {
-            add(self, ui, 0);
-            add(self, ui, 1);
-        }
+    /// Two side-by-side columns, or one stacked column when the shared
+    /// minimum field width does not fit twice.
+    fn columns_or_stack(&mut self, ui: &mut Ui, add: impl FnMut(&mut Self, &mut Ui, usize)) {
+        responsive_group_columns(self, ui, 2, 2, add);
+    }
+
+    /// Acceleration controls need room for a plot beside them; below this the
+    /// graph stacks under its controls instead of clipping.
+    fn acceleration_columns(&mut self, ui: &mut Ui, add: impl FnMut(&mut Self, &mut Ui, usize)) {
+        responsive_group_columns_min(self, ui, 2, 2, 600.0, add);
     }
 
     /// Speed in the daemon's own unit (pointer px/s, scroll steps/s) at the
@@ -921,7 +883,10 @@ impl StudioApp {
             )
     }
 
-    pub(super) fn speed_meter(&mut self, ui: &mut Ui, view: &GamepadLiveView) {
+    /// Live trigger pull, the shaped percentage each pedal produces, and the
+    /// pointer/scroll rates that result. Drawn directly in the response panel
+    /// so the numbers and curves share one frame.
+    pub(super) fn live_readout(&mut self, ui: &mut Ui, view: &GamepadLiveView) {
         let pointer = "gamepad.navi.pointer";
         let decel_axis = self.trigger_axis("decel_axis");
         let accel_axis = self.trigger_axis("accel_axis");
@@ -930,94 +895,85 @@ impl StudioApp {
         let (lt_shape, rt_shape) = self.pedal_shapes(Consumer::Pointer, lt, rt);
         let bar_width = (ui.available_width() - 160.0).clamp(60.0, 260.0);
 
-        egui::Frame::new()
-            .fill(CARD)
-            .stroke(Stroke::new(1.0_f32, BORDER))
-            .corner_radius(5.0)
-            .inner_margin(egui::Margin::same(7))
+        egui::Grid::new("trigger-meter")
+            .num_columns(3)
+            .spacing(Vec2::new(8.0, 4.0))
             .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                egui::Grid::new("trigger-meter")
-                    .num_columns(3)
-                    .spacing(Vec2::new(8.0, 4.0))
-                    .show(ui, |ui| {
-                        Self::meter_row(
-                            ui,
-                            trigger_axis_label(&decel_axis),
-                            lt,
-                            lt_shape,
-                            bar_width,
-                            WARN,
-                        );
-                        Self::meter_row(
-                            ui,
-                            trigger_axis_label(&accel_axis),
-                            rt,
-                            rt_shape,
-                            bar_width,
-                            OK,
-                        );
-                    });
-                ui.add_space(4.0);
-                egui::Grid::new("rate-meter")
-                    .num_columns(5)
-                    .spacing(Vec2::new(8.0, 4.0))
-                    .show(ui, |ui| {
-                        for consumer in Consumer::ALL {
-                            let accel = match consumer {
-                                Consumer::Pointer => format!("{pointer}.accel"),
-                                Consumer::Scroll => format!("{pointer}.scroll_accel"),
-                            };
-                            let read = |key: &str, default: f32| {
-                                get_path(&self.model, &format!("{accel}.{key}"))
-                                    .and_then(Value::as_f64)
-                                    .map_or(default, |value| value as f32)
-                            };
-                            let enabled = get_path(&self.model, &format!("{accel}.enabled"))
-                                .and_then(Value::as_bool)
-                                .unwrap_or(true);
-                            let (lt_shape, rt_shape) = self.pedal_shapes(consumer, lt, rt);
-                            let net = if enabled {
-                                decel_multiplier(read("decel_floor", 0.3), lt_shape)
-                                    * read("boost_cap", 2.5).powf(rt_shape)
-                            } else {
-                                1.0
-                            };
-                            let base = self.consumer_base_rate(consumer, view);
-                            let (precision, unit) = match consumer {
-                                Consumer::Pointer => (0, "px/s"),
-                                Consumer::Scroll => (1, "steps/s"),
-                            };
-                            let (icon, _) =
-                                ui.allocate_exact_size(Vec2::new(13.0, 13.0), Sense::hover());
-                            match consumer {
-                                Consumer::Pointer => draw_cursor_icon(ui.painter(), icon, ACCENT),
-                                Consumer::Scroll => {
-                                    draw_scroll_wheel_icon(ui.painter(), icon, OK);
-                                }
-                            }
-
-                            let value = |ui: &mut Ui, rate: f32, color: Color32| {
-                                ui.label(
-                                    RichText::new(format!("{rate:>7.precision$} {unit:<7}"))
-                                        .monospace()
-                                        .size(10.0)
-                                        .color(color),
-                                );
-                            };
-                            value(ui, base, TEXT_MUTED);
-                            ui.label(RichText::new("->").size(10.0).color(TEXT_DIM));
-                            let changed = (net - 1.0).abs() > 0.01;
-                            value(ui, base * net, if changed { ACCENT } else { TEXT });
-                            ui.label(
-                                RichText::new(format!("×{net:.2}"))
-                                    .monospace()
-                                    .size(10.0)
-                                    .color(if changed { ACCENT } else { TEXT_DIM }),
-                            );
-                            ui.end_row();
+                Self::meter_row(
+                    ui,
+                    trigger_axis_label(&decel_axis),
+                    lt,
+                    lt_shape,
+                    bar_width,
+                    WARN,
+                );
+                Self::meter_row(
+                    ui,
+                    trigger_axis_label(&accel_axis),
+                    rt,
+                    rt_shape,
+                    bar_width,
+                    OK,
+                );
+            });
+        ui.add_space(4.0);
+        egui::Grid::new("rate-meter")
+            .num_columns(5)
+            .spacing(Vec2::new(8.0, 4.0))
+            .show(ui, |ui| {
+                for consumer in Consumer::ALL {
+                    let accel = match consumer {
+                        Consumer::Pointer => format!("{pointer}.accel"),
+                        Consumer::Scroll => format!("{pointer}.scroll_accel"),
+                    };
+                    let read = |key: &str, default: f32| {
+                        get_path(&self.model, &format!("{accel}.{key}"))
+                            .and_then(Value::as_f64)
+                            .map_or(default, |value| value as f32)
+                    };
+                    let enabled = get_path(&self.model, &format!("{accel}.enabled"))
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true);
+                    let (lt_shape, rt_shape) = self.pedal_shapes(consumer, lt, rt);
+                    let net = if enabled {
+                        decel_multiplier(read("decel_floor", 0.3), lt_shape)
+                            * read("boost_cap", 2.5).powf(rt_shape)
+                    } else {
+                        1.0
+                    };
+                    let base = self.consumer_base_rate(consumer, view);
+                    let (precision, unit) = match consumer {
+                        Consumer::Pointer => (0, "px/s"),
+                        Consumer::Scroll => (1, "steps/s"),
+                    };
+                    let (icon, _) = ui.allocate_exact_size(Vec2::new(13.0, 13.0), Sense::hover());
+                    match consumer {
+                        Consumer::Pointer => draw_cursor_icon(ui.painter(), icon, ACCENT),
+                        Consumer::Scroll => {
+                            draw_scroll_wheel_icon(ui.painter(), icon, OK);
                         }
-                    });
+                    }
+
+                    let value = |ui: &mut Ui, rate: f32, color: Color32| {
+                        ui.label(
+                            RichText::new(format!("{rate:>7.precision$} {unit:<7}"))
+                                .monospace()
+                                .size(10.0)
+                                .color(color),
+                        );
+                    };
+                    value(ui, base, TEXT_MUTED);
+                    ui.label(RichText::new("->").size(10.0).color(TEXT_DIM));
+                    let changed = (net - 1.0).abs() > 0.01;
+                    value(ui, base * net, if changed { ACCENT } else { TEXT });
+                    ui.label(
+                        RichText::new(format!("×{net:.2}"))
+                            .monospace()
+                            .size(10.0)
+                            .color(if changed { ACCENT } else { TEXT_DIM }),
+                    );
+                    ui.end_row();
+                }
             });
     }
 
@@ -1078,8 +1034,7 @@ impl StudioApp {
     }
 
     fn response_graph(&self, ui: &mut Ui, consumer: Consumer, view: &GamepadLiveView) {
-        let (deadzone, curve, speed, color) = self.stick_response_settings(consumer);
-        let icon_pointer = consumer == Consumer::Pointer;
+        let (deadzone, curve, _speed, color) = self.stick_response_settings(consumer);
         let input = consumer_stick_input(&self.model, consumer, view);
         let output = axis_shape(input, deadzone, curve);
 
@@ -1150,16 +1105,6 @@ impl StudioApp {
                     .monospace()
                     .size(9.0)
                     .color(color),
-            );
-            ui.label(
-                RichText::new(if icon_pointer {
-                    format!("Speed {:.0} px/s", output * speed)
-                } else {
-                    format!("Rate {:.1} steps/s", output * speed)
-                })
-                .monospace()
-                .size(9.0)
-                .color(TEXT_DIM),
             );
         });
     }

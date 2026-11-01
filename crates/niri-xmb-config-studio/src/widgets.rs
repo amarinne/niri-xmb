@@ -8,28 +8,302 @@ use crate::model::{
     parse_number_value, parse_signed_value, parse_unsigned_value, set_json_path,
     toggle_length_value,
 };
-use crate::{ERROR, StudioApp, TEXT_MUTED, WARN, card_frame, color_to_hex, style_color};
+use crate::{
+    ACCENT, ERROR, StudioApp, TEXT, TEXT_MUTED, WARN, card_frame, color_to_hex, style_color,
+};
 use eframe::egui;
 use egui::color_picker::Alpha;
 use egui::{Align2, ComboBox, FontId, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
 use niri_xmb::config::ConfigLengthKind;
 use niri_xmb::preview::snapshot_from_json;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
-pub(super) fn section_card(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
-    card_frame().show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        let title_response = ui
-            .add(egui::Label::new(RichText::new(title).size(12.5).strong()).sense(Sense::hover()));
-        if let Some(hover) = i18n::hover_for(None, title) {
-            title_response.on_hover_text(hover);
+/// Stable ids for the collapsible sections. Keys are persisted in
+/// `$XDG_STATE_HOME/niri-xmb/config-studio.json`, so they must not change
+/// when a card is renamed or moved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SectionId {
+    ControllerStage,
+    ControllerPanel,
+    ControllerPointer,
+    ControllerScroll,
+    ControllerStick,
+    PopupPanel,
+    PopupPlacements,
+    PopupBehavior,
+    PopupPeek,
+    PopupAnimation,
+    PopupTheme,
+    PopupStylePanel,
+    PopupItems,
+    PopupText,
+    PopupLayout,
+    PopupUrgent,
+    PopupBars,
+    PopupLivePreview,
+}
+
+impl SectionId {
+    #[cfg(test)]
+    pub(super) const ALL: &[Self] = &[
+        Self::ControllerStage,
+        Self::ControllerPanel,
+        Self::ControllerPointer,
+        Self::ControllerScroll,
+        Self::ControllerStick,
+        Self::PopupPanel,
+        Self::PopupPlacements,
+        Self::PopupBehavior,
+        Self::PopupPeek,
+        Self::PopupAnimation,
+        Self::PopupTheme,
+        Self::PopupStylePanel,
+        Self::PopupItems,
+        Self::PopupText,
+        Self::PopupLayout,
+        Self::PopupUrgent,
+        Self::PopupBars,
+        Self::PopupLivePreview,
+    ];
+
+    pub(super) fn key(self) -> &'static str {
+        match self {
+            Self::ControllerStage => "ui.section.controller.stage",
+            Self::ControllerPanel => "ui.section.controller.panel",
+            Self::ControllerPointer => "ui.section.controller.pointer",
+            Self::ControllerScroll => "ui.section.controller.scroll",
+            Self::ControllerStick => "ui.section.controller.stick-response",
+            Self::PopupPanel => "ui.section.popup.panel",
+            Self::PopupPlacements => "ui.section.popup.placements",
+            Self::PopupBehavior => "ui.section.popup.behavior",
+            Self::PopupPeek => "ui.section.popup.peek",
+            Self::PopupAnimation => "ui.section.popup.animation",
+            Self::PopupTheme => "ui.section.popup.theme",
+            Self::PopupStylePanel => "ui.section.popup.style-panel",
+            Self::PopupItems => "ui.section.popup.items",
+            Self::PopupText => "ui.section.popup.text",
+            Self::PopupLayout => "ui.section.popup.layout",
+            Self::PopupUrgent => "ui.section.popup.urgent",
+            Self::PopupBars => "ui.section.popup.bars",
+            Self::PopupLivePreview => "ui.section.popup.live-preview",
         }
-        ui.add_space(4.0);
-        ui.separator();
-        ui.add_space(6.0);
-        add(ui);
+    }
+}
+
+/// One shared minimum column width for responsive forms. A column has to
+/// hold a right-aligned label plus a numeric slider or colour row.
+pub(super) const MIN_COLUMN_WIDTH: f32 = 250.0;
+
+/// Temporary store for the collapsed section ids, filled from prefs at the
+/// start of each frame and read back to persist a toggle at the end.
+pub(crate) fn collapse_state_id() -> egui::Id {
+    egui::Id::new("niri-xmb-studio-collapsed-sections")
+}
+
+fn collapsed_map(ui: &Ui) -> BTreeMap<String, bool> {
+    ui.ctx()
+        .data(|data| data.get_temp::<BTreeMap<String, bool>>(collapse_state_id()))
+        .unwrap_or_default()
+}
+
+fn is_collapsed(ui: &Ui, id: &str) -> bool {
+    collapsed_map(ui).get(id).copied().unwrap_or(false)
+}
+
+fn set_collapsed(ui: &Ui, id: &str, collapsed: bool) {
+    let mut sections = collapsed_map(ui);
+    sections.insert(id.to_string(), collapsed);
+    ui.ctx()
+        .data_mut(|data| data.insert_temp(collapse_state_id(), sections));
+}
+
+/// Number of equal columns that fit at the shared minimum field width.
+/// Callers cap it at the number of groups they actually have.
+pub(super) fn column_count(ui: &Ui, max_columns: usize) -> usize {
+    column_count_at(ui, max_columns, MIN_COLUMN_WIDTH)
+}
+
+/// Same rule with a caller-supplied minimum, for groups whose rows need more
+/// room than the shared default (for example a graph beside its controls).
+fn column_count_at(ui: &Ui, max_columns: usize, min_width: f32) -> usize {
+    let spacing = ui.spacing().item_spacing.x;
+    let usable = ui.available_width() + spacing;
+    ((usable / (min_width + spacing)).floor() as usize).clamp(1, max_columns.max(1))
+}
+
+/// Lay groups out in as many columns as fit, wrapping groups round-robin so
+/// an odd last group shares a column instead of leaving a dead area.
+pub(super) fn responsive_group_columns<A, F>(
+    app: &mut A,
+    ui: &mut Ui,
+    groups: usize,
+    max_columns: usize,
+    add: F,
+) where
+    F: FnMut(&mut A, &mut Ui, usize),
+{
+    responsive_group_columns_min(app, ui, groups, max_columns, MIN_COLUMN_WIDTH, add);
+}
+
+/// Same layout with a caller-supplied minimum column width.
+pub(super) fn responsive_group_columns_min<A, F>(
+    app: &mut A,
+    ui: &mut Ui,
+    groups: usize,
+    max_columns: usize,
+    min_width: f32,
+    mut add: F,
+) where
+    F: FnMut(&mut A, &mut Ui, usize),
+{
+    let columns = column_count_at(ui, max_columns, min_width).min(groups.max(1));
+    if columns <= 1 {
+        for group in 0..groups {
+            if group > 0 {
+                ui.add_space(8.0);
+            }
+            add(app, ui, group);
+        }
+        return;
+    }
+    ui.columns(columns, |cols| {
+        for group in 0..groups {
+            let column = group % columns;
+            if group >= columns {
+                cols[column].add_space(8.0);
+            }
+            add(app, &mut cols[column], group);
+        }
     });
+}
+
+/// Same column rule for a fixed list of rows (colors, numeric groups).
+pub(super) fn responsive_table<A, T, F>(
+    app: &mut A,
+    ui: &mut Ui,
+    max_columns: usize,
+    items: &[T],
+    mut add: F,
+) where
+    F: FnMut(&mut A, &mut Ui, &T),
+{
+    let columns = column_count(ui, max_columns).min(items.len().max(1));
+    if columns <= 1 {
+        for item in items {
+            add(app, ui, item);
+        }
+        return;
+    }
+    ui.columns(columns, |cols| {
+        for (index, item) in items.iter().enumerate() {
+            let column = index % columns;
+            if index >= columns {
+                cols[column].add_space(8.0);
+            }
+            add(app, &mut cols[column], item);
+        }
+    });
+}
+
+/// Painted disclosure row shared by every card: title on the left, a chevron
+/// that points right when collapsed and down when expanded. The whole row is
+/// a focusable button, so Space and Enter toggle it like a pointer click.
+fn collapsible_header(ui: &mut Ui, id: &str, title: &str) -> bool {
+    let open = !is_collapsed(ui, id);
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 22.0), Sense::click());
+    let painter = ui.painter();
+    if response.hovered() {
+        painter.rect_filled(
+            rect,
+            4.0,
+            egui::Color32::from_rgba_unmultiplied(255, 255, 255, 10),
+        );
+    }
+    if response.has_focus() {
+        painter.rect_stroke(rect, 4.0, Stroke::new(1.0_f32, ACCENT), StrokeKind::Inside);
+    }
+    let color = if response.hovered() { TEXT } else { TEXT_MUTED };
+    let center = Vec2::new(rect.min.x + 8.0, rect.center().y);
+    let points = if open {
+        vec![
+            egui::pos2(center.x - 3.5, center.y - 2.0),
+            egui::pos2(center.x, center.y + 1.8),
+            egui::pos2(center.x + 3.5, center.y - 2.0),
+        ]
+    } else {
+        vec![
+            egui::pos2(center.x - 2.0, center.y - 3.5),
+            egui::pos2(center.x + 1.8, center.y),
+            egui::pos2(center.x - 2.0, center.y + 3.5),
+        ]
+    };
+    painter.add(egui::Shape::line(points, Stroke::new(1.6_f32, color)));
+    painter.text(
+        egui::pos2(rect.min.x + 18.0, center.y),
+        Align2::LEFT_CENTER,
+        title,
+        FontId::proportional(12.5),
+        TEXT,
+    );
+    let mut response = response;
+    if let Some(hover) = i18n::hover_for(None, title) {
+        response = response.on_hover_text(hover);
+    }
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, title));
+    let toggled = response.clicked();
+    if toggled {
+        set_collapsed(ui, id, open);
+    }
+    if toggled { !open } else { open }
+}
+
+/// Draw a collapsible header inside an existing frame. Collapsed cards keep
+/// only their title row and render no body.
+pub(super) fn collapsible_frame<R: Default>(
+    ui: &mut Ui,
+    frame: egui::Frame,
+    id: &str,
+    title: &str,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    let width = ui.available_width();
+    let margin = frame.inner_margin.sum().x;
+    let response = frame.show(ui, |ui| {
+        ui.set_width((width - margin).max(0.0));
+        if collapsible_header(ui, id, title) {
+            ui.add_space(4.0);
+            ui.separator();
+            ui.add_space(6.0);
+            add(ui)
+        } else {
+            R::default()
+        }
+    });
+    response.inner
+}
+
+/// A card in the shared [`card_frame`] with a stable collapsible section id.
+pub(super) fn section_card_keyed<R: Default>(
+    ui: &mut Ui,
+    id: &str,
+    title: &str,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    let result = collapsible_frame(ui, card_frame(), id, title, add);
     ui.add_space(8.0);
+    result
+}
+
+/// Cards without an explicit stable id; the title seeds one. Used by the
+/// Keyboard page, whose section ids are owned by its own slice.
+pub(super) fn section_card<R: Default>(
+    ui: &mut Ui,
+    title: &str,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    section_card_keyed(ui, &format!("section:{title}"), title, add)
 }
 
 /// Field row whose label and hover text come from the i18n catalog by
@@ -121,12 +395,21 @@ pub(super) fn field_row_path(
 ) -> bool {
     let label = path.map_or(label, |path| i18n::label_for_path(path, label));
     let label_width = stable_label_width(ui);
+    let spacing = ui.spacing().item_spacing.x;
+    let remaining = (ui.available_width() - label_width - spacing).max(64.0);
     ui.horizontal(|ui| {
         let label_response = right_label(ui, label_width, label);
         if let Some(hover) = i18n::hover_for(path, label) {
             label_response.on_hover_text(hover);
         }
-        add(ui)
+        // Cap the editor to the space left after the label. Without this a
+        // slider inside the row sizes itself from the whole column and paints
+        // over the neighbouring column.
+        ui.scope(|ui| {
+            ui.set_max_width(remaining);
+            add(ui)
+        })
+        .inner
     })
     .inner
 }
@@ -796,10 +1079,10 @@ impl StudioApp {
         }
         let mut value = draft.0.clone();
         let changed = field_row_path(ui, Some(path), label, |ui| {
-            // Fixed compact text width: the swatch shares the row, and an
-            // adaptive width lets the row overflow narrow columns and paint
-            // over the neighbouring column when zoomed.
-            let text_width = 132.0_f32.min(ui.available_width()).max(64.0);
+            // The row scope already excludes the label, so reserve only the
+            // swatch and the spacing around it. A narrow column shrinks the
+            // field instead of painting over the neighbouring column.
+            let text_width = (ui.available_width() - 56.0).clamp(64.0, 128.0);
             let text_changed = ui
                 .add(egui::TextEdit::singleline(&mut value).desired_width(text_width))
                 .changed();
@@ -1050,6 +1333,41 @@ mod tests {
             assert!(
                 spread(&lefts) > 20.0,
                 "column {column} labels look left-aligned or degenerate: {lefts:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn section_ids_are_stable_and_unique() {
+        let mut seen = std::collections::BTreeSet::new();
+        for id in SectionId::ALL {
+            assert!(seen.insert(id.key()), "duplicate collapse id {}", id.key());
+        }
+        assert_eq!(seen.len(), SectionId::ALL.len());
+        assert!(seen.iter().all(|id| !id.is_empty()));
+    }
+
+    #[test]
+    fn column_count_follows_the_shared_minimum_width() {
+        for (width, expected) in [(400.0_f32, 1_usize), (620.0, 2), (920.0, 3)] {
+            let ctx = egui::Context::default();
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::Vec2::new(width, 900.0),
+                )),
+                ..Default::default()
+            };
+            let mut counted = 0;
+            let _ = ctx.run(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    counted = column_count(ui, 3);
+                });
+            });
+            assert_eq!(
+                counted, expected,
+                "{width}pt should lay out in {expected} columns with a {}pt minimum",
+                MIN_COLUMN_WIDTH
             );
         }
     }

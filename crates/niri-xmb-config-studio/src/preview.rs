@@ -1,7 +1,7 @@
 //! Live popup preview: rendering, hover targets, urgent simulation and clicks.
 
 use crate::model::{array_len, map_len};
-use crate::widgets::section_card;
+use crate::widgets::{SectionId, section_card_keyed};
 use crate::{BORDER, ERROR, StudioApp, TEXT_DIM, TEXT_MUTED, WARN, metric_chip, on_off};
 use eframe::egui;
 use egui::TextureHandle;
@@ -102,62 +102,69 @@ impl PreviewState {
 
 impl StudioApp {
     pub(crate) fn popup_preview_card(&mut self, ui: &mut Ui) {
-        section_card(ui, "Live preview", |ui| {
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new("Rendered from the daemon's popup renderer; edits update live.")
+        section_card_keyed(
+            ui,
+            SectionId::PopupLivePreview.key(),
+            "Live preview",
+            |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(
+                            "Rendered from the daemon's popup renderer; edits update live.",
+                        )
                         .size(10.0)
                         .color(TEXT_MUTED),
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let label = if self.preview.urgent {
-                        "Clear urgent simulation"
-                    } else {
-                        "Send urgent notice"
-                    };
-                    if ui.small_button(label).clicked() {
-                        self.preview.urgent = !self.preview.urgent;
-                        self.preview.key.clear();
-                    }
-                });
-            });
-            ui.add_space(6.0);
-            let available = ui.available_size();
-            let wide = available.x >= 760.0;
-            let preview_height = available.y.min(if wide { 360.0 } else { 300.0 }).max(220.0);
-            let preview_width = if wide {
-                (available.x * 0.62).clamp(280.0, 760.0)
-            } else {
-                available.x.max(220.0)
-            };
-            if wide {
-                let meta_width = (available.x - preview_width - 14.0).max(160.0);
-                ui.horizontal_top(|ui| {
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(preview_width, preview_height),
-                        Layout::top_down(Align::Min),
-                        |ui| {
-                            ui.set_min_width(preview_width);
-                            ui.set_min_height(preview_height);
-                            self.live_xmb_preview(ui, Vec2::new(preview_width, preview_height));
-                        },
                     );
-                    ui.add_space(14.0);
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(meta_width, preview_height),
-                        Layout::top_down(Align::Min),
-                        |ui| {
-                            ui.set_max_width(meta_width);
-                            self.popup_preview_meta(ui);
-                        },
-                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let label = if self.preview.urgent {
+                            "Clear urgent simulation"
+                        } else {
+                            "Send urgent notice"
+                        };
+                        if ui.small_button(label).clicked() {
+                            self.preview.urgent = !self.preview.urgent;
+                            self.preview.key.clear();
+                        }
+                    });
                 });
-            } else {
-                self.live_xmb_preview(ui, Vec2::new(preview_width, preview_height));
-                ui.add_space(10.0);
-                self.popup_preview_meta(ui);
-            }
-        });
+                ui.add_space(6.0);
+                let available = ui.available_size();
+                let wide = available.x >= 760.0;
+                let preview_height = available.y.min(if wide { 360.0 } else { 300.0 }).max(220.0);
+                let preview_width = if wide {
+                    (available.x * 0.62).clamp(280.0, 760.0)
+                } else {
+                    available.x.max(220.0)
+                };
+                if wide {
+                    let meta_width = (available.x - preview_width - 14.0).max(160.0);
+                    ui.horizontal_top(|ui| {
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(preview_width, preview_height),
+                            Layout::top_down(Align::Min),
+                            |ui| {
+                                ui.set_min_width(preview_width);
+                                ui.set_min_height(preview_height);
+                                self.live_xmb_preview(ui, Vec2::new(preview_width, preview_height));
+                            },
+                        );
+                        ui.add_space(14.0);
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(meta_width, preview_height),
+                            Layout::top_down(Align::Min),
+                            |ui| {
+                                ui.set_max_width(meta_width);
+                                self.popup_preview_meta(ui);
+                            },
+                        );
+                    });
+                } else {
+                    self.live_xmb_preview(ui, Vec2::new(preview_width, preview_height));
+                    ui.add_space(10.0);
+                    self.popup_preview_meta(ui);
+                }
+            },
+        );
     }
 
     fn popup_preview_meta(&self, ui: &mut Ui) {
