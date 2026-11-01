@@ -17,6 +17,7 @@ mod flydigi_page;
 mod i18n;
 mod keymap;
 mod live;
+mod migration;
 mod model;
 mod prefs;
 mod preview;
@@ -96,92 +97,6 @@ fn hot_save_ready(
         && last_edit_at.is_some_and(|at| now.saturating_duration_since(at) >= HOT_SAVE_SETTLE)
 }
 
-const ACTIONS: &[&str] = &[
-    "pointer.left",
-    "pointer.right",
-    "pointer.middle",
-    "pointer.back",
-    "pointer.forward",
-    "pointer.move-up",
-    "pointer.move-down",
-    "pointer.move-left",
-    "pointer.move-right",
-    "pointer.scroll-up",
-    "pointer.scroll-down",
-    "pointer.scroll-left",
-    "pointer.scroll-right",
-    "xmb.open",
-    "niri.focus-workspace-prev",
-    "niri.focus-workspace-next",
-    "niri.focus-window-prev",
-    "niri.focus-window-next",
-    "niri.move-window-workspace-prev",
-    "niri.move-window-workspace-next",
-    "niri.move-column-left",
-    "niri.move-column-right",
-    "niri.focus-monitor-prev",
-    "niri.focus-monitor-next",
-    "niri.move-window-monitor-prev",
-    "niri.move-window-monitor-next",
-    "niri.toggle-overview",
-    "niri.close-window",
-    "key.esc",
-    "key.enter",
-    "key.space",
-    "key.tab",
-    "key.leftctrl",
-    "key.leftshift",
-    "key.leftalt",
-    "key.leftmeta",
-    "key.backspace",
-    "key.delete",
-    "key.up",
-    "key.down",
-    "key.left",
-    "key.right",
-    "key.f1",
-    "key.f2",
-    "key.f3",
-    "key.f4",
-    "key.f5",
-    "key.f6",
-    "key.f7",
-    "key.f8",
-    "key.f9",
-    "key.f10",
-    "key.f11",
-    "key.f12",
-    "key.a",
-    "key.b",
-    "key.c",
-    "key.d",
-    "key.e",
-    "key.f",
-    "key.g",
-    "key.h",
-    "key.i",
-    "key.j",
-    "key.k",
-    "key.l",
-    "key.m",
-    "key.n",
-    "key.o",
-    "key.p",
-    "key.q",
-    "key.r",
-    "key.s",
-    "key.t",
-    "key.u",
-    "key.v",
-    "key.w",
-    "key.x",
-    "key.y",
-    "key.z",
-];
-const XMB_ACTIONS: &[&str] = &[
-    "up", "down", "left", "right", "tab", "back", "confirm", "close", "open",
-];
-
 use controller::{ControllerTab, Template};
 use live::{LiveState, spawn_live};
 use model::{
@@ -217,7 +132,7 @@ impl Section {
 
     fn hint(self) -> &'static str {
         match self {
-            Self::Controller => "Device, pointer, bindings, layers",
+            Self::Controller => "Buttons, pointer, triggers, device",
             Self::FlyDigi => "On-device profiles, mapping, curves, macros, lighting",
             Self::Popup => "Panel, behavior, peek, animation, theme, colors, bars",
             Self::Keyboard => "Niri keybinds and live input",
@@ -305,8 +220,15 @@ struct StudioApp {
     checked_patch: String,
     template: Template,
     selected: &'static str,
-    context: String,
     controller_tab: ControllerTab,
+    /// Page-local state for the Buttons tab: situation, open popover, cached
+    /// defaults diff.
+    buttons: bindings::PageState,
+    /// Notes from the daemon's bindings migration, shown in Changes until the
+    /// next save or until the user reverts the migration.
+    migration_notes: Vec<String>,
+    /// The `[gamepad]` value as it was on disk before migration.
+    migration_base: Option<Value>,
     popup_tab: PopupTab,
     source_prompt: Option<SourcePrompt>,
     error: String,
@@ -376,8 +298,10 @@ impl StudioApp {
             checked_patch: String::new(),
             template: Template::Xbox,
             selected: Template::Xbox.default_control(),
-            context: "base".to_string(),
             controller_tab: ControllerTab::Bindings,
+            buttons: bindings::PageState::default(),
+            migration_notes: Vec::new(),
+            migration_base: None,
             popup_tab: PopupTab::PanelPlacements,
             source_prompt: None,
             error: String::new(),
@@ -484,6 +408,8 @@ impl StudioApp {
         self.history_undo.clear();
         self.history_redo.clear();
         self.history_cursor = self.model.clone();
+        self.migration_notes.clear();
+        self.migration_base = None;
         self.model_revision = self.model_revision.wrapping_add(1);
         self.cached_patch_revision = u64::MAX;
         self.is_dirty = false;
@@ -512,6 +438,23 @@ impl StudioApp {
         self.show_changes = false;
         self.validated_model = Value::Null;
         self.validated_path.clear();
+        // The daemon migrated the bindings before returning config-json. Rebuild
+        // the pre-migration gamepad from the raw TOML so the editor can list the
+        // notes and undo the whole migration as one step.
+        if let Some((before, notes)) = migration::migrated_gamepad(
+            result["text"].as_str().unwrap_or(""),
+            &self.model["gamepad"],
+        ) && !notes.is_empty()
+        {
+            let mut original = self.model.clone();
+            original["gamepad"] = before;
+            self.loaded = original.clone();
+            self.history_undo.push(original);
+            self.history_cursor = self.model.clone();
+            self.migration_notes = notes;
+            self.migration_base = Some(self.loaded["gamepad"].clone());
+            self.is_dirty = true;
+        }
     }
 
     fn dirty(&self) -> bool {
@@ -731,6 +674,17 @@ impl StudioApp {
         }
     }
 
+    /// Put the on-disk `[gamepad]` table back and drop the migration notes. The
+    /// caller sees one regular history step, so the revert is undoable.
+    fn revert_migration(&mut self) {
+        let Some(base) = self.migration_base.take() else {
+            return;
+        };
+        self.model["gamepad"] = base;
+        self.migration_notes.clear();
+        self.invalidate_validation_cache();
+    }
+
     /// Config-file edits: style keys the selected theme sets are moved to the
     /// theme patch, so they are written where the daemon actually reads them.
     fn patch(&mut self) -> &Patch {
@@ -892,6 +846,8 @@ impl StudioApp {
                 self.last_edit_at = None;
                 self.show_changes = false;
                 self.checked_patch.clear();
+                self.migration_notes.clear();
+                self.migration_base = None;
                 self.theme_style = get_path(&self.model, "style")
                     .cloned()
                     .unwrap_or(Value::Null);

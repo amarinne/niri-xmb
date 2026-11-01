@@ -214,8 +214,8 @@ pub static CATALOG: &[Entry] = &[
     ),
     e!(
         "gamepad.navi.pointer.trigger_threshold",
-        "Layer threshold",
-        "Analog axis pull, in percent, at which a layer hold_axes entry counts as held."
+        "Trigger counts as held at",
+        "Trigger pull, in percent, at which a trigger input counts as held for every Hold."
     ),
     e!(
         "gamepad.navi.pointer.decel_axis",
@@ -764,6 +764,36 @@ pub static CATALOG: &[Entry] = &[
         "style.urgent_badge_radius",
         "Urgent badge",
         "Urgent badge radius in logical pixels (Urgent indicator: badge)."
+    ),
+    e!(
+        "ui.buttons.show_defaults",
+        "Show",
+        "List every binding, Hold, and combo that differs from the daemon defaults."
+    ),
+    e!(
+        "ui.buttons.reset_all",
+        "Reset all",
+        "Replace all bindings, Holds, and press-together combos with the daemon defaults."
+    ),
+    e!(
+        "ui.buttons.layout",
+        "Layout",
+        "Face labels and controller drawing used by the page. It does not change stored bindings."
+    ),
+    e!(
+        "ui.buttons.game_mode_off",
+        "Game mode: controller input goes to games",
+        "The pad is in Game mode, so only the mode toggle reaches the desktop."
+    ),
+    e!(
+        "ui.buttons.game_mode_only",
+        "Game mode: only",
+        "The pad is in Desktop mode, so the bindings on this page apply."
+    ),
+    e!(
+        "ui.buttons.select_control",
+        "Select a control on the drawing to see its actions.",
+        "Click a button or stick on the controller to edit its binding."
     ),
     e!(
         "ui.bindings.navi_base",
@@ -1348,8 +1378,9 @@ mod tests {
             "gamepad.mode",
             // A layer name from a patch test fixture, not a field.
             "gamepad.navi.layers.workspace",
-            // A validation-error path asserted by a validation test fixture.
-            "gamepad.navi.layers.x.hold_axes.0.axis",
+            "gamepad.navi.layers.one",
+            // Path-prefix literals used when building longer paths.
+            "gamepad.",
         ];
         let mut missing = Vec::new();
         let mut i = 0;

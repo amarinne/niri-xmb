@@ -142,27 +142,53 @@ button has one action, so no action appears twice in the default map.
 | LB / L1 | Previous output (`back`) |
 | RB / R1 | Next output (`tab`) |
 
-Start and Guide stay unbound in the Popup table because the default open combo
-and mode toggle use them. The table has no `open` action: opening belongs to the
-desktop `xmb.open` binding.
+Start and Guide stay unbound in the Popup table because the default mode
+toggle uses them. The table has no `open` action: opening belongs to the
+desktop `xmb.open` binding. An optional `gamepad.open_combo` can still open the
+popup from two buttons; it is empty by default.
 
-The studio's **Reset bindings to template** action replaces the XMB, Navi, and
-layer maps with this template in one undoable edit.
+The studio's **Reset all** action replaces the XMB, Navi, layer, and
+press-together maps with these defaults in one undoable edit.
 
-The studio's **Bindings & Layers** tab shows one card per situation. **Popup
-open** (`XMB`) applies while the popup is open; **Pointer mode** (`Navi`)
-applies while the popup is closed and the pad drives the pointer. Each hold
-layer under `gamepad.navi.layers` is a **While holding …** card nested inside
-Pointer mode, titled by its hold inputs (for example `LB`, or
-`LT 50% + RT 50%`). A layer has one `hold` list of one or two buttons and/or
-`ABS_Z`/`ABS_RZ`; the active layer with the most held inputs wins, and two
-layers with the same hold set are rejected. Its bindings replace the
-pointer-mode bindings for the buttons it binds, and other buttons fall through.
-Rows show the selected template's printed button (`A`/`Cross`, `LB`/`L1`,
-`D-pad up`, …) with the evdev code as secondary text, and the action in plain
-words (`Next output`, `Previous output`, `Left click`) with the raw action id in
-the dropdown. Selecting a control on the drawing marks its row in every card;
-hovering a row or a `Used` chip marks the control on the drawing.
+The studio's **Buttons** tab is one full-width card that shows every situation
+against the controller drawing. A segmented switch selects **Desktop** (navi
+base bindings), **Popup open** (`gamepad.buttons`), or one **Hold …** layer per
+`gamepad.navi.layers` entry; **+ Hold** seeds a new layer from a first hold
+input. Above 820 px the drawing sits between two callout columns; below it the
+drawing stacks above a two-column callout list. A callout names the printed
+control (`A`/`Cross`, `LB`/`L1`, `D-pad`, …) and its action in plain words
+(`Next output`, `Previous output`, `Left click`), marks changed rows, and for a
+Hold shows the Desktop fallback when the layer does not rebind that control.
+Clicking a callout or a control on the drawing selects it and opens a
+searchable action picker beside it. Desktop and Hold pickers group Mouse, Keys,
+Desktop, and Popup (`xmb.open` only); the Popup picker groups Move selection,
+Output (`back`, `tab`), Activate, and Close, and never offers `open`. Selecting
+a control also rings it on the drawing and shows one inspector line with its
+Desktop, Popup, and per-Hold actions plus **Reset <control> to defaults**.
+Hovering a callout marks the control on the drawing.
+
+A layer has one `hold` list of one or two buttons and/or `ABS_Z`/`ABS_RZ`; the
+active layer with the most held inputs wins, and two layers with the same hold
+set are rejected. Its bindings replace the pointer-mode bindings for the
+buttons it binds, and other buttons fall through. Hold inputs and combo
+members use the shared standard-button picker, bindings use the action picker,
+and validation messages appear inline under the affected callout or row using
+the daemon's own wording.
+
+Above the callouts, **Press together** edits `gamepad.open_combo` and
+`gamepad.mode.toggle` as two-input pairs, seeded with valid inputs and guarded
+against the same pair; the shared **Trigger counts as held at** slider writes
+`gamepad.navi.pointer.trigger_threshold`. The header chip reads **Defaults ·
+N changes** against the built-in defaults. **Show** lists each changed
+binding, Hold, or combo as current → default with a **Revert** action, and
+**Reset all** restores every binding, hold, and combo. A **Layout** dropdown
+switches the drawing between Xbox, DualShock, and Switch labels without
+changing the config.
+
+On load, the studio runs the daemon's controller bindings migration in memory.
+The Changes popover lists each behaviour change, and one **Revert** action
+restores the pre-migration map; that map also stays one undo step. Saving
+writes the migrated tables.
 
 Pointer and scroll each have one explicit source. `gamepad.navi.pointer.source`
 and `scroll_source` accept `auto`, `stick`, or `dpad`; omitting them means
@@ -179,10 +205,11 @@ precision/deceleration control and `accel_axis` (default `ABS_RZ`, the right
 trigger) is a boost; either can be swapped to the other analog trigger or to
 any controller button, which acts as a binary 0/1 pedal (`smoothing_ms` ramps
 it), and the two must differ. The Analog tab's Acceleration view puts the
-Enabled tick first in each block, then both inputs with their multipliers, smoothing, `speed_socd`
-and the shared hold threshold in one frame, with the chart beside it (below when narrow). With Sync off, a
-"Shared" frame holds the inputs, SOCD, hold threshold and the pull shape (deadzone, curve, points)
-because both consumers read them; each consumer then has its own Enabled, multipliers and chart. A
+Enabled tick first in each block, then both inputs with their multipliers and
+smoothing in one frame, with the chart beside it (below when narrow). With Sync
+off, a "Shared" frame holds the inputs, SOCD, and the pull shape (deadzone,
+curve, points) because both consumers read them; each consumer then has its own
+Enabled, multipliers and chart. A
 selected trigger links to the input row that reads it. Trigger depth is
 deadzoned and shaped, then combined multiplicatively with separate deceleration
 floors (0.0–1.0), boost caps (1.0–100.0), and smoothing

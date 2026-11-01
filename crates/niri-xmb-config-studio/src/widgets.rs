@@ -1,19 +1,20 @@
 //! Generic field editors, form rows and their layout helpers for the studio.
 
-use crate::bindings::{BUTTONS, button_menu};
 use crate::i18n;
 use crate::model::{
-    LengthUnit, format_f64_editor_value, format_length_value, get_path, get_path_mut,
-    is_intermediate_numeric, length_slider_bounds, numeric_value_text, parse_length_value,
-    parse_number_value, parse_signed_value, parse_unsigned_value, set_json_path, template_model,
-    toggle_length_value,
+    LengthUnit, format_f64_editor_value, format_length_value, get_path, is_intermediate_numeric,
+    length_slider_bounds, numeric_value_text, parse_length_value, parse_number_value,
+    parse_signed_value, parse_unsigned_value, set_json_path, template_model, toggle_length_value,
 };
 use crate::{
-    ACCENT, ERROR, StudioApp, TEXT, TEXT_MUTED, WARN, card_frame, color_to_hex, style_color,
+    ACCENT, BORDER, ERROR, FIELD_BG, StudioApp, TEXT, TEXT_DIM, TEXT_MUTED, WARN, card_frame,
+    color_to_hex, style_color,
 };
 use eframe::egui;
 use egui::color_picker::Alpha;
-use egui::{Align2, ComboBox, FontId, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
+use egui::{
+    Align2, Color32, ComboBox, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2,
+};
 use niri_xmb::config::{ConfigLength, ConfigLengthBounds, ConfigLengthKind};
 use niri_xmb::preview::snapshot_from_json;
 use serde_json::{Value, json};
@@ -1101,48 +1102,6 @@ impl StudioApp {
         self.show_field_error(ui, path);
     }
 
-    /// Multi-select for button-code lists such as the open combo, the mode
-    /// toggle, and layer hold buttons.
-    pub(super) fn button_list_field(&mut self, ui: &mut Ui, path: &str, label: &str) {
-        let values = get_path(&self.model, path)
-            .and_then(Value::as_array)
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_string)
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        let mut removed = None;
-        let mut added = None;
-        field_row_path(ui, Some(path), label, |ui| {
-            for (index, value) in values.iter().enumerate() {
-                let mut text = RichText::new(format!("{value}  ×")).monospace().size(10.5);
-                if !BUTTONS.iter().any(|(name, _)| *name == value.as_str()) {
-                    text = text.color(WARN);
-                }
-                if ui.small_button(text).on_hover_text("Remove").clicked() {
-                    removed = Some(index);
-                }
-            }
-            added = button_menu(ui, "+ Add", &values);
-            removed.is_some() || added.is_some()
-        });
-        if let Some(index) = removed {
-            if let Some(items) = get_path_mut(&mut self.model, path).and_then(Value::as_array_mut)
-                && index < items.len()
-            {
-                items.remove(index);
-            }
-        } else if let Some(button) = added
-            && let Some(items) = get_path_mut(&mut self.model, path).and_then(Value::as_array_mut)
-        {
-            items.push(json!(button));
-        }
-        self.show_field_error(ui, path);
-    }
-
     pub(super) fn length_reference_extent(&self, path: &str) -> Option<f64> {
         let live = self.live.lock().ok()?.clone();
         let snapshot = snapshot_from_json(&live.snapshot)?;
@@ -1275,6 +1234,285 @@ fn should_commit_color_draft(
 ) -> bool {
     !pointer_down
         || now.saturating_duration_since(last_commit) >= std::time::Duration::from_millis(50)
+}
+
+/// One callout beside the controller drawing: a face label, the action in the
+/// selected situation, and optional state markers. The row is painted because
+/// the three columns must align at every width.
+pub(super) struct Callout<'a> {
+    pub face: &'a str,
+    pub main: &'a str,
+    pub detail: &'a str,
+    pub badge: Option<&'a str>,
+    pub changed: bool,
+    pub dimmed: bool,
+    pub accent: bool,
+    pub selected: bool,
+    pub tooltip: &'a str,
+}
+
+pub(super) fn callout_row(ui: &mut Ui, callout: &Callout<'_>) -> egui::Response {
+    let height = 26.0;
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::click());
+    let selected = callout.selected;
+    let fill = if selected {
+        Color32::from_rgba_unmultiplied(116, 162, 255, 30)
+    } else if response.hovered() {
+        Color32::from_rgba_unmultiplied(116, 162, 255, 14)
+    } else {
+        FIELD_BG
+    };
+    let stroke = if selected {
+        Stroke::new(1.2_f32, ACCENT)
+    } else if response.hovered() {
+        Stroke::new(1.0_f32, Color32::from_rgb(96, 108, 128))
+    } else {
+        Stroke::new(1.0_f32, BORDER)
+    };
+    let painter = ui.painter_at(rect);
+    painter.rect(rect, 4.0, fill, stroke, StrokeKind::Inside);
+    let text_color = if callout.dimmed {
+        TEXT_DIM
+    } else if callout.accent {
+        ACCENT
+    } else {
+        TEXT
+    };
+    let face_pos = Pos2::new(rect.left() + 7.0, rect.center().y - 5.0);
+    painter.text(
+        face_pos,
+        egui::Align2::LEFT_CENTER,
+        callout.face,
+        FontId::proportional(10.0),
+        if callout.dimmed { TEXT_DIM } else { TEXT_MUTED },
+    );
+    let mut right = rect.right() - 7.0;
+    if callout.changed {
+        painter.circle_filled(Pos2::new(right - 2.0, rect.center().y), 3.0, ACCENT);
+        right -= 11.0;
+    }
+    if let Some(badge) = callout.badge {
+        let galley = painter.layout_no_wrap(badge.to_string(), FontId::proportional(9.0), WARN);
+        let size = galley.size() + Vec2::new(10.0, 3.0);
+        let badge_rect = Rect::from_min_size(
+            Pos2::new(right - size.x, rect.center().y - size.y * 0.5),
+            size,
+        );
+        painter.rect(
+            badge_rect,
+            7.0,
+            Color32::from_rgba_unmultiplied(230, 170, 70, 24),
+            Stroke::new(1.0_f32, WARN),
+            StrokeKind::Inside,
+        );
+        painter.galley(
+            Pos2::new(
+                badge_rect.center().x - galley.size().x * 0.5,
+                badge_rect.center().y - galley.size().y * 0.5,
+            ),
+            galley,
+            WARN,
+        );
+        right = badge_rect.left() - 6.0;
+    }
+    let main_left = rect.left() + 58.0;
+    if !callout.detail.is_empty() {
+        let detail_width = painter
+            .layout_no_wrap(
+                callout.detail.to_string(),
+                FontId::proportional(9.5),
+                TEXT_DIM,
+            )
+            .size()
+            .x;
+        if main_left + detail_width + 24.0 < right {
+            painter.text(
+                Pos2::new(right, rect.center().y),
+                egui::Align2::RIGHT_CENTER,
+                callout.detail,
+                FontId::proportional(9.5),
+                TEXT_DIM,
+            );
+            right -= detail_width + 8.0;
+        }
+    }
+    let main_galley = painter.layout_no_wrap(
+        callout.main.to_string(),
+        FontId::proportional(10.5),
+        text_color,
+    );
+    if main_galley.size().x <= (right - main_left).max(0.0) {
+        painter.galley(
+            Pos2::new(main_left, rect.center().y - main_galley.size().y * 0.5),
+            main_galley,
+            text_color,
+        );
+    } else {
+        painter.text(
+            Pos2::new(main_left, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            callout.main,
+            FontId::proportional(10.5),
+            text_color,
+        );
+    }
+    if callout.tooltip.is_empty() {
+        response
+    } else {
+        response.on_hover_text(callout.tooltip)
+    }
+}
+
+/// A compact pill used for combo chips and the defaults counter.
+pub(super) fn chip_button(ui: &mut Ui, text: &str, accent: bool) -> egui::Response {
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_string(), FontId::proportional(10.5), TEXT);
+    let size = galley.size() + Vec2::new(18.0, 6.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let stroke = if accent {
+        Stroke::new(1.2_f32, ACCENT)
+    } else if response.hovered() {
+        Stroke::new(1.0_f32, Color32::from_rgb(96, 108, 128))
+    } else {
+        Stroke::new(1.0_f32, BORDER)
+    };
+    let fill = if accent {
+        Color32::from_rgba_unmultiplied(116, 162, 255, 30)
+    } else if response.hovered() {
+        Color32::from_rgba_unmultiplied(116, 162, 255, 14)
+    } else {
+        FIELD_BG
+    };
+    ui.painter()
+        .rect(rect, 8.0, fill, stroke, StrokeKind::Inside);
+    ui.painter().galley(
+        rect.center() - galley.size() * 0.5,
+        galley,
+        if accent { Color32::WHITE } else { TEXT },
+    );
+    response
+}
+
+/// Horizontal segmented switch. Returns the newly clicked index.
+pub(super) fn segmented_tabs(
+    ui: &mut Ui,
+    id: &str,
+    labels: &[String],
+    selected: usize,
+) -> Option<usize> {
+    let mut clicked = None;
+    ui.push_id(id, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            for (index, label) in labels.iter().enumerate() {
+                let galley =
+                    ui.painter()
+                        .layout_no_wrap(label.clone(), FontId::proportional(10.5), TEXT);
+                let size = Vec2::new(galley.size().x + 22.0, 24.0);
+                let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+                let active = index == selected;
+                let fill = if active {
+                    Color32::from_rgba_unmultiplied(116, 162, 255, 60)
+                } else if response.hovered() {
+                    Color32::from_rgba_unmultiplied(116, 162, 255, 16)
+                } else {
+                    FIELD_BG
+                };
+                let stroke = if active {
+                    Stroke::new(1.2_f32, ACCENT)
+                } else {
+                    Stroke::new(1.0_f32, BORDER)
+                };
+                ui.painter()
+                    .rect(rect, 5.0, fill, stroke, StrokeKind::Inside);
+                ui.painter().galley(
+                    rect.center() - galley.size() * 0.5,
+                    galley,
+                    if active { Color32::WHITE } else { TEXT_MUTED },
+                );
+                if response.clicked() && !active {
+                    clicked = Some(index);
+                }
+            }
+        });
+    });
+    clicked
+}
+
+/// Picker entry kind: remove the binding, restore the default action, or set
+/// one concrete action.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum PickerChoice {
+    Nothing,
+    Default,
+    Action(String),
+}
+
+/// Searchable action list for the selected situation. `groups` holds only the
+/// values the daemon accepts in that situation, so picking can never write an
+/// invalid action. Returns the chosen entry.
+pub(super) fn action_picker_contents(
+    ui: &mut Ui,
+    search: &mut String,
+    groups: &[(&str, &[&str])],
+    current: &str,
+    default: Option<&str>,
+    label: impl Fn(&str) -> String,
+) -> Option<PickerChoice> {
+    ui.add(
+        egui::TextEdit::singleline(search)
+            .hint_text("Search actions")
+            .desired_width(ui.available_width()),
+    );
+    ui.add_space(4.0);
+    let needle = search.trim().to_lowercase();
+    let matches = |id: &str, text: &str| {
+        needle.is_empty()
+            || id.to_lowercase().contains(&needle)
+            || text.to_lowercase().contains(&needle)
+    };
+    if matches("nothing", "Nothing") && ui.button("Nothing").clicked() {
+        return Some(PickerChoice::Nothing);
+    }
+    let default_text = default.map_or_else(
+        || "Default: nothing".to_string(),
+        |action| format!("Default: {}", label(action)),
+    );
+    if ui.button(RichText::new(default_text).size(10.5)).clicked() {
+        return Some(PickerChoice::Default);
+    }
+    ui.add_space(3.0);
+    let mut any = false;
+    for (title, items) in groups {
+        let visible = items
+            .iter()
+            .filter(|action| matches(action, &label(action)))
+            .collect::<Vec<_>>();
+        if visible.is_empty() {
+            continue;
+        }
+        any = true;
+        ui.label(
+            RichText::new(title.to_uppercase())
+                .size(9.0)
+                .color(TEXT_DIM),
+        );
+        for action in visible {
+            let selected = *action == current;
+            if ui
+                .selectable_label(selected, RichText::new(label(action)).size(10.5))
+                .clicked()
+            {
+                return Some(PickerChoice::Action((*action).to_string()));
+            }
+        }
+    }
+    if !any && !needle.is_empty() {
+        ui.label(RichText::new("No matches").size(10.0).color(TEXT_DIM));
+    }
+    None
 }
 
 #[cfg(test)]
