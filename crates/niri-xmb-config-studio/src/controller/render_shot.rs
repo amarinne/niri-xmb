@@ -22,6 +22,7 @@
 
 use super::pods::copy_pointer_response_to_scroll;
 use super::{ControllerTab, Template};
+use crate::bindings::Situation;
 use crate::model::default_niri_xmb;
 use crate::{PopupTab, Section, StudioApp};
 use eframe::egui;
@@ -149,6 +150,23 @@ fn render_studio_png() {
         "device" => ControllerTab::Device,
         _ => ControllerTab::Bindings,
     };
+    if app.controller_tab == ControllerTab::Bindings {
+        let situation = env_or("SHOT_SITUATION", "desktop");
+        app.buttons.situation = match situation.as_str() {
+            "popup" => Situation::Popup,
+            "desktop" | "" => Situation::Desktop,
+            name => Situation::Hold(name.to_string()),
+        };
+        if std::env::var_os("SHOT_DEFAULTS").is_some() {
+            app.buttons.show_defaults = true;
+        }
+        if let Ok(code) = std::env::var("SHOT_PICKER") {
+            let anchor =
+                egui::Rect::from_min_size(egui::Pos2::new(420.0, 240.0), egui::Vec2::splat(1.0));
+            app.buttons
+                .open_picker(&code, app.buttons.situation.clone(), anchor);
+        }
+    }
     if let Ok(collapsed) = std::env::var("SHOT_COLLAPSE") {
         for id in collapsed
             .split(',')

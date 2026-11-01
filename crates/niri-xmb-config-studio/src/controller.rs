@@ -10,7 +10,6 @@ mod render_shot;
 pub(crate) use hotspots::Template;
 
 use self::hotspots::{is_left_stick, is_right_stick, stick_control_for_template};
-use crate::bindings::paint_binding_link;
 use crate::live::{GamepadLiveView, LiveState};
 use crate::widgets::{SectionId, section_card_keyed};
 use crate::{
@@ -40,7 +39,7 @@ impl ControllerTab {
 
     pub(super) fn label(self) -> &'static str {
         match self {
-            Self::Bindings => "Bindings & Layers",
+            Self::Bindings => "Buttons",
             Self::Analog => "Analog",
             Self::Diagnostics => "Diagnostics",
             Self::Device => "Device Settings",
@@ -74,60 +73,53 @@ impl StudioApp {
             .map(|live| live.clone())
             .unwrap_or_default();
         let view = GamepadLiveView::from_status(&live.status);
+        if self.controller_tab == ControllerTab::Bindings {
+            // The Buttons page owns the whole width: one drawing, one
+            // situation switch, and the callouts share a single card.
+            section_card_keyed(
+                ui,
+                SectionId::ControllerPanel.key(),
+                ControllerTab::Bindings.label(),
+                |ui| {
+                    self.controller_tabs_panel(ui, &live, &view);
+                },
+            );
+            return;
+        }
         let synced = self.analog_sync_state(ui);
         let width = ui.available_width();
         if width >= 1080.0 {
             let stage_width = (width * 0.5).clamp(420.0, 580.0);
-            let (hotspot, rows) = ui
-                .horizontal_top(|ui| {
-                    let hotspot = ui
-                        .vertical(|ui| {
-                            ui.set_width(stage_width);
-                            let hotspot = section_card_keyed(
-                                ui,
-                                SectionId::ControllerStage.key(),
-                                "Controller",
-                                |ui| self.controller_stage(ui, &live, &view),
-                            );
-                            if self.controller_tab.is_analog() {
-                                section_card_keyed(
-                                    ui,
-                                    SectionId::ControllerStick.key(),
-                                    "Stick response",
-                                    |ui| self.stick_live_panel(ui, &view, synced),
-                                );
-                            }
-                            hotspot
-                        })
-                        .inner;
-                    ui.add_space(8.0);
-                    let rows = ui
-                        .vertical(|ui| {
-                            ui.set_width(ui.available_width());
-                            section_card_keyed(
-                                ui,
-                                SectionId::ControllerPanel.key(),
-                                self.controller_tab.label(),
-                                |ui| self.controller_tabs_panel(ui, &live, &view),
-                            )
-                        })
-                        .inner;
-                    (hotspot, rows)
-                })
-                .inner;
-            if let Some(from) = hotspot
-                && self.controller_tab != ControllerTab::Diagnostics
-                && self.controller_tab != ControllerTab::Device
-            {
-                for to in rows {
-                    paint_binding_link(ui, from, to);
-                }
-            }
-        } else {
-            let hotspot =
-                section_card_keyed(ui, SectionId::ControllerStage.key(), "Controller", |ui| {
-                    self.controller_stage(ui, &live, &view)
+            ui.horizontal_top(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(stage_width);
+                    section_card_keyed(ui, SectionId::ControllerStage.key(), "Controller", |ui| {
+                        self.controller_stage(ui, &live, &view)
+                    });
+                    if self.controller_tab.is_analog() {
+                        section_card_keyed(
+                            ui,
+                            SectionId::ControllerStick.key(),
+                            "Stick response",
+                            |ui| self.stick_live_panel(ui, &view, synced),
+                        );
+                    }
                 });
+                ui.add_space(8.0);
+                ui.vertical(|ui| {
+                    ui.set_width(ui.available_width());
+                    section_card_keyed(
+                        ui,
+                        SectionId::ControllerPanel.key(),
+                        self.controller_tab.label(),
+                        |ui| self.controller_tabs_panel(ui, &live, &view),
+                    );
+                });
+            });
+        } else {
+            section_card_keyed(ui, SectionId::ControllerStage.key(), "Controller", |ui| {
+                self.controller_stage(ui, &live, &view)
+            });
             if self.controller_tab.is_analog() {
                 section_card_keyed(
                     ui,
@@ -137,38 +129,24 @@ impl StudioApp {
                 );
             }
             ui.add_space(4.0);
-            let rows = section_card_keyed(
+            section_card_keyed(
                 ui,
                 SectionId::ControllerPanel.key(),
                 self.controller_tab.label(),
                 |ui| self.controller_tabs_panel(ui, &live, &view),
             );
-            if let Some(from) = hotspot
-                && self.controller_tab != ControllerTab::Diagnostics
-                && self.controller_tab != ControllerTab::Device
-            {
-                for to in rows {
-                    paint_binding_link(ui, from, to);
-                }
-            }
         }
     }
 
     /// Persistent controller visualizer stage: device identity, template switch,
     /// interactive SVG artwork with live stick deflections and trigger meters,
     /// paddle strip, and immediate inspector/quick-mapper for selected controls.
-    fn controller_stage(
-        &mut self,
-        ui: &mut Ui,
-        live: &LiveState,
-        view: &GamepadLiveView,
-    ) -> Option<Rect> {
+    fn controller_stage(&mut self, ui: &mut Ui, live: &LiveState, view: &GamepadLiveView) {
         self.controller_stage_header(ui, live, view);
         ui.add_space(8.0);
-        let hotspot = self.controller_map_body(ui, view);
+        let _ = self.controller_map_body(ui, view);
         ui.add_space(6.0);
         self.controller_paddles_strip(ui, view);
-        hotspot
     }
 
     /// Header on the persistent controller stage: connection indicator, device name,
@@ -206,6 +184,7 @@ impl StudioApp {
                         self.switch_template(template);
                     }
                 }
+                ui.label(RichText::new("Layout").size(10.0).color(TEXT_MUTED));
             });
         });
         ui.add_space(2.0);
@@ -247,8 +226,8 @@ impl StudioApp {
         });
     }
 
-    /// Segmented tabs panel: tab bar organizing Bindings & Layers, Analog & Curves,
-    /// Live Diagnostics, and Device Hardware settings.
+    /// Segmented tabs panel: tab bar organizing Buttons, Analog & Curves, Live
+    /// Diagnostics, and Device Hardware settings.
     fn controller_tabs_panel(
         &mut self,
         ui: &mut Ui,
@@ -269,7 +248,7 @@ impl StudioApp {
 
         match self.controller_tab {
             ControllerTab::Bindings => {
-                rows = self.merged_bindings(ui);
+                self.buttons_page(ui, view);
             }
             ControllerTab::Analog => {
                 rows.extend(self.analog_tab(ui, view));
@@ -354,23 +333,18 @@ impl StudioApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ACTIONS;
+    use crate::bindings::ACTIONS;
     use crate::bindings::BUTTONS;
 
     #[test]
     fn controller_tab_navigation_and_quick_map_actions() {
         assert_eq!(ControllerTab::default(), ControllerTab::Bindings);
-        assert_eq!(ControllerTab::Bindings.label(), "Bindings & Layers");
+        assert_eq!(ControllerTab::Bindings.label(), "Buttons");
         assert_eq!(ControllerTab::Diagnostics.label(), "Diagnostics");
         assert_eq!(ControllerTab::Device.label(), "Device Settings");
         assert_eq!(
             ControllerTab::ALL.map(ControllerTab::label),
-            [
-                "Bindings & Layers",
-                "Analog",
-                "Diagnostics",
-                "Device Settings"
-            ]
+            ["Buttons", "Analog", "Diagnostics", "Device Settings"]
         );
         // Only the analog tab swaps the inspector for the live readout and
         // follows clicked sticks and triggers.
