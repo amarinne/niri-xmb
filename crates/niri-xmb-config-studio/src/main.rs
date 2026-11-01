@@ -33,7 +33,7 @@ use egui::{
 };
 use niri_xmb::preview::snapshot_from_json;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::env;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -185,7 +185,7 @@ use controller::{ControllerTab, Template};
 use live::{LiveState, spawn_live};
 use model::{
     Consumer, ConsumerSource, DirectionBind, Patch, compute_patch, default_niri_xmb, expand_home,
-    get_path, load_config, restart, seed_missing_template_siblings, validate_patch,
+    get_path, load_config, restart, seed_missing_template_siblings, set_json_path, validate_patch,
 };
 use preview::PreviewState;
 
@@ -327,8 +327,16 @@ struct StudioApp {
     validated_model: Value,
     validated_model_revision: u64,
     validated_path: String,
-    theme_style_keys: HashSet<String>,
-    theme_file_name: String,
+    /// The theme file the style fields write to when it sets the key.
+    theme_file: Option<model::ThemeFile>,
+    /// The config's own `[style]`, resolved without the theme reference.
+    config_base_style: Value,
+    /// Merged style shown for the current theme selection; the style patch
+    /// diffs against it so switching themes never looks like an edit.
+    theme_style: Value,
+    /// `theme` value `theme_style` was resolved for.
+    theme_style_key: String,
+    cached_theme_patch: Patch,
     /// Generation for UI-local state whose meaning depends on the loaded model.
     ui_epoch: u64,
 }
@@ -386,8 +394,11 @@ impl StudioApp {
             validated_model: Value::Null,
             validated_model_revision: u64::MAX,
             validated_path: String::new(),
-            theme_style_keys: HashSet::new(),
-            theme_file_name: String::new(),
+            theme_file: None,
+            config_base_style: Value::Null,
+            theme_style: Value::Null,
+            theme_style_key: String::new(),
+            cached_theme_patch: Patch::default(),
             ui_epoch: 0,
         };
         app.live_thread = Some(spawn_live(
@@ -448,6 +459,11 @@ impl StudioApp {
             self.field_errors.clear();
             self.validated_model = Value::Null;
             self.validated_path.clear();
+            self.theme_file = None;
+            self.config_base_style = Value::Null;
+            self.theme_style = Value::Null;
+            self.theme_style_key.clear();
+            self.cached_theme_patch = Patch::default();
             self.error = result["error"]
                 .as_str()
                 .unwrap_or("load failed")
@@ -476,6 +492,14 @@ impl StudioApp {
         self.candidate.clear();
         self.show_changes = false;
         self.checked_patch.clear();
+        let config_dir = self.config_dir();
+        self.config_base_style =
+            model::config_base_style(result["text"].as_str().unwrap_or(""), &config_dir)
+                .unwrap_or_else(|| model::template_model()["style"].clone());
+        self.theme_style = get_path(&self.model, "style")
+            .cloned()
+            .unwrap_or(Value::Null);
+        self.theme_style_key = model_theme(&self.model).unwrap_or_default();
         self.refresh_theme_info();
         self.show_changes = false;
         self.validated_model = Value::Null;
@@ -528,54 +552,66 @@ impl StudioApp {
             .map(|error| error.message.as_str())
     }
 
-    fn refresh_theme_info(&mut self) {
-        let theme = get_path(&self.model, "theme")
-            .and_then(Value::as_str)
-            .filter(|theme| !theme.trim().is_empty());
-        let Some(theme) = theme else {
-            self.theme_style_keys.clear();
-            self.theme_file_name.clear();
-            return;
-        };
-        let config_path = expand_home(&self.config_path);
-        let config_dir = config_path
+    fn config_dir(&self) -> PathBuf {
+        expand_home(&self.config_path)
             .parent()
-            .unwrap_or_else(|| std::path::Path::new("."));
-        match niri_xmb::config::Config::theme_style_keys(theme, config_dir) {
-            Ok((path, keys)) => {
-                self.theme_style_keys = keys.into_iter().collect();
-                self.theme_file_name = path
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .unwrap_or(theme)
-                    .to_string();
-            }
-            Err(_) => {
-                self.theme_style_keys.clear();
-                self.theme_file_name.clear();
-            }
-        }
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."))
     }
 
-    pub(crate) fn theme_override_note(&self, path: &str) -> Option<String> {
-        let key = path.strip_prefix(&["style", ""].join("."))?;
-        self.theme_style_keys.contains(key).then(|| {
-            format!(
-                "Set by theme {}; this value is ignored",
-                self.theme_file_name
-            )
-        })
+    /// Refresh the theme file being edited, and re-resolve the displayed style
+    /// when the theme reference changed outside the selector (undo, reload).
+    fn refresh_theme_info(&mut self) {
+        let config_dir = self.config_dir();
+        let theme = model_theme(&self.model);
+        self.theme_file = theme
+            .as_deref()
+            .and_then(|theme| model::ThemeFile::load(theme, &config_dir));
+        if theme.clone().unwrap_or_default() == self.theme_style_key {
+            return;
+        }
+        self.theme_style =
+            model::style_for_theme(&self.config_base_style, theme.as_deref(), &config_dir)
+                .unwrap_or_else(|_| self.config_base_style.clone());
+        self.theme_style_key = theme.unwrap_or_default();
+    }
+
+    /// Select a theme and show the values a reload would show. Pending edits
+    /// to keys no theme controls are kept; pending edits that belonged to the
+    /// old theme file are dropped with it.
+    pub(crate) fn change_theme(&mut self, next: Option<String>) {
+        let config_dir = self.config_dir();
+        let old_keys = self
+            .theme_file
+            .as_ref()
+            .map(|theme| theme.keys.clone())
+            .unwrap_or_default();
+        let base =
+            model::theme_switch_base(&self.config_base_style, &self.model["style"], &old_keys);
+        let shown = model::style_for_theme(&base, next.as_deref(), &config_dir).unwrap_or(base);
+        // The baseline stays the reloaded document without session edits, so
+        // preserved edits to keys no theme controls remain pending.
+        self.theme_style =
+            model::style_for_theme(&self.config_base_style, next.as_deref(), &config_dir)
+                .unwrap_or_else(|_| self.config_base_style.clone());
+        self.theme_style_key = next.clone().unwrap_or_default();
+        set_json_path(
+            &mut self.model,
+            "theme",
+            next.map_or(Value::Null, Value::String),
+        );
+        set_json_path(&mut self.model, "style", shown);
+        self.theme_file = if self.theme_style_key.is_empty() {
+            None
+        } else {
+            model::ThemeFile::load(&self.theme_style_key, &config_dir)
+        };
+        self.invalidate_validation_cache();
     }
 
     fn show_field_error(&self, ui: &mut Ui, path: &str) {
         if let Some(message) = self.field_error(path) {
             ui.label(RichText::new(message).size(10.0).color(ERROR));
-        }
-    }
-
-    pub(crate) fn show_theme_override(&self, ui: &mut Ui, path: &str) {
-        if let Some(note) = self.theme_override_note(path) {
-            ui.label(RichText::new(note).size(10.0).color(TEXT_MUTED));
         }
     }
 
@@ -687,12 +723,54 @@ impl StudioApp {
         }
     }
 
+    /// Config-file edits: style keys the selected theme sets are moved to the
+    /// theme patch, so they are written where the daemon actually reads them.
     fn patch(&mut self) -> &Patch {
         if revision_cache_stale(self.cached_patch_revision, self.model_revision) {
-            self.cached_patch = compute_patch(&self.loaded, &self.model);
+            let (config, theme) = model::document_patches(
+                &self.loaded,
+                &self.theme_style,
+                &self.model,
+                self.theme_file.as_ref(),
+            );
+            self.cached_patch = config;
+            self.cached_theme_patch = theme;
             self.cached_patch_revision = self.model_revision;
         }
         &self.cached_patch
+    }
+
+    fn theme_patch(&mut self) -> &Patch {
+        let _ = self.patch();
+        &self.cached_theme_patch
+    }
+
+    /// The value the theme file held for the pending theme edits, so the
+    /// Changes list can show each change's old value.
+    fn theme_baseline(&self) -> Value {
+        json!({"style": self.theme_style})
+    }
+
+    /// Save payload: the config patch plus, when style edits belong to the
+    /// selected theme, the theme file's path, hash and patch.
+    fn save_payload(&mut self) -> Value {
+        let config_patch = self.patch().to_json();
+        let theme_patch = self.theme_patch().clone();
+        let mut payload = json!({
+            "path": self.config_path,
+            "sha256": self.sha256,
+            "patch": config_patch
+        });
+        if let Some(theme) = &self.theme_file
+            && !theme_patch.is_empty()
+        {
+            payload["theme"] = json!({
+                "path": theme.path.display().to_string(),
+                "sha256": theme.sha256,
+                "patch": theme_patch.to_json()
+            });
+        }
+        payload
     }
 
     fn validate(&mut self) {
@@ -709,21 +787,13 @@ impl StudioApp {
             self.error = error;
             return;
         }
-        if self.patch().is_empty() {
+        if self.patch().is_empty() && self.theme_patch().is_empty() {
             self.error.clear();
             self.candidate.clear();
             return;
         }
-        let patch = self.patch().to_json();
-        let result = validate_patch(
-            &self.niri_xmb,
-            &json!({
-                "path": self.config_path,
-                "sha256": self.sha256,
-                "patch": patch
-            }),
-            false,
-        );
+        let payload = self.save_payload();
+        let result = validate_patch(&self.niri_xmb, &payload, false);
         if result["ok"] == true {
             self.error.clear();
             self.candidate = result["candidate"].as_str().unwrap_or("").to_string();
@@ -750,15 +820,10 @@ impl StudioApp {
         if self.save_in_flight {
             return;
         }
-        if self.patch().is_empty() {
+        if self.patch().is_empty() && self.theme_patch().is_empty() {
             return;
         }
-        let patch = self.patch().to_json();
-        let payload = json!({
-            "path": self.config_path,
-            "sha256": self.sha256,
-            "patch": patch
-        });
+        let payload = self.save_payload();
         let niri_xmb = self.niri_xmb.clone();
         let model = self.model.clone();
         let tx = self.save_tx.clone();
@@ -799,6 +864,13 @@ impl StudioApp {
         if let Some(candidate) = result.result["candidate"].as_str() {
             self.candidate = candidate.to_string();
         }
+        // The theme file was written, fully or before a config failure;
+        // re-read it so a retry compares against the new content.
+        if result.result.get("theme").is_some() {
+            let config_dir = self.config_dir();
+            self.theme_file = model_theme(&self.model)
+                .and_then(|theme| model::ThemeFile::load(&theme, &config_dir));
+        }
         if saved {
             self.sha256 = result.result["sha256"]
                 .as_str()
@@ -812,6 +884,17 @@ impl StudioApp {
                 self.last_edit_at = None;
                 self.show_changes = false;
                 self.checked_patch.clear();
+                self.theme_style = get_path(&self.model, "style")
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                self.theme_style_key = model_theme(&self.model).unwrap_or_default();
+                let config_dir = self.config_dir();
+                if let Some(base) = result.result["candidate"]
+                    .as_str()
+                    .and_then(|candidate| model::config_base_style(candidate, &config_dir))
+                {
+                    self.config_base_style = base;
+                }
             }
         }
         if result.result["ok"] != true {
@@ -922,6 +1005,14 @@ fn change_row(ui: &mut Ui, row: &changes::ChangeRow) {
 
 fn on_off(value: Option<bool>) -> &'static str {
     if value.unwrap_or(false) { "on" } else { "off" }
+}
+
+/// The selected theme reference, or `None` when the field is empty.
+fn model_theme(model: &Value) -> Option<String> {
+    get_path(model, "theme")
+        .and_then(Value::as_str)
+        .filter(|theme| !theme.trim().is_empty())
+        .map(str::to_string)
 }
 
 impl eframe::App for StudioApp {
