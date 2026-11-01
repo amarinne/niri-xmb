@@ -837,6 +837,11 @@ pub static CATALOG: &[Entry] = &[
         "Trigger response graph: pull on the horizontal axis, shaped output on the vertical. Double-click to add a point, drag to move, right-click to delete."
     ),
     e!(
+        "ui.card.stick_response",
+        "Stick response",
+        "Pointer and scroll stick response: live deflection, deadzone, and curve, with the trigger-modulated pointer and scroll rates above."
+    ),
+    e!(
         "ui.card.panel",
         "Panel",
         "Popup size, position, and which outputs it covers."

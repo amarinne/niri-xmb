@@ -1,8 +1,10 @@
 //! Theme and colors page body plus theme file discovery and creation.
 
 use crate::model::{expand_home, get_path, set_json_path};
-use crate::widgets::{NumericSpec, Unit, field_row_path, input_width, section_card};
-use crate::{StudioApp, TEXT_MUTED, tt, two_columns};
+use crate::widgets::{
+    NumericSpec, SectionId, Unit, field_row_path, input_width, responsive_table, section_card_keyed,
+};
+use crate::{StudioApp, TEXT_MUTED, tt};
 use eframe::egui;
 use egui::{ComboBox, RichText, Ui};
 use niri_xmb::config::{Config, STYLE_FONT_SIZE_MAX, STYLE_ICON_SIZE_MAX, STYLE_LENGTH_MAX};
@@ -157,10 +159,10 @@ const URGENT_BADGE_NUMBERS: &[(&str, &str, NumericSpec<f64>)] = &[(
 
 impl StudioApp {
     pub(super) fn style_fields(&mut self, ui: &mut Ui) {
-        section_card(ui, "Theme", |ui| {
+        section_card_keyed(ui, SectionId::PopupTheme.key(), "Theme", |ui| {
             self.theme_selector(ui);
         });
-        section_card(ui, "Panel", |ui| {
+        section_card_keyed(ui, SectionId::PopupStylePanel.key(), "Panel", |ui| {
             self.background_mode_field(ui);
             self.color_field(ui, "style.background", "Background");
             let mode = get_path(&self.model, "style.background_mode")
@@ -181,7 +183,7 @@ impl StudioApp {
                 );
             }
         });
-        section_card(ui, "Items / Selection", |ui| {
+        section_card_keyed(ui, SectionId::PopupItems.key(), "Items / Selection", |ui| {
             self.style_colors(ui, ITEM_COLORS);
             self.style_numbers(ui, ITEM_NUMBERS);
             self.style_u64s(ui, ITEM_SIZES);
@@ -194,14 +196,14 @@ impl StudioApp {
             self.bool_field(ui, "style.icon_outline", "Icon outline");
             self.show_theme_override(ui, "style.icon_outline");
         });
-        section_card(ui, "Text", |ui| {
+        section_card_keyed(ui, SectionId::PopupText.key(), "Text", |ui| {
             self.style_colors(ui, TEXT_COLORS);
             self.style_numbers(ui, TEXT_NUMBERS);
         });
-        section_card(ui, "Layout / Spacing", |ui| {
+        section_card_keyed(ui, SectionId::PopupLayout.key(), "Layout / Spacing", |ui| {
             self.style_numbers(ui, LAYOUT_NUMBERS);
         });
-        section_card(ui, "Urgent", |ui| {
+        section_card_keyed(ui, SectionId::PopupUrgent.key(), "Urgent", |ui| {
             self.style_colors(ui, URGENT_COLORS);
             self.segmented_field(
                 ui,
@@ -219,25 +221,20 @@ impl StudioApp {
     }
 
     fn style_colors(&mut self, ui: &mut Ui, fields: &[(&str, &str)]) {
-        // Keep colour rows compact while allowing them to collapse to one
-        // column when labels and swatches would not fit side by side.
-        let wide = ui.available_width() >= 720.0;
-        two_columns(ui, wide, fields, |ui, &(path, label)| {
-            self.color_field(ui, path, label)
+        responsive_table(self, ui, 3, fields, |app, ui, &(path, label)| {
+            app.color_field(ui, path, label)
         });
     }
 
     fn style_numbers(&mut self, ui: &mut Ui, fields: &[(&str, &str, NumericSpec<f64>)]) {
-        let wide = ui.available_width() >= 480.0;
-        two_columns(ui, wide, fields, |ui, &(path, label, spec)| {
-            self.f32_field(ui, path, label, spec);
+        responsive_table(self, ui, 3, fields, |app, ui, &(path, label, spec)| {
+            app.f32_field(ui, path, label, spec);
         });
     }
 
     fn style_u64s(&mut self, ui: &mut Ui, fields: &[(&str, &str, NumericSpec<u64>)]) {
-        let wide = ui.available_width() >= 480.0;
-        two_columns(ui, wide, fields, |ui, &(path, label, spec)| {
-            self.u64_field(ui, path, label, spec);
+        responsive_table(self, ui, 3, fields, |app, ui, &(path, label, spec)| {
+            app.u64_field(ui, path, label, spec);
         });
     }
 

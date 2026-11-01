@@ -742,6 +742,10 @@
       "description": "Stick or D-pad scrolling in navi mode, with its own deadzone, curve, speed, and trigger speed range.",
       "label": "Scroll Wheel"
     },
+    "ui.card.stick_response": {
+      "description": "Pointer and scroll stick response: live deflection, deadzone, and curve, with the trigger-modulated pointer and scroll rates above.",
+      "label": "Stick response"
+    },
     "ui.card.theme": {
       "description": "External theme file merged over the built-in style.",
       "label": "Theme"

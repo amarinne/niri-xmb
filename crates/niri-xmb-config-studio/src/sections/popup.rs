@@ -1,6 +1,6 @@
 //! Panel, placements, behavior, peek and animation page bodies.
 
-use crate::widgets::{NumericSpec, Unit, section_card};
+use crate::widgets::{NumericSpec, SectionId, Unit, responsive_group_columns, section_card_keyed};
 use crate::{
     ANIMATION_SLIDER_MAX_MS, ANIMATION_SLIDER_MIN_MS, ANIMATION_SLIDER_STEP_MS, PopupTab,
     StudioApp, TEXT_DIM, TEXT_MUTED, TIMING_SLIDER_MAX_MS, TIMING_SLIDER_MIN_MS,
@@ -12,19 +12,11 @@ use niri_xmb::config::{ConfigLengthKind, MAX_DURATION_MS, MAX_LOGICAL_DIMENSION_
 
 impl StudioApp {
     fn behavior_fields(&mut self, ui: &mut Ui) {
-        if ui.available_width() >= 900.0 {
-            ui.columns(3, |cols| {
-                self.behavior_input(&mut cols[0]);
-                self.behavior_close(&mut cols[1]);
-                self.behavior_drop(&mut cols[2]);
-            });
-        } else {
-            self.behavior_input(ui);
-            ui.add_space(8.0);
-            self.behavior_close(ui);
-            ui.add_space(8.0);
-            self.behavior_drop(ui);
-        }
+        responsive_group_columns(self, ui, 3, 3, |app, ui, group| match group {
+            0 => app.behavior_input(ui),
+            1 => app.behavior_close(ui),
+            _ => app.behavior_drop(ui),
+        });
     }
 
     fn behavior_input(&mut self, ui: &mut Ui) {
@@ -123,14 +115,24 @@ impl StudioApp {
     }
 
     fn panel_placements_fields(&mut self, ui: &mut Ui) {
-        section_card(ui, "Panel", |ui| self.popup_panel_fields(ui));
-        section_card(ui, "Placements", |ui| self.placements_ui(ui));
+        section_card_keyed(ui, SectionId::PopupPanel.key(), "Panel", |ui| {
+            self.popup_panel_fields(ui)
+        });
+        section_card_keyed(ui, SectionId::PopupPlacements.key(), "Placements", |ui| {
+            self.placements_ui(ui)
+        });
     }
 
     fn behavior_peek_animation_fields(&mut self, ui: &mut Ui) {
-        section_card(ui, "Behavior", |ui| self.behavior_fields(ui));
-        section_card(ui, "Peek", |ui| self.popup_peek_fields(ui));
-        section_card(ui, "Animation", |ui| self.popup_animation_fields(ui));
+        section_card_keyed(ui, SectionId::PopupBehavior.key(), "Behavior", |ui| {
+            self.behavior_fields(ui)
+        });
+        section_card_keyed(ui, SectionId::PopupPeek.key(), "Peek", |ui| {
+            self.popup_peek_fields(ui)
+        });
+        section_card_keyed(ui, SectionId::PopupAnimation.key(), "Animation", |ui| {
+            self.popup_animation_fields(ui)
+        });
     }
 
     fn popup_panel_fields(&mut self, ui: &mut Ui) {
@@ -138,22 +140,17 @@ impl StudioApp {
         let combined = self.model["popup"]["outputs"]
             .as_str()
             .is_some_and(|outputs| outputs == "combined");
-        let wide = ui.available_width() >= 480.0;
-        if wide {
-            ui.columns(2, |cols| {
-                mini_heading(&mut cols[0], "Panel surface");
-                self.panel_surface(&mut cols[0]);
-                self.panel_timing(&mut cols[0]);
-                mini_heading(&mut cols[1], "Placement and canvas");
-                self.panel_placement(&mut cols[1], combined);
-                self.panel_labels(&mut cols[1]);
-            });
-        } else {
-            self.panel_surface(ui);
-            self.panel_placement(ui, combined);
-            self.panel_timing(ui);
-            self.panel_labels(ui);
-        }
+        responsive_group_columns(self, ui, 2, 2, |app, ui, group| {
+            if group == 0 {
+                mini_heading(ui, "Panel surface");
+                app.panel_surface(ui);
+                app.panel_timing(ui);
+            } else {
+                mini_heading(ui, "Placement and canvas");
+                app.panel_placement(ui, combined);
+                app.panel_labels(ui);
+            }
+        });
     }
 
     fn panel_surface(&mut self, ui: &mut Ui) {
@@ -232,16 +229,13 @@ impl StudioApp {
     }
 
     fn popup_peek_fields(&mut self, ui: &mut Ui) {
-        let wide = ui.available_width() >= 480.0;
-        if wide {
-            ui.columns(2, |cols| {
-                self.peek_linger(&mut cols[0]);
-                self.peek_grace(&mut cols[1]);
-            });
-        } else {
-            self.peek_linger(ui);
-            self.peek_grace(ui);
-        }
+        responsive_group_columns(self, ui, 2, 2, |app, ui, group| {
+            if group == 0 {
+                app.peek_linger(ui);
+            } else {
+                app.peek_grace(ui);
+            }
+        });
     }
 
     fn peek_linger(&mut self, ui: &mut Ui) {
@@ -282,16 +276,13 @@ impl StudioApp {
     }
 
     fn popup_animation_fields(&mut self, ui: &mut Ui) {
-        let wide = ui.available_width() >= 480.0;
-        if wide {
-            ui.columns(2, |cols| {
-                self.animation_transition(&mut cols[0]);
-                self.animation_scroll(&mut cols[1]);
-            });
-        } else {
-            self.animation_transition(ui);
-            self.animation_scroll(ui);
-        }
+        responsive_group_columns(self, ui, 2, 2, |app, ui, group| {
+            if group == 0 {
+                app.animation_transition(ui);
+            } else {
+                app.animation_scroll(ui);
+            }
+        });
     }
 
     fn animation_transition(&mut self, ui: &mut Ui) {
@@ -375,26 +366,18 @@ impl StudioApp {
             });
             ui.add_space(4.0);
             let base = format!("popup.placements.{index}");
-            let wide = ui.available_width() >= 480.0;
-            if wide {
-                ui.columns(2, |cols| {
-                    self.placement_position(&mut cols[0], &base);
-                    self.length_field(
-                        &mut cols[1],
+            responsive_group_columns(self, ui, 2, 2, |app, ui, group| {
+                if group == 0 {
+                    app.placement_position(ui, &base);
+                } else {
+                    app.length_field(
+                        ui,
                         &format!("{base}.margin"),
                         ConfigLengthKind::Margin,
                         "Margin",
                     );
-                });
-            } else {
-                self.placement_position(ui, &base);
-                self.length_field(
-                    ui,
-                    &format!("{base}.margin"),
-                    ConfigLengthKind::Margin,
-                    "Margin",
-                );
-            }
+                }
+            });
         }
         if let Some(index) = remove
             && let Some(items) = self.model["popup"]["placements"].as_array_mut()

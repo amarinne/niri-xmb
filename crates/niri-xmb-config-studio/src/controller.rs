@@ -12,9 +12,9 @@ pub(crate) use hotspots::Template;
 use self::hotspots::{is_left_stick, is_right_stick, stick_control_for_template};
 use crate::bindings::paint_binding_link;
 use crate::live::{GamepadLiveView, LiveState};
+use crate::widgets::{SectionId, section_card_keyed};
 use crate::{
-    ACCENT, BORDER, ERROR, FIELD_BG, OK, StudioApp, TEXT_DIM, TEXT_MUTED, WARN, card,
-    draw_cursor_icon,
+    ACCENT, BORDER, ERROR, FIELD_BG, OK, StudioApp, TEXT_DIM, TEXT_MUTED, WARN, draw_cursor_icon,
 };
 use eframe::egui;
 use egui::{
@@ -28,15 +28,6 @@ pub(crate) enum ControllerTab {
     Analog,
     Diagnostics,
     Device,
-}
-
-/// Which response the Analog tab edits below the consumer cards: the stick
-/// curves, or the brake and gas pedals that scale them.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub(crate) enum AnalogView {
-    #[default]
-    Stick,
-    Acceleration,
 }
 
 impl ControllerTab {
@@ -74,17 +65,6 @@ impl ControllerTab {
 }
 
 impl StudioApp {
-    pub(super) fn follow_selected_analog_view(&mut self) {
-        if !self.controller_tab.is_analog() {
-            return;
-        }
-        if matches!(self.selected, "LT" | "RT" | "L2" | "R2") {
-            self.analog_view = AnalogView::Acceleration;
-        } else if is_left_stick(self.selected) || is_right_stick(self.selected) {
-            self.analog_view = AnalogView::Stick;
-        }
-    }
-
     pub(super) fn controller_section(&mut self, ui: &mut Ui) {
         self.section_header(ui);
 
@@ -94,45 +74,47 @@ impl StudioApp {
             .map(|live| live.clone())
             .unwrap_or_default();
         let view = GamepadLiveView::from_status(&live.status);
-
-        let selected_before = self.selected;
+        let synced = self.analog_sync_state(ui);
         let width = ui.available_width();
-        if width >= 960.0 {
-            let stage_width = (width * 0.44).clamp(420.0, 560.0);
-            let mut hotspot = None;
-            let mut rows = Vec::new();
-            // Both cards stretch to the taller column, measured on the previous
-            // frame, so the page ends on one line.
-            let height_id = ui.id().with("controller-columns-height");
-            let target: f32 = ui.data(|data| data.get_temp(height_id)).unwrap_or(0.0);
-            let mut tallest = 0.0_f32;
-            ui.horizontal_top(|ui| {
-                ui.vertical(|ui| {
-                    ui.set_width(stage_width);
-                    card(ui, |ui| {
-                        // Set before the content: the minimum is measured from the cursor.
-                        ui.set_min_height(target);
-                        let top = ui.cursor().min.y;
-                        hotspot = self.controller_stage(ui, &live, &view);
-                        tallest = tallest.max(ui.cursor().min.y - top);
-                    });
-                });
-                ui.add_space(8.0);
-                ui.vertical(|ui| {
-                    ui.set_width(ui.available_width());
-                    card(ui, |ui| {
-                        // Set before the content: the minimum is measured from the cursor.
-                        ui.set_min_height(target);
-                        let top = ui.cursor().min.y;
-                        rows = self.controller_tabs_panel(ui, &live, &view);
-                        tallest = tallest.max(ui.cursor().min.y - top);
-                    });
-                });
-            });
-            if tallest != target {
-                ui.data_mut(|data| data.insert_temp(height_id, tallest));
-                ui.ctx().request_repaint();
-            }
+        if width >= 1080.0 {
+            let stage_width = (width * 0.5).clamp(420.0, 580.0);
+            let (hotspot, rows) = ui
+                .horizontal_top(|ui| {
+                    let hotspot = ui
+                        .vertical(|ui| {
+                            ui.set_width(stage_width);
+                            let hotspot = section_card_keyed(
+                                ui,
+                                SectionId::ControllerStage.key(),
+                                "Controller",
+                                |ui| self.controller_stage(ui, &live, &view),
+                            );
+                            if self.controller_tab.is_analog() {
+                                section_card_keyed(
+                                    ui,
+                                    SectionId::ControllerStick.key(),
+                                    "Stick response",
+                                    |ui| self.stick_live_panel(ui, &view, synced),
+                                );
+                            }
+                            hotspot
+                        })
+                        .inner;
+                    ui.add_space(8.0);
+                    let rows = ui
+                        .vertical(|ui| {
+                            ui.set_width(ui.available_width());
+                            section_card_keyed(
+                                ui,
+                                SectionId::ControllerPanel.key(),
+                                self.controller_tab.label(),
+                                |ui| self.controller_tabs_panel(ui, &live, &view),
+                            )
+                        })
+                        .inner;
+                    (hotspot, rows)
+                })
+                .inner;
             if let Some(from) = hotspot
                 && self.controller_tab != ControllerTab::Diagnostics
                 && self.controller_tab != ControllerTab::Device
@@ -142,15 +124,25 @@ impl StudioApp {
                 }
             }
         } else {
-            let mut hotspot = None;
-            let mut rows = Vec::new();
-            card(ui, |ui| {
-                hotspot = self.controller_stage(ui, &live, &view);
-            });
+            let hotspot =
+                section_card_keyed(ui, SectionId::ControllerStage.key(), "Controller", |ui| {
+                    self.controller_stage(ui, &live, &view)
+                });
+            if self.controller_tab.is_analog() {
+                section_card_keyed(
+                    ui,
+                    SectionId::ControllerStick.key(),
+                    "Stick response",
+                    |ui| self.stick_live_panel(ui, &view, synced),
+                );
+            }
             ui.add_space(4.0);
-            card(ui, |ui| {
-                rows = self.controller_tabs_panel(ui, &live, &view);
-            });
+            let rows = section_card_keyed(
+                ui,
+                SectionId::ControllerPanel.key(),
+                self.controller_tab.label(),
+                |ui| self.controller_tabs_panel(ui, &live, &view),
+            );
             if let Some(from) = hotspot
                 && self.controller_tab != ControllerTab::Diagnostics
                 && self.controller_tab != ControllerTab::Device
@@ -158,13 +150,6 @@ impl StudioApp {
                 for to in rows {
                     paint_binding_link(ui, from, to);
                 }
-            }
-        }
-        if self.selected != selected_before && self.controller_tab.is_analog() {
-            if matches!(self.selected, "LT" | "RT" | "L2" | "R2") {
-                self.analog_view = AnalogView::Acceleration;
-            } else if is_left_stick(self.selected) || is_right_stick(self.selected) {
-                self.analog_view = AnalogView::Stick;
             }
         }
     }
@@ -183,13 +168,6 @@ impl StudioApp {
         let hotspot = self.controller_map_body(ui, view);
         ui.add_space(6.0);
         self.controller_paddles_strip(ui, view);
-        // Bindings needs no inspector here: the link points at the rows.
-        if self.controller_tab.is_analog() {
-            ui.add_space(8.0);
-            ui.separator();
-            ui.add_space(6.0);
-            self.speed_meter(ui, view);
-        }
         hotspot
     }
 
@@ -316,7 +294,6 @@ impl StudioApp {
 
     fn select_stick(&mut self, stick: &str) {
         self.select_control(stick_control_for_template(self.template, stick));
-        self.follow_selected_analog_view();
     }
 
     fn controller_tab_button(&mut self, ui: &mut Ui, tab: ControllerTab) {
