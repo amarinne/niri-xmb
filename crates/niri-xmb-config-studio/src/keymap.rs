@@ -6,7 +6,7 @@
 //! earlier one with the same key. Two identical keys in one `binds` block are
 //! an error that stops Niri from loading the config, so they are flagged.
 //!
-//! The keyboard geometry is a compact ANSI layout modeled on NiriMod's
+//! The keyboard geometry is a full-size ANSI layout modeled on NiriMod's
 //! keyboard visualizer (MIT). The bind parser and merge rules are derived from
 //! Niri's own `niri-config` implementation (GPL-3.0, same as this crate).
 
@@ -307,8 +307,12 @@ fn canonical_modifier(modifier: &str) -> String {
 
 /// Resolve a keysym to the key cap that draws it, when there is one.
 pub fn layout_id(trigger: &str) -> Option<&'static str> {
+    let trigger = trigger.to_ascii_lowercase();
+    let trigger = trigger.as_str();
     let id = match trigger {
-        "return" | "enter" | "kp_enter" => "return",
+        "return" | "enter" => "return",
+        // The numeric keypad has its own Enter, so a bind lights that cap.
+        "kp_enter" => "kpenter",
         "escape" | "esc" => "escape",
         "backspace" => "backspace",
         "tab" => "tab",
@@ -328,15 +332,42 @@ pub fn layout_id(trigger: &str) -> Option<&'static str> {
         "down" => "down",
         "left" => "left",
         "right" => "right",
-        "print" | "sysrq" => "print",
+        "home" => "home",
+        "end" => "end",
+        "page_up" | "pageup" | "prior" => "pageup",
+        "page_down" | "pagedown" | "next" => "pagedown",
+        "print" | "print_screen" | "sysrq" | "sys_req" => "print",
+        "scroll_lock" | "scrolllock" => "scrolllock",
+        "pause" | "break" => "pause",
         "delete" | "del" => "delete",
         "insert" | "ins" => "insert",
+        "num_lock" | "numlock" => "numlock",
+        // Numpad keysyms. The KP_* aliases are the same physical keys with
+        // Num Lock off, so they light the numpad cap that owns that keycode.
+        "kp_0" | "kp_insert" | "kp_space" => "kp0",
+        "kp_1" | "kp_end" => "kp1",
+        "kp_2" | "kp_down" => "kp2",
+        "kp_3" | "kp_page_down" => "kp3",
+        "kp_4" | "kp_left" => "kp4",
+        "kp_5" | "kp_begin" => "kp5",
+        "kp_6" | "kp_right" => "kp6",
+        "kp_7" | "kp_home" => "kp7",
+        "kp_8" | "kp_up" => "kp8",
+        "kp_9" | "kp_page_up" => "kp9",
+        "kp_decimal" | "kp_delete" | "kp_separator" => "kpdecimal",
+        "kp_add" => "kpplus",
+        "kp_subtract" => "kpminus",
+        "kp_multiply" => "kpmultiply",
+        "kp_divide" => "kpdivide",
         "shift_l" => "shiftleft",
         "shift_r" => "shiftright",
         "control_l" => "ctrlleft",
+        "control_r" => "ctrlright",
         "alt_l" => "altleft",
         "alt_r" => "altright",
         "super_l" => "superleft",
+        "super_r" => "superright",
+        "menu" | "application" => "menu",
         "caps_lock" => "capslock",
         "f1" => "f1",
         "f2" => "f2",
@@ -373,29 +404,33 @@ pub fn layout_id(trigger: &str) -> Option<&'static str> {
     Some(id)
 }
 
-/// Compact ANSI layout: rows of `(key id, width in units)`. An empty id is a gap.
+/// Full-size ANSI layout: rows of `(key id, width in quarter units)`.
+/// An empty id is a gap. Every row spans 90 quarter units (22.5 keys), which
+/// keeps the navigation cluster and numeric keypad on their own columns.
 pub const ANSI_ROWS: &[&[(&str, u8)]] = &[
     &[
         ("escape", 4),
+        ("", 4),
+        ("f1", 4),
+        ("f2", 4),
+        ("f3", 4),
+        ("f4", 4),
         ("", 2),
-        ("f1", 3),
-        ("f2", 3),
-        ("f3", 3),
-        ("f4", 3),
+        ("f5", 4),
+        ("f6", 4),
+        ("f7", 4),
+        ("f8", 4),
         ("", 2),
-        ("f5", 3),
-        ("f6", 3),
-        ("f7", 3),
-        ("f8", 3),
-        ("", 2),
-        ("f9", 3),
-        ("f10", 3),
-        ("f11", 3),
-        ("f12", 3),
-        ("", 2),
+        ("f9", 4),
+        ("f10", 4),
+        ("f11", 4),
+        ("f12", 4),
+        ("", 1),
         ("print", 4),
-        ("insert", 4),
-        ("delete", 4),
+        ("scrolllock", 4),
+        ("pause", 4),
+        ("", 1),
+        ("", 16),
     ],
     &[
         ("grave", 4),
@@ -412,6 +447,15 @@ pub const ANSI_ROWS: &[&[(&str, u8)]] = &[
         ("minus", 4),
         ("equal", 4),
         ("backspace", 8),
+        ("", 1),
+        ("insert", 4),
+        ("home", 4),
+        ("pageup", 4),
+        ("", 1),
+        ("numlock", 4),
+        ("kpdivide", 4),
+        ("kpmultiply", 4),
+        ("kpminus", 4),
     ],
     &[
         ("tab", 6),
@@ -428,6 +472,15 @@ pub const ANSI_ROWS: &[&[(&str, u8)]] = &[
         ("bracketleft", 4),
         ("bracketright", 4),
         ("backslash", 6),
+        ("", 1),
+        ("delete", 4),
+        ("end", 4),
+        ("pagedown", 4),
+        ("", 1),
+        ("kp7", 4),
+        ("kp8", 4),
+        ("kp9", 4),
+        ("kpplus", 4),
     ],
     &[
         ("capslock", 7),
@@ -443,9 +496,16 @@ pub const ANSI_ROWS: &[&[(&str, u8)]] = &[
         ("semicolon", 4),
         ("quote", 4),
         ("return", 9),
+        ("", 1),
+        ("", 12),
+        ("", 1),
+        ("kp4", 4),
+        ("kp5", 4),
+        ("kp6", 4),
+        ("", 4),
     ],
     &[
-        ("shiftleft", 7),
+        ("shiftleft", 9),
         ("z", 4),
         ("x", 4),
         ("c", 4),
@@ -456,21 +516,39 @@ pub const ANSI_ROWS: &[&[(&str, u8)]] = &[
         ("comma", 4),
         ("period", 4),
         ("slash", 4),
-        ("shiftright", 5),
+        ("shiftright", 11),
+        ("", 1),
+        ("", 4),
         ("up", 4),
         ("", 4),
+        ("", 1),
+        ("kp1", 4),
+        ("kp2", 4),
+        ("kp3", 4),
+        ("kpenter", 4),
     ],
     &[
-        ("ctrlleft", 6),
-        ("superleft", 6),
-        ("altleft", 6),
-        ("space", 24),
-        ("altright", 6),
+        ("ctrlleft", 5),
+        ("superleft", 5),
+        ("altleft", 5),
+        ("space", 25),
+        ("altright", 5),
+        ("superright", 5),
+        ("menu", 5),
+        ("ctrlright", 5),
+        ("", 1),
         ("left", 4),
         ("down", 4),
         ("right", 4),
+        ("", 1),
+        ("kp0", 8),
+        ("kpdecimal", 4),
+        ("", 4),
     ],
 ];
+
+/// Keys that span two rows: the numeric keypad `+` and `Enter`.
+pub const TALL_KEYS: &[(&str, u8)] = &[("kpplus", 2), ("kpenter", 2)];
 
 pub fn key_label(id: &str) -> String {
     let label = match id {
@@ -485,12 +563,36 @@ pub fn key_label(id: &str) -> String {
         "altleft" | "altright" => "Alt",
         "space" => "",
         "print" => "PrtSc",
+        "scrolllock" => "ScrLk",
+        "pause" => "Pause",
         "insert" => "Ins",
+        "home" => "Home",
+        "pageup" => "PgUp",
         "delete" => "Del",
+        "end" => "End",
+        "pagedown" => "PgDn",
         "up" => "Up",
         "down" => "Down",
         "left" => "Left",
         "right" => "Right",
+        "numlock" => "Num",
+        "menu" => "Menu",
+        "kp0" => "0",
+        "kp1" => "1",
+        "kp2" => "2",
+        "kp3" => "3",
+        "kp4" => "4",
+        "kp5" => "5",
+        "kp6" => "6",
+        "kp7" => "7",
+        "kp8" => "8",
+        "kp9" => "9",
+        "kpdecimal" => ".",
+        "kpdivide" => "/",
+        "kpmultiply" => "*",
+        "kpminus" => "-",
+        "kpplus" => "+",
+        "kpenter" => "Enter",
         "grave" => "`",
         "minus" => "-",
         "equal" => "=",
@@ -530,12 +632,22 @@ pub fn trigger_label(trigger: &str) -> String {
         "wheelscrolldown" => "Wheel Down".into(),
         "touchpadscrollup" => "Touchpad Up".into(),
         "touchpadscrolldown" => "Touchpad Down".into(),
-        "page_up" | "pageup" => "Page Up".into(),
-        "page_down" | "pagedown" => "Page Down".into(),
+        "page_up" | "pageup" | "prior" => "Page Up".into(),
+        "page_down" | "pagedown" | "next" => "Page Down".into(),
         "home" => "Home".into(),
         "end" => "End".into(),
         "space" => "Space".into(),
-        "return" | "enter" | "kp_enter" => "Enter".into(),
+        "return" | "enter" => "Enter".into(),
+        "kp_enter" => "KP Enter".into(),
+        "num_lock" | "numlock" => "Num Lock".into(),
+        "scroll_lock" | "scrolllock" => "Scroll Lock".into(),
+        "pause" | "break" => "Pause".into(),
+        "kp_add" => "KP +".into(),
+        "kp_subtract" => "KP -".into(),
+        "kp_multiply" => "KP *".into(),
+        "kp_divide" => "KP /".into(),
+        "kp_decimal" | "kp_delete" | "kp_separator" => "KP .".into(),
+        "kp_insert" | "kp_space" => "KP 0".into(),
         "escape" | "esc" => "Esc".into(),
         "tab" => "Tab".into(),
         "backspace" => "Backspace".into(),
@@ -556,7 +668,7 @@ pub fn trigger_label(trigger: &str) -> String {
         "down" => "Down".into(),
         "left" => "Left".into(),
         "right" => "Right".into(),
-        "print" | "sysrq" => "PrtSc".into(),
+        "print" | "print_screen" | "sysrq" | "sys_req" => "PrtSc".into(),
         "f1" | "f2" | "f3" | "f4" | "f5" | "f6" | "f7" | "f8" | "f9" | "f10" | "f11" | "f12" => {
             trigger.to_ascii_uppercase()
         }
@@ -568,7 +680,9 @@ pub fn trigger_label(trigger: &str) -> String {
         "super_r" => "Super".into(),
         "alt_l" => "Alt".into(),
         "alt_r" => "Alt".into(),
+        "menu" | "application" => "Menu".into(),
         "caps_lock" => "Caps".into(),
+        other if other.starts_with("kp_") => other.to_ascii_uppercase().replace('_', " "),
         other if other.len() == 1 => other.to_ascii_uppercase(),
         other => other.into(),
     }
@@ -729,6 +843,137 @@ binds {
         assert_eq!(layout_id("a"), Some("a"));
         assert_eq!(layout_id("xf86audiomute"), None);
         assert_eq!(key_label("f5"), "F5");
+    }
+
+    #[derive(Debug)]
+    struct LayoutSlot {
+        id: &'static str,
+        x0: u16,
+        y0: u16,
+        x1: u16,
+        y1: u16,
+    }
+
+    fn layout_slots() -> Vec<LayoutSlot> {
+        let mut slots = Vec::new();
+        for (row_index, row) in ANSI_ROWS.iter().enumerate() {
+            let mut x = 0u16;
+            for (id, width) in row.iter() {
+                if !id.is_empty() {
+                    let rows = TALL_KEYS
+                        .iter()
+                        .find(|(key, _)| key == id)
+                        .map_or(1u16, |(_, rows)| *rows as u16);
+                    slots.push(LayoutSlot {
+                        id,
+                        x0: x,
+                        y0: row_index as u16,
+                        x1: x + *width as u16,
+                        y1: row_index as u16 + rows,
+                    });
+                }
+                x += *width as u16;
+            }
+            assert_eq!(x, 90, "row {row_index} spans {x} quarter units");
+        }
+        slots
+    }
+
+    #[test]
+    fn full_size_layout_has_unique_keys_without_overlap() {
+        let slots = layout_slots();
+        assert_eq!(slots.len(), 104, "full-size ANSI has 104 keys");
+        let mut ids = std::collections::BTreeSet::new();
+        for slot in &slots {
+            assert!(ids.insert(slot.id), "duplicate key id {}", slot.id);
+        }
+        for (index, first) in slots.iter().enumerate() {
+            for second in &slots[index + 1..] {
+                let overlap = first.x0 < second.x1
+                    && second.x0 < first.x1
+                    && first.y0 < second.y1
+                    && second.y0 < first.y1;
+                assert!(
+                    !overlap,
+                    "{} overlaps {}: {first:?} / {second:?}",
+                    first.id, second.id
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn maps_numpad_and_navigation_keysyms() {
+        for (trigger, expected) in [
+            ("KP_0", "kp0"),
+            ("KP_1", "kp1"),
+            ("KP_2", "kp2"),
+            ("KP_3", "kp3"),
+            ("KP_4", "kp4"),
+            ("KP_5", "kp5"),
+            ("KP_6", "kp6"),
+            ("KP_7", "kp7"),
+            ("KP_8", "kp8"),
+            ("KP_9", "kp9"),
+            ("KP_Add", "kpplus"),
+            ("KP_Subtract", "kpminus"),
+            ("KP_Multiply", "kpmultiply"),
+            ("KP_Divide", "kpdivide"),
+            ("KP_Enter", "kpenter"),
+            ("KP_Decimal", "kpdecimal"),
+            ("KP_Insert", "kp0"),
+            ("KP_Delete", "kpdecimal"),
+            ("KP_Home", "kp7"),
+            ("KP_End", "kp1"),
+            ("KP_Page_Up", "kp9"),
+            ("KP_Page_Down", "kp3"),
+            ("KP_Up", "kp8"),
+            ("KP_Down", "kp2"),
+            ("KP_Left", "kp4"),
+            ("KP_Right", "kp6"),
+            ("Num_Lock", "numlock"),
+            ("Scroll_Lock", "scrolllock"),
+            ("Pause", "pause"),
+            ("Print", "print"),
+            ("Home", "home"),
+            ("End", "end"),
+            ("Page_Up", "pageup"),
+            ("Page_Down", "pagedown"),
+        ] {
+            assert_eq!(layout_id(trigger), Some(expected), "{trigger}");
+        }
+        let slots = layout_slots();
+        for id in [
+            "kp0",
+            "kp1",
+            "kp2",
+            "kp3",
+            "kp4",
+            "kp5",
+            "kp6",
+            "kp7",
+            "kp8",
+            "kp9",
+            "kpdecimal",
+            "kpdivide",
+            "kpmultiply",
+            "kpminus",
+            "kpplus",
+            "kpenter",
+            "numlock",
+            "scrolllock",
+            "pause",
+            "print",
+            "home",
+            "end",
+            "pageup",
+            "pagedown",
+        ] {
+            assert!(slots.iter().any(|slot| slot.id == id), "missing {id}");
+        }
+        assert_eq!(key_label("kp7"), "7");
+        assert_eq!(key_label("kpenter"), "ENTER");
+        assert_eq!(key_label("scrolllock"), "SCRLK");
     }
 
     #[test]

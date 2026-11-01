@@ -85,12 +85,13 @@ impl StudioApp {
 
         let remaining = ui.available_size();
         let mut clicked = None;
-        if body.x >= 880.0 {
-            // Wide layout: board on the left, bind table on the right. The board
-            // keeps its 15-key width and never stretches to fill the column.
-            let cell_by_height = ((remaining.y - 24.0) / 6.0).clamp(12.0, 40.0);
-            let map_w = (15.0 * cell_by_height + 18.0).clamp(320.0, 640.0);
-            let list_w = (body.x - map_w - 14.0).max(260.0);
+        if body.x >= KEYBOARD_WIDE_MIN {
+            // Wide layout: board on the left, bind table on the right. The
+            // board takes every point the table can spare, up to the maximum
+            // key size, so the full-size keyboard stays readable.
+            let map_w = (body.x - KEYBOARD_LIST_MIN - 14.0)
+                .min(keyboard_board_size(KEYBOARD_MAX_KEY).x + 8.0);
+            let list_w = (body.x - map_w - 14.0).max(KEYBOARD_LIST_MIN);
             ui.horizontal_top(|ui| {
                 ui.allocate_ui_with_layout(
                     Vec2::new(map_w, remaining.y),
@@ -111,7 +112,12 @@ impl StudioApp {
                 );
             });
         } else {
-            let map_h = (remaining.y * 0.55).max(150.0);
+            // Stacked layout: give the board its natural height so the bind
+            // table keeps the rest of the column.
+            let cell = keyboard_cell(Vec2::new(remaining.x, remaining.y));
+            let map_h = (KEYBOARD_ROWS * cell + 2.0 * KEYBOARD_PAD + 2.0)
+                .max(150.0)
+                .min(remaining.y * 0.55);
             ui.allocate_ui_with_layout(
                 Vec2::new(remaining.x, map_h),
                 Layout::top_down(Align::Min),
@@ -198,17 +204,46 @@ impl StudioApp {
         query: &str,
     ) -> Option<&'static str> {
         let avail = ui.available_size();
-        let legend_h = keyboard_legend_height(avail);
         let cell = keyboard_cell(avail);
+        let board_size = keyboard_board_size(cell);
+        if board_size.x > avail.x + 0.5 {
+            // Too narrow for the minimum key size: keep the caps readable and
+            // let the board scroll instead of squeezing or clipping it.
+            let mut clicked = None;
+            ScrollArea::horizontal()
+                .id_salt("keyboard-map-scroll")
+                .max_height(board_size.y + 12.0)
+                .show(ui, |ui| {
+                    ui.set_min_width(board_size.x);
+                    clicked = self.keyboard_board(ui, pressed, index, query, cell);
+                });
+            return clicked;
+        }
+        self.keyboard_board(ui, pressed, index, query, cell)
+    }
+
+    fn keyboard_board(
+        &self,
+        ui: &mut Ui,
+        pressed: &BTreeSet<&'static str>,
+        index: &HashMap<&'static str, Vec<&keymap::NiriBind>>,
+        query: &str,
+        cell: f32,
+    ) -> Option<&'static str> {
+        let legend_h = keyboard_legend_height(ui.available_size());
         let unit = cell / 4.0;
         let gap = (unit * 0.18).clamp(1.0, 2.8);
-        let board_w = 15.0 * cell + 10.0;
-        let board_h = 6.0 * cell + 10.0;
-        let (outer, _) =
-            ui.allocate_exact_size(Vec2::new(avail.x, board_h + legend_h + 6.0), Sense::hover());
+        let board_size = keyboard_board_size(cell);
+        let (outer, _) = ui.allocate_exact_size(
+            Vec2::new(
+                ui.available_width().max(board_size.x),
+                board_size.y + legend_h + 6.0,
+            ),
+            Sense::hover(),
+        );
         let board = Rect::from_min_size(
-            Pos2::new(outer.center().x - board_w / 2.0, outer.min.y),
-            Vec2::new(board_w, board_h),
+            Pos2::new(outer.center().x - board_size.x / 2.0, outer.min.y),
+            board_size,
         );
         let painter = ui.painter_at(outer);
         painter.rect_filled(board, 10.0, FIELD_BG);
@@ -220,17 +255,21 @@ impl StudioApp {
         );
         let mut clicked = None;
         for (row_index, keys) in keymap::ANSI_ROWS.iter().enumerate() {
-            let y = board.min.y + 5.0 + row_index as f32 * cell;
-            let mut x = board.min.x + 5.0;
+            let y = board.min.y + KEYBOARD_PAD + row_index as f32 * cell;
+            let mut x = board.min.x + KEYBOARD_PAD;
             for (id, units) in keys.iter() {
                 let cap_width = *units as f32 * unit;
                 if id.is_empty() {
                     x += cap_width;
                     continue;
                 }
+                let rows = keymap::TALL_KEYS
+                    .iter()
+                    .find(|(key, _)| key == id)
+                    .map_or(1.0_f32, |(_, rows)| *rows as f32);
                 let cap = Rect::from_min_size(
                     Pos2::new(x + gap * 0.5, y + gap * 0.5),
-                    Vec2::new(cap_width - gap, cell - gap),
+                    Vec2::new(cap_width - gap, rows * cell - gap),
                 );
                 let binds = index.get(id).map(Vec::as_slice).unwrap_or_default();
                 let bound = binds.len();
@@ -265,11 +304,16 @@ impl StudioApp {
                 }
                 let label = keymap::key_label(id);
                 if !label.is_empty() {
+                    // Fit wide labels such as "PrtSc" and "Enter" into narrow
+                    // caps instead of letting them run past the key edge.
+                    let height_size = (cell * 0.31).clamp(7.0, 13.0);
+                    let width_size =
+                        (cap.width() - 5.0) / (label.chars().count().max(1) as f32 * 0.62);
                     painter.text(
                         cap.center(),
                         Align2::CENTER_CENTER,
                         label,
-                        FontId::monospace((cell * 0.31).clamp(7.0, 13.0)),
+                        FontId::monospace(height_size.min(width_size).max(6.0)),
                         if is_pressed {
                             Color32::WHITE
                         } else {
@@ -338,22 +382,43 @@ fn keymap_matches(bind: &keymap::NiriBind, query: &str) -> bool {
             .is_some_and(|title| title.to_ascii_lowercase().contains(query))
 }
 
+/// The full-size ANSI board is 22.5 keys wide by 6 keys tall.
+const KEYBOARD_COLUMNS: f32 = 22.5;
+const KEYBOARD_ROWS: f32 = 6.0;
+/// Space on each side of the key grid inside the board background.
+const KEYBOARD_PAD: f32 = 5.0;
 /// Largest 1u key edge. Without the cap a wide layout stretches one key across
 /// the panel and the board stops reading as a keyboard.
 const KEYBOARD_MAX_KEY: f32 = 40.0;
 /// Smallest 1u key edge that still reads as a keyboard in a short layout.
 const KEYBOARD_MIN_KEY: f32 = 9.0;
+/// Width the bind table needs for its three columns beside the board.
+const KEYBOARD_LIST_MIN: f32 = 360.0;
+/// Below this page width the board stacks above the table: a full-size board
+/// and the table no longer both fit at a readable key size.
+const KEYBOARD_WIDE_MIN: f32 = 1080.0;
 
 fn keyboard_legend_height(available: Vec2) -> f32 {
     let _ = available;
     0.0
 }
 
-/// Fit the 15x6 unit board into the page, bounded by both dimensions so keys
-/// stay square however the splitter is dragged.
+fn keyboard_board_size(cell: f32) -> Vec2 {
+    Vec2::new(
+        KEYBOARD_COLUMNS * cell + 2.0 * KEYBOARD_PAD,
+        KEYBOARD_ROWS * cell + 2.0 * KEYBOARD_PAD,
+    )
+}
+
+/// Fit the 22.5x6 unit board into the page, bounded by both dimensions so keys
+/// stay square however the splitter is dragged. Below the minimum key size the
+/// caller scrolls horizontally instead of clipping the board.
 fn keyboard_cell(available: Vec2) -> f32 {
-    ((available.x - 12.0) / 15.0)
-        .min((available.y - keyboard_legend_height(available) - 12.0) / 6.0)
+    ((available.x - 2.0 * KEYBOARD_PAD) / KEYBOARD_COLUMNS)
+        .min(
+            (available.y - keyboard_legend_height(available) - 2.0 * KEYBOARD_PAD - 2.0)
+                / KEYBOARD_ROWS,
+        )
         .clamp(KEYBOARD_MIN_KEY, KEYBOARD_MAX_KEY)
 }
 
@@ -608,7 +673,7 @@ mod tests {
         let tall = keyboard_cell(Vec2::new(1800.0, 300.0));
         let short = keyboard_cell(Vec2::new(1800.0, 120.0));
         assert!(short < tall);
-        assert!(6.0 * short <= 120.0);
+        assert!(KEYBOARD_ROWS * short <= 120.0);
     }
 
     #[test]
@@ -616,10 +681,8 @@ mod tests {
         for height in [90.0_f32, 120.0, 215.0, 360.0, 700.0] {
             let available = Vec2::new(1200.0, height);
             let cell = keyboard_cell(available);
-            let board = Vec2::new(
-                15.0 * cell + 10.0,
-                6.0 * cell + 10.0 + keyboard_legend_height(available),
-            );
+            let board =
+                keyboard_board_size(cell) + Vec2::new(0.0, keyboard_legend_height(available));
             assert!(
                 board.x <= available.x,
                 "{height}: board wider than the dock"
@@ -631,6 +694,23 @@ mod tests {
         }
         // Width-bound layouts still respect the column budget.
         let narrow = keyboard_cell(Vec2::new(240.0, 400.0));
-        assert!(15.0 * narrow + 10.0 <= 240.0);
+        assert!(keyboard_board_size(narrow).x <= 240.0);
+    }
+
+    #[test]
+    fn full_size_board_stays_readable_at_studio_widths() {
+        for width in [660.0_f32, 900.0, 1200.0] {
+            let cell = keyboard_cell(Vec2::new(width, 600.0));
+            assert!(cell >= 20.0, "{width}: key is too small at {cell}");
+            assert!(keyboard_board_size(cell).x <= width + 0.5);
+        }
+    }
+
+    #[test]
+    fn keyboard_scrolls_instead_of_clipping_below_the_minimum() {
+        let narrow = Vec2::new(180.0, 400.0);
+        let cell = keyboard_cell(narrow);
+        assert_eq!(cell, KEYBOARD_MIN_KEY);
+        assert!(keyboard_board_size(cell).x > narrow.x);
     }
 }
