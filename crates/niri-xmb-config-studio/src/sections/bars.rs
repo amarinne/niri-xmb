@@ -1,6 +1,6 @@
 //! Bars page body and the small bar preview.
 
-use crate::widgets::{NumericSpec, Unit, section_card};
+use crate::widgets::{NumericSpec, SectionId, Unit, responsive_group_columns, section_card_keyed};
 use crate::{StudioApp, TEXT_MUTED, style_color, tt, validation};
 use eframe::egui;
 use egui::{Align, Layout, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
@@ -9,7 +9,7 @@ use serde_json::Value;
 
 impl StudioApp {
     pub(super) fn bars_fields(&mut self, ui: &mut Ui) {
-        section_card(ui, "Bars", |ui| {
+        section_card_keyed(ui, SectionId::PopupBars.key(), "Bars", |ui| {
             self.bool_field(ui, "bars_enabled", "Enabled");
             ui.add_space(4.0);
             let count = self.model["bars"].as_array().map_or(0, Vec::len);
@@ -55,16 +55,13 @@ impl StudioApp {
                         u64::from(MAX_BAR_THICKNESS_PX),
                     )
                 };
-                let wide = ui.available_width() >= 480.0;
-                if wide {
-                    ui.columns(2, |cols| {
-                        self.bar_identity(&mut cols[0], &base, max_width, max_height);
-                        self.bar_display(&mut cols[1], &base);
-                    });
-                } else {
-                    self.bar_identity(ui, &base, max_width, max_height);
-                    self.bar_display(ui, &base);
-                }
+                responsive_group_columns(self, ui, 2, 2, |app, ui, group| {
+                    if group == 0 {
+                        app.bar_identity(ui, &base, max_width, max_height);
+                    } else {
+                        app.bar_display(ui, &base);
+                    }
+                });
                 ui.add_space(6.0);
                 self.bar_preview(ui, &preview, ui.available_width());
             }

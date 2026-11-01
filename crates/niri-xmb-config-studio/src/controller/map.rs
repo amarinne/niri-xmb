@@ -4,6 +4,7 @@ use super::artwork::DpadVectorArtwork;
 use super::hotspots::{Hotspot, HotspotShape, Template};
 use crate::bindings::BUTTONS;
 use crate::live::{GamepadLiveView, LiveState, axes_list};
+use crate::widgets::responsive_group_columns;
 use crate::{ACCENT, BORDER, FIELD_BG, StudioApp, TEXT, TEXT_DIM, TEXT_MUTED, metric_chip};
 use eframe::egui;
 use egui::{
@@ -154,7 +155,6 @@ impl StudioApp {
                 );
                 if resp.clicked() {
                     self.select_control(name);
-                    self.follow_selected_analog_view();
                 }
             }
         });
@@ -466,7 +466,6 @@ impl StudioApp {
             }
             if response.clicked() {
                 self.select_control(hotspot.control);
-                self.follow_selected_analog_view();
             }
         }
         selected_rect
@@ -502,7 +501,6 @@ impl StudioApp {
             .unwrap_or_else(|| template.default_control());
         self.template = template;
         self.select_control(next);
-        self.follow_selected_analog_view();
     }
 
     pub(crate) fn selected_code(&self) -> Option<&'static str> {
@@ -616,16 +614,13 @@ impl StudioApp {
 
     pub(super) fn device_fields(&mut self, ui: &mut Ui) {
         self.show_exact_field_error(ui, "gamepad");
-        let wide = ui.available_width() >= 480.0;
-        if wide {
-            ui.columns(2, |cols| {
-                self.device_input(&mut cols[0]);
-                self.device_mode(&mut cols[1]);
-            });
-        } else {
-            self.device_input(ui);
-            self.device_mode(ui);
-        }
+        responsive_group_columns(self, ui, 2, 2, |app, ui, group| {
+            if group == 0 {
+                app.device_input(ui);
+            } else {
+                app.device_mode(ui);
+            }
+        });
     }
 
     fn device_input(&mut self, ui: &mut Ui) {
