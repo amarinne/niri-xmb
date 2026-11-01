@@ -192,9 +192,7 @@ impl StudioApp {
                 "style.workspace_hover_outline",
                 "Workspace hover outline",
             );
-            self.show_theme_override(ui, "style.workspace_hover_outline");
             self.bool_field(ui, "style.icon_outline", "Icon outline");
-            self.show_theme_override(ui, "style.icon_outline");
         });
         section_card_keyed(ui, SectionId::PopupText.key(), "Text", |ui| {
             self.style_colors(ui, TEXT_COLORS);
@@ -269,82 +267,75 @@ impl StudioApp {
                 Value::String(mode),
             );
         }
-        self.show_theme_override(ui, "style.background_mode");
         self.show_field_error(ui, "style.background_mode");
     }
 
-    /// Theme picker: a dropdown of the theme files beside the config when
-    /// there is more than one to choose from, the free-text path field, and
-    /// a `+` button that creates a new valid theme file and selects it.
+    /// Theme picker: one `Theme file` dropdown listing the themes beside the
+    /// config plus `(none)`, and a `+` button that creates a new valid theme
+    /// file and selects it. Style edits on this page are written to the
+    /// selected theme file when it sets the key.
     fn theme_selector(&mut self, ui: &mut Ui) {
         let candidates = theme_candidates(&self.config_path);
-        if candidates.len() >= 2 {
-            let current = get_path(&self.model, "theme")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-            let normalized = normalize_theme_path(&current, &self.config_path);
-            let mut selected = if current.trim().is_empty() {
-                String::new()
-            } else {
-                candidates
-                    .iter()
-                    .find(|candidate| {
-                        normalize_theme_path(candidate, &self.config_path) == normalized
-                    })
-                    .cloned()
-                    .unwrap_or_else(|| current.clone())
-            };
-            let old = selected.clone();
-            field_row_path(ui, Some("theme"), "Theme", |ui| {
-                let mut changed = false;
-                ComboBox::from_id_salt("theme-selector")
-                    .width(input_width(ui).clamp(90.0, 280.0))
-                    .selected_text(if selected.is_empty() {
-                        "(none)".to_string()
-                    } else {
-                        theme_display_name(&selected).to_string()
-                    })
-                    .show_ui(ui, |ui| {
-                        changed |= ui
-                            .selectable_value(&mut selected, String::new(), "(none)")
-                            .changed();
-                        for candidate in &candidates {
-                            changed |= ui
-                                .selectable_value(
-                                    &mut selected,
-                                    candidate.clone(),
-                                    theme_display_name(candidate),
-                                )
-                                .changed();
-                        }
-                        if !old.is_empty() && !candidates.contains(&old) {
-                            changed |= ui
-                                .selectable_value(
-                                    &mut selected,
-                                    old.clone(),
-                                    theme_display_name(&old),
-                                )
-                                .changed();
-                        }
-                    });
-                changed
-            });
-            if selected != old {
-                if selected.trim().is_empty() {
-                    set_json_path(&mut self.model, "theme", Value::Null);
+        let current = get_path(&self.model, "theme")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let normalized = normalize_theme_path(&current, &self.config_path);
+        let mut selected = if current.trim().is_empty() {
+            String::new()
+        } else {
+            candidates
+                .iter()
+                .find(|candidate| normalize_theme_path(candidate, &self.config_path) == normalized)
+                .cloned()
+                .unwrap_or_else(|| current.clone())
+        };
+        let old = selected.clone();
+        field_row_path(ui, Some("theme"), "Theme file", |ui| {
+            let mut changed = false;
+            ComboBox::from_id_salt("theme-selector")
+                .width(input_width(ui).clamp(90.0, 280.0))
+                .selected_text(if selected.is_empty() {
+                    "(none)".to_string()
                 } else {
-                    set_json_path(&mut self.model, "theme", Value::String(selected));
-                }
-            }
+                    theme_display_name(&selected).to_string()
+                })
+                .show_ui(ui, |ui| {
+                    changed |= ui
+                        .selectable_value(&mut selected, String::new(), "(none)")
+                        .changed();
+                    for candidate in &candidates {
+                        changed |= ui
+                            .selectable_value(
+                                &mut selected,
+                                candidate.clone(),
+                                theme_display_name(candidate),
+                            )
+                            .changed();
+                    }
+                    if !old.is_empty() && !candidates.contains(&old) {
+                        changed |= ui
+                            .selectable_value(&mut selected, old.clone(), theme_display_name(&old))
+                            .changed();
+                    }
+                });
+            changed
+        });
+        if selected != old {
+            let next = (!selected.trim().is_empty()).then_some(selected);
+            self.change_theme(next);
         }
-        self.text_field(ui, "theme", "Theme file");
+        if let Some(theme) = &self.theme_file {
+            ui.label(
+                RichText::new(format!("Style edits below are written to {}.", theme.label))
+                    .size(10.0)
+                    .color(TEXT_MUTED),
+            );
+        }
         ui.horizontal(|ui| {
             if tt(ui.button("+ New theme"), "ui.action.new_theme").clicked() {
                 match create_theme_file(&self.config_path, &self.model) {
-                    Some(path) => {
-                        set_json_path(&mut self.model, "theme", Value::String(path));
-                    }
+                    Some(path) => self.change_theme(Some(path)),
                     None => {
                         self.error = "Could not create a theme file beside the config".to_string();
                     }
@@ -563,6 +554,120 @@ mod tests {
         assert_eq!(again.len(), 3, "{again:?}");
         let second = create_theme_file(&config_str, &json!({})).expect("create again");
         assert_ne!(created, second);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Drives the real editor: select a theme, edit one theme-owned style
+    /// field and one config field, save, and check both files on disk.
+    /// Ignored by default because it starts a headless wgpu window.
+    #[test]
+    #[ignore = "headless studio save writes a theme and a config file"]
+    fn studio_save_writes_theme_and_config_files() {
+        use crate::{PopupTab, Section};
+        use egui_kittest::Harness;
+        use serde_json::json;
+        let niri = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/niri-xmb");
+        if !niri.is_file() {
+            eprintln!("skipping headless studio test: build target/debug/niri-xmb first");
+            return;
+        }
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "../../target/niri-xmb-studio-theme-save-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(dir.join("themes")).unwrap();
+        let config_path = dir.join("config.toml");
+        fs::write(
+            &config_path,
+            "theme = \"themes/t.toml\"\n\
+             [style]\nbackground = \"#FF000000\"\naccent = \"#FF445566\"\n\
+             [popup]\nwidth = 920\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("themes/t.toml"),
+            "# theme comment\n[style]\nbackground = \"#FF111111\"\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("themes/t2.toml"),
+            "[style]\nbackground = \"#FF222222\"\n",
+        )
+        .unwrap();
+
+        let mut harness = Harness::builder()
+            .with_size([1200.0, 800.0])
+            .wgpu()
+            .build_eframe(|cc| StudioApp::new(cc, config_path.clone(), niri));
+        harness.step();
+        {
+            let app = harness.state_mut();
+            app.section = Section::Popup;
+            app.popup_tab = PopupTab::Theme;
+            app.hot_save = false;
+            // The dropdown selection path: re-read the values for display.
+            app.change_theme(Some("themes/t.toml".to_string()));
+            assert_eq!(app.model["style"]["background"], json!("#FF111111"));
+            assert_eq!(app.model["style"]["accent"], json!("#FF445566"));
+            // An edit to a key no theme controls stays pending across a switch.
+            app.model["style"]["accent"] = json!("#FF777777");
+            app.change_theme(Some("themes/t2.toml".to_string()));
+            assert_eq!(app.model["style"]["background"], json!("#FF222222"));
+            assert_eq!(app.model["style"]["accent"], json!("#FF777777"));
+            app.change_theme(Some("themes/t.toml".to_string()));
+            assert_eq!(app.model["style"]["background"], json!("#FF111111"));
+            assert_eq!(app.model["style"]["accent"], json!("#FF777777"));
+            app.model["style"]["background"] = json!("#FFAABBCC");
+            app.model["popup"]["width"] = json!("33%");
+        }
+        harness.step();
+        {
+            let app = harness.state_mut();
+            app.sync_history();
+            assert!(
+                !app.patch().set.contains_key("style.background"),
+                "theme-owned edit leaked into the config patch"
+            );
+            assert_eq!(
+                app.theme_patch().set.get("style.background"),
+                Some(&json!("#FFAABBCC"))
+            );
+            assert_eq!(app.patch().set.get("popup.width"), Some(&json!("33%")));
+            assert_eq!(
+                app.patch().set.get("style.accent"),
+                Some(&json!("#FF777777"))
+            );
+            app.save(false);
+        }
+        for _ in 0..200 {
+            harness.step();
+            if !harness.state().save_in_flight {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        harness.step();
+        let saved_config = fs::read_to_string(&config_path).unwrap();
+        let saved_theme = fs::read_to_string(dir.join("themes/t.toml")).unwrap();
+        assert!(
+            saved_theme.contains("background = \"#FFAABBCC\""),
+            "{saved_theme}"
+        );
+        assert!(saved_theme.contains("# theme comment"));
+        assert!(
+            saved_config.contains("background = \"#FF000000\""),
+            "{saved_config}"
+        );
+        assert!(
+            saved_config.contains("accent = \"#FF777777\""),
+            "{saved_config}"
+        );
+        assert!(saved_config.contains("width = \"33%\""));
+        assert_eq!(harness.state().error, "");
         fs::remove_dir_all(&dir).ok();
     }
 }

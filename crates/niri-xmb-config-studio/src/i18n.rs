@@ -485,7 +485,7 @@ pub static CATALOG: &[Entry] = &[
     e!(
         "theme",
         "Theme file",
-        "Path to a theme TOML merged over the built-in style. Editing style fields below writes the base config value."
+        "Theme file edited by this page. Its [style] values override the config's own, so a field it sets is written to this file."
     ),
     e!(
         "style.urgent_indicator",

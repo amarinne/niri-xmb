@@ -6,9 +6,12 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-/// One edited config path with its old and new value as short text.
+/// One edited path with its old and new value as short text, and the file the
+/// change is written to.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct ChangeRow {
+    /// File the change goes to: `config.toml` or the selected theme file.
+    pub(super) file: String,
     pub(super) path: String,
     pub(super) before: String,
     pub(super) after: String,
@@ -17,14 +20,16 @@ pub(super) struct ChangeRow {
 
 const MAX_VALUE_CHARS: usize = 40;
 
-pub(super) fn change_rows(loaded: &Value, patch: &Patch) -> Vec<ChangeRow> {
+pub(super) fn change_rows(loaded: &Value, patch: &Patch, file: &str) -> Vec<ChangeRow> {
     let set = patch.set.iter().map(|(path, value)| ChangeRow {
+        file: file.to_string(),
         path: path.clone(),
         before: display_value(get_path(loaded, path)),
         after: display_value(Some(value)),
         removed: false,
     });
     let removed = patch.remove.iter().map(|path| ChangeRow {
+        file: file.to_string(),
         path: path.clone(),
         before: display_value(get_path(loaded, path)),
         after: "removed".to_string(),
@@ -86,17 +91,19 @@ mod tests {
         let before =
             json!({"gamepad": {"navi": {"pointer": {"scroll_invert_x": false, "speed": 1.5}}}});
         let after = json!({"gamepad": {"navi": {"pointer": {"scroll_invert_x": true, "speed": 1.5, "scroll_invert_y": true}}}});
-        let rows = change_rows(&before, &compute_patch(&before, &after));
+        let rows = change_rows(&before, &compute_patch(&before, &after), "config.toml");
         assert_eq!(
             rows,
             vec![
                 ChangeRow {
+                    file: "config.toml".into(),
                     path: "gamepad.navi.pointer.scroll_invert_x".into(),
                     before: "false".into(),
                     after: "true".into(),
                     removed: false,
                 },
                 ChangeRow {
+                    file: "config.toml".into(),
                     path: "gamepad.navi.pointer.scroll_invert_y".into(),
                     before: "unset".into(),
                     after: "true".into(),
@@ -107,10 +114,46 @@ mod tests {
     }
 
     #[test]
+    fn rows_name_the_file_each_change_is_written_to() {
+        let before = json!({"style": {"background": "#ff112233", "accent": "#ff445566"}});
+        let after = json!({"style": {"background": "#ff778899", "accent": "#ff445566"}});
+        let rows = change_rows(
+            &before,
+            &compute_patch(&before, &after),
+            "themes/custom-1.toml",
+        );
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].file, "themes/custom-1.toml");
+        assert_eq!(rows[0].path, "style.background");
+    }
+
+    #[test]
+    fn rows_list_both_document_targets() {
+        let config_loaded = json!({"popup": {"width": "30%"}});
+        let config_after = json!({"popup": {"width": "32%"}});
+        let theme_loaded = json!({"style": {"background": "#ff112233"}});
+        let theme_after = json!({"style": {"background": "#ff778899"}});
+        let mut rows = change_rows(
+            &config_loaded,
+            &compute_patch(&config_loaded, &config_after),
+            "config.toml",
+        );
+        rows.extend(change_rows(
+            &theme_loaded,
+            &compute_patch(&theme_loaded, &theme_after),
+            "themes/custom-1.toml",
+        ));
+        assert_eq!(
+            rows.iter().map(|row| row.file.as_str()).collect::<Vec<_>>(),
+            vec!["config.toml", "themes/custom-1.toml"]
+        );
+    }
+
+    #[test]
     fn removed_keys_keep_their_old_value() {
         let before = json!({"popup": {"width": "30%"}});
         let after = json!({"popup": {}});
-        let rows = change_rows(&before, &compute_patch(&before, &after));
+        let rows = change_rows(&before, &compute_patch(&before, &after), "config.toml");
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].before, "\"30%\"");
         assert!(rows[0].removed);
