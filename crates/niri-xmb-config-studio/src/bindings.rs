@@ -10,6 +10,7 @@ use crate::widgets::{NumericSpec, Unit, numeric_slider};
 use crate::{ACTIONS, StudioApp, TEXT_MUTED, XMB_ACTIONS, i18n, tt};
 use eframe::egui;
 use egui::{Align, Color32, ComboBox, Layout, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2};
+use niri_xmb::config::slider_typical;
 use serde_json::{Value, json};
 
 /// Standard gamepad buttons offered by the binding dropdowns, with the usual
@@ -724,7 +725,13 @@ impl StudioApp {
                 if numeric_slider(
                     ui,
                     &mut threshold,
-                    NumericSpec::new(0.0, 100.0, 1.0, Unit::Percent),
+                    NumericSpec::new(
+                        0.0,
+                        100.0,
+                        slider_typical::NAVI_HOLD_AXIS_THRESHOLD,
+                        1.0,
+                        Unit::Percent,
+                    ),
                 ) {
                     set_json_path(
                         &mut self.model,

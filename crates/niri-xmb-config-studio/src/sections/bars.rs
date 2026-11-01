@@ -4,7 +4,9 @@ use crate::widgets::{NumericSpec, SectionId, Unit, responsive_group_columns, sec
 use crate::{StudioApp, TEXT_MUTED, style_color, tt, validation};
 use eframe::egui;
 use egui::{Align, Layout, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
-use niri_xmb::config::{MAX_BAR_SCROLL_REPEAT_MS, MAX_BAR_THICKNESS_PX, MAX_LOGICAL_DIMENSION_PX};
+use niri_xmb::config::{
+    MAX_BAR_SCROLL_REPEAT_MS, MAX_BAR_THICKNESS_PX, MAX_LOGICAL_DIMENSION_PX, slider_typical,
+};
 use serde_json::Value;
 
 impl StudioApp {
@@ -97,27 +99,34 @@ impl StudioApp {
             ui,
             &format!("{base}.width"),
             "Width",
-            NumericSpec::new(1, max_width, 1.0, Unit::Px),
+            NumericSpec::new(1, max_width, slider_typical::BAR_WIDTH, 1.0, Unit::Px),
         );
         self.u64_field(
             ui,
             &format!("{base}.height"),
             "Height",
-            NumericSpec::new(1, max_height, 1.0, Unit::Px),
+            NumericSpec::new(1, max_height, slider_typical::BAR_HEIGHT, 1.0, Unit::Px),
         );
         self.i64_field(
             ui,
             &format!("{base}.margin"),
             "Margin",
-            NumericSpec::new(0, i64::from(MAX_LOGICAL_DIMENSION_PX), 1.0, Unit::Px),
+            NumericSpec::new(
+                0,
+                MAX_LOGICAL_DIMENSION_PX as i64,
+                slider_typical::BAR_MARGIN,
+                1.0,
+                Unit::Px,
+            ),
         );
         self.i64_field(
             ui,
             &format!("{base}.offset"),
             "Offset",
             NumericSpec::new(
-                -i64::from(MAX_LOGICAL_DIMENSION_PX),
-                i64::from(MAX_LOGICAL_DIMENSION_PX),
+                -(MAX_LOGICAL_DIMENSION_PX as i64),
+                MAX_LOGICAL_DIMENSION_PX as i64,
+                slider_typical::BAR_OFFSET,
                 1.0,
                 Unit::Px,
             ),
@@ -145,7 +154,13 @@ impl StudioApp {
             ui,
             &format!("{base}.scroll_repeat_ms"),
             "Wheel repeat",
-            NumericSpec::new(0, MAX_BAR_SCROLL_REPEAT_MS, 1.0, Unit::Ms),
+            NumericSpec::new(
+                0,
+                MAX_BAR_SCROLL_REPEAT_MS,
+                slider_typical::BAR_SCROLL_REPEAT,
+                1.0,
+                Unit::Ms,
+            ),
         );
     }
 
@@ -180,5 +195,85 @@ impl StudioApp {
         if bar["show_active_indicator"].as_bool().unwrap_or(false) {
             painter.circle_filled(Pos2::new(rect.max.x - 18.0, rect.center().y), 3.0, accent);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::widgets::{assert_slider_typical, assert_slider_typical_edge};
+
+    #[test]
+    fn bar_sliders_centre_their_daemon_defaults() {
+        let defaults = niri_xmb::config::BarConfig::default();
+        let spec = |max: u64, typical| NumericSpec::new(1, max, typical, 1.0, Unit::Px);
+        // A horizontal bar: its width may use the whole screen, its height is
+        // a bar thickness.
+        assert_slider_typical(
+            "Width",
+            spec(
+                u64::from(MAX_LOGICAL_DIMENSION_PX),
+                slider_typical::BAR_WIDTH,
+            ),
+            f64::from(defaults.width),
+        );
+        assert_slider_typical(
+            "Height",
+            spec(u64::from(MAX_BAR_THICKNESS_PX), slider_typical::BAR_HEIGHT),
+            f64::from(defaults.height),
+        );
+        // A vertical bar swaps the roles, and the tuned 420 px width sits near
+        // the thickness limit: a documented edge case.
+        assert_slider_typical_edge(
+            "Width (vertical bar)",
+            spec(u64::from(MAX_BAR_THICKNESS_PX), slider_typical::BAR_WIDTH),
+            f64::from(defaults.width),
+        );
+        assert_slider_typical(
+            "Height (vertical bar)",
+            spec(
+                u64::from(MAX_LOGICAL_DIMENSION_PX),
+                slider_typical::BAR_HEIGHT,
+            ),
+            f64::from(defaults.height),
+        );
+    }
+
+    #[test]
+    fn bar_offset_and_wheel_sliders_centre_their_daemon_defaults() {
+        let defaults = niri_xmb::config::BarConfig::default();
+        assert_slider_typical(
+            "Margin",
+            NumericSpec::new(
+                0,
+                MAX_LOGICAL_DIMENSION_PX as i64,
+                slider_typical::BAR_MARGIN,
+                1.0,
+                Unit::Px,
+            ),
+            f64::from(defaults.margin),
+        );
+        assert_slider_typical(
+            "Offset",
+            NumericSpec::new(
+                -(MAX_LOGICAL_DIMENSION_PX as i64),
+                MAX_LOGICAL_DIMENSION_PX as i64,
+                slider_typical::BAR_OFFSET,
+                1.0,
+                Unit::Px,
+            ),
+            f64::from(defaults.offset),
+        );
+        assert_slider_typical(
+            "Wheel repeat",
+            NumericSpec::new(
+                0,
+                MAX_BAR_SCROLL_REPEAT_MS,
+                slider_typical::BAR_SCROLL_REPEAT,
+                1.0,
+                Unit::Ms,
+            ),
+            defaults.scroll_repeat_ms as f64,
+        );
     }
 }
