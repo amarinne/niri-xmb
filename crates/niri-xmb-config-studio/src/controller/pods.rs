@@ -22,10 +22,83 @@ use egui::{
     Vec2,
 };
 use niri_xmb::config::{
-    ACCEL_BOOST_MAX, ACCEL_DECEL_MAX, ACCEL_SMOOTHING_MAX, POINTER_CURVE_MAX, POINTER_CURVE_MIN,
-    POINTER_MAX_STEP_MAX, POINTER_SPEED_MAX, SCROLL_SPEED_MAX, TRIGGER_THRESHOLD_MAX,
+    ACCEL_BOOST_MAX, ACCEL_DECEL_MAX, ACCEL_DECEL_MIN, ACCEL_SMOOTHING_MAX, POINTER_CURVE_MAX,
+    POINTER_CURVE_MIN, POINTER_MAX_STEP_MAX, POINTER_SPEED_MAX, SCROLL_SPEED_MAX,
+    TRIGGER_THRESHOLD_MAX, slider_typical,
 };
 use serde_json::Value;
+
+// Sliders span the typical range; their boxes still accept the daemon range.
+const DEADZONE_SPEC: NumericSpec<f64> = NumericSpec::new(
+    0.0,
+    100.0,
+    slider_typical::NAVI_DEADZONE,
+    1.0,
+    Unit::Percent,
+);
+const CURVE_SPEC: NumericSpec<f64> = NumericSpec::new(
+    POINTER_CURVE_MIN as f64,
+    POINTER_CURVE_MAX as f64,
+    slider_typical::NAVI_CURVE,
+    0.05,
+    Unit::X,
+);
+const TRIGGER_CURVE_SPEC: NumericSpec<f64> = NumericSpec::new(
+    POINTER_CURVE_MIN as f64,
+    POINTER_CURVE_MAX as f64,
+    slider_typical::NAVI_TRIGGER_CURVE,
+    0.05,
+    Unit::X,
+);
+const SPEED_SPEC: NumericSpec<f64> = NumericSpec::new(
+    0.0,
+    POINTER_SPEED_MAX as f64,
+    slider_typical::NAVI_SPEED,
+    10.0,
+    Unit::PxPerSecond,
+);
+const MAX_STEP_SPEC: NumericSpec<f64> = NumericSpec::new(
+    0.0,
+    POINTER_MAX_STEP_MAX as f64,
+    slider_typical::NAVI_MAX_STEP,
+    1.0,
+    Unit::Px,
+);
+const SCROLL_SPEED_SPEC: NumericSpec<f64> = NumericSpec::new(
+    0.0,
+    SCROLL_SPEED_MAX as f64,
+    slider_typical::NAVI_SCROLL_SPEED,
+    1.0,
+    Unit::StepsPerSecond,
+);
+const LAYER_THRESHOLD_SPEC: NumericSpec<f64> = NumericSpec::new(
+    0.0,
+    (TRIGGER_THRESHOLD_MAX * 100.0) as f64,
+    slider_typical::NAVI_TRIGGER_THRESHOLD,
+    1.0,
+    Unit::Percent,
+);
+const DECEL_FLOOR_SPEC: NumericSpec<f64> = NumericSpec::new(
+    ACCEL_DECEL_MIN as f64,
+    ACCEL_DECEL_MAX as f64,
+    slider_typical::NAVI_DECEL_FLOOR,
+    0.01,
+    Unit::X,
+);
+const BOOST_CAP_SPEC: NumericSpec<f64> = NumericSpec::new(
+    1.0,
+    ACCEL_BOOST_MAX as f64,
+    slider_typical::NAVI_BOOST_CAP,
+    0.05,
+    Unit::X,
+);
+const SMOOTHING_SPEC: NumericSpec<f64> = NumericSpec::new(
+    0.0,
+    ACCEL_SMOOTHING_MAX as f64,
+    slider_typical::NAVI_SMOOTHING,
+    1.0,
+    Unit::Ms,
+);
 
 /// Rects of the decel and accel input rows, the targets of a trigger's link.
 #[derive(Default)]
@@ -386,23 +459,8 @@ impl StudioApp {
                         "gamepad.navi.pointer.scroll_curve",
                     ),
                 };
-                app.f32_field(
-                    ui,
-                    deadzone,
-                    "Deadzone",
-                    NumericSpec::new(0.0, 100.0, 1.0, Unit::Percent),
-                );
-                app.f32_field(
-                    ui,
-                    curve,
-                    "Curve",
-                    NumericSpec::new(
-                        f64::from(POINTER_CURVE_MIN),
-                        f64::from(POINTER_CURVE_MAX),
-                        0.05,
-                        Unit::X,
-                    ),
-                );
+                app.f32_field(ui, deadzone, "Deadzone", DEADZONE_SPEC);
+                app.f32_field(ui, curve, "Curve", CURVE_SPEC);
             }
         });
         if synced {
@@ -452,20 +510,10 @@ impl StudioApp {
                     ui,
                     "gamepad.navi.pointer.deadzone",
                     "Deadzone",
-                    NumericSpec::new(0.0, 100.0, 1.0, Unit::Percent),
+                    DEADZONE_SPEC,
                 );
             } else {
-                app.f32_field(
-                    ui,
-                    "gamepad.navi.pointer.curve",
-                    "Curve",
-                    NumericSpec::new(
-                        f64::from(POINTER_CURVE_MIN),
-                        f64::from(POINTER_CURVE_MAX),
-                        0.05,
-                        Unit::X,
-                    ),
-                );
+                app.f32_field(ui, "gamepad.navi.pointer.curve", "Curve", CURVE_SPEC);
             }
         });
     }
@@ -564,22 +612,12 @@ impl StudioApp {
             if sections.tuning {
                 ui.add_space(4.0);
                 if is_pointer {
-                    self.f32_field(
-                        ui,
-                        "gamepad.navi.pointer.speed",
-                        "Speed",
-                        NumericSpec::new(
-                            0.0,
-                            f64::from(POINTER_SPEED_MAX),
-                            10.0,
-                            Unit::PxPerSecond,
-                        ),
-                    );
+                    self.f32_field(ui, "gamepad.navi.pointer.speed", "Speed", SPEED_SPEC);
                     self.f32_field(
                         ui,
                         "gamepad.navi.pointer.max_step",
                         "Max step",
-                        NumericSpec::new(0.0, f64::from(POINTER_MAX_STEP_MAX), 1.0, Unit::Px),
+                        MAX_STEP_SPEC,
                     );
                     self.bool_field(ui, "gamepad.navi.pointer.invert_x", "Invert X");
                     self.bool_field(ui, "gamepad.navi.pointer.invert_y", "Invert Y");
@@ -588,12 +626,7 @@ impl StudioApp {
                         ui,
                         "gamepad.navi.pointer.scroll_speed",
                         "Full-stick speed",
-                        NumericSpec::new(
-                            0.0,
-                            f64::from(SCROLL_SPEED_MAX),
-                            1.0,
-                            Unit::StepsPerSecond,
-                        ),
+                        SCROLL_SPEED_SPEC,
                     );
                     self.bool_field(ui, "gamepad.navi.pointer.scroll_invert_x", "Invert X");
                     self.bool_field(ui, "gamepad.navi.pointer.scroll_invert_y", "Invert Y");
@@ -697,12 +730,7 @@ impl StudioApp {
                 ui,
                 &shape_path(consumer, "curve"),
                 "Shape curve",
-                NumericSpec::new(
-                    f64::from(POINTER_CURVE_MIN),
-                    f64::from(POINTER_CURVE_MAX),
-                    0.05,
-                    Unit::X,
-                ),
+                TRIGGER_CURVE_SPEC,
             );
         }
     }
@@ -712,12 +740,7 @@ impl StudioApp {
             ui,
             "gamepad.navi.pointer.trigger_threshold",
             "Layer threshold",
-            NumericSpec::new(
-                0.0,
-                f64::from(TRIGGER_THRESHOLD_MAX * 100.0),
-                1.0,
-                Unit::Percent,
-            ),
+            LAYER_THRESHOLD_SPEC,
         );
     }
 
@@ -841,19 +864,19 @@ impl StudioApp {
                     ui,
                     &format!("{base}.decel_floor"),
                     "Full decel",
-                    NumericSpec::new(0.0, f64::from(ACCEL_DECEL_MAX), 0.01, Unit::X),
+                    DECEL_FLOOR_SPEC,
                 ),
                 1 => self.f32_field(
                     ui,
                     &format!("{base}.boost_cap"),
                     "Full accel",
-                    NumericSpec::new(1.0, f64::from(ACCEL_BOOST_MAX), 0.05, Unit::X),
+                    BOOST_CAP_SPEC,
                 ),
                 _ => self.f32_field(
                     ui,
                     &format!("{base}.smoothing_ms"),
                     "Smoothing",
-                    NumericSpec::new(0.0, f64::from(ACCEL_SMOOTHING_MAX), 1.0, Unit::Ms),
+                    SMOOTHING_SPEC,
                 ),
             }
         }
@@ -1440,5 +1463,37 @@ mod tests {
         let defaults = niri_xmb::config::GamepadPointerConfig::default();
         assert!((pointer.scroll_curve - defaults.curve).abs() < 1e-4);
         assert!((pointer.scroll_accel.boost_cap - defaults.accel.boost_cap).abs() < 1e-4);
+    }
+
+    #[test]
+    fn analog_sliders_centre_their_daemon_defaults() {
+        let defaults = niri_xmb::config::GamepadPointerConfig::default();
+        let accel = niri_xmb::config::GamepadPointerAccelConfig::default();
+        for (label, spec, default) in [
+            ("Deadzone", DEADZONE_SPEC, f64::from(defaults.deadzone)),
+            ("Curve", CURVE_SPEC, f64::from(defaults.curve)),
+            ("Speed", SPEED_SPEC, f64::from(defaults.speed)),
+            ("Max step", MAX_STEP_SPEC, f64::from(defaults.max_step)),
+            (
+                "Full-stick speed",
+                SCROLL_SPEED_SPEC,
+                f64::from(defaults.scroll_speed),
+            ),
+            (
+                "Shape curve",
+                TRIGGER_CURVE_SPEC,
+                f64::from(defaults.trigger_curve),
+            ),
+            (
+                "Layer threshold",
+                LAYER_THRESHOLD_SPEC,
+                f64::from(defaults.trigger_threshold),
+            ),
+            ("Full decel", DECEL_FLOOR_SPEC, f64::from(accel.decel_floor)),
+            ("Full accel", BOOST_CAP_SPEC, f64::from(accel.boost_cap)),
+            ("Smoothing", SMOOTHING_SPEC, f64::from(accel.smoothing_ms)),
+        ] {
+            crate::widgets::assert_slider_typical(label, spec, default);
+        }
     }
 }

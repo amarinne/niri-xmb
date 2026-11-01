@@ -8,6 +8,7 @@ use crate::{
 };
 use eframe::egui;
 use egui::{Align2, Color32, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
+use niri_xmb::config::slider_typical;
 use serde_json::{Value, json};
 
 /// Config path of one consumer's pull-shape field (`deadzone`, `curve`,
@@ -202,7 +203,13 @@ impl StudioApp {
             numeric_slider(
                 ui,
                 &mut value,
-                NumericSpec::new(0.0, max as f64 * 100.0, 1.0, Unit::Percent),
+                NumericSpec::new(
+                    0.0,
+                    max as f64 * 100.0,
+                    slider_typical::NAVI_DEADZONE,
+                    1.0,
+                    Unit::Percent,
+                ),
             )
         });
         if changed {
@@ -237,7 +244,10 @@ impl StudioApp {
             numeric_slider(
                 ui,
                 &mut value,
-                NumericSpec::new(min * 100.0, 100.0, 1.0, Unit::Percent),
+                // The default is 100%: triggers that reach full travel need no
+                // cap, so the bar spans the whole valid range (documented edge
+                // case) and only short-travel triggers move it down.
+                NumericSpec::new(min * 100.0, 100.0, min * 100.0..=100.0, 1.0, Unit::Percent),
             )
         });
         if changed {
@@ -370,12 +380,16 @@ impl StudioApp {
         let mut pull = point.pull as f64;
         let mut output = point.output as f64;
         let pull_changed = field_row_path(ui, None, "Pull", |ui| {
+            // A shape point may sit anywhere between the deadzone and the pull
+            // cap, so its bar is the whole valid envelope (documented edge
+            // case); a narrower bar would hide where the point can go.
             numeric_slider(
                 ui,
                 &mut pull,
                 NumericSpec::new(
                     f64::from(deadzone + 0.001) * 100.0,
                     f64::from(full - 0.001) * 100.0,
+                    f64::from(deadzone + 0.001) * 100.0..=f64::from(full - 0.001) * 100.0,
                     0.5,
                     Unit::Percent,
                 ),
@@ -385,7 +399,9 @@ impl StudioApp {
             numeric_slider(
                 ui,
                 &mut output,
-                NumericSpec::new(0.0, 100.0, 0.5, Unit::Percent),
+                // Output spans 0-100% of the shaped pull, which is its full
+                // meaningful range (documented edge case).
+                NumericSpec::new(0.0, 100.0, 0.0..=100.0, 0.5, Unit::Percent),
             )
         });
         if pull_changed || output_changed {
@@ -1250,5 +1266,25 @@ mod tests {
         assert!(
             (trigger_shape(0.50, 0.08, 1.0, 3.0, &[]) - (0.42_f32 / 0.92).powf(3.0)).abs() < 1e-6
         );
+    }
+
+    #[test]
+    fn trigger_sliders_keep_their_typical_ranges() {
+        use crate::widgets::{assert_slider_typical, assert_slider_typical_edge};
+        // With no shape points the deadzone may reach 90%, and the tuned 10%
+        // default sits mid-bar.
+        let deadzone =
+            NumericSpec::new(0.0, 90.0, slider_typical::NAVI_DEADZONE, 1.0, Unit::Percent);
+        assert!(deadzone.typical().contains(&10.0));
+        assert_slider_typical("Pull deadzone", deadzone, defaults::trigger_deadzone());
+
+        // The pull cap defaults to full travel (100%), which is the top of its
+        // range: the bar spans the valid envelope instead of a typical band.
+        let full_pull = NumericSpec::new(30.0, 100.0, 30.0..=100.0, 1.0, Unit::Percent);
+        assert_slider_typical_edge("Pull cap", full_pull, defaults::trigger_full_pull());
+
+        // A shape point's output spans 0-100%, its whole meaningful range.
+        let shape = NumericSpec::new(0.0, 100.0, 0.0..=100.0, 0.5, Unit::Percent);
+        assert_slider_typical("Shape", shape, 0.5);
     }
 }
