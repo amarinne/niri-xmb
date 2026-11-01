@@ -82,9 +82,10 @@ entry appears as **niri-xmb Config**.
     hold or rebind it. Live state comes from `gamepad.live` in `niri-xmb
     status`.
   - **Keyboard:** the full Niri keybind map read from `~/.config/niri/config.kdl`
-    and its includes. The ANSI board keeps normal key proportions (15 key
-    widths per row, square caps) and sits beside an aligned Hotkey / Action /
-    Source table; it stacks below 880 px. Bound keys are tinted, keys held in
+    and its includes. The full-size ANSI board (104 keys: main block,
+    navigation cluster, and numpad, square caps) scales to the available
+    width and sits beside an aligned Hotkey / Action / Source table; it stacks
+    below 1080 points and scrolls sideways below its minimum size. Bound keys are tinted, keys held in
     the studio light up, clicking a key filters the list, and overridden or
     duplicate binds are flagged. The search box filters by hotkey, action, or
     overlay title.
