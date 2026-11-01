@@ -41,6 +41,133 @@ pub const STYLE_FONT_SIZE_MAX: f32 = MAX_COMPACT_SIZE_PX as f32;
 /// Largest style icon size in logical pixels.
 pub const STYLE_ICON_SIZE_MAX: u32 = 1024;
 
+/// Typical slider ranges for the config studio, in display units.
+///
+/// These are soft display ranges only: a slider spans one of them so the
+/// matching [`Default`] value sits near the middle of the bar, covering
+/// values suited to normal use. Validation still uses the `*_MAX` bounds
+/// above, and the studio's value box accepts any value the daemon validates —
+/// a value outside the bar parks the knob at that end instead of being
+/// clamped. Each range is twice its nonzero default, or the default's
+/// natural band where zero is not meaningful; the tests in
+/// `niri-xmb-config-studio` check them against the actual defaults.
+pub mod slider_typical {
+    use std::ops::RangeInclusive;
+
+    // Style defaults live in `StyleConfig::default`.
+    /// Panel radius, default 16; up to 48 covers the rounder panels used in
+    /// normal layouts without making the default sit near one end.
+    pub const STYLE_PANEL_RADIUS: RangeInclusive<f64> = 0.0..=48.0;
+    /// Popup border width, default 1.5.
+    pub const STYLE_BORDER_WIDTH: RangeInclusive<f64> = 0.0..=3.0;
+    /// Panel padding, default 6; up to 16 covers the usual generous insets.
+    pub const STYLE_PANEL_PADDING: RangeInclusive<f64> = 0.0..=16.0;
+    /// Shadow offset, default 0: centred, since a shadow can fall either way.
+    pub const STYLE_SHADOW_OFFSET: RangeInclusive<f64> = -8.0..=8.0;
+    /// Shadow spread, default 4.
+    pub const STYLE_SHADOW_SPREAD: RangeInclusive<f64> = 0.0..=8.0;
+    /// Dim alpha in percent, default 50%.
+    pub const STYLE_DIM_ALPHA: RangeInclusive<f64> = 0.0..=100.0;
+    /// Small-element radius, default 12.
+    pub const STYLE_RADIUS: RangeInclusive<f64> = 0.0..=24.0;
+    /// Empty-workspace dot radius, default 1.
+    pub const STYLE_EMPTY_DOT_RADIUS: RangeInclusive<f64> = 0.0..=2.0;
+    /// Icon size, default 32; icons below 16 px are not a normal size.
+    pub const STYLE_ICON_SIZE: RangeInclusive<f64> = 16.0..=64.0;
+    /// Focused icon size, default 40.
+    pub const STYLE_ICON_SIZE_FOCUSED: RangeInclusive<f64> = 20.0..=80.0;
+    /// Label font size, default 12.
+    pub const STYLE_LABEL_FONT_SIZE: RangeInclusive<f64> = 8.0..=20.0;
+    /// Title font size, default 12.
+    pub const STYLE_TITLE_FONT_SIZE: RangeInclusive<f64> = 8.0..=20.0;
+    /// Popup item gap, default 10.
+    pub const STYLE_GAP: RangeInclusive<f64> = 0.0..=20.0;
+    /// Canvas gap, default 12.
+    pub const STYLE_CANVAS_GAP: RangeInclusive<f64> = 0.0..=24.0;
+    /// Column gap, default 10.
+    pub const STYLE_COLUMN_GAP: RangeInclusive<f64> = 0.0..=20.0;
+    /// Stack gap, default 15.
+    pub const STYLE_STACK_GAP: RangeInclusive<f64> = 0.0..=30.0;
+    /// Row gap, default 15.
+    pub const STYLE_ROW_GAP: RangeInclusive<f64> = 0.0..=30.0;
+    /// Urgent ring width, default 1.5.
+    pub const STYLE_URGENT_RING_WIDTH: RangeInclusive<f64> = 0.0..=3.0;
+    /// Urgent ring padding, default 4.
+    pub const STYLE_URGENT_RING_PADDING: RangeInclusive<f64> = 0.0..=8.0;
+    /// Urgent glow spread, default 8.
+    pub const STYLE_URGENT_GLOW_SPREAD: RangeInclusive<f64> = 0.0..=16.0;
+    /// Urgent glow alpha in percent, default 80%: below 40% the glow is
+    /// invisible, so the bar starts there.
+    pub const STYLE_URGENT_GLOW_ALPHA: RangeInclusive<f64> = 40.0..=100.0;
+    /// Urgent badge radius, default 6.
+    pub const STYLE_URGENT_BADGE_RADIUS: RangeInclusive<f64> = 0.0..=12.0;
+    /// Background angle in degrees, default 180.
+    pub const STYLE_BACKGROUND_ANGLE: RangeInclusive<f64> = 0.0..=360.0;
+
+    // Popup defaults live in `PopupConfig`, `PeekConfig`, and `AnimationConfig`.
+    // `ConfigLength` rows (`popup.width`, `fixed_x`, …) derive their bar from
+    // the default and the unit shown, because the same field can be edited in
+    // pixels or as a percentage of a live output.
+    /// Focus follow delay, default 250 ms.
+    pub const POPUP_FOLLOW_DELAY: RangeInclusive<f64> = 0.0..=500.0;
+    /// Peek linger, default 2000 ms.
+    pub const PEEK_DURATION: RangeInclusive<f64> = 0.0..=4000.0;
+    /// Peek arm grace, default 500 ms.
+    pub const PEEK_ARM_GRACE: RangeInclusive<f64> = 0.0..=1000.0;
+    /// Peek demote linger, default 1500 ms.
+    pub const PEEK_DEMOTE: RangeInclusive<f64> = 0.0..=3000.0;
+    /// Panel transition, default 100 ms.
+    pub const ANIMATION_PANEL: RangeInclusive<f64> = 0.0..=200.0;
+    /// Selection emphasis, default 30 ms.
+    pub const ANIMATION_EMPHASIS: RangeInclusive<f64> = 0.0..=60.0;
+    /// Canvas scroll, default 110 ms.
+    pub const ANIMATION_SCROLL: RangeInclusive<f64> = 0.0..=220.0;
+    /// Open scale, default 0.55.
+    pub const ANIMATION_OPEN_SCALE: RangeInclusive<f64> = 0.1..=1.0;
+    /// Border grab region, default 96.
+    pub const BEHAVIOR_GRAB_REGION: RangeInclusive<f64> = 0.0..=192.0;
+    /// Drag threshold, default 5.
+    pub const BEHAVIOR_DRAG_THRESHOLD: RangeInclusive<f64> = 0.0..=10.0;
+
+    // Bar defaults live in `BarConfig::default`.
+    /// Bar width, default 420.
+    pub const BAR_WIDTH: RangeInclusive<f64> = 0.0..=840.0;
+    /// Bar height, default 38.
+    pub const BAR_HEIGHT: RangeInclusive<f64> = 0.0..=76.0;
+    /// Bar margin, default 4.
+    pub const BAR_MARGIN: RangeInclusive<f64> = 0.0..=8.0;
+    /// Bar offset, default 8.
+    pub const BAR_OFFSET: RangeInclusive<f64> = 0.0..=16.0;
+    /// Wheel repeat interval, default 75 ms.
+    pub const BAR_SCROLL_REPEAT: RangeInclusive<f64> = 0.0..=150.0;
+
+    // Pointer and trigger defaults live in `GamepadPointerConfig` and
+    // `GamepadPointerAccelConfig::default`.
+    /// Stick deadzone in percent, default 10%.
+    pub const NAVI_DEADZONE: RangeInclusive<f64> = 0.0..=20.0;
+    /// Stick response exponent, default 3.
+    pub const NAVI_CURVE: RangeInclusive<f64> = 1.0..=5.0;
+    /// Trigger shape exponent, default 4.
+    pub const NAVI_TRIGGER_CURVE: RangeInclusive<f64> = 2.0..=5.0;
+    /// Pointer speed in px/s, default 3200.
+    pub const NAVI_SPEED: RangeInclusive<f64> = 1600.0..=4800.0;
+    /// Largest pointer step, default 96.
+    pub const NAVI_MAX_STEP: RangeInclusive<f64> = 0.0..=192.0;
+    /// Scroll speed in steps/s, default 250.
+    pub const NAVI_SCROLL_SPEED: RangeInclusive<f64> = 0.0..=500.0;
+    /// Layer trigger threshold in percent, default 25%.
+    pub const NAVI_TRIGGER_THRESHOLD: RangeInclusive<f64> = 0.0..=50.0;
+    /// Decel floor at full pull, default 0.05: a small multiplier, so the bar
+    /// spans the low end where the precision tuning lives.
+    pub const NAVI_DECEL_FLOOR: RangeInclusive<f64> = 0.0..=0.10;
+    /// Boost cap at full pull, default 3.
+    pub const NAVI_BOOST_CAP: RangeInclusive<f64> = 1.0..=5.0;
+    /// Multiplier smoothing, default 100 ms.
+    pub const NAVI_SMOOTHING: RangeInclusive<f64> = 0.0..=200.0;
+    /// Analog hold-axis threshold in percent, default 25%.
+    pub const NAVI_HOLD_AXIS_THRESHOLD: RangeInclusive<f64> = 0.0..=50.0;
+}
+
 const MAX_LOGICAL_DIMENSION: f32 = MAX_LOGICAL_DIMENSION_PX as f32;
 const MAX_OFFSET: f32 = MAX_LOGICAL_DIMENSION;
 const MAX_ANIMATION_MS: f32 = MAX_DURATION_MS as f32;
@@ -3831,5 +3958,258 @@ mod tests {
         )
         .unwrap_err();
         assert!(format!("{error:#}").contains("duplicate code"), "{error:#}");
+    }
+
+    #[test]
+    fn slider_typical_ranges_centre_their_daemon_defaults() {
+        use slider_typical as typical;
+        use std::ops::RangeInclusive;
+        let config = Config::default();
+        let style = &config.style;
+        let pointer = &config.gamepad.navi.pointer;
+        let accel = &pointer.accel;
+        let bar = BarConfig::default();
+        // A slider's typical range must contain the daemon default and leave
+        // it between a quarter and three quarters of the bar, so the studio's
+        // soft range cannot drift away from the tuned default.
+        let cases: &[(&str, RangeInclusive<f64>, f64)] = &[
+            (
+                "style.panel_radius",
+                typical::STYLE_PANEL_RADIUS,
+                f64::from(style.panel_radius),
+            ),
+            (
+                "style.border_width",
+                typical::STYLE_BORDER_WIDTH,
+                f64::from(style.border_width),
+            ),
+            (
+                "style.panel_padding",
+                typical::STYLE_PANEL_PADDING,
+                f64::from(style.panel_padding),
+            ),
+            (
+                "style.shadow_offset",
+                typical::STYLE_SHADOW_OFFSET,
+                f64::from(style.shadow_offset),
+            ),
+            (
+                "style.shadow_spread",
+                typical::STYLE_SHADOW_SPREAD,
+                f64::from(style.shadow_spread),
+            ),
+            (
+                "style.dim_alpha",
+                typical::STYLE_DIM_ALPHA,
+                f64::from(style.dim_alpha) * 100.0,
+            ),
+            (
+                "style.radius",
+                typical::STYLE_RADIUS,
+                f64::from(style.radius),
+            ),
+            (
+                "style.empty_dot_radius",
+                typical::STYLE_EMPTY_DOT_RADIUS,
+                f64::from(style.empty_dot_radius),
+            ),
+            (
+                "style.icon_size",
+                typical::STYLE_ICON_SIZE,
+                f64::from(style.icon_size),
+            ),
+            (
+                "style.icon_size_focused",
+                typical::STYLE_ICON_SIZE_FOCUSED,
+                f64::from(style.icon_size_focused),
+            ),
+            (
+                "style.label_font_size",
+                typical::STYLE_LABEL_FONT_SIZE,
+                f64::from(style.label_font_size),
+            ),
+            (
+                "style.title_font_size",
+                typical::STYLE_TITLE_FONT_SIZE,
+                f64::from(style.title_font_size),
+            ),
+            ("style.gap", typical::STYLE_GAP, f64::from(style.gap)),
+            (
+                "style.canvas_gap",
+                typical::STYLE_CANVAS_GAP,
+                f64::from(style.canvas_gap),
+            ),
+            (
+                "style.column_gap",
+                typical::STYLE_COLUMN_GAP,
+                f64::from(style.column_gap),
+            ),
+            (
+                "style.stack_gap",
+                typical::STYLE_STACK_GAP,
+                f64::from(style.stack_gap),
+            ),
+            (
+                "style.row_gap",
+                typical::STYLE_ROW_GAP,
+                f64::from(style.row_gap),
+            ),
+            (
+                "style.urgent_ring_width",
+                typical::STYLE_URGENT_RING_WIDTH,
+                f64::from(style.urgent_ring_width),
+            ),
+            (
+                "style.urgent_ring_padding",
+                typical::STYLE_URGENT_RING_PADDING,
+                f64::from(style.urgent_ring_padding),
+            ),
+            (
+                "style.urgent_glow_spread",
+                typical::STYLE_URGENT_GLOW_SPREAD,
+                f64::from(style.urgent_glow_spread),
+            ),
+            (
+                "style.urgent_glow_alpha",
+                typical::STYLE_URGENT_GLOW_ALPHA,
+                f64::from(style.urgent_glow_alpha) * 100.0,
+            ),
+            (
+                "style.urgent_badge_radius",
+                typical::STYLE_URGENT_BADGE_RADIUS,
+                f64::from(style.urgent_badge_radius),
+            ),
+            (
+                "style.background_angle",
+                typical::STYLE_BACKGROUND_ANGLE,
+                f64::from(style.background_angle),
+            ),
+            (
+                "popup.follow_delay_ms",
+                typical::POPUP_FOLLOW_DELAY,
+                config.popup.follow_delay_ms as f64,
+            ),
+            (
+                "peek.duration_ms",
+                typical::PEEK_DURATION,
+                config.peek.duration_ms as f64,
+            ),
+            (
+                "peek.arm_grace_ms",
+                typical::PEEK_ARM_GRACE,
+                config.peek.arm_grace_ms as f64,
+            ),
+            (
+                "peek.demote_ms",
+                typical::PEEK_DEMOTE,
+                config.peek.demote_ms as f64,
+            ),
+            (
+                "animation.panel_ms",
+                typical::ANIMATION_PANEL,
+                f64::from(config.animation.panel_ms),
+            ),
+            (
+                "animation.emphasis_ms",
+                typical::ANIMATION_EMPHASIS,
+                f64::from(config.animation.emphasis_ms),
+            ),
+            (
+                "animation.scroll_ms",
+                typical::ANIMATION_SCROLL,
+                f64::from(config.animation.scroll_ms),
+            ),
+            (
+                "animation.open_scale",
+                typical::ANIMATION_OPEN_SCALE,
+                f64::from(config.animation.open_scale),
+            ),
+            (
+                "behavior.popup_grab_region",
+                typical::BEHAVIOR_GRAB_REGION,
+                config.behavior.popup_grab_region,
+            ),
+            (
+                "behavior.drag_threshold",
+                typical::BEHAVIOR_DRAG_THRESHOLD,
+                config.behavior.drag_threshold,
+            ),
+            ("bars.width", typical::BAR_WIDTH, f64::from(bar.width)),
+            ("bars.height", typical::BAR_HEIGHT, f64::from(bar.height)),
+            ("bars.margin", typical::BAR_MARGIN, f64::from(bar.margin)),
+            ("bars.offset", typical::BAR_OFFSET, f64::from(bar.offset)),
+            (
+                "bars.scroll_repeat_ms",
+                typical::BAR_SCROLL_REPEAT,
+                bar.scroll_repeat_ms as f64,
+            ),
+            (
+                "gamepad.navi.pointer.deadzone",
+                typical::NAVI_DEADZONE,
+                f64::from(pointer.deadzone) * 100.0,
+            ),
+            (
+                "gamepad.navi.pointer.curve",
+                typical::NAVI_CURVE,
+                f64::from(pointer.curve),
+            ),
+            (
+                "gamepad.navi.pointer.trigger_curve",
+                typical::NAVI_TRIGGER_CURVE,
+                f64::from(pointer.trigger_curve),
+            ),
+            (
+                "gamepad.navi.pointer.speed",
+                typical::NAVI_SPEED,
+                f64::from(pointer.speed),
+            ),
+            (
+                "gamepad.navi.pointer.max_step",
+                typical::NAVI_MAX_STEP,
+                f64::from(pointer.max_step),
+            ),
+            (
+                "gamepad.navi.pointer.scroll_speed",
+                typical::NAVI_SCROLL_SPEED,
+                f64::from(pointer.scroll_speed),
+            ),
+            (
+                "gamepad.navi.pointer.trigger_threshold",
+                typical::NAVI_TRIGGER_THRESHOLD,
+                f64::from(pointer.trigger_threshold) * 100.0,
+            ),
+            (
+                "gamepad.navi.pointer.accel.decel_floor",
+                typical::NAVI_DECEL_FLOOR,
+                f64::from(accel.decel_floor),
+            ),
+            (
+                "gamepad.navi.pointer.accel.boost_cap",
+                typical::NAVI_BOOST_CAP,
+                f64::from(accel.boost_cap),
+            ),
+            (
+                "gamepad.navi.pointer.accel.smoothing_ms",
+                typical::NAVI_SMOOTHING,
+                f64::from(accel.smoothing_ms),
+            ),
+            (
+                "hold axis threshold",
+                typical::NAVI_HOLD_AXIS_THRESHOLD,
+                f64::from(default_trigger_threshold()) * 100.0,
+            ),
+        ];
+        for (name, typical, default) in cases {
+            assert!(
+                typical.contains(default),
+                "{name}: default {default} is outside the typical range {typical:?}"
+            );
+            let fraction = (default - typical.start()) / (typical.end() - typical.start());
+            assert!(
+                (0.25..=0.75).contains(&fraction),
+                "{name}: default {default} sits at {:.0}% of {typical:?}",
+                fraction * 100.0
+            );
+        }
     }
 }

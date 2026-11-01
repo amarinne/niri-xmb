@@ -5,7 +5,7 @@ use crate::i18n;
 use crate::model::{
     LengthUnit, format_f64_editor_value, format_length_value, get_path, get_path_mut,
     is_intermediate_numeric, length_slider_bounds, numeric_value_text, parse_length_value,
-    parse_number_value, parse_signed_value, parse_unsigned_value, set_json_path,
+    parse_number_value, parse_signed_value, parse_unsigned_value, set_json_path, template_model,
     toggle_length_value,
 };
 use crate::{
@@ -14,10 +14,11 @@ use crate::{
 use eframe::egui;
 use egui::color_picker::Alpha;
 use egui::{Align2, ComboBox, FontId, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
-use niri_xmb::config::ConfigLengthKind;
+use niri_xmb::config::{ConfigLength, ConfigLengthBounds, ConfigLengthKind};
 use niri_xmb::preview::snapshot_from_json;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::ops::RangeInclusive;
 
 /// Stable ids for the collapsible sections. Keys are persisted in
 /// `$XDG_STATE_HOME/niri-xmb/config-studio.json`, so they must not change
@@ -510,24 +511,63 @@ impl Unit {
 }
 
 /// Bounds, step and unit for one numeric row, so the editor, slider and
-/// field wrappers do not repeat four arguments each. All three numbers are
-/// in display units, as shown in the value box and its unit label.
+/// field wrappers do not repeat four arguments each. All numbers are in
+/// display units, as shown in the value box and its unit label.
+///
+/// `min..=max` is the daemon's validated range and is what the value box
+/// accepts. `typical` is the narrower, explicit soft range the slider spans,
+/// chosen so the daemon default sits near the middle of the bar; a value
+/// outside it parks the knob at that end without changing the value. Every
+/// spec names its typical range at the call site, so a new slider cannot
+/// silently fall back to the full daemon range.
 #[derive(Clone, Copy)]
 pub(super) struct NumericSpec<T> {
     min: T,
     max: T,
+    typical_min: f64,
+    typical_max: f64,
     step: f64,
     unit: Unit,
 }
 
 impl<T: NumericValue> NumericSpec<T> {
-    pub(super) const fn new(min: T, max: T, step: f64, unit: Unit) -> Self {
+    pub(super) const fn new(
+        min: T,
+        max: T,
+        typical: RangeInclusive<f64>,
+        step: f64,
+        unit: Unit,
+    ) -> Self {
         Self {
             min,
             max,
+            typical_min: *typical.start(),
+            typical_max: *typical.end(),
             step,
             unit,
         }
+    }
+
+    /// Slider span, clipped to the daemon range so dragging can never produce
+    /// a value the validator rejects. Specs whose daemon range shrinks at
+    /// runtime (trigger deadzone) still get a usable bar.
+    pub(super) fn typical(&self) -> RangeInclusive<f64> {
+        let daemon = self.display_range();
+        let low = clamp(self.typical_min, *daemon.start(), *daemon.end());
+        let high = clamp(self.typical_max, *daemon.start(), *daemon.end());
+        if low <= high { low..=high } else { daemon }
+    }
+
+    /// The daemon's validated range in display units.
+    pub(super) fn display_range(&self) -> RangeInclusive<f64> {
+        self.min.to_f64()..=self.max.to_f64()
+    }
+
+    /// Slider position for a display value: inside the typical range it is
+    /// the value itself, outside it the knob parks at the nearer end.
+    fn slider_position(&self, display_value: f64) -> f64 {
+        let typical = self.typical();
+        clamp(display_value, *typical.start(), *typical.end())
     }
 
     /// Text shown in the value box: stored units converted to display units.
@@ -599,9 +639,64 @@ fn clamp<T: PartialOrd + Copy>(value: T, min: T, max: T) -> T {
     }
 }
 
-/// A compact slider paired with an editable value box. Both cover the
-/// daemon's full validated range, so a value can never be entered here that
-/// the daemon later rejects.
+/// Test helper: every slider's typical range must lie inside the daemon
+/// range and contain the daemon default, near the middle of the bar.
+#[cfg(test)]
+pub(super) fn assert_slider_typical<T: NumericValue>(
+    label: &str,
+    spec: NumericSpec<T>,
+    default_stored: f64,
+) {
+    assert_slider_typical_where(label, spec, default_stored, true);
+}
+
+/// Test helper for documented edge cases: the value is meaningful only near
+/// one end of its range (a full-pull cap at 1.0, a trigger curve point), so
+/// the default is only required to sit inside the typical range.
+#[cfg(test)]
+pub(super) fn assert_slider_typical_edge<T: NumericValue>(
+    label: &str,
+    spec: NumericSpec<T>,
+    default_stored: f64,
+) {
+    assert_slider_typical_where(label, spec, default_stored, false);
+}
+
+#[cfg(test)]
+fn assert_slider_typical_where<T: NumericValue>(
+    label: &str,
+    spec: NumericSpec<T>,
+    default_stored: f64,
+    centred: bool,
+) {
+    let daemon = spec.display_range();
+    let typical = spec.typical();
+    assert!(
+        typical.start() >= daemon.start() && typical.end() <= daemon.end(),
+        "{label}: typical {typical:?} is outside the daemon range {daemon:?}"
+    );
+    assert!(
+        typical.start() < typical.end(),
+        "{label}: typical range is empty"
+    );
+    let display = spec.to_display(T::from_f64(default_stored));
+    assert!(
+        typical.contains(&display),
+        "{label}: default {display} is outside the typical range {typical:?}"
+    );
+    if centred {
+        let fraction = (display - typical.start()) / (typical.end() - typical.start());
+        assert!(
+            (0.25..=0.75).contains(&fraction),
+            "{label}: default {display} sits at {:.0}% of {typical:?}",
+            fraction * 100.0
+        );
+    }
+}
+
+/// A compact slider paired with an editable value box. The slider spans the
+/// typical range for normal use; the box accepts every value in the daemon's
+/// validated range, so a tuned value outside the bar can still be typed.
 pub(super) fn numeric_editor<T: NumericValue>(
     ui: &mut Ui,
     text: &mut String,
@@ -622,12 +717,14 @@ fn numeric_editor_with_suffix<T: NumericValue>(
     let parsed = spec.parse_display(text);
     ui.horizontal(|ui| {
         let (width, value_width) = numeric_widths(ui, spec.unit);
-        let mut slider_value = clamp(
-            parsed.map_or(spec.min.to_f64(), |value| spec.to_display(value)),
-            spec.min.to_f64(),
-            spec.max.to_f64(),
+        let daemon = spec.display_range();
+        let mut slider_value = spec.slider_position(
+            parsed
+                .map_or(*daemon.start(), |value| spec.to_display(value))
+                .clamp(*daemon.start(), *daemon.end()),
         );
-        let slider = egui::Slider::new(&mut slider_value, spec.min.to_f64()..=spec.max.to_f64())
+        let typical = spec.typical();
+        let slider = egui::Slider::new(&mut slider_value, typical)
             .step_by(spec.step)
             .show_value(false);
         // A slider sizes itself from `slider_width`, not from `add_sized`.
@@ -671,7 +768,8 @@ pub(super) fn paint_invalid_border(ui: &mut Ui, rect: Rect, invalid: bool) {
 }
 
 /// Slider plus drag value for a value that is always valid, used by the
-/// trigger curve and axis threshold editors.
+/// trigger curve and axis threshold editors. The slider spans the typical
+/// range; the drag value accepts the full daemon range.
 pub(super) fn numeric_slider<T: NumericValue>(
     ui: &mut Ui,
     value: &mut T,
@@ -679,17 +777,23 @@ pub(super) fn numeric_slider<T: NumericValue>(
 ) -> bool {
     let before = *value;
     let mut shown = value.to_f64() * spec.unit.scale();
-    let min = spec.min.to_f64();
-    let max = spec.max.to_f64();
+    let daemon = spec.display_range();
     ui.horizontal(|ui| {
         let (width, value_width) = numeric_widths(ui, spec.unit);
+        let mut slider_value = spec.slider_position(shown);
+        let typical = spec.typical();
         ui.spacing_mut().slider_width = width;
-        ui.add_sized(
-            [width, 20.0],
-            egui::Slider::new(&mut shown, min..=max)
-                .step_by(spec.step)
-                .show_value(false),
-        );
+        let slider_changed = ui
+            .add_sized(
+                [width, 20.0],
+                egui::Slider::new(&mut slider_value, typical)
+                    .step_by(spec.step)
+                    .show_value(false),
+            )
+            .changed();
+        if slider_changed {
+            shown = slider_value;
+        }
         // Right-to-left layout makes the drag value right-align its digits,
         // matching the text box in `numeric_editor`.
         ui.allocate_ui_with_layout(
@@ -700,7 +804,7 @@ pub(super) fn numeric_slider<T: NumericValue>(
                     [value_width, 20.0],
                     egui::DragValue::new(&mut shown)
                         .speed(spec.step)
-                        .range(min..=max),
+                        .range(daemon.clone()),
                 );
             },
         );
@@ -774,6 +878,57 @@ pub(super) const LABEL_WIDTH: f32 = 120.0;
 
 pub(super) fn stable_label_width(ui: &Ui) -> f32 {
     LABEL_WIDTH.min(ui.available_width() * 0.55).max(72.0)
+}
+
+/// The daemon default for a length field, read from the same template the
+/// editor seeds omitted keys from. New array items (placements) are not in
+/// that template, so they fall back to the item default the studio seeds.
+fn default_length(path: &str) -> Option<ConfigLength> {
+    if path.starts_with("popup.placements") {
+        return Some(niri_xmb::config::PopupPlacement::default().margin);
+    }
+    serde_json::from_value(get_path(template_model(), path)?.clone()).ok()
+}
+
+/// Slider span for a length row: zero to twice the daemon default, in the
+/// unit currently shown, so the default sits mid-bar. Switching units
+/// converts the default through the live output size; without one the
+/// default cannot be expressed in the other unit, so the bar keeps the
+/// daemon's full range instead of guessing.
+fn length_typical(
+    default: ConfigLength,
+    unit: LengthUnit,
+    extent: Option<f64>,
+    bounds: ConfigLengthBounds,
+) -> RangeInclusive<f64> {
+    let (low, high, default_value) = match unit {
+        LengthUnit::Pixels => (
+            f64::from(bounds.min_pixels),
+            f64::from(bounds.max_pixels),
+            match default {
+                ConfigLength::Pixels(value) => Some(f64::from(value)),
+                ConfigLength::Percent(value) => {
+                    extent.map(|extent| extent * f64::from(value) / 100.0)
+                }
+            },
+        ),
+        LengthUnit::Percent => (
+            f64::from(bounds.min_percent),
+            f64::from(bounds.max_percent),
+            match default {
+                ConfigLength::Percent(value) => Some(f64::from(value)),
+                ConfigLength::Pixels(value) => extent
+                    .filter(|extent| *extent > 0.0)
+                    .map(|extent| f64::from(value) / extent * 100.0),
+            },
+        ),
+    };
+    let Some(default_value) = default_value.filter(|value| value.is_finite()) else {
+        return low..=high;
+    };
+    let start = 0.0_f64.clamp(low, high);
+    let end = (default_value * 2.0).clamp(low, high);
+    if start < end { start..=end } else { low..=high }
 }
 
 impl StudioApp {
@@ -1015,9 +1170,13 @@ impl StudioApp {
         let reference_extent = self.length_reference_extent(path);
         let changed = field_row_path(ui, Some(path), label, |ui| {
             let (min, max) = length_slider_bounds(bounds, unit);
+            let typical = default_length(path).map_or(min..=max, |default| {
+                length_typical(default, unit, reference_extent, bounds)
+            });
             let spec = NumericSpec::new(
                 min,
                 max,
+                typical,
                 1.0,
                 match unit {
                     LengthUnit::Pixels => Unit::Px,
@@ -1126,19 +1285,19 @@ mod tests {
 
     #[test]
     fn slider_values_snap_to_clean_steps() {
-        let spec = NumericSpec::new(0.01, 1.0, 0.01, Unit::X);
+        let spec = NumericSpec::new(0.01, 1.0, 0.01..=1.0, 0.01, Unit::X);
         assert_eq!(snap_to_step(0.099_999_9, spec).editor_text(), "0.1");
         assert_eq!(snap_to_step(0.30000000000000004, spec).editor_text(), "0.3");
         assert_eq!(snap_to_step(5.0, spec).editor_text(), "1");
-        let coarse = NumericSpec::new(1.0, 10.0, 0.05, Unit::X);
+        let coarse = NumericSpec::new(1.0, 10.0, 1.0..=10.0, 0.05, Unit::X);
         assert_eq!(snap_to_step(2.199_999_8, coarse).editor_text(), "2.2");
-        let whole = NumericSpec::new(0u64, 500, 1.0, Unit::Px);
+        let whole = NumericSpec::new(0u64, 500, 0.0..=500.0, 1.0, Unit::Px);
         assert_eq!(snap_to_step(100u64, whole), 100);
     }
 
     #[test]
     fn percent_specs_round_trip_between_stored_fraction_and_percent_text() {
-        let spec = NumericSpec::new(0.0_f64, 100.0, 1.0, Unit::Percent);
+        let spec = NumericSpec::new(0.0_f64, 100.0, 0.0..=100.0, 1.0, Unit::Percent);
         assert_eq!(spec.display(0.255), "25.5");
         assert_eq!(spec.to_display(0.255), 25.5);
         assert_eq!(spec.parse_display("25.5"), Some(0.255));
@@ -1147,9 +1306,81 @@ mod tests {
 
         // Length percentages are already stored 0..100; they must not be
         // divided a second time.
-        let literal = NumericSpec::new(0.0_f64, 100.0, 1.0, Unit::PercentValue);
+        let literal = NumericSpec::new(0.0_f64, 100.0, 0.0..=100.0, 1.0, Unit::PercentValue);
         assert_eq!(literal.parse_display("80"), Some(80.0));
         assert_eq!(literal.to_json("80"), json!(80.0));
+    }
+
+    #[test]
+    fn typed_values_outside_the_typical_range_keep_the_daemon_value() {
+        let spec = NumericSpec::new(0.0_f64, 2048.0, 0.0..=32.0, 0.5, Unit::Px);
+        // The box accepts any daemon-valid value, even far outside the bar.
+        assert_eq!(spec.parse_display("600"), Some(600.0));
+        assert_eq!(spec.to_json("600"), json!(600.0));
+        // The knob parks at the bar's end without touching the value.
+        assert_eq!(spec.slider_position(600.0), 32.0);
+        assert_eq!(spec.slider_position(12.0), 12.0);
+        // The same value the box writes survives the daemon's own model
+        // reader, so typing outside the bar is not a validation error.
+        let mut model = json!({"style": {"panel_radius": 16.0}});
+        set_json_path(&mut model, "style.panel_radius", spec.to_json("600"));
+        assert_eq!(model["style"]["panel_radius"], json!(600.0));
+        let config = niri_xmb::config::Config::from_json_value(&model, std::path::Path::new("."))
+            .expect("daemon accepts a value outside the slider bar");
+        assert!((config.style.panel_radius - 600.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn length_sliders_centre_the_daemon_defaults() {
+        use niri_xmb::config::ConfigLengthKind;
+        for (path, kind) in [
+            ("popup.width", ConfigLengthKind::Dimension),
+            ("popup.height", ConfigLengthKind::Dimension),
+            ("popup.fixed_x", ConfigLengthKind::Offset),
+            ("popup.fixed_y", ConfigLengthKind::Offset),
+            ("popup.canvas_width", ConfigLengthKind::Dimension),
+            ("popup.canvas_height", ConfigLengthKind::Dimension),
+            ("popup.placements.0.margin", ConfigLengthKind::Margin),
+        ] {
+            let default = default_length(path).unwrap_or_else(|| panic!("{path} default"));
+            let (unit, _, value) = parse_length_value(&serde_json::to_value(default).unwrap());
+            let value = value.unwrap_or_else(|| panic!("{path} default value"));
+            let typical = length_typical(default, unit, None, kind.bounds());
+            let start = *typical.start();
+            let end = *typical.end();
+            assert!(start < end, "{path}: empty typical range");
+            let fraction = (value - start) / (end - start);
+            assert!(
+                (0.25..=0.75).contains(&fraction),
+                "{path}: default {value} sits at {:.0}% of {typical:?}",
+                fraction * 100.0
+            );
+        }
+    }
+
+    #[test]
+    fn length_typical_keeps_the_daemon_range_without_a_live_output() {
+        let bounds = ConfigLengthKind::Dimension.bounds();
+        // A pixel default cannot be expressed as a percentage without an
+        // output width, so the bar keeps the daemon range instead of guessing.
+        let typical = length_typical(
+            ConfigLength::pixels(370.0),
+            LengthUnit::Percent,
+            None,
+            bounds,
+        );
+        assert_eq!(
+            typical,
+            bounds.min_percent as f64..=f64::from(bounds.max_percent)
+        );
+        // With one it converts, and twice the default still fills half the bar.
+        let converted = length_typical(
+            ConfigLength::pixels(370.0),
+            LengthUnit::Percent,
+            Some(1920.0),
+            bounds,
+        );
+        assert_eq!(*converted.end(), 370.0 / 1920.0 * 100.0 * 2.0);
     }
 
     #[test]

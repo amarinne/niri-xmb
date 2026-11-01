@@ -8,7 +8,81 @@ use crate::{
 };
 use eframe::egui;
 use egui::{Align, Layout, RichText, Ui, Vec2};
-use niri_xmb::config::{ConfigLengthKind, MAX_DURATION_MS, MAX_LOGICAL_DIMENSION_PX};
+use niri_xmb::config::{
+    ConfigLengthKind, MAX_DURATION_MS, MAX_LOGICAL_DIMENSION_PX, slider_typical,
+};
+
+// Sliders span the typical range; their boxes still accept the daemon range.
+const FOLLOW_DELAY_SPEC: NumericSpec<u64> = NumericSpec::new(
+    TIMING_SLIDER_MIN_MS,
+    TIMING_SLIDER_MAX_MS,
+    slider_typical::POPUP_FOLLOW_DELAY,
+    TIMING_SLIDER_STEP_MS as f64,
+    Unit::Ms,
+);
+const PEEK_DURATION_SPEC: NumericSpec<u64> = NumericSpec::new(
+    0,
+    MAX_DURATION_MS,
+    slider_typical::PEEK_DURATION,
+    25.0,
+    Unit::Ms,
+);
+const PEEK_ARM_GRACE_SPEC: NumericSpec<u64> = NumericSpec::new(
+    TIMING_SLIDER_MIN_MS,
+    TIMING_SLIDER_MAX_MS,
+    slider_typical::PEEK_ARM_GRACE,
+    TIMING_SLIDER_STEP_MS as f64,
+    Unit::Ms,
+);
+const PEEK_DEMOTE_SPEC: NumericSpec<u64> = NumericSpec::new(
+    TIMING_SLIDER_MIN_MS,
+    TIMING_SLIDER_MAX_MS,
+    slider_typical::PEEK_DEMOTE,
+    TIMING_SLIDER_STEP_MS as f64,
+    Unit::Ms,
+);
+const PANEL_MS_SPEC: NumericSpec<f64> = NumericSpec::new(
+    ANIMATION_SLIDER_MIN_MS,
+    ANIMATION_SLIDER_MAX_MS,
+    slider_typical::ANIMATION_PANEL,
+    ANIMATION_SLIDER_STEP_MS,
+    Unit::Ms,
+);
+const EMPHASIS_MS_SPEC: NumericSpec<f64> = NumericSpec::new(
+    ANIMATION_SLIDER_MIN_MS,
+    ANIMATION_SLIDER_MAX_MS,
+    slider_typical::ANIMATION_EMPHASIS,
+    ANIMATION_SLIDER_STEP_MS,
+    Unit::Ms,
+);
+const SCROLL_MS_SPEC: NumericSpec<f64> = NumericSpec::new(
+    ANIMATION_SLIDER_MIN_MS,
+    ANIMATION_SLIDER_MAX_MS,
+    slider_typical::ANIMATION_SCROLL,
+    ANIMATION_SLIDER_STEP_MS,
+    Unit::Ms,
+);
+const OPEN_SCALE_SPEC: NumericSpec<f64> = NumericSpec::new(
+    0.1,
+    2.0,
+    slider_typical::ANIMATION_OPEN_SCALE,
+    0.01,
+    Unit::X,
+);
+const GRAB_REGION_SPEC: NumericSpec<f64> = NumericSpec::new(
+    0.0,
+    MAX_LOGICAL_DIMENSION_PX as f64,
+    slider_typical::BEHAVIOR_GRAB_REGION,
+    1.0,
+    Unit::Px,
+);
+const DRAG_THRESHOLD_SPEC: NumericSpec<f64> = NumericSpec::new(
+    0.0,
+    MAX_LOGICAL_DIMENSION_PX as f64,
+    slider_typical::BEHAVIOR_DRAG_THRESHOLD,
+    0.5,
+    Unit::Px,
+);
 
 impl StudioApp {
     fn behavior_fields(&mut self, ui: &mut Ui) {
@@ -32,13 +106,13 @@ impl StudioApp {
             ui,
             "behavior.popup_grab_region",
             "Grab region",
-            NumericSpec::new(0.0, f64::from(MAX_LOGICAL_DIMENSION_PX), 1.0, Unit::Px),
+            GRAB_REGION_SPEC,
         );
         self.f32_field(
             ui,
             "behavior.drag_threshold",
             "Drag threshold",
-            NumericSpec::new(0.0, f64::from(MAX_LOGICAL_DIMENSION_PX), 0.5, Unit::Px),
+            DRAG_THRESHOLD_SPEC,
         );
     }
 
@@ -186,12 +260,7 @@ impl StudioApp {
             ui,
             "popup.follow_delay_ms",
             "Follow delay",
-            NumericSpec::new(
-                TIMING_SLIDER_MIN_MS,
-                TIMING_SLIDER_MAX_MS,
-                TIMING_SLIDER_STEP_MS as f64,
-                Unit::Ms,
-            ),
+            FOLLOW_DELAY_SPEC,
         );
     }
 
@@ -240,39 +309,14 @@ impl StudioApp {
 
     fn peek_linger(&mut self, ui: &mut Ui) {
         self.bool_field(ui, "peek.enabled", "Enabled");
-        self.u64_field(
-            ui,
-            "peek.duration_ms",
-            "Peek linger",
-            NumericSpec::new(0, MAX_DURATION_MS, 25.0, Unit::Ms),
-        );
+        self.u64_field(ui, "peek.duration_ms", "Peek linger", PEEK_DURATION_SPEC);
         self.bool_field(ui, "peek.pointer_promote", "Pointer promote");
     }
 
     fn peek_grace(&mut self, ui: &mut Ui) {
         self.bool_field(ui, "peek.move_popup", "Border move");
-        self.u64_field(
-            ui,
-            "peek.arm_grace_ms",
-            "Arm grace",
-            NumericSpec::new(
-                TIMING_SLIDER_MIN_MS,
-                TIMING_SLIDER_MAX_MS,
-                TIMING_SLIDER_STEP_MS as f64,
-                Unit::Ms,
-            ),
-        );
-        self.u64_field(
-            ui,
-            "peek.demote_ms",
-            "Demote linger",
-            NumericSpec::new(
-                TIMING_SLIDER_MIN_MS,
-                TIMING_SLIDER_MAX_MS,
-                TIMING_SLIDER_STEP_MS as f64,
-                Unit::Ms,
-            ),
-        );
+        self.u64_field(ui, "peek.arm_grace_ms", "Arm grace", PEEK_ARM_GRACE_SPEC);
+        self.u64_field(ui, "peek.demote_ms", "Demote linger", PEEK_DEMOTE_SPEC);
     }
 
     fn popup_animation_fields(&mut self, ui: &mut Ui) {
@@ -287,48 +331,18 @@ impl StudioApp {
 
     fn animation_transition(&mut self, ui: &mut Ui) {
         self.bool_field(ui, "animation.enabled", "Enabled");
-        self.f32_field(
-            ui,
-            "animation.panel_ms",
-            "Panel transition",
-            NumericSpec::new(
-                ANIMATION_SLIDER_MIN_MS,
-                ANIMATION_SLIDER_MAX_MS,
-                ANIMATION_SLIDER_STEP_MS,
-                Unit::Ms,
-            ),
-        );
+        self.f32_field(ui, "animation.panel_ms", "Panel transition", PANEL_MS_SPEC);
         self.f32_field(
             ui,
             "animation.emphasis_ms",
             "Selection emphasis",
-            NumericSpec::new(
-                ANIMATION_SLIDER_MIN_MS,
-                ANIMATION_SLIDER_MAX_MS,
-                ANIMATION_SLIDER_STEP_MS,
-                Unit::Ms,
-            ),
+            EMPHASIS_MS_SPEC,
         );
     }
 
     fn animation_scroll(&mut self, ui: &mut Ui) {
-        self.f32_field(
-            ui,
-            "animation.scroll_ms",
-            "Canvas scroll",
-            NumericSpec::new(
-                ANIMATION_SLIDER_MIN_MS,
-                ANIMATION_SLIDER_MAX_MS,
-                ANIMATION_SLIDER_STEP_MS,
-                Unit::Ms,
-            ),
-        );
-        self.f32_field(
-            ui,
-            "animation.open_scale",
-            "Open scale",
-            NumericSpec::new(0.1, 2.0, 0.01, Unit::X),
-        );
+        self.f32_field(ui, "animation.scroll_ms", "Canvas scroll", SCROLL_MS_SPEC);
+        self.f32_field(ui, "animation.open_scale", "Open scale", OPEN_SCALE_SPEC);
     }
 
     fn placements_ui(&mut self, ui: &mut Ui) {
@@ -396,5 +410,51 @@ impl StudioApp {
         self.text_field(ui, &format!("{base}.output"), "Output");
         self.segmented_field(ui, &format!("{base}.x"), "X", &["left", "center", "right"]);
         self.segmented_field(ui, &format!("{base}.y"), "Y", &["top", "center", "bottom"]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{get_path, template_model};
+    use crate::widgets::assert_slider_typical;
+
+    #[test]
+    fn popup_sliders_centre_their_daemon_defaults() {
+        let default = |path: &str| {
+            get_path(template_model(), path)
+                .and_then(serde_json::Value::as_f64)
+                .unwrap_or_else(|| panic!("{path} has no numeric default"))
+        };
+        for (path, label, spec) in [
+            (
+                "behavior.popup_grab_region",
+                "Grab region",
+                GRAB_REGION_SPEC,
+            ),
+            (
+                "behavior.drag_threshold",
+                "Drag threshold",
+                DRAG_THRESHOLD_SPEC,
+            ),
+            ("animation.panel_ms", "Panel transition", PANEL_MS_SPEC),
+            (
+                "animation.emphasis_ms",
+                "Selection emphasis",
+                EMPHASIS_MS_SPEC,
+            ),
+            ("animation.scroll_ms", "Canvas scroll", SCROLL_MS_SPEC),
+            ("animation.open_scale", "Open scale", OPEN_SCALE_SPEC),
+        ] {
+            assert_slider_typical(label, spec, default(path));
+        }
+        for (path, label, spec) in [
+            ("popup.follow_delay_ms", "Follow delay", FOLLOW_DELAY_SPEC),
+            ("peek.duration_ms", "Peek linger", PEEK_DURATION_SPEC),
+            ("peek.arm_grace_ms", "Arm grace", PEEK_ARM_GRACE_SPEC),
+            ("peek.demote_ms", "Demote linger", PEEK_DEMOTE_SPEC),
+        ] {
+            assert_slider_typical(label, spec, default(path));
+        }
     }
 }

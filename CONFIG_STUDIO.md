@@ -118,6 +118,12 @@ entry appears as **niri-xmb Config**.
   directly so one bad field never hides another.
 - Widget ranges match the daemon ranges (bar size depends on edge,
   `scroll_repeat_ms` ≤ 5000, `animation.open_scale` 0.1–2.0, …).
+- Sliders span a typical range centred on the daemon default, so a tuned
+  value sits mid-bar; the same row's value box still accepts every value in
+  the daemon range, and a value outside the bar parks the knob at the nearer
+  end without changing it. Each typical range is an explicit constant from
+  `niri_xmb::config::slider_typical` or the editor's own spec; curve-point
+  sliders span their whole valid envelope because a point may sit anywhere.
 - `Add bar` / `Add placement` seed an unused live output name (falling
   back to `eDP-1`, `HDMI-A-1`, …), `Add layer` seeds a hold axis, and
   `Add hold axis` picks an unused axis, so new items are valid on

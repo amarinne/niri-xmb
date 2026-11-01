@@ -373,6 +373,13 @@ The Changes list names the file each change goes to, and Save writes every
 changed file or reports the failure of the file that did not save.
 Switching the `Theme file` dropdown re-reads the style values for display.
 
+## Config studio numeric inputs
+
+Each numeric row pairs a slider with an editable value box.
+The slider spans a typical range around the daemon default, so the default sits near the middle of the bar.
+The value box accepts every value the daemon validates, including values outside the slider's range; the slider then shows its knob at the nearer end without changing the value.
+The daemon's validated range stays the only validation limit, and its error appears under the field.
+
 ## Config studio save controls
 
 The sidebar footer holds the save controls: one status text, undo and redo, the Changes button, a Manual / Hot save switch, and the Save button.
