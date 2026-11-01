@@ -228,8 +228,6 @@ fn terminate_legacy_studio_processes() {
 /// starter; a crash releases it the same way via the kernel.
 pub struct SingleInstanceGuard {
     _file: File,
-    #[allow(dead_code)]
-    path: PathBuf,
 }
 
 /// Acquire the studio lock, terminating a live predecessor first.
@@ -256,7 +254,7 @@ pub fn acquire_single_instance() -> Result<SingleInstanceGuard> {
 
     if try_lock_nb(&file)? {
         write_identity(&mut file)?;
-        return Ok(SingleInstanceGuard { _file: file, path });
+        return Ok(SingleInstanceGuard { _file: file });
     }
 
     // The lock is held. The holder writes its identity right after acquiring,
@@ -269,7 +267,7 @@ pub fn acquire_single_instance() -> Result<SingleInstanceGuard> {
         std::thread::sleep(Duration::from_millis(50));
         if try_lock_nb(&file)? {
             write_identity(&mut file)?;
-            return Ok(SingleInstanceGuard { _file: file, path });
+            return Ok(SingleInstanceGuard { _file: file });
         }
         owner = read_identity_file(&path);
     }
@@ -278,7 +276,7 @@ pub fn acquire_single_instance() -> Result<SingleInstanceGuard> {
     // released the lock but we raced the read.
     if try_lock_nb(&file)? {
         write_identity(&mut file)?;
-        return Ok(SingleInstanceGuard { _file: file, path });
+        return Ok(SingleInstanceGuard { _file: file });
     }
 
     let Some((pid, starttime)) = owner else {
@@ -299,7 +297,7 @@ pub fn acquire_single_instance() -> Result<SingleInstanceGuard> {
     loop {
         if try_lock_nb(&file)? {
             write_identity(&mut file)?;
-            return Ok(SingleInstanceGuard { _file: file, path });
+            return Ok(SingleInstanceGuard { _file: file });
         }
         if start.elapsed() >= TAKEOVER_GRACE {
             break;
@@ -315,7 +313,7 @@ pub fn acquire_single_instance() -> Result<SingleInstanceGuard> {
     loop {
         if try_lock_nb(&file)? {
             write_identity(&mut file)?;
-            return Ok(SingleInstanceGuard { _file: file, path });
+            return Ok(SingleInstanceGuard { _file: file });
         }
         if start.elapsed() >= KILL_WAIT {
             break;
