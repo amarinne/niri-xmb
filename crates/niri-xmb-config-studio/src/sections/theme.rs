@@ -7,7 +7,9 @@ use crate::widgets::{
 use crate::{StudioApp, TEXT_MUTED, tt};
 use eframe::egui;
 use egui::{ComboBox, RichText, Ui};
-use niri_xmb::config::{Config, STYLE_FONT_SIZE_MAX, STYLE_ICON_SIZE_MAX, STYLE_LENGTH_MAX};
+use niri_xmb::config::{
+    Config, STYLE_FONT_SIZE_MAX, STYLE_ICON_SIZE_MAX, STYLE_LENGTH_MAX, slider_typical,
+};
 use serde_json::Value;
 use std::env;
 use std::fs;
@@ -22,17 +24,35 @@ const PANEL_NUMBERS: &[(&str, &str, NumericSpec<f64>)] = &[
     (
         "style.panel_radius",
         "Panel radius",
-        NumericSpec::new(0.0, STYLE_LENGTH_MAX as f64, 0.5, Unit::Px),
+        NumericSpec::new(
+            0.0,
+            STYLE_LENGTH_MAX as f64,
+            slider_typical::STYLE_PANEL_RADIUS,
+            0.5,
+            Unit::Px,
+        ),
     ),
     (
         "style.border_width",
         "Border width",
-        NumericSpec::new(0.0, STYLE_LENGTH_MAX as f64, 0.1, Unit::Px),
+        NumericSpec::new(
+            0.0,
+            STYLE_LENGTH_MAX as f64,
+            slider_typical::STYLE_BORDER_WIDTH,
+            0.1,
+            Unit::Px,
+        ),
     ),
     (
         "style.panel_padding",
         "Panel padding",
-        NumericSpec::new(0.0, STYLE_LENGTH_MAX as f64, 0.5, Unit::Px),
+        NumericSpec::new(
+            0.0,
+            STYLE_LENGTH_MAX as f64,
+            slider_typical::STYLE_PANEL_PADDING,
+            0.5,
+            Unit::Px,
+        ),
     ),
     (
         "style.shadow_offset",
@@ -40,6 +60,7 @@ const PANEL_NUMBERS: &[(&str, &str, NumericSpec<f64>)] = &[
         NumericSpec::new(
             -(STYLE_LENGTH_MAX as f64),
             STYLE_LENGTH_MAX as f64,
+            slider_typical::STYLE_SHADOW_OFFSET,
             0.5,
             Unit::Px,
         ),
@@ -47,12 +68,24 @@ const PANEL_NUMBERS: &[(&str, &str, NumericSpec<f64>)] = &[
     (
         "style.shadow_spread",
         "Shadow spread",
-        NumericSpec::new(0.0, STYLE_LENGTH_MAX as f64, 0.5, Unit::Px),
+        NumericSpec::new(
+            0.0,
+            STYLE_LENGTH_MAX as f64,
+            slider_typical::STYLE_SHADOW_SPREAD,
+            0.5,
+            Unit::Px,
+        ),
     ),
     (
         "style.dim_alpha",
         "Dim alpha",
-        NumericSpec::new(0.0, 100.0, 1.0, Unit::Percent),
+        NumericSpec::new(
+            0.0,
+            100.0,
+            slider_typical::STYLE_DIM_ALPHA,
+            1.0,
+            Unit::Percent,
+        ),
     ),
 ];
 const ITEM_COLORS: &[(&str, &str)] = &[
@@ -66,24 +99,48 @@ const ITEM_NUMBERS: &[(&str, &str, NumericSpec<f64>)] = &[
     (
         "style.radius",
         "Small radius",
-        NumericSpec::new(0.0, STYLE_LENGTH_MAX as f64, 0.5, Unit::Px),
+        NumericSpec::new(
+            0.0,
+            STYLE_LENGTH_MAX as f64,
+            slider_typical::STYLE_RADIUS,
+            0.5,
+            Unit::Px,
+        ),
     ),
     (
         "style.empty_dot_radius",
         "Empty dot",
-        NumericSpec::new(0.0, STYLE_LENGTH_MAX as f64, 0.5, Unit::Px),
+        NumericSpec::new(
+            0.0,
+            STYLE_LENGTH_MAX as f64,
+            slider_typical::STYLE_EMPTY_DOT_RADIUS,
+            0.5,
+            Unit::Px,
+        ),
     ),
 ];
 const ITEM_SIZES: &[(&str, &str, NumericSpec<u64>)] = &[
     (
         "style.icon_size",
         "Icon size",
-        NumericSpec::new(1, STYLE_ICON_SIZE_MAX as u64, 1.0, Unit::Px),
+        NumericSpec::new(
+            1,
+            STYLE_ICON_SIZE_MAX as u64,
+            slider_typical::STYLE_ICON_SIZE,
+            1.0,
+            Unit::Px,
+        ),
     ),
     (
         "style.icon_size_focused",
         "Focused icon size",
-        NumericSpec::new(1, STYLE_ICON_SIZE_MAX as u64, 1.0, Unit::Px),
+        NumericSpec::new(
+            1,
+            STYLE_ICON_SIZE_MAX as u64,
+            slider_typical::STYLE_ICON_SIZE_FOCUSED,
+            1.0,
+            Unit::Px,
+        ),
     ),
 ];
 const TEXT_COLORS: &[(&str, &str)] = &[("style.text", "Text"), ("style.muted", "Muted")];
@@ -91,39 +148,81 @@ const TEXT_NUMBERS: &[(&str, &str, NumericSpec<f64>)] = &[
     (
         "style.label_font_size",
         "Label size",
-        NumericSpec::new(1.0, STYLE_FONT_SIZE_MAX as f64, 0.5, Unit::Px),
+        NumericSpec::new(
+            1.0,
+            STYLE_FONT_SIZE_MAX as f64,
+            slider_typical::STYLE_LABEL_FONT_SIZE,
+            0.5,
+            Unit::Px,
+        ),
     ),
     (
         "style.title_font_size",
         "Title size",
-        NumericSpec::new(1.0, STYLE_FONT_SIZE_MAX as f64, 0.5, Unit::Px),
+        NumericSpec::new(
+            1.0,
+            STYLE_FONT_SIZE_MAX as f64,
+            slider_typical::STYLE_TITLE_FONT_SIZE,
+            0.5,
+            Unit::Px,
+        ),
     ),
 ];
 const LAYOUT_NUMBERS: &[(&str, &str, NumericSpec<f64>)] = &[
     (
         "style.gap",
         "Gap",
-        NumericSpec::new(0.0, STYLE_LENGTH_MAX as f64, 0.5, Unit::Px),
+        NumericSpec::new(
+            0.0,
+            STYLE_LENGTH_MAX as f64,
+            slider_typical::STYLE_GAP,
+            0.5,
+            Unit::Px,
+        ),
     ),
     (
         "style.canvas_gap",
         "Canvas gap",
-        NumericSpec::new(0.0, STYLE_LENGTH_MAX as f64, 0.5, Unit::Px),
+        NumericSpec::new(
+            0.0,
+            STYLE_LENGTH_MAX as f64,
+            slider_typical::STYLE_CANVAS_GAP,
+            0.5,
+            Unit::Px,
+        ),
     ),
     (
         "style.column_gap",
         "Column gap",
-        NumericSpec::new(0.0, STYLE_LENGTH_MAX as f64, 0.5, Unit::Px),
+        NumericSpec::new(
+            0.0,
+            STYLE_LENGTH_MAX as f64,
+            slider_typical::STYLE_COLUMN_GAP,
+            0.5,
+            Unit::Px,
+        ),
     ),
     (
         "style.stack_gap",
         "Stack gap",
-        NumericSpec::new(0.0, STYLE_LENGTH_MAX as f64, 0.5, Unit::Px),
+        NumericSpec::new(
+            0.0,
+            STYLE_LENGTH_MAX as f64,
+            slider_typical::STYLE_STACK_GAP,
+            0.5,
+            Unit::Px,
+        ),
     ),
     (
         "style.row_gap",
         "Row gap",
-        NumericSpec::new(0.0, STYLE_LENGTH_MAX as f64, 0.5, Unit::Px),
+        NumericSpec::new(
+            0.0,
+            STYLE_LENGTH_MAX as f64,
+            slider_typical::STYLE_ROW_GAP,
+            0.5,
+            Unit::Px,
+        ),
     ),
 ];
 const URGENT_COLORS: &[(&str, &str)] = &[("style.urgent", "Urgent")];
@@ -131,30 +230,60 @@ const URGENT_RING_NUMBERS: &[(&str, &str, NumericSpec<f64>)] = &[
     (
         "style.urgent_ring_width",
         "Urgent ring",
-        NumericSpec::new(0.0, STYLE_LENGTH_MAX as f64, 0.1, Unit::Px),
+        NumericSpec::new(
+            0.0,
+            STYLE_LENGTH_MAX as f64,
+            slider_typical::STYLE_URGENT_RING_WIDTH,
+            0.1,
+            Unit::Px,
+        ),
     ),
     (
         "style.urgent_ring_padding",
         "Urgent padding",
-        NumericSpec::new(0.0, STYLE_LENGTH_MAX as f64, 0.1, Unit::Px),
+        NumericSpec::new(
+            0.0,
+            STYLE_LENGTH_MAX as f64,
+            slider_typical::STYLE_URGENT_RING_PADDING,
+            0.1,
+            Unit::Px,
+        ),
     ),
 ];
 const URGENT_GLOW_NUMBERS: &[(&str, &str, NumericSpec<f64>)] = &[
     (
         "style.urgent_glow_spread",
         "Urgent spread",
-        NumericSpec::new(0.0, STYLE_LENGTH_MAX as f64, 0.1, Unit::Px),
+        NumericSpec::new(
+            0.0,
+            STYLE_LENGTH_MAX as f64,
+            slider_typical::STYLE_URGENT_GLOW_SPREAD,
+            0.1,
+            Unit::Px,
+        ),
     ),
     (
         "style.urgent_glow_alpha",
         "Urgent alpha",
-        NumericSpec::new(0.0, 100.0, 1.0, Unit::Percent),
+        NumericSpec::new(
+            0.0,
+            100.0,
+            slider_typical::STYLE_URGENT_GLOW_ALPHA,
+            1.0,
+            Unit::Percent,
+        ),
     ),
 ];
 const URGENT_BADGE_NUMBERS: &[(&str, &str, NumericSpec<f64>)] = &[(
     "style.urgent_badge_radius",
     "Urgent badge",
-    NumericSpec::new(0.0, STYLE_LENGTH_MAX as f64, 0.1, Unit::Px),
+    NumericSpec::new(
+        0.0,
+        STYLE_LENGTH_MAX as f64,
+        slider_typical::STYLE_URGENT_BADGE_RADIUS,
+        0.1,
+        Unit::Px,
+    ),
 )];
 
 impl StudioApp {
@@ -179,7 +308,13 @@ impl StudioApp {
                     ui,
                     "style.background_angle",
                     "Angle",
-                    NumericSpec::new(0.0, 360.0, 1.0, Unit::Deg),
+                    NumericSpec::new(
+                        0.0,
+                        360.0,
+                        slider_typical::STYLE_BACKGROUND_ANGLE,
+                        1.0,
+                        Unit::Deg,
+                    ),
                 );
             }
         });
@@ -564,5 +699,51 @@ mod tests {
         let second = create_theme_file(&config_str, &json!({})).expect("create again");
         assert_ne!(created, second);
         fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn every_theme_slider_centres_its_daemon_default() {
+        use crate::model::template_model;
+        use crate::widgets::assert_slider_typical;
+        // Defaults come from the daemon's own default config, not from the
+        // values in a user file, so a regressed default fails here.
+        let default = |path: &str| {
+            get_path(template_model(), path)
+                .and_then(serde_json::Value::as_f64)
+                .unwrap_or_else(|| panic!("{path} has no numeric default"))
+        };
+        for (card, table) in [
+            ("Panel", PANEL_NUMBERS),
+            ("Items", ITEM_NUMBERS),
+            ("Layout", LAYOUT_NUMBERS),
+            ("Urgent ring", URGENT_RING_NUMBERS),
+            ("Urgent glow", URGENT_GLOW_NUMBERS),
+            ("Urgent badge", URGENT_BADGE_NUMBERS),
+        ] {
+            for &(path, label, spec) in table {
+                assert_slider_typical(&format!("{card}: {label}"), spec, default(path));
+            }
+        }
+        for &(path, label, spec) in ITEM_SIZES {
+            assert_slider_typical(&format!("Items: {label}"), spec, default(path));
+        }
+        assert_slider_typical(
+            "Text: Label size",
+            TEXT_NUMBERS[0].2,
+            default(TEXT_NUMBERS[0].0),
+        );
+        assert_slider_typical(
+            "Text: Title size",
+            TEXT_NUMBERS[1].2,
+            default(TEXT_NUMBERS[1].0),
+        );
+        let angle = NumericSpec::new(
+            0.0,
+            360.0,
+            slider_typical::STYLE_BACKGROUND_ANGLE,
+            1.0,
+            Unit::Deg,
+        );
+        assert_slider_typical("Panel: Angle", angle, default("style.background_angle"));
     }
 }

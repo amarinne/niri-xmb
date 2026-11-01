@@ -364,6 +364,13 @@ Absent theme fields must keep main configuration or built-in values.
 Theme files may set `background_mode` and `background_angle` alongside the
 other `[style]` keys. The same mode and angle validation applies after merge.
 
+## Config studio numeric inputs
+
+Each numeric row pairs a slider with an editable value box.
+The slider spans a typical range around the daemon default, so the default sits near the middle of the bar.
+The value box accepts every value the daemon validates, including values outside the slider's range; the slider then shows its knob at the nearer end without changing the value.
+The daemon's validated range stays the only validation limit, and its error appears under the field.
+
 ## Config studio save controls
 
 The sidebar footer holds the save controls: one status text, undo and redo, the Changes button, a Manual / Hot save switch, and the Save button.
