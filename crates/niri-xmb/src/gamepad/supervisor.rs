@@ -15,7 +15,7 @@ use super::status::{
 };
 use super::xmb::{ComboTracker, HatTracker};
 use super::{mode_from_u8, mode_to_u8, toggle_mode};
-use crate::config::{GamepadAction, GamepadConfig, GamepadMode, GamepadPreset};
+use crate::config::{GamepadAction, GamepadConfig, GamepadMode, GamepadPreset, NaviAction};
 use crate::wayland::WakeHandle;
 use anyhow::{Context, Result};
 use crossbeam_channel::{Receiver, Sender, TrySendError, bounded};
@@ -442,7 +442,7 @@ fn start_reader(
         preset => preset,
     };
     record_controller(path, &device, preset);
-    let bindings = binding_map_for(config, preset)
+    let bindings = binding_map_for(config)
         .with_context(|| format!("gamepad bindings for {}", path.display()))?;
     let navi_has_input =
         navi.pointer.enabled || !navi.bindings.is_empty() || !navi.layers.is_empty();
@@ -542,7 +542,7 @@ fn reader_loop(
 ) {
     let ranges = device_axis_ranges(&device);
     let live_key = path.display().to_string();
-    let mut xmb_tracker = HatTracker::new(combo_codes);
+    let mut xmb_tracker = HatTracker::new(combo_codes, navi.mode_toggle.clone());
     let mut navi_tracker = NaviTracker::new(Arc::clone(&navi), ranges.clone());
     let mut mode_combo = ComboTracker::new(navi.mode_toggle.clone());
     let mut last_mode = mode_from_u8(shared.mode.load(Ordering::Relaxed));
@@ -629,6 +629,7 @@ fn reader_loop(
                 let next = toggle_mode(&shared.mode);
                 apply_mode_grab(&mut device, next, navi.grab_in_navi, &path);
                 let _ = navi_tracker.reset();
+                xmb_tracker.reset();
                 last_mode = next;
                 if let Ok(mut live) = shared.live.lock()
                     && let Some(state) = live.get_mut(&live_key)
@@ -648,9 +649,14 @@ fn reader_loop(
             if let Some(action) = xmb_tracker.update(&event, &bindings)
                 && last_mode == GamepadMode::Navi
             {
-                let Ok(queued) =
-                    queue_gamepad_event(&tx, GamepadEvent::Xmb(action), &mut full_logged)
-                else {
+                // `open` is no longer a Popup-table action. The open combo is
+                // its only remaining source, and the popup opens through the
+                // same Desktop path as a button bound to xmb.open.
+                let event = match action {
+                    GamepadAction::Open => GamepadEvent::Navi(NaviAction::XmbOpen),
+                    action => GamepadEvent::Xmb(action),
+                };
+                let Ok(queued) = queue_gamepad_event(&tx, event, &mut full_logged) else {
                     return;
                 };
                 sent |= queued;

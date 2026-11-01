@@ -13,6 +13,13 @@ pub(super) struct HatTracker {
     dpad: HatMachine,
     /// Configured simultaneous codes; empty disables the open combo.
     combo_codes: HashSet<u16>,
+    /// Mode-toggle codes are deferred like combo members, but the supervisor
+    /// consumes their completion.
+    deferred_codes: HashSet<u16>,
+    /// Own Popup action waiting for the button's release.
+    pending: HashMap<u16, GamepadAction>,
+    /// Deferred buttons whose combo ran while they were held.
+    used: HashSet<u16>,
     /// Combo codes currently held down.
     combo_down: HashSet<u16>,
     /// The current completion already emitted Open.
@@ -20,13 +27,28 @@ pub(super) struct HatTracker {
 }
 
 impl HatTracker {
-    pub(super) fn new(combo_codes: HashSet<u16>) -> Self {
+    pub(super) fn new(combo_codes: HashSet<u16>, toggle_codes: HashSet<u16>) -> Self {
+        let mut deferred_codes = combo_codes.clone();
+        deferred_codes.extend(toggle_codes.iter().copied());
         Self {
             dpad: HatMachine::new(XMB),
             combo_codes,
+            deferred_codes,
+            pending: HashMap::new(),
+            used: HashSet::new(),
             combo_down: HashSet::new(),
             combo_fired: false,
         }
+    }
+
+    /// Drop in-flight combo and tap state, for example when a mode toggle
+    /// consumed the completing press and the trackers are reset.
+    pub(super) fn reset(&mut self) {
+        self.dpad.reset();
+        self.pending.clear();
+        self.used.clear();
+        self.combo_down.clear();
+        self.combo_fired = false;
     }
 
     pub(super) fn update(
@@ -36,13 +58,10 @@ impl HatTracker {
     ) -> Option<GamepadAction> {
         match event.event_type() {
             EventType::KEY => {
-                let completed = self.combo_event(event.code(), event.value());
-                let action = self.key_event(event.code(), event.value(), bindings);
-                if completed {
-                    Some(GamepadAction::Open)
-                } else {
-                    action
+                if self.combo_event(event.code(), event.value()) {
+                    return Some(GamepadAction::Open);
                 }
+                self.key_event(event.code(), event.value(), bindings)
             }
             EventType::ABSOLUTE => self.absolute_event(event.code(), event.value(), bindings),
             _ => None,
@@ -60,6 +79,9 @@ impl HatTracker {
                 self.combo_down.insert(code);
                 if !self.combo_fired && self.combo_down.len() == self.combo_codes.len() {
                     self.combo_fired = true;
+                    for member in &self.combo_codes {
+                        self.used.insert(*member);
+                    }
                     return true;
                 }
             }
@@ -84,10 +106,23 @@ impl HatTracker {
                 .press
                 .and_then(|index| bindings.get(&dpad_code(index)).copied());
         }
-        if value == 1 {
-            bindings.get(&code).copied()
-        } else {
-            None
+        match value {
+            1 => {
+                if self.deferred_codes.contains(&code) {
+                    if let Some(action) = bindings.get(&code).copied() {
+                        self.pending.insert(code, action);
+                    }
+                    None
+                } else {
+                    bindings.get(&code).copied()
+                }
+            }
+            0 => {
+                let used = self.used.remove(&code);
+                let pending = self.pending.remove(&code);
+                if used { None } else { pending }
+            }
+            _ => None,
         }
     }
 
@@ -109,7 +144,7 @@ impl HatTracker {
 
 impl Default for HatTracker {
     fn default() -> Self {
-        Self::new(HashSet::new())
+        Self::new(HashSet::new(), HashSet::new())
     }
 }
 
@@ -156,8 +191,9 @@ impl ComboTracker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::GamepadPreset;
-    use crate::gamepad::test_support::{combo_tracker, explicit_bindings, hat, key, preset_map};
+    use crate::gamepad::test_support::{
+        combo_tracker, combo_tracker_with_toggle, default_popup_map, explicit_bindings, hat, key,
+    };
     use evdev::{AbsoluteAxisCode, KeyCode};
 
     #[test]
@@ -179,18 +215,18 @@ mod tests {
 
     #[test]
     fn combo_requires_simultaneous_presses_and_fires_once() {
-        let map = preset_map(GamepadPreset::Xbox);
-        let mut tracker = combo_tracker(&[KeyCode::BTN_SELECT, KeyCode::BTN_START]);
+        let map = default_popup_map();
+        let mut tracker = combo_tracker(&[KeyCode::BTN_MODE, KeyCode::BTN_START]);
 
-        assert_eq!(tracker.update(&key(KeyCode::BTN_SELECT, 1), &map), None);
-        assert_eq!(tracker.update(&key(KeyCode::BTN_SELECT, 0), &map), None);
+        assert_eq!(tracker.update(&key(KeyCode::BTN_MODE, 1), &map), None);
+        assert_eq!(tracker.update(&key(KeyCode::BTN_MODE, 0), &map), None);
         assert_eq!(
             tracker.update(&key(KeyCode::BTN_TR, 1), &map),
             Some(GamepadAction::Tab)
         );
         assert_eq!(tracker.update(&key(KeyCode::BTN_START, 0), &map), None);
 
-        assert_eq!(tracker.update(&key(KeyCode::BTN_SELECT, 1), &map), None);
+        assert_eq!(tracker.update(&key(KeyCode::BTN_MODE, 1), &map), None);
         assert_eq!(
             tracker.update(&key(KeyCode::BTN_START, 1), &map),
             Some(GamepadAction::Open)
@@ -223,7 +259,7 @@ mod tests {
 
     #[test]
     fn combo_completion_replaces_that_buttons_action() {
-        let map = preset_map(GamepadPreset::Xbox);
+        let map = default_popup_map();
         let mut tracker = combo_tracker(&[KeyCode::BTN_SELECT, KeyCode::BTN_START]);
 
         assert_eq!(tracker.update(&key(KeyCode::BTN_SELECT, 1), &map), None);
@@ -235,8 +271,49 @@ mod tests {
     }
 
     #[test]
+    fn combo_members_do_not_tap_their_popup_action_on_release() {
+        let map = default_popup_map();
+        let mut tracker = combo_tracker(&[KeyCode::BTN_SELECT, KeyCode::BTN_START]);
+        assert_eq!(tracker.update(&key(KeyCode::BTN_SELECT, 1), &map), None);
+        assert_eq!(
+            tracker.update(&key(KeyCode::BTN_START, 1), &map),
+            Some(GamepadAction::Open)
+        );
+        assert_eq!(tracker.update(&key(KeyCode::BTN_START, 0), &map), None);
+        assert_eq!(tracker.update(&key(KeyCode::BTN_SELECT, 0), &map), None);
+    }
+
+    #[test]
+    fn toggle_member_tap_sends_its_popup_action_once() {
+        let map = HashMap::from([(KeyCode::BTN_MODE.0, GamepadAction::Close)]);
+        let mut tracker = combo_tracker_with_toggle(&[], &[KeyCode::BTN_MODE, KeyCode::BTN_START]);
+        assert_eq!(tracker.update(&key(KeyCode::BTN_MODE, 1), &map), None);
+        assert_eq!(
+            tracker.update(&key(KeyCode::BTN_MODE, 0), &map),
+            Some(GamepadAction::Close)
+        );
+        assert_eq!(tracker.update(&key(KeyCode::BTN_MODE, 0), &map), None);
+    }
+
+    #[test]
+    fn completed_toggle_sends_no_popup_action_and_resets_taps() {
+        let map = HashMap::from([
+            (KeyCode::BTN_MODE.0, GamepadAction::Close),
+            (KeyCode::BTN_START.0, GamepadAction::Tab),
+        ]);
+        let mut tracker = combo_tracker_with_toggle(&[], &[KeyCode::BTN_MODE, KeyCode::BTN_START]);
+        assert_eq!(tracker.update(&key(KeyCode::BTN_MODE, 1), &map), None);
+        assert_eq!(tracker.update(&key(KeyCode::BTN_START, 1), &map), None);
+        // The supervisor consumes the completing press and resets both
+        // trackers, so neither release may emit a Popup action.
+        tracker.reset();
+        assert_eq!(tracker.update(&key(KeyCode::BTN_START, 0), &map), None);
+        assert_eq!(tracker.update(&key(KeyCode::BTN_MODE, 0), &map), None);
+    }
+
+    #[test]
     fn empty_combo_preserves_normal_button_actions() {
-        let map = preset_map(GamepadPreset::Xbox);
+        let map = default_popup_map();
         let mut tracker = HatTracker::default();
 
         assert_eq!(
@@ -251,7 +328,7 @@ mod tests {
 
     #[test]
     fn hat_axis_values_map_to_dpad_actions() {
-        let map = preset_map(GamepadPreset::Xbox);
+        let map = default_popup_map();
         let mut tracker = HatTracker::default();
 
         assert_eq!(
@@ -289,7 +366,7 @@ mod tests {
 
     #[test]
     fn diagonal_hat_axes_emit_both_directions() {
-        let map = preset_map(GamepadPreset::Xbox);
+        let map = default_popup_map();
         let mut tracker = HatTracker::default();
         assert_eq!(
             tracker.update(&hat(AbsoluteAxisCode::ABS_HAT0X, -1), &map),
@@ -303,7 +380,7 @@ mod tests {
 
     #[test]
     fn dpad_key_and_hat_do_not_double_dispatch() {
-        let map = preset_map(GamepadPreset::Xbox);
+        let map = default_popup_map();
 
         // Key event first.
         let mut tracker = HatTracker::default();
@@ -337,7 +414,7 @@ mod tests {
 
     #[test]
     fn non_hat_absolute_axes_are_ignored() {
-        let map = preset_map(GamepadPreset::Xbox);
+        let map = default_popup_map();
         let mut tracker = HatTracker::default();
         assert_eq!(
             tracker.update(&hat(AbsoluteAxisCode::ABS_X, 100), &map),
