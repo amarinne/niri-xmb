@@ -7,6 +7,8 @@ axes; see `DINPUT_SPIKE.md` for the unresolved checks.
 - `vader4-dinput-neutral.bin` — report 0x04, centered sticks, no presses.
 - `vader4-dinput-pressed.bin` — all mapped buttons, diagonal D-pad, stick
   extremes, analog triggers, and non-zero gyro/accel channels.
+- `owner-gamepad.toml` — owner-shaped controller config for the bindings
+  migration tests. It uses only bindings, with no hardware claims.
 
 Run:
 

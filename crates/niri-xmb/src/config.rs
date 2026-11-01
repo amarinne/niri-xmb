@@ -155,8 +155,8 @@ pub mod slider_typical {
     pub const NAVI_MAX_STEP: RangeInclusive<f64> = 0.0..=192.0;
     /// Scroll speed in steps/s, default 250.
     pub const NAVI_SCROLL_SPEED: RangeInclusive<f64> = 0.0..=500.0;
-    /// Layer trigger threshold in percent, default 25%.
-    pub const NAVI_TRIGGER_THRESHOLD: RangeInclusive<f64> = 0.0..=50.0;
+    /// Shared hold trigger threshold in percent, default 50%.
+    pub const NAVI_TRIGGER_THRESHOLD: RangeInclusive<f64> = 0.0..=100.0;
     /// Decel floor at full pull, default 0.05: a small multiplier, so the bar
     /// spans the low end where the precision tuning lives.
     pub const NAVI_DECEL_FLOOR: RangeInclusive<f64> = 0.0..=0.10;
@@ -257,27 +257,46 @@ impl Config {
     }
 
     pub fn load(path: &Path) -> Result<Self> {
+        Self::load_with_notes(path).map(|(config, _)| config)
+    }
+
+    /// Load and validate the daemon configuration and return the migration
+    /// notes for `config-check`.
+    ///
+    /// Migration runs after parsing and before the final validation, so an old
+    /// config that still uses `hold_axes` or a Popup `open` action loads with
+    /// the current meaning. Notes describe only changes made by this run.
+    pub fn load_with_notes(path: &Path) -> Result<(Self, Vec<String>)> {
         if !path.exists() {
-            let config = Self::default();
+            let mut config = Self::default();
+            let notes = config.migrate();
             config.validate()?;
-            return Ok(config);
+            return Ok((config, notes));
         }
         let source = std::fs::read_to_string(path)
             .with_context(|| format!("failed to read {}", path.display()))?;
-        Self::from_toml_str(&source, path.parent().unwrap_or_else(|| Path::new(".")))
-            .with_context(|| format!("while loading {}", path.display()))
+        let value: toml::Value = toml::from_str(&source).context("failed to parse config")?;
+        let config_dir = path.parent().unwrap_or_else(|| Path::new("."));
+        let mut config = Self::resolve_toml_value(value, config_dir, false)
+            .with_context(|| format!("while loading {}", path.display()))?;
+        let notes = config.migrate();
+        config
+            .validate()
+            .context("invalid configuration")
+            .with_context(|| format!("while loading {}", path.display()))?;
+        Ok((config, notes))
     }
 
-    /// Resolve and validate configuration text exactly as daemon startup does.
-    /// The directory is used for relative theme references.
+    /// Resolve and validate configuration text without applying the bindings
+    /// migration. The directory is used for relative theme references.
     pub fn from_toml_str(source: &str, config_dir: &Path) -> Result<Self> {
         let value: toml::Value = toml::from_str(source).context("failed to parse config")?;
-        Self::resolve_toml_value(value, config_dir)
+        Self::resolve_toml_value(value, config_dir, true)
     }
 
-    /// Resolve and validate a JSON editor model exactly as daemon startup does.
-    /// This is used by the config studio preview after edits that have not yet
-    /// been written to a TOML file.
+    /// Resolve and validate a JSON editor model without applying the bindings
+    /// migration. This is used by the config studio preview after edits that
+    /// have not yet been written to a TOML file.
     pub fn from_json_value(value: &serde_json::Value, config_dir: &Path) -> Result<Self> {
         let mut config: Self =
             serde_json::from_value(value.clone()).context("failed to parse config")?;
@@ -287,7 +306,7 @@ impl Config {
             return Ok(config);
         }
         let value = toml::Value::try_from(config).context("failed to encode config")?;
-        Self::resolve_toml_value(value, config_dir)
+        Self::resolve_toml_value(value, config_dir, true)
     }
 
     /// Return the validated theme path and style keys for the active theme.
@@ -302,7 +321,11 @@ impl Config {
         Ok((path, keys))
     }
 
-    fn resolve_toml_value(mut value: toml::Value, config_dir: &Path) -> Result<Self> {
+    fn resolve_toml_value(
+        mut value: toml::Value,
+        config_dir: &Path,
+        validate: bool,
+    ) -> Result<Self> {
         let theme_path = value
             .get("theme")
             .and_then(toml::Value::as_str)
@@ -322,7 +345,9 @@ impl Config {
         }
         let mut config: Self = value.try_into().context("failed to parse config")?;
         config.reconcile_legacy_switches();
-        config.validate().context("invalid configuration")?;
+        if validate {
+            config.validate().context("invalid configuration")?;
+        }
         Ok(config)
     }
 
@@ -342,6 +367,15 @@ impl Config {
             self.style.urgent_indicator = UrgentIndicator::None;
         }
         self.style.show_urgent_ring = None;
+    }
+
+    /// Apply the bindings migration to this config and return its notes.
+    ///
+    /// The daemon calls this on load; editors can call it on a deserialized
+    /// [`Config`] (TOML or JSON) before saving. Running it on an already
+    /// migrated config returns no notes.
+    pub fn migrate(&mut self) -> Vec<String> {
+        self.gamepad.migrate()
     }
 
     /// Validate values that TOML and Serde cannot constrain by type.
@@ -1741,7 +1775,8 @@ pub struct GamepadPointerConfig {
     /// Flips horizontal scrolling from the scroll stick's X axis.
     pub scroll_invert_x: bool,
     pub scroll_invert_y: bool,
-    /// Analog trigger threshold used by hold_axes layers.
+    /// Pull at which a trigger in a layer `hold` list counts as held. One
+    /// threshold applies to every hold.
     pub trigger_threshold: f32,
     /// Deadzone for analog trigger speed modulation.
     pub trigger_deadzone: f32,
@@ -1799,7 +1834,7 @@ impl Default for GamepadPointerConfig {
             scroll_speed: 250.0,
             scroll_invert_x: false,
             scroll_invert_y: false,
-            trigger_threshold: 0.25,
+            trigger_threshold: 0.5,
             trigger_deadzone: 0.10,
             trigger_full_pull: 1.0,
             trigger_curve: 4.0,
@@ -1824,6 +1859,33 @@ pub struct GamepadAxisHold {
     pub threshold: f32,
 }
 
+/// One input in a layer `hold` list: an evdev button or a trigger axis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum GamepadHoldInput {
+    Button(u16),
+    Axis(u16),
+}
+
+/// Parse one `gamepad.navi.layers.*.hold` entry.
+///
+/// Button names and codes are accepted as buttons. Only `ABS_Z` and `ABS_RZ`
+/// can be held as axes; another `ABS_*` name is rejected.
+pub fn gamepad_hold_input(name: &str) -> Result<GamepadHoldInput> {
+    let name = name.trim();
+    if name.is_empty() {
+        anyhow::bail!("gamepad hold input name must not be empty");
+    }
+    if name.starts_with("ABS_") {
+        let code = gamepad_axis_code(name)?;
+        if code != AbsoluteAxisCode::ABS_Z.0 && code != AbsoluteAxisCode::ABS_RZ.0 {
+            anyhow::bail!("only ABS_Z and ABS_RZ can be held");
+        }
+        return Ok(GamepadHoldInput::Axis(code));
+    }
+    gamepad_button_code(name).map(GamepadHoldInput::Button)
+}
+
+/// Default threshold for the legacy `hold_axes[].threshold` field.
 fn default_trigger_threshold() -> f32 {
     0.25
 }
@@ -1839,7 +1901,13 @@ fn default_accel_axis() -> String {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GamepadLayerConfig {
+    /// Inputs that activate this hold layer: evdev buttons and/or `ABS_Z` /
+    /// `ABS_RZ`, one or two entries. When several layers match, the one with
+    /// the most inputs wins.
     pub hold: Vec<String>,
+    /// Legacy per-axis holds. Readable for old configs; migration moves each
+    /// axis into `hold`. The daemon never writes this field.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hold_axes: Vec<GamepadAxisHold>,
     pub bindings: BTreeMap<String, String>,
 }
@@ -1869,7 +1937,13 @@ fn default_navi_bindings() -> BTreeMap<String, String> {
         ("BTN_WEST", "pointer.middle"),
         ("BTN_NORTH", "xmb.open"),
         ("BTN_SELECT", "key.esc"),
-        ("BTN_START", "niri.toggle-overview"),
+        ("BTN_START", "key.leftmeta"),
+        ("BTN_TL", "pointer.back"),
+        ("BTN_TR", "pointer.forward"),
+        ("BTN_DPAD_UP", "key.up"),
+        ("BTN_DPAD_DOWN", "key.down"),
+        ("BTN_DPAD_LEFT", "key.left"),
+        ("BTN_DPAD_RIGHT", "key.right"),
     ]
     .into_iter()
     .map(|(button, action)| (button.to_string(), action.to_string()))
@@ -1890,28 +1964,66 @@ impl Default for GamepadConfig {
     }
 }
 
-/// Default XMB bindings. Each button has one action; South confirms, East closes, North
-/// opens, and the bumpers step to the previous and next output.
+/// Default Popup table. Each button has one action: D-pad navigation, both
+/// South and North confirm, East and Select close, and the bumpers step to the
+/// previous and next output. Start and Guide stay unbound because the open
+/// combo and the mode toggle use them.
 fn default_xmb_bindings() -> BTreeMap<String, GamepadAction> {
-    [
-        ("BTN_DPAD_UP", GamepadAction::Up),
-        ("BTN_DPAD_DOWN", GamepadAction::Down),
-        ("BTN_DPAD_LEFT", GamepadAction::Left),
-        ("BTN_DPAD_RIGHT", GamepadAction::Right),
-        ("BTN_SOUTH", GamepadAction::Confirm),
-        ("BTN_EAST", GamepadAction::Close),
-        ("BTN_NORTH", GamepadAction::Open),
-        ("BTN_TL", GamepadAction::Back),
-        ("BTN_TR", GamepadAction::Tab),
-    ]
-    .into_iter()
-    .map(|(button, action)| (button.to_string(), action))
-    .collect()
+    XBOX_XMB_PRESET
+        .iter()
+        .map(|(button, action)| ((*button).to_string(), *action))
+        .collect()
+}
+
+/// Xbox and DS4 Popup tables. Linux exposes both families through the same
+/// positional key codes, so the tables are intentionally identical.
+pub(crate) const XBOX_XMB_PRESET: &[(&str, GamepadAction)] = &[
+    ("BTN_DPAD_UP", GamepadAction::Up),
+    ("BTN_DPAD_DOWN", GamepadAction::Down),
+    ("BTN_DPAD_LEFT", GamepadAction::Left),
+    ("BTN_DPAD_RIGHT", GamepadAction::Right),
+    ("BTN_SOUTH", GamepadAction::Confirm),
+    ("BTN_NORTH", GamepadAction::Confirm),
+    ("BTN_EAST", GamepadAction::Close),
+    ("BTN_SELECT", GamepadAction::Close),
+    ("BTN_TL", GamepadAction::Back),
+    ("BTN_TR", GamepadAction::Tab),
+];
+
+pub(crate) const DS4_XMB_PRESET: &[(&str, GamepadAction)] = XBOX_XMB_PRESET;
+
+/// Flydigi table: the Xbox controls plus the native M1-M4 paddles.
+pub(crate) const FLYDIGI_XMB_PRESET: &[(&str, GamepadAction)] = &[
+    ("BTN_DPAD_UP", GamepadAction::Up),
+    ("BTN_DPAD_DOWN", GamepadAction::Down),
+    ("BTN_DPAD_LEFT", GamepadAction::Left),
+    ("BTN_DPAD_RIGHT", GamepadAction::Right),
+    ("BTN_SOUTH", GamepadAction::Confirm),
+    ("BTN_NORTH", GamepadAction::Confirm),
+    ("BTN_EAST", GamepadAction::Close),
+    ("BTN_SELECT", GamepadAction::Close),
+    ("BTN_TL", GamepadAction::Back),
+    ("BTN_TR", GamepadAction::Tab),
+    ("BTN_TRIGGER_HAPPY1", GamepadAction::Left),
+    ("BTN_TRIGGER_HAPPY2", GamepadAction::Right),
+    ("BTN_TRIGGER_HAPPY3", GamepadAction::Back),
+    ("BTN_TRIGGER_HAPPY4", GamepadAction::Confirm),
+];
+
+pub(crate) fn preset_xmb_entries(
+    preset: GamepadPreset,
+) -> &'static [(&'static str, GamepadAction)] {
+    match preset {
+        GamepadPreset::Xbox | GamepadPreset::Auto => XBOX_XMB_PRESET,
+        GamepadPreset::Ds4 => DS4_XMB_PRESET,
+        GamepadPreset::Flydigi => FLYDIGI_XMB_PRESET,
+        GamepadPreset::None => &[],
+    }
 }
 
 fn default_navi_layers() -> BTreeMap<String, GamepadLayerConfig> {
     let layer = |hold: &[&str], bindings: &[(&str, &str)]| GamepadLayerConfig {
-        hold: hold.iter().map(|button| (*button).to_string()).collect(),
+        hold: hold.iter().map(|input| (*input).to_string()).collect(),
         hold_axes: Vec::new(),
         bindings: bindings
             .iter()
@@ -1921,29 +2033,16 @@ fn default_navi_layers() -> BTreeMap<String, GamepadLayerConfig> {
     BTreeMap::from([
         (
             "monitor".into(),
-            GamepadLayerConfig {
-                hold: Vec::new(),
-                hold_axes: vec![
-                    GamepadAxisHold {
-                        axis: "ABS_Z".into(),
-                        threshold: default_trigger_threshold(),
-                    },
-                    GamepadAxisHold {
-                        axis: "ABS_RZ".into(),
-                        threshold: default_trigger_threshold(),
-                    },
-                ],
-                bindings: [
+            layer(
+                &["ABS_Z", "ABS_RZ"],
+                &[
                     ("BTN_DPAD_LEFT", "niri.focus-monitor-prev"),
                     ("BTN_DPAD_RIGHT", "niri.focus-monitor-next"),
                     ("BTN_DPAD_UP", "niri.move-window-monitor-prev"),
                     ("BTN_DPAD_DOWN", "niri.move-window-monitor-next"),
                     ("BTN_SOUTH", "niri.focus-monitor-next"),
-                ]
-                .into_iter()
-                .map(|(button, action)| (button.to_string(), action.to_string()))
-                .collect(),
-            },
+                ],
+            ),
         ),
         (
             "window".into(),
@@ -2000,7 +2099,12 @@ impl GamepadConfig {
             }
         }
         let mut codes = HashSet::new();
-        for name in self.buttons.keys() {
+        for (name, action) in &self.buttons {
+            if *action == GamepadAction::Open {
+                errors.push(format!(
+                    "gamepad.buttons.{name}: \"open\" works only on the desktop; bind xmb.open in gamepad.navi.bindings"
+                ));
+            }
             match gamepad_button_code(name).with_context(|| format!("gamepad.buttons.{name}")) {
                 Ok(code) => {
                     if !codes.insert(code) {
@@ -2031,6 +2135,257 @@ impl GamepadConfig {
         }
         errors.extend(self.navi.validate_all());
         errors
+    }
+
+    /// Apply the bindings migration (M1-M5) and return notes for each change
+    /// that affects behaviour.
+    ///
+    /// The function works on the deserialized struct, so the daemon (TOML) and
+    /// the config studio (JSON model) share one implementation. It is
+    /// idempotent: once a config has the current shape, a second call returns
+    /// no notes and leaves the tables unchanged.
+    pub fn migrate(&mut self) -> Vec<String> {
+        let mut changed = false;
+        changed |= self.migrate_preset_buttons();
+
+        let mut hold_notes = Vec::new();
+        changed |= self.migrate_hold_axes(&mut hold_notes);
+
+        // M3 must see the Popup `open` entry and the original Desktop keys.
+        let open_buttons: Vec<String> = self
+            .buttons
+            .iter()
+            .filter(|(_, action)| **action == GamepadAction::Open)
+            .map(|(button, _)| button.clone())
+            .collect();
+        let mut passthrough_notes = Vec::new();
+        changed |= self.migrate_key_passthrough(&mut passthrough_notes);
+        let mut open_notes = Vec::new();
+        changed |= self.migrate_open_buttons(&mut open_notes, &open_buttons);
+
+        let mut duplicate_notes = Vec::new();
+        changed |= self.migrate_duplicate_holds(&mut duplicate_notes);
+
+        // Notes about keys that used to reach the popup describe the run that
+        // removed passthrough. An already migrated config has no changes, so
+        // it reports nothing.
+        let mut notes = hold_notes;
+        if changed {
+            notes.append(&mut passthrough_notes);
+        }
+        notes.append(&mut open_notes);
+        notes.append(&mut duplicate_notes);
+        notes
+    }
+
+    /// M4: write the configured preset's Popup table into `buttons`.
+    ///
+    /// Names that are already bound stay untouched. A numeric alias for the
+    /// same evdev code also counts as bound, so migration never introduces a
+    /// duplicate code beside a user's explicit entry.
+    fn migrate_preset_buttons(&mut self) -> bool {
+        let mut existing_codes = self
+            .buttons
+            .keys()
+            .filter_map(|name| gamepad_button_code(name).ok())
+            .collect::<HashSet<_>>();
+        let mut changed = false;
+        for (name, action) in preset_xmb_entries(self.preset) {
+            let Ok(code) = gamepad_button_code(name) else {
+                continue;
+            };
+            if self.buttons.contains_key(*name) || !existing_codes.insert(code) {
+                continue;
+            }
+            self.buttons.insert((*name).to_string(), *action);
+            changed = true;
+        }
+        changed
+    }
+
+    /// M1: move `hold_axes` into `hold` and make the shared trigger threshold
+    /// the value those axes used.
+    fn migrate_hold_axes(&mut self, notes: &mut Vec<String>) -> bool {
+        let mut thresholds = Vec::new();
+        for (name, layer) in &self.navi.layers {
+            for axis in &layer.hold_axes {
+                thresholds.push((name.clone(), axis.threshold));
+            }
+        }
+        if thresholds.is_empty() {
+            return false;
+        }
+        let target = thresholds
+            .iter()
+            .fold(f32::NEG_INFINITY, |max, (_, value)| max.max(*value));
+        let first_value = thresholds[0].1;
+        let all_equal = thresholds.iter().all(|(_, value)| *value == first_value);
+        let old = self.navi.pointer.trigger_threshold;
+        if all_equal {
+            if old != target {
+                self.navi.pointer.trigger_threshold = target;
+                notes.push(format!(
+                    "Trigger hold threshold set to {} (the {} layer's value; the old {} had no effect).",
+                    format_percent(target),
+                    thresholds[0].0,
+                    format_percent(old)
+                ));
+            }
+        } else {
+            self.navi.pointer.trigger_threshold = target;
+            let mut noted = HashSet::new();
+            for (name, value) in &thresholds {
+                if *value != target && noted.insert(name.clone()) {
+                    notes.push(format!(
+                        "gamepad.navi.layers.{name}.hold_axes threshold {} was dropped; the shared hold threshold is {}",
+                        format_percent(*value),
+                        format_percent(target)
+                    ));
+                }
+            }
+        }
+        for layer in self.navi.layers.values_mut() {
+            let axes = std::mem::take(&mut layer.hold_axes);
+            for axis in axes {
+                if !layer.hold.contains(&axis.axis) {
+                    layer.hold.push(axis.axis);
+                }
+            }
+        }
+        // Any parsed axis means this run rewrote the layer shape.
+        true
+    }
+
+    /// M3: copy the effect of Desktop `key.*` bindings into the Popup table.
+    fn migrate_key_passthrough(&mut self, notes: &mut Vec<String>) -> bool {
+        let bindings: Vec<(String, String)> = self
+            .navi
+            .bindings
+            .iter()
+            .map(|(button, action)| (button.clone(), action.clone()))
+            .collect();
+        let mut popup_codes = self
+            .buttons
+            .iter()
+            .filter(|(_, action)| **action != GamepadAction::Open)
+            .filter_map(|(name, _)| gamepad_button_code(name).ok())
+            .collect::<HashSet<_>>();
+        let mut changed = false;
+        for (button, action) in bindings {
+            let Ok(NaviAction::Key(code)) = parse_navi_action(&action) else {
+                continue;
+            };
+            let Ok(button_code) = gamepad_button_code(&button) else {
+                continue;
+            };
+            // A real Popup action already covers this code, possibly under a
+            // numeric alias. `Open` does not: it never acts in the Popup
+            // situation.
+            if popup_codes.contains(&button_code) {
+                continue;
+            }
+            match popup_action_for_key(code) {
+                Some(popup) => {
+                    self.buttons.insert(button, popup);
+                    popup_codes.insert(button_code);
+                    changed = true;
+                }
+                None => notes.push(format!(
+                    "{}: {} no longer reaches the open popup",
+                    button_label(&button),
+                    key_label(code)
+                )),
+            }
+        }
+        changed
+    }
+
+    /// M2: move a Popup `open` action to Desktop `xmb.open`.
+    fn migrate_open_buttons(&mut self, notes: &mut Vec<String>, open_buttons: &[String]) -> bool {
+        let mut changed = false;
+        for button in open_buttons {
+            match self.navi.bindings.get(button).cloned() {
+                Some(desktop) if !desktop.trim().is_empty() => {
+                    if desktop != "xmb.open" {
+                        self.navi
+                            .bindings
+                            .insert(button.clone(), "xmb.open".to_string());
+                        notes.push(format!(
+                            "{}: desktop {desktop} was replaced by xmb.open; open is not a popup action",
+                            button_label(button)
+                        ));
+                        changed = true;
+                    }
+                }
+                _ => {
+                    self.navi
+                        .bindings
+                        .insert(button.clone(), "xmb.open".to_string());
+                    changed = true;
+                }
+            }
+            if self.buttons.get(button) == Some(&GamepadAction::Open) {
+                self.buttons.remove(button);
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// M5: merge layers with the same hold set into the first by name.
+    fn migrate_duplicate_holds(&mut self, notes: &mut Vec<String>) -> bool {
+        let mut groups: BTreeMap<Vec<GamepadHoldInput>, Vec<String>> = BTreeMap::new();
+        for (name, layer) in &self.navi.layers {
+            let mut hold = Vec::new();
+            let mut valid = true;
+            for input in &layer.hold {
+                match gamepad_hold_input(input) {
+                    Ok(value) => hold.push(value),
+                    Err(_) => {
+                        valid = false;
+                        break;
+                    }
+                }
+            }
+            if !valid || hold.is_empty() {
+                continue;
+            }
+            hold.sort_unstable();
+            hold.dedup();
+            groups.entry(hold).or_default().push(name.clone());
+        }
+
+        let mut changed = false;
+        for group in groups.into_values().filter(|group| group.len() > 1) {
+            let keep = &group[0];
+            for duplicate in &group[1..] {
+                let Some(layer) = self.navi.layers.get(duplicate) else {
+                    continue;
+                };
+                let bindings: Vec<(String, String)> = layer
+                    .bindings
+                    .iter()
+                    .map(|(button, action)| (button.clone(), action.clone()))
+                    .collect();
+                for (button, action) in bindings {
+                    let keep_has_button = self
+                        .navi
+                        .layers
+                        .get(keep)
+                        .is_some_and(|layer| layer.bindings.contains_key(&button));
+                    if keep_has_button {
+                        notes.push(format!(
+                            "gamepad.navi.layers.{duplicate}.bindings.{button} dropped: {keep} holds the same inputs and already binds it"
+                        ));
+                    } else if let Some(layer) = self.navi.layers.get_mut(keep) {
+                        layer.bindings.insert(button, action);
+                    }
+                }
+                self.navi.layers.remove(duplicate);
+                changed = true;
+            }
+        }
+        changed
     }
 
     /// Parse and validate the simultaneous open-combo codes.
@@ -2163,49 +2518,44 @@ impl GamepadNaviConfig {
             &mut errors,
             validate_navi_bindings(&self.bindings, "gamepad.navi.bindings"),
         );
+        let mut holds: Vec<(String, HashSet<GamepadHoldInput>)> = Vec::new();
         for (name, layer) in &self.layers {
             let label = format!("gamepad.navi.layers.{name}");
-            if layer.hold.is_empty() && layer.hold_axes.is_empty() {
-                errors.push(format!("{label} must define hold or hold_axes"));
+            if layer.hold.is_empty() {
+                errors.push(format!(
+                    "{label}.hold must name at least one button or trigger"
+                ));
             }
-            let mut hold_codes = HashSet::new();
-            for button in &layer.hold {
-                match gamepad_button_code(button).with_context(|| format!("{label}.hold.{button}"))
-                {
+            if layer.hold.len() > 2 {
+                errors.push(format!("{label}.hold supports at most two inputs"));
+            }
+            let mut hold_inputs = HashSet::new();
+            for input in &layer.hold {
+                match gamepad_hold_input(input).with_context(|| format!("{label}.hold.{input}")) {
                     Ok(code) => {
-                        if !hold_codes.insert(code) {
-                            errors
-                                .push(format!("{label}.hold contains duplicate code {code:#06x}"));
+                        if !hold_inputs.insert(code) {
+                            errors.push(format!("{label}.hold contains duplicate input {input:?}"));
                         }
                     }
                     Err(error) => errors.push(format!("{error:#}")),
                 }
             }
-            let mut axis_codes = HashSet::new();
-            for axis in &layer.hold_axes {
-                match gamepad_axis_code(&axis.axis)
-                    .with_context(|| format!("{label}.hold_axes.{}", axis.axis))
-                {
-                    Ok(code) => {
-                        if !axis_codes.insert(code) {
-                            errors.push(format!(
-                                "{label}.hold_axes contains duplicate axis {code:#06x}"
-                            ));
-                        }
-                    }
-                    Err(error) => errors.push(format!("{error:#}")),
-                }
-                if !(0.0..=1.0).contains(&axis.threshold) {
-                    errors.push(format!(
-                        "{label}.hold_axes.{}.threshold must be 0.0..=1.0",
-                        axis.axis
-                    ));
-                }
+            if !hold_inputs.is_empty() {
+                holds.push((name.clone(), hold_inputs));
             }
             collect(
                 &mut errors,
                 validate_navi_bindings(&layer.bindings, &format!("{label}.bindings")),
             );
+        }
+        for (index, (name, hold)) in holds.iter().enumerate() {
+            for (other_name, other_hold) in &holds[index + 1..] {
+                if hold == other_hold {
+                    errors.push(format!(
+                        "gamepad.navi.layers.{name} and gamepad.navi.layers.{other_name} hold the same inputs"
+                    ));
+                }
+            }
         }
         errors
     }
@@ -2301,6 +2651,55 @@ pub fn gamepad_button_code(name: &str) -> Result<u16> {
     number.with_context(|| {
         format!("unknown gamepad button {name:?}; use an evdev name or a 16-bit code")
     })
+}
+
+fn format_percent(value: f32) -> String {
+    format!("{}%", (value * 100.0).round() as i32)
+}
+
+/// Popup action that matches the old key passthrough for a Desktop key.
+fn popup_action_for_key(code: u16) -> Option<GamepadAction> {
+    match code {
+        code if code == KeyCode::KEY_ESC.0 => Some(GamepadAction::Close),
+        code if code == KeyCode::KEY_ENTER.0 => Some(GamepadAction::Confirm),
+        code if code == KeyCode::KEY_UP.0 => Some(GamepadAction::Up),
+        code if code == KeyCode::KEY_DOWN.0 => Some(GamepadAction::Down),
+        code if code == KeyCode::KEY_LEFT.0 => Some(GamepadAction::Left),
+        code if code == KeyCode::KEY_RIGHT.0 => Some(GamepadAction::Right),
+        code if code == KeyCode::KEY_TAB.0 => Some(GamepadAction::Tab),
+        _ => None,
+    }
+}
+
+/// Printed controller label used in migration notes.
+fn button_label(button: &str) -> String {
+    match button {
+        "BTN_SOUTH" => "A".to_string(),
+        "BTN_EAST" => "B".to_string(),
+        "BTN_WEST" => "X".to_string(),
+        "BTN_NORTH" => "Y".to_string(),
+        "BTN_TL" => "LB".to_string(),
+        "BTN_TR" => "RB".to_string(),
+        "BTN_SELECT" => "Select".to_string(),
+        "BTN_START" => "Start".to_string(),
+        "BTN_MODE" => "Guide".to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// Key name used in migration notes.
+fn key_label(code: u16) -> String {
+    match code {
+        code if code == KeyCode::KEY_ESC.0 => "Esc".to_string(),
+        code if code == KeyCode::KEY_ENTER.0 => "Enter".to_string(),
+        code if code == KeyCode::KEY_LEFTMETA.0 => "Super".to_string(),
+        code if code == KeyCode::KEY_LEFTCTRL.0 => "Ctrl".to_string(),
+        code if code == KeyCode::KEY_LEFTALT.0 => "Alt".to_string(),
+        code if code == KeyCode::KEY_LEFTSHIFT.0 => "Shift".to_string(),
+        code if code == KeyCode::KEY_TAB.0 => "Tab".to_string(),
+        code if code == KeyCode::KEY_SPACE.0 => "Space".to_string(),
+        other => format!("key {other:#06x}"),
+    }
 }
 
 #[cfg(test)]
@@ -2576,6 +2975,13 @@ mod tests {
     }
 
     fn load_source(config_source: &str, theme_source: Option<&str>) -> Result<Config> {
+        load_source_with_notes(config_source, theme_source).map(|(config, _)| config)
+    }
+
+    fn load_source_with_notes(
+        config_source: &str,
+        theme_source: Option<&str>,
+    ) -> Result<(Config, Vec<String>)> {
         static TEMP_DIR_COUNTER: std::sync::atomic::AtomicU64 =
             std::sync::atomic::AtomicU64::new(0);
         let sequence = TEMP_DIR_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -2593,7 +2999,7 @@ mod tests {
         if let Some(theme_source) = theme_source {
             std::fs::write(dir.join("theme.toml"), theme_source).unwrap();
         }
-        let result = Config::load(&config_path);
+        let result = Config::load_with_notes(&config_path);
         std::fs::remove_dir_all(&dir).ok();
         result
     }
@@ -2654,6 +3060,120 @@ mod tests {
             config.bars.is_empty(),
             "shipped example must not pin [[bars]] to specific connectors"
         );
+    }
+
+    #[test]
+    fn shipped_example_config_migrates_to_itself() {
+        let source = include_str!("../../../config/niri-xmb.toml.example");
+        let mut config = toml::from_str::<Config>(source).unwrap();
+        let before = toml::to_string_pretty(&config).unwrap();
+        let notes = config.migrate();
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(before, toml::to_string_pretty(&config).unwrap());
+    }
+
+    #[test]
+    fn migration_uses_the_largest_hold_axis_threshold_and_notes_dropped_ones() {
+        let (config, notes) = load_source_with_notes(
+            r#"
+            [gamepad]
+            enabled = true
+            preset = "none"
+            [gamepad.navi.bindings]
+            [gamepad.navi.layers.left]
+            hold_axes = [{ axis = "ABS_Z", threshold = 0.2 }]
+            [gamepad.navi.layers.right]
+            hold_axes = [{ axis = "ABS_RZ", threshold = 0.6 }]
+            "#,
+            None,
+        )
+        .unwrap();
+        assert_eq!(config.gamepad.navi.pointer.trigger_threshold, 0.6);
+        assert_eq!(config.gamepad.navi.layers["left"].hold, ["ABS_Z"]);
+        assert_eq!(config.gamepad.navi.layers["right"].hold, ["ABS_RZ"]);
+        assert_eq!(
+            notes,
+            [
+                "gamepad.navi.layers.left.hold_axes threshold 20% was dropped; the shared hold threshold is 60%"
+            ]
+        );
+    }
+
+    #[test]
+    fn migration_merges_layers_with_equal_holds() {
+        let (config, notes) = load_source_with_notes(
+            r#"
+            [gamepad]
+            enabled = true
+            preset = "none"
+            [gamepad.navi.bindings]
+            [gamepad.navi.layers.alpha]
+            hold = ["BTN_TL"]
+            [gamepad.navi.layers.alpha.bindings]
+            BTN_DPAD_LEFT = "niri.focus-window-prev"
+            [gamepad.navi.layers.beta]
+            hold = ["BTN_TL"]
+            [gamepad.navi.layers.beta.bindings]
+            BTN_DPAD_LEFT = "niri.focus-workspace-prev"
+            BTN_DPAD_UP = "niri.focus-window-next"
+            "#,
+            None,
+        )
+        .unwrap();
+        assert!(!config.gamepad.navi.layers.contains_key("beta"));
+        let alpha = &config.gamepad.navi.layers["alpha"];
+        assert_eq!(
+            alpha.bindings.get("BTN_DPAD_LEFT"),
+            Some(&"niri.focus-window-prev".to_string())
+        );
+        assert_eq!(
+            alpha.bindings.get("BTN_DPAD_UP"),
+            Some(&"niri.focus-window-next".to_string())
+        );
+        assert_eq!(
+            notes,
+            [
+                "gamepad.navi.layers.beta.bindings.BTN_DPAD_LEFT dropped: alpha holds the same inputs and already binds it"
+            ]
+        );
+    }
+
+    #[test]
+    fn owner_gamepad_fixture_migrates_to_popup_only_actions() {
+        let source = include_str!("../tests/fixtures/owner-gamepad.toml");
+        let (mut config, notes) = load_source_with_notes(source, None).unwrap();
+        assert_eq!(
+            notes,
+            [
+                "Trigger hold threshold set to 50% (the monitor layer's value; the old 10% had no effect).",
+                "Start: Super no longer reaches the open popup",
+                "Y: desktop key.enter was replaced by xmb.open; open is not a popup action",
+            ]
+        );
+
+        assert_eq!(config.gamepad.buttons, default_xmb_bindings());
+        assert_eq!(
+            config.gamepad.buttons.get("BTN_NORTH"),
+            Some(&GamepadAction::Confirm)
+        );
+        assert_eq!(
+            config.gamepad.buttons.get("BTN_SELECT"),
+            Some(&GamepadAction::Close)
+        );
+        assert_eq!(config.gamepad.navi.bindings, default_navi_bindings());
+        assert_eq!(
+            config.gamepad.navi.bindings.get("BTN_NORTH"),
+            Some(&"xmb.open".to_string())
+        );
+
+        let monitor = &config.gamepad.navi.layers["monitor"];
+        assert_eq!(monitor.hold, ["ABS_Z", "ABS_RZ"]);
+        assert!(monitor.hold_axes.is_empty());
+        assert_eq!(config.gamepad.navi.pointer.trigger_threshold, 0.5);
+
+        let before = toml::to_string_pretty(&config).unwrap();
+        assert!(config.migrate().is_empty());
+        assert_eq!(before, toml::to_string_pretty(&config).unwrap());
     }
 
     #[test]
@@ -3292,7 +3812,7 @@ mod tests {
     }
 
     #[test]
-    fn gamepad_presets_allow_empty_overrides() {
+    fn gamepad_presets_fill_empty_tables_during_migration() {
         for (name, preset) in [
             ("auto", GamepadPreset::Auto),
             ("xbox", GamepadPreset::Xbox),
@@ -3313,7 +3833,11 @@ mod tests {
             )
             .unwrap();
             assert_eq!(config.gamepad.preset, preset);
-            assert!(config.gamepad.buttons.is_empty());
+            assert_eq!(
+                config.gamepad.buttons.len(),
+                preset_xmb_entries(preset).len(),
+                "{name}"
+            );
         }
     }
 
@@ -3885,6 +4409,75 @@ mod tests {
         assert_eq!(pointer.accel.decel_floor, 0.0);
         assert_eq!(pointer.scroll_accel.decel_floor, 1.0);
         assert_eq!(pointer.scroll_accel.boost_cap, 100.0);
+    }
+
+    #[test]
+    fn gamepad_hold_layers_use_one_bounded_list() {
+        let cases = [
+            (
+                r#"
+                [gamepad.navi.layers.empty]
+                hold = []
+                "#,
+                "gamepad.navi.layers.empty.hold must name at least one button or trigger",
+            ),
+            (
+                r#"
+                [gamepad.navi.layers.three]
+                hold = ["BTN_TL", "BTN_TR", "ABS_Z"]
+                "#,
+                "gamepad.navi.layers.three.hold supports at most two inputs",
+            ),
+            (
+                r#"
+                [gamepad.navi.layers.dupe]
+                hold = ["BTN_TL", "BTN_TL"]
+                "#,
+                "gamepad.navi.layers.dupe.hold contains duplicate input",
+            ),
+            (
+                r#"
+                [gamepad.navi.layers.badaxis]
+                hold = ["ABS_Y"]
+                "#,
+                "gamepad.navi.layers.badaxis.hold.ABS_Y: only ABS_Z and ABS_RZ can be held",
+            ),
+            (
+                r#"
+                [gamepad.navi.layers.one]
+                hold = ["BTN_TL"]
+                [gamepad.navi.layers.two]
+                hold = ["BTN_TL"]
+                "#,
+                "gamepad.navi.layers.one and gamepad.navi.layers.two hold the same inputs",
+            ),
+        ];
+        for (layers, expected) in cases {
+            let config: Config = toml::from_str(&format!("[gamepad]\n{layers}")).unwrap();
+            let errors = config.validate_all().join("\n");
+            assert!(errors.contains(expected), "{errors}");
+        }
+    }
+
+    #[test]
+    fn gamepad_rejects_open_in_the_popup_table() {
+        let config: Config = toml::from_str(
+            r#"
+            [gamepad]
+            enabled = true
+            preset = "auto"
+            [gamepad.buttons]
+            BTN_NORTH = "open"
+            "#,
+        )
+        .unwrap();
+        let errors = config.validate_all().join("\n");
+        assert!(
+            errors.contains(
+                "gamepad.buttons.BTN_NORTH: \"open\" works only on the desktop; bind xmb.open in gamepad.navi.bindings"
+            ),
+            "{errors}"
+        );
     }
 
     #[test]

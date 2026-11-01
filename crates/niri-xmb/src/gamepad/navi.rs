@@ -3,9 +3,10 @@
 use super::GamepadEvent;
 use super::hat::{HatAxis, HatMachine, NAVI, dpad_code, dpad_index, hat_axis, hat_direction};
 use crate::config::{
-    GamepadConfig, GamepadMode, GamepadNaviConfig, GamepadPointerAccelConfig, GamepadPointerStick,
-    GamepadTriggerPoint, NaviAction, PedalInput, PointerButton, PointerSource, SpeedSocd,
-    decel_factor, gamepad_axis_code, gamepad_button_code, parse_navi_action, pedal_input,
+    GamepadConfig, GamepadHoldInput, GamepadMode, GamepadNaviConfig, GamepadPointerAccelConfig,
+    GamepadPointerStick, GamepadTriggerPoint, NaviAction, PedalInput, PointerButton, PointerSource,
+    SpeedSocd, decel_factor, gamepad_button_code, gamepad_hold_input, parse_navi_action,
+    pedal_input,
 };
 use anyhow::Result;
 use evdev::{AbsoluteAxisCode, EventType, InputEvent};
@@ -83,17 +84,34 @@ pub(super) struct PointerRuntime {
 
 #[derive(Debug, Clone)]
 pub(super) struct LayerRuntime {
-    hold_buttons: HashSet<u16>,
-    hold_axes: HashMap<u16, f32>,
+    hold: Vec<GamepadHoldInput>,
     bindings: HashMap<u16, NaviAction>,
+}
+
+impl LayerRuntime {
+    fn is_active(
+        &self,
+        pressed: &HashSet<u16>,
+        axes: &HashMap<u16, f32>,
+        trigger_threshold: f32,
+    ) -> bool {
+        self.hold.iter().all(|input| match input {
+            GamepadHoldInput::Button(code) => pressed.contains(code),
+            GamepadHoldInput::Axis(code) => axes
+                .get(code)
+                .is_some_and(|value| *value >= trigger_threshold),
+        })
+    }
 }
 
 #[derive(Debug, Clone)]
 pub(super) struct NaviRuntime {
     pub(super) mode_toggle: HashSet<u16>,
+    pub(super) open_combo: HashSet<u16>,
     pub(super) default_mode: GamepadMode,
     pub(super) grab_in_navi: bool,
     pub(super) reset_on_disconnect: bool,
+    pub(super) trigger_threshold: f32,
     pub(super) pointer: PointerRuntime,
     pub(super) bindings: HashMap<u16, NaviAction>,
     pub(super) layers: Vec<LayerRuntime>,
@@ -105,9 +123,11 @@ impl NaviRuntime {
         let pointer = &navi.pointer;
         Ok(Self {
             mode_toggle: config.mode_toggle_codes()?,
+            open_combo: config.open_combo_codes()?,
             default_mode: config.mode.default,
             grab_in_navi: config.mode.grab_in_navi,
             reset_on_disconnect: config.mode.reset_on_disconnect,
+            trigger_threshold: pointer.trigger_threshold,
             pointer: PointerRuntime {
                 enabled: pointer.enabled,
                 scroll_enabled: pointer.scroll_enabled,
@@ -145,17 +165,13 @@ impl NaviRuntime {
                 .layers
                 .values()
                 .map(|layer| {
-                    let mut hold_buttons = HashSet::new();
-                    for button in &layer.hold {
-                        hold_buttons.insert(gamepad_button_code(button)?);
-                    }
-                    let mut hold_axes = HashMap::new();
-                    for axis in &layer.hold_axes {
-                        hold_axes.insert(gamepad_axis_code(&axis.axis)?, axis.threshold);
-                    }
+                    let hold = layer
+                        .hold
+                        .iter()
+                        .map(|input| gamepad_hold_input(input))
+                        .collect::<Result<Vec<_>>>()?;
                     Ok(LayerRuntime {
-                        hold_buttons,
-                        hold_axes,
+                        hold,
                         bindings: navi_action_map(&layer.bindings)?,
                     })
                 })
@@ -269,6 +285,16 @@ pub(super) struct NaviTracker {
     navi: Arc<NaviRuntime>,
     ranges: HashMap<u16, (i32, i32)>,
     pressed: HashSet<u16>,
+    /// Buttons whose own action waits for release: hold inputs and combo
+    /// members.
+    deferred_buttons: HashSet<u16>,
+    /// Own action of each deferred button, taken from the Desktop table.
+    pending: HashMap<u16, NaviAction>,
+    /// Deferred buttons whose hold or combo ran while they were held.
+    used: HashSet<u16>,
+    /// Buttons of the open combo currently held.
+    combo_down: HashSet<u16>,
+    combo_fired: bool,
     /// Buttons currently held that act as the brake or gas pedal.
     pedal_buttons: HashSet<u16>,
     pointer_hold: HashMap<u16, PointerButton>,
@@ -292,10 +318,25 @@ impl NaviTracker {
             navi.pointer.scroll_accel,
             navi.pointer.scroll_trigger_points.clone(),
         );
+        let mut deferred_buttons = HashSet::new();
+        for layer in &navi.layers {
+            for input in &layer.hold {
+                if let GamepadHoldInput::Button(code) = input {
+                    deferred_buttons.insert(*code);
+                }
+            }
+        }
+        deferred_buttons.extend(navi.open_combo.iter().copied());
+        deferred_buttons.extend(navi.mode_toggle.iter().copied());
         Self {
             navi,
             ranges,
             pressed: HashSet::new(),
+            deferred_buttons,
+            pending: HashMap::new(),
+            used: HashSet::new(),
+            combo_down: HashSet::new(),
+            combo_fired: false,
             pedal_buttons: HashSet::new(),
             pointer_hold: HashMap::new(),
             keyboard_hold: HashMap::new(),
@@ -321,6 +362,10 @@ impl NaviTracker {
             })
             .collect();
         self.pressed.clear();
+        self.pending.clear();
+        self.used.clear();
+        self.combo_down.clear();
+        self.combo_fired = false;
         self.pedal_buttons.clear();
         self.pointer_hold.clear();
         self.dpad.reset();
@@ -382,41 +427,226 @@ impl NaviTracker {
         if dpad_index(code).is_some() {
             let bound = self.action_for(code).is_some();
             let delta = self.dpad.key(code, value, bound);
-            if let Some(index) = delta.release
-                && let Some(event) = self.button_event(dpad_code(index), false)
-            {
-                events.push(event);
+            if let Some(index) = delta.release {
+                events.extend(self.button_events(dpad_code(index), false));
             }
-            if let Some(index) = delta.press
-                && let Some(event) = self.button_event(dpad_code(index), true)
-            {
-                events.push(event);
+            if let Some(index) = delta.press {
+                events.extend(self.button_events(dpad_code(index), true));
             }
             return;
         }
 
         match value {
-            1 if self.pressed.insert(code) => {
-                if let Some(event) = self.action_event(code) {
-                    events.push(event);
-                }
-            }
-            0 if self.pressed.remove(&code) => {
-                if let Some(button) = self.pointer_hold.remove(&code) {
-                    events.push(GamepadEvent::PointerButton {
-                        button: button.code(),
-                        pressed: false,
-                    });
-                }
-                if let Some(key) = self.keyboard_hold.remove(&code) {
-                    events.push(GamepadEvent::Keyboard {
-                        code: key,
-                        pressed: false,
-                    });
-                }
-            }
+            1 => self.press_key(code, events),
+            0 => self.release_key(code, events),
             _ => {}
         }
+    }
+
+    /// Press path shared by key events and D-pad translation.
+    ///
+    /// A hold input or combo member keeps its own action for release. That is
+    /// what makes LB a mouse Back tap without sending Back during LB + D-pad.
+    fn press_key(&mut self, code: u16, events: &mut Vec<GamepadEvent>) {
+        events.extend(self.button_events(code, true));
+    }
+
+    fn release_key(&mut self, code: u16, events: &mut Vec<GamepadEvent>) {
+        events.extend(self.button_events(code, false));
+    }
+
+    /// Mark a deferred button as used by its hold or combo.
+    fn mark_used(&mut self, code: u16) {
+        if self.deferred_buttons.contains(&code) {
+            self.used.insert(code);
+        }
+    }
+
+    fn mark_layer_used(&mut self, index: usize) {
+        let inputs = self.navi.layers[index].hold.clone();
+        for input in inputs {
+            if let GamepadHoldInput::Button(code) = input {
+                self.mark_used(code);
+            }
+        }
+    }
+
+    /// Track open-combo presses so their members do not tap their own action.
+    fn combo_press(&mut self, code: u16) {
+        if !self.navi.open_combo.contains(&code) {
+            return;
+        }
+        self.combo_down.insert(code);
+        if !self.combo_fired && self.combo_down.len() == self.navi.open_combo.len() {
+            self.combo_fired = true;
+            for member in &self.navi.open_combo {
+                self.used.insert(*member);
+            }
+        }
+    }
+
+    fn release_events(&mut self, code: u16) -> Vec<GamepadEvent> {
+        let mut events = Vec::new();
+        if let Some(button) = self.pointer_hold.remove(&code) {
+            events.push(GamepadEvent::PointerButton {
+                button: button.code(),
+                pressed: false,
+            });
+        }
+        if let Some(key) = self.keyboard_hold.remove(&code) {
+            events.push(GamepadEvent::Keyboard {
+                code: key,
+                pressed: false,
+            });
+        }
+        let pending = self.pending.remove(&code);
+        let used = self.used.remove(&code);
+        if !used && let Some(action) = pending {
+            events.extend(self.tap_events(action));
+        }
+        events
+    }
+
+    /// Emit a deferred action as a tap: presses and releases arrive together.
+    fn tap_events(&mut self, action: NaviAction) -> Vec<GamepadEvent> {
+        match action {
+            NaviAction::Pointer(button) => vec![
+                GamepadEvent::PointerButton {
+                    button: button.code(),
+                    pressed: true,
+                },
+                GamepadEvent::PointerButton {
+                    button: button.code(),
+                    pressed: false,
+                },
+            ],
+            NaviAction::Key(key) => vec![
+                GamepadEvent::Keyboard {
+                    code: key,
+                    pressed: true,
+                },
+                GamepadEvent::Keyboard {
+                    code: key,
+                    pressed: false,
+                },
+            ],
+            NaviAction::Scroll(direction) => self
+                .digital_scroll_event(direction, 0)
+                .into_iter()
+                .collect(),
+            NaviAction::ScrollH(direction) => self
+                .digital_scroll_event(0, direction)
+                .into_iter()
+                .collect(),
+            NaviAction::Niri(action) => vec![GamepadEvent::Navi(NaviAction::Niri(action))],
+            NaviAction::XmbOpen => vec![GamepadEvent::Navi(NaviAction::XmbOpen)],
+            // Held movement already ran from `tick` while the button was down.
+            NaviAction::Move(..) => Vec::new(),
+        }
+    }
+
+    fn button_events(&mut self, code: u16, pressed: bool) -> Vec<GamepadEvent> {
+        if pressed {
+            if !self.pressed.insert(code) {
+                return Vec::new();
+            }
+            if self.deferred_buttons.contains(&code) {
+                self.combo_press(code);
+                if let Some(action) = self.navi.bindings.get(&code).copied() {
+                    self.pending.insert(code, action);
+                }
+                return Vec::new();
+            }
+            self.button_press(code).into_iter().collect()
+        } else {
+            if !self.pressed.remove(&code) {
+                return Vec::new();
+            }
+            if self.navi.open_combo.contains(&code) {
+                self.combo_down.remove(&code);
+                self.combo_fired = false;
+            }
+            self.release_events(code)
+        }
+    }
+
+    fn button_press(&mut self, code: u16) -> Option<GamepadEvent> {
+        let (action, layer) = self.action_and_layer(code);
+        let action = action?;
+        if let Some(layer) = layer {
+            self.mark_layer_used(layer);
+        }
+        self.dispatch_action(code, action)
+    }
+
+    fn dispatch_action(&mut self, code: u16, action: NaviAction) -> Option<GamepadEvent> {
+        match action {
+            NaviAction::Pointer(button) => {
+                self.pointer_hold.insert(code, button);
+                Some(GamepadEvent::PointerButton {
+                    button: button.code(),
+                    pressed: true,
+                })
+            }
+            NaviAction::Scroll(direction) => self.digital_scroll_event(direction, 0),
+            NaviAction::ScrollH(direction) => self.digital_scroll_event(0, direction),
+            // Directional button movement is generated by `tick` while
+            // the button remains in `pressed`, just like stick motion.
+            // A single fixed jump here made a held D-pad unusable.
+            NaviAction::Move(..) => None,
+            NaviAction::Niri(action) => Some(GamepadEvent::Navi(NaviAction::Niri(action))),
+            NaviAction::XmbOpen => Some(GamepadEvent::Navi(NaviAction::XmbOpen)),
+            NaviAction::Key(key_code) => {
+                self.keyboard_hold.insert(code, key_code);
+                Some(GamepadEvent::Keyboard {
+                    code: key_code,
+                    pressed: true,
+                })
+            }
+        }
+    }
+
+    fn action_for(&self, code: u16) -> Option<NaviAction> {
+        self.action_and_layer(code).0
+    }
+
+    /// Resolve an action and the layer that supplied it. A layer binding wins
+    /// over the Desktop table; buttons the layer does not bind fall through.
+    fn action_and_layer(&self, code: u16) -> (Option<NaviAction>, Option<usize>) {
+        if let Some(index) = self.active_layer_index()
+            && let Some(action) = self.navi.layers[index].bindings.get(&code).copied()
+        {
+            return (Some(action), Some(index));
+        }
+        (self.navi.bindings.get(&code).copied(), None)
+    }
+
+    /// One-step credit for a digital scroll press. A stick-source scroll
+    /// consumer ignores digital input entirely, including this tap.
+    fn digital_scroll_event(&self, vertical: i8, horizontal: i8) -> Option<GamepadEvent> {
+        if self.navi.pointer.scroll_source == PointerSource::Stick {
+            return None;
+        }
+        Some(GamepadEvent::PointerScroll {
+            steps: f32::from(vertical),
+            horizontal: f32::from(horizontal),
+        })
+    }
+
+    /// The most specific active hold wins: the one with the most held inputs.
+    /// Equal-size holds keep layer-name order; equal hold sets are rejected by
+    /// validation before the runtime is built.
+    fn active_layer_index(&self) -> Option<usize> {
+        let mut best: Option<usize> = None;
+        for (index, layer) in self.navi.layers.iter().enumerate() {
+            if !layer.is_active(&self.pressed, &self.axes, self.navi.trigger_threshold) {
+                continue;
+            }
+            if best.is_none_or(|current| layer.hold.len() > self.navi.layers[current].hold.len()) {
+                best = Some(index);
+            }
+        }
+        best
     }
 
     fn absolute_event(&mut self, code: u16, value: i32, events: &mut Vec<GamepadEvent>) {
@@ -458,122 +688,12 @@ impl NaviTracker {
         let delta = self.dpad.axis(axis, value, bound);
         // If the corresponding key is still held it takes ownership, and its
         // release will emit the button-up.
-        if let Some(index) = delta.release
-            && let Some(event) = self.button_event(dpad_code(index), false)
-        {
-            events.push(event);
+        if let Some(index) = delta.release {
+            events.extend(self.button_events(dpad_code(index), false));
         }
-        if let Some(index) = delta.press
-            && let Some(event) = self.button_event(dpad_code(index), true)
-        {
-            events.push(event);
+        if let Some(index) = delta.press {
+            events.extend(self.button_events(dpad_code(index), true));
         }
-    }
-
-    fn button_event(&mut self, code: u16, pressed: bool) -> Option<GamepadEvent> {
-        if pressed {
-            if !self.pressed.insert(code) {
-                return None;
-            }
-            let action = self.action_for(code)?;
-            match action {
-                NaviAction::Pointer(button) => {
-                    self.pointer_hold.insert(code, button);
-                    Some(GamepadEvent::PointerButton {
-                        button: button.code(),
-                        pressed: true,
-                    })
-                }
-                NaviAction::Scroll(direction) => self.digital_scroll_event(direction, 0),
-                NaviAction::ScrollH(direction) => self.digital_scroll_event(0, direction),
-                // Directional button movement is generated by `tick` while
-                // the button remains in `pressed`, just like stick motion.
-                // A single fixed jump here made a held D-pad unusable.
-                NaviAction::Move(..) => None,
-                NaviAction::Niri(action) => Some(GamepadEvent::Navi(NaviAction::Niri(action))),
-                NaviAction::XmbOpen => Some(GamepadEvent::Navi(NaviAction::XmbOpen)),
-                NaviAction::Key(key_code) => {
-                    self.keyboard_hold.insert(code, key_code);
-                    Some(GamepadEvent::Keyboard {
-                        code: key_code,
-                        pressed: true,
-                    })
-                }
-            }
-        } else {
-            self.pressed.remove(&code);
-            self.pointer_hold
-                .remove(&code)
-                .map(|button| GamepadEvent::PointerButton {
-                    button: button.code(),
-                    pressed: false,
-                })
-                .or_else(|| {
-                    self.keyboard_hold
-                        .remove(&code)
-                        .map(|key| GamepadEvent::Keyboard {
-                            code: key,
-                            pressed: false,
-                        })
-                })
-        }
-    }
-
-    fn action_event(&mut self, code: u16) -> Option<GamepadEvent> {
-        let action = self.action_for(code)?;
-        match action {
-            NaviAction::Pointer(button) => {
-                self.pointer_hold.insert(code, button);
-                Some(GamepadEvent::PointerButton {
-                    button: button.code(),
-                    pressed: true,
-                })
-            }
-            NaviAction::Scroll(direction) => self.digital_scroll_event(direction, 0),
-            NaviAction::ScrollH(direction) => self.digital_scroll_event(0, direction),
-            // Directional button movement is generated by `tick` while the
-            // button remains held; see the matching branch in `button_event`.
-            NaviAction::Move(..) => None,
-            NaviAction::Niri(action) => Some(GamepadEvent::Navi(NaviAction::Niri(action))),
-            NaviAction::XmbOpen => Some(GamepadEvent::Navi(NaviAction::XmbOpen)),
-            NaviAction::Key(key) => {
-                self.keyboard_hold.insert(code, key);
-                Some(GamepadEvent::Keyboard {
-                    code: key,
-                    pressed: true,
-                })
-            }
-        }
-    }
-
-    fn action_for(&self, code: u16) -> Option<NaviAction> {
-        self.active_layer()
-            .and_then(|layer| layer.bindings.get(&code).copied())
-            .or_else(|| self.navi.bindings.get(&code).copied())
-    }
-
-    /// One-step credit for a digital scroll press. A stick-source scroll
-    /// consumer ignores digital input entirely, including this tap.
-    fn digital_scroll_event(&self, vertical: i8, horizontal: i8) -> Option<GamepadEvent> {
-        if self.navi.pointer.scroll_source == PointerSource::Stick {
-            return None;
-        }
-        Some(GamepadEvent::PointerScroll {
-            steps: f32::from(vertical),
-            horizontal: f32::from(horizontal),
-        })
-    }
-
-    fn active_layer(&self) -> Option<&LayerRuntime> {
-        self.navi.layers.iter().find(|layer| {
-            layer
-                .hold_buttons
-                .iter()
-                .all(|code| self.pressed.contains(code))
-                && layer.hold_axes.iter().all(|(code, threshold)| {
-                    self.axes.get(code).is_some_and(|value| value >= threshold)
-                })
-        })
     }
 
     fn speed_socd_inputs(&mut self, lt: f32, rt: f32) -> (f32, f32) {
@@ -838,12 +958,13 @@ fn clamp_step(value: f32, max_step: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::PointerSource;
+    use crate::config::{GamepadLayerConfig, PointerSource};
     use crate::gamepad::test_support::{
         abs, key, navi_tracker, navi_tracker_from, navi_tracker_with_button_motion,
         navi_tracker_with_socd,
     };
     use evdev::KeyCode;
+    use std::collections::BTreeMap;
 
     /// Base fixture with D-pad move and scroll bindings plus explicit sources.
     fn tracker_with(pointer_source: PointerSource, scroll_source: PointerSource) -> NaviTracker {
@@ -929,6 +1050,177 @@ mod tests {
                 crate::config::NaviNiriAction::FocusMonitorNext
             ))]
         );
+    }
+
+    fn layer(
+        name: &str,
+        hold: &[&str],
+        button: &str,
+        action: &str,
+    ) -> (String, GamepadLayerConfig) {
+        (
+            name.to_string(),
+            GamepadLayerConfig {
+                hold: hold.iter().map(|input| (*input).to_string()).collect(),
+                hold_axes: Vec::new(),
+                bindings: BTreeMap::from([(button.to_string(), action.to_string())]),
+            },
+        )
+    }
+
+    #[test]
+    fn hold_button_tap_runs_its_own_action_on_release() {
+        let mut tracker = navi_tracker();
+        assert!(tracker.update(&key(KeyCode::BTN_TL, 1)).is_empty());
+        assert_eq!(
+            tracker.update(&key(KeyCode::BTN_TL, 0)),
+            vec![
+                GamepadEvent::PointerButton {
+                    button: PointerButton::Side.code(),
+                    pressed: true,
+                },
+                GamepadEvent::PointerButton {
+                    button: PointerButton::Side.code(),
+                    pressed: false,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn hold_button_used_by_its_layer_does_not_tap_on_release() {
+        let mut tracker = navi_tracker();
+        assert!(tracker.update(&key(KeyCode::BTN_TL, 1)).is_empty());
+        assert_eq!(
+            tracker.update(&key(KeyCode::BTN_DPAD_LEFT, 1)),
+            vec![GamepadEvent::Navi(NaviAction::Niri(
+                crate::config::NaviNiriAction::FocusWorkspacePrev
+            ))]
+        );
+        tracker.update(&key(KeyCode::BTN_DPAD_LEFT, 0));
+        assert!(tracker.update(&key(KeyCode::BTN_TL, 0)).is_empty());
+    }
+
+    #[test]
+    fn dpad_hold_input_taps_on_release_like_any_other_button() {
+        let mut config = GamepadConfig::default();
+        config.navi.layers = BTreeMap::from([layer(
+            "dpad",
+            &["BTN_DPAD_UP"],
+            "BTN_DPAD_LEFT",
+            "niri.focus-monitor-prev",
+        )]);
+        let mut tracker = navi_tracker_from(config);
+        assert!(tracker.update(&key(KeyCode::BTN_DPAD_UP, 1)).is_empty());
+        assert_eq!(
+            tracker.update(&key(KeyCode::BTN_DPAD_UP, 0)),
+            vec![
+                GamepadEvent::Keyboard {
+                    code: KeyCode::KEY_UP.0,
+                    pressed: true,
+                },
+                GamepadEvent::Keyboard {
+                    code: KeyCode::KEY_UP.0,
+                    pressed: false,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn most_specific_hold_wins_regardless_of_layer_name() {
+        let mut config = GamepadConfig::default();
+        config.navi.layers = BTreeMap::from([
+            layer(
+                "aaa_one_trigger",
+                &["ABS_Z"],
+                "BTN_DPAD_LEFT",
+                "niri.focus-monitor-prev",
+            ),
+            layer(
+                "zzz_two_triggers",
+                &["ABS_Z", "ABS_RZ"],
+                "BTN_DPAD_LEFT",
+                "niri.focus-monitor-next",
+            ),
+        ]);
+        let mut tracker = navi_tracker_from(config);
+        tracker.update(&abs(AbsoluteAxisCode::ABS_Z, 255));
+        tracker.update(&abs(AbsoluteAxisCode::ABS_RZ, 255));
+        assert_eq!(
+            tracker.update(&key(KeyCode::BTN_DPAD_LEFT, 1)),
+            vec![GamepadEvent::Navi(NaviAction::Niri(
+                crate::config::NaviNiriAction::FocusMonitorNext
+            ))]
+        );
+    }
+
+    #[test]
+    fn trigger_holds_share_the_pointer_threshold() {
+        let mut config = GamepadConfig::default();
+        config.navi.layers = BTreeMap::from([layer(
+            "trigger",
+            &["ABS_Z"],
+            "BTN_DPAD_LEFT",
+            "niri.focus-monitor-prev",
+        )]);
+        config.navi.pointer.trigger_threshold = 0.7;
+        let mut tracker = navi_tracker_from(config);
+
+        tracker.update(&abs(AbsoluteAxisCode::ABS_Z, 153));
+        assert_eq!(
+            tracker.update(&key(KeyCode::BTN_DPAD_LEFT, 1)),
+            vec![GamepadEvent::Keyboard {
+                code: KeyCode::KEY_LEFT.0,
+                pressed: true,
+            }],
+            "below the shared threshold the Desktop key runs"
+        );
+        tracker.update(&key(KeyCode::BTN_DPAD_LEFT, 0));
+
+        tracker.update(&abs(AbsoluteAxisCode::ABS_Z, 204));
+        assert_eq!(
+            tracker.update(&key(KeyCode::BTN_DPAD_LEFT, 1)),
+            vec![GamepadEvent::Navi(NaviAction::Niri(
+                crate::config::NaviNiriAction::FocusMonitorPrev
+            ))]
+        );
+    }
+
+    #[test]
+    fn combo_member_tap_runs_its_own_action_on_release() {
+        let config = GamepadConfig {
+            open_combo: vec!["BTN_SELECT".into(), "BTN_START".into()],
+            ..GamepadConfig::default()
+        };
+        let mut tracker = navi_tracker_from(config);
+        assert!(tracker.update(&key(KeyCode::BTN_START, 1)).is_empty());
+        assert_eq!(
+            tracker.update(&key(KeyCode::BTN_START, 0)),
+            vec![
+                GamepadEvent::Keyboard {
+                    code: KeyCode::KEY_LEFTMETA.0,
+                    pressed: true,
+                },
+                GamepadEvent::Keyboard {
+                    code: KeyCode::KEY_LEFTMETA.0,
+                    pressed: false,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn combo_members_used_together_do_not_tap_on_release() {
+        let config = GamepadConfig {
+            open_combo: vec!["BTN_SELECT".into(), "BTN_START".into()],
+            ..GamepadConfig::default()
+        };
+        let mut tracker = navi_tracker_from(config);
+        assert!(tracker.update(&key(KeyCode::BTN_SELECT, 1)).is_empty());
+        assert!(tracker.update(&key(KeyCode::BTN_START, 1)).is_empty());
+        assert!(tracker.update(&key(KeyCode::BTN_START, 0)).is_empty());
+        assert!(tracker.update(&key(KeyCode::BTN_SELECT, 0)).is_empty());
     }
 
     #[test]

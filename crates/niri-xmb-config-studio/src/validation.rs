@@ -8,7 +8,7 @@
 //! device paths, axis names) are also checked directly, so a parse
 //! failure in one field never hides an error in another.
 
-use crate::model::{COLOR_FIELDS, defaults, get_path as get};
+use crate::model::{COLOR_FIELDS, get_path as get};
 use niri_xmb::config::{
     Config, ConfigLengthKind, MAX_BAR_THICKNESS_PX, MAX_DURATION_MS, MAX_LOGICAL_DIMENSION_PX,
 };
@@ -527,11 +527,11 @@ pub fn default_placement(output: String) -> Value {
     json!({"output": output, "x": "center", "y": "center", "margin": 48})
 }
 
-/// A new layer must satisfy `must define hold or hold_axes` on creation.
+/// A new layer starts as a trigger hold, which the daemon accepts on creation.
 pub fn default_layer() -> Value {
     json!({
-        "hold": [],
-        "hold_axes": [{"axis": "ABS_Z", "threshold": defaults::trigger_threshold()}],
+        "hold": ["ABS_Z"],
+        "hold_axes": [],
         "bindings": {},
     })
 }

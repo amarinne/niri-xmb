@@ -527,25 +527,45 @@ impl DaemonState {
     fn handle_gamepad_action(
         &mut self,
         action: GamepadAction,
-        renderer: &mut Renderer,
         surfaces: &mut SurfaceManager,
         config: &Config,
         niri_tx: &crossbeam_channel::Sender<NiriRequest>,
     ) -> Result<bool> {
-        if action == GamepadAction::Open {
-            if !gamepad_open_allowed(self.panel.mode()) {
-                return Ok(false);
-            }
-            self.show_manual_popup(surfaces, renderer, config)?;
-            return Ok(true);
-        }
         if self.panel.mode() != PopupMode::Manual {
             return Ok(false);
         }
         let Some(keysym) = gamepad_keysym(action) else {
             return Ok(false);
         };
-        self.handle_popup_keysym(keysym, surfaces, config, niri_tx)
+        let handled = self.handle_popup_keysym(keysym, surfaces, config, niri_tx)?;
+        Ok(handled)
+    }
+
+    /// Opening the popup drops keys that are still held: only Popup actions
+    /// run while it is open, and a press must not stick in the focused app.
+    fn open_manual_popup(
+        &mut self,
+        surfaces: &mut SurfaceManager,
+        renderer: &mut Renderer,
+        config: &Config,
+        keyboard_emitter: &mut Option<KeyboardEmitter>,
+    ) -> Result<bool> {
+        if !gamepad_open_allowed(self.panel.mode()) {
+            return Ok(false);
+        }
+        self.show_manual_popup(surfaces, renderer, config)?;
+        self.release_keys_without_popup(keyboard_emitter)?;
+        Ok(true)
+    }
+
+    fn release_keys_without_popup(
+        &self,
+        keyboard_emitter: &mut Option<KeyboardEmitter>,
+    ) -> Result<()> {
+        if let Some(emitter) = keyboard_emitter.as_mut() {
+            emitter.release_all()?;
+        }
+        Ok(())
     }
 
     pub(super) fn handle_gamepad_event(
@@ -572,8 +592,7 @@ impl DaemonState {
                 if self.gamepad_mode != GamepadMode::Navi {
                     return Ok(());
                 }
-                let dirty =
-                    self.handle_gamepad_action(action, renderer, surfaces, config, niri_tx)?;
+                let dirty = self.handle_gamepad_action(action, surfaces, config, niri_tx)?;
                 self.dirty |= dirty;
             }
             GamepadEvent::Navi(action) => {
@@ -582,17 +601,8 @@ impl DaemonState {
                 }
                 match action {
                     NaviAction::XmbOpen => {
-                        if self.panel.mode() == PopupMode::Manual {
-                            return Ok(());
-                        }
-                        let dirty = self.handle_gamepad_action(
-                            GamepadAction::Open,
-                            renderer,
-                            surfaces,
-                            config,
-                            niri_tx,
-                        )?;
-                        self.dirty |= dirty;
+                        self.dirty |=
+                            self.open_manual_popup(surfaces, renderer, config, keyboard_emitter)?;
                     }
                     NaviAction::Niri(action) => {
                         if self.panel.mode() == PopupMode::Manual {
@@ -644,7 +654,9 @@ impl DaemonState {
                 }
             }
             GamepadEvent::Keyboard { code, pressed } => {
-                if self.gamepad_mode == GamepadMode::Navi
+                // While the popup is manual it owns the keyboard. Drop new
+                // presses; releases still pass so no key can stick.
+                if gamepad_keyboard_passes(self.gamepad_mode, self.panel.mode(), pressed)
                     && let Some(emitter) = keyboard_emitter.as_mut()
                 {
                     emitter.emit(code, pressed)?;
@@ -789,6 +801,13 @@ fn gamepad_keysym(action: GamepadAction) -> Option<u32> {
 
 fn gamepad_open_allowed(mode: PopupMode) -> bool {
     mode != PopupMode::Manual
+}
+
+/// While the manual popup owns the keyboard, drop new gamepad keys so a
+/// Desktop press cannot also reach the focused app. Releases still pass, so a
+/// key that was held when the popup opened cannot stick.
+fn gamepad_keyboard_passes(mode: GamepadMode, panel: PopupMode, pressed: bool) -> bool {
+    mode == GamepadMode::Navi && !(panel == PopupMode::Manual && pressed)
 }
 
 /// Resolve wheel input against the last target requested by this bar, rather
@@ -971,6 +990,30 @@ mod tests {
             needs_full_redraw: false,
             scale_factor: 1,
         }
+    }
+
+    #[test]
+    fn gamepad_keyboard_presses_are_dropped_while_the_popup_is_manual() {
+        assert!(!gamepad_keyboard_passes(
+            GamepadMode::Navi,
+            PopupMode::Manual,
+            true
+        ));
+        assert!(gamepad_keyboard_passes(
+            GamepadMode::Navi,
+            PopupMode::Manual,
+            false
+        ));
+        assert!(gamepad_keyboard_passes(
+            GamepadMode::Navi,
+            PopupMode::Hidden,
+            true
+        ));
+        assert!(!gamepad_keyboard_passes(
+            GamepadMode::Game,
+            PopupMode::Hidden,
+            true
+        ));
     }
 
     #[test]

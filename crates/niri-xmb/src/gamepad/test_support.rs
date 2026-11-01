@@ -23,18 +23,15 @@ pub(super) fn config_with(buttons: &[(&str, GamepadAction)]) -> GamepadConfig {
 }
 
 pub(super) fn explicit_bindings() -> HashMap<u16, GamepadAction> {
-    binding_map_for(
-        &config_with(&[
-            ("BTN_SOUTH", GamepadAction::Confirm),
-            ("0x221", GamepadAction::Down),
-        ]),
-        GamepadPreset::None,
-    )
+    binding_map_for(&config_with(&[
+        ("BTN_SOUTH", GamepadAction::Confirm),
+        ("0x221", GamepadAction::Down),
+    ]))
     .unwrap()
 }
 
-pub(super) fn preset_map(preset: GamepadPreset) -> HashMap<u16, GamepadAction> {
-    binding_map_for(&GamepadConfig::default(), preset).unwrap()
+pub(super) fn default_popup_map() -> HashMap<u16, GamepadAction> {
+    binding_map_for(&GamepadConfig::default()).unwrap()
 }
 
 pub(super) fn key(code: KeyCode, value: i32) -> InputEvent {
@@ -46,7 +43,17 @@ pub(super) fn hat(axis: AbsoluteAxisCode, value: i32) -> InputEvent {
 }
 
 pub(super) fn combo_tracker(codes: &[KeyCode]) -> HatTracker {
-    HatTracker::new(codes.iter().map(|code| code.0).collect())
+    HatTracker::new(
+        codes.iter().map(|code| code.0).collect(),
+        std::collections::HashSet::new(),
+    )
+}
+
+pub(super) fn combo_tracker_with_toggle(combo: &[KeyCode], toggle: &[KeyCode]) -> HatTracker {
+    HatTracker::new(
+        combo.iter().map(|code| code.0).collect(),
+        toggle.iter().map(|code| code.0).collect(),
+    )
 }
 
 pub(super) fn navi_tracker() -> NaviTracker {
