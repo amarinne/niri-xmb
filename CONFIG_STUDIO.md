@@ -36,6 +36,13 @@ entry appears as **niri-xmb Config**.
   merged control area: one Pointer group and one Scroll group, each with its
   own source, stick, deadzone, curve, speed, invert, and trigger speed range,
   followed by the shared Acceleration group.
+- **FlyDigi:** reads and writes the four on-device Vader 4 profiles. Pick a
+  slot, then edit its name, the 32-key mapping table with turbo, stick and
+  trigger curves, motion/gyro, body and trigger vibration, and macros. A
+  separate lighting card edits that slot's advanced LED blob, including all 160
+  per-unit colors. Saving backs up the previous profile and lighting first,
+  verifies both read-backs, and restores the old bytes on a mismatch. USB work
+  runs on a worker thread so the window never blocks while `xpad` is detached.
 - **Navi source:** `Pointer` and `Scroll Wheel` each choose one source:
   `Automatic (legacy)`, `Left Stick`, `Right Stick`, or `D-pad`. An explicit
   choice writes `gamepad.navi.pointer.source` / `scroll_source` so the daemon

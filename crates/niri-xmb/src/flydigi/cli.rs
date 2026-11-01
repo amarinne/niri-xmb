@@ -1,0 +1,1239 @@
+//! `niri-xmb controller` command family.
+
+use anyhow::{Context, Result, bail};
+use clap::{Args, Subcommand};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use super::config::{ControllerConfig, KeyTarget, Macro, PROFILE_BYTES, PROFILE_SLOTS};
+use super::led::{LED_BYTES, LedConfigV2, Rgb};
+use super::protocol::FlydigiTransport;
+
+#[derive(Debug, Subcommand)]
+pub enum ControllerCommand {
+    /// Show the connected controller's identity.
+    Status,
+    /// List the four profile slots.
+    List,
+    /// Print one profile as JSON.
+    Get {
+        #[arg(value_parser = clap::value_parser!(u8).range(0..4))]
+        slot: u8,
+    },
+    /// Export one profile, or all four, as JSON.
+    Export {
+        #[arg(long, value_parser = clap::value_parser!(u8).range(0..4))]
+        slot: Option<u8>,
+        #[arg(long, short)]
+        output: Option<PathBuf>,
+    },
+    /// Import a JSON profile, a JSON array of profiles, or a raw .bin blob.
+    Import {
+        file: PathBuf,
+        /// Slot for a single profile. Arrays start at this slot.
+        #[arg(long, value_parser = clap::value_parser!(u8).range(0..4))]
+        slot: Option<u8>,
+        /// Parse and validate without writing.
+        #[arg(long)]
+        dry_run: bool,
+        /// Do not save the current slot before overwriting it.
+        #[arg(long)]
+        no_backup: bool,
+    },
+    /// Change one physical key mapping.
+    SetKey {
+        #[arg(value_parser = clap::value_parser!(u8).range(0..4))]
+        slot: u8,
+        /// Physical key name, for example M1, C, Z, LB.
+        key: String,
+        /// Target name, for example A, THUMBL, IDENTITY, KEYBOARD_MOUSE.
+        map: String,
+        /// Burst rate; zero disables burst.
+        #[arg(long, default_value_t = 0)]
+        turbo: u8,
+        #[arg(long, default_value_t = 1)]
+        turbo_type: u8,
+    },
+    /// Rename a profile.
+    SetName {
+        #[arg(value_parser = clap::value_parser!(u8).range(0..4))]
+        slot: u8,
+        name: String,
+    },
+    /// Replace the profile's macro list from a JSON file.
+    SetMacros {
+        #[arg(value_parser = clap::value_parser!(u8).range(0..4))]
+        slot: u8,
+        /// JSON array of macros; use "-" to read standard input.
+        file: PathBuf,
+    },
+    /// Change the profile's basic lighting block.
+    SetLed {
+        #[arg(value_parser = clap::value_parser!(u8).range(0..4))]
+        slot: u8,
+        #[arg(long)]
+        mode: Option<u8>,
+        #[arg(long)]
+        period: Option<u8>,
+        #[arg(long)]
+        light: Option<u8>,
+        /// Primary color as RRGGBB.
+        #[arg(long)]
+        rgb0: Option<String>,
+        /// Secondary color as RRGGBB.
+        #[arg(long)]
+        rgb1: Option<String>,
+    },
+    /// Change a stick response curve.
+    SetStick {
+        #[arg(value_parser = clap::value_parser!(u8).range(0..4))]
+        slot: u8,
+        #[arg(value_parser = ["left", "right"])]
+        side: String,
+        #[arg(long)]
+        curve_type: Option<u8>,
+        #[arg(long)]
+        zero: Option<u8>,
+        #[arg(long)]
+        p0x: Option<u8>,
+        #[arg(long)]
+        p0y: Option<u8>,
+        #[arg(long)]
+        p1x: Option<u8>,
+        #[arg(long)]
+        p1y: Option<u8>,
+        #[arg(long)]
+        end: Option<u8>,
+        /// Nine comma-separated points.
+        #[arg(long)]
+        points: Option<String>,
+        #[arg(long)]
+        round_type: Option<u8>,
+        #[arg(long)]
+        edge: Option<u8>,
+    },
+    /// Change a trigger response curve.
+    SetTrigger {
+        #[arg(value_parser = clap::value_parser!(u8).range(0..4))]
+        slot: u8,
+        #[arg(value_parser = ["left", "right"])]
+        side: String,
+        #[arg(long)]
+        curve_type: Option<u8>,
+        #[arg(long)]
+        zero: Option<u8>,
+        #[arg(long)]
+        p0x: Option<u8>,
+        #[arg(long)]
+        p0y: Option<u8>,
+        #[arg(long)]
+        p1x: Option<u8>,
+        #[arg(long)]
+        p1y: Option<u8>,
+        #[arg(long)]
+        end: Option<u8>,
+        /// Five comma-separated extension bytes.
+        #[arg(long)]
+        points: Option<String>,
+    },
+    /// Change motion/gyro settings.
+    SetMotion {
+        #[arg(value_parser = clap::value_parser!(u8).range(0..4))]
+        slot: u8,
+        #[arg(long)]
+        map_type: Option<u8>,
+        #[arg(long)]
+        open_key: Option<String>,
+        #[arg(long)]
+        open_method: Option<u8>,
+        #[arg(long)]
+        zero: Option<u8>,
+        #[arg(long)]
+        sensitivity: Option<u8>,
+        #[arg(long)]
+        sensitivity_y: Option<u8>,
+        #[arg(long)]
+        mode: Option<u8>,
+        #[arg(long)]
+        ext_key: Option<String>,
+        #[arg(long)]
+        curve_zero: Option<u8>,
+        #[arg(long)]
+        p0x: Option<u8>,
+        #[arg(long)]
+        p0y: Option<u8>,
+        #[arg(long)]
+        p1x: Option<u8>,
+        #[arg(long)]
+        p1y: Option<u8>,
+        #[arg(long)]
+        end: Option<u8>,
+    },
+    /// Change body vibration settings.
+    SetVibration {
+        #[arg(value_parser = clap::value_parser!(u8).range(0..4))]
+        slot: u8,
+        #[arg(long)]
+        main_switch: Option<bool>,
+        #[arg(long)]
+        left_type: Option<u8>,
+        #[arg(long)]
+        left_min: Option<u8>,
+        #[arg(long)]
+        left_max: Option<u8>,
+        #[arg(long)]
+        left_scale: Option<u8>,
+        #[arg(long)]
+        right_type: Option<u8>,
+        #[arg(long)]
+        right_min: Option<u8>,
+        #[arg(long)]
+        right_max: Option<u8>,
+        #[arg(long)]
+        right_scale: Option<u8>,
+    },
+    /// Read the advanced LED configuration.
+    LedGet {
+        #[arg(long, value_parser = clap::value_parser!(u8).range(0..4), default_value_t = 0)]
+        slot: u8,
+        #[arg(long, short)]
+        output: Option<PathBuf>,
+    },
+    /// Change the advanced LED configuration.
+    LedSet {
+        #[arg(long, value_parser = clap::value_parser!(u8).range(0..4), default_value_t = 0)]
+        slot: u8,
+        /// Replace the whole config from a JSON or raw .bin file.
+        #[arg(long)]
+        file: Option<PathBuf>,
+        /// Set every RGB unit to RRGGBB.
+        #[arg(long)]
+        color: Option<String>,
+        #[arg(long)]
+        mode: Option<u8>,
+        /// Brightness / light scale.
+        #[arg(long)]
+        brightness: Option<u8>,
+        #[arg(long)]
+        loop_start: Option<u8>,
+        #[arg(long)]
+        loop_end: Option<u8>,
+        #[arg(long)]
+        loop_time: Option<u8>,
+    },
+    /// Read a raw profile blob as hex.
+    Raw {
+        #[arg(value_parser = clap::value_parser!(u8).range(0..4))]
+        slot: u8,
+        #[arg(long, short)]
+        output: Option<PathBuf>,
+    },
+    /// Save all four profiles as raw blobs.
+    Backup { directory: PathBuf },
+    /// Restore raw profiles and lighting written by `backup`.
+    Restore {
+        directory: PathBuf,
+        /// Restore only this slot.
+        #[arg(long, value_parser = clap::value_parser!(u8).range(0..4))]
+        slot: Option<u8>,
+    },
+    /// Ask the controller to switch its active profile.
+    Switch {
+        #[arg(value_parser = clap::value_parser!(u8).range(0..4))]
+        slot: u8,
+    },
+}
+
+#[derive(Debug, Args)]
+pub struct ControllerArgs {
+    #[command(subcommand)]
+    pub command: ControllerCommand,
+}
+
+pub fn run(args: ControllerArgs) -> Result<()> {
+    match args.command {
+        ControllerCommand::Status => status(),
+        ControllerCommand::List => list(),
+        ControllerCommand::Get { slot } => {
+            let mut transport = FlydigiTransport::open()?;
+            let config = read_slot(&mut transport, slot)?;
+            println!("{}", serde_json::to_string_pretty(&config)?);
+            Ok(())
+        }
+        ControllerCommand::Export { slot, output } => export(slot, output),
+        ControllerCommand::Import {
+            file,
+            slot,
+            dry_run,
+            no_backup,
+        } => import(&file, slot, dry_run, no_backup),
+        ControllerCommand::SetKey {
+            slot,
+            key,
+            map,
+            turbo,
+            turbo_type,
+        } => set_key(slot, &key, &map, turbo, turbo_type),
+        ControllerCommand::SetName { slot, name } => set_name(slot, &name),
+        ControllerCommand::SetMacros { slot, file } => set_macros(slot, &file),
+        ControllerCommand::SetLed {
+            slot,
+            mode,
+            period,
+            light,
+            rgb0,
+            rgb1,
+        } => set_led(slot, mode, period, light, rgb0, rgb1),
+        ControllerCommand::SetStick {
+            slot,
+            side,
+            curve_type,
+            zero,
+            p0x,
+            p0y,
+            p1x,
+            p1y,
+            end,
+            points,
+            round_type,
+            edge,
+        } => set_stick(
+            slot, &side, curve_type, zero, p0x, p0y, p1x, p1y, end, points, round_type, edge,
+        ),
+        ControllerCommand::SetTrigger {
+            slot,
+            side,
+            curve_type,
+            zero,
+            p0x,
+            p0y,
+            p1x,
+            p1y,
+            end,
+            points,
+        } => set_trigger(
+            slot, &side, curve_type, zero, p0x, p0y, p1x, p1y, end, points,
+        ),
+        ControllerCommand::SetMotion {
+            slot,
+            map_type,
+            open_key,
+            open_method,
+            zero,
+            sensitivity,
+            sensitivity_y,
+            mode,
+            ext_key,
+            curve_zero,
+            p0x,
+            p0y,
+            p1x,
+            p1y,
+            end,
+        } => set_motion(
+            slot,
+            map_type,
+            open_key.as_deref(),
+            open_method,
+            zero,
+            sensitivity,
+            sensitivity_y,
+            mode,
+            ext_key.as_deref(),
+            curve_zero,
+            p0x,
+            p0y,
+            p1x,
+            p1y,
+            end,
+        ),
+        ControllerCommand::SetVibration {
+            slot,
+            main_switch,
+            left_type,
+            left_min,
+            left_max,
+            left_scale,
+            right_type,
+            right_min,
+            right_max,
+            right_scale,
+        } => set_vibration(
+            slot,
+            main_switch,
+            left_type,
+            left_min,
+            left_max,
+            left_scale,
+            right_type,
+            right_min,
+            right_max,
+            right_scale,
+        ),
+        ControllerCommand::LedGet { slot, output } => led_get(slot, output),
+        ControllerCommand::LedSet {
+            slot,
+            file,
+            color,
+            mode,
+            brightness,
+            loop_start,
+            loop_end,
+            loop_time,
+        } => led_set(
+            slot,
+            file.as_deref(),
+            color.as_deref(),
+            mode,
+            brightness,
+            loop_start,
+            loop_end,
+            loop_time,
+        ),
+        ControllerCommand::Raw { slot, output } => raw(slot, output),
+        ControllerCommand::Backup { directory } => backup(&directory, None),
+        ControllerCommand::Restore { directory, slot } => restore(&directory, slot),
+        ControllerCommand::Switch { slot } => switch(slot),
+    }
+}
+
+fn status() -> Result<()> {
+    let mut transport = FlydigiTransport::open()?;
+    let info = transport.identify()?;
+    println!("device id: {}", info.device_id);
+    println!("mac: {}", info.mac_string());
+    println!("firmware: {}", info.firmware());
+    println!("battery: {}", info.battery);
+    println!("cpu: {}", info.cpu_type);
+    println!("connect type: {}", info.connect_type);
+    println!("motion: {}", info.motion);
+    println!("selected profile: {}", info.selected_profile);
+    Ok(())
+}
+
+fn list() -> Result<()> {
+    let mut transport = FlydigiTransport::open()?;
+    println!(
+        "{:<4} {:<20} {:<8} {:<6} {:<6}",
+        "slot", "name", "version", "mapped", "turbo"
+    );
+    for slot in 0..PROFILE_SLOTS {
+        let config = read_slot(&mut transport, slot as u8)?;
+        let mapped = config
+            .keys
+            .iter()
+            .filter(|key| key.target != KeyTarget::Identity)
+            .count();
+        let turbo = config.keys.iter().filter(|key| key.turbo > 0).count();
+        println!(
+            "{:<4} {:<20} {:<8} {:<6} {:<6}",
+            slot,
+            truncate(config.display_name(), 20),
+            format!("{}.{}", config.version[1], config.version[0]),
+            mapped,
+            turbo
+        );
+    }
+    Ok(())
+}
+
+fn export(slot: Option<u8>, output: Option<PathBuf>) -> Result<()> {
+    let mut transport = FlydigiTransport::open()?;
+    let json = match slot {
+        Some(slot) => serde_json::to_string_pretty(&read_slot(&mut transport, slot)?)?,
+        None => {
+            let mut profiles = Vec::with_capacity(PROFILE_SLOTS);
+            for slot in 0..PROFILE_SLOTS {
+                profiles.push(read_slot(&mut transport, slot as u8)?);
+            }
+            serde_json::to_string_pretty(&profiles)?
+        }
+    };
+    write_text(output.as_deref(), &json)?;
+    Ok(())
+}
+
+fn import(file: &Path, slot: Option<u8>, dry_run: bool, no_backup: bool) -> Result<()> {
+    let bytes = std::fs::read(file).with_context(|| format!("read {}", file.display()))?;
+    let looks_json = matches!(
+        bytes.iter().find(|byte| !byte.is_ascii_whitespace()),
+        Some(b'{' | b'[')
+    );
+    let mut profiles: Vec<ControllerConfig> = if looks_json {
+        match serde_json::from_slice::<serde_json::Value>(&bytes)
+            .with_context(|| format!("parse {} as JSON", file.display()))?
+        {
+            serde_json::Value::Array(values) => values
+                .into_iter()
+                .map(|value| serde_json::from_value(value).context("parse profile entry"))
+                .collect::<Result<Vec<_>>>()?,
+            value => vec![serde_json::from_value(value).context("parse profile")?],
+        }
+    } else {
+        if bytes.len() != PROFILE_BYTES {
+            bail!(
+                "{} is {} bytes, expected a {}-byte raw profile or JSON",
+                file.display(),
+                bytes.len(),
+                PROFILE_BYTES
+            );
+        }
+        vec![ControllerConfig::parse(&bytes)?]
+    };
+
+    if profiles.is_empty() {
+        bail!("{} contains no profiles", file.display());
+    }
+    if dry_run {
+        for (index, config) in profiles.iter().enumerate() {
+            let slot = slot.unwrap_or(0) as usize + index;
+            println!(
+                "would write slot {slot}: {} ({}.{}, {} bytes)",
+                config.display_name(),
+                config.version[1],
+                config.version[0],
+                config.to_bytes()?.len()
+            );
+        }
+        return Ok(());
+    }
+
+    let start = slot.unwrap_or(0) as usize;
+    if start + profiles.len() > PROFILE_SLOTS {
+        bail!(
+            "{} profiles starting at slot {start} would exceed {} slots",
+            profiles.len(),
+            PROFILE_SLOTS
+        );
+    }
+
+    let mut transport = FlydigiTransport::open()?;
+    for (index, config) in profiles.drain(..).enumerate() {
+        write_slot(&mut transport, start + index, &config, !no_backup)?;
+    }
+    Ok(())
+}
+
+fn set_key(slot: u8, key: &str, map: &str, turbo: u8, turbo_type: u8) -> Result<()> {
+    let target = KeyTarget::parse(map)?;
+    let mut transport = FlydigiTransport::open()?;
+    let mut config = read_slot(&mut transport, slot)?;
+    config.set_key(key, target, turbo)?;
+    let index = super::config::KEY_NAMES
+        .iter()
+        .position(|name| name.eq_ignore_ascii_case(key.trim()))
+        .expect("set_key validated the key");
+    config.keys[index].turbo_type = turbo_type;
+    write_slot(&mut transport, slot as usize, &config, true)?;
+    println!("slot {slot}: {key} -> {target} (turbo {turbo}, type {turbo_type})");
+    Ok(())
+}
+
+fn set_name(slot: u8, name: &str) -> Result<()> {
+    let mut transport = FlydigiTransport::open()?;
+    let mut config = read_slot(&mut transport, slot)?;
+    config.name = name.to_string();
+    // Validate encoding before touching the device.
+    config.to_bytes()?;
+    write_slot(&mut transport, slot as usize, &config, true)?;
+    println!("slot {slot}: renamed to {name}");
+    Ok(())
+}
+
+fn set_macros(slot: u8, file: &Path) -> Result<()> {
+    let bytes = if file == Path::new("-") {
+        let mut buffer = Vec::new();
+        std::io::Read::read_to_end(&mut std::io::stdin(), &mut buffer)?;
+        buffer
+    } else {
+        std::fs::read(file).with_context(|| format!("read {}", file.display()))?
+    };
+    let macros: Vec<Macro> = serde_json::from_slice(&bytes)
+        .with_context(|| format!("parse {} as a JSON macro array", file.display()))?;
+    if macros.len() > 5 {
+        bail!("a profile can hold at most 5 macros, got {}", macros.len());
+    }
+    let mut transport = FlydigiTransport::open()?;
+    let mut config = read_slot(&mut transport, slot)?;
+    config.macros = macros;
+    // Validate the whole record area before touching the device.
+    config.to_bytes()?;
+    write_slot(&mut transport, slot as usize, &config, true)?;
+    println!("slot {slot}: {} macro(s) saved", config.macros.len());
+    Ok(())
+}
+
+fn set_led(
+    slot: u8,
+    mode: Option<u8>,
+    period: Option<u8>,
+    light: Option<u8>,
+    rgb0: Option<String>,
+    rgb1: Option<String>,
+) -> Result<()> {
+    let mut transport = FlydigiTransport::open()?;
+    let mut config = read_slot(&mut transport, slot)?;
+    if let Some(mode) = mode {
+        config.led.mode = mode;
+    }
+    if let Some(period) = period {
+        config.led.period = period;
+    }
+    if let Some(light) = light {
+        config.led.light = light;
+    }
+    if let Some(rgb) = rgb0 {
+        config.led.rgb0 = parse_rgb(&rgb)?;
+    }
+    if let Some(rgb) = rgb1 {
+        config.led.rgb1 = parse_rgb(&rgb)?;
+    }
+    write_slot(&mut transport, slot as usize, &config, true)?;
+    println!(
+        "slot {slot}: led mode {} period {} light {} rgb0 {} rgb1 {}",
+        config.led.mode,
+        config.led.period,
+        config.led.light,
+        hex_rgb(config.led.rgb0),
+        hex_rgb(config.led.rgb1)
+    );
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn set_stick(
+    slot: u8,
+    side: &str,
+    curve_type: Option<u8>,
+    zero: Option<u8>,
+    p0x: Option<u8>,
+    p0y: Option<u8>,
+    p1x: Option<u8>,
+    p1y: Option<u8>,
+    end: Option<u8>,
+    points: Option<String>,
+    round_type: Option<u8>,
+    edge: Option<u8>,
+) -> Result<()> {
+    let mut transport = FlydigiTransport::open()?;
+    let mut config = read_slot(&mut transport, slot)?;
+    let stick = if side == "left" {
+        &mut config.sticks.left
+    } else {
+        &mut config.sticks.right
+    };
+    apply_curve(&mut stick.curve, curve_type, zero, p0x, p0y, p1x, p1y, end);
+    if let Some(points) = points {
+        stick.points = parse_points::<9>(&points)?;
+    }
+    if let Some(round_type) = round_type {
+        stick.round_type = round_type;
+    }
+    if let Some(edge) = edge {
+        stick.edge = edge;
+    }
+    write_slot(&mut transport, slot as usize, &config, true)?;
+    println!("slot {slot}: {side} stick updated");
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn set_trigger(
+    slot: u8,
+    side: &str,
+    curve_type: Option<u8>,
+    zero: Option<u8>,
+    p0x: Option<u8>,
+    p0y: Option<u8>,
+    p1x: Option<u8>,
+    p1y: Option<u8>,
+    end: Option<u8>,
+    points: Option<String>,
+) -> Result<()> {
+    let mut transport = FlydigiTransport::open()?;
+    let mut config = read_slot(&mut transport, slot)?;
+    let trigger = if side == "left" {
+        &mut config.triggers.left
+    } else {
+        &mut config.triggers.right
+    };
+    apply_curve(
+        &mut trigger.curve.curve,
+        curve_type,
+        zero,
+        p0x,
+        p0y,
+        p1x,
+        p1y,
+        end,
+    );
+    if let Some(points) = points {
+        trigger.curve.points = parse_points::<5>(&points)?;
+    }
+    write_slot(&mut transport, slot as usize, &config, true)?;
+    println!("slot {slot}: {side} trigger updated");
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn set_motion(
+    slot: u8,
+    map_type: Option<u8>,
+    open_key: Option<&str>,
+    open_method: Option<u8>,
+    zero: Option<u8>,
+    sensitivity: Option<u8>,
+    sensitivity_y: Option<u8>,
+    mode: Option<u8>,
+    ext_key: Option<&str>,
+    curve_zero: Option<u8>,
+    p0x: Option<u8>,
+    p0y: Option<u8>,
+    p1x: Option<u8>,
+    p1y: Option<u8>,
+    end: Option<u8>,
+) -> Result<()> {
+    let mut transport = FlydigiTransport::open()?;
+    let mut config = read_slot(&mut transport, slot)?;
+    let motion = &mut config.motion;
+    if let Some(map_type) = map_type {
+        motion.map_type = map_type;
+    }
+    if let Some(open_key) = open_key {
+        motion.open_key_id = KeyTarget::parse(open_key)?.id();
+    }
+    if let Some(open_method) = open_method {
+        motion.open_method = open_method;
+    }
+    if let Some(zero) = zero {
+        motion.zero = zero;
+    }
+    if let Some(sensitivity) = sensitivity {
+        motion.sensitivity = sensitivity;
+    }
+    if let Some(sensitivity_y) = sensitivity_y {
+        motion.sensitivity_y = sensitivity_y;
+    }
+    if let Some(mode) = mode {
+        motion.mode = mode;
+    }
+    if let Some(ext_key) = ext_key {
+        motion.ext_key_id = KeyTarget::parse(ext_key)?.id();
+    }
+    if let Some(curve_zero) = curve_zero {
+        motion.curve.zero = curve_zero;
+    }
+    if let Some(p0x) = p0x {
+        motion.curve.p0x = p0x;
+    }
+    if let Some(p0y) = p0y {
+        motion.curve.p0y = p0y;
+    }
+    if let Some(p1x) = p1x {
+        motion.curve.p1x = p1x;
+    }
+    if let Some(p1y) = p1y {
+        motion.curve.p1y = p1y;
+    }
+    if let Some(end) = end {
+        motion.curve.end = end;
+    }
+    write_slot(&mut transport, slot as usize, &config, true)?;
+    println!("slot {slot}: motion settings updated");
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn set_vibration(
+    slot: u8,
+    main_switch: Option<bool>,
+    left_type: Option<u8>,
+    left_min: Option<u8>,
+    left_max: Option<u8>,
+    left_scale: Option<u8>,
+    right_type: Option<u8>,
+    right_min: Option<u8>,
+    right_max: Option<u8>,
+    right_scale: Option<u8>,
+) -> Result<()> {
+    let mut transport = FlydigiTransport::open()?;
+    let mut config = read_slot(&mut transport, slot)?;
+    let vibration = &mut config.vibration;
+    if let Some(main_switch) = main_switch {
+        vibration.main_switch = main_switch;
+    }
+    if let Some(value) = left_type {
+        vibration.left.type_ = value;
+    }
+    if let Some(value) = left_min {
+        vibration.left.min = value;
+    }
+    if let Some(value) = left_max {
+        vibration.left.max = value;
+    }
+    if let Some(value) = left_scale {
+        vibration.left.scale = value;
+    }
+    if let Some(value) = right_type {
+        vibration.right.type_ = value;
+    }
+    if let Some(value) = right_min {
+        vibration.right.min = value;
+    }
+    if let Some(value) = right_max {
+        vibration.right.max = value;
+    }
+    if let Some(value) = right_scale {
+        vibration.right.scale = value;
+    }
+    write_slot(&mut transport, slot as usize, &config, true)?;
+    println!("slot {slot}: vibration settings updated");
+    Ok(())
+}
+
+fn led_get(slot: u8, output: Option<PathBuf>) -> Result<()> {
+    let mut transport = FlydigiTransport::open()?;
+    let blob = transport.read_led_config(slot)?;
+    let config = LedConfigV2::parse(&blob)?;
+    if let Some(path) = output {
+        if path.extension().is_some_and(|extension| extension == "bin") {
+            std::fs::write(&path, &blob).with_context(|| format!("write {}", path.display()))?;
+        } else {
+            let json = serde_json::to_string_pretty(&config)?;
+            std::fs::write(&path, json).with_context(|| format!("write {}", path.display()))?;
+        }
+        println!("LED config -> {}", path.display());
+    } else {
+        println!("{}", serde_json::to_string_pretty(&config)?);
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn led_set(
+    slot: u8,
+    file: Option<&Path>,
+    color: Option<&str>,
+    mode: Option<u8>,
+    brightness: Option<u8>,
+    loop_start: Option<u8>,
+    loop_end: Option<u8>,
+    loop_time: Option<u8>,
+) -> Result<()> {
+    let mut transport = FlydigiTransport::open()?;
+    let original = transport.read_led_config(slot)?;
+    let mut config = match file {
+        Some(path) => {
+            let bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
+            let looks_json = matches!(
+                bytes.iter().find(|byte| !byte.is_ascii_whitespace()),
+                Some(b'{')
+            );
+            if looks_json {
+                serde_json::from_slice::<LedConfigV2>(&bytes)
+                    .with_context(|| format!("parse {} as LED JSON", path.display()))?
+            } else {
+                LedConfigV2::parse(&bytes)
+                    .with_context(|| format!("parse {} as a raw LED blob", path.display()))?
+            }
+        }
+        None => LedConfigV2::parse(&original)?,
+    };
+    if let Some(color) = color {
+        let [r, g, b] = parse_rgb(color)?;
+        config.set_all(Rgb::new(r, g, b));
+    }
+    if let Some(mode) = mode {
+        config.led_mode = mode;
+    }
+    if let Some(brightness) = brightness {
+        config.light_scale = brightness;
+    }
+    if let Some(loop_start) = loop_start {
+        config.loop_start = loop_start;
+    }
+    if let Some(loop_end) = loop_end {
+        config.loop_end = loop_end;
+    }
+    if let Some(loop_time) = loop_time {
+        config.loop_time = loop_time;
+    }
+    let backup = write_led(&mut transport, slot, &config)?;
+    println!(
+        "LED config written and verified: mode {} brightness {} (backup {})",
+        config.led_mode,
+        config.light_scale,
+        backup.display()
+    );
+    Ok(())
+}
+
+/// Write and verify the advanced LED configuration, restoring the previous
+/// blob if the controller reports different bytes. Returns the backup path.
+pub fn write_led(
+    transport: &mut FlydigiTransport,
+    slot: u8,
+    config: &LedConfigV2,
+) -> Result<PathBuf> {
+    let original = transport.read_led_config(slot)?;
+    let blob = config.to_bytes()?;
+    if blob.len() != LED_BYTES {
+        bail!(
+            "serialized LED config is {} bytes, expected {LED_BYTES}",
+            blob.len()
+        );
+    }
+    let backup = led_backup_path();
+    if let Some(parent) = backup.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("create backup directory {}", parent.display()))?;
+    }
+    std::fs::write(&backup, &original)
+        .with_context(|| format!("write backup {}", backup.display()))?;
+
+    transport.write_led_config(slot, &blob)?;
+    std::thread::sleep(Duration::from_millis(120));
+    let mut readback = transport.read_led_config(slot)?;
+    for _ in 0..2 {
+        if readback == blob {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(150));
+        readback = transport.read_led_config(slot)?;
+    }
+    if readback != blob {
+        let _ = transport.write_led_config(slot, &original);
+        bail!(
+            "LED config did not verify; restored the previous lighting. Backup: {}",
+            backup.display()
+        );
+    }
+    Ok(backup)
+}
+
+fn raw(slot: u8, output: Option<PathBuf>) -> Result<()> {
+    let mut transport = FlydigiTransport::open()?;
+    let blob = transport.read_config(slot)?;
+    if let Some(path) = output {
+        std::fs::write(&path, &blob).with_context(|| format!("write {}", path.display()))?;
+        println!("slot {slot}: {} bytes -> {}", blob.len(), path.display());
+    } else {
+        println!("{}", hex_encode(&blob));
+    }
+    Ok(())
+}
+
+fn switch(slot: u8) -> Result<()> {
+    let mut transport = FlydigiTransport::open()?;
+    transport.switch_profile(slot)?;
+    let info = transport.identify()?;
+    println!(
+        "requested profile {slot}; controller reports {}",
+        info.selected_profile
+    );
+    Ok(())
+}
+
+fn backup(directory: &Path, only_slot: Option<u8>) -> Result<()> {
+    let mut transport = FlydigiTransport::open()?;
+    std::fs::create_dir_all(directory)
+        .with_context(|| format!("create backup directory {}", directory.display()))?;
+    let slots: Vec<u8> = only_slot.map_or_else(|| (0..PROFILE_SLOTS as u8).collect(), |s| vec![s]);
+    for slot in &slots {
+        let blob = transport.read_config(*slot)?;
+        let path = directory.join(format!("slot{slot}.bin"));
+        std::fs::write(&path, &blob).with_context(|| format!("write {}", path.display()))?;
+        println!("slot {slot}: {} bytes -> {}", blob.len(), path.display());
+    }
+    // The advanced LED blob is stored per profile slot.
+    for slot in &slots {
+        let blob = transport.read_led_config(*slot)?;
+        let path = directory.join(format!("led{slot}.bin"));
+        std::fs::write(&path, &blob).with_context(|| format!("write {}", path.display()))?;
+        println!(
+            "LED slot {slot}: {} bytes -> {}",
+            blob.len(),
+            path.display()
+        );
+    }
+    Ok(())
+}
+
+fn restore(directory: &Path, only_slot: Option<u8>) -> Result<()> {
+    let mut transport = FlydigiTransport::open()?;
+    let slots: Vec<u8> = only_slot.map_or_else(|| (0..PROFILE_SLOTS as u8).collect(), |s| vec![s]);
+    for slot in &slots {
+        let path = directory.join(format!("slot{slot}.bin"));
+        let blob = std::fs::read(&path).with_context(|| format!("read {}", path.display()))?;
+        if blob.len() != PROFILE_BYTES {
+            bail!(
+                "{} is {} bytes, expected {PROFILE_BYTES}",
+                path.display(),
+                blob.len()
+            );
+        }
+        let config = ControllerConfig::parse(&blob)?;
+        write_slot(&mut transport, *slot as usize, &config, true)?;
+    }
+    for slot in &slots {
+        let Some(path) = led_restore_path(directory, *slot) else {
+            continue;
+        };
+        let blob = std::fs::read(&path).with_context(|| format!("read {}", path.display()))?;
+        if blob.len() != LED_BYTES {
+            bail!(
+                "{} is {} bytes, expected {LED_BYTES}",
+                path.display(),
+                blob.len()
+            );
+        }
+        let config = LedConfigV2::parse(&blob)?;
+        write_led(&mut transport, *slot, &config)?;
+        println!("LED slot {slot}: restored and verified");
+    }
+    Ok(())
+}
+
+/// Prefer a per-slot LED backup; older backups stored slot 0 in `led.bin`.
+fn led_restore_path(directory: &Path, slot: u8) -> Option<PathBuf> {
+    let per_slot = directory.join(format!("led{slot}.bin"));
+    if per_slot.is_file() {
+        return Some(per_slot);
+    }
+    if slot == 0 {
+        let legacy = directory.join("led.bin");
+        if legacy.is_file() {
+            return Some(legacy);
+        }
+    }
+    None
+}
+
+fn read_slot(transport: &mut FlydigiTransport, slot: u8) -> Result<ControllerConfig> {
+    let blob = transport.read_config(slot)?;
+    ControllerConfig::parse(&blob)
+        .with_context(|| format!("parse profile slot {slot} ({} bytes)", blob.len()))
+}
+
+pub fn write_slot(
+    transport: &mut FlydigiTransport,
+    slot: usize,
+    config: &ControllerConfig,
+    backup: bool,
+) -> Result<()> {
+    if slot >= PROFILE_SLOTS {
+        bail!("profile slot {slot} is out of range");
+    }
+    let blob = config.to_bytes()?;
+    if blob.len() != PROFILE_BYTES {
+        bail!(
+            "serialized profile is {} bytes, expected {PROFILE_BYTES}",
+            blob.len()
+        );
+    }
+    let original = transport.read_config(slot as u8)?;
+    if backup {
+        let path = backup_path(slot as u8);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("create backup directory {}", parent.display()))?;
+        }
+        std::fs::write(&path, &original)
+            .with_context(|| format!("write backup {}", path.display()))?;
+        eprintln!("backup: {}", path.display());
+    }
+
+    transport
+        .write_config(slot as u8, &blob)
+        .with_context(|| format!("write profile slot {slot}"))?;
+    // The controller finishes committing shortly after the last ACK; give it a
+    // moment and allow a transiently short read before declaring failure.
+    std::thread::sleep(Duration::from_millis(120));
+    let mut readback = transport.read_config(slot as u8)?;
+    for _ in 0..2 {
+        if readback == blob {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(150));
+        readback = transport.read_config(slot as u8)?;
+    }
+    if readback != blob {
+        // Put the original back so a failed experiment cannot leave a broken
+        // profile behind.
+        let _ = transport.write_config(slot as u8, &original);
+        let differences: Vec<String> = blob
+            .iter()
+            .zip(&readback)
+            .enumerate()
+            .filter(|(_, (written, actual))| written != actual)
+            .take(12)
+            .map(|(offset, (written, actual))| {
+                format!("{offset}: wrote {written:02x} read {actual:02x}")
+            })
+            .collect();
+        bail!(
+            "profile slot {slot} did not verify: wrote {} bytes but read back {} bytes \
+             that differ [{}]; restored the previous profile",
+            blob.len(),
+            readback.len(),
+            differences.join(", ")
+        );
+    }
+    println!(
+        "slot {slot}: written and verified ({})",
+        config.display_name()
+    );
+    Ok(())
+}
+
+fn backup_path(slot: u8) -> PathBuf {
+    let state = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state")))
+        .unwrap_or_else(|| PathBuf::from("/tmp"));
+    let seconds = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0);
+    state
+        .join("niri-xmb")
+        .join("controller-backups")
+        .join(seconds.to_string())
+        .join(format!("slot{slot}.bin"))
+}
+
+fn led_backup_path() -> PathBuf {
+    let state = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state")))
+        .unwrap_or_else(|| PathBuf::from("/tmp"));
+    let seconds = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0);
+    state
+        .join("niri-xmb")
+        .join("controller-backups")
+        .join(seconds.to_string())
+        .join("led.bin")
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_curve(
+    curve: &mut super::config::Curve,
+    type_: Option<u8>,
+    zero: Option<u8>,
+    p0x: Option<u8>,
+    p0y: Option<u8>,
+    p1x: Option<u8>,
+    p1y: Option<u8>,
+    end: Option<u8>,
+) {
+    if let Some(value) = type_ {
+        curve.type_ = value;
+    }
+    if let Some(value) = zero {
+        curve.zero = value;
+    }
+    if let Some(value) = p0x {
+        curve.p0x = value;
+    }
+    if let Some(value) = p0y {
+        curve.p0y = value;
+    }
+    if let Some(value) = p1x {
+        curve.p1x = value;
+    }
+    if let Some(value) = p1y {
+        curve.p1y = value;
+    }
+    if let Some(value) = end {
+        curve.end = value;
+    }
+}
+
+fn parse_rgb(value: &str) -> Result<[u8; 3]> {
+    let value = value.trim().trim_start_matches('#');
+    if value.len() != 6 {
+        bail!("color {value:?} must be six hexadecimal digits (RRGGBB)");
+    }
+    let byte = |range: std::ops::Range<usize>| -> Result<u8> {
+        u8::from_str_radix(&value[range], 16).with_context(|| format!("invalid color {value:?}"))
+    };
+    Ok([byte(0..2)?, byte(2..4)?, byte(4..6)?])
+}
+
+fn hex_rgb(rgb: [u8; 3]) -> String {
+    format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2])
+}
+
+fn parse_points<const N: usize>(value: &str) -> Result<[u8; N]> {
+    let values: Vec<u8> = value
+        .split(',')
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+        .map(|item| {
+            item.parse::<u8>()
+                .with_context(|| format!("invalid point {item:?}"))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    if values.len() != N {
+        bail!("expected {N} points, got {}", values.len());
+    }
+    Ok(std::array::from_fn(|index| values[index]))
+}
+
+fn write_text(path: Option<&Path>, text: &str) -> Result<()> {
+    match path {
+        Some(path) => {
+            std::fs::write(path, text).with_context(|| format!("write {}", path.display()))?;
+            eprintln!("wrote {}", path.display());
+        }
+        None => println!("{text}"),
+    }
+    Ok(())
+}
+
+fn truncate(value: &str, width: usize) -> String {
+    let count = value.chars().count();
+    if count <= width {
+        return value.to_string();
+    }
+    let mut out: String = value.chars().take(width.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push_str(&format!("{byte:02x}"));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_rgb_with_and_without_hash() {
+        assert_eq!(parse_rgb("00ff80").unwrap(), [0, 255, 128]);
+        assert_eq!(parse_rgb("#102030").unwrap(), [16, 32, 48]);
+        assert!(parse_rgb("12345").is_err());
+        assert!(parse_rgb("zz0000").is_err());
+    }
+
+    #[test]
+    fn parses_exact_point_counts() {
+        assert_eq!(parse_points::<3>("1, 2,3").unwrap(), [1, 2, 3]);
+        assert!(parse_points::<3>("1,2").is_err());
+    }
+
+    #[test]
+    fn truncates_unicode_on_boundaries() {
+        assert_eq!(truncate("short", 10), "short");
+        assert_eq!(truncate("abcdef", 4), "abc…");
+        assert_eq!(truncate("车手配置", 3), "车手…");
+    }
+}

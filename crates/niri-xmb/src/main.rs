@@ -3,6 +3,7 @@ mod control;
 mod drag_preview;
 mod drop_plan;
 mod drop_transaction;
+mod flydigi;
 mod focus;
 pub mod gamepad;
 mod input;

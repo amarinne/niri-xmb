@@ -78,7 +78,39 @@ sudo ./scripts/install-udev-rule.sh
 
 The rule only grants the active seat user an ACL for joystick devices;
 niri-xmb itself still performs all enumeration, reading, decoding, hotplug,
-and action handling.
+and action handling. The same installer also adds a USB uaccess rule for the
+FlyDigi controller's vendor interface.
+
+## FlyDigi Vader 4 configuration
+
+`niri-xmb controller` reads and writes the four profiles stored on the pad, so
+Space Station and Windows are not needed. Connect the controller in XInput mode
+with a USB cable or its receiver. Each command briefly detaches `xpad` from the
+vendor interface, performs the transfer, and reattaches it; gameplay is only
+interrupted for that moment.
+
+```sh
+niri-xmb controller status
+niri-xmb controller list
+niri-xmb controller get 0
+niri-xmb controller set-key 0 M1 A --turbo 0
+niri-xmb controller set-name 0 "Shooter"
+niri-xmb controller set-stick 0 left --curve-type 3 --points 0,32,58,71,83,96,109,128,150
+niri-xmb controller led-get
+niri-xmb controller led-set --color 0074ff --brightness 50
+niri-xmb controller set-macros 0 macros.json
+niri-xmb controller backup ~/controller-backup
+niri-xmb controller restore ~/controller-backup
+```
+
+`export` writes JSON profiles and `import` accepts JSON or a raw 840-byte blob.
+Every write reads the profile back and restores the previous bytes if the
+controller returns something different. Backups are kept under
+`$XDG_STATE_HOME/niri-xmb/controller-backups`.
+
+The studio's **FlyDigi** page offers the same features: slot selection, the
+full 32-key mapping table with turbo, stick and trigger curves, motion, body and
+trigger vibration, macros, and the advanced per-unit RGB lighting blob.
 
 ## Installation
 

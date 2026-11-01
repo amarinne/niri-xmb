@@ -17,6 +17,7 @@ evdev = "0.13.2"
 fontdue = { workspace = true }
 libc = "0.2"
 niri-ipc = "26.4.0"
+nusb = { workspace = true }
 png = "0.17"
 rustix = { workspace = true }
 semver = "1"

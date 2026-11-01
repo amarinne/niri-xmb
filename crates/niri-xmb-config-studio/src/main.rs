@@ -13,6 +13,7 @@ mod bindings;
 mod changes;
 mod controller;
 mod curves;
+mod flydigi_page;
 mod i18n;
 mod keymap;
 mod live;
@@ -192,13 +193,15 @@ use preview::PreviewState;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Section {
     Controller,
+    FlyDigi,
     Popup,
     Keyboard,
 }
 
 impl Section {
-    const ALL: [(Section, &'static str); 3] = [
+    const ALL: [(Section, &'static str); 4] = [
         (Self::Controller, "Controller"),
+        (Self::FlyDigi, "FlyDigi"),
         (Self::Popup, "Popup"),
         (Self::Keyboard, "Keyboard"),
     ];
@@ -206,6 +209,7 @@ impl Section {
     fn title(self) -> &'static str {
         match self {
             Self::Controller => "Controller",
+            Self::FlyDigi => "FlyDigi Vader 4",
             Self::Popup => "Popup",
             Self::Keyboard => "Keyboard",
         }
@@ -214,6 +218,7 @@ impl Section {
     fn hint(self) -> &'static str {
         match self {
             Self::Controller => "Device, pointer, bindings, layers",
+            Self::FlyDigi => "On-device profiles, mapping, curves, macros, lighting",
             Self::Popup => "Panel, behavior, peek, animation, theme, colors, bars",
             Self::Keyboard => "Niri keybinds and live input",
         }
@@ -339,6 +344,8 @@ struct StudioApp {
     cached_theme_patch: Patch,
     /// Generation for UI-local state whose meaning depends on the loaded model.
     ui_epoch: u64,
+    /// FlyDigi device page; talks to the controller over USB on a worker thread.
+    flydigi: flydigi_page::Page,
 }
 
 impl StudioApp {
@@ -400,6 +407,7 @@ impl StudioApp {
             theme_style_key: String::new(),
             cached_theme_patch: Patch::default(),
             ui_epoch: 0,
+            flydigi: flydigi_page::Page::new(),
         };
         app.live_thread = Some(spawn_live(
             cc.egui_ctx.clone(),
@@ -1076,7 +1084,7 @@ impl eframe::App for StudioApp {
         // popup/keyboard views, which have no pushed feed of their own.
         if matches!(
             self.section,
-            Section::Controller | Section::Popup | Section::Keyboard
+            Section::Controller | Section::FlyDigi | Section::Popup | Section::Keyboard
         ) {
             ctx.request_repaint_after(Duration::from_millis(500));
         }
