@@ -59,8 +59,9 @@ entry appears as **niri-xmb Config**.
   its source, stick, and tuning options.
 - **Buttons** is one full-width card. A fixed tab strip in the page header
   selects **Buttons**, **Analog**, **Diagnostics**, or **Device Settings** and
-  stays in the same place on every tab. A segmented switch selects **Desktop**
-  (`gamepad.navi.bindings`), **Popup open** (`gamepad.buttons`), each **Hold …**
+  stays in the same place on every tab. A segmented switch selects **Base**
+  (`gamepad.navi.bindings`), **Popup open** (`gamepad.buttons`), **L**, **R**,
+  **LL**, **RR**, **L>R**, **R<L** (`gamepad.navi.xhb`), each **Hold …**
   layer, or **+ Hold**, which seeds a layer from a chosen first input (a
   single-input hold unless that exact hold already exists). Above 820 px the
   controller drawing sits between mirrored callout columns: trigger, bumper,
@@ -70,13 +71,23 @@ entry appears as **niri-xmb Config**.
   left, right, down, with the layout's painted face marks and a short action or
   `—`. Below 820 px the drawing stacks above the two columns. Clicking a callout
   or the drawing opens one docked editor below the drawing. The editor keeps a
-  reserved height, so the page does not shift. It shows the face label (`BTN_*`
+  reserved height, so the page does not shift. Its content scrolls when needed. It shows the face label (`BTN_*`
   code in the tooltip), a search field, **Nothing**, **Default: …**, **Use as
   Hold…**, and the valid actions in Mouse, Keys, Desktop / Niri, and Popup
   columns. The Popup column offers only `open`. The combo editor uses the same
   dock. A second click on the control, **Close**, or Esc closes it. An inspector
   line inside the dock lists the Desktop, Popup, and per-Hold actions with
   **Reset <control> to defaults**.
+- **L1 / R1 sets** edits the enable switch and double-tap window with the
+  shared numeric editor, plus learning-overlay visibility toggles. The daemon
+  validates 150-500 ms; invalid text stays beside the field and blocks Save. Each set uses the same dock and
+  bidirectional drag-and-drop as Base. Shoulder views use a four-cross grid
+  with square slots: D-pad and face buttons per side. Click a slot to open the
+  dock, drag an action into it, or drag the slot onto an action in the dock.
+  The left and right headings identify their set. Extra buttons remain below
+  the grid. Base, Popup, and Hold keep the controller drawing. The passive
+  daemon overlay uses these slot positions and enlarges the held side.
+  Unassigned actions fall through to legacy Holds and Base. L1/R1 tap actions are edited only in Base.
 - **Press together** edits the open-popup combo and the game/desktop toggle as
   two-input pairs, seeded with valid inputs and guarded against the same pair;
   the shared **Trigger counts as held at** slider writes

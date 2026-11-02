@@ -62,6 +62,7 @@ pub struct GamepadDeviceLive {
     /// Absolute axis code to a normalized value: -1..1 for sticks and hats,
     /// 0..1 for triggers.
     pub axes: BTreeMap<u16, f32>,
+    pub learning: Option<niri_xmb::xhb_grid::LearningState>,
 }
 
 /// Live button and axis state owned by one reader thread.
@@ -69,6 +70,7 @@ pub struct GamepadDeviceLive {
 pub(super) struct GamepadLive {
     buttons: BTreeSet<u16>,
     axes: BTreeMap<u16, f32>,
+    pub(super) learning: Option<niri_xmb::xhb_grid::LearningState>,
 }
 
 impl GamepadLive {
@@ -112,6 +114,7 @@ impl GamepadLive {
     pub(super) fn clear(&mut self) {
         self.buttons.clear();
         self.axes.clear();
+        self.learning = None;
     }
 }
 
@@ -170,6 +173,7 @@ pub fn gamepad_status_json(status: Option<&GamepadStatus>) -> serde_json::Value 
         "live": status.map(|status| {
             status.live.iter().map(|device| serde_json::json!({
                 "path": device.path,
+                "active_set": device.learning.as_ref().map(|state| state.active.map_or("base", |set| set.key())),
                 "buttons": device.buttons.iter().map(|code| {
                     format!("{:?}", evdev::KeyCode(*code))
                 }).collect::<Vec<_>>(),
@@ -210,6 +214,7 @@ pub(super) fn build_status(shared: &GamepadShared) -> GamepadStatus {
                         path: path.clone(),
                         buttons: state.buttons.clone(),
                         axes: state.axes.clone(),
+                        learning: state.learning.clone(),
                     })
                     .collect();
                 entries.sort_by(|a, b| a.path.cmp(&b.path));
@@ -309,6 +314,19 @@ mod tests {
         // Explicit-path setups where display == node still retain.
         let explicit = vec![event_node.clone()];
         assert!(live_session_is_active(&event_node, &explicit));
+    }
+
+    #[test]
+    fn live_clear_removes_learning_state() {
+        let mut live = GamepadLive {
+            learning: Some(niri_xmb::xhb_grid::LearningState {
+                active: Some(crate::config::XhbSet::Ll),
+                sides: [[None; 8]; 2],
+            }),
+            ..Default::default()
+        };
+        live.clear();
+        assert_eq!(live.learning, None);
     }
 
     #[test]

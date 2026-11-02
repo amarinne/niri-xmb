@@ -351,6 +351,13 @@ fn run_daemon(config_path: PathBuf) -> Result<()> {
             }
         }
 
+        state.sync_learning(
+            gamepad
+                .as_ref()
+                .and_then(|service| service.learning_state()),
+            &mut surfaces,
+            &config,
+        )?;
         state.finish_input_phase(&mut surfaces, &mut renderer, &config)?;
         let animating = state.draw(&mut surfaces, &mut renderer, &config)?;
         // Wayland frame callbacks and producer wakeups drive the loop. Timers
@@ -381,6 +388,9 @@ struct DaemonState {
     gamepad_pointer_buttons: HashSet<u16>,
     gamepad_mode: GamepadMode,
     popup_was_open: bool,
+    learning: Option<niri_xmb::xhb_grid::LearningState>,
+    learning_output: Option<String>,
+    learning_renderer: niri_xmb::learning::LearningRenderer,
     /// Focus changes we caused ourselves must not bounce back as a peek.
     peek_suppressed_until: Instant,
     /// The event loop's clock for this iteration. Core logic reads it here
@@ -404,6 +414,9 @@ impl DaemonState {
             gamepad_pointer_buttons: HashSet::new(),
             gamepad_mode: GamepadMode::default(),
             popup_was_open: false,
+            learning: None,
+            learning_output: None,
+            learning_renderer: niri_xmb::learning::LearningRenderer::default(),
             peek_suppressed_until: Instant::now(),
             now: Instant::now(),
             focus: FocusWatcher::default(),
@@ -705,6 +718,34 @@ impl DaemonState {
         Ok(())
     }
 
+    fn sync_learning(
+        &mut self,
+        state: Option<niri_xmb::xhb_grid::LearningState>,
+        surfaces: &mut SurfaceManager,
+        config: &Config,
+    ) -> Result<()> {
+        let output = niri_xmb::learning::visible(
+            &config.gamepad.navi.xhb,
+            self.gamepad_mode,
+            self.panel.is_open(),
+            state.as_ref(),
+        )
+        .then(|| self.snapshot.focused_output().map(str::to_string))
+        .flatten();
+        if self.learning != state
+            || self.learning_output != output
+            || output
+                .as_ref()
+                .is_some_and(|name| !surfaces.learning_visible_on(name))
+        {
+            surfaces.show_learning(&output.iter().cloned().collect::<Vec<_>>())?;
+            self.learning = state;
+            self.learning_output = output;
+            self.dirty = true;
+        }
+        Ok(())
+    }
+
     /// Redraw what changed, and report whether anything is still animating.
     fn draw(
         &mut self,
@@ -790,6 +831,28 @@ impl DaemonState {
                         })
                     });
                 for surface in &surface_infos {
+                    if surface.kind == SurfaceKind::Learning {
+                        if let Some(state) = &self.learning
+                            && let Some(canvas) = self.learning_renderer.render(
+                                surface.width,
+                                surface.height,
+                                surface.scale_factor.max(1) as u32,
+                                state,
+                            )
+                        {
+                            surfaces.present(
+                                surface.id,
+                                canvas.data(),
+                                Some(niri_xmb::surface::DamageRect {
+                                    x: 0,
+                                    y: 0,
+                                    width: canvas.width(),
+                                    height: canvas.height(),
+                                }),
+                            )?;
+                        }
+                        continue;
+                    }
                     // A None result means the surface is already blank.
                     // Bars keep the canonical layout; only the popup previews.
                     let surface_snapshot = if surface.kind == SurfaceKind::Popup {

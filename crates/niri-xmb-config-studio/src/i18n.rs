@@ -48,7 +48,27 @@ macro_rules! e {
 /// Every catalogued display string. Field entries come first, keyed by
 /// config path (dynamic segments written `*`), then `ui.*` entries.
 pub static CATALOG: &[Entry] = &[
+    e!(
+        "gamepad.navi.xhb.overlay",
+        "Show learning overlay",
+        "Show the binding grid while L1 or R1 is held. The active side is enlarged."
+    ),
+    e!(
+        "gamepad.navi.xhb.overlay_always",
+        "Always in Desktop",
+        "Show both shoulder sets between holds. Requires the learning overlay. Hide it in Game mode and while the popup is open."
+    ),
     // -- Controller: device -------------------------------------------------
+    e!(
+        "gamepad.navi.xhb.enabled",
+        "Enable shoulder sets",
+        "Use L1 and R1 for hold, double-tap hold, and ordered two-button sets."
+    ),
+    e!(
+        "gamepad.navi.xhb.double_tap_ms",
+        "Double-tap window",
+        "Maximum time in milliseconds from an unused shoulder release to its second press (150-500 ms)."
+    ),
     e!(
         "gamepad.enabled",
         "Enabled",
@@ -1938,6 +1958,7 @@ mod tests {
         const NON_FIELD: &[&str] = &[
             "gamepad.buttons",
             "gamepad.navi.bindings",
+            "gamepad.navi.xhb",
             "gamepad.navi.layers",
             "gamepad.navi.layers.",
             "gamepad.navi.layers.workspace.bindings",

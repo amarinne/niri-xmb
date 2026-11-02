@@ -780,7 +780,10 @@ fn action_chip(ui: &mut Ui, action: &str, label: &str, current: &str) -> Option<
 /// single Popup action in its own box on the right.
 fn desktop_visual(ui: &mut Ui, current: &str) -> Option<DockPick> {
     let width = ui.available_width();
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 126.0), Sense::hover());
+    // Narrow docks wrap both action groups. Reserve their full height so the
+    // inspector follows the chips; the dock scrolls within its fixed frame.
+    let height = if width < 850.0 { 196.0 } else { 126.0 };
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
     panel_box(ui, rect, "DESKTOP / NIRI");
     let mut picked = None;
     let groups: [(&str, &[&str]); 2] = [
@@ -914,7 +917,7 @@ pub(super) fn dock_picker(
                 }
             });
         }
-        Situation::Desktop | Situation::Hold(_) => {
+        Situation::Desktop | Situation::Hold(_) | Situation::Set(_) => {
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 merge_pick(&mut picked, mouse_visual(ui, 248.0, current));

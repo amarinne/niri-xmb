@@ -428,6 +428,12 @@ const MAX_DURATION_MS_F64: f64 = MAX_DURATION_MS as f64;
 
 const NUMERIC_RANGES: &[(&str, NumericKind, f64, f64)] = &[
     (
+        "gamepad.navi.xhb.double_tap_ms",
+        NumericKind::Unsigned,
+        niri_xmb::config::XHB_DOUBLE_TAP_MIN_MS as f64,
+        niri_xmb::config::XHB_DOUBLE_TAP_MAX_MS as f64,
+    ),
+    (
         "popup.follow_delay_ms",
         NumericKind::Unsigned,
         0.0,
