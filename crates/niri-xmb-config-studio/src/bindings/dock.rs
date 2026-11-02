@@ -52,8 +52,24 @@ enum IconBase {
     Close,
 }
 
+/// Which side of a focus icon carries the large rectangle. `prev` moves
+/// toward the left rectangle, `next` toward the right one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BigSide {
+    Left,
+    Right,
+    None,
+}
+
+/// The move family draws an open shaft arrow, never the filled triangle used
+/// by the mouse zones.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ArrowStyle {
+    Shaft,
+}
+
 /// A Desktop / Niri chip icon. The move family reuses a focus base and adds
-/// a right-pointing arrow, so the two families stay visually related.
+/// a shaft arrow pointing at the larger rectangle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct DesktopIcon {
     base: IconBase,
@@ -62,7 +78,34 @@ struct DesktopIcon {
 
 impl DesktopIcon {
     fn width(self) -> f32 {
-        if self.moved { 24.0 } else { 18.0 }
+        if self.moved { 34.0 } else { 24.0 }
+    }
+
+    fn big_side(self) -> BigSide {
+        match self.base {
+            IconBase::WorkspacePrev | IconBase::WindowPrev | IconBase::MonitorPrev => BigSide::Left,
+            IconBase::WorkspaceNext | IconBase::WindowNext | IconBase::MonitorNext => {
+                BigSide::Right
+            }
+            IconBase::Overview | IconBase::Close => BigSide::None,
+        }
+    }
+
+    /// The arrow points at the larger rectangle: left for `prev`, right for
+    /// `next`. Overview and Close have no move arrow.
+    fn arrow(self) -> Option<Arrow> {
+        if !self.moved {
+            return None;
+        }
+        match self.big_side() {
+            BigSide::Left => Some(Arrow::Left),
+            BigSide::Right => Some(Arrow::Right),
+            BigSide::None => None,
+        }
+    }
+
+    fn arrow_style(self) -> Option<ArrowStyle> {
+        self.moved.then_some(ArrowStyle::Shaft)
     }
 }
 
@@ -91,13 +134,15 @@ fn desktop_icon(action: &str) -> Option<DesktopIcon> {
 
 /// An item's painted face: text, a triangle arrow, or a Desktop icon plus
 /// its label.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mark<'a> {
     Text(&'a str),
     Arrow(Arrow),
     Icon(DesktopIcon, &'a str),
 }
 
+/// Filled triangle used by the mouse zones, where the direction is a button
+/// itself.
 fn paint_arrow(painter: &egui::Painter, rect: Rect, arrow: Arrow, color: Color32) {
     let center = rect.center();
     let radius = rect.size().min_elem() * 0.4;
@@ -112,97 +157,106 @@ fn paint_arrow(painter: &egui::Painter, rect: Rect, arrow: Arrow, color: Color32
     ));
 }
 
+/// An open shaft arrow: a line plus two head strokes, like `->`. The move
+/// icons use this instead of the filled triangle.
+fn paint_shaft_arrow(painter: &egui::Painter, rect: Rect, arrow: Arrow, color: Color32) {
+    let stroke = Stroke::new(1.0_f32, color);
+    let y = rect.center().y;
+    let head = (rect.width() * 0.45).min(rect.height() * 0.45);
+    let (start_x, end_x) = match arrow {
+        Arrow::Left => (rect.right(), rect.left()),
+        Arrow::Right => (rect.left(), rect.right()),
+        Arrow::Up | Arrow::Down => return,
+    };
+    painter.line_segment([Pos2::new(start_x, y), Pos2::new(end_x, y)], stroke);
+    let dir = (end_x - start_x).signum();
+    painter.line_segment(
+        [
+            Pos2::new(end_x, y),
+            Pos2::new(end_x - dir * head, y - head * 0.8),
+        ],
+        stroke,
+    );
+    painter.line_segment(
+        [
+            Pos2::new(end_x, y),
+            Pos2::new(end_x - dir * head, y + head * 0.8),
+        ],
+        stroke,
+    );
+}
+
+/// Two side-by-side rectangles with a separator line: the larger one sits on
+/// the side the action moves toward.
+fn paint_focus_pair(painter: &egui::Painter, area: Rect, big_side: BigSide, stroke: Stroke) {
+    let big_width = area.width() * 0.58;
+    let small_width = area.width() * 0.28;
+    let small_height = area.height() * 0.56;
+    let small_y = area.top() + area.height() * 0.22;
+    let (big, small, separator_x) = match big_side {
+        BigSide::Left => (
+            Rect::from_min_size(area.min, Vec2::new(big_width, area.height())),
+            Rect::from_min_size(
+                Pos2::new(area.right() - small_width, small_y),
+                Vec2::new(small_width, small_height),
+            ),
+            area.left() + big_width + (area.width() - big_width - small_width) * 0.5,
+        ),
+        BigSide::Right => (
+            Rect::from_min_size(
+                Pos2::new(area.right() - big_width, area.top()),
+                Vec2::new(big_width, area.height()),
+            ),
+            Rect::from_min_size(
+                Pos2::new(area.left(), small_y),
+                Vec2::new(small_width, small_height),
+            ),
+            area.left() + small_width + (area.width() - big_width - small_width) * 0.5,
+        ),
+        BigSide::None => return,
+    };
+    painter.rect_stroke(big, 1.0, stroke, StrokeKind::Inside);
+    painter.rect_stroke(small, 1.0, stroke, StrokeKind::Inside);
+    painter.line_segment(
+        [
+            Pos2::new(separator_x, area.top()),
+            Pos2::new(separator_x, area.bottom()),
+        ],
+        stroke,
+    );
+}
+
 fn paint_desktop_icon(painter: &egui::Painter, rect: Rect, icon: DesktopIcon, color: Color32) {
     let stroke = Stroke::new(1.0_f32, color);
-    let base_width = if icon.moved {
-        rect.width() - 7.0
-    } else {
-        rect.width()
+    let arrow_width = 9.0;
+    let (body, arrow_rect) = match icon.arrow() {
+        Some(Arrow::Left) => (
+            Rect::from_min_max(
+                rect.min,
+                Pos2::new(rect.right() - arrow_width, rect.bottom()),
+            ),
+            Rect::from_min_max(
+                Pos2::new(rect.right() - arrow_width + 1.0, rect.top()),
+                rect.max,
+            ),
+        ),
+        Some(Arrow::Right) => (
+            Rect::from_min_max(Pos2::new(rect.left() + arrow_width, rect.top()), rect.max),
+            Rect::from_min_max(
+                rect.min,
+                Pos2::new(rect.left() + arrow_width - 1.0, rect.bottom()),
+            ),
+        ),
+        _ => (rect, Rect::NOTHING),
     };
-    let area = Rect::from_min_size(rect.min, Vec2::new(base_width, rect.height())).shrink(1.0);
-    let big_top = Rect::from_center_size(
-        Pos2::new(area.center().x, area.top() + area.height() * 0.30),
-        Vec2::new(area.width() * 0.95, area.height() * 0.40),
-    );
-    let small_top = Rect::from_center_size(
-        Pos2::new(area.center().x, area.top() + area.height() * 0.30),
-        Vec2::new(area.width() * 0.52, area.height() * 0.30),
-    );
-    let big_bottom = Rect::from_center_size(
-        Pos2::new(area.center().x, area.top() + area.height() * 0.70),
-        Vec2::new(area.width() * 0.95, area.height() * 0.40),
-    );
-    let small_bottom = Rect::from_center_size(
-        Pos2::new(area.center().x, area.top() + area.height() * 0.70),
-        Vec2::new(area.width() * 0.52, area.height() * 0.30),
-    );
+    let area = body.shrink(1.0);
     match icon.base {
-        IconBase::WorkspacePrev => {
-            painter.rect_stroke(big_top, 1.0, stroke, StrokeKind::Inside);
-            painter.rect_stroke(small_bottom, 1.0, stroke, StrokeKind::Inside);
-        }
-        IconBase::WorkspaceNext => {
-            painter.rect_stroke(small_top, 1.0, stroke, StrokeKind::Inside);
-            painter.rect_stroke(big_bottom, 1.0, stroke, StrokeKind::Inside);
-        }
-        IconBase::MonitorPrev => {
-            painter.rect_stroke(big_top, 1.0, stroke, StrokeKind::Inside);
-            painter.rect_stroke(small_bottom, 1.0, stroke, StrokeKind::Inside);
-            painter.line_segment(
-                [
-                    Pos2::new(area.left() + area.width() * 0.12, area.center().y),
-                    Pos2::new(area.right() - area.width() * 0.12, area.center().y),
-                ],
-                stroke,
-            );
-        }
-        IconBase::MonitorNext => {
-            painter.rect_stroke(small_top, 1.0, stroke, StrokeKind::Inside);
-            painter.rect_stroke(big_bottom, 1.0, stroke, StrokeKind::Inside);
-            painter.line_segment(
-                [
-                    Pos2::new(area.left() + area.width() * 0.12, area.center().y),
-                    Pos2::new(area.right() - area.width() * 0.12, area.center().y),
-                ],
-                stroke,
-            );
-        }
-        IconBase::WindowPrev => {
-            let big = Rect::from_min_size(
-                Pos2::new(
-                    area.left() + area.width() * 0.02,
-                    area.top() + area.height() * 0.16,
-                ),
-                Vec2::new(area.width() * 0.58, area.height() * 0.68),
-            );
-            let small = Rect::from_min_size(
-                Pos2::new(
-                    area.left() + area.width() * 0.68,
-                    area.top() + area.height() * 0.33,
-                ),
-                Vec2::new(area.width() * 0.30, area.height() * 0.34),
-            );
-            painter.rect_stroke(big, 1.0, stroke, StrokeKind::Inside);
-            painter.rect_stroke(small, 1.0, stroke, StrokeKind::Inside);
-        }
-        IconBase::WindowNext => {
-            let small = Rect::from_min_size(
-                Pos2::new(
-                    area.left() + area.width() * 0.02,
-                    area.top() + area.height() * 0.33,
-                ),
-                Vec2::new(area.width() * 0.30, area.height() * 0.34),
-            );
-            let big = Rect::from_min_size(
-                Pos2::new(
-                    area.left() + area.width() * 0.40,
-                    area.top() + area.height() * 0.16,
-                ),
-                Vec2::new(area.width() * 0.58, area.height() * 0.68),
-            );
-            painter.rect_stroke(small, 1.0, stroke, StrokeKind::Inside);
-            painter.rect_stroke(big, 1.0, stroke, StrokeKind::Inside);
-        }
+        IconBase::WorkspacePrev => paint_focus_pair(painter, area, BigSide::Left, stroke),
+        IconBase::WorkspaceNext => paint_focus_pair(painter, area, BigSide::Right, stroke),
+        IconBase::MonitorPrev => paint_focus_pair(painter, area, BigSide::Left, stroke),
+        IconBase::MonitorNext => paint_focus_pair(painter, area, BigSide::Right, stroke),
+        IconBase::WindowPrev => paint_focus_pair(painter, area, BigSide::Left, stroke),
+        IconBase::WindowNext => paint_focus_pair(painter, area, BigSide::Right, stroke),
         IconBase::Overview => {
             let outer = area.shrink(0.5);
             let inner = Rect::from_center_size(area.center(), area.size() * 0.48);
@@ -225,19 +279,17 @@ fn paint_desktop_icon(painter: &egui::Painter, rect: Rect, icon: DesktopIcon, co
             }
         }
     }
-    if icon.moved {
-        let tip = Pos2::new(rect.right(), rect.center().y);
-        let base = rect.right() - 6.0;
-        painter.add(egui::Shape::convex_polygon(
-            vec![
-                tip,
-                Pos2::new(base, rect.center().y - 4.0),
-                Pos2::new(base, rect.center().y + 4.0),
-            ],
-            color,
-            Stroke::NONE,
-        ));
+    if let (Some(arrow), Some(ArrowStyle::Shaft)) = (icon.arrow(), icon.arrow_style()) {
+        paint_shaft_arrow(painter, arrow_rect, arrow, color);
     }
+}
+
+/// Paint details that differ between a chip and a zone of a visual layout.
+struct PickStyle<'a> {
+    font: f32,
+    boxed: bool,
+    radius: f32,
+    tooltip: &'a str,
 }
 
 /// Paint one pickable item over `rect` and report a click or a button drop.
@@ -248,7 +300,7 @@ fn paint_pick(
     action: &str,
     mark: Mark<'_>,
     current: bool,
-    font: f32,
+    style: PickStyle<'_>,
 ) -> Option<DockPick> {
     response.dnd_set_drag_payload(DragAction(action.to_string()));
     let dropped = response
@@ -262,30 +314,30 @@ fn paint_pick(
             .ctx()
             .pointer_interact_pos()
             .is_some_and(|pos| rect.contains(pos));
-    let boxed = !matches!(mark, Mark::Arrow(_));
     let active = current || drop_hover || response.hovered();
     let painter = ui.painter_at(rect);
     let fill = if current || drop_hover {
-        Color32::from_rgba_unmultiplied(116, 162, 255, 42)
+        Color32::from_rgba_unmultiplied(116, 162, 255, 60)
     } else if response.hovered() {
         Color32::from_rgba_unmultiplied(116, 162, 255, 18)
-    } else if boxed {
+    } else if style.boxed {
         Color32::from_rgb(30, 35, 44)
     } else {
         Color32::TRANSPARENT
     };
     let stroke = if current || drop_hover {
-        Stroke::new(1.2_f32, ACCENT)
+        Stroke::new(2.0_f32, ACCENT)
     } else if response.hovered() {
         Stroke::new(1.0_f32, Color32::from_rgb(96, 108, 128))
-    } else if boxed {
+    } else if style.boxed {
         Stroke::new(1.0_f32, BORDER)
     } else {
         Stroke::NONE
     };
-    if boxed || active {
-        painter.rect(rect, 3.0, fill, stroke, StrokeKind::Inside);
+    if style.boxed || active {
+        painter.rect(rect, style.radius, fill, stroke, StrokeKind::Inside);
     }
+    record_pick_rect(ui.ctx(), &format!("dock:{action}"), rect);
     let text_color = if current { Color32::WHITE } else { TEXT };
     match mark {
         Mark::Text(label) => {
@@ -293,7 +345,7 @@ fn paint_pick(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
                 label,
-                egui::FontId::proportional(font),
+                egui::FontId::proportional(style.font),
                 text_color,
             );
         }
@@ -317,12 +369,12 @@ fn paint_pick(
                 Pos2::new(icon_rect.right() + 5.0, rect.center().y),
                 egui::Align2::LEFT_CENTER,
                 label,
-                egui::FontId::proportional(font),
+                egui::FontId::proportional(style.font),
                 text_color,
             );
         }
     }
-    let response = response.clone().on_hover_text(action_label(action));
+    let response = response.clone().on_hover_text(style.tooltip);
     if dropped.is_some() {
         dropped
     } else if response.clicked() {
@@ -348,7 +400,12 @@ fn chip_pick(
         action,
         Mark::Text(label),
         action == current,
-        9.0,
+        PickStyle {
+            font: 9.0,
+            boxed: true,
+            radius: 3.0,
+            tooltip: &action_label(action),
+        },
     )
 }
 
@@ -369,7 +426,12 @@ fn icon_chip_pick(
         action,
         Mark::Icon(icon, label),
         action == current,
-        9.0,
+        PickStyle {
+            font: 9.0,
+            boxed: true,
+            radius: 3.0,
+            tooltip: &action_label(action),
+        },
     )
 }
 
@@ -381,14 +443,14 @@ fn zone_pick(
     action: &str,
     mark: Mark<'_>,
     current: &str,
-    font: f32,
+    style: PickStyle<'_>,
 ) -> Option<DockPick> {
     let response = ui.interact(
         rect,
         ui.id().with(("dock-zone", id)),
         Sense::click_and_drag(),
     );
-    paint_pick(ui, rect, &response, action, mark, action == current, font)
+    paint_pick(ui, rect, &response, action, mark, action == current, style)
 }
 
 fn panel_box(ui: &mut Ui, rect: Rect, title: &str) {
@@ -435,8 +497,8 @@ const MOUSE_ZONES: [MouseZone; 13] = [
     MouseZone::WheelUp,
     MouseZone::Middle,
     MouseZone::WheelDown,
-    MouseZone::Forward,
     MouseZone::Back,
+    MouseZone::Forward,
     MouseZone::MoveUp,
     MouseZone::MoveDown,
     MouseZone::MoveLeft,
@@ -469,8 +531,8 @@ impl MouseZone {
             Self::Left => Mark::Text("M1"),
             Self::Right => Mark::Text("M2"),
             Self::Middle => Mark::Text("M3"),
-            Self::Forward => Mark::Text("M5"),
             Self::Back => Mark::Text("M4"),
+            Self::Forward => Mark::Text("M5"),
             Self::WheelUp | Self::MoveUp => Mark::Arrow(Arrow::Up),
             Self::WheelDown | Self::MoveDown => Mark::Arrow(Arrow::Down),
             Self::MoveLeft | Self::ScrollLeft => Mark::Arrow(Arrow::Left),
@@ -478,60 +540,116 @@ impl MouseZone {
         }
     }
 
-    /// Body-relative geometry. Side buttons attach to the upper-left edge,
-    /// the wheel sits in the middle column, and the move arrows surround
-    /// the body.
+    /// Full hover name, so every painted mark also says where it sits.
+    fn description(self) -> &'static str {
+        match self {
+            Self::Left => "M1 left button",
+            Self::Right => "M2 right button",
+            Self::Middle => "M3 wheel click",
+            Self::Back => "M4 back button",
+            Self::Forward => "M5 forward button",
+            Self::WheelUp => "Scroll up",
+            Self::WheelDown => "Scroll down",
+            Self::ScrollLeft => "Scroll left",
+            Self::ScrollRight => "Scroll right",
+            Self::MoveUp => "Move pointer up",
+            Self::MoveDown => "Move pointer down",
+            Self::MoveLeft => "Move pointer left",
+            Self::MoveRight => "Move pointer right",
+        }
+    }
+
+    fn tooltip(self) -> String {
+        format!("{} · {}", self.description(), action_label(self.action()))
+    }
+
+    /// Body-relative geometry. The body is a tall rounded oval: M1 and M2
+    /// split its top, M3 is the vertical wheel in the centre, M4/M5 stack on
+    /// the left edge (M4 above M5), scroll arrows surround the wheel, and the
+    /// move arrows sit outside the body on all four sides.
     fn rect(self, body: Rect) -> Rect {
         let mid = body.center().x;
         let top = body.top();
         let left = body.left();
         let right = body.right();
+        let bottom = body.bottom();
         let center_y = body.center().y;
         let size =
             |x: f32, y: f32, w: f32, h: f32| Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h));
         match self {
             Self::Left => Rect::from_min_max(
-                Pos2::new(left + 2.0, top + 2.0),
-                Pos2::new(mid - 11.0, top + 34.0),
+                Pos2::new(left + 8.0, top + 10.0),
+                Pos2::new(mid - 8.0, top + 44.0),
             ),
             Self::Right => Rect::from_min_max(
-                Pos2::new(mid + 11.0, top + 2.0),
-                Pos2::new(right - 2.0, top + 34.0),
+                Pos2::new(mid + 8.0, top + 10.0),
+                Pos2::new(right - 8.0, top + 44.0),
             ),
-            Self::WheelUp => size(mid - 11.0, top + 4.0, 22.0, 12.0),
-            Self::Middle => size(mid - 11.0, top + 17.0, 22.0, 16.0),
-            Self::WheelDown => size(mid - 11.0, top + 34.0, 22.0, 12.0),
-            Self::Forward => size(left - 18.0, top + 18.0, 18.0, 22.0),
-            Self::Back => size(left - 18.0, top + 42.0, 18.0, 22.0),
+            Self::WheelUp => size(mid - 8.0, top + 6.0, 16.0, 14.0),
+            Self::Middle => size(mid - 9.0, top + 24.0, 18.0, 36.0),
+            Self::WheelDown => size(mid - 8.0, top + 64.0, 16.0, 14.0),
+            Self::Back => size(left - 15.0, top + 36.0, 22.0, 22.0),
+            Self::Forward => size(left - 15.0, top + 62.0, 22.0, 22.0),
             Self::MoveUp => size(mid - 10.0, top - 18.0, 20.0, 16.0),
-            Self::MoveDown => size(mid - 10.0, body.bottom() + 2.0, 20.0, 16.0),
-            Self::MoveLeft => size(left - 44.0, center_y - 8.0, 20.0, 16.0),
-            Self::MoveRight => size(right + 24.0, center_y - 8.0, 20.0, 16.0),
-            Self::ScrollLeft => size(left - 60.0, body.bottom() + 14.0, 36.0, 18.0),
-            Self::ScrollRight => size(right + 24.0, body.bottom() + 14.0, 36.0, 18.0),
+            Self::MoveDown => size(mid - 10.0, bottom + 2.0, 20.0, 16.0),
+            Self::MoveLeft => size(left - 46.0, center_y - 8.0, 20.0, 16.0),
+            Self::MoveRight => size(right + 26.0, center_y - 8.0, 20.0, 16.0),
+            Self::ScrollLeft => size(mid - 22.0, top + 35.0, 10.0, 14.0),
+            Self::ScrollRight => size(mid + 12.0, top + 35.0, 10.0, 14.0),
         }
     }
 }
 
-/// The mouse group as a small mouse. M1/M2 are the main buttons, M3 the
-/// wheel body, M5 the upper side button and M4 the lower one. The wheel has
-/// painted scroll arrows, move arrows surround the body, and two small
-/// arrows at the bottom scroll sideways.
+fn mouse_body(panel: Rect) -> Rect {
+    Rect::from_min_size(
+        Pos2::new(panel.left() + 74.0, panel.top() + 22.0),
+        Vec2::new(100.0, 106.0),
+    )
+}
+
+/// The mouse group as a tall rounded mouse. M1/M2 split the top, M3 is the
+/// wheel oval straddling that split, M4/M5 are stacked on the left edge (M4
+/// above M5), the scroll arrows surround M3, and the move arrows surround
+/// the whole body.
 fn mouse_visual(ui: &mut Ui, width: f32, current: &str) -> Option<DockPick> {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, DOCK_VISUAL_HEIGHT), Sense::hover());
     panel_box(ui, rect, "MOUSE");
-    let body = Rect::from_min_size(
-        Pos2::new(rect.left() + 86.0, rect.top() + 30.0),
-        Vec2::new(76.0, 78.0),
-    );
-    let body_painter = ui.painter_at(rect);
-    body_painter.rect(
-        body,
-        10.0,
-        Color32::from_rgb(30, 35, 44),
-        Stroke::new(1.0_f32, BORDER),
-        StrokeKind::Inside,
-    );
+    let body = mouse_body(rect);
+    let painter = ui.painter_at(rect);
+    let fill = Color32::from_rgb(30, 35, 44);
+    let stroke = Stroke::new(1.0_f32, BORDER);
+    // The rounded body reads as an oval mouse; the top segments, wheel and
+    // side buttons are painted first, then their pick zones sit on top.
+    painter.rect(body, 30.0, fill, stroke, StrokeKind::Inside);
+    for zone in [MouseZone::Left, MouseZone::Right] {
+        painter.rect(
+            zone.rect(body),
+            14.0,
+            Color32::from_rgb(37, 43, 54),
+            stroke,
+            StrokeKind::Inside,
+        );
+    }
+    let wheel = MouseZone::Middle.rect(body);
+    painter.add(egui::Shape::ellipse_filled(
+        wheel.center(),
+        wheel.size() * 0.5,
+        Color32::from_rgb(37, 43, 54),
+    ));
+    painter.add(egui::Shape::ellipse_stroke(
+        wheel.center(),
+        wheel.size() * 0.5,
+        stroke,
+    ));
+    for zone in [MouseZone::Back, MouseZone::Forward] {
+        painter.rect(
+            zone.rect(body),
+            8.0,
+            Color32::from_rgb(37, 43, 54),
+            stroke,
+            StrokeKind::Inside,
+        );
+    }
     let mut picked = None;
     for zone in MOUSE_ZONES {
         merge_pick(
@@ -543,19 +661,22 @@ fn mouse_visual(ui: &mut Ui, width: f32, current: &str) -> Option<DockPick> {
                 zone.action(),
                 zone.mark(),
                 current,
-                8.5,
+                PickStyle {
+                    font: 8.5,
+                    boxed: false,
+                    radius: if matches!(
+                        zone,
+                        MouseZone::Left | MouseZone::Right | MouseZone::Back | MouseZone::Forward
+                    ) {
+                        10.0
+                    } else {
+                        12.0
+                    },
+                    tooltip: &zone.tooltip(),
+                },
             ),
         );
     }
-    // Two small sideways-scroll arrows joined by a track line.
-    let track_y = body.bottom() + 23.0;
-    body_painter.line_segment(
-        [
-            Pos2::new(body.left() - 24.0, track_y),
-            Pos2::new(body.right() + 24.0, track_y),
-        ],
-        Stroke::new(1.0_f32, BORDER),
-    );
     picked
 }
 
@@ -714,7 +835,12 @@ fn keyboard_visual(ui: &mut Ui, width: f32, current: &str) -> Option<DockPick> {
                             action,
                             Mark::Text(&key.label),
                             current,
-                            font,
+                            PickStyle {
+                                font,
+                                boxed: true,
+                                radius: 2.0,
+                                tooltip: &action_label(action),
+                            },
                         ),
                     );
                 }
@@ -757,8 +883,9 @@ fn chip_width(ui: &Ui, label: &str) -> f32 {
         + 18.0
 }
 
-/// A Desktop / Niri chip, with its painted icon when the action has one.
-fn action_chip(ui: &mut Ui, action: &str, label: &str, current: &str) -> Option<DockPick> {
+/// Width one Desktop / Niri chip needs, icon included. The groups and the
+/// panel use it so the dock sizes to its content instead of the page.
+fn action_chip_width(ui: &Ui, action: &str, label: &str) -> f32 {
     match desktop_icon(action) {
         Some(icon) => {
             let text_width = ui
@@ -766,26 +893,29 @@ fn action_chip(ui: &mut Ui, action: &str, label: &str, current: &str) -> Option<
                 .layout_no_wrap(label.to_string(), egui::FontId::proportional(9.0), TEXT)
                 .size()
                 .x;
-            let width = (text_width + icon.width() + 5.0 + 14.0).max(72.0);
+            (text_width + icon.width() + 5.0 + 14.0).max(72.0)
+        }
+        None => chip_width(ui, label).max(70.0),
+    }
+}
+
+/// A Desktop / Niri chip, with its painted icon when the action has one.
+fn action_chip(ui: &mut Ui, action: &str, label: &str, current: &str) -> Option<DockPick> {
+    match desktop_icon(action) {
+        Some(icon) => {
+            let width = action_chip_width(ui, action, label);
             icon_chip_pick(ui, action, label, icon, current, width)
         }
         None => {
-            let width = chip_width(ui, label).max(70.0);
+            let width = action_chip_width(ui, action, label);
             chip_pick(ui, action, label, current, width)
         }
     }
 }
 
 /// Desktop / Niri actions in two fixed groups with even chips, and the
-/// single Popup action in its own box on the right.
+/// single Popup action in its own compact column.
 fn desktop_visual(ui: &mut Ui, current: &str) -> Option<DockPick> {
-    let width = ui.available_width();
-    // Narrow docks wrap both action groups. Reserve their full height so the
-    // inspector follows the chips; the dock scrolls within its fixed frame.
-    let height = if width < 850.0 { 196.0 } else { 126.0 };
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
-    panel_box(ui, rect, "DESKTOP / NIRI");
-    let mut picked = None;
     let groups: [(&str, &[&str]); 2] = [
         (
             "Focus",
@@ -812,9 +942,28 @@ fn desktop_visual(ui: &mut Ui, current: &str) -> Option<DockPick> {
             ],
         ),
     ];
+    let row_width = |actions: &[&str]| {
+        actions
+            .iter()
+            .map(|action| action_chip_width(ui, action, &action_cell_label(action)))
+            .sum::<f32>()
+            + 3.0 * (actions.len().saturating_sub(1)) as f32
+    };
+    let groups_width = row_width(groups[0].1).max(row_width(groups[1].1));
+    let popup_width = action_chip_width(ui, "xmb.open", "Open popup").max(112.0) + 16.0;
+    let available = ui.available_width();
+    let width = (groups_width + popup_width + 26.0).min(available);
+    let height = if groups_width + 26.0 > width - popup_width {
+        196.0
+    } else {
+        126.0
+    };
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+    panel_box(ui, rect, "DESKTOP / NIRI");
+    let mut picked = None;
     let groups_rect = Rect::from_min_max(
         rect.min + Vec2::new(8.0, 20.0),
-        Pos2::new(rect.right() - 178.0, rect.bottom() - 6.0),
+        Pos2::new(rect.right() - popup_width - 8.0, rect.bottom() - 6.0),
     );
     let mut child = ui.new_child(
         egui::UiBuilder::new()
@@ -833,7 +982,7 @@ fn desktop_visual(ui: &mut Ui, current: &str) -> Option<DockPick> {
         child.add_space(2.0);
     }
     let popup_rect = Rect::from_min_max(
-        Pos2::new(rect.right() - 170.0, rect.top() + 20.0),
+        Pos2::new(rect.right() - popup_width, rect.top() + 20.0),
         Pos2::new(rect.right() - 8.0, rect.bottom() - 6.0),
     );
     let mut child = ui.new_child(
@@ -842,10 +991,9 @@ fn desktop_visual(ui: &mut Ui, current: &str) -> Option<DockPick> {
             .layout(Layout::top_down(Align::Min)),
     );
     child.label(RichText::new("Popup").size(8.5).color(TEXT_DIM));
-    let width = child.available_width();
     merge_pick(
         &mut picked,
-        chip_pick(&mut child, "xmb.open", "Open popup", current, width),
+        action_chip(&mut child, "xmb.open", "Open popup", current),
     );
     child.label(
         RichText::new("Only while on the Desktop.")
@@ -895,21 +1043,21 @@ pub(super) fn dock_picker(
     match situation {
         Situation::Popup => {
             let columns = dock_columns(situation);
-            let column_width = ui.available_width() / columns.len() as f32;
             ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
                 for (title, items) in &columns {
+                    let column_width = items
+                        .iter()
+                        .map(|(action, label)| action_chip_width(ui, action, label))
+                        .fold(70.0_f32, f32::max);
                     ui.allocate_ui_with_layout(
                         Vec2::new(column_width, DOCK_VISUAL_HEIGHT),
                         Layout::top_down(Align::Min),
                         |ui| {
-                            ui.set_width(column_width - 6.0);
+                            ui.set_width(column_width);
                             ui.label(RichText::new(*title).size(8.5).color(TEXT_DIM));
                             for (action, label) in items {
-                                let width = ui.available_width();
-                                merge_pick(
-                                    &mut picked,
-                                    chip_pick(ui, action, label, current, width),
-                                );
+                                merge_pick(&mut picked, action_chip(ui, action, label, current));
                                 ui.add_space(3.0);
                             }
                         },
@@ -945,6 +1093,49 @@ mod tests {
     }
 
     #[test]
+    fn mouse_body_matches_the_owner_sketch() {
+        let body = mouse_body(Rect::from_min_size(
+            Pos2::new(10.0, 20.0),
+            Vec2::new(248.0, DOCK_VISUAL_HEIGHT),
+        ));
+        assert!(
+            body.width() < body.height(),
+            "the mouse is taller than wide"
+        );
+        let rect = MouseZone::rect;
+        // M1 and M2 split the top around the centre wheel.
+        assert!(rect(MouseZone::Left, body).right() < body.center().x);
+        assert!(rect(MouseZone::Right, body).left() > body.center().x);
+        assert_eq!(
+            rect(MouseZone::Left, body).top(),
+            rect(MouseZone::Right, body).top()
+        );
+        // M3 straddles that split, with scroll arrows all around it.
+        let wheel = rect(MouseZone::Middle, body);
+        assert!((wheel.center().x - body.center().x).abs() < 0.01);
+        assert!(rect(MouseZone::WheelUp, body).bottom() < wheel.top());
+        assert!(rect(MouseZone::WheelDown, body).top() > wheel.bottom());
+        assert!(rect(MouseZone::ScrollLeft, body).right() < wheel.left());
+        assert!(rect(MouseZone::ScrollRight, body).left() > wheel.right());
+        // M4 is the upper side button and M5 the lower one.
+        let back = rect(MouseZone::Back, body);
+        let forward = rect(MouseZone::Forward, body);
+        assert!(back.top() < forward.top());
+        assert!(back.bottom() < forward.top());
+        assert_eq!(MouseZone::Back.action(), "pointer.back");
+        assert_eq!(MouseZone::Forward.action(), "pointer.forward");
+        assert_eq!(MouseZone::Back.mark(), Mark::Text("M4"));
+        assert_eq!(MouseZone::Forward.mark(), Mark::Text("M5"));
+        assert!(back.center().x < body.left());
+        assert!(forward.center().x < body.left());
+        // Move arrows surround the body on the outside.
+        assert!(rect(MouseZone::MoveUp, body).bottom() <= body.top());
+        assert!(rect(MouseZone::MoveDown, body).top() >= body.bottom());
+        assert!(rect(MouseZone::MoveLeft, body).right() <= body.left());
+        assert!(rect(MouseZone::MoveRight, body).left() >= body.right());
+    }
+
+    #[test]
     fn every_desktop_action_has_a_painted_icon() {
         for action in DESKTOP_ACTIONS {
             assert!(
@@ -952,48 +1143,93 @@ mod tests {
                 "{action} has no painted icon"
             );
         }
-        // The move family reuses the matching focus base plus an arrow.
+        // Focus icons put the big rectangle on the side the action moves
+        // toward; the move family keeps that base and adds an arrow pointing
+        // at the big rectangle.
+        for (action, base, side, arrow) in [
+            (
+                "niri.focus-workspace-prev",
+                IconBase::WorkspacePrev,
+                BigSide::Left,
+                None,
+            ),
+            (
+                "niri.focus-workspace-next",
+                IconBase::WorkspaceNext,
+                BigSide::Right,
+                None,
+            ),
+            (
+                "niri.focus-monitor-prev",
+                IconBase::MonitorPrev,
+                BigSide::Left,
+                None,
+            ),
+            (
+                "niri.focus-monitor-next",
+                IconBase::MonitorNext,
+                BigSide::Right,
+                None,
+            ),
+            (
+                "niri.move-window-workspace-prev",
+                IconBase::WorkspacePrev,
+                BigSide::Left,
+                Some(Arrow::Left),
+            ),
+            (
+                "niri.move-window-workspace-next",
+                IconBase::WorkspaceNext,
+                BigSide::Right,
+                Some(Arrow::Right),
+            ),
+            (
+                "niri.move-window-monitor-prev",
+                IconBase::MonitorPrev,
+                BigSide::Left,
+                Some(Arrow::Left),
+            ),
+            (
+                "niri.move-window-monitor-next",
+                IconBase::MonitorNext,
+                BigSide::Right,
+                Some(Arrow::Right),
+            ),
+            (
+                "niri.move-column-left",
+                IconBase::WindowPrev,
+                BigSide::Left,
+                Some(Arrow::Left),
+            ),
+            (
+                "niri.move-column-right",
+                IconBase::WindowNext,
+                BigSide::Right,
+                Some(Arrow::Right),
+            ),
+        ] {
+            let icon = desktop_icon(action).unwrap();
+            assert_eq!(icon.base, base, "{action} base");
+            assert_eq!(icon.big_side(), side, "{action} big side");
+            assert_eq!(icon.arrow(), arrow, "{action} arrow direction");
+            assert_eq!(
+                icon.arrow_style(),
+                icon.moved.then_some(ArrowStyle::Shaft),
+                "{action} arrow style"
+            );
+            assert_eq!(
+                icon.arrow().is_some(),
+                icon.moved,
+                "{action} move arrow presence"
+            );
+        }
         assert_eq!(
-            desktop_icon("niri.move-window-workspace-prev"),
-            Some(DesktopIcon {
-                base: IconBase::WorkspacePrev,
-                moved: true
-            })
+            desktop_icon("niri.focus-window-prev").unwrap().big_side(),
+            BigSide::Left
         );
         assert_eq!(
-            desktop_icon("niri.move-window-workspace-next"),
-            Some(DesktopIcon {
-                base: IconBase::WorkspaceNext,
-                moved: true
-            })
-        );
-        assert_eq!(
-            desktop_icon("niri.move-column-left"),
-            Some(DesktopIcon {
-                base: IconBase::WindowPrev,
-                moved: true
-            })
-        );
-        assert_eq!(
-            desktop_icon("niri.move-column-right"),
-            Some(DesktopIcon {
-                base: IconBase::WindowNext,
-                moved: true
-            })
-        );
-        assert_eq!(
-            desktop_icon("niri.move-window-monitor-prev"),
-            Some(DesktopIcon {
-                base: IconBase::MonitorPrev,
-                moved: true
-            })
-        );
-        assert_eq!(
-            desktop_icon("niri.move-window-monitor-next"),
-            Some(DesktopIcon {
-                base: IconBase::MonitorNext,
-                moved: true
-            })
+            desktop_icon("niri.focus-window-next").unwrap().big_side(),
+            BigSide::Right
         );
         assert_eq!(
             desktop_icon("xmb.open"),
