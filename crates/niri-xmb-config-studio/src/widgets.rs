@@ -1220,10 +1220,20 @@ fn should_commit_color_draft(
         || now.saturating_duration_since(last_commit) >= std::time::Duration::from_millis(50)
 }
 
-/// One callout beside the controller drawing: a face label, the action in the
-/// selected situation, and optional state markers. The row is painted because
-/// the three columns must align at every width.
+/// Drag-and-drop payloads for the Buttons page. Dragging a button carries
+/// its code; dragging an assignable action carries the action id.
+#[derive(Clone, Debug)]
+pub(super) struct DragButton(pub String);
+
+#[derive(Clone, Debug)]
+pub(super) struct DragAction(pub String);
+
+/// One callout beside the controller drawing: the button face sits on the
+/// edge nearest the controller, a separator line divides it from the
+/// assigned function, and the function sits on the far edge. The row is
+/// painted because the three columns must align at every width.
 pub(super) struct Callout<'a> {
+    pub code: &'a str,
     pub face: &'a str,
     pub main: &'a str,
     pub detail: &'a str,
@@ -1232,25 +1242,35 @@ pub(super) struct Callout<'a> {
     pub dimmed: bool,
     pub accent: bool,
     pub selected: bool,
-    /// Right column rows put the face on the outer (right) edge and the
-    /// markers next to the drawing, mirroring the left column.
+    /// Right column rows mirror the left: face on the left (nearest the
+    /// drawing), function on the right.
     pub mirrored: bool,
     pub tooltip: &'a str,
 }
 
 pub(super) fn callout_row(ui: &mut Ui, callout: &Callout<'_>) -> egui::Response {
     let height = 26.0;
-    let (rect, response) =
-        ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(
+        Vec2::new(ui.available_width(), height),
+        Sense::click_and_drag(),
+    );
+    if !callout.code.is_empty() {
+        response.dnd_set_drag_payload(DragButton(callout.code.to_string()));
+    }
+    let drop_hover = egui::DragAndDrop::payload::<DragAction>(ui.ctx()).is_some()
+        && ui
+            .ctx()
+            .pointer_interact_pos()
+            .is_some_and(|pos| rect.contains(pos));
     let selected = callout.selected;
-    let fill = if selected {
+    let fill = if selected || drop_hover {
         Color32::from_rgba_unmultiplied(116, 162, 255, 30)
     } else if response.hovered() {
         Color32::from_rgba_unmultiplied(116, 162, 255, 14)
     } else {
         FIELD_BG
     };
-    let stroke = if selected {
+    let stroke = if selected || drop_hover {
         Stroke::new(1.2_f32, ACCENT)
     } else if response.hovered() {
         Stroke::new(1.0_f32, Color32::from_rgb(96, 108, 128))
@@ -1272,46 +1292,46 @@ pub(super) fn callout_row(ui: &mut Ui, callout: &Callout<'_>) -> egui::Response 
         FontId::proportional(10.0),
         face_color,
     );
-    let face_edge = if callout.mirrored {
-        let right = rect.right() - 7.0;
-        painter.galley(
-            Pos2::new(right - face_galley.size().x, rect.center().y - 5.0),
-            face_galley.clone(),
-            face_color,
-        );
-        right - face_galley.size().x
+    let face_width = face_galley.size().x;
+    // The face sits on the edge nearest the controller; a separator line
+    // divides it from the function, which sits on the far edge.
+    let (face_left, sep_x, mut action_left, mut action_right) = if callout.mirrored {
+        let face_left = rect.left() + 7.0;
+        let sep = face_left + face_width + 8.0;
+        (face_left, sep, sep + 8.0, rect.right() - 7.0)
     } else {
-        let left = rect.left() + 7.0;
-        painter.galley(
-            Pos2::new(left, rect.center().y - 5.0),
-            face_galley.clone(),
-            face_color,
-        );
-        left + face_galley.size().x
+        let face_left = rect.right() - 7.0 - face_width;
+        let sep = face_left - 8.0;
+        (face_left, sep, rect.left() + 7.0, sep - 8.0)
     };
-    // Markers (changed dot, badge) sit next to the drawing in both columns.
-    let mut cursor = if callout.mirrored {
-        rect.left() + 7.0
-    } else {
-        rect.right() - 7.0
-    };
+    painter.galley(
+        Pos2::new(face_left, rect.center().y - face_galley.size().y * 0.5),
+        face_galley,
+        face_color,
+    );
+    painter.line_segment(
+        [
+            Pos2::new(sep_x, rect.top() + 5.0),
+            Pos2::new(sep_x, rect.bottom() - 5.0),
+        ],
+        Stroke::new(1.0_f32, Color32::from_rgb(96, 108, 128)),
+    );
     if callout.changed {
-        let x = if callout.mirrored {
-            cursor + 2.0
+        let dot_x = if callout.mirrored {
+            rect.right() - 5.0
         } else {
-            cursor - 2.0
+            rect.left() + 5.0
         };
-        painter.circle_filled(Pos2::new(x, rect.center().y), 3.0, ACCENT);
-        cursor += if callout.mirrored { 11.0 } else { -11.0 };
+        painter.circle_filled(Pos2::new(dot_x, rect.top() + 5.0), 2.5, ACCENT);
     }
     if let Some(badge) = callout.badge {
         let galley = painter.layout_no_wrap(badge.to_string(), FontId::proportional(9.0), WARN);
         let size = galley.size() + Vec2::new(10.0, 3.0);
         let badge_rect = if callout.mirrored {
-            Rect::from_min_size(Pos2::new(cursor, rect.center().y - size.y * 0.5), size)
+            Rect::from_min_size(Pos2::new(action_left, rect.center().y - size.y * 0.5), size)
         } else {
             Rect::from_min_size(
-                Pos2::new(cursor - size.x, rect.center().y - size.y * 0.5),
+                Pos2::new(action_right - size.x, rect.center().y - size.y * 0.5),
                 size,
             )
         };
@@ -1330,17 +1350,12 @@ pub(super) fn callout_row(ui: &mut Ui, callout: &Callout<'_>) -> egui::Response 
             galley,
             WARN,
         );
-        cursor = if callout.mirrored {
-            badge_rect.right() + 6.0
+        if callout.mirrored {
+            action_left = badge_rect.right() + 6.0;
         } else {
-            badge_rect.left() - 6.0
-        };
+            action_right = badge_rect.left() - 6.0;
+        }
     }
-    let (mut action_left, mut action_right) = if callout.mirrored {
-        (cursor, face_edge - 8.0)
-    } else {
-        (face_edge + 8.0, cursor)
-    };
     if !callout.detail.is_empty() {
         let detail_width = painter
             .layout_no_wrap(
@@ -1373,35 +1388,13 @@ pub(super) fn callout_row(ui: &mut Ui, callout: &Callout<'_>) -> egui::Response 
             }
         }
     }
-    let main_galley = painter.layout_no_wrap(
-        callout.main.to_string(),
-        FontId::proportional(10.5),
-        text_color,
-    );
-    let fits = main_galley.size().x <= (action_right - action_left).max(0.0);
+    // The function is anchored to the far edge, away from the controller.
     if callout.mirrored {
-        if fits {
-            painter.galley(
-                Pos2::new(
-                    action_right - main_galley.size().x,
-                    rect.center().y - main_galley.size().y * 0.5,
-                ),
-                main_galley,
-                text_color,
-            );
-        } else {
-            painter.text(
-                Pos2::new(action_right, rect.center().y),
-                egui::Align2::RIGHT_CENTER,
-                callout.main,
-                FontId::proportional(10.5),
-                text_color,
-            );
-        }
-    } else if fits {
-        painter.galley(
-            Pos2::new(action_left, rect.center().y - main_galley.size().y * 0.5),
-            main_galley,
+        painter.text(
+            Pos2::new(action_right, rect.center().y),
+            egui::Align2::RIGHT_CENTER,
+            callout.main,
+            FontId::proportional(10.5),
             text_color,
         );
     } else {
@@ -1517,6 +1510,7 @@ impl CellMark {
 
 /// One arm of a cross callout: its painted mark, short action, and state.
 pub(super) struct CrossCell<'a> {
+    pub code: &'a str,
     pub mark: CellMark,
     pub action: &'a str,
     pub tooltip: &'a str,
@@ -1536,14 +1530,23 @@ pub(super) struct CrossGroup<'a> {
     pub summary: &'a str,
     /// Visual order: up, left, right, down.
     pub cells: [CrossCell<'a>; 4],
+    /// Right column groups put the painted mark on the left of each cell
+    /// (nearest the drawing) and the action on the right; left groups mirror.
+    pub mirrored: bool,
 }
 
-/// Draw the group and return its response, the four cell rects in visual
-/// order, and the clicked cell index.
-pub(super) fn cross_group(
-    ui: &mut Ui,
-    group: &CrossGroup<'_>,
-) -> (egui::Response, [Rect; 4], Option<usize>) {
+/// What a cross group produced: its response, the four cell rects in
+/// visual order, the clicked cell index, and any action dropped on a cell
+/// as `(cell index, action)`.
+pub(super) struct CrossOutcome {
+    pub response: egui::Response,
+    pub cell_rects: [Rect; 4],
+    pub clicked: Option<usize>,
+    pub dropped: Option<(usize, String)>,
+}
+
+/// Draw the group and report what the user did with it.
+pub(super) fn cross_group(ui: &mut Ui, group: &CrossGroup<'_>) -> CrossOutcome {
     const HEADER: f32 = 15.0;
     const ROW: f32 = 26.0;
     const GAP: f32 = 2.0;
@@ -1595,14 +1598,26 @@ pub(super) fn cross_group(
         ),
     ];
     let mut clicked = None;
+    let mut dropped = None;
     for (index, (cell, cell_rect)) in group.cells.iter().zip(cell_rects.iter()).enumerate() {
         let response = ui.interact(
             *cell_rect,
             ui.id().with(("cross-cell", group.title, index)),
-            Sense::click(),
+            Sense::click_and_drag(),
         );
+        if !cell.code.is_empty() {
+            response.dnd_set_drag_payload(DragButton(cell.code.to_string()));
+        }
+        if let Some(action) = response.dnd_release_payload::<DragAction>() {
+            dropped = Some((index, action.0.clone()));
+        }
+        let drop_hover = egui::DragAndDrop::payload::<DragAction>(ui.ctx()).is_some()
+            && ui
+                .ctx()
+                .pointer_interact_pos()
+                .is_some_and(|pos| cell_rect.contains(pos));
         let selected = cell.selected;
-        let fill = if selected {
+        let fill = if selected || drop_hover {
             Color32::from_rgba_unmultiplied(116, 162, 255, 34)
         } else if response.hovered() {
             Color32::from_rgba_unmultiplied(116, 162, 255, 18)
@@ -1632,16 +1647,31 @@ pub(super) fn cross_group(
         } else {
             TEXT
         };
-        let mark_center = Pos2::new(cell_rect.left() + 12.0, cell_rect.center().y);
-        cell.mark
-            .paint(&cell_painter, mark_center, 13.0, text_color);
-        cell_painter.text(
-            Pos2::new(cell_rect.left() + 23.0, cell_rect.center().y),
-            Align2::LEFT_CENTER,
-            cell.action,
-            FontId::proportional(9.5),
-            text_color,
-        );
+        // The mark sits on the side nearest the controller, the action on
+        // the far side, mirroring the callout rows.
+        if group.mirrored {
+            let mark_center = Pos2::new(cell_rect.left() + 12.0, cell_rect.center().y);
+            cell.mark
+                .paint(&cell_painter, mark_center, 13.0, text_color);
+            cell_painter.text(
+                Pos2::new(cell_rect.left() + 23.0, cell_rect.center().y),
+                Align2::LEFT_CENTER,
+                cell.action,
+                FontId::proportional(9.5),
+                text_color,
+            );
+        } else {
+            let mark_center = Pos2::new(cell_rect.right() - 12.0, cell_rect.center().y);
+            cell.mark
+                .paint(&cell_painter, mark_center, 13.0, text_color);
+            cell_painter.text(
+                Pos2::new(cell_rect.right() - 23.0, cell_rect.center().y),
+                Align2::RIGHT_CENTER,
+                cell.action,
+                FontId::proportional(9.5),
+                text_color,
+            );
+        }
         let response = if cell.tooltip.is_empty() {
             response
         } else {
@@ -1651,70 +1681,12 @@ pub(super) fn cross_group(
             clicked = Some(index);
         }
     }
-    (group_response, cell_rects, clicked)
-}
-
-/// One docked action group: the daemon-valid ids for the current situation
-/// and the plain-language label shown for each.
-pub(super) struct ActionColumn<'a> {
-    pub title: &'a str,
-    pub items: &'a [(&'a str, String)],
-}
-
-/// Lay the action groups out side by side. Mouse, Keys, Desktop and Popup use
-/// different widths because their labels differ in length; each column scrolls
-/// only within its own fixed height, so the dock never grows.
-pub(super) fn action_columns(
-    ui: &mut Ui,
-    columns: &[ActionColumn<'_>],
-    current: &str,
-    height: f32,
-) -> Option<String> {
-    const WEIGHTS: [f32; 4] = [1.05, 1.35, 1.45, 0.65];
-    let total_weight: f32 = WEIGHTS.iter().take(columns.len()).sum();
-    let spacing = ui.spacing().item_spacing.x;
-    let width = (ui.available_width() - spacing * (columns.len() as f32 - 1.0)).max(60.0);
-    let mut picked = None;
-    ui.horizontal_top(|ui| {
-        for (index, column) in columns.iter().enumerate() {
-            let column_width = width * WEIGHTS[index] / total_weight;
-            ui.allocate_ui_with_layout(
-                Vec2::new(column_width, height),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    ui.set_width(column_width);
-                    ui.label(
-                        RichText::new(column.title.to_uppercase())
-                            .size(8.5)
-                            .color(TEXT_DIM),
-                    );
-                    egui::ScrollArea::vertical()
-                        .id_salt(("dock-actions", column.title))
-                        .max_height((height - 16.0).max(20.0))
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            ui.set_width(column_width);
-                            ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing = Vec2::new(3.0, 3.0);
-                                for (action, label) in column.items {
-                                    if ui
-                                        .selectable_label(
-                                            *action == current,
-                                            RichText::new(label).size(9.5),
-                                        )
-                                        .on_hover_text(*action)
-                                        .clicked()
-                                    {
-                                        picked = Some((*action).to_string());
-                                    }
-                                }
-                            });
-                        });
-                },
-            );
-        }
-    });
-    picked
+    CrossOutcome {
+        response: group_response,
+        cell_rects,
+        clicked,
+        dropped,
+    }
 }
 
 /// A compact pill used for combo chips and the defaults counter.

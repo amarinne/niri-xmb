@@ -782,13 +782,13 @@ pub static CATALOG: &[Entry] = &[
     ),
     e!(
         "ui.buttons.game_mode_off",
-        "Game mode: controller input goes to games",
-        "The pad is in Game mode, so only the mode toggle reaches the desktop."
+        "No mode switch set: the pad always uses these Desktop bindings.",
+        "Set a Game / Desktop press-together combo below to let the pad switch to Game mode."
     ),
     e!(
         "ui.buttons.game_mode_only",
-        "Game mode: only",
-        "The pad is in Desktop mode, so the bindings on this page apply."
+        "Press {toggle} together to switch mode",
+        "In Game mode the pad controls the game and these bindings are off; press the same combo again for Desktop mode."
     ),
     e!(
         "ui.buttons.select_control",

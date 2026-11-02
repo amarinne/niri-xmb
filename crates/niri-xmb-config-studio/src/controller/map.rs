@@ -4,7 +4,7 @@ use super::artwork::DpadVectorArtwork;
 use super::hotspots::{Hotspot, HotspotShape, Template};
 use crate::bindings::BUTTONS;
 use crate::live::{GamepadLiveView, LiveState, axes_list};
-use crate::widgets::responsive_group_columns;
+use crate::widgets::{DragAction, DragButton, responsive_group_columns};
 use crate::{ACCENT, BORDER, FIELD_BG, StudioApp, TEXT, TEXT_DIM, TEXT_MUTED, metric_chip};
 use eframe::egui;
 use egui::{
@@ -17,6 +17,8 @@ use egui::{
 pub(crate) struct MapBody {
     pub(crate) rect: Rect,
     pub(crate) clicked: Option<&'static str>,
+    /// `(button code, action)` when an action was dropped on a hotspot.
+    pub(crate) dropped: Option<(String, String)>,
 }
 
 fn diagnostics_label(ui: &mut Ui, text: &str) {
@@ -211,6 +213,7 @@ impl StudioApp {
             DpadVectorArtwork::paint_switch_overlay(ui.painter(), rect, template.hotspots());
         }
         let mut clicked = None;
+        let mut dropped = None;
         for hotspot in template.hotspots() {
             let center = Pos2::new(
                 rect.min.x + hotspot.x * rect.width(),
@@ -233,8 +236,14 @@ impl StudioApp {
             let response = ui.interact(
                 interact_rect,
                 ui.id().with(("hotspot", template.label(), hotspot.control)),
-                Sense::click(),
+                Sense::click_and_drag(),
             );
+            if let Some(code) = hotspot.code {
+                response.dnd_set_drag_payload(DragButton(code.to_string()));
+                if let Some(action) = response.dnd_release_payload::<DragAction>() {
+                    dropped = Some((code.to_string(), action.0.clone()));
+                }
+            }
             let is_pressed = self.hotspot_pressed(hotspot, live);
             let hovered = response.hovered() || hover_code.as_deref() == hotspot.code;
             let (shape_fill, shape_stroke) = match (is_pressed, selected, hovered) {
@@ -480,6 +489,7 @@ impl StudioApp {
         MapBody {
             rect: box_rect,
             clicked,
+            dropped,
         }
     }
 

@@ -8,12 +8,17 @@ use crate::model::{
     defaults, get_path, remove_map_key, set_json_path, set_map_value, template_model,
 };
 use crate::widgets::{
-    ActionColumn, Callout, CellMark, CrossCell, CrossGroup, NumericSpec, PickerChoice, Unit,
-    action_columns, callout_row, chip_button, cross_group, numeric_slider, segmented_tabs,
+    Callout, CellMark, CrossCell, CrossGroup, DragAction, NumericSpec, PickerChoice, Unit,
+    callout_row, chip_button, cross_group, numeric_slider, segmented_tabs,
 };
 use crate::{
     ACCENT, BORDER, OK, StudioApp, TEXT, TEXT_DIM, TEXT_MUTED, WARN, card_frame, i18n, tt,
 };
+
+mod dock;
+#[cfg(test)]
+use dock::keyboard_rows;
+use dock::{DockPick, dock_picker};
 use eframe::egui;
 use egui::{Align, ComboBox, Layout, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
 use niri_xmb::config::{TRIGGER_THRESHOLD_MAX, gamepad_hold_input, slider_typical};
@@ -193,11 +198,11 @@ const PADDLES: [&str; 4] = [
 
 /// The dock below the drawing keeps this height whether or not a control is
 /// selected, so selecting or closing a button never moves the page.
-pub(crate) const DOCK_HEIGHT: f32 = 268.0;
-/// Height available to the action groups inside the dock. The remaining
-/// space holds the header, the search row, one error line, and the inspector,
-/// so the dock never needs to grow.
-const DOCK_ACTIONS_HEIGHT: f32 = 144.0;
+pub(crate) const DOCK_HEIGHT: f32 = 404.0;
+/// Height of the visual mouse/keyboard row inside the dock. The desktop
+/// groups, one error line, and the inspector fill the rest, so the dock
+/// never needs to grow.
+const DOCK_VISUAL_HEIGHT: f32 = 148.0;
 
 /// The situation the callouts and picker show.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1446,13 +1451,17 @@ impl StudioApp {
             let note = if toggle == "not set" {
                 i18n::label_for_key(
                     "ui.buttons.game_mode_off",
-                    "Game mode: controller input goes to games",
+                    "No mode switch set: the pad always uses these Desktop bindings.",
                 )
                 .to_string()
             } else {
                 format!(
-                    "{} {toggle} works",
-                    i18n::label_for_key("ui.buttons.game_mode_only", "Game mode: only")
+                    "{}: in Game mode the pad controls the game and these bindings are off; press it again for Desktop mode.",
+                    i18n::label_for_key(
+                        "ui.buttons.game_mode_only",
+                        "Press {toggle} together to switch mode",
+                    )
+                    .replace("{toggle}", &toggle)
                 )
             };
             ui.label(RichText::new(note).size(10.0).color(TEXT_DIM));
@@ -1722,6 +1731,7 @@ impl StudioApp {
         let response = callout_row(
             ui,
             &Callout {
+                code: &view.code,
                 face: &view.face,
                 main: &view.main,
                 detail: &view.detail,
@@ -1742,6 +1752,19 @@ impl StudioApp {
 
     fn record_and_click(&mut self, ctx: &egui::Context, response: &egui::Response, code: &str) {
         record_callout_rect(ctx, code, response.rect);
+        if let Some(action) = response.dnd_release_payload::<DragAction>() {
+            // An action dropped on this callout is assigned to its button.
+            let action = action.0.clone();
+            let situation = self.buttons.situation.clone();
+            apply_picker_choice(
+                &mut self.model,
+                &situation,
+                code,
+                PickerChoice::Action(action),
+            );
+            select_code_for(self, code);
+            return;
+        }
         if response.clicked() {
             self.handle_code_click(code);
         }
@@ -1767,6 +1790,18 @@ impl StudioApp {
 
     fn handle_map_click(&mut self, ctx: &egui::Context, map: &crate::controller::map::MapBody) {
         record_callout_rect(ctx, "pad", map.rect);
+        if let Some((code, action)) = &map.dropped {
+            // An action dropped on the pad drawing is assigned there.
+            let situation = self.buttons.situation.clone();
+            apply_picker_choice(
+                &mut self.model,
+                &situation,
+                code,
+                PickerChoice::Action(action.clone()),
+            );
+            select_code_for(self, code);
+            return;
+        }
         if map.clicked.is_none() {
             return;
         }
@@ -1795,17 +1830,13 @@ impl StudioApp {
             CellMark::ArrowRight,
             CellMark::ArrowDown,
         ];
-        if let Some(index) = self.draw_cross(ui, "D-pad", &view, &marks) {
-            self.handle_code_click(DPAD[index]);
-        }
+        self.draw_cross(ui, "D-pad", &view, &marks, false, DPAD);
     }
 
     fn face_group(&mut self, ui: &mut Ui) {
         let view = face_view(self.template, &self.model, &self.buttons.situation);
         let marks = FACE.map(|code| face_mark(self.template, code));
-        if let Some(index) = self.draw_cross(ui, "Face buttons", &view, &marks) {
-            self.handle_code_click(FACE[index]);
-        }
+        self.draw_cross(ui, "Face buttons", &view, &marks, true, FACE);
     }
 
     fn draw_cross(
@@ -1814,9 +1845,12 @@ impl StudioApp {
         title: &str,
         view: &CrossView,
         marks: &[CellMark; 4],
-    ) -> Option<usize> {
+        mirrored: bool,
+        codes: [&'static str; 4],
+    ) {
         let selected = self.selected_code();
         let cells = std::array::from_fn(|index| CrossCell {
+            code: view.cells[index].code,
             mark: marks[index],
             action: &view.cells[index].action,
             tooltip: &view.cells[index].tooltip,
@@ -1824,19 +1858,31 @@ impl StudioApp {
             dimmed: view.cells[index].dimmed,
             selected: selected == Some(view.cells[index].code),
         });
-        let (response, cell_rects, clicked) = cross_group(
+        let outcome = cross_group(
             ui,
             &CrossGroup {
                 title,
                 summary: &view.summary,
                 cells,
+                mirrored,
             },
         );
-        record_callout_rect(ui.ctx(), title, response.rect);
-        for (index, rect) in cell_rects.iter().enumerate() {
+        record_callout_rect(ui.ctx(), title, outcome.response.rect);
+        for (index, rect) in outcome.cell_rects.iter().enumerate() {
             record_callout_rect(ui.ctx(), view.cells[index].code, *rect);
         }
-        clicked
+        if let Some((index, action)) = outcome.dropped {
+            let situation = self.buttons.situation.clone();
+            apply_picker_choice(
+                &mut self.model,
+                &situation,
+                codes[index],
+                PickerChoice::Action(action),
+            );
+            select_code_for(self, codes[index]);
+        } else if let Some(index) = outcome.clicked {
+            self.handle_code_click(codes[index]);
+        }
     }
 
     /// Share, PS/Home, and Options in one strip under the drawing. The strip
@@ -1848,7 +1894,8 @@ impl StudioApp {
         ui.columns(3, |columns| {
             for (index, code) in CENTRE_STRIP.iter().enumerate() {
                 let view = callout_view(self.template, &self.model, &situation, code);
-                let response = self.draw_callout(&mut columns[index], &view, false);
+                // Faces converge on the strip centre, nearest the drawing.
+                let response = self.draw_callout(&mut columns[index], &view, index == 2);
                 record_callout_rect(&ctx, code, response.rect);
                 if response.clicked() {
                     clicked = Some(*code);
@@ -1965,34 +2012,12 @@ impl StudioApp {
             }
         });
         ui.add_space(4.0);
-        let columns = dock_columns(situation);
         let needle = self.buttons.search.trim().to_lowercase();
-        let filtered = columns
-            .into_iter()
-            .map(|(title, items)| {
-                let items = items
-                    .into_iter()
-                    .filter(|(action, label)| {
-                        needle.is_empty()
-                            || action.to_lowercase().contains(&needle)
-                            || label.to_lowercase().contains(&needle)
-                    })
-                    .collect::<Vec<_>>();
-                (title, items)
-            })
-            .collect::<Vec<_>>();
-        let view = filtered
-            .iter()
-            .map(|(title, items)| ActionColumn { title, items })
-            .collect::<Vec<_>>();
-        let picked = action_columns(
-            ui,
-            &view,
-            current.as_deref().unwrap_or(""),
-            DOCK_ACTIONS_HEIGHT,
-        );
-        if let Some(action) = picked {
-            choice = Some(PickerChoice::Action(action));
+        let mut assign_to = None;
+        match dock_picker(ui, situation, current.as_deref().unwrap_or(""), &needle) {
+            Some(DockPick::Assign(action)) => choice = Some(PickerChoice::Action(action)),
+            Some(DockPick::AssignTo { code, action }) => assign_to = Some((code, action)),
+            None => {}
         }
         ui.add_space(4.0);
         let situation_path = situation.binding_path(code);
@@ -2001,7 +2026,17 @@ impl StudioApp {
             self.show_errors_for_prefix(ui, &format!("gamepad.navi.layers.{name}"));
         }
         self.dock_inspector(ui, code);
-        if let Some(choice) = choice {
+        if let Some((target, action)) = assign_to {
+            // A button dropped on an item is assigned that item's action in
+            // the situation the dock is showing; the dock stays open.
+            apply_picker_choice(
+                &mut self.model,
+                situation,
+                &target,
+                PickerChoice::Action(action),
+            );
+            select_code_for(self, &target);
+        } else if let Some(choice) = choice {
             apply_picker_choice(&mut self.model, situation, code, choice);
             select_code_for(self, code);
             self.buttons.close_dock();
