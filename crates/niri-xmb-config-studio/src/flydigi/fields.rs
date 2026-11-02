@@ -1,0 +1,295 @@
+//! Shared field rows for the FlyDigi page.
+//!
+//! Every numeric box goes through the studio's `numeric_slider` so it shows a
+//! unit and right-aligns its digits. Fields whose physical scale is not
+//! documented use the byte unit (`/255`) and say so once in their card; the
+//! editor never invents Hz, percent or a preset name.
+
+use crate::flydigi::labels::turbo_type_name;
+use crate::flydigi::t;
+use crate::widgets::{
+    NumericSpec, Unit, collapsible_frame, field_row_path, input_width, numeric_slider,
+};
+use crate::{BORDER, FIELD_BG, TEXT_DIM, TEXT_MUTED};
+use eframe::egui;
+use egui::{ComboBox, Painter, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
+use niri_xmb::flydigi::config::{JOY_TARGETS, KEY_NAMES, KeyTarget};
+
+/// A stored byte with no documented physical unit.
+pub(crate) const BYTE_SPEC: NumericSpec<u64> =
+    NumericSpec::new(0, 255, 0.0..=255.0, 1.0, Unit::Raw);
+
+/// Turbo burst stores a byte; zero disables it.
+pub(crate) const RATE_SPEC: NumericSpec<u64> = NumericSpec::new(1, 255, 1.0..=30.0, 1.0, Unit::Raw);
+
+/// Macro delay. The profile stores 10 ms units, so the editor steps by 10.
+pub(crate) const MS_SPEC: NumericSpec<u64> =
+    NumericSpec::new(0, u16::MAX as u64, 0.0..=1000.0, 10.0, Unit::Ms);
+
+/// RGB and brightness bytes; the slider spans the Space Station editor's
+/// common 0-100 range while the box still accepts the full byte.
+pub(crate) const LEVEL_SPEC: NumericSpec<u64> =
+    NumericSpec::new(0, 255, 0.0..=100.0, 1.0, Unit::Raw);
+
+pub(crate) fn byte_row(ui: &mut Ui, label: &str, value: &mut u8) -> bool {
+    byte_row_spec(ui, label, value, BYTE_SPEC)
+}
+
+pub(crate) fn byte_row_spec(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut u8,
+    spec: NumericSpec<u64>,
+) -> bool {
+    let mut wide = u64::from(*value);
+    let changed = field_row_path(ui, None, label, |ui| numeric_slider(ui, &mut wide, spec));
+    if changed {
+        *value = wide.min(u64::from(u8::MAX)) as u8;
+    }
+    changed
+}
+
+pub(crate) fn ms_row(ui: &mut Ui, label: &str, value: &mut u16) -> bool {
+    let mut wide = u64::from(*value);
+    let changed = field_row_path(ui, None, label, |ui| numeric_slider(ui, &mut wide, MS_SPEC));
+    if changed {
+        *value = wide.min(u64::from(u16::MAX)) as u16;
+    }
+    changed
+}
+
+pub(crate) fn switch_row(ui: &mut Ui, label: &str, value: &mut bool) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(label).size(11.0).color(TEXT_MUTED));
+        changed = ui.checkbox(value, "").changed();
+    });
+    changed
+}
+
+/// Physical-key picker used by motion and macro fields.
+pub(crate) fn key_combo(ui: &mut Ui, id: impl std::hash::Hash, value: &mut u8) -> bool {
+    let mut changed = false;
+    let current = crate::flydigi::labels::key_name(*value);
+    ComboBox::from_id_salt(id)
+        .width(input_width(ui).clamp(80.0, 170.0))
+        .selected_text(current)
+        .show_ui(ui, |ui| {
+            for (index, name) in KEY_NAMES.iter().enumerate() {
+                let option = index as u8;
+                if ui.selectable_label(*value == option, *name).clicked() && *value != option {
+                    *value = option;
+                    changed = true;
+                }
+            }
+        });
+    changed
+}
+
+pub(crate) fn key_combo_row(
+    ui: &mut Ui,
+    id: impl std::hash::Hash,
+    label: &str,
+    value: &mut u8,
+) -> bool {
+    field_row_path(ui, None, label, |ui| key_combo(ui, id, value))
+}
+
+/// Mapping target picker. Options are grouped by target kind and use readable
+/// names; an unknown stored id stays selectable so opening the menu cannot
+/// silently replace it.
+pub(crate) fn target_combo(ui: &mut Ui, index: usize, target: &mut KeyTarget) -> bool {
+    let mut changed = false;
+    let current = *target;
+    ComboBox::from_id_salt(("flydigi-target", index))
+        .width(132.0)
+        .selected_text(crate::flydigi::labels::target_label(current))
+        .show_ui(ui, |ui| {
+            ui.label(
+                RichText::new(t("ui.flydigi.group_mapping", "Mapping"))
+                    .size(9.5)
+                    .color(TEXT_DIM),
+            );
+            for option in [KeyTarget::Identity, KeyTarget::KeyboardMouse] {
+                if ui
+                    .selectable_label(
+                        current == option,
+                        crate::flydigi::labels::target_label(option),
+                    )
+                    .clicked()
+                    && current != option
+                {
+                    *target = option;
+                    changed = true;
+                }
+            }
+            if let KeyTarget::Unknown(id) = current {
+                let option = KeyTarget::Unknown(id);
+                if ui.selectable_label(true, option.label()).clicked() {
+                    // Already selected; keep the stored id available.
+                }
+            }
+            ui.separator();
+            ui.label(
+                RichText::new(t("ui.flydigi.group_buttons", "Buttons"))
+                    .size(9.5)
+                    .color(TEXT_DIM),
+            );
+            for (id, name) in KEY_NAMES.iter().enumerate() {
+                let option = KeyTarget::Button(id as u8);
+                if ui.selectable_label(*target == option, *name).clicked() && *target != option {
+                    *target = option;
+                    changed = true;
+                }
+            }
+            ui.separator();
+            ui.label(
+                RichText::new(t("ui.flydigi.group_joystick", "Joystick targets"))
+                    .size(9.5)
+                    .color(TEXT_DIM),
+            );
+            for (id, name) in JOY_TARGETS {
+                let option = KeyTarget::Joy(id);
+                if ui
+                    .selectable_label(*target == option, format!("Joystick {name}"))
+                    .clicked()
+                    && *target != option
+                {
+                    *target = option;
+                    changed = true;
+                }
+            }
+        });
+    changed
+}
+
+/// Turbo type picker: type 1 is named after the tool that writes it, every
+/// other stored value is shown as a numbered type.
+pub(crate) fn turbo_type_combo(ui: &mut Ui, index: usize, value: &mut u8) -> bool {
+    let mut changed = false;
+    let current = *value;
+    ComboBox::from_id_salt(("flydigi-turbo-type", index))
+        .width(178.0)
+        .selected_text(turbo_type_name(current))
+        .show_ui(ui, |ui| {
+            for option in [1_u8, 0, 2] {
+                if ui
+                    .selectable_label(current == option, turbo_type_name(option))
+                    .clicked()
+                    && current != option
+                {
+                    *value = option;
+                    changed = true;
+                }
+            }
+            if !matches!(current, 0..=2) {
+                ui.label(
+                    RichText::new(format!(
+                        "{}: {}",
+                        t("ui.flydigi.stored_value", "Stored"),
+                        turbo_type_name(current)
+                    ))
+                    .size(9.5)
+                    .color(TEXT_DIM),
+                );
+            }
+        });
+    changed
+}
+
+/// Nested "Advanced" block for stored bytes and firmware values whose meaning
+/// is not documented. It uses the shared painted chevron like every card.
+pub(crate) fn advanced<R: Default>(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let frame = egui::Frame::new()
+        .fill(FIELD_BG)
+        .stroke(Stroke::new(1.0_f32, BORDER))
+        .corner_radius(6.0)
+        .inner_margin(egui::Margin::same(8));
+    crate::widgets::collapse_unless_set(ui, id);
+    collapsible_frame(ui, frame, id, t("ui.flydigi.advanced", "Advanced"), add)
+}
+
+pub(crate) fn raw_note(ui: &mut Ui) {
+    ui.label(
+        RichText::new(t(
+            "ui.flydigi.raw_note",
+            "Stored firmware bytes; their physical scale is not documented.",
+        ))
+        .size(10.0)
+        .color(TEXT_DIM),
+    );
+}
+
+/// Response curve painted from its stored samples. The horizontal axis is the
+/// sample index, the vertical axis the stored 0-255 output.
+pub(crate) fn curve_preview(ui: &mut Ui, points: &[u8]) {
+    let width = ui.available_width().min(330.0);
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 96.0), Sense::hover());
+    response.on_hover_text(t(
+        "ui.flydigi.response_hover",
+        "Stored response samples, left to right, from 0 to 255 output.",
+    ));
+    let painter = ui.painter_at(rect);
+    painter.rect(
+        rect,
+        5.0,
+        FIELD_BG,
+        Stroke::new(1.0_f32, BORDER),
+        StrokeKind::Inside,
+    );
+    let plot = rect.shrink2(Vec2::new(10.0, 9.0));
+    for step in 1..4 {
+        let x = plot.left() + plot.width() * step as f32 / 4.0;
+        let y = plot.top() + plot.height() * step as f32 / 4.0;
+        let stroke = Stroke::new(1.0_f32, BORDER);
+        painter.line_segment(
+            [Pos2::new(x, plot.top()), Pos2::new(x, plot.bottom())],
+            stroke,
+        );
+        painter.line_segment(
+            [Pos2::new(plot.left(), y), Pos2::new(plot.right(), y)],
+            stroke,
+        );
+    }
+    painter.line_segment(
+        [plot.left_bottom(), plot.right_top()],
+        Stroke::new(1.0_f32, TEXT_DIM),
+    );
+    paint_curve(&painter, plot, points);
+    painter.text(
+        plot.left_bottom() + Vec2::new(3.0, -2.0),
+        egui::Align2::LEFT_BOTTOM,
+        "0",
+        egui::FontId::proportional(9.0),
+        TEXT_DIM,
+    );
+    painter.text(
+        plot.right_top() + Vec2::new(-3.0, 2.0),
+        egui::Align2::RIGHT_TOP,
+        "255",
+        egui::FontId::proportional(9.0),
+        TEXT_DIM,
+    );
+}
+
+fn paint_curve(painter: &Painter, plot: Rect, points: &[u8]) {
+    if points.len() < 2 {
+        return;
+    }
+    let mapped = points
+        .iter()
+        .enumerate()
+        .map(|(index, value)| {
+            let x = plot.left() + plot.width() * index as f32 / (points.len() - 1) as f32;
+            let y = plot.bottom() - plot.height() * f32::from(*value) / 255.0;
+            Pos2::new(x, y)
+        })
+        .collect::<Vec<_>>();
+    painter.add(egui::Shape::line(
+        mapped.clone(),
+        Stroke::new(1.8_f32, crate::ACCENT),
+    ));
+    for point in mapped {
+        painter.circle_filled(point, 2.2, crate::ACCENT);
+    }
+}

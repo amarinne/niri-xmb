@@ -1204,6 +1204,826 @@ pub static CATALOG: &[Entry] = &[
         "Snappy",
         "Trigger preset: stays gentle briefly, then rises fast to near-full output."
     ),
+    // -- FlyDigi page -------------------------------------------------------
+    e!(
+        "ui.flydigi.title",
+        "FlyDigi Vader 4",
+        "The controller stores four profiles; this page edits them over USB."
+    ),
+    e!(
+        "ui.flydigi.hint",
+        "On-device profiles, mapping, curves, macros and lighting",
+        "Every edit stays in the studio until an explicit write is confirmed."
+    ),
+    e!(
+        "ui.flydigi.connect_type",
+        "Connect type",
+        "Firmware connection-type byte shown only when it is nonzero."
+    ),
+    e!(
+        "ui.flydigi.connected",
+        "Connected",
+        "The controller answered its identity request over USB."
+    ),
+    e!(
+        "ui.flydigi.not_connected",
+        "Not connected",
+        "No FlyDigi Vader 4 answered on the vendor USB interface."
+    ),
+    e!(
+        "ui.flydigi.no_controller",
+        "Connect the controller in XInput mode with a USB cable or its receiver.",
+        "The vendor interface appears in XInput mode; close games or Steam Input that hold it."
+    ),
+    e!(
+        "ui.flydigi.retry",
+        "Retry",
+        "Read the controller identity and the selected slot again."
+    ),
+    e!(
+        "ui.flydigi.refresh",
+        "Refresh",
+        "Read the controller identity and the four stored slot names."
+    ),
+    e!(
+        "ui.flydigi.refresh_hover",
+        "Reads the identity, firmware, battery and every slot name.",
+        "Reads only; the controller configuration is not changed."
+    ),
+    e!(
+        "ui.flydigi.read_slot",
+        "Read slot",
+        "Read the selected slot's profile and lighting from the controller."
+    ),
+    e!(
+        "ui.flydigi.read_slot_hover",
+        "Loads the selected slot and replaces the edits in this page.",
+        "Unsaved edits are discarded; save or revert them first."
+    ),
+    e!(
+        "ui.flydigi.save_slot",
+        "Save slot",
+        "Ask to write this profile back to the selected controller slot."
+    ),
+    e!(
+        "ui.flydigi.save_hover",
+        "Opens an inline confirmation row; nothing is sent until Confirm.",
+        "The previous profile and lighting are backed up and read back first."
+    ),
+    e!(
+        "ui.flydigi.save_disabled",
+        "Save needs loaded, changed, valid edits and no running transfer.",
+        "Make an edit or read a slot first, then confirm the write."
+    ),
+    e!(
+        "ui.flydigi.discard",
+        "Discard edits",
+        "Read the selected slot again and drop the edits in this page."
+    ),
+    e!(
+        "ui.flydigi.discard_hover",
+        "Reads the slot again; the stored controller profile is not written.",
+        "This is a read, so it never changes the controller."
+    ),
+    e!(
+        "ui.flydigi.hot_save",
+        "Hot save: config only",
+        "Hot save writes config.toml automatically and never writes the controller."
+    ),
+    e!(
+        "ui.flydigi.hot_save_hover",
+        "Hot save applies to config.toml only; controller writes need Confirm.",
+        "No hot save path reaches the USB worker."
+    ),
+    e!(
+        "ui.flydigi.firmware",
+        "Firmware",
+        "Firmware version reported by the controller's identity reply."
+    ),
+    e!(
+        "ui.flydigi.active_slot",
+        "Active slot",
+        "Profile slot the controller has selected; the studio does not change it."
+    ),
+    e!(
+        "ui.flydigi.active_slot_hover",
+        "The controller's own selected profile, shown as a one-based slot.",
+        "Writing another slot does not switch the controller to it."
+    ),
+    e!(
+        "ui.flydigi.battery",
+        "Battery",
+        "Battery percentage reported by the controller's identity reply."
+    ),
+    e!(
+        "ui.flydigi.mac",
+        "MAC",
+        "Four-byte controller identifier reported by the identity reply."
+    ),
+    e!(
+        "ui.flydigi.connect_hover",
+        "Firmware connection-type byte; its wired/receiver mapping is not documented.",
+        "The byte is shown only when it is nonzero."
+    ),
+    e!(
+        "ui.flydigi.read_to_load",
+        "Read a slot to load its profile.",
+        "Use Read slot or click a slot tab to fetch it from the controller."
+    ),
+    e!(
+        "ui.flydigi.unsaved",
+        "Unsaved edits",
+        "The page differs from the slot's stored profile or lighting."
+    ),
+    e!(
+        "ui.flydigi.stored",
+        "Matches the controller's stored profile",
+        "No profile or lighting field differs from the loaded slot."
+    ),
+    e!(
+        "ui.flydigi.stored_value",
+        "Stored",
+        "Prefix for the stored value shown in a tooltip or menu."
+    ),
+    e!(
+        "ui.flydigi.group_buttons",
+        "Buttons",
+        "Group heading in the mapping target picker for controller buttons."
+    ),
+    e!(
+        "ui.flydigi.group_centre",
+        "Centre buttons",
+        "Mapping group for the centre button cluster."
+    ),
+    e!(
+        "ui.flydigi.group_dpad",
+        "D-pad",
+        "Mapping group for the four directional pad buttons."
+    ),
+    e!(
+        "ui.flydigi.group_extra",
+        "Extra buttons",
+        "Mapping group for the remaining extra buttons."
+    ),
+    e!(
+        "ui.flydigi.group_face",
+        "Face buttons",
+        "Mapping group for the A B X Y face buttons."
+    ),
+    e!(
+        "ui.flydigi.group_joystick",
+        "Joystick targets",
+        "Group heading in the target picker for virtual joystick directions."
+    ),
+    e!(
+        "ui.flydigi.group_mapping",
+        "Mapping",
+        "Group heading in the target picker for identity and keyboard mouse."
+    ),
+    e!(
+        "ui.flydigi.group_paddles",
+        "Paddles M1-M4",
+        "Mapping group for the four rear paddle buttons."
+    ),
+    e!(
+        "ui.flydigi.group_shoulders",
+        "Shoulders and triggers",
+        "Mapping group for the shoulder buttons and analog triggers."
+    ),
+    e!(
+        "ui.flydigi.group_sticks",
+        "Sticks",
+        "Mapping group for the two stick-click buttons."
+    ),
+    e!(
+        "ui.flydigi.unnamed",
+        "unnamed",
+        "Fallback name for a slot whose stored name cannot be drawn."
+    ),
+    e!(
+        "ui.flydigi.version",
+        "Version",
+        "Profile format version stored in the slot."
+    ),
+    e!(
+        "ui.flydigi.mapped",
+        "keys mapped",
+        "Keys whose target is not the identity mapping."
+    ),
+    e!(
+        "ui.flydigi.slot_switch_blocked",
+        "Save or discard the current slot's edits before switching slots.",
+        "A different slot would replace the current unsaved edits."
+    ),
+    e!(
+        "ui.flydigi.write_title",
+        "Write slot",
+        "Inline confirmation before a controller write."
+    ),
+    e!(
+        "ui.flydigi.write_backup",
+        "A backup of the current profile and lighting is stored first, then both are read back.",
+        "A failed readback restores the previous bytes on the controller."
+    ),
+    e!(
+        "ui.flydigi.change",
+        "key change",
+        "One physical key differs from the slot's stored mapping."
+    ),
+    e!(
+        "ui.flydigi.changes",
+        "key changes",
+        "Physical keys that differ from the slot's stored mapping."
+    ),
+    e!(
+        "ui.flydigi.confirm_write",
+        "Confirm write",
+        "Write the profile and lighting to the selected controller slot."
+    ),
+    e!(
+        "ui.flydigi.cancel",
+        "Cancel",
+        "Close the confirmation row without writing anything."
+    ),
+    e!(
+        "ui.flydigi.changes_from_stored",
+        "changes from the slot's stored profile",
+        "Count of keys whose target or turbo differs from the loaded slot."
+    ),
+    e!(
+        "ui.flydigi.change_from_stored",
+        "change from the slot's stored profile",
+        "One key differs from the loaded slot."
+    ),
+    e!(
+        "ui.flydigi.matches",
+        "Matches the slot's stored profile",
+        "No key differs from the loaded slot."
+    ),
+    e!(
+        "ui.flydigi.chip_hover",
+        "Click to show or hide keys that still use their stored identity mapping.",
+        "Identity keys are unchanged and keep their original button."
+    ),
+    e!(
+        "ui.flydigi.revert",
+        "Revert",
+        "Restore this key's stored target, turbo rate and turbo type."
+    ),
+    e!(
+        "ui.flydigi.revert_all",
+        "Revert all",
+        "Restore every key to the loaded slot's stored mapping."
+    ),
+    e!(
+        "ui.flydigi.unchanged",
+        "Unchanged",
+        "Keys that still use the identity mapping."
+    ),
+    e!(
+        "ui.flydigi.show_unchanged",
+        "Show unchanged keys",
+        "Also show the identity keys in each mapping group."
+    ),
+    e!(
+        "ui.flydigi.hide_unchanged",
+        "Hide unchanged keys",
+        "Hide identity rows and keep only mapped or changed keys visible."
+    ),
+    e!(
+        "ui.flydigi.turbo",
+        "Turbo",
+        "Enable or disable the burst repeat for this key."
+    ),
+    e!(
+        "ui.flydigi.turbo_rate",
+        "Turbo rate",
+        "Stored burst value from 1 to 255; zero turns turbo off."
+    ),
+    e!(
+        "ui.flydigi.turbo_rate_hover",
+        "Stored burst value, 1-255. Zero turns turbo off; the firmware rate scale is not documented.",
+        "The box accepts any byte; the bar spans the common 1-30 range."
+    ),
+    e!(
+        "ui.flydigi.turbo_type",
+        "Turbo type",
+        "Stored turbo mode byte; type 1 is the value Space Station writes."
+    ),
+    e!(
+        "ui.flydigi.stored_byte",
+        "Stored byte",
+        "A legacy profile byte with no documented physical meaning."
+    ),
+    e!(
+        "ui.flydigi.no_stored",
+        "No stored value",
+        "The slot has not been loaded, so there is no value to restore."
+    ),
+    e!(
+        "ui.flydigi.advanced",
+        "Advanced",
+        "Stored bytes and firmware values that are not part of normal editing."
+    ),
+    e!(
+        "ui.flydigi.raw_note",
+        "Stored firmware bytes; their physical scale is not documented.",
+        "These values are kept so a round trip preserves what the controller sent."
+    ),
+    e!(
+        "ui.flydigi.response_hover",
+        "Stored response samples, left to right, from 0 to 255 output.",
+        "The diagonal line is the linear reference."
+    ),
+    e!(
+        "ui.flydigi.section.profile",
+        "Slot profile",
+        "Stored name, format version and legacy wheel bytes for the slot."
+    ),
+    e!(
+        "ui.flydigi.profile_name",
+        "Name",
+        "Profile name stored as UTF-16 on the controller."
+    ),
+    e!(
+        "ui.flydigi.name_hover",
+        "Stored as UTF-16; the controller accepts at most 10 units.",
+        "Longer names are rejected before anything is written."
+    ),
+    e!(
+        "ui.flydigi.name_warning",
+        "The stored name has characters the studio cannot draw.",
+        "The slot tab shows a printable fallback instead of raw bytes."
+    ),
+    e!(
+        "ui.flydigi.use_printable",
+        "Use printable name",
+        "Replace the name with its printable ASCII characters."
+    ),
+    e!(
+        "ui.flydigi.clear_name",
+        "Clear name",
+        "Store an empty name, which the slot tab shows as unnamed."
+    ),
+    e!(
+        "ui.flydigi.wheel_type",
+        "Wheel (lunpan) type",
+        "Legacy wheel type byte stored in the profile."
+    ),
+    e!(
+        "ui.flydigi.wheel_reverse",
+        "Wheel (lunpan) reverse",
+        "Legacy wheel direction byte stored in the profile."
+    ),
+    e!(
+        "ui.flydigi.section.mapping",
+        "Key mapping",
+        "One target and turbo setting per physical controller key."
+    ),
+    e!(
+        "ui.flydigi.section.sticks",
+        "Stick response",
+        "Nine sampled response points for each analog stick."
+    ),
+    e!(
+        "ui.flydigi.left_stick",
+        "Left stick",
+        "Response samples and stored curve bytes for the left stick."
+    ),
+    e!(
+        "ui.flydigi.right_stick",
+        "Right stick",
+        "Response samples and stored curve bytes for the right stick."
+    ),
+    e!(
+        "ui.flydigi.left",
+        "Left",
+        "The left-hand item of this pair."
+    ),
+    e!(
+        "ui.flydigi.right",
+        "Right",
+        "The right-hand item of this pair."
+    ),
+    e!(
+        "ui.flydigi.point",
+        "Point",
+        "One sampled output value of the response curve."
+    ),
+    e!(
+        "ui.flydigi.curve_type",
+        "Curve type",
+        "Stored legacy curve-type byte."
+    ),
+    e!("ui.flydigi.curve_zero", "Zero", "Stored curve zero byte."),
+    e!(
+        "ui.flydigi.curve_p0x",
+        "Point 0 X",
+        "First legacy curve control point, horizontal byte."
+    ),
+    e!(
+        "ui.flydigi.curve_p0y",
+        "Point 0 Y",
+        "First legacy curve control point, vertical byte."
+    ),
+    e!(
+        "ui.flydigi.curve_p1x",
+        "Point 1 X",
+        "Second legacy curve control point, horizontal byte."
+    ),
+    e!(
+        "ui.flydigi.curve_p1y",
+        "Point 1 Y",
+        "Second legacy curve control point, vertical byte."
+    ),
+    e!("ui.flydigi.curve_end", "End", "Stored curve end byte."),
+    e!(
+        "ui.flydigi.round_type",
+        "Round type",
+        "Stored stick-shape byte from the Vader 4 extension."
+    ),
+    e!(
+        "ui.flydigi.edge",
+        "Edge",
+        "Stored stick-edge byte from the Vader 4 extension."
+    ),
+    e!(
+        "ui.flydigi.section.triggers",
+        "Trigger response",
+        "Five sampled response points and stored trigger bytes."
+    ),
+    e!(
+        "ui.flydigi.response_raw",
+        "Response bytes",
+        "Legacy trigger curve bytes kept for a lossless round trip."
+    ),
+    e!(
+        "ui.flydigi.auto_trigger",
+        "Auto trigger",
+        "Stored automatic-trigger bytes for this trigger."
+    ),
+    e!(
+        "ui.flydigi.auto_mode",
+        "Mode",
+        "Stored auto-trigger mode byte."
+    ),
+    e!(
+        "ui.flydigi.auto_vibration",
+        "Vibration type",
+        "Stored auto-trigger vibration-type byte."
+    ),
+    e!(
+        "ui.flydigi.auto_filter",
+        "Minimum filter",
+        "Stored auto-trigger minimum-filter byte."
+    ),
+    e!(
+        "ui.flydigi.auto_border",
+        "Mixed border",
+        "Stored auto-trigger mixed-border byte."
+    ),
+    e!(
+        "ui.flydigi.motor_type",
+        "Motor type",
+        "Stored vibration-motor type byte."
+    ),
+    e!(
+        "ui.flydigi.motor_min",
+        "Minimum",
+        "Stored minimum motor level byte."
+    ),
+    e!(
+        "ui.flydigi.motor_max",
+        "Maximum",
+        "Stored maximum motor level byte."
+    ),
+    e!(
+        "ui.flydigi.motor_filter",
+        "Filter",
+        "Stored motor filter byte."
+    ),
+    e!(
+        "ui.flydigi.motor_vibr",
+        "Vibration limit",
+        "Stored motor vibration limit byte."
+    ),
+    e!(
+        "ui.flydigi.motor_scale",
+        "Scale",
+        "Stored motor scale byte."
+    ),
+    e!(
+        "ui.flydigi.motor_time",
+        "Time limit",
+        "Stored motor time-limit byte."
+    ),
+    e!(
+        "ui.flydigi.motor_line",
+        "Line motor",
+        "Stored line-motor bytes for this trigger."
+    ),
+    e!(
+        "ui.flydigi.motor_micro",
+        "Micro motor",
+        "Stored micro-motor bytes for this trigger."
+    ),
+    e!(
+        "ui.flydigi.motor_line_short",
+        "Line",
+        "Line-motor levels for this trigger."
+    ),
+    e!(
+        "ui.flydigi.motor_micro_short",
+        "Micro",
+        "Micro-motor levels for this trigger."
+    ),
+    e!(
+        "ui.flydigi.section.motion",
+        "Motion (gyro)",
+        "Motion sensitivity, activation keys and stored response bytes."
+    ),
+    e!(
+        "ui.flydigi.sensitivity",
+        "Sensitivity",
+        "Motion response levels for each axis."
+    ),
+    e!(
+        "ui.flydigi.sensitivity_x",
+        "Horizontal",
+        "Stored horizontal motion-sensitivity byte."
+    ),
+    e!(
+        "ui.flydigi.sensitivity_y",
+        "Vertical",
+        "Stored vertical motion-sensitivity byte."
+    ),
+    e!(
+        "ui.flydigi.motion_zero",
+        "Zero",
+        "Stored motion dead-zone byte."
+    ),
+    e!(
+        "ui.flydigi.motion_buttons",
+        "Activation",
+        "Physical keys that open or extend motion output."
+    ),
+    e!(
+        "ui.flydigi.open_key",
+        "Open key",
+        "Physical key that enables motion output."
+    ),
+    e!(
+        "ui.flydigi.ext_key",
+        "Extra key",
+        "Stored extra motion key id."
+    ),
+    e!(
+        "ui.flydigi.map_type",
+        "Map type",
+        "Stored motion map-type byte."
+    ),
+    e!(
+        "ui.flydigi.open_method",
+        "Open method",
+        "Stored motion open-method byte."
+    ),
+    e!("ui.flydigi.motion_mode", "Mode", "Stored motion mode byte."),
+    e!(
+        "ui.flydigi.motion_curve",
+        "Response curve",
+        "Stored six-byte motion response curve."
+    ),
+    e!(
+        "ui.flydigi.section.vibration",
+        "Vibration",
+        "Body and trigger vibration motors."
+    ),
+    e!(
+        "ui.flydigi.motors_enabled",
+        "Body motors enabled",
+        "Switch for both body vibration motors."
+    ),
+    e!(
+        "ui.flydigi.trigger_motors_enabled",
+        "Trigger motors enabled",
+        "Switch for both trigger vibration motors."
+    ),
+    e!(
+        "ui.flydigi.left_motor",
+        "Left motor",
+        "Level bytes for the left body motor."
+    ),
+    e!(
+        "ui.flydigi.right_motor",
+        "Right motor",
+        "Level bytes for the right body motor."
+    ),
+    e!(
+        "ui.flydigi.left_trigger_motor",
+        "Left trigger motors",
+        "Line and micro motor bytes for the left trigger."
+    ),
+    e!(
+        "ui.flydigi.right_trigger_motor",
+        "Right trigger motors",
+        "Line and micro motor bytes for the right trigger."
+    ),
+    e!(
+        "ui.flydigi.section.macros",
+        "Macros",
+        "Recorded button sequences stored with the profile."
+    ),
+    e!(
+        "ui.flydigi.macro",
+        "Macro",
+        "One recorded macro assigned to a physical button."
+    ),
+    e!(
+        "ui.flydigi.macro_button",
+        "Button",
+        "Physical button that starts this macro."
+    ),
+    e!(
+        "ui.flydigi.macro_trigger",
+        "Trigger mode",
+        "Stored macro trigger-mode byte."
+    ),
+    e!(
+        "ui.flydigi.macro_step",
+        "Step",
+        "One press or release inside the macro."
+    ),
+    e!(
+        "ui.flydigi.macro_time",
+        "Delay",
+        "Delay before this step, stored in 10 ms units."
+    ),
+    e!(
+        "ui.flydigi.macro_key",
+        "Key",
+        "Target key this macro step presses or releases."
+    ),
+    e!(
+        "ui.flydigi.macro_state",
+        "State",
+        "Whether the step presses or releases the key."
+    ),
+    e!(
+        "ui.flydigi.press",
+        "Press",
+        "Key goes down when this macro step runs."
+    ),
+    e!(
+        "ui.flydigi.release",
+        "Release",
+        "Key comes up when this macro step runs."
+    ),
+    e!(
+        "ui.flydigi.add_step",
+        "Add step",
+        "Append a 50 ms press of A; the change is checked before it applies."
+    ),
+    e!(
+        "ui.flydigi.add_macro",
+        "Add macro",
+        "Add a macro seeded with one valid step."
+    ),
+    e!(
+        "ui.flydigi.remove_macro",
+        "Remove macro",
+        "Remove this macro from the profile."
+    ),
+    e!(
+        "ui.flydigi.remove_step",
+        "Remove",
+        "Remove this step from the macro."
+    ),
+    e!(
+        "ui.flydigi.no_steps",
+        "No steps yet.",
+        "A macro with no steps does nothing."
+    ),
+    e!(
+        "ui.flydigi.no_macros",
+        "No macros on this profile.",
+        "Add a macro to record a button sequence."
+    ),
+    e!(
+        "ui.flydigi.macro_limit",
+        "A profile can hold at most 5 macros.",
+        "The limit comes from the profile's 540-byte macro area."
+    ),
+    e!(
+        "ui.flydigi.section.lighting",
+        "Advanced lighting",
+        "Per-slot LED levels and 160 RGB units."
+    ),
+    e!(
+        "ui.flydigi.lighting_separate",
+        "Lighting is stored separately for this profile slot.",
+        "It is read and written with its own command and backup."
+    ),
+    e!(
+        "ui.flydigi.lighting_missing",
+        "The lighting blob could not be read; saving writes the profile only.",
+        "Read the slot again to retry the lighting read."
+    ),
+    e!(
+        "ui.flydigi.led_type",
+        "Blob type",
+        "Stored lighting blob type byte."
+    ),
+    e!("ui.flydigi.led_mode", "Mode", "Stored lighting mode byte."),
+    e!(
+        "ui.flydigi.brightness",
+        "Brightness",
+        "Stored lighting brightness byte."
+    ),
+    e!(
+        "ui.flydigi.loop_start",
+        "Loop start",
+        "First unit in the lighting loop."
+    ),
+    e!(
+        "ui.flydigi.loop_end",
+        "Loop end",
+        "Last unit in the lighting loop."
+    ),
+    e!(
+        "ui.flydigi.loop_time",
+        "Loop time",
+        "Stored loop timing byte."
+    ),
+    e!(
+        "ui.flydigi.all_units",
+        "All units",
+        "One colour applied to all 160 RGB units."
+    ),
+    e!(
+        "ui.flydigi.all_units_hover",
+        "Picking a colour writes it to all 160 units.",
+        "Use the per-unit grid below to set one unit at a time."
+    ),
+    e!(
+        "ui.flydigi.per_unit",
+        "Per-unit colours",
+        "Sixteen groups of ten RGB units, in blob order."
+    ),
+    e!(
+        "ui.flydigi.rgb_count",
+        "RGB unit count",
+        "Stored count of active RGB units."
+    ),
+    e!(
+        "ui.flydigi.reserve",
+        "Reserved",
+        "Reserved lighting header bytes shown as hexadecimal."
+    ),
+    e!(
+        "ui.flydigi.section.backups",
+        "Backups",
+        "Where the controller's previous profiles are stored."
+    ),
+    e!(
+        "ui.flydigi.backup_note",
+        "Every write stores the previous profile and lighting first, then reads both back and restores them on a mismatch.",
+        "Backups are written by the daemon's FlyDigi writer, not by the studio."
+    ),
+    e!(
+        "ui.flydigi.backup_folder",
+        "Backup folder",
+        "Directory that holds one subfolder per controller write."
+    ),
+    e!(
+        "ui.flydigi.last_backup",
+        "Last backup",
+        "Path reported by the most recent verified write."
+    ),
+    e!(
+        "ui.flydigi.no_backup",
+        "No backup from this session yet.",
+        "A write confirmation reports the backup path after it succeeds."
+    ),
+    e!(
+        "ui.flydigi.show_folder",
+        "Show folder",
+        "Open the backup folder in the file manager."
+    ),
+    e!(
+        "ui.flydigi.reading",
+        "Reading slot",
+        "A slot read is running on the worker thread."
+    ),
+    e!(
+        "ui.flydigi.writing",
+        "Writing slot",
+        "A confirmed write is running on the worker thread."
+    ),
+    e!(
+        "ui.flydigi.refreshing",
+        "Refreshing",
+        "The controller identity and slot names are being read."
+    ),
 ];
 
 /// Replace dynamic path segments with `*`: numeric indices and layer names.
