@@ -582,53 +582,17 @@
       "description": "Add a built-in workspace bar.",
       "label": "Add bar"
     },
-    "ui.action.add_binding": {
-      "description": "Bind another standard button in this map. Only unbound buttons are offered.",
-      "label": "Add binding"
-    },
-    "ui.action.add_chord": {
-      "description": "Add a layer held by two inputs: Start plus another button, or one button plus a trigger.",
-      "label": "Add chord"
-    },
-    "ui.action.add_hold_axis": {
-      "description": "Add an analog axis (e.g. a trigger) that must be pulled past its threshold to hold this layer.",
-      "label": "Add hold axis"
-    },
-    "ui.action.add_layer": {
-      "description": "Add a hold-to-activate binding layer.",
-      "label": "Add layer"
-    },
     "ui.action.add_placement": {
       "description": "Add a per-output anchored popup position.",
       "label": "Add placement"
-    },
-    "ui.action.add_point": {
-      "description": "Add a response point to the trigger graph (at most five).",
-      "label": "+ Point"
-    },
-    "ui.action.cancel": {
-      "description": "Close without saving.",
-      "label": "Cancel"
     },
     "ui.action.changes": {
       "description": "Show what changed: each pending config key with its old and new value, plus buttons to open the TOML in your editor.",
       "label": "Changes"
     },
-    "ui.action.clear_points": {
-      "description": "Remove all custom response points and use the curve exponent again.",
-      "label": "Clear"
-    },
     "ui.action.convert_curve": {
       "description": "Turn the smooth Shape curve into three draggable points (at 25%, 50% and 75% pull) that keep its current shape, so you can bend it by hand. Clear goes back to the curve.",
       "label": "Edit as points"
-    },
-    "ui.action.delete": {
-      "description": "Delete this entry. The change is only written on Save.",
-      "label": "Delete"
-    },
-    "ui.action.delete_point": {
-      "description": "Remove this response point from the graph.",
-      "label": "Delete point"
     },
     "ui.action.dismiss": {
       "description": "Hide this error message. The error itself is not fixed by dismissing it.",
@@ -646,85 +610,13 @@
       "description": "Create a new valid theme file beside the config with seeded defaults and select it.",
       "label": "+ New theme"
     },
-    "ui.action.preview": {
-      "description": "Go to the Preview section with the live popup render.",
-      "label": "Preview"
-    },
-    "ui.action.remove": {
-      "description": "Remove this button from the list.",
-      "label": "Remove"
-    },
-    "ui.action.reset_bindings": {
-      "description": "Replace the popup, pointer mode, and layer bindings with the daemon's default template.",
-      "label": "Reset bindings to template"
-    },
     "ui.action.reset_consumer": {
       "description": "Restore this consumer's deadzone, curve, speed, invert, and trigger speed fields to their defaults, keeping the chosen source and the trigger speed switch.",
-      "label": "Reset"
-    },
-    "ui.action.reset_sim": {
-      "description": "Reset the simulated trigger pedals to rest.",
       "label": "Reset"
     },
     "ui.action.save_restart": {
       "description": "Validate and write the config file, then restart the daemon so it takes effect.",
       "label": "Save & Restart"
-    },
-    "ui.app.config": {
-      "description": "Short subtitle of the config studio window.",
-      "label": "Config"
-    },
-    "ui.app.config_studio": {
-      "description": "Name of this editor, shown in the navigation rail.",
-      "label": "Config studio"
-    },
-    "ui.app.name": {
-      "description": "Application name. Do not translate.",
-      "label": "niri-xmb"
-    },
-    "ui.bindings.chord": {
-      "description": "A chord layer holds more than one button or axis at the same time.",
-      "label": "Chord"
-    },
-    "ui.bindings.hint": {
-      "description": "Each card marks the selected button where that situation binds it.",
-      "label": "Select a control on the controller to highlight its rows in every card."
-    },
-    "ui.bindings.hold_layers": {
-      "description": "Layers that apply while their hold buttons or axes are held.",
-      "label": "Hold layers"
-    },
-    "ui.bindings.layer": {
-      "description": "Bindings in this layer, used instead of Navi base while the layer is held.",
-      "label": "Bindings"
-    },
-    "ui.bindings.layer_statement": {
-      "description": "The layer bindings replace the pointer mode bindings while the hold is active.",
-      "label": "Overrides pointer mode"
-    },
-    "ui.bindings.navi_base": {
-      "description": "Bindings used on the desktop in navi mode when no hold layer is active: pointer clicks, scroll, xmb.open, and niri.* actions.",
-      "label": "Navi base"
-    },
-    "ui.bindings.not_bound": {
-      "description": "The selected controller button has no binding in this situation.",
-      "label": "Not bound here"
-    },
-    "ui.bindings.pointer_mode": {
-      "description": "These bindings apply while the popup is closed and the pad drives the pointer.",
-      "label": "Pointer mode"
-    },
-    "ui.bindings.popup_open": {
-      "description": "These bindings apply while the XMB popup is open.",
-      "label": "Popup open"
-    },
-    "ui.bindings.used": {
-      "description": "Buttons bound in this situation. Click one to highlight it on the controller.",
-      "label": "Used"
-    },
-    "ui.bindings.while_holding": {
-      "description": "This layer applies while its hold buttons or axes are active.",
-      "label": "While holding"
     },
     "ui.buttons.game_mode_off": {
       "description": "The pad is in Game mode, so only the mode toggle reaches the desktop.",
@@ -766,30 +658,6 @@
       "description": "Popup input, closing, and drag-and-drop behavior.",
       "label": "Behavior"
     },
-    "ui.card.bindings": {
-      "description": "Button-to-action maps. XMB buttons apply while the popup is open; Navi base applies on the desktop.",
-      "label": "Bindings"
-    },
-    "ui.card.colors": {
-      "description": "Style colors as hex values. The square shows the parsed color.",
-      "label": "Colors"
-    },
-    "ui.card.controller_map": {
-      "description": "Click a control on the controller picture to edit its binding in the inspector.",
-      "label": "Controller map"
-    },
-    "ui.card.device": {
-      "description": "Which controllers are read and how game/navi mode works.",
-      "label": "Device"
-    },
-    "ui.card.layers": {
-      "description": "Extra binding maps active only while their hold buttons or axes are held, like a modifier key.",
-      "label": "Layers"
-    },
-    "ui.card.model": {
-      "description": "Counts from the edited config model.",
-      "label": "Model"
-    },
     "ui.card.panel": {
       "description": "Popup size, position, and which outputs it covers.",
       "label": "Panel"
@@ -806,10 +674,6 @@
       "description": "Stick-driven pointer motion and scrolling in navi mode.",
       "label": "Pointer"
     },
-    "ui.card.response": {
-      "description": "Trigger response graph: pull on the horizontal axis, shaped output on the vertical. Double-click to add a point, drag to move, right-click to delete.",
-      "label": "Response"
-    },
     "ui.card.scroll": {
       "description": "Stick or D-pad scrolling in navi mode, with its own deadzone, curve, speed, and trigger speed range.",
       "label": "Scroll Wheel"
@@ -821,14 +685,6 @@
     "ui.card.theme": {
       "description": "External theme file merged over the built-in style.",
       "label": "Theme"
-    },
-    "ui.card.trigger": {
-      "description": "Shared trigger shaping used by pointer and scroll speed modulation: which trigger decelerates or accelerates, presets, deadzone, curve, SOCD, and custom points.",
-      "label": "Acceleration"
-    },
-    "ui.dialog.confirm": {
-      "description": "Title of the save confirmation dialog.",
-      "label": "Confirm"
     },
     "ui.flydigi.active_slot": {
       "description": "Profile slot the controller has selected; the studio does not change it.",
@@ -1510,22 +1366,6 @@
       "description": "How popup navigation and dragging behave.",
       "label": "Input"
     },
-    "ui.heading.scroll": {
-      "description": "Settings for scrolling with an analog stick.",
-      "label": "Scroll"
-    },
-    "ui.heading.trigger": {
-      "description": "Shared LT/RT trigger shaping used by both pointer and scroll speed modulation.",
-      "label": "Trigger"
-    },
-    "ui.inspector.action": {
-      "description": "What the selected button does in this context. unbound removes the binding.",
-      "label": "Action"
-    },
-    "ui.inspector.context": {
-      "description": "Which binding map the Action below edits: base (desktop navi), xmb (popup open), or a named hold layer.",
-      "label": "Context"
-    },
     "ui.preset.precise": {
       "description": "Trigger preset: very gentle early response for fine speed control, still reaching full pull.",
       "label": "Precise"
@@ -1541,66 +1381,6 @@
     "ui.section.controller": {
       "description": "Gamepad device, pointer, bindings, and layers.",
       "label": "Controller"
-    },
-    "ui.section.popup": {
-      "description": "XMB popup panel, behavior, peek, animation, theme, colors, and bars.",
-      "label": "Popup"
-    },
-    "ui.section.preview": {
-      "description": "Live daemon snapshot rendered with the edited config.",
-      "label": "Preview"
-    },
-    "ui.status.all_buttons_bound": {
-      "description": "Every standard button already has a binding in this map.",
-      "label": "All standard buttons are bound"
-    },
-    "ui.status.connected": {
-      "description": "A controller is connected and visible to the daemon.",
-      "label": "connected"
-    },
-    "ui.status.error": {
-      "description": "Heading of the error banner. The message below it is a daemon or validation error, shown untranslated.",
-      "label": "Error"
-    },
-    "ui.status.no_bars": {
-      "description": "No built-in bars defined.",
-      "label": "No bars"
-    },
-    "ui.status.no_bindings": {
-      "description": "This map is empty. Add a binding below.",
-      "label": "No bindings"
-    },
-    "ui.status.no_outputs": {
-      "description": "The daemon snapshot lists no monitors, so there is nothing to render.",
-      "label": "No outputs in live snapshot"
-    },
-    "ui.status.no_placements": {
-      "description": "No per-output placements. The popup uses Position for every output.",
-      "label": "No placements"
-    },
-    "ui.status.not_detected": {
-      "description": "No controller was found by the daemon.",
-      "label": "not detected"
-    },
-    "ui.status.off": {
-      "description": "Shown next to a disabled trigger-accel group: its multipliers are not applied.",
-      "label": "off"
-    },
-    "ui.status.pending_changes": {
-      "description": "Config paths changed since load. set means written on Save; remove means deleted from the file.",
-      "label": "Pending changes"
-    },
-    "ui.status.popup_render_failed": {
-      "description": "The offline renderer returned no frame for the current config and snapshot.",
-      "label": "Popup could not be rendered"
-    },
-    "ui.status.preview_config_error": {
-      "description": "The edited model does not parse as a valid config, so the preview cannot render. The error banner shows the cause.",
-      "label": "Preview cannot read the current config"
-    },
-    "ui.status.waiting_snapshot": {
-      "description": "The preview polls the daemon about once a second.",
-      "label": "Waiting for niri-xmb live snapshot"
     },
     "ui.trigger.shape": {
       "description": "Trigger response shaping presets. + Point edits the graph freely; the named presets set ready-made point sets.",
