@@ -738,6 +738,141 @@ fn dock_and_callouts_keep_their_rects_when_selection_changes() {
     assert_eq!(empty.callouts, hold.callouts);
 }
 
+/// Drive one pointer drag through the public egui input path.
+fn drag(harness: &mut Harness<StudioApp>, from: egui::Pos2, to: egui::Pos2) {
+    use egui::{Event, PointerButton};
+    let send = |harness: &mut Harness<StudioApp>, event: Event| {
+        harness.input_mut().events.push(event);
+        harness.step();
+    };
+    send(harness, Event::PointerMoved(from));
+    send(
+        harness,
+        Event::PointerButton {
+            pos: from,
+            button: PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        },
+    );
+    for step in 1..=8 {
+        let t = step as f32 / 8.0;
+        send(
+            harness,
+            Event::PointerMoved(egui::pos2(
+                from.x + (to.x - from.x) * t,
+                from.y + (to.y - from.y) * t,
+            )),
+        );
+    }
+    send(
+        harness,
+        Event::PointerButton {
+            pos: to,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        },
+    );
+    harness.step();
+    harness.step();
+}
+
+/// Drag and drop in both directions through the real Buttons page: actions
+/// onto a callout, a cross cell, and a pad hotspot; buttons onto picker
+/// items. Ignored by default (headless, slow); run explicitly.
+#[test]
+#[ignore = "headless drag-and-drop probe; run explicitly"]
+fn drag_and_drop_assigns_in_both_directions() {
+    let Some(mut harness) = studio_harness([1440.0, 1020.0], EXAMPLE_CONFIG) else {
+        return;
+    };
+    open_bindings(&mut harness);
+    harness
+        .state_mut()
+        .buttons
+        .open_dock_code("BTN_NORTH", Situation::Desktop);
+    harness.step();
+    let rects = page_rects(&harness.ctx);
+    let dock = rects.dock.expect("dock rect");
+    let callout = |name: &str| {
+        rects
+            .callouts
+            .iter()
+            .find(|(candidate, _)| candidate == name)
+            .map(|(_, rect)| rect.center())
+            .unwrap_or_else(|| panic!("{name} has no rect: {:?}", rects.callouts))
+    };
+    eprintln!("dock={dock:?} callouts={:?}", rects.callouts);
+    // Picker geometry measured on the headless render of this page.
+    let picker_top = dock.top() + 75.0;
+    let mouse_left = egui::pos2(dock.left() + 56.0, picker_top + 51.0);
+    let key_q = egui::pos2(dock.left() + 368.0, picker_top + 63.0);
+    let key_w = egui::pos2(key_q.x + 67.0, key_q.y);
+    let key_e = egui::pos2(key_w.x + 67.0, key_q.y);
+    let desktop_panel_top = picker_top + 158.0;
+    let open_popup_chip = egui::pos2(dock.right() - 12.0 - 85.0, desktop_panel_top + 42.0);
+    let prev_ws_chip = egui::pos2(dock.left() + 76.0, desktop_panel_top + 42.0);
+    let lt = callout("BTN_TL2");
+    let lb = callout("BTN_TL");
+    let y_cell = callout("BTN_NORTH");
+    let b_cell = callout("BTN_EAST");
+    let binding = |harness: &Harness<StudioApp>, code: &str| {
+        harness.state().model["gamepad"]["navi"]["bindings"][code]
+            .as_str()
+            .map(str::to_string)
+    };
+
+    harness
+        .render()
+        .expect("render")
+        .save(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../target/dnd-before.png"
+        ))
+        .expect("save render");
+    // Action chip -> callout row.
+    drag(&mut harness, open_popup_chip, lt);
+    assert_eq!(binding(&harness, "BTN_TL2").as_deref(), Some("xmb.open"));
+    // Mouse zone -> cross cell.
+    drag(&mut harness, mouse_left, y_cell);
+    assert_eq!(
+        binding(&harness, "BTN_NORTH").as_deref(),
+        Some("pointer.left")
+    );
+    // Key cap -> pad hotspot (A button on the drawing).
+    drag(&mut harness, key_q, egui::pos2(904.0, 368.0));
+    assert_eq!(binding(&harness, "BTN_SOUTH").as_deref(), Some("key.q"));
+    harness
+        .render()
+        .expect("render")
+        .save(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../target/dnd-actions-onto-buttons.png"
+        ))
+        .expect("save render");
+    // Callout button -> key cap.
+    drag(&mut harness, lb, key_w);
+    assert_eq!(binding(&harness, "BTN_TL").as_deref(), Some("key.w"));
+    // Cross-cell button -> desktop chip.
+    drag(&mut harness, b_cell, prev_ws_chip);
+    assert_eq!(
+        binding(&harness, "BTN_EAST").as_deref(),
+        Some("niri.focus-workspace-prev")
+    );
+    // Pad hotspot button (Guide) -> key cap.
+    drag(&mut harness, egui::pos2(835.0, 360.0), key_e);
+    assert_eq!(binding(&harness, "BTN_MODE").as_deref(), Some("key.e"));
+    harness
+        .render()
+        .expect("render")
+        .save(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../target/dnd-buttons-onto-actions.png"
+        ))
+        .expect("save render");
+}
+
 /// The D-pad and face groups share one geometry, and the shoulder and stick
 /// rows sit on the same lines on both sides of the drawing.
 #[test]
