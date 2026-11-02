@@ -13,7 +13,7 @@ mod bindings;
 mod changes;
 mod controller;
 mod curves;
-mod flydigi_page;
+mod flydigi;
 mod i18n;
 mod keymap;
 mod live;
@@ -267,7 +267,7 @@ struct StudioApp {
     /// Generation for UI-local state whose meaning depends on the loaded model.
     ui_epoch: u64,
     /// FlyDigi device page; talks to the controller over USB on a worker thread.
-    flydigi: flydigi_page::Page,
+    flydigi: flydigi::Page,
 }
 
 impl StudioApp {
@@ -331,7 +331,7 @@ impl StudioApp {
             theme_style_key: String::new(),
             cached_theme_patch: Patch::default(),
             ui_epoch: 0,
-            flydigi: flydigi_page::Page::new(),
+            flydigi: flydigi::Page::new(),
         };
         app.live_thread = Some(spawn_live(
             cc.egui_ctx.clone(),

@@ -120,6 +120,17 @@ fn set_collapsed(ui: &Ui, id: &str, collapsed: bool) {
         .data_mut(|data| data.insert_temp(collapse_state_id(), sections));
 }
 
+/// Collapse a section the first time it is shown; a stored user choice wins.
+pub(super) fn collapse_unless_set(ui: &Ui, id: &str) {
+    let mut sections = collapsed_map(ui);
+    if sections.contains_key(id) {
+        return;
+    }
+    sections.insert(id.to_string(), true);
+    ui.ctx()
+        .data_mut(|data| data.insert_temp(collapse_state_id(), sections));
+}
+
 /// Number of equal columns that fit at the shared minimum field width.
 /// Callers cap it at the number of groups they actually have.
 pub(super) fn column_count(ui: &Ui, max_columns: usize) -> usize {
@@ -488,6 +499,8 @@ pub(super) enum Unit {
     X,
     PxPerSecond,
     StepsPerSecond,
+    /// A stored byte with no documented physical unit; shows `/255`.
+    Raw,
 }
 
 impl Unit {
@@ -500,6 +513,7 @@ impl Unit {
             Self::X => "x",
             Self::PxPerSecond => "px/s",
             Self::StepsPerSecond => "steps/s",
+            Self::Raw => "/255",
         }
     }
 
