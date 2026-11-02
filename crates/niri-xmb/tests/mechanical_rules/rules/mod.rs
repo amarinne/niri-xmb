@@ -4,7 +4,6 @@
 //! literal or a comment cannot trip them.
 
 pub mod core_ambient_clock;
-pub mod file_length;
 pub mod studio_glyph;
 pub mod studio_numeric_widget;
 

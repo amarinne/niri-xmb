@@ -1,8 +1,6 @@
 # Build output
 /target
 /target-*
-/formal/states/
-/formal/*_TTrace_*
 **/*.rs.bk
 
 # Arch Linux package build files

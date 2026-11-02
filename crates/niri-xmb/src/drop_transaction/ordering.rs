@@ -1,8 +1,7 @@
 //! Exhaustive-ordering test for the drop transaction.
 //!
-//! The expected transition table is the translation of
-//! `formal/DropTransaction.tla` into Rust (same states, same guards, same
-//! outcomes). Every sequence of up to three events from the alphabet below is
+//! The expected transition table below is written independently of
+//! `DropTransactionState`. Every sequence of up to three events from the alphabet below is
 //! replayed against the real `DropTransactionState`, and after each step the
 //! status label, next-deadline presence and reply must agree with the model.
 
