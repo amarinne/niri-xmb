@@ -303,6 +303,7 @@ fn run_daemon(config_path: PathBuf) -> Result<()> {
         }
 
         let now = Instant::now();
+        state.now = now;
         while let Ok(result) = niri_transaction_rx.try_recv() {
             state.drop_transactions.record_action_result(result, now);
         }
@@ -382,6 +383,9 @@ struct DaemonState {
     popup_was_open: bool,
     /// Focus changes we caused ourselves must not bounce back as a peek.
     peek_suppressed_until: Instant,
+    /// The event loop's clock for this iteration. Core logic reads it here
+    /// instead of calling `Instant::now` itself.
+    now: Instant,
     focus: FocusWatcher,
     dirty: bool,
     running: bool,
@@ -401,6 +405,7 @@ impl DaemonState {
             gamepad_mode: GamepadMode::default(),
             popup_was_open: false,
             peek_suppressed_until: Instant::now(),
+            now: Instant::now(),
             focus: FocusWatcher::default(),
             dirty: true,
             running: true,

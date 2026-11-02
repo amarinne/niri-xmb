@@ -294,7 +294,7 @@ impl DaemonState {
                     "drop plan built"
                 );
                 self.drop_transactions
-                    .submit(plan, &self.snapshot, reply.clone(), niri_tx)
+                    .submit(plan, &self.snapshot, reply.clone(), niri_tx, self.now)
                     .map_err(|error| {
                         tracing::warn!(%error, "drop transaction rejected");
                         format!("error: {error}\n")
