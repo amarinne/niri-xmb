@@ -95,19 +95,19 @@ impl StudioApp {
             "Align",
             &["start", "center", "end"],
         );
-        self.u64_field(
+        self.numeric_field(
             ui,
             &format!("{base}.width"),
             "Width",
             NumericSpec::new(1, max_width, slider_typical::BAR_WIDTH, 1.0, Unit::Px),
         );
-        self.u64_field(
+        self.numeric_field(
             ui,
             &format!("{base}.height"),
             "Height",
             NumericSpec::new(1, max_height, slider_typical::BAR_HEIGHT, 1.0, Unit::Px),
         );
-        self.i64_field(
+        self.numeric_field(
             ui,
             &format!("{base}.margin"),
             "Margin",
@@ -119,7 +119,7 @@ impl StudioApp {
                 Unit::Px,
             ),
         );
-        self.i64_field(
+        self.numeric_field(
             ui,
             &format!("{base}.offset"),
             "Offset",
@@ -150,7 +150,7 @@ impl StudioApp {
         self.bool_field(ui, &format!("{base}.scroll_to_switch"), "Wheel switches");
         self.bool_field(ui, &format!("{base}.scroll_wrap"), "Wheel wraps");
         self.bool_field(ui, &format!("{base}.scroll_reverse"), "Reverse wheel");
-        self.u64_field(
+        self.numeric_field(
             ui,
             &format!("{base}.scroll_repeat_ms"),
             "Wheel repeat",

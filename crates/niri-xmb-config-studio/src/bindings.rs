@@ -138,91 +138,6 @@ const DESKTOP_ACTIONS: &[&str] = &[
     "niri.close-window",
 ];
 
-/// Every Desktop action, in picker group order.
-#[cfg(test)]
-pub(crate) const ACTIONS: &[&str] = &[
-    "pointer.left",
-    "pointer.right",
-    "pointer.middle",
-    "pointer.back",
-    "pointer.forward",
-    "pointer.move-up",
-    "pointer.move-down",
-    "pointer.move-left",
-    "pointer.move-right",
-    "pointer.scroll-up",
-    "pointer.scroll-down",
-    "pointer.scroll-left",
-    "pointer.scroll-right",
-    "xmb.open",
-    "niri.focus-workspace-prev",
-    "niri.focus-workspace-next",
-    "niri.focus-window-prev",
-    "niri.focus-window-next",
-    "niri.move-window-workspace-prev",
-    "niri.move-window-workspace-next",
-    "niri.move-column-left",
-    "niri.move-column-right",
-    "niri.focus-monitor-prev",
-    "niri.focus-monitor-next",
-    "niri.move-window-monitor-prev",
-    "niri.move-window-monitor-next",
-    "niri.toggle-overview",
-    "niri.close-window",
-    "key.esc",
-    "key.enter",
-    "key.space",
-    "key.tab",
-    "key.leftctrl",
-    "key.leftshift",
-    "key.leftalt",
-    "key.leftmeta",
-    "key.backspace",
-    "key.delete",
-    "key.up",
-    "key.down",
-    "key.left",
-    "key.right",
-    "key.f1",
-    "key.f2",
-    "key.f3",
-    "key.f4",
-    "key.f5",
-    "key.f6",
-    "key.f7",
-    "key.f8",
-    "key.f9",
-    "key.f10",
-    "key.f11",
-    "key.f12",
-    "key.a",
-    "key.b",
-    "key.c",
-    "key.d",
-    "key.e",
-    "key.f",
-    "key.g",
-    "key.h",
-    "key.i",
-    "key.j",
-    "key.k",
-    "key.l",
-    "key.m",
-    "key.n",
-    "key.o",
-    "key.p",
-    "key.q",
-    "key.r",
-    "key.s",
-    "key.t",
-    "key.u",
-    "key.v",
-    "key.w",
-    "key.x",
-    "key.y",
-    "key.z",
-];
-
 /// Popup actions. `open` stays out: the daemon rejects it in this table and
 /// opening belongs to Desktop `xmb.open`.
 #[cfg(test)]
@@ -768,19 +683,6 @@ fn hold_label(template: Template, layer: &Value) -> String {
     format!("Hold {}", hold_inputs_label(template, layer))
 }
 
-fn hold_codes(layer: &Value) -> BTreeSet<String> {
-    layer["hold"]
-        .as_array()
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(Value::as_str)
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
 fn combo_label(template: Template, combo: &Value) -> String {
     let names = combo
         .as_array()
@@ -799,7 +701,7 @@ fn combo_label(template: Template, combo: &Value) -> String {
     }
 }
 
-fn combo_codes(value: &Value) -> BTreeSet<String> {
+fn codes(value: &Value) -> BTreeSet<String> {
     value
         .as_array()
         .map(|items| {
@@ -862,7 +764,7 @@ fn hold_names(model: &Value) -> Vec<String> {
 }
 
 fn member_of(model: &Value, path: &str, code: &str) -> bool {
-    combo_codes(get_path(&model["gamepad"], path).unwrap_or(&Value::Null)).contains(code)
+    codes(get_path(&model["gamepad"], path).unwrap_or(&Value::Null)).contains(code)
 }
 
 /// Trigger buttons and their axis share one physical control: a Hold may name
@@ -878,7 +780,7 @@ fn hold_aliases(code: &str) -> (&str, Option<&str>) {
 }
 
 fn layer_holds_code(layer: &Value, code: &str) -> bool {
-    let held = hold_codes(layer);
+    let held = codes(&layer["hold"]);
     let (first, second) = hold_aliases(code);
     held.contains(first) || second.is_some_and(|alias| held.contains(alias))
 }
@@ -963,8 +865,8 @@ pub(crate) fn default_changes(template: Template, model: &Value) -> Vec<DefaultC
         });
     }
     for kind in [ComboKind::Open, ComboKind::Toggle] {
-        let now = combo_codes(combo_value(&model["gamepad"], kind));
-        let was = combo_codes(combo_value(defaults, kind));
+        let now = codes(combo_value(&model["gamepad"], kind));
+        let was = codes(combo_value(defaults, kind));
         if now == was {
             continue;
         }
@@ -1089,7 +991,7 @@ pub(crate) fn callout_view(
                     .map_or_else(|| "—".to_string(), action_label)
             };
             let held = layer_holds_code(layer, code);
-            let membership_changed = hold_codes(layer) != hold_codes(default_layer);
+            let membership_changed = codes(&layer["hold"]) != codes(&default_layer["hold"]);
             let binding = layer_binding(layer, code).map(action_label);
             let default_binding = layer_binding(default_layer, code).map(action_label);
             if held {
@@ -1313,7 +1215,8 @@ pub(crate) fn combo_draft_error(
 /// exists (the daemon rejects equal hold sets).
 pub(crate) fn new_hold_seed(model: &Value, code: &str) -> Option<(String, Value)> {
     if hold_names(model).iter().any(|name| {
-        hold_codes(&model["gamepad"]["navi"]["layers"][name]) == BTreeSet::from([code.to_string()])
+        codes(&model["gamepad"]["navi"]["layers"][name]["hold"])
+            == BTreeSet::from([code.to_string()])
     }) {
         return None;
     }
@@ -1352,7 +1255,7 @@ fn hold_input_options(model: &Value) -> Vec<(&'static str, String)> {
 
 /// Two-button seed for a press-together combo that differs from the other one.
 fn seed_combo(kind: ComboKind, model: &Value) -> Option<Vec<String>> {
-    let other = combo_codes(combo_value(&model["gamepad"], kind.other()));
+    let other = codes(combo_value(&model["gamepad"], kind.other()));
     let pairs = [
         ["BTN_SELECT", "BTN_START"],
         ["BTN_MODE", "BTN_START"],
@@ -2143,7 +2046,7 @@ impl StudioApp {
             let label = hold_label(self.template, layer);
             let text = if let Some(action) = layer_binding(layer, code) {
                 action_label(action)
-            } else if hold_codes(layer).contains(code) {
+            } else if codes(&layer["hold"]).contains(code) {
                 "Held".to_string()
             } else {
                 format!(
@@ -2176,7 +2079,7 @@ impl StudioApp {
     }
 
     fn dock_combo(&mut self, ui: &mut Ui, kind: ComboKind) {
-        let other = combo_codes(combo_value(&self.model["gamepad"], kind.other()));
+        let other = codes(combo_value(&self.model["gamepad"], kind.other()));
         let codes = combo_value(&self.model["gamepad"], kind)
             .as_array()
             .cloned()
@@ -2289,8 +2192,8 @@ impl StudioApp {
     }
 
     fn press_together_row(&mut self, ui: &mut Ui) {
-        let open = combo_codes(&self.model["gamepad"]["open_combo"]);
-        let toggle = combo_codes(&self.model["gamepad"]["mode"]["toggle"]);
+        let open = codes(&self.model["gamepad"]["open_combo"]);
+        let toggle = codes(&self.model["gamepad"]["mode"]["toggle"]);
         let full = !open.is_empty() && !toggle.is_empty();
         let mut edit = None;
         let mut add = false;

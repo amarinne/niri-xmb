@@ -1,8 +1,57 @@
 use super::*;
+use crate::controller::ControllerTab;
+use crate::{Section, StudioApp};
+use egui_kittest::Harness;
 use niri_xmb::config::Config;
+
+const EXAMPLE_CONFIG: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../config/niri-xmb.toml.example"
+);
+
+/// Headless studio over a config file. `None` when the daemon binary is not
+/// built, so the caller skips instead of failing.
+fn studio_harness(
+    size: [f32; 2],
+    config: impl AsRef<std::path::Path>,
+) -> Option<Harness<'static, StudioApp>> {
+    let niri =
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/niri-xmb");
+    if !niri.is_file() {
+        eprintln!("skipping headless studio test: build target/debug/niri-xmb first");
+        return None;
+    }
+    let mut harness = Harness::builder()
+        .with_size(size)
+        .wgpu()
+        .build_eframe(|cc| StudioApp::new(cc, config.as_ref().to_path_buf(), niri));
+    harness.step();
+    Some(harness)
+}
+
+fn open_bindings(harness: &mut Harness<StudioApp>) {
+    let app = harness.state_mut();
+    app.section = Section::Controller;
+    app.controller_tab = ControllerTab::Bindings;
+    app.selected = "";
+    app.buttons.close_dock();
+    harness.step();
+}
 
 fn default_model() -> Value {
     template_model().clone()
+}
+
+/// Every action the Desktop picker may offer, assembled from the four real
+/// tables so a group can never omit a whole array unnoticed.
+fn desktop_picker_actions() -> Vec<&'static str> {
+    MOUSE_ACTIONS
+        .iter()
+        .copied()
+        .chain(["xmb.open"])
+        .chain(DESKTOP_ACTIONS.iter().copied())
+        .chain(KEY_ACTIONS.iter().copied())
+        .collect()
 }
 
 #[test]
@@ -313,9 +362,12 @@ fn picker_lists_only_actions_valid_in_that_situation() {
         .iter()
         .flat_map(|(_, items)| items.iter().copied())
         .collect::<Vec<_>>();
-    assert_eq!(flat.len(), ACTIONS.len());
+    let mut expected = desktop_picker_actions();
+    let mut sorted = flat.clone();
+    expected.sort_unstable();
+    sorted.sort_unstable();
+    assert_eq!(sorted, expected);
     for action in &flat {
-        assert!(ACTIONS.contains(action), "{action} missing from ACTIONS");
         let mut config = Config::default();
         config
             .gamepad
@@ -392,7 +444,7 @@ fn add_seeds_are_valid_and_never_placeholders() {
     model["gamepad"]["mode"]["toggle"] = json!(["BTN_SELECT", "BTN_START"]);
     let seed = seed_combo(ComboKind::Open, &model).unwrap();
     let set = BTreeSet::from_iter(seed.iter().cloned());
-    assert_ne!(set, combo_codes(&model["gamepad"]["mode"]["toggle"]));
+    assert_ne!(set, codes(&model["gamepad"]["mode"]["toggle"]));
 }
 
 #[test]
@@ -451,14 +503,6 @@ fn reset_replaces_all_binding_maps_holds_and_combos() {
 
 #[test]
 fn migration_on_load_is_one_undo_step() {
-    use crate::{Section, StudioApp};
-    use egui_kittest::Harness;
-    let niri =
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/niri-xmb");
-    if !niri.is_file() {
-        eprintln!("skipping headless studio test: build target/debug/niri-xmb first");
-        return;
-    }
     let fixture = std::path::PathBuf::from(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../niri-xmb/tests/fixtures/owner-gamepad.toml"
@@ -474,11 +518,10 @@ fn migration_on_load_is_one_undo_step() {
     std::fs::create_dir_all(&dir).unwrap();
     let config_path = dir.join("config.toml");
     std::fs::copy(&fixture, &config_path).unwrap();
-    let mut harness = Harness::builder()
-        .with_size([1200.0, 800.0])
-        .wgpu()
-        .build_eframe(|cc| StudioApp::new(cc, config_path.clone(), niri));
-    harness.step();
+    let Some(mut harness) = studio_harness([1200.0, 800.0], &config_path) else {
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    };
     {
         let app = harness.state_mut();
         app.section = Section::Controller;
@@ -597,10 +640,11 @@ fn dock_columns_group_every_valid_action_by_situation() {
         .iter()
         .flat_map(|(_, items)| items.iter().map(|(action, _)| *action))
         .collect::<Vec<_>>();
-    assert_eq!(flat.len(), ACTIONS.len());
-    for action in &flat {
-        assert!(ACTIONS.contains(action), "{action} missing from ACTIONS");
-    }
+    let mut expected = desktop_picker_actions();
+    let mut sorted = flat.clone();
+    expected.sort_unstable();
+    sorted.sort_unstable();
+    assert_eq!(sorted, expected);
     assert!(flat.contains(&"xmb.open"));
     for (_, items) in &desktop {
         for (action, label) in items {
@@ -644,32 +688,10 @@ fn combo_draft_uses_the_daemon_message_for_an_equal_pair() {
 
 #[test]
 fn dock_and_callouts_keep_their_rects_when_selection_changes() {
-    use crate::controller::ControllerTab;
-    use crate::{Section, StudioApp};
-    use egui_kittest::Harness;
-    let niri =
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/niri-xmb");
-    if !niri.is_file() {
-        eprintln!("skipping headless studio test: build target/debug/niri-xmb first");
+    let Some(mut harness) = studio_harness([1440.0, 920.0], EXAMPLE_CONFIG) else {
         return;
-    }
-    let config = std::path::PathBuf::from(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../config/niri-xmb.toml.example"
-    ));
-    let mut harness = Harness::builder()
-        .with_size([1440.0, 920.0])
-        .wgpu()
-        .build_eframe(|cc| StudioApp::new(cc, config, niri));
-    harness.step();
-    {
-        let app = harness.state_mut();
-        app.section = Section::Controller;
-        app.controller_tab = ControllerTab::Bindings;
-        app.selected = "";
-        app.buttons.close_dock();
-    }
-    harness.step();
+    };
+    open_bindings(&mut harness);
     let empty = page_rects(&harness.ctx);
     let dock = empty.dock.expect("the dock is always drawn");
     assert_eq!(dock.height(), DOCK_HEIGHT, "dock reserved height");
@@ -708,32 +730,10 @@ fn dock_and_callouts_keep_their_rects_when_selection_changes() {
 /// rows sit on the same lines on both sides of the drawing.
 #[test]
 fn mirrored_columns_share_row_lines_and_cross_geometry() {
-    use crate::controller::ControllerTab;
-    use crate::{Section, StudioApp};
-    use egui_kittest::Harness;
-    let niri =
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/niri-xmb");
-    if !niri.is_file() {
-        eprintln!("skipping headless studio test: build target/debug/niri-xmb first");
+    let Some(mut harness) = studio_harness([1440.0, 920.0], EXAMPLE_CONFIG) else {
         return;
-    }
-    let config = std::path::PathBuf::from(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../config/niri-xmb.toml.example"
-    ));
-    let mut harness = Harness::builder()
-        .with_size([1440.0, 920.0])
-        .wgpu()
-        .build_eframe(|cc| StudioApp::new(cc, config, niri));
-    harness.step();
-    {
-        let app = harness.state_mut();
-        app.section = Section::Controller;
-        app.controller_tab = ControllerTab::Bindings;
-        app.selected = "";
-        app.buttons.close_dock();
-    }
-    harness.step();
+    };
+    open_bindings(&mut harness);
     let rects = page_rects(&harness.ctx);
     let find = |name: &str| {
         rects
