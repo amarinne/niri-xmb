@@ -16,9 +16,9 @@ use crate::{
 };
 
 mod dock;
-#[cfg(test)]
-use dock::keyboard_rows;
 use dock::{DockPick, dock_picker};
+#[cfg(test)]
+use dock::{keyboard_rows, layout_key_actions};
 use eframe::egui;
 use egui::{Align, ComboBox, Layout, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
 use niri_xmb::config::{TRIGGER_THRESHOLD_MAX, gamepad_hold_input, slider_typical};

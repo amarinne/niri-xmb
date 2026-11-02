@@ -56,14 +56,21 @@ fn desktop_picker_actions() -> Vec<&'static str> {
 
 #[test]
 fn keyboard_layout_carries_every_key_action_once() {
-    let mut actions: Vec<&str> = keyboard_rows()
-        .iter()
-        .flat_map(|row| row.iter().map(|(action, _, _)| *action))
-        .collect();
+    let rows = keyboard_rows();
+    let mut actions: Vec<&str> = rows.iter().flatten().filter_map(|key| key.action).collect();
     actions.sort_unstable();
     let mut expected: Vec<&str> = KEY_ACTIONS.to_vec();
     expected.sort_unstable();
     assert_eq!(actions, expected);
+    // The dock miniature is laid out from the shared ANSI board, so every
+    // key action must also exist there. A missing one falls back to an
+    // appended cap row and fails here instead of silently leaving the grid.
+    let mut layout_actions = layout_key_actions();
+    layout_actions.sort_unstable();
+    assert_eq!(
+        layout_actions, expected,
+        "KEY_ACTIONS entries missing from ANSI_ROWS are appended as an extra cap row"
+    );
 }
 
 #[test]
@@ -806,10 +813,11 @@ fn drag_and_drop_assigns_in_both_directions() {
     eprintln!("dock={dock:?} callouts={:?}", rects.callouts);
     // Picker geometry measured on the headless render of this page.
     let picker_top = dock.top() + 75.0;
-    let mouse_left = egui::pos2(dock.left() + 56.0, picker_top + 51.0);
-    let key_q = egui::pos2(dock.left() + 368.0, picker_top + 63.0);
-    let key_w = egui::pos2(key_q.x + 67.0, key_q.y);
-    let key_e = egui::pos2(key_w.x + 67.0, key_q.y);
+    // M1 sits in the top-left mouse button; Q/W/E are the third ANSI row.
+    let mouse_left = egui::pos2(dock.left() + 112.0, picker_top + 48.0);
+    let key_q = egui::pos2(dock.left() + 357.0, picker_top + 72.0);
+    let key_w = egui::pos2(key_q.x + 41.0, key_q.y);
+    let key_e = egui::pos2(key_w.x + 41.0, key_q.y);
     let desktop_panel_top = picker_top + 158.0;
     let open_popup_chip = egui::pos2(dock.right() - 12.0 - 85.0, desktop_panel_top + 42.0);
     let prev_ws_chip = egui::pos2(dock.left() + 76.0, desktop_panel_top + 42.0);
