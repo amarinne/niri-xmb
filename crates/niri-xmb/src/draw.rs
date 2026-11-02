@@ -110,34 +110,6 @@ pub fn fill_rounded_rect(
     }
 }
 
-/// Fill a rounded rectangle with a vertical `top` to `bottom` linear gradient.
-///
-/// Falls back to a flat `top` fill when the two stops are identical or the
-/// gradient cannot be built.
-#[allow(clippy::too_many_arguments)]
-pub fn fill_gradient_rounded_rect(
-    pixmap: &mut Pixmap,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    r: f32,
-    top: Color,
-    bottom: Color,
-    scale: f32,
-) {
-    fill_rounded_fill(
-        pixmap,
-        RoundedRect { x, y, w, h, r },
-        RoundedFill::Linear {
-            start: top,
-            end: bottom,
-            angle: 180.0,
-        },
-        scale,
-    );
-}
-
 #[derive(Debug, Clone, Copy)]
 pub struct RoundedRect {
     pub x: f32,
