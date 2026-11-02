@@ -291,7 +291,7 @@ impl Page {
             requested_initial: false,
             pending_write: None,
             last_backup: None,
-            show_identity: true,
+            show_identity: false,
             collapse: None,
         }
     }
@@ -728,7 +728,15 @@ mod tests {
         assert!(page.request_save());
         page.confirm_save();
         wait_for(&saves, 1);
-        page.poll();
+        // The worker counts the write before it sends its reply; poll until
+        // the reply has arrived instead of racing it.
+        for _ in 0..200 {
+            page.poll();
+            if !page.dirty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         assert_eq!(saves.load(Ordering::SeqCst), 1);
         assert!(
             !page.dirty(),
