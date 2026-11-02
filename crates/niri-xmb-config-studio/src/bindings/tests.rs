@@ -5,6 +5,18 @@ fn default_model() -> Value {
     template_model().clone()
 }
 
+/// Every action the Desktop picker may offer, assembled from the four real
+/// tables so a group can never omit a whole array unnoticed.
+fn desktop_picker_actions() -> Vec<&'static str> {
+    MOUSE_ACTIONS
+        .iter()
+        .copied()
+        .chain(["xmb.open"])
+        .chain(DESKTOP_ACTIONS.iter().copied())
+        .chain(KEY_ACTIONS.iter().copied())
+        .collect()
+}
+
 #[test]
 fn standard_button_codes_are_unique_and_valid() {
     let mut codes = BUTTONS.iter().map(|(code, _)| *code).collect::<Vec<_>>();
@@ -313,9 +325,12 @@ fn picker_lists_only_actions_valid_in_that_situation() {
         .iter()
         .flat_map(|(_, items)| items.iter().copied())
         .collect::<Vec<_>>();
-    assert_eq!(flat.len(), ACTIONS.len());
+    let mut expected = desktop_picker_actions();
+    let mut sorted = flat.clone();
+    expected.sort_unstable();
+    sorted.sort_unstable();
+    assert_eq!(sorted, expected);
     for action in &flat {
-        assert!(ACTIONS.contains(action), "{action} missing from ACTIONS");
         let mut config = Config::default();
         config
             .gamepad
@@ -597,10 +612,11 @@ fn dock_columns_group_every_valid_action_by_situation() {
         .iter()
         .flat_map(|(_, items)| items.iter().map(|(action, _)| *action))
         .collect::<Vec<_>>();
-    assert_eq!(flat.len(), ACTIONS.len());
-    for action in &flat {
-        assert!(ACTIONS.contains(action), "{action} missing from ACTIONS");
-    }
+    let mut expected = desktop_picker_actions();
+    let mut sorted = flat.clone();
+    expected.sort_unstable();
+    sorted.sort_unstable();
+    assert_eq!(sorted, expected);
     assert!(flat.contains(&"xmb.open"));
     for (_, items) in &desktop {
         for (action, label) in items {
