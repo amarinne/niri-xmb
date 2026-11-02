@@ -3,6 +3,22 @@ use super::*;
 use crate::widgets::DragButton;
 use niri_xmb::xhb_grid::{CODES, POSITIONS, WIDTH};
 
+/// Slots stay compact so the mark and the action label share a small box
+/// instead of floating in a mostly empty square.
+const SLOT_UNIT_MAX: f32 = 60.0;
+const SLOT_GAP: f32 = 5.0;
+const BADGE_SIZE: f32 = 15.0;
+
+const _: () = assert!(SLOT_UNIT_MAX <= 60.0);
+
+/// The small icon badge overlaps the slot's top-left corner.
+fn slot_badge_rect(slot: Rect) -> Rect {
+    Rect::from_min_size(
+        slot.left_top() - egui::vec2(3.0, 3.0),
+        Vec2::splat(BADGE_SIZE),
+    )
+}
+
 impl StudioApp {
     pub(super) fn set_grid(&mut self, ui: &mut Ui, selected: XhbSet) {
         let active_side = match selected {
@@ -15,7 +31,7 @@ impl StudioApp {
             [XhbSet::L, selected]
         };
         let gap = 22.0;
-        let unit = ((ui.available_width() - gap) / (WIDTH * 2.)).min(80.0);
+        let unit = ((ui.available_width() - gap) / (WIDTH * 2.)).min(SLOT_UNIT_MAX);
         let width = WIDTH * unit * 2. + gap;
         let (area, _) = ui.allocate_exact_size(
             Vec2::new(ui.available_width(), unit * 3. + 42.),
@@ -47,29 +63,53 @@ impl StudioApp {
                 let (col, row) = POSITIONS[index];
                 let rect = Rect::from_min_size(
                     egui::pos2(left + col * unit, origin.y + row * unit),
-                    Vec2::splat(unit - 5.),
+                    Vec2::splat(unit - SLOT_GAP),
                 );
                 let view = callout_view(self.template, &self.model, &situation, code);
+                // Compact slots use the same short cell labels as the dock
+                // chips, so prev/next rows stay distinguishable instead of
+                // both eliding to "Move window ...".
+                let main = current_action(&self.model, &situation, code)
+                    .as_deref()
+                    .map(action_cell_label)
+                    .unwrap_or_else(|| view.main.clone());
                 let response = ui.interact(
                     rect,
                     ui.id().with(("xhb-slot", set.key(), code)),
                     Sense::click_and_drag(),
                 );
                 response.dnd_set_drag_payload(DragButton(code.into()));
+                let drop_hover = (egui::DragAndDrop::payload::<DragAction>(ui.ctx()).is_some()
+                    || egui::DragAndDrop::payload::<DragButton>(ui.ctx()).is_some())
+                    && ui
+                        .ctx()
+                        .pointer_interact_pos()
+                        .is_some_and(|pos| rect.contains(pos));
                 let chosen = side == active_side && self.selected_code() == Some(code);
-                let stroke = if chosen
-                    || response.hovered()
-                    || response.dnd_hover_payload::<DragAction>().is_some()
-                {
+                let stroke = if chosen || response.hovered() || drop_hover {
                     ACCENT
                 } else {
                     BORDER
                 };
+                let fill = if drop_hover {
+                    egui::Color32::from_rgba_unmultiplied(116, 162, 255, 60)
+                } else if chosen {
+                    egui::Color32::from_rgba_unmultiplied(116, 162, 255, 34)
+                } else {
+                    crate::CARD
+                };
                 ui.painter().rect(
                     rect,
                     7.,
-                    crate::CARD,
-                    Stroke::new(if chosen { 2.0_f32 } else { 1.0_f32 }, stroke),
+                    fill,
+                    Stroke::new(
+                        if chosen || drop_hover {
+                            2.0_f32
+                        } else {
+                            1.0_f32
+                        },
+                        stroke,
+                    ),
                     StrokeKind::Inside,
                 );
                 let mark = if index < 4 {
@@ -82,23 +122,26 @@ impl StudioApp {
                 } else {
                     face_mark(self.template, code)
                 };
-                mark.paint(
-                    ui.painter(),
-                    rect.left_top() + egui::vec2(10., 10.),
-                    10.,
-                    accent,
+                let badge = slot_badge_rect(rect);
+                ui.painter().rect(
+                    badge,
+                    4.0,
+                    egui::Color32::from_rgb(24, 28, 36),
+                    Stroke::new(1.0_f32, accent),
+                    StrokeKind::Inside,
                 );
-                let font = egui::FontId::proportional((unit * 0.15).clamp(9., 12.));
+                mark.paint(ui.painter(), badge.center(), 9.0, accent);
+                let font = egui::FontId::proportional((unit * 0.16).clamp(9., 11.5));
                 let mut job = egui::text::LayoutJob::simple(
-                    view.main.clone(),
+                    main,
                     font,
                     if view.dimmed { TEXT_MUTED } else { TEXT },
-                    rect.width() - 10.,
+                    rect.width() - 6.,
                 );
-                job.wrap.max_rows = if unit >= 68. { 3 } else { 2 };
+                job.wrap.max_rows = 3;
                 let galley = ui.painter().layout_job(job);
                 ui.painter().galley(
-                    rect.center() - galley.size() * 0.5 + egui::vec2(0., 7.),
+                    rect.center() - galley.size() * 0.5 + egui::vec2(0., 5.),
                     galley,
                     TEXT,
                 );
@@ -167,5 +210,23 @@ impl StudioApp {
         self.buttons.situation = Situation::Set(set);
         self.buttons.open_dock_code(code, Situation::Set(set));
         select_code_for(self, code);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn xhb_slots_are_small_with_a_corner_badge() {
+        let slot = Rect::from_min_size(egui::pos2(100.0, 120.0), Vec2::splat(55.0));
+        let badge = slot_badge_rect(slot);
+        assert_eq!(badge.size(), Vec2::splat(BADGE_SIZE));
+        assert!(badge.left() < slot.left() && badge.top() < slot.top());
+        assert!(badge.intersects(slot), "the badge overlays the slot corner");
+        assert!(
+            badge.right() < slot.center().x && badge.bottom() < slot.center().y,
+            "the badge stays in its corner instead of covering the label"
+        );
     }
 }

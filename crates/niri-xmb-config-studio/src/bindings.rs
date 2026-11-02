@@ -8,8 +8,9 @@ use crate::model::{
     defaults, get_path, remove_map_key, set_json_path, set_map_value, template_model,
 };
 use crate::widgets::{
-    Callout, CellMark, CrossCell, CrossGroup, DragAction, NumericSpec, PickerChoice, Unit,
-    callout_row, chip_button, cross_group, numeric_slider, segmented_tabs,
+    Callout, CellMark, CrossCell, CrossGroup, DragAction, DragButton, NumericSpec, PickerChoice,
+    Unit, callout_row, chip_button, clear_drag_chip, cross_group, drag_chip, numeric_slider,
+    segmented_tabs, stacked_callout,
 };
 use crate::{
     ACCENT, BORDER, OK, StudioApp, TEXT, TEXT_DIM, TEXT_MUTED, WARN, card_frame, i18n, tt,
@@ -22,7 +23,7 @@ use dock::{DockPick, dock_picker};
 #[cfg(test)]
 use dock::{keyboard_rows, layout_key_actions};
 use eframe::egui;
-use egui::{Align, ComboBox, Layout, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
+use egui::{Align, ComboBox, Layout, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
 use niri_xmb::config::XhbSet;
 use niri_xmb::config::{TRIGGER_THRESHOLD_MAX, gamepad_hold_input, slider_typical};
 use serde_json::{Value, json};
@@ -202,6 +203,9 @@ const PADDLES: [&str; 4] = [
 /// The dock below the drawing keeps this height whether or not a control is
 /// selected, so selecting or closing a button never moves the page.
 pub(crate) const DOCK_HEIGHT: f32 = 404.0;
+/// The picker groups size to their chips, so the dock never needs the full
+/// page width; cap it and centre it under the drawing.
+const DOCK_MAX_WIDTH: f32 = 960.0;
 /// Height of the visual mouse/keyboard row inside the dock. The desktop
 /// groups, one error line, and the inspector fill the rest, so the dock
 /// never needs to grow.
@@ -373,6 +377,7 @@ impl PageState {
 pub(crate) struct PageRects {
     pub dock: Option<Rect>,
     pub callouts: Vec<(String, Rect)>,
+    pub picks: Vec<(String, Rect)>,
 }
 
 const PAGE_RECTS_KEY: &str = "niri-xmb-studio-buttons-page-rects";
@@ -389,6 +394,18 @@ fn record_callout_rect(ctx: &egui::Context, name: &str, rect: Rect) {
             .get_temp::<PageRects>(egui::Id::new(PAGE_RECTS_KEY))
             .unwrap_or_default();
         rects.callouts.push((name.to_string(), rect));
+        data.insert_temp(egui::Id::new(PAGE_RECTS_KEY), rects);
+    });
+}
+
+/// Picker items are page-local dock chips, not controller callouts, so they
+/// stay out of the no-shift comparison.
+fn record_pick_rect(ctx: &egui::Context, name: &str, rect: Rect) {
+    ctx.data_mut(|data| {
+        let mut rects = data
+            .get_temp::<PageRects>(egui::Id::new(PAGE_RECTS_KEY))
+            .unwrap_or_default();
+        rects.picks.push((name.to_string(), rect));
         data.insert_temp(egui::Id::new(PAGE_RECTS_KEY), rects);
     });
 }
@@ -1423,6 +1440,24 @@ impl StudioApp {
                 self.deselect_control();
             }
         }
+        // The ghost follows the pointer while a button or action is dragged,
+        // so the drag is visible on every side of the page.
+        let drag_label = if let Some(action) = egui::DragAndDrop::payload::<DragAction>(ui.ctx()) {
+            Some(action_label(&action.0))
+        } else if let Some(button) = egui::DragAndDrop::payload::<DragButton>(ui.ctx()) {
+            Some(format!(
+                "{} · {}",
+                button_face_label(self.template, &button.0),
+                button_full_name(self.template, &button.0)
+            ))
+        } else {
+            None
+        };
+        if let Some(label) = drag_label {
+            drag_chip(ui.ctx(), &label);
+        } else {
+            clear_drag_chip(ui.ctx());
+        }
     }
 
     fn buttons_header(&mut self, ui: &mut Ui) {
@@ -1919,24 +1954,46 @@ impl StudioApp {
     }
 
     /// Share, PS/Home, and Options in one strip under the drawing. The strip
-    /// keeps those controls out of the mirrored shoulder columns.
+    /// keeps those controls out of the mirrored shoulder columns. Each cell
+    /// stacks the button label over its function so the three fit the pad
+    /// width without the old side-by-side squeeze.
     fn centre_strip(&mut self, ui: &mut Ui) {
         let situation = self.buttons.situation.clone();
         let ctx = ui.ctx().clone();
-        let mut clicked = None;
+        let mut responses = Vec::new();
         ui.columns(3, |columns| {
             for (index, code) in CENTRE_STRIP.iter().enumerate() {
                 let view = callout_view(self.template, &self.model, &situation, code);
-                // Faces converge on the strip centre, nearest the drawing.
-                let response = self.draw_callout(&mut columns[index], &view, index == 2);
-                record_callout_rect(&ctx, code, response.rect);
-                if response.clicked() {
-                    clicked = Some(*code);
+                let selected = self.selected_code() == Some(*code);
+                let tooltip = if view.detail.is_empty() {
+                    view.tooltip.clone()
+                } else {
+                    format!("{}\n{}", view.tooltip, view.detail)
+                };
+                let response = stacked_callout(
+                    &mut columns[index],
+                    &Callout {
+                        code: &view.code,
+                        face: &view.face,
+                        main: &view.main,
+                        detail: &view.detail,
+                        badge: view.badge.as_deref(),
+                        changed: view.changed,
+                        dimmed: view.dimmed,
+                        accent: view.accent,
+                        selected,
+                        mirrored: false,
+                        tooltip: &tooltip,
+                    },
+                );
+                if response.hovered() && !view.code.is_empty() {
+                    set_hover_code(&ctx, &view.code);
                 }
+                responses.push((view.code.clone(), response));
             }
         });
-        if let Some(code) = clicked {
-            self.handle_code_click(code);
+        for (code, response) in responses {
+            self.record_and_click(&ctx, &response, &code);
         }
     }
 
@@ -1945,8 +2002,13 @@ impl StudioApp {
     /// with a combo chip it holds the two-input editor. Its height never
     /// changes, so the drawing and callouts never move.
     fn buttons_dock(&mut self, ui: &mut Ui) {
-        let width = ui.available_width();
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(width, DOCK_HEIGHT), Sense::hover());
+        let available = ui.available_width();
+        let width = available.min(DOCK_MAX_WIDTH);
+        let (slot, _) = ui.allocate_exact_size(Vec2::new(available, DOCK_HEIGHT), Sense::hover());
+        let rect = Rect::from_min_size(
+            Pos2::new(slot.center().x - width * 0.5, slot.top()),
+            Vec2::new(width, DOCK_HEIGHT),
+        );
         record_dock_rect(ui.ctx(), rect);
         let open = self.buttons.dock.is_some();
         ui.painter().rect(
@@ -2036,14 +2098,18 @@ impl StudioApp {
                     .hint_text(i18n::label_for_key("ui.buttons.search", "Search actions"))
                     .desired_width(210.0),
             );
-            if ui.button("Nothing").clicked() {
+            let nothing = ui.button("Nothing");
+            record_pick_rect(ui.ctx(), "dock:nothing", nothing.rect);
+            if nothing.clicked() {
                 choice = Some(PickerChoice::Nothing);
             }
             let default_text = default.as_deref().map_or_else(
                 || "Default: nothing".to_string(),
                 |action| format!("Default: {}", action_label(action)),
             );
-            if ui.button(RichText::new(default_text).size(10.5)).clicked() {
+            let default_button = ui.button(RichText::new(default_text).size(10.5));
+            record_pick_rect(ui.ctx(), "dock:default", default_button.rect);
+            if default_button.clicked() {
                 choice = Some(PickerChoice::Default);
             }
             if can_hold
@@ -2081,9 +2147,10 @@ impl StudioApp {
             );
             select_code_for(self, &target);
         } else if let Some(choice) = choice {
+            // Picking an action changes the binding in place; the dock stays
+            // open on the same button so a misclick can be corrected at once.
             apply_picker_choice(&mut self.model, situation, code, choice);
             select_code_for(self, code);
-            self.buttons.close_dock();
         } else if make_hold && let Some((name, layer)) = new_hold_seed(&self.model, code) {
             set_json_path(
                 &mut self.model,
