@@ -16,7 +16,6 @@ use egui::{
 /// the hotspot the user just clicked.
 pub(crate) struct MapBody {
     pub(crate) rect: Rect,
-    pub(crate) selected: Option<Rect>,
     pub(crate) clicked: Option<&'static str>,
 }
 
@@ -211,7 +210,6 @@ impl StudioApp {
         if template == Template::Switch {
             DpadVectorArtwork::paint_switch_overlay(ui.painter(), rect, template.hotspots());
         }
-        let mut selected_rect = None;
         let mut clicked = None;
         for hotspot in template.hotspots() {
             let center = Pos2::new(
@@ -232,9 +230,6 @@ impl StudioApp {
                 hit
             };
             let selected = self.selected == hotspot.control;
-            if selected {
-                selected_rect = Some(hit);
-            }
             let response = ui.interact(
                 interact_rect,
                 ui.id().with(("hotspot", template.label(), hotspot.control)),
@@ -484,7 +479,6 @@ impl StudioApp {
         }
         MapBody {
             rect: box_rect,
-            selected: selected_rect,
             clicked,
         }
     }

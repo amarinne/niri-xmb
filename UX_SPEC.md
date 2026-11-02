@@ -150,32 +150,48 @@ popup from two buttons; it is empty by default.
 The studio's **Reset all** action replaces the XMB, Navi, layer, and
 press-together maps with these defaults in one undoable edit.
 
-The studio's **Buttons** tab is one full-width card that shows every situation
-against the controller drawing. A segmented switch selects **Desktop** (navi
-base bindings), **Popup open** (`gamepad.buttons`), or one **Hold …** layer per
-`gamepad.navi.layers` entry; **+ Hold** seeds a new layer from a first hold
-input. Above 820 px the drawing sits between two callout columns; below it the
-drawing stacks above a two-column callout list. A callout names the printed
+The studio's **Buttons** tab is one full-width card. A fixed tab strip in the
+page header selects **Buttons**, **Analog**, **Diagnostics**, or **Device
+Settings**. The strip stays in the same place on every tab. A segmented switch
+selects **Desktop** (navi base bindings), **Popup open** (`gamepad.buttons`),
+or one **Hold …** layer per `gamepad.navi.layers` entry; **+ Hold** seeds a new
+layer from a first hold input. Above 820 px the drawing sits between two
+mirrored callout columns. The left column holds the trigger, bumper, D-pad
+cross group, L stick, and L3. The right column holds the trigger, bumper, face
+cross group, R stick, and R3 in the same order. Share, PS/Home, and Options
+form one strip under the drawing. Below 820 px the drawing stacks above the two
+columns.
+
+Each cross group has four cells in visual order up, left, right, down. The
+D-pad cells use arrows. The face cells use the layout's painted marks: DS4
+triangle, circle, cross, and square; Xbox Y, B, A, and X; Switch X, A, B, and
+Y. Each cell shows the short action or `—`, a selection ring, and a changed
+dot. A known D-pad set adds one summary line. A callout names the printed
 control (`A`/`Cross`, `LB`/`L1`, `D-pad`, …) and its action in plain words
 (`Next output`, `Previous output`, `Left click`), marks changed rows, and for a
 Hold shows the Desktop fallback when the layer does not rebind that control.
-Clicking a callout or a control on the drawing selects it and opens a
-searchable action picker beside it. Desktop and Hold pickers group Mouse, Keys,
-Desktop, and Popup (`xmb.open` only); the Popup picker groups Move selection,
-Output (`back`, `tab`), Activate, and Close, and never offers `open`. Selecting
-a control also rings it on the drawing and shows one inspector line with its
-Desktop, Popup, and per-Hold actions plus **Reset <control> to defaults**.
 Hovering a callout marks the control on the drawing.
+
+Clicking a callout or a control on the drawing selects it and opens one docked
+editor directly below the drawing. The editor has a reserved height, so the
+drawing and callouts never move. It shows the face label, with the raw `BTN_*`
+code in the tooltip, a search field, **Nothing**, **Default: …**, and **Use as
+Hold…**. Below those it lists the valid actions in Mouse, Keys, Desktop / Niri,
+and Popup columns. The Popup column offers only `xmb.open`. The combo editor
+uses the same dock. A second click on the control, **Close**, or Esc closes the
+editor. An inspector line inside the dock shows the Desktop, Popup, and
+per-Hold actions plus **Reset <control> to defaults**. No editor floats above
+the drawing.
 
 A layer has one `hold` list of one or two buttons and/or `ABS_Z`/`ABS_RZ`; the
 active layer with the most held inputs wins, and two layers with the same hold
 set are rejected. Its bindings replace the pointer-mode bindings for the
 buttons it binds, and other buttons fall through. Hold inputs and combo
-members use the shared standard-button picker, bindings use the action picker,
-and validation messages appear inline under the affected callout or row using
-the daemon's own wording.
+members use the shared standard-button picker, bindings use the dock's action
+columns, and validation messages appear inside the dock using the daemon's own
+wording.
 
-Above the callouts, **Press together** edits `gamepad.open_combo` and
+Below the docked editor, **Press together** edits `gamepad.open_combo` and
 `gamepad.mode.toggle` as two-input pairs, seeded with valid inputs and guarded
 against the same pair; the shared **Trigger counts as held at** slider writes
 `gamepad.navi.pointer.trigger_threshold`. The header chip reads **Defaults ·

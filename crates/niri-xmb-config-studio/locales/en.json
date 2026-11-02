@@ -742,6 +742,10 @@
       "description": "Replace all bindings, Holds, and press-together combos with the daemon defaults.",
       "label": "Reset all"
     },
+    "ui.buttons.search": {
+      "description": "Filter the action list by name.",
+      "label": "Search actions"
+    },
     "ui.buttons.select_control": {
       "description": "Click a button or stick on the controller to edit its binding.",
       "label": "Select a control on the drawing to see its actions."

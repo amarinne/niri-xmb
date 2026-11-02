@@ -1248,6 +1248,9 @@ pub(super) struct Callout<'a> {
     pub dimmed: bool,
     pub accent: bool,
     pub selected: bool,
+    /// Right column rows put the face on the outer (right) edge and the
+    /// markers next to the drawing, mirroring the left column.
+    pub mirrored: bool,
     pub tooltip: &'a str,
 }
 
@@ -1279,26 +1282,55 @@ pub(super) fn callout_row(ui: &mut Ui, callout: &Callout<'_>) -> egui::Response 
     } else {
         TEXT
     };
-    let face_pos = Pos2::new(rect.left() + 7.0, rect.center().y - 5.0);
-    painter.text(
-        face_pos,
-        egui::Align2::LEFT_CENTER,
-        callout.face,
+    let face_color = if callout.dimmed { TEXT_DIM } else { TEXT_MUTED };
+    let face_galley = painter.layout_no_wrap(
+        callout.face.to_string(),
         FontId::proportional(10.0),
-        if callout.dimmed { TEXT_DIM } else { TEXT_MUTED },
+        face_color,
     );
-    let mut right = rect.right() - 7.0;
+    let face_edge = if callout.mirrored {
+        let right = rect.right() - 7.0;
+        painter.galley(
+            Pos2::new(right - face_galley.size().x, rect.center().y - 5.0),
+            face_galley.clone(),
+            face_color,
+        );
+        right - face_galley.size().x
+    } else {
+        let left = rect.left() + 7.0;
+        painter.galley(
+            Pos2::new(left, rect.center().y - 5.0),
+            face_galley.clone(),
+            face_color,
+        );
+        left + face_galley.size().x
+    };
+    // Markers (changed dot, badge) sit next to the drawing in both columns.
+    let mut cursor = if callout.mirrored {
+        rect.left() + 7.0
+    } else {
+        rect.right() - 7.0
+    };
     if callout.changed {
-        painter.circle_filled(Pos2::new(right - 2.0, rect.center().y), 3.0, ACCENT);
-        right -= 11.0;
+        let x = if callout.mirrored {
+            cursor + 2.0
+        } else {
+            cursor - 2.0
+        };
+        painter.circle_filled(Pos2::new(x, rect.center().y), 3.0, ACCENT);
+        cursor += if callout.mirrored { 11.0 } else { -11.0 };
     }
     if let Some(badge) = callout.badge {
         let galley = painter.layout_no_wrap(badge.to_string(), FontId::proportional(9.0), WARN);
         let size = galley.size() + Vec2::new(10.0, 3.0);
-        let badge_rect = Rect::from_min_size(
-            Pos2::new(right - size.x, rect.center().y - size.y * 0.5),
-            size,
-        );
+        let badge_rect = if callout.mirrored {
+            Rect::from_min_size(Pos2::new(cursor, rect.center().y - size.y * 0.5), size)
+        } else {
+            Rect::from_min_size(
+                Pos2::new(cursor - size.x, rect.center().y - size.y * 0.5),
+                size,
+            )
+        };
         painter.rect(
             badge_rect,
             7.0,
@@ -1314,9 +1346,17 @@ pub(super) fn callout_row(ui: &mut Ui, callout: &Callout<'_>) -> egui::Response 
             galley,
             WARN,
         );
-        right = badge_rect.left() - 6.0;
+        cursor = if callout.mirrored {
+            badge_rect.right() + 6.0
+        } else {
+            badge_rect.left() - 6.0
+        };
     }
-    let main_left = rect.left() + 58.0;
+    let (mut action_left, mut action_right) = if callout.mirrored {
+        (cursor, face_edge - 8.0)
+    } else {
+        (face_edge + 8.0, cursor)
+    };
     if !callout.detail.is_empty() {
         let detail_width = painter
             .layout_no_wrap(
@@ -1326,15 +1366,27 @@ pub(super) fn callout_row(ui: &mut Ui, callout: &Callout<'_>) -> egui::Response 
             )
             .size()
             .x;
-        if main_left + detail_width + 24.0 < right {
-            painter.text(
-                Pos2::new(right, rect.center().y),
-                egui::Align2::RIGHT_CENTER,
-                callout.detail,
-                FontId::proportional(9.5),
-                TEXT_DIM,
-            );
-            right -= detail_width + 8.0;
+        let room = (action_right - action_left).max(0.0);
+        if detail_width + 60.0 < room {
+            if callout.mirrored {
+                painter.text(
+                    Pos2::new(action_left, rect.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    callout.detail,
+                    FontId::proportional(9.5),
+                    TEXT_DIM,
+                );
+                action_left += detail_width + 8.0;
+            } else {
+                painter.text(
+                    Pos2::new(action_right, rect.center().y),
+                    egui::Align2::RIGHT_CENTER,
+                    callout.detail,
+                    FontId::proportional(9.5),
+                    TEXT_DIM,
+                );
+                action_right -= detail_width + 8.0;
+            }
         }
     }
     let main_galley = painter.layout_no_wrap(
@@ -1342,15 +1394,35 @@ pub(super) fn callout_row(ui: &mut Ui, callout: &Callout<'_>) -> egui::Response 
         FontId::proportional(10.5),
         text_color,
     );
-    if main_galley.size().x <= (right - main_left).max(0.0) {
+    let fits = main_galley.size().x <= (action_right - action_left).max(0.0);
+    if callout.mirrored {
+        if fits {
+            painter.galley(
+                Pos2::new(
+                    action_right - main_galley.size().x,
+                    rect.center().y - main_galley.size().y * 0.5,
+                ),
+                main_galley,
+                text_color,
+            );
+        } else {
+            painter.text(
+                Pos2::new(action_right, rect.center().y),
+                egui::Align2::RIGHT_CENTER,
+                callout.main,
+                FontId::proportional(10.5),
+                text_color,
+            );
+        }
+    } else if fits {
         painter.galley(
-            Pos2::new(main_left, rect.center().y - main_galley.size().y * 0.5),
+            Pos2::new(action_left, rect.center().y - main_galley.size().y * 0.5),
             main_galley,
             text_color,
         );
     } else {
         painter.text(
-            Pos2::new(main_left, rect.center().y),
+            Pos2::new(action_left, rect.center().y),
             egui::Align2::LEFT_CENTER,
             callout.main,
             FontId::proportional(10.5),
@@ -1362,6 +1434,303 @@ pub(super) fn callout_row(ui: &mut Ui, callout: &Callout<'_>) -> egui::Response 
     } else {
         response.on_hover_text(callout.tooltip)
     }
+}
+
+/// Painted mark on one arm of a cross callout. The studio font lacks the
+/// DualShock shape glyphs (`△ ○ ✕ □`) and the D-pad arrows, so both are drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CellMark {
+    ArrowUp,
+    ArrowDown,
+    ArrowLeft,
+    ArrowRight,
+    Triangle,
+    Circle,
+    Cross,
+    Square,
+    Letter(&'static str),
+}
+
+impl CellMark {
+    /// The painted extent of this mark around its centre, inside the nominal
+    /// square. Tests use it to keep every shape inside its cell.
+    #[cfg(test)]
+    pub(super) fn bounds(self, center: Pos2, size: f32) -> Rect {
+        let r = size * 0.5;
+        let (half_w, half_h) = match self {
+            Self::ArrowUp | Self::ArrowDown | Self::ArrowLeft | Self::ArrowRight => (r, r),
+            Self::Triangle => (r, r * 0.9),
+            Self::Circle => (r * 0.82, r * 0.82),
+            Self::Cross => (r * 0.75, r * 0.75),
+            Self::Square => (r * 0.8, r * 0.8),
+            Self::Letter(_) => (r * 0.6, r * 0.85),
+        };
+        Rect::from_center_size(center, Vec2::new(half_w * 2.0, half_h * 2.0))
+    }
+
+    pub(super) fn paint(self, painter: &egui::Painter, center: Pos2, size: f32, color: Color32) {
+        let stroke = Stroke::new(1.25_f32, color);
+        let r = size * 0.5;
+        match self {
+            Self::ArrowUp | Self::ArrowDown | Self::ArrowLeft | Self::ArrowRight => {
+                let (dir_x, dir_y) = match self {
+                    Self::ArrowUp => (0.0, -1.0),
+                    Self::ArrowDown => (0.0, 1.0),
+                    Self::ArrowLeft => (-1.0, 0.0),
+                    _ => (1.0, 0.0),
+                };
+                let tip = center + Vec2::new(dir_x, dir_y) * r;
+                let side = Vec2::new(-dir_y, dir_x) * (r * 0.72);
+                let back = center - Vec2::new(dir_x, dir_y) * (r * 0.55);
+                painter.add(egui::Shape::convex_polygon(
+                    vec![tip, back + side, back - side],
+                    color,
+                    Stroke::NONE,
+                ));
+            }
+            Self::Triangle => {
+                let pts = vec![
+                    center + Vec2::new(0.0, -r),
+                    center + Vec2::new(r, r * 0.8),
+                    center + Vec2::new(-r, r * 0.8),
+                ];
+                painter.add(egui::Shape::closed_line(pts, stroke));
+            }
+            Self::Circle => {
+                painter.circle_stroke(center, r * 0.82, stroke);
+            }
+            Self::Cross => {
+                let d = r * 0.68;
+                painter.line_segment(
+                    [center + Vec2::new(-d, -d), center + Vec2::new(d, d)],
+                    stroke,
+                );
+                painter.line_segment(
+                    [center + Vec2::new(d, -d), center + Vec2::new(-d, d)],
+                    stroke,
+                );
+            }
+            Self::Square => {
+                painter.rect_stroke(
+                    Rect::from_center_size(center, Vec2::splat(r * 1.55)),
+                    1.5,
+                    stroke,
+                    StrokeKind::Inside,
+                );
+            }
+            Self::Letter(letter) => {
+                painter.text(
+                    center,
+                    Align2::CENTER_CENTER,
+                    letter,
+                    FontId::proportional((size * 0.82).max(8.0)),
+                    color,
+                );
+            }
+        }
+    }
+}
+
+/// One arm of a cross callout: its painted mark, short action, and state.
+pub(super) struct CrossCell<'a> {
+    pub mark: CellMark,
+    pub action: &'a str,
+    pub tooltip: &'a str,
+    pub changed: bool,
+    pub dimmed: bool,
+    pub selected: bool,
+}
+
+/// A D-pad or face-button group: a four-cell cross with a painted mark and
+/// the short action inside each cell, plus one summary line when the four
+/// directions form a known set. The D-pad and the face group share this
+/// geometry, so the two columns mirror each other.
+pub(super) struct CrossGroup<'a> {
+    /// Group name, for example "D-pad" or "Face buttons".
+    pub title: &'a str,
+    /// Known-set summary; empty leaves the header to the title only.
+    pub summary: &'a str,
+    /// Visual order: up, left, right, down.
+    pub cells: [CrossCell<'a>; 4],
+}
+
+/// Draw the group and return its response, the four cell rects in visual
+/// order, and the clicked cell index.
+pub(super) fn cross_group(
+    ui: &mut Ui,
+    group: &CrossGroup<'_>,
+) -> (egui::Response, [Rect; 4], Option<usize>) {
+    const HEADER: f32 = 15.0;
+    const ROW: f32 = 26.0;
+    const GAP: f32 = 2.0;
+    const PAD: f32 = 6.0;
+    const CENTRE: f32 = 18.0;
+    let width = ui.available_width();
+    let height = HEADER + ROW * 3.0 + GAP * 2.0;
+    let (rect, group_response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+    let painter = ui.painter_at(rect);
+    painter.rect(
+        rect,
+        5.0,
+        FIELD_BG,
+        Stroke::new(1.0_f32, BORDER),
+        StrokeKind::Inside,
+    );
+    painter.text(
+        Pos2::new(rect.left() + PAD, rect.top() + 4.0),
+        Align2::LEFT_TOP,
+        group.title,
+        FontId::proportional(9.5),
+        TEXT_MUTED,
+    );
+    if !group.summary.is_empty() {
+        painter.text(
+            Pos2::new(rect.right() - PAD, rect.top() + 4.0),
+            Align2::RIGHT_TOP,
+            group.summary,
+            FontId::proportional(9.5),
+            TEXT_DIM,
+        );
+    }
+    let cell_w = ((width - PAD * 2.0 - CENTRE) * 0.5).max(60.0);
+    let left_x = rect.left() + PAD;
+    let right_x = rect.right() - PAD - cell_w;
+    let top_y = rect.top() + HEADER;
+    let middle_y = top_y + ROW + GAP;
+    let bottom_y = middle_y + ROW + GAP;
+    let cell_rects = [
+        Rect::from_min_size(
+            Pos2::new(rect.center().x - cell_w * 0.5, top_y),
+            Vec2::new(cell_w, ROW),
+        ),
+        Rect::from_min_size(Pos2::new(left_x, middle_y), Vec2::new(cell_w, ROW)),
+        Rect::from_min_size(Pos2::new(right_x, middle_y), Vec2::new(cell_w, ROW)),
+        Rect::from_min_size(
+            Pos2::new(rect.center().x - cell_w * 0.5, bottom_y),
+            Vec2::new(cell_w, ROW),
+        ),
+    ];
+    let mut clicked = None;
+    for (index, (cell, cell_rect)) in group.cells.iter().zip(cell_rects.iter()).enumerate() {
+        let response = ui.interact(
+            *cell_rect,
+            ui.id().with(("cross-cell", group.title, index)),
+            Sense::click(),
+        );
+        let selected = cell.selected;
+        let fill = if selected {
+            Color32::from_rgba_unmultiplied(116, 162, 255, 34)
+        } else if response.hovered() {
+            Color32::from_rgba_unmultiplied(116, 162, 255, 18)
+        } else {
+            Color32::from_rgb(30, 35, 44)
+        };
+        let stroke = if selected {
+            Stroke::new(1.4_f32, ACCENT)
+        } else if response.hovered() {
+            Stroke::new(1.0_f32, Color32::from_rgb(220, 230, 245))
+        } else {
+            Stroke::new(1.0_f32, BORDER)
+        };
+        let cell_painter = ui.painter_at(*cell_rect);
+        cell_painter.rect(*cell_rect, 3.0, fill, stroke, StrokeKind::Inside);
+        if cell.changed {
+            cell_painter.circle_filled(
+                Pos2::new(cell_rect.right() - 5.0, cell_rect.top() + 5.0),
+                2.5,
+                ACCENT,
+            );
+        }
+        let text_color = if cell.dimmed {
+            TEXT_DIM
+        } else if selected {
+            Color32::WHITE
+        } else {
+            TEXT
+        };
+        let mark_center = Pos2::new(cell_rect.left() + 12.0, cell_rect.center().y);
+        cell.mark
+            .paint(&cell_painter, mark_center, 13.0, text_color);
+        cell_painter.text(
+            Pos2::new(cell_rect.left() + 23.0, cell_rect.center().y),
+            Align2::LEFT_CENTER,
+            cell.action,
+            FontId::proportional(9.5),
+            text_color,
+        );
+        let response = if cell.tooltip.is_empty() {
+            response
+        } else {
+            response.on_hover_text(cell.tooltip)
+        };
+        if response.clicked() {
+            clicked = Some(index);
+        }
+    }
+    (group_response, cell_rects, clicked)
+}
+
+/// One docked action group: the daemon-valid ids for the current situation
+/// and the plain-language label shown for each.
+pub(super) struct ActionColumn<'a> {
+    pub title: &'a str,
+    pub items: &'a [(&'a str, String)],
+}
+
+/// Lay the action groups out side by side. Mouse, Keys, Desktop and Popup use
+/// different widths because their labels differ in length; each column scrolls
+/// only within its own fixed height, so the dock never grows.
+pub(super) fn action_columns(
+    ui: &mut Ui,
+    columns: &[ActionColumn<'_>],
+    current: &str,
+    height: f32,
+) -> Option<String> {
+    const WEIGHTS: [f32; 4] = [1.05, 1.35, 1.45, 0.65];
+    let total_weight: f32 = WEIGHTS.iter().take(columns.len()).sum();
+    let spacing = ui.spacing().item_spacing.x;
+    let width = (ui.available_width() - spacing * (columns.len() as f32 - 1.0)).max(60.0);
+    let mut picked = None;
+    ui.horizontal_top(|ui| {
+        for (index, column) in columns.iter().enumerate() {
+            let column_width = width * WEIGHTS[index] / total_weight;
+            ui.allocate_ui_with_layout(
+                Vec2::new(column_width, height),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.set_width(column_width);
+                    ui.label(
+                        RichText::new(column.title.to_uppercase())
+                            .size(8.5)
+                            .color(TEXT_DIM),
+                    );
+                    egui::ScrollArea::vertical()
+                        .id_salt(("dock-actions", column.title))
+                        .max_height((height - 16.0).max(20.0))
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            ui.set_width(column_width);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = Vec2::new(3.0, 3.0);
+                                for (action, label) in column.items {
+                                    if ui
+                                        .selectable_label(
+                                            *action == current,
+                                            RichText::new(label).size(9.5),
+                                        )
+                                        .on_hover_text(*action)
+                                        .clicked()
+                                    {
+                                        picked = Some((*action).to_string());
+                                    }
+                                }
+                            });
+                        });
+                },
+            );
+        }
+    });
+    picked
 }
 
 /// A compact pill used for combo chips and the defaults counter.
@@ -1448,71 +1817,6 @@ pub(super) enum PickerChoice {
     Nothing,
     Default,
     Action(String),
-}
-
-/// Searchable action list for the selected situation. `groups` holds only the
-/// values the daemon accepts in that situation, so picking can never write an
-/// invalid action. Returns the chosen entry.
-pub(super) fn action_picker_contents(
-    ui: &mut Ui,
-    search: &mut String,
-    groups: &[(&str, &[&str])],
-    current: &str,
-    default: Option<&str>,
-    label: impl Fn(&str) -> String,
-) -> Option<PickerChoice> {
-    ui.add(
-        egui::TextEdit::singleline(search)
-            .hint_text("Search actions")
-            .desired_width(ui.available_width()),
-    );
-    ui.add_space(4.0);
-    let needle = search.trim().to_lowercase();
-    let matches = |id: &str, text: &str| {
-        needle.is_empty()
-            || id.to_lowercase().contains(&needle)
-            || text.to_lowercase().contains(&needle)
-    };
-    if matches("nothing", "Nothing") && ui.button("Nothing").clicked() {
-        return Some(PickerChoice::Nothing);
-    }
-    let default_text = default.map_or_else(
-        || "Default: nothing".to_string(),
-        |action| format!("Default: {}", label(action)),
-    );
-    if ui.button(RichText::new(default_text).size(10.5)).clicked() {
-        return Some(PickerChoice::Default);
-    }
-    ui.add_space(3.0);
-    let mut any = false;
-    for (title, items) in groups {
-        let visible = items
-            .iter()
-            .filter(|action| matches(action, &label(action)))
-            .collect::<Vec<_>>();
-        if visible.is_empty() {
-            continue;
-        }
-        any = true;
-        ui.label(
-            RichText::new(title.to_uppercase())
-                .size(9.0)
-                .color(TEXT_DIM),
-        );
-        for action in visible {
-            let selected = *action == current;
-            if ui
-                .selectable_label(selected, RichText::new(label(action)).size(10.5))
-                .clicked()
-            {
-                return Some(PickerChoice::Action((*action).to_string()));
-            }
-        }
-    }
-    if !any && !needle.is_empty() {
-        ui.label(RichText::new("No matches").size(10.0).color(TEXT_DIM));
-    }
-    None
 }
 
 #[cfg(test)]
@@ -1830,6 +2134,36 @@ mod tests {
                 "{width}pt should lay out in {expected} columns with a {}pt minimum",
                 MIN_COLUMN_WIDTH
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod cross_group_tests {
+    use super::*;
+
+    #[test]
+    fn every_painted_mark_stays_inside_its_cell_box() {
+        let center = Pos2::new(100.0, 50.0);
+        for mark in [
+            CellMark::ArrowUp,
+            CellMark::ArrowDown,
+            CellMark::ArrowLeft,
+            CellMark::ArrowRight,
+            CellMark::Triangle,
+            CellMark::Circle,
+            CellMark::Cross,
+            CellMark::Square,
+            CellMark::Letter("Y"),
+        ] {
+            let bounds = mark.bounds(center, 13.0);
+            assert_eq!(bounds.center(), center, "{mark:?} is not centred");
+            // A 26 px cell leaves the mark 6.5 px of margin on each side.
+            assert!(
+                bounds.width() <= 13.0 && bounds.height() <= 13.0,
+                "{mark:?} overflows its mark square: {bounds:?}"
+            );
+            assert!(bounds.width() > 3.0 && bounds.height() > 3.0);
         }
     }
 }

@@ -585,4 +585,65 @@ mod tests {
             }
         }
     }
+
+    /// The body fill and the outline are one path in the artwork, so the
+    /// translucent fill never extends past the opaque stroke in any layout.
+    /// A second, offset copy of the body (the old drop shadow) failed this on
+    /// the DS4 and Xbox renders.
+    #[test]
+    fn body_fill_matches_the_outline_bounds_in_every_layout() {
+        fn alpha_bounds(
+            image: &image::RgbaImage,
+            keep: impl Fn(u8) -> bool,
+        ) -> Option<(u32, u32, u32, u32)> {
+            let mut bounds: Option<(u32, u32, u32, u32)> = None;
+            for (x, y, pixel) in image.enumerate_pixels() {
+                if !keep(pixel.0[3]) {
+                    continue;
+                }
+                bounds = Some(match bounds {
+                    None => (x, y, x, y),
+                    Some((x0, y0, x1, y1)) => (x0.min(x), y0.min(y), x1.max(x), y1.max(y)),
+                });
+            }
+            bounds
+        }
+        for template in [Template::Xbox, Template::Ds4, Template::Switch] {
+            let texture = if template == Template::Switch {
+                Template::Xbox.image()
+            } else {
+                template.image()
+            };
+            assert!(!texture.is_empty(), "{} has no artwork", template.label());
+            let image = image::load_from_memory(texture)
+                .unwrap_or_else(|error| panic!("{} artwork: {error}", template.label()))
+                .to_rgba8();
+            let stroke = alpha_bounds(&image, |alpha| alpha >= 240)
+                .unwrap_or_else(|| panic!("{} has no outline", template.label()));
+            let fill = alpha_bounds(&image, |alpha| (8..=200).contains(&alpha))
+                .unwrap_or_else(|| panic!("{} has no body fill", template.label()));
+            let (sx0, sy0, sx1, sy1) = stroke;
+            let (fx0, fy0, fx1, fy1) = fill;
+            assert!(
+                fx0 + 2 >= sx0 && fy0 + 2 >= sy0 && fx1 <= sx1 + 2 && fy1 <= sy1 + 2,
+                "{}: fill {fill:?} escapes the outline {stroke:?}",
+                template.label()
+            );
+            // The fill must also reach the outline on every side, so a fill
+            // that is offset inside the outline by more than the stroke is
+            // detected.
+            for (side, gap) in [
+                ("left", fx0.saturating_sub(sx0)),
+                ("top", fy0.saturating_sub(sy0)),
+                ("right", sx1.saturating_sub(fx1)),
+                ("bottom", sy1.saturating_sub(fy1)),
+            ] {
+                assert!(
+                    gap <= 6,
+                    "{}: fill is shifted off the {side} outline by {gap}px",
+                    template.label()
+                );
+            }
+        }
+    }
 }
