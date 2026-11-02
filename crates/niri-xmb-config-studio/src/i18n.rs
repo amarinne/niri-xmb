@@ -796,6 +796,11 @@ pub static CATALOG: &[Entry] = &[
         "Click a button or stick on the controller to edit its binding."
     ),
     e!(
+        "ui.buttons.search",
+        "Search actions",
+        "Filter the action list by name."
+    ),
+    e!(
         "ui.bindings.navi_base",
         "Navi base",
         "Bindings used on the desktop in navi mode when no hold layer is active: pointer clicks, scroll, xmb.open, and niri.* actions."

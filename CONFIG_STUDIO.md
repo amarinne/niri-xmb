@@ -57,19 +57,25 @@ entry appears as **niri-xmb Config**.
   partial D-pad maps without ever mutating the file on load. Disabling a card
   collapses it to its header (icon, title, enable switch); enabling it expands
   its source, stick, and tuning options.
-- **Buttons** is one full-width card. A segmented switch selects **Desktop**
+- **Buttons** is one full-width card. A fixed tab strip in the page header
+  selects **Buttons**, **Analog**, **Diagnostics**, or **Device Settings** and
+  stays in the same place on every tab. A segmented switch selects **Desktop**
   (`gamepad.navi.bindings`), **Popup open** (`gamepad.buttons`), each **Hold …**
   layer, or **+ Hold**, which seeds a layer from a chosen first input (a
   single-input hold unless that exact hold already exists). Above 820 px the
-  controller drawing sits between callout columns (L2/L1/Select/D-pad/L3 and
-  R2/R1/Start/Guide/face/R3); below it the drawing stacks above two callout
-  columns. Callouts show the printed control, its plain-language action, a
-  change badge, and for a Hold the Desktop fallback when it does not rebind
-  that control. Clicking a callout or the drawing selects the control and opens
-  a searchable action picker beside it. Desktop and Hold pickers offer Mouse,
-  Keys, Desktop, and Popup (`xmb.open` only); the Popup picker offers Move
-  selection, Output, Activate, and Close and never `open`. An inspector line
-  lists the selected control's Desktop, Popup, and per-Hold actions with
+  controller drawing sits between mirrored callout columns: trigger, bumper,
+  D-pad cross group, L stick, and L3 on the left; trigger, bumper, face cross
+  group, R stick, and R3 on the right. Share, PS/Home, and Options sit in one
+  strip under the drawing. Each cross group has four cells in visual order up,
+  left, right, down, with the layout's painted face marks and a short action or
+  `—`. Below 820 px the drawing stacks above the two columns. Clicking a callout
+  or the drawing opens one docked editor below the drawing. The editor keeps a
+  reserved height, so the page does not shift. It shows the face label (`BTN_*`
+  code in the tooltip), a search field, **Nothing**, **Default: …**, **Use as
+  Hold…**, and the valid actions in Mouse, Keys, Desktop / Niri, and Popup
+  columns. The Popup column offers only `open`. The combo editor uses the same
+  dock. A second click on the control, **Close**, or Esc closes it. An inspector
+  line inside the dock lists the Desktop, Popup, and per-Hold actions with
   **Reset <control> to defaults**.
 - **Press together** edits the open-popup combo and the game/desktop toggle as
   two-input pairs, seeded with valid inputs and guarded against the same pair;
@@ -80,10 +86,10 @@ entry appears as **niri-xmb Config**.
   binding, hold, and combo in one undo step, and **Layout** switches the
   drawing between Xbox, DualShock, and Switch labels without touching the
   config.
-- Binding rows pick the action from a plain-language dropdown; open combo,
-  mode toggle, and hold lists use the shared input picker, so button codes
-  never need typing. The hover ring and selection highlight use the same
-  control ids as the drawing.
+- The dock lists actions as plain-language buttons; open combo, mode toggle,
+  and hold lists use the shared input picker, so button codes never need
+  typing. The hover ring and selection highlight use the same control ids as
+  the drawing.
 - **Trigger Lab:** the graphs and point inspector live in the left Analog
   Response panel; the **Acceleration** group (cursor + wheel icons) holds the
   shared brake/boost axis pickers, presets, pull deadzone, shape curve, speed
