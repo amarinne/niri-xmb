@@ -11,8 +11,12 @@
 //! `SHOT_ZOOM` (UI zoom factor, replacing the default studio zoom),
 //! `SHOT_TAB` (bindings | analog | pedals | diagnostics | device),
 //! `SHOT_SEL` (control id such as `L STICK` or `RT`), `SHOT_TEMPLATE`
-//! (xbox | ds4 | switch), `SHOT_SECTION` (controller | popup | keyboard),
-//! `SHOT_POPUP_TAB` (theme | panel | behavior | bars), `SHOT_SYNC` (0 | 1), `SHOT_HOT` (any value: Hot save mode), `SHOT_CHANGES` (any value: edit a few
+//! (xbox | ds4 | switch), `SHOT_SECTION` (controller | flydigi | popup |
+//! keyboard), `SHOT_POPUP_TAB` (theme | panel | behavior | bars),
+//! `SHOT_FLYDIGI_STATE` (idle | busy | disconnected | dirty | confirm),
+//! `SHOT_FLYDIGI_SLOT` (0..3), `SHOT_FLYDIGI_SECTION` (all | none | profile |
+//! mapping | sticks | triggers | motion | vibration | macros | lighting |
+//! backups; `all` expands every card and `none` collapses every card), `SHOT_SYNC` (0 | 1), `SHOT_HOT` (any value: Hot save mode), `SHOT_CHANGES` (any value: edit a few
 //! keys and open the Changes popover), and
 //! `SHOT_NIRI_XMB` (daemon binary that loads the config; default: the
 //! installed one, which may predate the validator under test).
@@ -163,7 +167,7 @@ fn render_studio_png() {
         env!("CARGO_MANIFEST_DIR"),
         "/../../config/niri-xmb.toml.example"
     );
-    let out = env_or("SHOT_OUT", "/tmp/niri-xmb-studio.png");
+    let out = env_or("SHOT_OUT", "target/niri-xmb-studio.png");
     let config = PathBuf::from(env_or("SHOT_CONFIG", example));
     let niri_xmb = PathBuf::from(env_or("SHOT_NIRI_XMB", &default_niri_xmb()));
     let size = [
@@ -188,8 +192,24 @@ fn render_studio_png() {
     app.section = match env_or("SHOT_SECTION", "controller").as_str() {
         "popup" => Section::Popup,
         "keyboard" => Section::Keyboard,
+        "flydigi" => Section::FlyDigi,
         _ => Section::Controller,
     };
+    if app.section == Section::FlyDigi {
+        let state =
+            crate::flydigi::fixture::FixtureState::parse(&env_or("SHOT_FLYDIGI_STATE", "idle"));
+        let slot = env_or("SHOT_FLYDIGI_SLOT", "0")
+            .parse()
+            .expect("SHOT_FLYDIGI_SLOT");
+        let focus = std::env::var("SHOT_FLYDIGI_SECTION")
+            .ok()
+            .filter(|value| !value.is_empty());
+        app.flydigi = crate::flydigi::Page::fixture(crate::flydigi::fixture::FixtureOptions {
+            state,
+            slot,
+            focus,
+        });
+    }
     if app.section == Section::Popup {
         app.popup_tab = match env_or("SHOT_POPUP_TAB", "theme").as_str() {
             "panel" => PopupTab::PanelPlacements,
@@ -292,8 +312,11 @@ fn render_studio_png() {
         harness.step();
     }
     // The production preview renders off-thread; give the headless capture
-    // one worker turn before taking its deterministic image.
-    thread::sleep(std::time::Duration::from_secs(10));
+    // one worker turn before taking its deterministic image. FlyDigi fixture
+    // renders have no live preview worker to wait for.
+    if harness.state().section != Section::FlyDigi {
+        thread::sleep(std::time::Duration::from_secs(10));
+    }
     for _ in 0..3 {
         harness.step();
         thread::sleep(std::time::Duration::from_millis(20));
