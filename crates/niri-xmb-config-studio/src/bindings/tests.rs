@@ -745,8 +745,150 @@ fn dock_and_callouts_keep_their_rects_when_selection_changes() {
     assert_eq!(empty.callouts, hold.callouts);
 }
 
-/// Drive one pointer drag through the public egui input path.
-fn drag(harness: &mut Harness<StudioApp>, from: egui::Pos2, to: egui::Pos2) {
+#[test]
+fn picking_a_dock_item_keeps_the_dock_open() {
+    let Some(mut harness) = studio_harness([1440.0, 1020.0], EXAMPLE_CONFIG) else {
+        return;
+    };
+    open_bindings(&mut harness);
+    harness
+        .state_mut()
+        .buttons
+        .open_dock_code("BTN_SOUTH", Situation::Desktop);
+    harness.step();
+    let rects = page_rects(&harness.ctx);
+    let target = |harness: &Harness<StudioApp>| {
+        matches!(
+            harness.state().buttons.dock_target(),
+            Some(DockTarget::Button { code, .. }) if code == "BTN_SOUTH"
+        )
+    };
+    let binding = |harness: &Harness<StudioApp>| {
+        harness.state().model["gamepad"]["navi"]["bindings"]["BTN_SOUTH"]
+            .as_str()
+            .map(str::to_string)
+    };
+
+    click(&mut harness, page_center(&rects, "dock:pointer.right"));
+    assert_eq!(binding(&harness).as_deref(), Some("pointer.right"));
+    assert!(target(&harness), "the dock must stay on the same button");
+    // The inspector and the current chip read the new model next frame.
+    let rects = page_rects(&harness.ctx);
+    click(&mut harness, page_center(&rects, "dock:pointer.middle"));
+    assert_eq!(binding(&harness).as_deref(), Some("pointer.middle"));
+    assert!(target(&harness));
+    click(&mut harness, page_center(&rects, "dock:nothing"));
+    assert_eq!(binding(&harness), None);
+    assert!(target(&harness));
+    let rects = page_rects(&harness.ctx);
+    click(&mut harness, page_center(&rects, "dock:default"));
+    assert_eq!(binding(&harness).as_deref(), Some("pointer.left"));
+    assert!(target(&harness));
+    // Clicking the selected control again still closes the dock.
+    click(&mut harness, page_center(&rects, "BTN_SOUTH"));
+    assert!(harness.state().buttons.dock_target().is_none());
+}
+
+#[test]
+fn dock_and_picker_chips_stay_compact() {
+    let Some(mut harness) = studio_harness([1440.0, 1020.0], EXAMPLE_CONFIG) else {
+        return;
+    };
+    open_bindings(&mut harness);
+    harness
+        .state_mut()
+        .buttons
+        .open_dock_code("BTN_SOUTH", Situation::Desktop);
+    harness.step();
+    let rects = page_rects(&harness.ctx);
+    let dock = rects.dock.expect("dock rect");
+    assert!(
+        dock.width() <= 960.0,
+        "the dock must not span the page: {dock:?}"
+    );
+    for action in ["xmb.open", "niri.focus-workspace-prev"] {
+        let rect = rects
+            .picks
+            .iter()
+            .find(|(name, _)| name == &format!("dock:{action}"))
+            .map(|(_, rect)| *rect)
+            .unwrap_or_else(|| panic!("{action} has no picker rect"));
+        assert!(rect.width() <= 170.0, "{action} chip stretched to {rect:?}");
+        assert_eq!(rect.height(), 22.0, "{action} chip height");
+    }
+    let key_q = rects
+        .picks
+        .iter()
+        .find(|(name, _)| name == "dock:key.q")
+        .map(|(_, rect)| *rect)
+        .expect("key Q rect");
+    assert!(key_q.width() <= 40.0, "keyboard caps stay small: {key_q:?}");
+    let mouse_left = rects
+        .picks
+        .iter()
+        .find(|(name, _)| name == "dock:pointer.left")
+        .map(|(_, rect)| *rect)
+        .expect("mouse M1 rect");
+    assert!(
+        mouse_left.width() <= 40.0 && mouse_left.height() >= 28.0,
+        "the mouse segment is a compact shape, not a stretched chip: {mouse_left:?}"
+    );
+    // Popup actions are chips too, not full-column bars.
+    harness.state_mut().buttons.situation = Situation::Popup;
+    harness
+        .state_mut()
+        .buttons
+        .open_dock_code("BTN_SOUTH", Situation::Popup);
+    harness.step();
+    let rects = page_rects(&harness.ctx);
+    for action in [
+        "up", "down", "left", "right", "back", "tab", "confirm", "close",
+    ] {
+        let rect = rects
+            .picks
+            .iter()
+            .find(|(name, _)| name == &format!("dock:{action}"))
+            .map(|(_, rect)| *rect)
+            .unwrap_or_else(|| panic!("{action} has no popup rect"));
+        assert!(
+            rect.width() <= 130.0,
+            "{action} popup chip stretched to {rect:?}"
+        );
+        assert_eq!(rect.height(), 22.0, "{action} popup chip height");
+    }
+}
+
+/// Drive one pointer click through the public egui input path.
+fn click(harness: &mut Harness<StudioApp>, pos: egui::Pos2) {
+    use egui::{Event, PointerButton};
+    harness.input_mut().events.push(Event::PointerMoved(pos));
+    harness.step();
+    harness.input_mut().events.push(Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    harness.step();
+    harness.input_mut().events.push(Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    harness.step();
+    harness.step();
+}
+
+/// Drive one pointer drag through the public egui input path. `mid` runs
+/// after the drag has moved but before the drop, so a probe can inspect the
+/// drag preview or save a mid-drag render.
+fn drag_with(
+    harness: &mut Harness<StudioApp>,
+    from: egui::Pos2,
+    to: egui::Pos2,
+    mut mid: impl FnMut(&mut Harness<StudioApp>),
+) {
     use egui::{Event, PointerButton};
     let send = |harness: &mut Harness<StudioApp>, event: Event| {
         harness.input_mut().events.push(event);
@@ -771,6 +913,9 @@ fn drag(harness: &mut Harness<StudioApp>, from: egui::Pos2, to: egui::Pos2) {
                 from.y + (to.y - from.y) * t,
             )),
         );
+        if step == 8 {
+            mid(harness);
+        }
     }
     send(
         harness,
@@ -785,12 +930,28 @@ fn drag(harness: &mut Harness<StudioApp>, from: egui::Pos2, to: egui::Pos2) {
     harness.step();
 }
 
+fn drag(harness: &mut Harness<StudioApp>, from: egui::Pos2, to: egui::Pos2) {
+    drag_with(harness, from, to, |_| {});
+}
+
+fn page_center(rects: &PageRects, name: &str) -> egui::Pos2 {
+    rects
+        .callouts
+        .iter()
+        .chain(rects.picks.iter())
+        .rev()
+        .find(|(candidate, _)| candidate == name)
+        .map(|(_, rect)| rect.center())
+        .unwrap_or_else(|| panic!("{name} has no rect: {:?}", rects.callouts))
+}
+
 /// Drag and drop in both directions through the real Buttons page: actions
 /// onto a callout, a cross cell, and a pad hotspot; buttons onto picker
 /// items. Ignored by default (headless, slow); run explicitly.
 #[test]
 #[ignore = "headless drag-and-drop probe; run explicitly"]
 fn drag_and_drop_assigns_in_both_directions() {
+    use crate::widgets::drag_chip_state;
     let Some(mut harness) = studio_harness([1440.0, 1020.0], EXAMPLE_CONFIG) else {
         return;
     };
@@ -801,16 +962,6 @@ fn drag_and_drop_assigns_in_both_directions() {
         .open_dock_code("BTN_NORTH", Situation::Desktop);
     harness.step();
     let rects = page_rects(&harness.ctx);
-    let dock = rects.dock.expect("dock rect");
-    let callout = |name: &str| {
-        rects
-            .callouts
-            .iter()
-            .find(|(candidate, _)| candidate == name)
-            .map(|(_, rect)| rect.center())
-            .unwrap_or_else(|| panic!("{name} has no rect: {:?}", rects.callouts))
-    };
-    eprintln!("dock={dock:?} callouts={:?}", rects.callouts);
     let pad = rects
         .callouts
         .iter()
@@ -840,20 +991,16 @@ fn drag_and_drop_assigns_in_both_directions() {
             image.top() + image.height() * spot.y,
         )
     };
-    // Picker geometry measured on the headless render of this page.
-    let picker_top = dock.top() + 75.0;
-    // M1 sits in the top-left mouse button; Q/W/E are the third ANSI row.
-    let mouse_left = egui::pos2(dock.left() + 112.0, picker_top + 48.0);
-    let key_q = egui::pos2(dock.left() + 357.0, picker_top + 72.0);
-    let key_w = egui::pos2(key_q.x + 41.0, key_q.y);
-    let key_e = egui::pos2(key_w.x + 41.0, key_q.y);
-    let desktop_panel_top = picker_top + 158.0;
-    let open_popup_chip = egui::pos2(dock.right() - 12.0 - 85.0, desktop_panel_top + 42.0);
-    let prev_ws_chip = egui::pos2(dock.left() + 76.0, desktop_panel_top + 42.0);
-    let lt = callout("BTN_TL2");
-    let lb = callout("BTN_TL");
-    let y_cell = callout("BTN_NORTH");
-    let b_cell = callout("BTN_EAST");
+    let open_popup_chip = page_center(&rects, "dock:xmb.open");
+    let mouse_left = page_center(&rects, "dock:pointer.left");
+    let key_q = page_center(&rects, "dock:key.q");
+    let key_w = page_center(&rects, "dock:key.w");
+    let key_e = page_center(&rects, "dock:key.e");
+    let prev_ws_chip = page_center(&rects, "dock:niri.focus-workspace-prev");
+    let lt = page_center(&rects, "BTN_TL2");
+    let lb = page_center(&rects, "BTN_TL");
+    let y_cell = page_center(&rects, "BTN_NORTH");
+    let b_cell = page_center(&rects, "BTN_EAST");
     let binding = |harness: &Harness<StudioApp>, code: &str| {
         harness.state().model["gamepad"]["navi"]["bindings"][code]
             .as_str()
@@ -868,8 +1015,20 @@ fn drag_and_drop_assigns_in_both_directions() {
             "/../../target/dnd-before.png"
         ))
         .expect("save render");
-    // Action chip -> callout row.
-    drag(&mut harness, open_popup_chip, lt);
+    // Action chip -> callout row. The mid-drag frame proves the ghost is
+    // painted and leaves the evidence render.
+    drag_with(&mut harness, open_popup_chip, lt, |harness| {
+        let preview = drag_chip_state(&harness.ctx).expect("drag preview mid-drag");
+        assert_eq!(preview.label, "Open popup");
+        harness
+            .render()
+            .expect("render")
+            .save(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../target/dnd-mid-drag.png"
+            ))
+            .expect("save mid-drag render");
+    });
     assert_eq!(binding(&harness, "BTN_TL2").as_deref(), Some("xmb.open"));
     // Mouse zone -> cross cell.
     drag(&mut harness, mouse_left, y_cell);
@@ -1014,18 +1173,9 @@ fn drag_and_drop_assigns_in_set_view() {
         .open_dock_code("BTN_NORTH", situation.clone());
     harness.step();
     let rects = page_rects(&harness.ctx);
-    let dock = rects.dock.unwrap();
-    let cell = |name: &str| {
-        rects
-            .callouts
-            .iter()
-            .find(|(candidate, _)| candidate == name)
-            .unwrap()
-            .1
-            .center()
-    };
-    let mouse_left = egui::pos2(dock.left() + 112.0, dock.top() + 123.0);
-    let key_w = egui::pos2(dock.left() + 398.0, dock.top() + 147.0);
+    let mouse_left = page_center(&rects, "dock:pointer.left");
+    let key_w = page_center(&rects, "dock:key.w");
+    let cell = |name: &str| page_center(&rects, name);
     let before = harness.state().model["gamepad"]["navi"]["bindings"].clone();
     drag(&mut harness, mouse_left, cell("BTN_NORTH"));
     assert_eq!(
