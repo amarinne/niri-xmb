@@ -102,13 +102,13 @@ impl StudioApp {
             &["deferred", "live"],
         );
         self.bool_field(ui, "behavior.move_popup", "Border drag");
-        self.f32_field(
+        self.numeric_field(
             ui,
             "behavior.popup_grab_region",
             "Grab region",
             GRAB_REGION_SPEC,
         );
-        self.f32_field(
+        self.numeric_field(
             ui,
             "behavior.drag_threshold",
             "Drag threshold",
@@ -256,7 +256,7 @@ impl StudioApp {
     }
 
     fn panel_timing(&mut self, ui: &mut Ui) {
-        self.u64_field(
+        self.numeric_field(
             ui,
             "popup.follow_delay_ms",
             "Follow delay",
@@ -309,14 +309,14 @@ impl StudioApp {
 
     fn peek_linger(&mut self, ui: &mut Ui) {
         self.bool_field(ui, "peek.enabled", "Enabled");
-        self.u64_field(ui, "peek.duration_ms", "Peek linger", PEEK_DURATION_SPEC);
+        self.numeric_field(ui, "peek.duration_ms", "Peek linger", PEEK_DURATION_SPEC);
         self.bool_field(ui, "peek.pointer_promote", "Pointer promote");
     }
 
     fn peek_grace(&mut self, ui: &mut Ui) {
         self.bool_field(ui, "peek.move_popup", "Border move");
-        self.u64_field(ui, "peek.arm_grace_ms", "Arm grace", PEEK_ARM_GRACE_SPEC);
-        self.u64_field(ui, "peek.demote_ms", "Demote linger", PEEK_DEMOTE_SPEC);
+        self.numeric_field(ui, "peek.arm_grace_ms", "Arm grace", PEEK_ARM_GRACE_SPEC);
+        self.numeric_field(ui, "peek.demote_ms", "Demote linger", PEEK_DEMOTE_SPEC);
     }
 
     fn popup_animation_fields(&mut self, ui: &mut Ui) {
@@ -331,8 +331,8 @@ impl StudioApp {
 
     fn animation_transition(&mut self, ui: &mut Ui) {
         self.bool_field(ui, "animation.enabled", "Enabled");
-        self.f32_field(ui, "animation.panel_ms", "Panel transition", PANEL_MS_SPEC);
-        self.f32_field(
+        self.numeric_field(ui, "animation.panel_ms", "Panel transition", PANEL_MS_SPEC);
+        self.numeric_field(
             ui,
             "animation.emphasis_ms",
             "Selection emphasis",
@@ -341,8 +341,8 @@ impl StudioApp {
     }
 
     fn animation_scroll(&mut self, ui: &mut Ui) {
-        self.f32_field(ui, "animation.scroll_ms", "Canvas scroll", SCROLL_MS_SPEC);
-        self.f32_field(ui, "animation.open_scale", "Open scale", OPEN_SCALE_SPEC);
+        self.numeric_field(ui, "animation.scroll_ms", "Canvas scroll", SCROLL_MS_SPEC);
+        self.numeric_field(ui, "animation.open_scale", "Open scale", OPEN_SCALE_SPEC);
     }
 
     fn placements_ui(&mut self, ui: &mut Ui) {

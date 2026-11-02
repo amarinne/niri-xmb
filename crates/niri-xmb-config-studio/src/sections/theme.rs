@@ -304,7 +304,7 @@ impl StudioApp {
             self.style_colors(ui, PANEL_COLORS);
             self.style_numbers(ui, PANEL_NUMBERS);
             if show_angle {
-                self.f32_field(
+                self.numeric_field(
                     ui,
                     "style.background_angle",
                     "Angle",
@@ -361,13 +361,13 @@ impl StudioApp {
 
     fn style_numbers(&mut self, ui: &mut Ui, fields: &[(&str, &str, NumericSpec<f64>)]) {
         responsive_table(self, ui, 3, fields, |app, ui, &(path, label, spec)| {
-            app.f32_field(ui, path, label, spec);
+            app.numeric_field(ui, path, label, spec);
         });
     }
 
     fn style_u64s(&mut self, ui: &mut Ui, fields: &[(&str, &str, NumericSpec<u64>)]) {
         responsive_table(self, ui, 3, fields, |app, ui, &(path, label, spec)| {
-            app.u64_field(ui, path, label, spec);
+            app.numeric_field(ui, path, label, spec);
         });
     }
 
