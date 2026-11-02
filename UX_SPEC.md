@@ -129,6 +129,45 @@ triggers focuses or moves between monitors. D-pad hats and `BTN_DPAD_*` events
 both resolve these layers. Navi actions call Niri directly, so workspace/output
 changes are immediate rather than deferred.
 
+Shoulder sets under `gamepad.navi.xhb` add six fixed override tables: `l`,
+`r`, `ll`, `rr`, `l_r`, and `r_l`. Base remains `gamepad.navi.bindings`.
+The feature is enabled by default. Empty set tables preserve legacy bindings.
+
+L1 (`BTN_TL`) and R1 (`BTN_TR`) are digital set modifiers. A press activates
+L or R immediately. An unused release followed by the same button's second
+press within `double_tap_ms` activates LL or RR for that hold. The default is
+280 ms; valid values are 150 through 500 ms. The window starts at release,
+so it adds no latency to the first hold. Another button press cancels the tap
+candidate. A double hold does not arm a third tap as another double hold.
+
+Holding L1 then pressing R1 selects L>R (`l_r`). Holding R1 then pressing L1
+selects R<L (`r_l`). Event arrival order selects the first modifier when
+both presses arrive in one batch. Releasing either modifier immediately
+selects the remaining modifier's single or double set. Releasing both selects
+Base. Actions do not clear or latch a set. Mode switches and disconnects clear
+all tap and order state.
+
+An explicit active-set binding wins. An unassigned button uses the existing
+most-specific legacy Hold, then Base. This compatibility fall-through is a
+deliberate extension of direct-to-Base fallback: it preserves every custom
+button or trigger Hold and gives L/R their default workspace/window actions
+without copying tables. No set migration rewrites or deletes legacy bindings.
+The Buttons page keeps the existing Hold editors alongside the seven set views.
+
+A modifier always keeps its Base tap when unused. Any other button pressed
+during its hold suppresses that tap, including a button using fall-through.
+Holding both modifiers suppresses both taps. The first unused tap is sent
+immediately on release even when a later press becomes a double hold. Modifier
+buttons cannot have set-table actions; edit their tap in Base. Keys, pointer
+buttons, and digital motion keep their press-time action until release across
+set changes. Deferred combo members can use a set action on an unused release.
+
+Analog triggers remain speed pedals in every set. The monitor Hold and all
+custom trigger Holds remain active, and `trigger_threshold` retains its existing
+meaning. Popup actions, the open combo, and the Game/Desktop toggle keep their
+existing precedence. `xhb.enabled = false` disables set selection without
+removing the stored tables or changing legacy Holds.
+
 The Popup table (`gamepad.buttons`) applies only while the popup is open. Each
 button has one action, so no action appears twice in the default map.
 

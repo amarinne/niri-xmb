@@ -50,6 +50,16 @@ macro_rules! e {
 pub static CATALOG: &[Entry] = &[
     // -- Controller: device -------------------------------------------------
     e!(
+        "gamepad.navi.xhb.enabled",
+        "Enable shoulder sets",
+        "Use L1 and R1 for hold, double-tap hold, and ordered two-button sets."
+    ),
+    e!(
+        "gamepad.navi.xhb.double_tap_ms",
+        "Double-tap window",
+        "Maximum time in milliseconds from an unused shoulder release to its second press (150-500 ms)."
+    ),
+    e!(
         "gamepad.enabled",
         "Enabled",
         "Master switch for gamepad input. Off: the daemon ignores controllers entirely."
@@ -1938,6 +1948,7 @@ mod tests {
         const NON_FIELD: &[&str] = &[
             "gamepad.buttons",
             "gamepad.navi.bindings",
+            "gamepad.navi.xhb",
             "gamepad.navi.layers",
             "gamepad.navi.layers.",
             "gamepad.navi.layers.workspace.bindings",

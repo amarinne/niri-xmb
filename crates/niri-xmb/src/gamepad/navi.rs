@@ -2,6 +2,7 @@
 
 use super::GamepadEvent;
 use super::hat::{HatAxis, HatMachine, NAVI, dpad_code, dpad_index, hat_axis, hat_direction};
+use super::xhb::{MODIFIERS, XhbState};
 use crate::config::{
     GamepadConfig, GamepadHoldInput, GamepadMode, GamepadNaviConfig, GamepadPointerAccelConfig,
     GamepadPointerStick, GamepadTriggerPoint, NaviAction, PedalInput, PointerButton, PointerSource,
@@ -106,6 +107,9 @@ impl LayerRuntime {
 
 #[derive(Debug, Clone)]
 pub(super) struct NaviRuntime {
+    xhb_enabled: bool,
+    double_tap_window: Duration,
+    sets: Vec<HashMap<u16, NaviAction>>,
     pub(super) mode_toggle: HashSet<u16>,
     pub(super) open_combo: HashSet<u16>,
     pub(super) default_mode: GamepadMode,
@@ -122,6 +126,12 @@ impl NaviRuntime {
         let navi: &GamepadNaviConfig = &config.navi;
         let pointer = &navi.pointer;
         Ok(Self {
+            xhb_enabled: navi.xhb.enabled,
+            double_tap_window: Duration::from_millis(navi.xhb.double_tap_ms),
+            sets: crate::config::XhbSet::ALL
+                .into_iter()
+                .map(|set| navi_action_map(navi.xhb.bindings(set)))
+                .collect::<Result<_>>()?,
             mode_toggle: config.mode_toggle_codes()?,
             open_combo: config.open_combo_codes()?,
             default_mode: config.mode.default,
@@ -282,6 +292,9 @@ fn shape_trigger(
 }
 
 pub(super) struct NaviTracker {
+    xhb: XhbState,
+    event_time: Duration,
+    held_actions: HashMap<u16, NaviAction>,
     navi: Arc<NaviRuntime>,
     ranges: HashMap<u16, (i32, i32)>,
     pressed: HashSet<u16>,
@@ -326,9 +339,15 @@ impl NaviTracker {
                 }
             }
         }
+        if navi.xhb_enabled {
+            deferred_buttons.extend(MODIFIERS);
+        }
         deferred_buttons.extend(navi.open_combo.iter().copied());
         deferred_buttons.extend(navi.mode_toggle.iter().copied());
         Self {
+            xhb: XhbState::default(),
+            event_time: Duration::ZERO,
+            held_actions: HashMap::new(),
             navi,
             ranges,
             pressed: HashSet::new(),
@@ -361,6 +380,8 @@ impl NaviTracker {
                 pressed: false,
             })
             .collect();
+        self.xhb = XhbState::default();
+        self.held_actions.clear();
         self.pressed.clear();
         self.pending.clear();
         self.used.clear();
@@ -380,7 +401,24 @@ impl NaviTracker {
         released
     }
 
+    #[cfg(test)]
     pub(super) fn update(&mut self, event: &InputEvent) -> Vec<GamepadEvent> {
+        self.update_at(
+            event,
+            event
+                .timestamp()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default(),
+        )
+    }
+
+    /// Keep device timestamps: queued event batches must not shorten the tap gap.
+    pub(super) fn update_at(
+        &mut self,
+        event: &InputEvent,
+        timestamp: Duration,
+    ) -> Vec<GamepadEvent> {
+        self.event_time = timestamp;
         let mut events = Vec::new();
         match event.event_type() {
             EventType::KEY => self.key_event(event.code(), event.value(), &mut events),
@@ -550,9 +588,27 @@ impl NaviTracker {
             if !self.pressed.insert(code) {
                 return Vec::new();
             }
+            if self.navi.xhb_enabled {
+                self.xhb
+                    .press(code, self.event_time, self.navi.double_tap_window);
+                // Any chord use suppresses shoulder taps, including Base fall-through.
+                for modifier in MODIFIERS {
+                    if modifier != code && self.pressed.contains(&modifier) {
+                        self.mark_used(modifier);
+                        if MODIFIERS.contains(&code) {
+                            self.mark_used(code);
+                        }
+                    }
+                }
+            }
             if self.deferred_buttons.contains(&code) {
                 self.combo_press(code);
-                if let Some(action) = self.navi.bindings.get(&code).copied() {
+                let own = if MODIFIERS.contains(&code) {
+                    None
+                } else {
+                    self.set_action(code)
+                };
+                if let Some(action) = own.or_else(|| self.navi.bindings.get(&code).copied()) {
                     self.pending.insert(code, action);
                 }
                 return Vec::new();
@@ -566,6 +622,10 @@ impl NaviTracker {
                 self.combo_down.remove(&code);
                 self.combo_fired = false;
             }
+            if self.navi.xhb_enabled {
+                self.xhb.release(code, self.event_time);
+            }
+            self.held_actions.remove(&code);
             self.release_events(code)
         }
     }
@@ -576,6 +636,7 @@ impl NaviTracker {
         if let Some(layer) = layer {
             self.mark_layer_used(layer);
         }
+        self.held_actions.insert(code, action);
         self.dispatch_action(code, action)
     }
 
@@ -613,12 +674,23 @@ impl NaviTracker {
     /// Resolve an action and the layer that supplied it. A layer binding wins
     /// over the Desktop table; buttons the layer does not bind fall through.
     fn action_and_layer(&self, code: u16) -> (Option<NaviAction>, Option<usize>) {
+        if let Some(action) = self.set_action(code) {
+            return (Some(action), None);
+        }
         if let Some(index) = self.active_layer_index()
             && let Some(action) = self.navi.layers[index].bindings.get(&code).copied()
         {
             return (Some(action), Some(index));
         }
         (self.navi.bindings.get(&code).copied(), None)
+    }
+
+    fn set_action(&self, code: u16) -> Option<NaviAction> {
+        if !self.navi.xhb_enabled {
+            return None;
+        }
+        let set = self.xhb.active()?;
+        self.navi.sets[set as usize].get(&code).copied()
     }
 
     /// One-step credit for a digital scroll press. A stick-source scroll
@@ -800,9 +872,16 @@ impl NaviTracker {
             let (button_x, button_y) = self
                 .pressed
                 .iter()
-                .filter_map(|code| match self.action_for(*code) {
-                    Some(NaviAction::Move(dx, dy)) => Some((dx, dy)),
-                    _ => None,
+                .filter_map(|code| {
+                    match self
+                        .held_actions
+                        .get(code)
+                        .or_else(|| self.pending.get(code))
+                        .copied()
+                    {
+                        Some(NaviAction::Move(dx, dy)) => Some((dx, dy)),
+                        _ => None,
+                    }
                 })
                 .fold((0_i16, 0_i16), |(x, y), (dx, dy)| {
                     (x.saturating_add(dx), y.saturating_add(dy))
@@ -855,7 +934,12 @@ impl NaviTracker {
             if scroll_source != PointerSource::Stick {
                 let (mut digital, mut digital_x) = (0_i32, 0_i32);
                 for code in &self.pressed {
-                    match self.action_for(*code) {
+                    match self
+                        .held_actions
+                        .get(code)
+                        .or_else(|| self.pending.get(code))
+                        .copied()
+                    {
                         Some(NaviAction::Scroll(direction)) => {
                             digital = digital.saturating_add(i32::from(direction));
                         }
@@ -1869,3 +1953,7 @@ mod tests {
         assert!((squared - base / 2.0).abs() < 1e-3, "{squared}");
     }
 }
+
+#[cfg(test)]
+#[path = "navi_xhb_tests.rs"]
+mod xhb_tests;

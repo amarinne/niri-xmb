@@ -11,6 +11,9 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 use std::str::FromStr;
 
+mod xhb;
+pub use xhb::*;
+
 #[cfg(test)]
 mod tests;
 
@@ -556,6 +559,7 @@ pub struct GamepadLayerConfig {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GamepadNaviConfig {
+    pub xhb: GamepadXhbConfig,
     pub pointer: GamepadPointerConfig,
     pub bindings: BTreeMap<String, String>,
     pub layers: BTreeMap<String, GamepadLayerConfig>,
@@ -565,6 +569,7 @@ impl Default for GamepadNaviConfig {
     fn default() -> Self {
         Self {
             pointer: GamepadPointerConfig::default(),
+            xhb: GamepadXhbConfig::default(),
             bindings: default_navi_bindings(),
             layers: default_navi_layers(),
         }
@@ -1058,6 +1063,7 @@ impl GamepadNaviConfig {
     pub(super) fn validate_all(&self) -> Vec<String> {
         let mut errors = Vec::new();
         let pointer = &self.pointer;
+        errors.extend(self.xhb.validate_all());
         for (name, value) in [
             ("deadzone", pointer.deadzone),
             ("scroll_deadzone", pointer.scroll_deadzone),

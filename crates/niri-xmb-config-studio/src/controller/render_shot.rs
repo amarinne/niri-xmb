@@ -18,6 +18,8 @@
 //! mapping | sticks | triggers | motion | vibration | macros | lighting |
 //! backups; `all` expands every card and `none` collapses every card), `SHOT_SYNC` (0 | 1), `SHOT_HOT` (any value: Hot save mode), `SHOT_CHANGES` (any value: edit a few
 //! keys and open the Changes popover), and
+//! `SHOT_SITUATION` (desktop | popup | l | r | ll | rr | l_r | r_l | Hold name),
+//! `SHOT_XHB_SETTINGS` (expand shoulder settings), `SHOT_XHB_MS` (window text),
 //! `SHOT_NIRI_XMB` (daemon binary that loads the config; default: the
 //! installed one, which may predate the validator under test).
 //! Set `SHOT_HOVER=workspace` to seed a deterministic snapshot and render a
@@ -229,7 +231,10 @@ fn render_studio_png() {
         app.buttons.situation = match situation.as_str() {
             "popup" => Situation::Popup,
             "desktop" | "" => Situation::Desktop,
-            name => Situation::Hold(name.to_string()),
+            name => niri_xmb::config::XhbSet::ALL
+                .into_iter()
+                .find(|set| set.key() == name)
+                .map_or_else(|| Situation::Hold(name.to_string()), Situation::Set),
         };
         if std::env::var_os("SHOT_DEFAULTS").is_some() {
             app.buttons.show_defaults = true;
@@ -297,6 +302,13 @@ fn render_studio_png() {
         ));
         harness.ctx.data_mut(|data| data.insert_temp(id, synced));
     }
+    if let Ok(ms) = std::env::var("SHOT_XHB_MS") {
+        harness.state_mut().model["gamepad"]["navi"]["xhb"]["double_tap_ms"] =
+            ms.parse::<u64>().map_or_else(
+                |_| serde_json::json!(ms),
+                |number| serde_json::json!(number),
+            );
+    }
     if std::env::var_os("SHOT_CHANGES").is_some() {
         let app = harness.state_mut();
         app.model["gamepad"]["navi"]["pointer"]["scroll_invert_x"] = serde_json::json!(true);
@@ -309,6 +321,13 @@ fn render_studio_png() {
         harness.state_mut().hot_save = true;
     }
     for _ in 0..6 {
+        harness.step();
+    }
+    if std::env::var_os("SHOT_XHB_SETTINGS").is_some() {
+        harness
+            .state_mut()
+            .collapsed
+            .insert("xhb-settings".into(), false);
         harness.step();
     }
     // The production preview renders off-thread; give the headless capture
