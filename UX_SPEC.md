@@ -150,56 +150,8 @@ popup from two buttons; it is empty by default.
 The studio's **Reset all** action replaces the XMB, Navi, layer, and
 press-together maps with these defaults in one undoable edit.
 
-The studio's **Buttons** tab is one full-width card. A fixed tab strip in the
-page header selects **Buttons**, **Analog**, **Diagnostics**, or **Device
-Settings**. The strip stays in the same place on every tab. A segmented switch
-selects **Desktop** (navi base bindings), **Popup open** (`gamepad.buttons`),
-or one **Hold …** layer per `gamepad.navi.layers` entry; **+ Hold** seeds a new
-layer from a first hold input. Above 820 px the drawing sits between two
-mirrored callout columns. The left column holds the trigger, bumper, D-pad
-cross group, L stick, and L3. The right column holds the trigger, bumper, face
-cross group, R stick, and R3 in the same order. Share, PS/Home, and Options
-form one strip under the drawing. Below 820 px the drawing stacks above the two
-columns.
-
-Each cross group has four cells in visual order up, left, right, down. The
-D-pad cells use arrows. The face cells use the layout's painted marks: DS4
-triangle, circle, cross, and square; Xbox Y, B, A, and X; Switch X, A, B, and
-Y. Each cell shows the short action or `—`, a selection ring, and a changed
-dot. A known D-pad set adds one summary line. A callout names the printed
-control (`A`/`Cross`, `LB`/`L1`, `D-pad`, …) and its action in plain words
-(`Next output`, `Previous output`, `Left click`), marks changed rows, and for a
-Hold shows the Desktop fallback when the layer does not rebind that control.
-Hovering a callout marks the control on the drawing.
-
-Clicking a callout or a control on the drawing selects it and opens one docked
-editor directly below the drawing. The editor has a reserved height, so the
-drawing and callouts never move. It shows the face label, with the raw `BTN_*`
-code in the tooltip, a search field, **Nothing**, **Default: …**, and **Use as
-Hold…**. Below those it lists the valid actions in Mouse, Keys, Desktop / Niri,
-and Popup columns. The Popup column offers only `xmb.open`. The combo editor
-uses the same dock. A second click on the control, **Close**, or Esc closes the
-editor. An inspector line inside the dock shows the Desktop, Popup, and
-per-Hold actions plus **Reset <control> to defaults**. No editor floats above
-the drawing.
-
-A layer has one `hold` list of one or two buttons and/or `ABS_Z`/`ABS_RZ`; the
-active layer with the most held inputs wins, and two layers with the same hold
-set are rejected. Its bindings replace the pointer-mode bindings for the
-buttons it binds, and other buttons fall through. Hold inputs and combo
-members use the shared standard-button picker, bindings use the dock's action
-columns, and validation messages appear inside the dock using the daemon's own
-wording.
-
-Below the docked editor, **Press together** edits `gamepad.open_combo` and
-`gamepad.mode.toggle` as two-input pairs, seeded with valid inputs and guarded
-against the same pair; the shared **Trigger counts as held at** slider writes
-`gamepad.navi.pointer.trigger_threshold`. The header chip reads **Defaults ·
-N changes** against the built-in defaults. **Show** lists each changed
-binding, Hold, or combo as current → default with a **Revert** action, and
-**Reset all** restores every binding, hold, and combo. A **Layout** dropdown
-switches the drawing between Xbox, DualShock, and Switch labels without
-changing the config.
+The studio's **Buttons** page is specified in
+[CONFIG_STUDIO.md](CONFIG_STUDIO.md).
 
 On load, the studio runs the daemon's controller bindings migration in memory.
 The Changes popover lists each behaviour change, and one **Revert** action
@@ -215,53 +167,22 @@ a stale D-pad bind can never keep moving the cursor after a stick is selected.
 The studio writes an explicit `stick`/`dpad` on every source change, while
 hand-written `auto` configs keep working exactly as before.
 
-Analog triggers modulate pointer and scroll speed around the configured baseline
-speed. `decel_axis` (default `ABS_Z`, the left trigger) is a
-precision/deceleration control and `accel_axis` (default `ABS_RZ`, the right
-trigger) is a boost; either can be swapped to the other analog trigger or to
-any controller button, which acts as a binary 0/1 pedal (`smoothing_ms` ramps
-it), and the two must differ. The Analog tab's Acceleration view puts the
-Enabled tick first in each block, then both inputs with their multipliers and
-smoothing in one frame, with the chart beside it (below when narrow). With Sync
-off, a "Shared" frame holds the inputs, SOCD, and the pull shape (deadzone,
-curve, points) because both consumers read them; each consumer then has its own
-Enabled, multipliers and chart. A
-selected trigger links to the input row that reads it. Trigger depth is
-deadzoned and shaped, then combined multiplicatively with separate deceleration
-floors (0.0–1.0), boost caps (1.0–100.0), and smoothing
-for pointer and scroll. A floor of exactly 0.0 is a full stop: the decel factor
-follows the same curve as any floor with 0.01 standing in (`0^shape` would stop
-at the deadzone), and becomes exactly 0 only at full pull. `smoothing_ms` ramps
-changes. The shape is either
-the legacy power curve or an optional ordered list of up to five piecewise-linear
-`trigger_points`; empty points preserve the legacy behavior. Each consumer has its own pull shape (`trigger_*` for the pointer, `scroll_trigger_*` for scroll; Sync copies the pointer's) with a pull cap (`*_trigger_full_pull`, default 1.0): pull at or above it counts as 100%, so a trigger that never reaches 1.0 still gets the full effect, including the zero-floor full stop. `speed_socd`
-controls simultaneous decel/accel speed modulation: `last` (most recent press),
-`first` (earliest held), `cancel` (neither), `multiply` (both factors),
-`prio_decel` (decel wins), or `prio_accel` (accel wins). Trigger bindings and
-hold layers still see both raw triggers. The speed multiplier
-is smoothed, not the stick position, so trigger ADC noise does not step the
-pointer. Both triggers can also form the monitor layer's hold set, and the one
-shared `gamepad.navi.pointer.trigger_threshold` (default 0.5) decides when a
-trigger counts as held. Layer actions take precedence when the D-pad is used.
+Analog triggers scale pointer and scroll speed. `decel_axis` (default `ABS_Z`)
+brakes; `accel_axis` (default `ABS_RZ`) boosts. Either accepts the other
+trigger or a button, which acts as 0/1 and is smoothed; the two must differ.
+Pull is deadzoned and shaped, then capped by `*_trigger_full_pull` (default
+1.0): pull at or above the cap counts as 100%.
 
-Scrolling follows the pointer's held-input model. The stick axis is
-deadzoned, shaped by `scroll_curve` (0.05–5.0; `1.0` is linear and preserves
-the legacy feel), clamped with any held digital scroll direction, then
-multiplied by `scroll_speed` and the configured `scroll_accel` decel/accel
-multiplier. Held
-D-pad scroll directions integrate every tick like stick motion, while the
-press still credits one step so a quick tap matches the old behaviour.
-Release removes the direction, the next tick contributes zero, and the
-existing 0.01-step remainder threshold still emits a pending partial step.
-The scroll stick's X axis scrolls horizontally through the same deadzone,
-curve, speed, and multiplier; digital scroll bindings stay vertical.
-`invert_x`/`invert_y` flip the pointer axes and
-`scroll_invert_x`/`scroll_invert_y` flip the scroll axes.
-`scroll_enabled` and `scroll_invert_y` keep their existing meanings. Configs
-that already bound scroll to the D-pad keep their one-step tap, but holding the
-direction now scrolls continuously instead of stopping after one step; that is
-the intended parity change, and `scroll_source = "stick"` opts a consumer out
-of digital input entirely.
+A `decel_floor` of exactly 0.0 is a full stop once the shaped pull reaches 1.0
+(full pull, or the lower `*_trigger_full_pull` cap). Short of that the factor
+follows the same curve with 0.01 standing in (`0^shape` would stop at the
+deadzone). The multiplier is smoothed, not the stick position.
+
+Held D-pad scroll directions integrate every tick like stick motion. The press
+also credits one step, so a quick tap keeps its one-step behaviour. Release
+removes the direction and the next tick contributes zero. A remainder of 0.01
+or more emits one pending partial step, then clears. A D-pad source uses only
+the bound directions; missing directions stay inert.
 
 While the manual XMB is open, only the `gamepad.buttons` Popup table acts. Navi
 pointer motion remains available, but pointer clicks and Niri actions are
