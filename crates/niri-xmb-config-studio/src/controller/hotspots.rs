@@ -4,6 +4,7 @@ use crate::live::GamepadLiveView;
 use crate::model::binding_path;
 use eframe::egui;
 use egui::Color32;
+use std::sync::LazyLock;
 
 const XBOX_IMAGE: &[u8] = include_bytes!("../../../../assets/controller-render.png");
 
@@ -27,6 +28,7 @@ pub(crate) enum HotspotShape {
     DpadRight,
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct Hotspot {
     pub(crate) control: &'static str,
     pub(crate) code: Option<&'static str>,
@@ -227,183 +229,37 @@ const XBOX_HOTSPOTS: &[Hotspot] = &[
     },
 ];
 
-const SWITCH_HOTSPOTS: &[Hotspot] = &[
-    Hotspot {
-        control: "ZL",
-        code: None,
-        x: 0.3141,
-        y: 0.0583,
-        w: 0.0680,
-        h: 0.0998,
-        shape: HotspotShape::Rect { corner_radius: 6.0 },
-        label: false,
-    },
-    Hotspot {
-        control: "ZR",
-        code: None,
-        x: 0.6882,
-        y: 0.0583,
-        w: 0.0680,
-        h: 0.0998,
-        shape: HotspotShape::Rect { corner_radius: 6.0 },
-        label: false,
-    },
-    Hotspot {
-        control: "L",
-        code: Some("BTN_TL"),
-        x: 0.2993,
-        y: 0.1712,
-        w: 0.0975,
-        h: 0.0385,
-        shape: HotspotShape::Rect { corner_radius: 7.0 },
-        label: false,
-    },
-    Hotspot {
-        control: "R",
-        code: Some("BTN_TR"),
-        x: 0.7029,
-        y: 0.1712,
-        w: 0.0975,
-        h: 0.0385,
-        shape: HotspotShape::Rect { corner_radius: 7.0 },
-        label: false,
-    },
-    Hotspot {
-        control: "L STICK",
-        code: Some("BTN_THUMBL"),
-        x: 0.2562,
-        y: 0.3970,
-        w: 0.1315,
-        h: 0.1315,
-        shape: HotspotShape::Circle,
-        label: true,
-    },
-    Hotspot {
-        control: "R STICK",
-        code: Some("BTN_THUMBR"),
-        x: 0.6304,
-        y: 0.5906,
-        w: 0.1315,
-        h: 0.1315,
-        shape: HotspotShape::Circle,
-        label: true,
-    },
-    Hotspot {
-        control: "D-pad up",
-        code: Some("BTN_DPAD_UP"),
-        x: 0.3764,
-        y: 0.5459,
-        w: 0.0635,
-        h: 0.0499,
-        shape: HotspotShape::DpadUp,
-        label: false,
-    },
-    Hotspot {
-        control: "D-pad down",
-        code: Some("BTN_DPAD_DOWN"),
-        x: 0.3764,
-        y: 0.6352,
-        w: 0.0635,
-        h: 0.0499,
-        shape: HotspotShape::DpadDown,
-        label: false,
-    },
-    Hotspot {
-        control: "D-pad left",
-        code: Some("BTN_DPAD_LEFT"),
-        x: 0.3356,
-        y: 0.5906,
-        w: 0.0499,
-        h: 0.0635,
-        shape: HotspotShape::DpadLeft,
-        label: false,
-    },
-    Hotspot {
-        control: "D-pad right",
-        code: Some("BTN_DPAD_RIGHT"),
-        x: 0.4172,
-        y: 0.5906,
-        w: 0.0499,
-        h: 0.0635,
-        shape: HotspotShape::DpadRight,
-        label: false,
-    },
-    // Switch prints X/Y/A/B by physical position: X top, Y left, A right, B
-    // bottom, the Xbox buttons mirrored. Linux evdev still reports
-    // BTN_NORTH/WEST/EAST/SOUTH for those positions, so codes match the Xbox
-    // template and only the printed names change.
-    Hotspot {
-        control: "X",
-        code: Some("BTN_NORTH"),
-        x: 0.7460,
-        y: 0.3424,
-        w: 0.0590,
-        h: 0.0590,
-        shape: HotspotShape::Circle,
-        label: false,
-    },
-    Hotspot {
-        control: "Y",
-        code: Some("BTN_WEST"),
-        x: 0.6961,
-        y: 0.3970,
-        w: 0.0590,
-        h: 0.0590,
-        shape: HotspotShape::Circle,
-        label: false,
-    },
-    Hotspot {
-        control: "A",
-        code: Some("BTN_EAST"),
-        x: 0.7959,
-        y: 0.3970,
-        w: 0.0590,
-        h: 0.0590,
-        shape: HotspotShape::Circle,
-        label: false,
-    },
-    Hotspot {
-        control: "B",
-        code: Some("BTN_SOUTH"),
-        x: 0.7460,
-        y: 0.4516,
-        w: 0.0590,
-        h: 0.0590,
-        shape: HotspotShape::Circle,
-        label: false,
-    },
-    Hotspot {
-        control: "−",
-        code: Some("BTN_SELECT"),
-        x: 0.4195,
-        y: 0.4020,
-        w: 0.0454,
-        h: 0.0454,
-        shape: HotspotShape::Circle,
-        label: false,
-    },
-    Hotspot {
-        control: "+",
-        code: Some("BTN_START"),
-        x: 0.5873,
-        y: 0.4020,
-        w: 0.0454,
-        h: 0.0454,
-        shape: HotspotShape::Circle,
-        label: false,
-    },
-    Hotspot {
-        control: "HOME",
-        code: Some("BTN_MODE"),
-        x: 0.5000,
-        y: 0.4020,
-        w: 0.0726,
-        h: 0.0726,
-        shape: HotspotShape::Circle,
-        label: false,
-    },
-    // The Switch has a capture button the Xbox layout lacks; it sits below Home.
-    Hotspot {
+/// Switch control names for the shared Xbox hit boxes. Linux evdev reports the
+/// same codes at the same physical positions; only the printed face differs
+/// (X/Y mirrored, L/R shoulders, ZL/ZR triggers, minus/plus and HOME).
+fn switch_control(control: &'static str) -> &'static str {
+    match control {
+        "LT" => "ZL",
+        "RT" => "ZR",
+        "LB" => "L",
+        "RB" => "R",
+        "Y" => "X",
+        "X" => "Y",
+        "B" => "A",
+        "A" => "B",
+        "SELECT" => "−",
+        "START" => "+",
+        "GUIDE" => "HOME",
+        other => other,
+    }
+}
+
+/// The Switch shares the Xbox artwork, so it reuses every Xbox hit box and
+/// only renames the controls. It adds one capture button below Home.
+static SWITCH_HOTSPOTS: LazyLock<Vec<Hotspot>> = LazyLock::new(|| {
+    let mut hotspots: Vec<Hotspot> = XBOX_HOTSPOTS
+        .iter()
+        .map(|hotspot| Hotspot {
+            control: switch_control(hotspot.control),
+            ..*hotspot
+        })
+        .collect();
+    hotspots.push(Hotspot {
         control: "CAPTURE",
         code: None,
         x: 0.5000,
@@ -412,8 +268,9 @@ const SWITCH_HOTSPOTS: &[Hotspot] = &[
         h: 0.0420,
         shape: HotspotShape::Circle,
         label: false,
-    },
-];
+    });
+    hotspots
+});
 
 const DS4_HOTSPOTS: &[Hotspot] = &[
     Hotspot {
@@ -642,7 +499,7 @@ impl Template {
         match self {
             Self::Xbox => XBOX_HOTSPOTS,
             Self::Ds4 => DS4_HOTSPOTS,
-            Self::Switch => SWITCH_HOTSPOTS,
+            Self::Switch => SWITCH_HOTSPOTS.as_slice(),
         }
     }
 
@@ -952,6 +809,29 @@ mod tests {
             Template::Xbox.counterpart("D-pad right"),
             Some("D-pad right")
         );
+    }
+
+    #[test]
+    fn switch_hotspots_reuse_the_xbox_geometry() {
+        let xbox = Template::Xbox.hotspots();
+        let switch = Template::Switch.hotspots();
+        assert_eq!(switch.len(), xbox.len() + 1, "capture button");
+        for (xbox, switch) in xbox.iter().zip(switch) {
+            assert_eq!(switch.control, switch_control(xbox.control));
+            assert_eq!(switch.code, xbox.code, "{}", xbox.control);
+            assert_eq!(
+                (switch.x, switch.y, switch.w, switch.h),
+                (xbox.x, xbox.y, xbox.w, xbox.h),
+                "{}",
+                xbox.control
+            );
+            assert_eq!(switch.shape, xbox.shape, "{}", xbox.control);
+            assert_eq!(switch.label, xbox.label, "{}", xbox.control);
+        }
+        let capture = switch.last().expect("capture");
+        assert_eq!(capture.control, "CAPTURE");
+        assert_eq!(capture.code, None);
+        assert_eq!((capture.x, capture.y), (0.5000, 0.4880));
     }
 
     #[test]
