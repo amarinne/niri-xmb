@@ -26,7 +26,7 @@ const CORE: &[&str] = &[
     "crates/niri-xmb/src/drop_plan.rs",
     "crates/niri-xmb/src/focus.rs",
     "crates/niri-xmb/src/model.rs",
-    "crates/niri-xmb/src/config.rs",
+    "crates/niri-xmb/src/config/",
     "crates/niri-xmb/src/selection.rs",
     "crates/niri-xmb/src/wire.rs",
     "crates/niri-xmb/src/panel.rs",
@@ -35,7 +35,8 @@ const CORE: &[&str] = &[
 
 pub fn check(path: &Path, source: &str) -> Vec<Finding> {
     let relative = path.to_string_lossy().replace('\\', "/");
-    if !CORE.contains(&relative.as_str()) {
+    // A `tests.rs` file is a `#[cfg(test)] mod tests;` declared in its parent.
+    if relative.ends_with("/tests.rs") || !CORE.iter().any(|core| relative.starts_with(core)) {
         return Vec::new();
     }
     let file = super::parse(path, source);
@@ -126,6 +127,17 @@ mod tests {
             }
         "#;
         assert!(check(Path::new(CORE_FILE), source).is_empty());
+    }
+
+    #[test]
+    fn core_directories_are_scanned_except_their_tests_file() {
+        let source = r#"
+            fn tick() -> std::time::Instant { std::time::Instant::now() }
+        "#;
+        let module = Path::new("crates/niri-xmb/src/config/validate.rs");
+        let tests = Path::new("crates/niri-xmb/src/config/tests.rs");
+        assert_eq!(check(module, source).len(), 1);
+        assert!(check(tests, source).is_empty());
     }
 
     #[test]

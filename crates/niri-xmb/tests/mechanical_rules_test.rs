@@ -1,11 +1,10 @@
-// Mechanical rules: one small check per documented invariant or repeated
-// mistake, ratcheted against a checked-in baseline.
+// Mechanical rules: one small parser-based check per documented invariant or
+// repeated mistake.
 //
-// Run:      cargo test -p niri-xmb --test mechanical_rules
-// Refreeze: UPDATE_RULES_BASELINE=1 cargo test -p niri-xmb --test mechanical_rules
+// Run: cargo test -p niri-xmb --test mechanical_rules_test
 mod mechanical_rules;
 
 #[test]
-fn rules_match_baseline() {
-    mechanical_rules::assert_matches_baseline();
+fn rules_pass() {
+    mechanical_rules::assert_no_findings();
 }
