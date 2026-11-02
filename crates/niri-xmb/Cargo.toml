@@ -9,6 +9,10 @@ description = "Niri-native per-output workspace bar and XMB navigator"
 name = "niri-xmb"
 path = "src/main.rs"
 
+[dev-dependencies]
+proc-macro2 = { version = "1", features = ["span-locations"] }
+syn = { version = "2", features = ["full", "visit"] }
+
 [dependencies]
 anyhow = { workspace = true }
 clap = { version = "4.6", features = ["derive"] }

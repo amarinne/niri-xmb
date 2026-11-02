@@ -191,6 +191,19 @@ mkdir -p ~/.config/niri-xmb
 cp config/niri-xmb.toml.example ~/.config/niri-xmb/config.toml
 ```
 
+## Mechanical rules
+
+```sh
+scripts/check.sh
+cargo test -p niri-xmb --test mechanical_rules_test
+UPDATE_RULES_BASELINE=1 cargo test -p niri-xmb --test mechanical_rules_test
+cargo test -p niri-xmb --bin niri-xmb drop_transaction::ordering
+scripts/formal.sh
+```
+
+See [MECHANICAL_RULES.md](MECHANICAL_RULES.md) for the rule list, the
+baseline contract, and the release size budget.
+
 ## Commands
 
 ```sh
