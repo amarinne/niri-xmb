@@ -396,8 +396,7 @@ impl StudioApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bindings::ACTIONS;
-    use crate::bindings::BUTTONS;
+    use crate::bindings::{BUTTONS, Situation, picker_groups};
 
     #[test]
     fn controller_tab_navigation_and_quick_map_actions() {
@@ -414,7 +413,11 @@ mod tests {
         assert!(ControllerTab::Analog.is_analog());
         assert!(!ControllerTab::Bindings.is_analog());
 
-        // Discrete mouse and scroll actions must all be valid in ACTIONS
+        // Discrete mouse and scroll actions must all be offered on the Desktop.
+        let offered: Vec<&str> = picker_groups(&Situation::Desktop)
+            .iter()
+            .flat_map(|(_, items)| items.iter().copied())
+            .collect();
         for mouse_action in [
             "pointer.left",
             "pointer.right",
@@ -429,7 +432,7 @@ mod tests {
             "pointer.scroll-down",
         ] {
             assert!(
-                ACTIONS.contains(&mouse_action),
+                offered.contains(&mouse_action),
                 "action {mouse_action} must be selectable for any button"
             );
         }
