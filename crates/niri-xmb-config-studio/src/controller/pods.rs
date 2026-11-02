@@ -451,8 +451,8 @@ impl StudioApp {
                         "gamepad.navi.pointer.scroll_curve",
                     ),
                 };
-                app.f32_field(ui, deadzone, "Deadzone", DEADZONE_SPEC);
-                app.f32_field(ui, curve, "Curve", CURVE_SPEC);
+                app.numeric_field(ui, deadzone, "Deadzone", DEADZONE_SPEC);
+                app.numeric_field(ui, curve, "Curve", CURVE_SPEC);
             }
         });
         if synced {
@@ -498,14 +498,14 @@ impl StudioApp {
     fn shared_stick_response(&mut self, ui: &mut Ui) {
         self.columns_or_stack(ui, |app, ui, column| {
             if column == 0 {
-                app.f32_field(
+                app.numeric_field(
                     ui,
                     "gamepad.navi.pointer.deadzone",
                     "Deadzone",
                     DEADZONE_SPEC,
                 );
             } else {
-                app.f32_field(ui, "gamepad.navi.pointer.curve", "Curve", CURVE_SPEC);
+                app.numeric_field(ui, "gamepad.navi.pointer.curve", "Curve", CURVE_SPEC);
             }
         });
     }
@@ -604,8 +604,8 @@ impl StudioApp {
             if sections.tuning {
                 ui.add_space(4.0);
                 if is_pointer {
-                    self.f32_field(ui, "gamepad.navi.pointer.speed", "Speed", SPEED_SPEC);
-                    self.f32_field(
+                    self.numeric_field(ui, "gamepad.navi.pointer.speed", "Speed", SPEED_SPEC);
+                    self.numeric_field(
                         ui,
                         "gamepad.navi.pointer.max_step",
                         "Max step",
@@ -614,7 +614,7 @@ impl StudioApp {
                     self.bool_field(ui, "gamepad.navi.pointer.invert_x", "Invert X");
                     self.bool_field(ui, "gamepad.navi.pointer.invert_y", "Invert Y");
                 } else {
-                    self.f32_field(
+                    self.numeric_field(
                         ui,
                         "gamepad.navi.pointer.scroll_speed",
                         "Full-stick speed",
@@ -716,7 +716,7 @@ impl StudioApp {
         // Shape points replace the power curve; its slider only applies
         // while there are none.
         if self.trigger_points(consumer).is_empty() {
-            self.f32_field(
+            self.numeric_field(
                 ui,
                 &shape_path(consumer, "curve"),
                 "Shape curve",
@@ -841,19 +841,19 @@ impl StudioApp {
     fn pedal_fields(&mut self, ui: &mut Ui, base: &str, rows: std::ops::Range<usize>) {
         for row in rows {
             match row {
-                0 => self.f32_field(
+                0 => self.numeric_field(
                     ui,
                     &format!("{base}.decel_floor"),
                     "Full decel",
                     DECEL_FLOOR_SPEC,
                 ),
-                1 => self.f32_field(
+                1 => self.numeric_field(
                     ui,
                     &format!("{base}.boost_cap"),
                     "Full accel",
                     BOOST_CAP_SPEC,
                 ),
-                _ => self.f32_field(
+                _ => self.numeric_field(
                     ui,
                     &format!("{base}.smoothing_ms"),
                     "Smoothing",

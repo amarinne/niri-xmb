@@ -979,7 +979,7 @@ impl StudioApp {
         }
     }
 
-    fn numeric_field<T: NumericValue>(
+    pub(super) fn numeric_field<T: NumericValue>(
         &mut self,
         ui: &mut Ui,
         path: &str,
@@ -997,36 +997,6 @@ impl StudioApp {
             set_json_path(&mut self.model, path, spec.to_json(&text));
         }
         self.show_field_error(ui, path);
-    }
-
-    pub(super) fn f32_field(
-        &mut self,
-        ui: &mut Ui,
-        path: &str,
-        label: &str,
-        spec: NumericSpec<f64>,
-    ) {
-        self.numeric_field(ui, path, label, spec);
-    }
-
-    pub(super) fn u64_field(
-        &mut self,
-        ui: &mut Ui,
-        path: &str,
-        label: &str,
-        spec: NumericSpec<u64>,
-    ) {
-        self.numeric_field(ui, path, label, spec);
-    }
-
-    pub(super) fn i64_field(
-        &mut self,
-        ui: &mut Ui,
-        path: &str,
-        label: &str,
-        spec: NumericSpec<i64>,
-    ) {
-        self.numeric_field(ui, path, label, spec);
     }
 
     pub(super) fn combo_field(&mut self, ui: &mut Ui, path: &str, label: &str, options: &[&str]) {
