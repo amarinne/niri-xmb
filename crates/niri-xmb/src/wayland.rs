@@ -1,5 +1,7 @@
 //! Multi-output wlr-layer-shell surfaces for the niri-xmb bar and popup.
 
+mod panels;
+
 use crate::config::{Align, BarConfig, Edge};
 use anyhow::{Context, Result};
 use crossbeam_channel::Sender;
@@ -323,6 +325,7 @@ impl WakePipe {
 enum SurfaceSpecKind {
     Bar { index: usize, config: BarConfig },
     Popup,
+    Learning,
 }
 
 #[derive(Debug, Clone)]
@@ -346,6 +349,10 @@ fn ensure_popup_spec(specs: &mut Vec<SurfaceSpec>, output: &str) -> bool {
     specs.push(SurfaceSpec {
         output: output.to_string(),
         kind: SurfaceSpecKind::Popup,
+    });
+    specs.push(SurfaceSpec {
+        output: output.to_string(),
+        kind: SurfaceSpecKind::Learning,
     });
     true
 }
@@ -492,6 +499,7 @@ impl SurfaceManager {
         manager.queue.roundtrip(&mut manager.state)?;
         manager.prime_popup_buffers()?;
         manager.hide_all_popups()?;
+        manager.show_learning(&[])?;
         Ok(manager)
     }
 
@@ -549,7 +557,7 @@ impl SurfaceManager {
         self.state
             .surfaces
             .iter()
-            .filter(|surface| surface.kind != SurfaceKind::Popup || surface.visible)
+            .filter(|surface| matches!(surface.kind, SurfaceKind::Bar(_)) || surface.visible)
             .map(|surface| {
                 let origin = surface_origin(surface, &self.state.specs);
                 SurfaceInfo {
@@ -695,71 +703,7 @@ impl SurfaceManager {
         input: PopupInput,
         capture_outside: bool,
     ) -> Result<()> {
-        // `capture_outside` is intentionally separate from `input.keyboard`:
-        // pointer-only manual capture must still observe an outside press.
-        for index in 0..self.state.surfaces.len() {
-            if self.state.surfaces[index].kind != SurfaceKind::Popup {
-                continue;
-            }
-            let show = outputs
-                .iter()
-                .any(|output| output == &self.state.surfaces[index].output);
-            if show {
-                let remap = self.state.surfaces[index].layer_surface.is_none();
-                if remap {
-                    self.state.map_popup_surface(index, &self.queue.handle())?;
-                }
-                let surface = &mut self.state.surfaces[index];
-                surface.visible = true;
-                surface.input = input;
-                surface.capture_outside = capture_outside;
-                if remap {
-                    // A new layer role needs a fresh configure before the
-                    // cached SHM buffer can be attached.
-                    surface.configured = false;
-                    surface.frame_ready = true;
-                    surface.last_damage = None;
-                }
-                apply_input_region(&self.queue.handle(), &self.state.compositor, surface);
-                let Some(layer_surface) = &surface.layer_surface else {
-                    continue;
-                };
-                layer_surface.set_keyboard_interactivity(if input.keyboard {
-                    KeyboardInteractivity::Exclusive
-                } else {
-                    KeyboardInteractivity::None
-                });
-                layer_surface.commit();
-            } else if self.state.surfaces[index].visible
-                || self.state.surfaces[index].configured
-                || self.state.surfaces[index].layer_surface.is_some()
-            {
-                let surface = &mut self.state.surfaces[index];
-                surface.visible = false;
-                surface.input = PopupInput::NONE;
-                surface.capture_outside = false;
-                surface.input_rect = None;
-                surface.configured = false;
-                surface.frame_ready = true;
-                surface.last_damage = None;
-                if self.state.pointer_surface == Some(surface.id) {
-                    self.state.pointer_surface = None;
-                }
-                if self.state.keyboard_surface == Some(surface.id) {
-                    self.state.keyboard_surface = None;
-                }
-                // Dropping the layer role also destroys its wl_surface. Keep
-                // the SHM pool and buffers in SurfaceEntry for a cheap remap.
-                surface.layer_surface.take();
-            }
-        }
-        // Keep the daemon and buffer pools alive, but destroy hidden popup
-        // layer objects. Remapping is asynchronous; the event loop renders
-        // after the compositor sends a fresh configure.
-        self.queue
-            .flush()
-            .context("failed to flush popup state to Wayland")?;
-        Ok(())
+        self.show_panel_surfaces(SurfaceKind::Popup, outputs, input, capture_outside)
     }
 
     /// Change what visible popups accept without re-showing them.
@@ -1172,39 +1116,6 @@ struct WaylandState {
 }
 
 impl WaylandState {
-    fn map_popup_surface(&mut self, index: usize, qh: &QueueHandle<Self>) -> Result<()> {
-        let Some(entry) = self.surfaces.get(index) else {
-            return Ok(());
-        };
-        if entry.kind != SurfaceKind::Popup || entry.layer_surface.is_some() {
-            return Ok(());
-        }
-        let output_name = entry.output.clone();
-        let output = self
-            .outputs
-            .values()
-            .find(|output| output.name == output_name)
-            .map(|output| output.output.clone())
-            .with_context(|| format!("popup output {output_name} disappeared"))?;
-
-        let surface = self.compositor.create_surface(qh);
-        let layer_surface = self.layer_shell.create_layer_surface(
-            qh,
-            surface,
-            Layer::Overlay,
-            Some("niri-xmb-popup"),
-            Some(&output),
-        );
-        layer_surface.set_anchor(Anchor::all());
-        layer_surface.set_size(0, 0);
-        layer_surface.set_exclusive_zone(-1);
-        layer_surface.set_keyboard_interactivity(KeyboardInteractivity::None);
-        layer_surface.commit();
-
-        self.surfaces[index].layer_surface = Some(layer_surface);
-        Ok(())
-    }
-
     fn refresh_output(&mut self, output: &wl_output::WlOutput) {
         let Some(info) = self.output_state.info(output) else {
             return;
@@ -1267,6 +1178,7 @@ impl WaylandState {
                     && matches!(
                         (&surface.kind, &spec.kind),
                         (SurfaceKind::Popup, SurfaceSpecKind::Popup)
+                            | (SurfaceKind::Learning, SurfaceSpecKind::Learning)
                             | (SurfaceKind::Bar(_), SurfaceSpecKind::Bar { .. })
                     )
                     && match (&surface.kind, &spec.kind) {
@@ -1293,6 +1205,9 @@ impl WaylandState {
                     (SurfaceKind::Bar(*index), Layer::Overlay, "niri-xmb-bar")
                 }
                 SurfaceSpecKind::Popup => (SurfaceKind::Popup, Layer::Overlay, "niri-xmb-popup"),
+                SurfaceSpecKind::Learning => {
+                    (SurfaceKind::Learning, Layer::Overlay, "niri-xmb-learning")
+                }
             };
             let layer_surface = self.layer_shell.create_layer_surface(
                 qh,
@@ -1304,12 +1219,17 @@ impl WaylandState {
 
             match &spec.kind {
                 SurfaceSpecKind::Bar { config, .. } => configure_bar(&layer_surface, config),
-                SurfaceSpecKind::Popup => {
+                SurfaceSpecKind::Popup | SurfaceSpecKind::Learning => {
                     layer_surface.set_anchor(Anchor::all());
                     layer_surface.set_size(0, 0);
                     layer_surface.set_exclusive_zone(-1);
                     layer_surface.set_keyboard_interactivity(KeyboardInteractivity::None);
                 }
+            }
+            if matches!(kind, SurfaceKind::Learning) {
+                let region = self.compositor.wl_compositor().create_region(qh, ());
+                layer_surface.wl_surface().set_input_region(Some(&region));
+                region.destroy();
             }
             layer_surface.commit();
 
@@ -1332,7 +1252,7 @@ impl WaylandState {
                 width: 0,
                 height: 0,
                 configured: false,
-                visible: kind != SurfaceKind::Popup,
+                visible: matches!(kind, SurfaceKind::Bar(_)),
                 input: PopupInput::NONE,
                 capture_outside: false,
                 input_rect: None,

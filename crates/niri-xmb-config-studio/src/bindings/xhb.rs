@@ -12,6 +12,8 @@ impl StudioApp {
             "L1 / R1 sets",
             |ui| {
                 self.bool_field(ui, "gamepad.navi.xhb.enabled", "Enable shoulder sets");
+                self.bool_field(ui, "gamepad.navi.xhb.overlay", "Show learning overlay");
+                self.bool_field(ui, "gamepad.navi.xhb.overlay_always", "Always in Desktop");
                 self.numeric_field(
                     ui,
                     "gamepad.navi.xhb.double_tap_ms",

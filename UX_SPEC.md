@@ -153,6 +153,26 @@ deliberate extension of direct-to-Base fallback: it preserves every custom
 button or trigger Hold and gives L/R their default workspace/window actions
 without copying tables. No set migration rewrites or deletes legacy bindings.
 The Buttons page keeps the existing Hold editors alongside the seven set views.
+The shoulder views use four square crosses: D-pad and face buttons for L1,
+then the same pair for R1. Each slot accepts action drops from the existing
+dock. Clicking a slot selects its set and opens the dock. Extra buttons stay
+available below the grid. Base, Popup, and legacy Hold editors keep their
+controller views.
+
+A passive learning overlay uses the same slot positions on the focused output.
+It shows the effective bindings, including legacy Hold and Base fall-through.
+The held side is enlarged by 18 percent and marked active. LL and RR use the
+same side as their single holds. Ordered holds emphasize the second shoulder
+and display the ordered set name. The other side previews its single set.
+
+`xhb.overlay` defaults to true. `xhb.overlay_always` defaults to false, so the
+guide appears during shoulder holds. Enabling the second setting keeps both
+sides visible between holds in Desktop mode. Turning off the first setting
+hides the guide after learning. No timer disables it automatically. The guide
+never accepts pointer or keyboard input. Game mode, an open popup, and the
+last controller disconnect hide it. Per-device status exposes `active_set`
+for diagnostics. With multiple controllers, an active set wins; device path
+order breaks ties.
 
 A modifier always keeps its Base tap when unused. Any other button pressed
 during its hold suppresses that tap, including a button using fall-through.

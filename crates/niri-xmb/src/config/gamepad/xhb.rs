@@ -53,6 +53,10 @@ impl XhbSet {
 pub struct GamepadXhbConfig {
     pub enabled: bool,
     pub double_tap_ms: u64,
+    /// Show the passive binding guide while a shoulder is held.
+    pub overlay: bool,
+    /// Keep both sides visible in Desktop mode, including between holds.
+    pub overlay_always: bool,
     pub l: BTreeMap<String, String>,
     pub r: BTreeMap<String, String>,
     pub ll: BTreeMap<String, String>,
@@ -66,6 +70,8 @@ impl Default for GamepadXhbConfig {
         Self {
             enabled: true,
             double_tap_ms: 280,
+            overlay: true,
+            overlay_always: false,
             l: BTreeMap::new(),
             r: BTreeMap::new(),
             ll: BTreeMap::new(),

@@ -285,3 +285,114 @@ fn device_timestamps_keep_queued_gaps_and_ties_deterministic() {
         assert_eq!(tracker.xhb.active(), Some(XhbSet::LThenR));
     }
 }
+
+#[test]
+fn learning_active_slots_match_dispatch_with_sets_holds_pedals_and_reset() {
+    use niri_xmb::xhb_grid::CODES;
+    for events in [
+        vec![(KeyCode::BTN_TL, 1)],
+        vec![(KeyCode::BTN_TR, 1)],
+        vec![
+            (KeyCode::BTN_TL, 1),
+            (KeyCode::BTN_TL, 0),
+            (KeyCode::BTN_TL, 1),
+        ],
+        vec![
+            (KeyCode::BTN_TR, 1),
+            (KeyCode::BTN_TR, 0),
+            (KeyCode::BTN_TR, 1),
+        ],
+        vec![(KeyCode::BTN_TL, 1), (KeyCode::BTN_TR, 1)],
+        vec![(KeyCode::BTN_TR, 1), (KeyCode::BTN_TL, 1)],
+    ] {
+        let mut tracker = navi_tracker_from(configured());
+        for (code, value) in events {
+            tracker.update(&key(code, value));
+        }
+        for pedals in [false, true] {
+            if pedals {
+                tracker.update(&abs(AbsoluteAxisCode::ABS_Z, 255));
+                tracker.update(&abs(AbsoluteAxisCode::ABS_RZ, 255));
+            }
+            let state = tracker.learning_state();
+            let side = state.active_side().unwrap();
+            for (index, code) in CODES.into_iter().enumerate() {
+                let code = gamepad_button_code(code).unwrap();
+                assert_eq!(
+                    state.sides[side][index],
+                    tracker.action_for(code),
+                    "{} {code}",
+                    state.active.unwrap().label()
+                );
+            }
+        }
+        tracker.reset();
+        assert_eq!(tracker.learning_state().active, None);
+    }
+}
+
+#[test]
+fn idle_learning_previews_legacy_shoulder_holds_without_changing_input() {
+    let mut tracker = navi_tracker_from(configured());
+    let idle = tracker.learning_state();
+    assert_eq!(idle.active, None);
+    for (side, code) in [KeyCode::BTN_TL, KeyCode::BTN_TR].into_iter().enumerate() {
+        tracker.update(&key(code, 1));
+        assert_eq!(idle.sides[side], tracker.learning_state().sides[side]);
+        tracker.reset();
+    }
+}
+
+#[test]
+#[ignore = "headless learning-overlay renders from the input tracker; run explicitly"]
+fn render_learning_png() {
+    let dir = std::env::var("LEARNING_SHOT_DIR").expect("LEARNING_SHOT_DIR");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut renderer = niri_xmb::learning::LearningRenderer::default();
+    for (name, events) in [
+        ("idle", vec![]),
+        ("l", vec![(KeyCode::BTN_TL, 1)]),
+        ("r", vec![(KeyCode::BTN_TR, 1)]),
+        (
+            "ll",
+            vec![
+                (KeyCode::BTN_TL, 1),
+                (KeyCode::BTN_TL, 0),
+                (KeyCode::BTN_TL, 1),
+            ],
+        ),
+        (
+            "rr",
+            vec![
+                (KeyCode::BTN_TR, 1),
+                (KeyCode::BTN_TR, 0),
+                (KeyCode::BTN_TR, 1),
+            ],
+        ),
+        ("l_r", vec![(KeyCode::BTN_TL, 1), (KeyCode::BTN_TR, 1)]),
+        ("r_l", vec![(KeyCode::BTN_TR, 1), (KeyCode::BTN_TL, 1)]),
+    ] {
+        let mut tracker = navi_tracker_from(GamepadConfig::default());
+        for (code, value) in events {
+            tracker.update(&key(code, value));
+        }
+        let state = tracker.learning_state();
+        renderer
+            .render(1440, 900, 1, &state)
+            .unwrap()
+            .save_png(format!("{dir}/overlay-{name}.png"))
+            .unwrap();
+        if name == "l" {
+            renderer
+                .render(900, 700, 1, &state)
+                .unwrap()
+                .save_png(format!("{dir}/overlay-l-900.png"))
+                .unwrap();
+            renderer
+                .render(900, 700, 2, &state)
+                .unwrap()
+                .save_png(format!("{dir}/overlay-l-scale2.png"))
+                .unwrap();
+        }
+    }
+}

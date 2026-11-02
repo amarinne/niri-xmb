@@ -693,6 +693,53 @@ impl NaviTracker {
         self.navi.sets[set as usize].get(&code).copied()
     }
 
+    /// Resolve the guide from the same parsed tables and held inputs as dispatch.
+    pub(super) fn learning_state(&self) -> niri_xmb::xhb_grid::LearningState {
+        use niri_xmb::xhb_grid::{CODES, LearningState};
+        let active = self.navi.xhb_enabled.then(|| self.xhb.active()).flatten();
+        let mut state = LearningState {
+            active,
+            sides: [[None; 8]; 2],
+        };
+        for side in 0..2 {
+            let set = state.side_set(side);
+            // The active half uses the real legacy Hold. The other half previews
+            // its single shoulder while retaining non-shoulder inputs and pedals.
+            let layer = if state.active_side() == Some(side) {
+                self.active_layer_index()
+            } else {
+                let mut held = self.pressed.clone();
+                held.remove(&evdev::KeyCode::BTN_TL.0);
+                held.remove(&evdev::KeyCode::BTN_TR.0);
+                held.insert(if side == 0 {
+                    evdev::KeyCode::BTN_TL.0
+                } else {
+                    evdev::KeyCode::BTN_TR.0
+                });
+                self.navi
+                    .layers
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, layer)| {
+                        layer.is_active(&held, &self.axes, self.navi.trigger_threshold)
+                    })
+                    .max_by_key(|(index, layer)| (layer.hold.len(), std::cmp::Reverse(*index)))
+                    .map(|(index, _)| index)
+            };
+            state.sides[side] = CODES.map(|code| {
+                let code = crate::config::gamepad_button_code(code).expect("grid button");
+                self.navi.sets[set as usize]
+                    .get(&code)
+                    .copied()
+                    .or_else(|| {
+                        layer.and_then(|i| self.navi.layers[i].bindings.get(&code).copied())
+                    })
+                    .or_else(|| self.navi.bindings.get(&code).copied())
+            });
+        }
+        state
+    }
+
     /// One-step credit for a digital scroll press. A stick-source scroll
     /// consumer ignores digital input entirely, including this tap.
     fn digital_scroll_event(&self, vertical: i8, horizontal: i8) -> Option<GamepadEvent> {

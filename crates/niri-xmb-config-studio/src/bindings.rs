@@ -16,6 +16,7 @@ use crate::{
 };
 
 mod dock;
+mod grid;
 mod xhb;
 use dock::{DockPick, dock_picker};
 #[cfg(test)]
@@ -1633,6 +1634,10 @@ impl StudioApp {
     }
 
     fn buttons_stage(&mut self, ui: &mut Ui, live: &GamepadLiveView) {
+        if let Situation::Set(set) = self.buttons.situation {
+            self.set_grid(ui, set);
+            return;
+        }
         let width = ui.available_width();
         if width >= 820.0 {
             let gap = 10.0;
@@ -1963,22 +1968,26 @@ impl StudioApp {
                 .max_rect(inner)
                 .layout(Layout::top_down(Align::Min)),
         );
-        match target {
-            None => {
-                child.label(
-                    RichText::new(i18n::label_for_key(
-                        "ui.buttons.select_control",
-                        "Select a control on the drawing to see its actions.",
-                    ))
-                    .size(10.5)
-                    .color(TEXT_DIM),
-                );
-            }
-            Some(DockTarget::Button { code, situation }) => {
-                self.dock_button(&mut child, &code, &situation);
-            }
-            Some(DockTarget::Combo(kind)) => self.dock_combo(&mut child, kind),
-        }
+        egui::ScrollArea::vertical()
+            .id_salt("buttons-dock-content")
+            .max_height(inner.height())
+            .auto_shrink([false, false])
+            .show(&mut child, |child| match target {
+                None => {
+                    child.label(
+                        RichText::new(i18n::label_for_key(
+                            "ui.buttons.select_control",
+                            "Select a control on the drawing to see its actions.",
+                        ))
+                        .size(10.5)
+                        .color(TEXT_DIM),
+                    );
+                }
+                Some(DockTarget::Button { code, situation }) => {
+                    self.dock_button(child, &code, &situation);
+                }
+                Some(DockTarget::Combo(kind)) => self.dock_combo(child, kind),
+            });
         if self.buttons.scroll_to_dock {
             ui.scroll_to_rect(rect, None);
             self.buttons.scroll_to_dock = false;
