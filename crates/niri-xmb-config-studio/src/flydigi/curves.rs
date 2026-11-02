@@ -50,7 +50,7 @@ impl Page {
                             t("ui.flydigi.round_type", "Round type"),
                             &mut stick.round_type,
                         );
-                        byte_row(ui, t("ui.flydigi.edge", "Edge"), &mut stick.edge);
+                        byte_row(ui, t("ui.flydigi.edge", "Stick edge"), &mut stick.edge);
                     });
                     ui.add_space(6.0);
                 });

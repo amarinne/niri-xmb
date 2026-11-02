@@ -140,17 +140,7 @@ impl StudioApp {
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
                     ui.set_width(stage_width);
-                    section_card_keyed(ui, SectionId::ControllerStage.key(), "Controller", |ui| {
-                        self.controller_stage(ui, &live, &view)
-                    });
-                    if self.controller_tab.is_analog() {
-                        section_card_keyed(
-                            ui,
-                            SectionId::ControllerStick.key(),
-                            "Stick response",
-                            |ui| self.stick_live_panel(ui, &view, synced),
-                        );
-                    }
+                    self.controller_cards(ui, &live, &view, synced);
                 });
                 ui.add_space(8.0);
                 ui.vertical(|ui| {
@@ -164,23 +154,36 @@ impl StudioApp {
                 });
             });
         } else {
-            section_card_keyed(ui, SectionId::ControllerStage.key(), "Controller", |ui| {
-                self.controller_stage(ui, &live, &view)
-            });
-            if self.controller_tab.is_analog() {
-                section_card_keyed(
-                    ui,
-                    SectionId::ControllerStick.key(),
-                    "Stick response",
-                    |ui| self.stick_live_panel(ui, &view, synced),
-                );
-            }
+            self.controller_cards(ui, &live, &view, synced);
             ui.add_space(4.0);
             section_card_keyed(
                 ui,
                 SectionId::ControllerPanel.key(),
                 self.controller_tab.label(),
                 |ui| self.controller_tabs_panel(ui, &live, &view),
+            );
+        }
+    }
+
+    /// The stage card and, on the Analog tab, the live stick card. The wide
+    /// layout stacks them in its left column; the narrow layout puts them
+    /// above the panel card.
+    fn controller_cards(
+        &mut self,
+        ui: &mut Ui,
+        live: &LiveState,
+        view: &GamepadLiveView,
+        synced: bool,
+    ) {
+        section_card_keyed(ui, SectionId::ControllerStage.key(), "Controller", |ui| {
+            self.controller_stage(ui, live, view)
+        });
+        if self.controller_tab.is_analog() {
+            section_card_keyed(
+                ui,
+                SectionId::ControllerStick.key(),
+                "Stick response",
+                |ui| self.stick_live_panel(ui, view, synced),
             );
         }
     }
@@ -396,8 +399,7 @@ impl StudioApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bindings::ACTIONS;
-    use crate::bindings::BUTTONS;
+    use crate::bindings::{BUTTONS, Situation, picker_groups};
 
     #[test]
     fn controller_tab_navigation_and_quick_map_actions() {
@@ -414,7 +416,11 @@ mod tests {
         assert!(ControllerTab::Analog.is_analog());
         assert!(!ControllerTab::Bindings.is_analog());
 
-        // Discrete mouse and scroll actions must all be valid in ACTIONS
+        // Discrete mouse and scroll actions must all be offered on the Desktop.
+        let offered: Vec<&str> = picker_groups(&Situation::Desktop)
+            .iter()
+            .flat_map(|(_, items)| items.iter().copied())
+            .collect();
         for mouse_action in [
             "pointer.left",
             "pointer.right",
@@ -429,7 +435,7 @@ mod tests {
             "pointer.scroll-down",
         ] {
             assert!(
-                ACTIONS.contains(&mouse_action),
+                offered.contains(&mouse_action),
                 "action {mouse_action} must be selectable for any button"
             );
         }

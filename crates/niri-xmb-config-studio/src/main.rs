@@ -646,12 +646,18 @@ impl StudioApp {
             }
             self.history_cursor = self.model.clone();
             self.history_redo.clear();
-            self.model_revision = self.model_revision.wrapping_add(1);
-            self.cached_patch_revision = u64::MAX;
-            self.is_dirty = true;
-            self.last_edit_at = Some(Instant::now());
-            self.hot_save_pending = true;
+            self.mark_edited();
         }
+    }
+
+    /// Record that `model` changed: bump the caches, mark the file dirty, and
+    /// arm the hot save.
+    fn mark_edited(&mut self) {
+        self.model_revision = self.model_revision.wrapping_add(1);
+        self.cached_patch_revision = u64::MAX;
+        self.is_dirty = true;
+        self.last_edit_at = Some(Instant::now());
+        self.hot_save_pending = true;
     }
 
     fn undo(&mut self) {
@@ -660,11 +666,7 @@ impl StudioApp {
             self.model = previous;
             self.history_cursor = self.model.clone();
             self.candidate.clear();
-            self.model_revision = self.model_revision.wrapping_add(1);
-            self.cached_patch_revision = u64::MAX;
-            self.is_dirty = true;
-            self.last_edit_at = Some(Instant::now());
-            self.hot_save_pending = true;
+            self.mark_edited();
             self.invalidate_transient_ui();
         }
     }
@@ -675,11 +677,7 @@ impl StudioApp {
             self.model = next;
             self.history_cursor = self.model.clone();
             self.candidate.clear();
-            self.model_revision = self.model_revision.wrapping_add(1);
-            self.cached_patch_revision = u64::MAX;
-            self.is_dirty = true;
-            self.last_edit_at = Some(Instant::now());
-            self.hot_save_pending = true;
+            self.mark_edited();
             self.invalidate_transient_ui();
         }
     }
