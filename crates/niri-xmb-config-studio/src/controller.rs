@@ -2,7 +2,7 @@
 
 mod artwork;
 mod hotspots;
-mod map;
+pub(crate) mod map;
 mod pods;
 #[cfg(test)]
 mod render_shot;
@@ -46,16 +46,6 @@ impl ControllerTab {
         }
     }
 
-    /// Font glyph for the tab; `None` tabs paint their icon (cursor, gauge).
-    pub(super) fn icon(self) -> Option<&'static str> {
-        match self {
-            Self::Bindings => Some("⌨"),
-            Self::Analog => None,
-            Self::Diagnostics => Some("⏱"),
-            Self::Device => Some("⚙"),
-        }
-    }
-
     /// The Analog tab shows the live readout and follows the clicked stick
     /// or trigger.
     fn is_analog(self) -> bool {
@@ -63,9 +53,66 @@ impl ControllerTab {
     }
 }
 
+/// Rects of the fixed tab strip in the page header, recorded each frame so a
+/// headless test can prove the strip does not move between tabs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct TabStripRects {
+    pub strip: Rect,
+    pub tabs: [Rect; 4],
+}
+
+const TAB_STRIP_KEY: &str = "niri-xmb-studio-controller-tab-strip";
+
+#[cfg(test)]
+pub(crate) fn tab_strip_rects(ctx: &egui::Context) -> Option<TabStripRects> {
+    ctx.data(|data| data.get_temp::<TabStripRects>(egui::Id::new(TAB_STRIP_KEY)))
+}
+
+fn draw_keyboard_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let body = Rect::from_center_size(rect.center(), Vec2::new(13.0, 9.0));
+    let stroke = Stroke::new(1.0_f32, color);
+    painter.rect_stroke(body, 1.5, stroke, StrokeKind::Inside);
+    for step in 1..3 {
+        let x = body.left() + body.width() * step as f32 / 3.0;
+        painter.line_segment(
+            [
+                Pos2::new(x, body.top() + 2.0),
+                Pos2::new(x, body.bottom() - 3.0),
+            ],
+            stroke,
+        );
+    }
+    painter.line_segment(
+        [
+            Pos2::new(body.left() + 3.0, body.bottom() - 2.0),
+            Pos2::new(body.right() - 3.0, body.bottom() - 2.0),
+        ],
+        stroke,
+    );
+}
+
+fn draw_clock_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let center = rect.center();
+    let stroke = Stroke::new(1.0_f32, color);
+    painter.circle_stroke(center, 6.0, stroke);
+    painter.line_segment([center, center + Vec2::new(0.0, -4.0)], stroke);
+    painter.line_segment([center, center + Vec2::new(3.0, 1.5)], stroke);
+}
+
+fn draw_gear_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let center = rect.center();
+    let stroke = Stroke::new(1.0_f32, color);
+    painter.circle_stroke(center, 3.0, stroke);
+    for index in 0..8 {
+        let angle = std::f32::consts::TAU * index as f32 / 8.0;
+        let dir = Vec2::new(angle.cos(), angle.sin());
+        painter.line_segment([center + dir * 4.5, center + dir * 6.5], stroke);
+    }
+}
+
 impl StudioApp {
     pub(super) fn controller_section(&mut self, ui: &mut Ui) {
-        self.section_header(ui);
+        self.controller_page_header(ui);
 
         let live = self
             .live
@@ -136,6 +183,35 @@ impl StudioApp {
                 |ui| self.controller_tabs_panel(ui, &live, &view),
             );
         }
+    }
+
+    /// Page title row: the section title and hint on the left, one fixed tab
+    /// strip on the right. The strip sits in this row for every tab, so it
+    /// never moves and adds no vertical space of its own.
+    fn controller_page_header(&mut self, ui: &mut Ui) {
+        let mut tabs = [Rect::NOTHING; 4];
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(self.section.title()).size(20.0).strong());
+            ui.add_space(2.0);
+            ui.label(
+                RichText::new(self.section.hint())
+                    .size(11.0)
+                    .color(TEXT_DIM),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                for index in (0..ControllerTab::ALL.len()).rev() {
+                    tabs[index] = self.controller_tab_button(ui, ControllerTab::ALL[index]);
+                }
+            });
+        });
+        let strip = tabs
+            .iter()
+            .fold(Rect::NOTHING, |acc, rect| acc.union(*rect));
+        ui.ctx().data_mut(|data| {
+            data.insert_temp(egui::Id::new(TAB_STRIP_KEY), TabStripRects { strip, tabs });
+        });
+        ui.add_space(8.0);
     }
 
     /// Persistent controller visualizer stage: device identity, template switch,
@@ -235,17 +311,6 @@ impl StudioApp {
         view: &GamepadLiveView,
     ) -> Vec<Rect> {
         let mut rows = Vec::new();
-        // Wraps at the minimum window width instead of widening the card.
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            for tab in ControllerTab::ALL {
-                self.controller_tab_button(ui, tab);
-            }
-        });
-        ui.add_space(8.0);
-        ui.separator();
-        ui.add_space(6.0);
-
         match self.controller_tab {
             ControllerTab::Bindings => {
                 self.buttons_page(ui, view);
@@ -275,22 +340,17 @@ impl StudioApp {
         self.select_control(stick_control_for_template(self.template, stick));
     }
 
-    fn controller_tab_button(&mut self, ui: &mut Ui, tab: ControllerTab) {
+    fn controller_tab_button(&mut self, ui: &mut Ui, tab: ControllerTab) -> Rect {
         let is_selected = self.controller_tab == tab;
         let color = if is_selected {
             Color32::WHITE
         } else {
             TEXT_MUTED
         };
-        let text = match tab.icon() {
-            Some(glyph) => format!("{glyph} {}", tab.label()),
-            None => tab.label().to_string(),
-        };
-        let galley = ui
-            .painter()
-            .layout_no_wrap(text, FontId::proportional(11.5), color);
-        let icon_width = if tab.icon().is_none() { 18.0 } else { 0.0 };
-        let size = Vec2::new(galley.size().x + icon_width + 20.0, 24.0);
+        let galley =
+            ui.painter()
+                .layout_no_wrap(tab.label().to_string(), FontId::proportional(11.5), color);
+        let size = Vec2::new(galley.size().x + 38.0, 22.0);
         let (rect, response) = ui.allocate_exact_size(size, Sense::click());
         let stroke = if is_selected {
             Stroke::new(1.2_f32, ACCENT)
@@ -306,27 +366,30 @@ impl StudioApp {
         };
         let painter = ui.painter();
         painter.rect(rect, 4.0, fill, stroke, StrokeKind::Inside);
-        let mut x = rect.min.x + 10.0;
-        let icon = Rect::from_min_size(Pos2::new(x, rect.center().y - 7.0), Vec2::new(16.0, 14.0));
-        if tab == ControllerTab::Analog {
-            draw_cursor_icon(
-                painter,
-                Rect::from_center_size(icon.center(), Vec2::splat(13.0)),
-                color,
-            );
-            x += icon_width;
+        let icon = Rect::from_center_size(
+            Pos2::new(rect.min.x + 19.0, rect.center().y),
+            Vec2::new(16.0, 14.0),
+        );
+        match tab {
+            ControllerTab::Bindings => draw_keyboard_icon(painter, icon, color),
+            ControllerTab::Analog => draw_cursor_icon(painter, icon, color),
+            ControllerTab::Diagnostics => draw_clock_icon(painter, icon, color),
+            ControllerTab::Device => draw_gear_icon(painter, icon, color),
         }
         painter.galley(
-            Pos2::new(x, rect.center().y - galley.size().y / 2.0),
+            Pos2::new(rect.min.x + 28.0, rect.center().y - galley.size().y / 2.0),
             galley,
             color,
         );
         if response.clicked() {
             if self.controller_tab != tab {
                 self.selected_point = None;
+                self.buttons.close_dock();
+                self.deselect_control();
             }
             self.controller_tab = tab;
         }
+        rect
     }
 }
 
@@ -380,5 +443,53 @@ mod tests {
         assert!(button_codes.contains(&"BTN_SOUTH"));
         assert!(button_codes.contains(&"BTN_EAST"));
         assert!(button_codes.contains(&"BTN_TRIGGER_HAPPY1"));
+    }
+}
+
+#[cfg(test)]
+mod headless_layout_tests {
+    use super::*;
+    use crate::{Section, StudioApp};
+    use egui_kittest::Harness;
+    use std::path::PathBuf;
+
+    fn harness() -> Option<Harness<'static, StudioApp>> {
+        let niri = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/niri-xmb");
+        if !niri.is_file() {
+            eprintln!("skipping headless studio test: build target/debug/niri-xmb first");
+            return None;
+        }
+        let config = PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../config/niri-xmb.toml.example"
+        ));
+        Some(
+            Harness::builder()
+                .with_size([1440.0, 920.0])
+                .wgpu()
+                .build_eframe(|cc| StudioApp::new(cc, config, niri)),
+        )
+    }
+
+    #[test]
+    fn tab_strip_keeps_the_same_rect_on_every_controller_tab() {
+        let Some(mut harness) = harness() else {
+            return;
+        };
+        harness.step();
+        harness.state_mut().section = Section::Controller;
+        let mut first = None;
+        for tab in ControllerTab::ALL {
+            harness.state_mut().controller_tab = tab;
+            harness.step();
+            let rects = tab_strip_rects(&harness.ctx)
+                .unwrap_or_else(|| panic!("tab strip missing on {:?}", tab));
+            if let Some(first) = first {
+                assert_eq!(first, rects, "{:?} moved the tab strip", tab);
+            } else {
+                assert!(rects.strip.width() > 0.0);
+                first = Some(rects);
+            }
+        }
     }
 }
