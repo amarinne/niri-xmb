@@ -172,6 +172,15 @@ impl GamepadService {
         build_status(&self.shared)
     }
 
+    /// Prefer a held set, then the first connected device in path order.
+    pub fn learning_state(&self) -> Option<niri_xmb::xhb_grid::LearningState> {
+        let live = self.shared.live.lock().ok()?;
+        live.iter()
+            .filter_map(|(path, state)| state.learning.as_ref().map(|state| (path, state)))
+            .min_by_key(|(path, state)| (state.active.is_none(), *path))
+            .map(|(_, state)| state.clone())
+    }
+
     /// Next queued event, if any. Called by the daemon loop after a wake.
     pub fn try_recv(&self) -> Option<GamepadEvent> {
         self.rx.try_recv().ok()
@@ -488,6 +497,7 @@ fn start_reader(
             );
             if let Ok(mut live) = shared.live.lock() {
                 live.remove(&live_key);
+                shared.wake.wake();
             }
             let _ = shared.live_notify.try_send(());
         })
@@ -663,7 +673,13 @@ fn reader_loop(
             }
 
             if last_mode == GamepadMode::Navi {
-                for navi_event in navi_tracker.update(&event) {
+                for navi_event in navi_tracker.update_at(
+                    &event,
+                    raw_event
+                        .timestamp()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default(),
+                ) {
                     let Ok(queued) = queue_gamepad_event(&tx, navi_event, &mut full_logged) else {
                         return;
                     };
@@ -680,7 +696,15 @@ fn reader_loop(
                 sent |= queued;
             }
         }
+        if let Ok(mut live) = shared.live.lock()
+            && let Some(state) = live.get_mut(&live_key)
+        {
+            let learning = (last_mode == GamepadMode::Navi).then(|| navi_tracker.learning_state());
+            live_changed |= state.learning != learning;
+            state.learning = learning;
+        }
         if live_changed {
+            shared.wake.wake();
             let _ = shared.live_notify.try_send(());
         }
         if sent {

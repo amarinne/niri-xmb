@@ -724,7 +724,7 @@ fn wheel_target_from_surface(surface: &SurfaceInfo, hovered: bool) -> WheelTarge
             output: surface.output.clone(),
             surface_id: hovered.then_some(surface.id),
         },
-        SurfaceKind::Popup => WheelTarget::Popup {
+        SurfaceKind::Popup | SurfaceKind::Learning => WheelTarget::Popup {
             output: surface.output.clone(),
         },
     }

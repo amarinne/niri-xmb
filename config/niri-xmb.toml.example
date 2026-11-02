@@ -263,6 +263,20 @@ BTN_DPAD_RIGHT = "key.right"
 # A hold or combo member also runs its own action on release when its layer
 # action was not used, so a plain tap of LB/RB still sends back/forward.
 
+# L1/R1 shoulder sets. Triggers remain speed pedals. Empty sets use the
+# existing Hold layers, then Base; only put overrides in these tables.
+[gamepad.navi.xhb]
+enabled = true
+double_tap_ms = 280 # Valid range: 150-500 ms after an unused release.
+overlay = true # Passive binding guide; the held side is enlarged.
+overlay_always = false # Keep both sides visible between holds in Desktop mode.
+[gamepad.navi.xhb.l]
+[gamepad.navi.xhb.r]
+[gamepad.navi.xhb.ll]
+[gamepad.navi.xhb.rr]
+[gamepad.navi.xhb.l_r] # L1 held first, then R1.
+[gamepad.navi.xhb.r_l] # R1 held first, then L1.
+
 # Hold layers. Each layer has one `hold` list of buttons and/or ABS_Z/ABS_RZ
 # (one or two inputs). The layer with the most matching inputs wins; layers
 # with equal hold sets are rejected. All trigger inputs share

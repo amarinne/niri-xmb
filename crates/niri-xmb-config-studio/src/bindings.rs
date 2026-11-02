@@ -16,11 +16,14 @@ use crate::{
 };
 
 mod dock;
+mod grid;
+mod xhb;
 use dock::{DockPick, dock_picker};
 #[cfg(test)]
 use dock::{keyboard_rows, layout_key_actions};
 use eframe::egui;
 use egui::{Align, ComboBox, Layout, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
+use niri_xmb::config::XhbSet;
 use niri_xmb::config::{TRIGGER_THRESHOLD_MAX, gamepad_hold_input, slider_typical};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -211,12 +214,14 @@ pub(crate) enum Situation {
     Desktop,
     Popup,
     Hold(String),
+    Set(XhbSet),
 }
 
 impl Situation {
     fn label(&self, template: Template, model: &Value) -> String {
         match self {
-            Self::Desktop => "Desktop".to_string(),
+            Self::Desktop => "Base".to_string(),
+            Self::Set(set) => set.label().to_string(),
             Self::Popup => "Popup open".to_string(),
             Self::Hold(name) => hold_label(template, &model["gamepad"]["navi"]["layers"][name]),
         }
@@ -227,6 +232,7 @@ impl Situation {
             Self::Desktop => format!("gamepad.navi.bindings.{code}"),
             Self::Popup => format!("gamepad.buttons.{code}"),
             Self::Hold(name) => format!("gamepad.navi.layers.{name}.bindings.{code}"),
+            Self::Set(set) => format!("gamepad.navi.xhb.{}.{code}", set.key()),
         }
     }
 
@@ -236,6 +242,7 @@ impl Situation {
             Self::Desktop => format!("navi.bindings.{code}"),
             Self::Popup => format!("buttons.{code}"),
             Self::Hold(name) => format!("navi.layers.{name}.bindings.{code}"),
+            Self::Set(set) => format!("navi.xhb.{}.{code}", set.key()),
         }
     }
 }
@@ -256,6 +263,7 @@ enum ChangeKind {
     Desktop,
     Popup,
     Hold(String),
+    Set(XhbSet),
     ComboOpen,
     ComboToggle,
 }
@@ -798,7 +806,7 @@ fn layer_binding<'a>(layer: &'a Value, code: &str) -> Option<&'a str> {
 /// hold, and each press-together combo.
 pub(crate) fn default_changes(template: Template, model: &Value) -> Vec<DefaultChange> {
     let defaults = &template_model()["gamepad"];
-    let mut changes = Vec::new();
+    let mut changes = xhb::set_changes(model, template);
     for (kind, path) in [("Desktop", "navi.bindings"), ("Popup", "buttons")] {
         let current = get_path(model, &format!("gamepad.{path}"))
             .and_then(Value::as_object)
@@ -983,6 +991,7 @@ pub(crate) fn callout_view(
             }
             view.detail = detail.join(" · ");
         }
+        Situation::Set(set) => xhb::set_callout(&mut view, model, *set, code),
         Situation::Popup => {
             view.tooltip = format!("{face}  ({code})\nPopup open action");
         }
@@ -1178,7 +1187,7 @@ pub(crate) fn picker_groups(
 ) -> &'static [(&'static str, &'static [&'static str])] {
     match situation {
         Situation::Popup => POPUP_GROUPS,
-        Situation::Desktop | Situation::Hold(_) => DESKTOP_GROUPS,
+        Situation::Desktop | Situation::Hold(_) | Situation::Set(_) => DESKTOP_GROUPS,
     }
 }
 
@@ -1288,6 +1297,9 @@ fn set_or_remove(model: &mut Value, path: &str, code: &str, action: Option<&str>
 /// click is the complete edit, so this is the only place that resolves a
 /// situation to its TOML table.
 fn apply_picker_choice(model: &mut Value, situation: &Situation, code: &str, choice: PickerChoice) {
+    if matches!(situation, Situation::Set(_)) && matches!(code, "BTN_TL" | "BTN_TR") {
+        return;
+    }
     let path = situation.binding_path(code);
     let (table, _) = path.rsplit_once('.').expect("binding paths end in a code");
     match choice {
@@ -1302,6 +1314,12 @@ fn apply_picker_choice(model: &mut Value, situation: &Situation, code: &str, cho
 
 fn revert_change(model: &mut Value, change: &DefaultChange) {
     match &change.kind {
+        ChangeKind::Set(set) => apply_picker_choice(
+            model,
+            &Situation::Set(*set),
+            &change.code,
+            PickerChoice::Default,
+        ),
         ChangeKind::Desktop => {
             let action = default_action(&Situation::Desktop, &change.code);
             set_or_remove(
@@ -1349,6 +1367,11 @@ fn reset_bindings_model(model: &mut Value) {
     set_json_path(model, "gamepad.buttons", buttons);
     set_json_path(model, "gamepad.navi.bindings", bindings);
     set_json_path(model, "gamepad.navi.layers", layers);
+    set_json_path(
+        model,
+        "gamepad.navi.xhb",
+        serde_json::to_value(defaults.navi.xhb).unwrap(),
+    );
     set_json_path(model, "gamepad.open_combo", open_combo);
     set_json_path(model, "gamepad.mode.toggle", toggle);
 }
@@ -1510,7 +1533,9 @@ impl StudioApp {
 
     fn situation_switch(&mut self, ui: &mut Ui) {
         let names = hold_names(&self.model);
-        let mut labels = vec!["Desktop".to_string(), "Popup open".to_string()];
+        self.xhb_controls(ui);
+        let mut labels = vec!["Base".to_string(), "Popup open".to_string()];
+        labels.extend(XhbSet::ALL.map(|set| set.label().to_string()));
         for name in &names {
             labels.push(hold_label(
                 self.template,
@@ -1521,10 +1546,11 @@ impl StudioApp {
         let selected = match &self.buttons.situation {
             Situation::Desktop => 0,
             Situation::Popup => 1,
+            Situation::Set(set) => *set as usize + 2,
             Situation::Hold(name) => names
                 .iter()
                 .position(|candidate| candidate == name)
-                .map_or(0, |index| index + 2),
+                .map_or(0, |index| index + 8),
         };
         let clicked = segmented_tabs(ui, "buttons-situation", &labels, selected);
         if let Some(index) = clicked {
@@ -1536,7 +1562,10 @@ impl StudioApp {
             } else if index == 1 {
                 self.buttons.situation = Situation::Popup;
                 self.buttons.adding_hold = false;
-            } else if let Some(name) = names.get(index - 2) {
+            } else if index < 8 {
+                self.buttons.situation = Situation::Set(XhbSet::ALL[index - 2]);
+                self.buttons.adding_hold = false;
+            } else if let Some(name) = names.get(index - 8) {
                 self.buttons.situation = Situation::Hold(name.clone());
                 self.buttons.adding_hold = false;
             }
@@ -1605,6 +1634,10 @@ impl StudioApp {
     }
 
     fn buttons_stage(&mut self, ui: &mut Ui, live: &GamepadLiveView) {
+        if let Situation::Set(set) = self.buttons.situation {
+            self.set_grid(ui, set);
+            return;
+        }
         let width = ui.available_width();
         if width >= 820.0 {
             let gap = 10.0;
@@ -1935,22 +1968,26 @@ impl StudioApp {
                 .max_rect(inner)
                 .layout(Layout::top_down(Align::Min)),
         );
-        match target {
-            None => {
-                child.label(
-                    RichText::new(i18n::label_for_key(
-                        "ui.buttons.select_control",
-                        "Select a control on the drawing to see its actions.",
-                    ))
-                    .size(10.5)
-                    .color(TEXT_DIM),
-                );
-            }
-            Some(DockTarget::Button { code, situation }) => {
-                self.dock_button(&mut child, &code, &situation);
-            }
-            Some(DockTarget::Combo(kind)) => self.dock_combo(&mut child, kind),
-        }
+        egui::ScrollArea::vertical()
+            .id_salt("buttons-dock-content")
+            .max_height(inner.height())
+            .auto_shrink([false, false])
+            .show(&mut child, |child| match target {
+                None => {
+                    child.label(
+                        RichText::new(i18n::label_for_key(
+                            "ui.buttons.select_control",
+                            "Select a control on the drawing to see its actions.",
+                        ))
+                        .size(10.5)
+                        .color(TEXT_DIM),
+                    );
+                }
+                Some(DockTarget::Button { code, situation }) => {
+                    self.dock_button(child, &code, &situation);
+                }
+                Some(DockTarget::Combo(kind)) => self.dock_combo(child, kind),
+            });
         if self.buttons.scroll_to_dock {
             ui.scroll_to_rect(rect, None);
             self.buttons.scroll_to_dock = false;
@@ -1980,6 +2017,13 @@ impl StudioApp {
             });
         });
         ui.add_space(3.0);
+        if matches!(situation, Situation::Set(_)) && matches!(code, "BTN_TL" | "BTN_TR") {
+            ui.label("This button selects sets. Edit its unused tap in Base.");
+            if close {
+                self.buttons.close_dock();
+            }
+            return;
+        }
         let current = current_action(&self.model, situation, code);
         let default = default_action(situation, code);
         let mut choice = None;
@@ -2207,10 +2251,18 @@ impl StudioApp {
                 match &situation {
                     Situation::Desktop => "gamepad.navi.bindings",
                     Situation::Popup => "gamepad.buttons",
-                    Situation::Hold(_) => unreachable!(),
+                    Situation::Hold(_) | Situation::Set(_) => unreachable!(),
                 },
                 code,
                 default.as_deref(),
+            );
+        }
+        for set in XhbSet::ALL {
+            apply_picker_choice(
+                &mut self.model,
+                &Situation::Set(set),
+                code,
+                PickerChoice::Default,
             );
         }
         let names = hold_names(&self.model);
