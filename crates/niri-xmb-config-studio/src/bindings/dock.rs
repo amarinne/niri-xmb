@@ -55,7 +55,6 @@ enum IconBase {
 /// Which way a focus icon's large rectangle lies from the small one.
 /// Workspaces and monitors stack vertically (`prev` is the workspace
 /// above), windows sit side by side.
-
 /// The move family draws an open shaft arrow, never the filled triangle used
 /// by the mouse zones.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
