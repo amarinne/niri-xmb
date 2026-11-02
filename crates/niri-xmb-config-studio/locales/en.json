@@ -832,7 +832,7 @@
     },
     "ui.flydigi.edge": {
       "description": "Stored stick-edge byte from the Vader 4 extension.",
-      "label": "Edge"
+      "label": "Stick edge"
     },
     "ui.flydigi.ext_key": {
       "description": "Stored extra motion key id.",

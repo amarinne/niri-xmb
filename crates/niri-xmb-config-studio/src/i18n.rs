@@ -1382,7 +1382,7 @@ pub static CATALOG: &[Entry] = &[
     ),
     e!(
         "ui.flydigi.edge",
-        "Edge",
+        "Stick edge",
         "Stored stick-edge byte from the Vader 4 extension."
     ),
     e!(
@@ -1873,6 +1873,20 @@ mod tests {
             assert_eq!(entry.label, label, "{path}");
             assert_eq!(hover_for(Some(path), label), Some(entry.description));
         }
+    }
+
+    #[test]
+    fn flydigi_stick_edge_label_resolves_to_its_own_hover() {
+        // The FlyDigi row has no config path, so its hover falls back to the
+        // first catalog label. "Edge" also names the bar's screen edge, so
+        // the label must stay unique.
+        let entry = entry_for_path("ui.flydigi.edge").expect("ui.flydigi.edge");
+        assert_eq!(entry.label, "Stick edge");
+        assert_eq!(
+            entry_for_label("Stick edge").map(|entry| entry.key),
+            Some("ui.flydigi.edge")
+        );
+        assert_eq!(hover_for(None, "Stick edge"), Some(entry.description));
     }
 
     #[test]
