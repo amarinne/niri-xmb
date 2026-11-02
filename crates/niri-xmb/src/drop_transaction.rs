@@ -57,6 +57,7 @@ impl DropTransactionState {
         snapshot: &Snapshot,
         reply: Option<crossbeam_channel::Sender<String>>,
         niri_tx: &crossbeam_channel::Sender<NiriRequest>,
+        now: Instant,
     ) -> std::result::Result<u64, &'static str> {
         if self.pending.is_some() {
             return Err("drop transaction already active");
@@ -83,7 +84,7 @@ impl DropTransactionState {
         self.pending = Some(PendingDropTransaction {
             request_id,
             plan,
-            submitted_at: Instant::now(),
+            submitted_at: now,
             action_result: None,
             action_result_at: None,
             reply,
@@ -306,7 +307,7 @@ mod tests {
     use crate::model::{OutputModel, WindowModel, WorkspaceModel};
     use std::collections::BTreeMap;
 
-    fn protocol_snapshot() -> Snapshot {
+    pub(super) fn protocol_snapshot() -> Snapshot {
         let window = WindowModel {
             id: 42,
             workspace_id: 7,
@@ -350,7 +351,7 @@ mod tests {
         }
     }
 
-    fn transaction_plan(generation: u64) -> drop_plan::DropPlan {
+    pub(super) fn transaction_plan(generation: u64) -> drop_plan::DropPlan {
         drop_plan::DropPlan {
             base_generation: generation,
             source_window_id: 42,
@@ -410,6 +411,7 @@ mod tests {
                 &snapshot,
                 Some(reply_tx),
                 &niri_tx,
+                Instant::now(),
             )
             .unwrap();
         assert!(niri_rx.try_recv().is_ok());
@@ -449,6 +451,7 @@ mod tests {
                 &snapshot,
                 Some(reply_tx),
                 &niri_tx,
+                Instant::now(),
             )
             .unwrap();
 
@@ -483,6 +486,7 @@ mod tests {
                 &snapshot,
                 Some(reply_tx),
                 &niri_tx,
+                Instant::now(),
             )
             .unwrap();
 
@@ -524,6 +528,7 @@ mod tests {
                 &snapshot,
                 Some(reply_tx),
                 &niri_tx,
+                Instant::now(),
             )
             .unwrap();
 
@@ -557,6 +562,7 @@ mod tests {
                 &snapshot,
                 None,
                 &niri_tx,
+                Instant::now(),
             )
             .unwrap();
         assert_eq!(
@@ -564,7 +570,8 @@ mod tests {
                 transaction_plan(snapshot.generation),
                 &snapshot,
                 None,
-                &niri_tx
+                &niri_tx,
+                Instant::now()
             ),
             Err("drop transaction already active")
         );
@@ -575,7 +582,8 @@ mod tests {
                 transaction_plan(snapshot.generation - 1),
                 &snapshot,
                 None,
-                &niri_tx
+                &niri_tx,
+                Instant::now()
             ),
             Err("stale drop plan")
         );
@@ -594,6 +602,7 @@ mod tests {
                 &snapshot,
                 Some(reply_tx),
                 &niri_tx,
+                Instant::now(),
             )
             .unwrap();
 
@@ -633,6 +642,7 @@ mod tests {
                 &snapshot,
                 Some(reply_tx),
                 &niri_tx,
+                Instant::now(),
             )
             .unwrap();
 
@@ -651,3 +661,6 @@ mod tests {
         assert_eq!(reply_rx.try_recv().unwrap(), "error: drop action timeout\n");
     }
 }
+
+#[cfg(test)]
+mod ordering;

@@ -1,0 +1,3 @@
+# First-download budget in bytes, per release arch.
+# Set at the packaged tarball size plus 4%; update only with a measured artifact.
+x86_64=8900427

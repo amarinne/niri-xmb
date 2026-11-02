@@ -34,4 +34,5 @@ install -Dm644 LICENSE "$stage/LICENSE"
 
 mkdir -p "$output_dir"
 tar -C "$stage" -czf "$output_dir/niri-xmb-linux-${arch}.tar.gz" .
+"$root/scripts/size-budget.sh" "$arch" "$output_dir/niri-xmb-linux-${arch}.tar.gz"
 
