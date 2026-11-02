@@ -55,6 +55,18 @@ fn desktop_picker_actions() -> Vec<&'static str> {
 }
 
 #[test]
+fn keyboard_layout_carries_every_key_action_once() {
+    let mut actions: Vec<&str> = keyboard_rows()
+        .iter()
+        .flat_map(|row| row.iter().map(|(action, _, _)| *action))
+        .collect();
+    actions.sort_unstable();
+    let mut expected: Vec<&str> = KEY_ACTIONS.to_vec();
+    expected.sort_unstable();
+    assert_eq!(actions, expected);
+}
+
+#[test]
 fn standard_button_codes_are_unique_and_valid() {
     let mut codes = BUTTONS.iter().map(|(code, _)| *code).collect::<Vec<_>>();
     let count = codes.len();
