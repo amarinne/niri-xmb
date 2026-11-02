@@ -140,17 +140,7 @@ impl StudioApp {
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
                     ui.set_width(stage_width);
-                    section_card_keyed(ui, SectionId::ControllerStage.key(), "Controller", |ui| {
-                        self.controller_stage(ui, &live, &view)
-                    });
-                    if self.controller_tab.is_analog() {
-                        section_card_keyed(
-                            ui,
-                            SectionId::ControllerStick.key(),
-                            "Stick response",
-                            |ui| self.stick_live_panel(ui, &view, synced),
-                        );
-                    }
+                    self.controller_cards(ui, &live, &view, synced);
                 });
                 ui.add_space(8.0);
                 ui.vertical(|ui| {
@@ -164,23 +154,36 @@ impl StudioApp {
                 });
             });
         } else {
-            section_card_keyed(ui, SectionId::ControllerStage.key(), "Controller", |ui| {
-                self.controller_stage(ui, &live, &view)
-            });
-            if self.controller_tab.is_analog() {
-                section_card_keyed(
-                    ui,
-                    SectionId::ControllerStick.key(),
-                    "Stick response",
-                    |ui| self.stick_live_panel(ui, &view, synced),
-                );
-            }
+            self.controller_cards(ui, &live, &view, synced);
             ui.add_space(4.0);
             section_card_keyed(
                 ui,
                 SectionId::ControllerPanel.key(),
                 self.controller_tab.label(),
                 |ui| self.controller_tabs_panel(ui, &live, &view),
+            );
+        }
+    }
+
+    /// The stage card and, on the Analog tab, the live stick card. The wide
+    /// layout stacks them in its left column; the narrow layout puts them
+    /// above the panel card.
+    fn controller_cards(
+        &mut self,
+        ui: &mut Ui,
+        live: &LiveState,
+        view: &GamepadLiveView,
+        synced: bool,
+    ) {
+        section_card_keyed(ui, SectionId::ControllerStage.key(), "Controller", |ui| {
+            self.controller_stage(ui, live, view)
+        });
+        if self.controller_tab.is_analog() {
+            section_card_keyed(
+                ui,
+                SectionId::ControllerStick.key(),
+                "Stick response",
+                |ui| self.stick_live_panel(ui, view, synced),
             );
         }
     }
