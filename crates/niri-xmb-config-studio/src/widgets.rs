@@ -1334,34 +1334,54 @@ pub(super) fn callout_row(ui: &mut Ui, callout: &Callout<'_>) -> egui::Response 
             TEXT_DIM,
         )
     });
+    // The function box is a short, fixed-cap chip pinned to the face chip.
+    // Anchoring the pair keeps the row free of a long empty middle when the
+    // text is short, and the cap keeps long Niri names from stretching it.
+    const ACTION_MAX_WIDTH: f32 = 164.0;
     let detail_width = detail_galley.as_ref().map_or(0.0, |galley| galley.size().x);
-    let max_action_width = (rect.width() - face_width - CHIP_GAP).max(18.0);
-    let content_width = |with_detail: bool| {
-        let mut width = main_galley.size().x;
-        if callout.badge.is_some() {
-            width += badge_width + 6.0;
-        }
-        if with_detail && detail_galley.is_some() {
+    let far_edge = if callout.mirrored {
+        rect.right() - (face_rect.right() + CHIP_GAP)
+    } else {
+        face_rect.left() - CHIP_GAP - rect.left()
+    };
+    let action_cap = ACTION_MAX_WIDTH.min(far_edge.max(18.0));
+    let badge_extra = if callout.badge.is_some() {
+        badge_width + 6.0
+    } else {
+        0.0
+    };
+    let content_width = |main_width: f32, with_detail: bool| {
+        let mut width = main_width + CHIP_PAD * 2.0 + badge_extra;
+        if with_detail {
             width += detail_width + 6.0;
         }
-        width + CHIP_PAD * 2.0
+        width
     };
+    let main_font = FontId::proportional(11.5);
     let mut show_detail = detail_galley.is_some();
-    let mut action_width = content_width(true);
-    if action_width > max_action_width {
+    let mut main_galley = main_galley;
+    let mut action_width = content_width(main_galley.size().x, show_detail);
+    if action_width > action_cap {
         show_detail = false;
-        action_width = content_width(false);
+        action_width = content_width(main_galley.size().x, false);
     }
-    let min_action_width = 30.0_f32.min(max_action_width);
-    let action_width = action_width.clamp(min_action_width, max_action_width);
+    if action_width > action_cap {
+        let max_main = (action_cap - CHIP_PAD * 2.0 - badge_extra).max(12.0);
+        main_galley = elided_galley(&painter, callout.main, main_font, text_color, max_main);
+        action_width = content_width(main_galley.size().x, false);
+    }
+    let min_action_width = 30.0_f32.min(action_cap);
+    let action_width = action_width
+        .clamp(min_action_width, action_cap.max(min_action_width))
+        .min(action_cap.max(1.0));
     let action_rect = if callout.mirrored {
         Rect::from_min_size(
-            Pos2::new(rect.right() - action_width, chip_y),
+            Pos2::new(face_rect.right() + CHIP_GAP, chip_y),
             Vec2::new(action_width, chip_height),
         )
     } else {
         Rect::from_min_size(
-            Pos2::new(rect.left(), chip_y),
+            Pos2::new(face_rect.left() - CHIP_GAP - action_width, chip_y),
             Vec2::new(action_width, chip_height),
         )
     };
@@ -1467,6 +1487,116 @@ pub(super) fn callout_row(ui: &mut Ui, callout: &Callout<'_>) -> egui::Response 
             rect.left() + 5.0
         };
         painter.circle_filled(Pos2::new(dot_x, rect.top() + 5.0), 2.5, ACCENT);
+    }
+    if callout.tooltip.is_empty() {
+        response
+    } else {
+        response.on_hover_text(callout.tooltip)
+    }
+}
+
+/// Trim text to `max_width`, ending with ASCII dots. Long Niri names keep
+/// their full form in the row tooltip; the painted box stays short.
+fn elided_galley(
+    painter: &egui::Painter,
+    text: &str,
+    font: FontId,
+    color: Color32,
+    max_width: f32,
+) -> std::sync::Arc<egui::Galley> {
+    let full = painter.layout_no_wrap(text.to_string(), font.clone(), color);
+    if full.size().x <= max_width || text.is_empty() {
+        return full;
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut low = 0usize;
+    let mut high = chars.len();
+    while low < high {
+        let mid = (low + high).div_ceil(2);
+        let candidate = chars[..mid].iter().collect::<String>() + "...";
+        if painter
+            .layout_no_wrap(candidate, font.clone(), color)
+            .size()
+            .x
+            <= max_width
+        {
+            low = mid;
+        } else {
+            high = mid - 1;
+        }
+    }
+    let candidate = if low == 0 {
+        "...".to_string()
+    } else {
+        chars[..low].iter().collect::<String>() + "..."
+    };
+    painter.layout_no_wrap(candidate, font, color)
+}
+
+/// A compact two-line cell for the strip under the drawing: the button label
+/// on top and its function underneath, instead of a face chip beside a box.
+pub(super) fn stacked_callout(ui: &mut Ui, callout: &Callout<'_>) -> egui::Response {
+    const HEIGHT: f32 = 40.0;
+    let (rect, response) = ui.allocate_exact_size(
+        Vec2::new(ui.available_width(), HEIGHT),
+        Sense::click_and_drag(),
+    );
+    if !callout.code.is_empty() {
+        response.dnd_set_drag_payload(DragButton(callout.code.to_string()));
+    }
+    let drop_hover = egui::DragAndDrop::payload::<DragAction>(ui.ctx()).is_some()
+        && ui
+            .ctx()
+            .pointer_interact_pos()
+            .is_some_and(|pos| rect.contains(pos));
+    let fill = if callout.selected || drop_hover {
+        Color32::from_rgba_unmultiplied(116, 162, 255, 60)
+    } else if response.hovered() {
+        Color32::from_rgba_unmultiplied(116, 162, 255, 18)
+    } else {
+        Color32::from_rgb(30, 35, 44)
+    };
+    let stroke = if callout.selected || drop_hover {
+        Stroke::new(2.0_f32, ACCENT)
+    } else if response.hovered() {
+        Stroke::new(1.0_f32, Color32::from_rgb(96, 108, 128))
+    } else {
+        Stroke::new(1.0_f32, BORDER)
+    };
+    let painter = ui.painter_at(rect);
+    painter.rect(rect, 4.0, fill, stroke, StrokeKind::Inside);
+    let face_color = if callout.dimmed { TEXT_DIM } else { TEXT };
+    let main_color = if callout.dimmed {
+        TEXT_DIM
+    } else if callout.accent {
+        ACCENT
+    } else {
+        TEXT
+    };
+    painter.text(
+        Pos2::new(rect.center().x, rect.top() + 10.0),
+        Align2::CENTER_CENTER,
+        callout.face,
+        FontId::proportional(10.5),
+        face_color,
+    );
+    let main = elided_galley(
+        &painter,
+        callout.main,
+        FontId::proportional(11.5),
+        main_color,
+        (rect.width() - 10.0).max(12.0),
+    );
+    painter.galley(
+        Pos2::new(
+            rect.center().x - main.size().x * 0.5,
+            rect.top() + 25.0 - main.size().y * 0.5,
+        ),
+        main,
+        main_color,
+    );
+    if callout.changed {
+        painter.circle_filled(Pos2::new(rect.right() - 6.0, rect.top() + 6.0), 2.5, ACCENT);
     }
     if callout.tooltip.is_empty() {
         response
@@ -1610,10 +1740,10 @@ pub(super) struct CrossOutcome {
 /// Draw the group and report what the user did with it.
 pub(super) fn cross_group(ui: &mut Ui, group: &CrossGroup<'_>) -> CrossOutcome {
     const HEADER: f32 = 15.0;
-    const ROW: f32 = 26.0;
-    const GAP: f32 = 2.0;
+    const ROW: f32 = 25.0;
+    const GAP: f32 = 5.0;
     const PAD: f32 = 6.0;
-    const CENTRE: f32 = 18.0;
+    const CENTRE: f32 = 22.0;
     let width = ui.available_width();
     let height = HEADER + ROW * 3.0 + GAP * 2.0;
     let (rect, group_response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
@@ -1680,21 +1810,21 @@ pub(super) fn cross_group(ui: &mut Ui, group: &CrossGroup<'_>) -> CrossOutcome {
                 .is_some_and(|pos| cell_rect.contains(pos));
         let selected = cell.selected;
         let fill = if selected || drop_hover {
-            Color32::from_rgba_unmultiplied(116, 162, 255, 34)
+            Color32::from_rgba_unmultiplied(116, 162, 255, 60)
         } else if response.hovered() {
             Color32::from_rgba_unmultiplied(116, 162, 255, 18)
         } else {
             Color32::from_rgb(30, 35, 44)
         };
-        let stroke = if selected {
-            Stroke::new(1.4_f32, ACCENT)
+        let stroke = if selected || drop_hover {
+            Stroke::new(2.0_f32, ACCENT)
         } else if response.hovered() {
             Stroke::new(1.0_f32, Color32::from_rgb(220, 230, 245))
         } else {
             Stroke::new(1.0_f32, BORDER)
         };
         let cell_painter = ui.painter_at(*cell_rect);
-        cell_painter.rect(*cell_rect, 3.0, fill, stroke, StrokeKind::Inside);
+        cell_painter.rect(*cell_rect, 5.0, fill, stroke, StrokeKind::Inside);
         if cell.changed {
             cell_painter.circle_filled(
                 Pos2::new(cell_rect.right() - 5.0, cell_rect.top() + 5.0),
@@ -1780,6 +1910,74 @@ pub(super) fn chip_button(ui: &mut Ui, text: &str, accent: bool) -> egui::Respon
         if accent { Color32::WHITE } else { TEXT },
     );
     response
+}
+
+/// The last painted drag ghost: its label and the chip rect around the
+/// pointer. Tests read this mid-drag to prove a preview is presented.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct DragChip {
+    pub label: String,
+    pub rect: Rect,
+}
+
+impl Default for DragChip {
+    fn default() -> Self {
+        Self {
+            label: String::new(),
+            rect: Rect::NOTHING,
+        }
+    }
+}
+
+const DRAG_CHIP_KEY: &str = "niri-xmb-studio-drag-chip";
+
+/// Paint the dragged item's label at the pointer on the tooltip layer.
+pub(super) fn drag_chip(ctx: &egui::Context, label: &str) -> Option<Rect> {
+    let pos = ctx.pointer_latest_pos()?;
+    let font = FontId::proportional(10.5);
+    let galley = ctx.fonts(|fonts| {
+        fonts.layout_no_wrap(label.to_string(), font, Color32::from_rgb(235, 241, 250))
+    });
+    let size = galley.size() + Vec2::new(16.0, 8.0);
+    let mut rect = Rect::from_min_size(pos + Vec2::new(14.0, 10.0), size);
+    let screen = ctx.screen_rect();
+    if rect.right() > screen.right() - 4.0 {
+        rect = rect.translate(Vec2::new(-size.x - 24.0, 0.0));
+    }
+    if rect.bottom() > screen.bottom() - 4.0 {
+        rect = rect.translate(Vec2::new(0.0, -size.y - 20.0));
+    }
+    let painter = ctx.layer_painter(egui::LayerId::new(
+        egui::Order::Tooltip,
+        egui::Id::new(DRAG_CHIP_KEY),
+    ));
+    painter.rect(
+        rect,
+        6.0,
+        Color32::from_rgb(24, 28, 36),
+        Stroke::new(1.2_f32, ACCENT),
+        StrokeKind::Inside,
+    );
+    painter.galley(rect.min + Vec2::new(8.0, 4.0), galley, Color32::WHITE);
+    ctx.data_mut(|data| {
+        data.insert_temp(
+            egui::Id::new(DRAG_CHIP_KEY),
+            DragChip {
+                label: label.to_string(),
+                rect,
+            },
+        );
+    });
+    Some(rect)
+}
+
+pub(super) fn clear_drag_chip(ctx: &egui::Context) {
+    ctx.data_mut(|data| data.remove_temp::<DragChip>(egui::Id::new(DRAG_CHIP_KEY)));
+}
+
+#[cfg(test)]
+pub(super) fn drag_chip_state(ctx: &egui::Context) -> Option<DragChip> {
+    ctx.data(|data| data.get_temp::<DragChip>(egui::Id::new(DRAG_CHIP_KEY)))
 }
 
 /// Horizontal segmented switch. Returns the newly clicked index.
