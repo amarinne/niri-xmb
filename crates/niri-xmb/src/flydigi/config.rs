@@ -18,6 +18,10 @@ pub const PROFILE_SLOTS: usize = 4;
 pub const PROFILE_PACKETS: usize = 84;
 /// Bytes in a profile blob.
 pub const PROFILE_BYTES: usize = PROFILE_PACKETS * 10;
+/// UTF-16 units in the stored profile name, terminator included.
+pub const NAME_MAX_UTF16_UNITS: usize = NAME_BYTES / 2;
+/// Macros one profile can hold.
+pub const MACRO_LIMIT: usize = 5;
 
 const OFF_VERSION: usize = 0;
 const OFF_PACKET_COUNT: usize = 2;
@@ -797,8 +801,11 @@ fn decode_macros(region: &[u8]) -> Vec<Macro> {
 
 /// Encode macros into the 540-byte macro area.
 fn encode_macros(macros: &[Macro]) -> Result<Vec<u8>> {
-    if macros.len() > 5 {
-        bail!("a profile can hold at most 5 macros, got {}", macros.len());
+    if macros.len() > MACRO_LIMIT {
+        bail!(
+            "a profile can hold at most {MACRO_LIMIT} macros, got {}",
+            macros.len()
+        );
     }
     let mut region = vec![0xFF; MACRO_REGION_BYTES];
     region[..6].fill(0);
@@ -855,12 +862,11 @@ fn decode_name(raw: &[u8]) -> String {
 }
 
 fn encode_name(name: &str, out: &mut [u8]) -> Result<()> {
-    let units: Vec<u16> = name.encode_utf16().take(out.len() / 2 + 1).collect();
-    if units.len() > out.len() / 2 {
+    let units: Vec<u16> = name.encode_utf16().take(NAME_MAX_UTF16_UNITS + 1).collect();
+    if units.len() > NAME_MAX_UTF16_UNITS {
         bail!(
-            "profile name is too long ({} UTF-16 units, maximum {})",
-            units.len(),
-            out.len() / 2
+            "profile name is too long ({} UTF-16 units, maximum {NAME_MAX_UTF16_UNITS})",
+            units.len()
         );
     }
     // The name field shares its tail with reserved 0xFF bytes. Clear only the
@@ -1036,5 +1042,19 @@ mod tests {
         encode_name("车手", &mut out).expect("encode");
         assert_eq!(decode_name(&out), "车手");
         assert!(out[4..].iter().all(|byte| *byte == 0));
+    }
+
+    #[test]
+    fn profile_name_limit_matches_the_encoder() {
+        let mut out = [0u8; NAME_BYTES];
+        encode_name(&"a".repeat(NAME_MAX_UTF16_UNITS), &mut out).expect("exact limit encodes");
+        let error = encode_name(&"a".repeat(NAME_MAX_UTF16_UNITS + 1), &mut out)
+            .expect_err("one unit over the limit must fail");
+        assert!(
+            error
+                .to_string()
+                .contains("profile name is too long (11 UTF-16 units, maximum 10)"),
+            "unexpected message: {error}"
+        );
     }
 }
