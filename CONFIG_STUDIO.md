@@ -59,8 +59,9 @@ entry appears as **niri-xmb Config**.
   its source, stick, and tuning options.
 - **Buttons** is one full-width card. A fixed tab strip in the page header
   selects **Buttons**, **Analog**, **Diagnostics**, or **Device Settings** and
-  stays in the same place on every tab. A segmented switch selects **Desktop**
-  (`gamepad.navi.bindings`), **Popup open** (`gamepad.buttons`), each **Hold …**
+  stays in the same place on every tab. A segmented switch selects **Base**
+  (`gamepad.navi.bindings`), **Popup open** (`gamepad.buttons`), **L**, **R**,
+  **LL**, **RR**, **L>R**, **R<L** (`gamepad.navi.xhb`), each **Hold …**
   layer, or **+ Hold**, which seeds a layer from a chosen first input (a
   single-input hold unless that exact hold already exists). Above 820 px the
   controller drawing sits between mirrored callout columns: trigger, bumper,
@@ -77,6 +78,11 @@ entry appears as **niri-xmb Config**.
   dock. A second click on the control, **Close**, or Esc closes it. An inspector
   line inside the dock lists the Desktop, Popup, and per-Hold actions with
   **Reset <control> to defaults**.
+- **L1 / R1 sets** edits the enable switch and double-tap window with the
+  shared numeric editor. The daemon validates 150-500 ms; invalid text stays
+  visible beside the field and blocks Save. Each set uses the same dock and
+  bidirectional drag-and-drop as Base. Unassigned actions fall through to
+  legacy Holds and Base. L1/R1 tap actions are edited only in Base.
 - **Press together** edits the open-popup combo and the game/desktop toggle as
   two-input pairs, seeded with valid inputs and guarded against the same pair;
   the shared **Trigger counts as held at** slider writes

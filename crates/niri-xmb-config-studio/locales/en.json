@@ -318,6 +318,14 @@
       "description": "Trigger pull, in percent, at which a trigger input counts as held for every Hold.",
       "label": "Trigger counts as held at"
     },
+    "gamepad.navi.xhb.double_tap_ms": {
+      "description": "Maximum time in milliseconds from an unused shoulder release to its second press (150-500 ms).",
+      "label": "Double-tap window"
+    },
+    "gamepad.navi.xhb.enabled": {
+      "description": "Use L1 and R1 for hold, double-tap hold, and ordered two-button sets.",
+      "label": "Enable shoulder sets"
+    },
     "gamepad.open_combo": {
       "description": "Buttons held together (at least two) to open the XMB popup. Empty disables the combo.",
       "label": "Open combo"

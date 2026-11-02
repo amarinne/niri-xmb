@@ -663,7 +663,13 @@ fn reader_loop(
             }
 
             if last_mode == GamepadMode::Navi {
-                for navi_event in navi_tracker.update(&event) {
+                for navi_event in navi_tracker.update_at(
+                    &event,
+                    raw_event
+                        .timestamp()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default(),
+                ) {
                     let Ok(queued) = queue_gamepad_event(&tx, navi_event, &mut full_logged) else {
                         return;
                     };

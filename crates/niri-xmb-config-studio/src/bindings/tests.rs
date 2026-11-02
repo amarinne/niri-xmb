@@ -811,6 +811,35 @@ fn drag_and_drop_assigns_in_both_directions() {
             .unwrap_or_else(|| panic!("{name} has no rect: {:?}", rects.callouts))
     };
     eprintln!("dock={dock:?} callouts={:?}", rects.callouts);
+    let pad = rects
+        .callouts
+        .iter()
+        .find(|(name, _)| name == "pad")
+        .unwrap()
+        .1;
+    let artwork =
+        image::load_from_memory(include_bytes!("../../../../assets/controller-render.png"))
+            .unwrap();
+    let aspect = artwork.height() as f32 / artwork.width() as f32;
+    let image = Rect::from_center_size(
+        pad.center(),
+        if pad.width() * aspect <= pad.height() {
+            Vec2::new(pad.width(), pad.width() * aspect)
+        } else {
+            Vec2::new(pad.height() / aspect, pad.height())
+        },
+    );
+    let hotspot = |code: &str| {
+        let spot = Template::Xbox
+            .hotspots()
+            .iter()
+            .find(|spot| spot.code == Some(code))
+            .unwrap();
+        egui::pos2(
+            image.left() + image.width() * spot.x,
+            image.top() + image.height() * spot.y,
+        )
+    };
     // Picker geometry measured on the headless render of this page.
     let picker_top = dock.top() + 75.0;
     // M1 sits in the top-left mouse button; Q/W/E are the third ANSI row.
@@ -849,7 +878,7 @@ fn drag_and_drop_assigns_in_both_directions() {
         Some("pointer.left")
     );
     // Key cap -> pad hotspot (A button on the drawing).
-    drag(&mut harness, key_q, egui::pos2(904.0, 368.0));
+    drag(&mut harness, key_q, hotspot("BTN_SOUTH"));
     assert_eq!(binding(&harness, "BTN_SOUTH").as_deref(), Some("key.q"));
     harness
         .render()
@@ -869,7 +898,7 @@ fn drag_and_drop_assigns_in_both_directions() {
         Some("niri.focus-workspace-prev")
     );
     // Pad hotspot button (Guide) -> key cap.
-    drag(&mut harness, egui::pos2(835.0, 360.0), key_e);
+    drag(&mut harness, hotspot("BTN_MODE"), key_e);
     assert_eq!(binding(&harness, "BTN_MODE").as_deref(), Some("key.e"));
     harness
         .render()
@@ -923,5 +952,151 @@ fn mirrored_columns_share_row_lines_and_cross_geometry() {
     assert!(
         near(dpad.width(), face.width()),
         "cross group widths differ"
+    );
+}
+
+#[test]
+fn set_picker_fallback_reset_and_validation_use_daemon_contract() {
+    let mut model = default_model();
+    let base = model["gamepad"]["navi"]["bindings"].clone();
+    let legacy = model["gamepad"]["navi"]["layers"].clone();
+    for set in XhbSet::ALL {
+        let situation = Situation::Set(set);
+        assert_eq!(
+            picker_groups(&situation),
+            picker_groups(&Situation::Desktop)
+        );
+        apply_picker_choice(
+            &mut model,
+            &situation,
+            "BTN_SOUTH",
+            PickerChoice::Action("key.q".into()),
+        );
+        let view = callout_view(Template::Xbox, &model, &situation, "BTN_SOUTH");
+        assert!(view.accent && view.changed);
+        let change = default_changes(Template::Xbox, &model)
+            .into_iter()
+            .find(|change| change.kind == ChangeKind::Set(set))
+            .unwrap();
+        revert_change(&mut model, &change);
+        assert!(current_action(&model, &situation, "BTN_SOUTH").is_none());
+        assert!(callout_view(Template::Xbox, &model, &situation, "BTN_SOUTH").dimmed);
+    }
+    assert_eq!(model["gamepad"]["navi"]["bindings"], base);
+    assert_eq!(model["gamepad"]["navi"]["layers"], legacy);
+    for bad in [json!(149), json!(501), json!("oops"), json!("501")] {
+        model["gamepad"]["navi"]["xhb"]["double_tap_ms"] = bad;
+        let errors = crate::validation::field_errors(&model);
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.path == "gamepad.navi.xhb.double_tap_ms"),
+            "{errors:?}"
+        );
+    }
+    reset_bindings_model(&mut model);
+    assert_eq!(model["gamepad"]["navi"]["xhb"]["double_tap_ms"], json!(280));
+    assert!(crate::validation::field_errors(&model).is_empty());
+}
+
+#[test]
+#[ignore = "headless set drag-and-drop probe; run explicitly"]
+fn drag_and_drop_assigns_in_set_view() {
+    let Some(mut harness) = studio_harness([1440.0, 1060.0], EXAMPLE_CONFIG) else {
+        return;
+    };
+    open_bindings(&mut harness);
+    let situation = Situation::Set(XhbSet::Ll);
+    harness.state_mut().buttons.situation = situation.clone();
+    harness
+        .state_mut()
+        .buttons
+        .open_dock_code("BTN_NORTH", situation.clone());
+    harness.step();
+    let rects = page_rects(&harness.ctx);
+    let dock = rects.dock.unwrap();
+    let cell = |name: &str| {
+        rects
+            .callouts
+            .iter()
+            .find(|(candidate, _)| candidate == name)
+            .unwrap()
+            .1
+            .center()
+    };
+    let mouse_left = egui::pos2(dock.left() + 112.0, dock.top() + 123.0);
+    let key_w = egui::pos2(dock.left() + 398.0, dock.top() + 147.0);
+    let before = harness.state().model["gamepad"]["navi"]["bindings"].clone();
+    drag(&mut harness, mouse_left, cell("BTN_NORTH"));
+    assert_eq!(
+        current_action(&harness.state().model, &situation, "BTN_NORTH").as_deref(),
+        Some("pointer.left")
+    );
+    drag(&mut harness, cell("BTN_EAST"), key_w);
+    assert_eq!(
+        current_action(&harness.state().model, &situation, "BTN_EAST").as_deref(),
+        Some("key.w")
+    );
+    assert_eq!(harness.state().model["gamepad"]["navi"]["bindings"], before);
+    harness
+        .render()
+        .expect("render")
+        .save(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../target/dnd-set-ll.png"
+        ))
+        .expect("save render");
+}
+
+#[test]
+fn set_edits_save_reload_and_remove_without_changing_legacy_tables() {
+    use crate::model::{apply_patch, compute_patch};
+    let source = "# keep comment\n[gamepad.navi.layers.custom]\nhold = [\"BTN_TL\"]\n[gamepad.navi.layers.custom.bindings]\nBTN_SOUTH = \"key.q\"\n";
+    let config = Config::from_toml_str(source, std::path::Path::new(".")).unwrap();
+    let before = serde_json::to_value(&config).unwrap();
+    let mut edited = before.clone();
+    for set in XhbSet::ALL {
+        apply_picker_choice(
+            &mut edited,
+            &Situation::Set(set),
+            "BTN_SOUTH",
+            PickerChoice::Action("key.w".into()),
+        );
+    }
+    edited["gamepad"]["navi"]["xhb"]["double_tap_ms"] = json!(310);
+    let saved = apply_patch(source, &compute_patch(&before, &edited).to_json()).unwrap();
+    assert!(saved.starts_with("# keep comment"));
+    let reloaded = Config::from_toml_str(&saved, std::path::Path::new(".")).unwrap();
+    assert_eq!(reloaded.gamepad.navi.layers, config.gamepad.navi.layers);
+    assert_eq!(reloaded.gamepad.navi.bindings, config.gamepad.navi.bindings);
+    assert_eq!(reloaded.gamepad.navi.xhb.double_tap_ms, 310);
+    for set in XhbSet::ALL {
+        assert_eq!(
+            reloaded
+                .gamepad
+                .navi
+                .xhb
+                .bindings(set)
+                .get("BTN_SOUTH")
+                .map(String::as_str),
+            Some("key.w")
+        );
+        apply_picker_choice(
+            &mut edited,
+            &Situation::Set(set),
+            "BTN_SOUTH",
+            PickerChoice::Nothing,
+        );
+    }
+    let cleared = apply_patch(
+        &saved,
+        &compute_patch(&serde_json::to_value(&reloaded).unwrap(), &edited).to_json(),
+    )
+    .unwrap();
+    let reloaded = Config::from_toml_str(&cleared, std::path::Path::new(".")).unwrap();
+    assert!(
+        XhbSet::ALL
+            .into_iter()
+            .all(|set| reloaded.gamepad.navi.xhb.bindings(set).is_empty())
     );
 }

@@ -914,7 +914,7 @@ pub(super) fn dock_picker(
                 }
             });
         }
-        Situation::Desktop | Situation::Hold(_) => {
+        Situation::Desktop | Situation::Hold(_) | Situation::Set(_) => {
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 merge_pick(&mut picked, mouse_visual(ui, 248.0, current));
