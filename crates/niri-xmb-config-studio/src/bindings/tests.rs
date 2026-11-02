@@ -407,7 +407,7 @@ fn add_seeds_are_valid_and_never_placeholders() {
     model["gamepad"]["mode"]["toggle"] = json!(["BTN_SELECT", "BTN_START"]);
     let seed = seed_combo(ComboKind::Open, &model).unwrap();
     let set = BTreeSet::from_iter(seed.iter().cloned());
-    assert_ne!(set, combo_codes(&model["gamepad"]["mode"]["toggle"]));
+    assert_ne!(set, codes(&model["gamepad"]["mode"]["toggle"]));
 }
 
 #[test]
