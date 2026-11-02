@@ -204,6 +204,7 @@ mod tests {
                 }],
                 live: vec![gamepad::GamepadDeviceLive {
                     path: "/dev/input/event10".into(),
+                    learning: None,
                     buttons: [evdev::KeyCode::BTN_SOUTH.0].into_iter().collect(),
                     axes: [(evdev::AbsoluteAxisCode::ABS_Z.0, 0.5)]
                         .into_iter()

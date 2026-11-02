@@ -268,6 +268,8 @@ BTN_DPAD_RIGHT = "key.right"
 [gamepad.navi.xhb]
 enabled = true
 double_tap_ms = 280 # Valid range: 150-500 ms after an unused release.
+overlay = true # Passive binding guide; the held side is enlarged.
+overlay_always = false # Keep both sides visible between holds in Desktop mode.
 [gamepad.navi.xhb.l]
 [gamepad.navi.xhb.r]
 [gamepad.navi.xhb.ll]

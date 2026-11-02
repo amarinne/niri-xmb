@@ -1038,6 +1038,36 @@ fn drag_and_drop_assigns_in_set_view() {
         Some("key.w")
     );
     assert_eq!(harness.state().model["gamepad"]["navi"]["bindings"], before);
+    // The paired, inactive side is a real drop target for its own set.
+    let ll = harness.state().model["gamepad"]["navi"]["xhb"]["ll"].clone();
+    drag(&mut harness, mouse_left, cell("xhb:r:BTN_NORTH"));
+    assert_eq!(
+        current_action(
+            &harness.state().model,
+            &Situation::Set(XhbSet::R),
+            "BTN_NORTH"
+        )
+        .as_deref(),
+        Some("pointer.left")
+    );
+    assert_eq!(harness.state().model["gamepad"]["navi"]["xhb"]["ll"], ll);
+    assert_eq!(harness.state().model["gamepad"]["navi"]["bindings"], before);
+    assert_eq!(harness.state().buttons.situation, Situation::Set(XhbSet::R));
+
+    // Starting a grid drag keeps filtered action targets stable.
+    harness.state_mut().buttons.search = "key.w".into();
+    harness.step();
+    let source = page_rects(&harness.ctx)
+        .callouts
+        .iter()
+        .find(|(name, _)| name == "xhb:r:BTN_NORTH")
+        .unwrap()
+        .1
+        .center();
+    drag(&mut harness, source, egui::pos2(40., 40.));
+    assert_eq!(harness.state().buttons.search, "key.w");
+    harness.state_mut().buttons.search.clear();
+    harness.step();
     harness
         .render()
         .expect("render")

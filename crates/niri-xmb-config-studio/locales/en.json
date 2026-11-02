@@ -326,6 +326,14 @@
       "description": "Use L1 and R1 for hold, double-tap hold, and ordered two-button sets.",
       "label": "Enable shoulder sets"
     },
+    "gamepad.navi.xhb.overlay": {
+      "description": "Show the binding grid while L1 or R1 is held. The active side is enlarged.",
+      "label": "Show learning overlay"
+    },
+    "gamepad.navi.xhb.overlay_always": {
+      "description": "Show both shoulder sets between holds. Requires the learning overlay. Hide it in Game mode and while the popup is open.",
+      "label": "Always in Desktop"
+    },
     "gamepad.open_combo": {
       "description": "Buttons held together (at least two) to open the XMB popup. Empty disables the combo.",
       "label": "Open combo"

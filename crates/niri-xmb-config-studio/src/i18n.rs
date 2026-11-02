@@ -48,6 +48,16 @@ macro_rules! e {
 /// Every catalogued display string. Field entries come first, keyed by
 /// config path (dynamic segments written `*`), then `ui.*` entries.
 pub static CATALOG: &[Entry] = &[
+    e!(
+        "gamepad.navi.xhb.overlay",
+        "Show learning overlay",
+        "Show the binding grid while L1 or R1 is held. The active side is enlarged."
+    ),
+    e!(
+        "gamepad.navi.xhb.overlay_always",
+        "Always in Desktop",
+        "Show both shoulder sets between holds. Requires the learning overlay. Hide it in Game mode and while the popup is open."
+    ),
     // -- Controller: device -------------------------------------------------
     e!(
         "gamepad.navi.xhb.enabled",

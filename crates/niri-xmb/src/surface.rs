@@ -7,6 +7,7 @@
 pub enum SurfaceKind {
     Bar(usize),
     Popup,
+    Learning,
 }
 
 #[derive(Debug, Clone)]
