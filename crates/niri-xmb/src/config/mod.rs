@@ -1,0 +1,297 @@
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+mod gamepad;
+mod length;
+mod limits;
+mod popup;
+mod style;
+mod validate;
+
+pub use gamepad::*;
+pub use length::*;
+pub use limits::*;
+pub use popup::*;
+pub use style::*;
+
+#[cfg(test)]
+mod tests;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub bars_enabled: bool,
+    pub bars: Vec<BarConfig>,
+    pub popup: PopupConfig,
+    pub peek: PeekConfig,
+    pub animation: AnimationConfig,
+    pub style: StyleConfig,
+    pub behavior: BehaviorConfig,
+    pub gamepad: GamepadConfig,
+    /// Path to a theme file whose `[style]` table is merged over this one's,
+    /// key by key. A leading `~/` expands to `$HOME`; a relative path is
+    /// resolved against the directory containing this config file.
+    pub theme: Option<String>,
+}
+
+impl Config {
+    /// Validate a referenced theme with the same parser and semantic checks
+    /// used while loading the daemon configuration.
+    pub fn validate_theme_reference(theme: &str, config_path: &Path) -> Result<()> {
+        let config_dir = config_path.parent().unwrap_or_else(|| Path::new("."));
+        load_validated_theme(theme, config_dir).map(|_| ())
+    }
+
+    pub fn load(path: &Path) -> Result<Self> {
+        Self::load_with_notes(path).map(|(config, _)| config)
+    }
+
+    /// Load and validate the daemon configuration and return the migration
+    /// notes for `config-check`.
+    ///
+    /// Migration runs after parsing and before the final validation, so an old
+    /// config that still uses `hold_axes` or a Popup `open` action loads with
+    /// the current meaning. Notes describe only changes made by this run.
+    pub fn load_with_notes(path: &Path) -> Result<(Self, Vec<String>)> {
+        if !path.exists() {
+            let mut config = Self::default();
+            let notes = config.migrate();
+            config.validate()?;
+            return Ok((config, notes));
+        }
+        let source = std::fs::read_to_string(path)
+            .with_context(|| format!("failed to read {}", path.display()))?;
+        let value: toml::Value = toml::from_str(&source).context("failed to parse config")?;
+        let config_dir = path.parent().unwrap_or_else(|| Path::new("."));
+        let mut config = Self::resolve_toml_value(value, config_dir, false)
+            .with_context(|| format!("while loading {}", path.display()))?;
+        let notes = config.migrate();
+        config
+            .validate()
+            .context("invalid configuration")
+            .with_context(|| format!("while loading {}", path.display()))?;
+        Ok((config, notes))
+    }
+
+    /// Resolve and validate configuration text without applying the bindings
+    /// migration. The directory is used for relative theme references.
+    pub fn from_toml_str(source: &str, config_dir: &Path) -> Result<Self> {
+        let value: toml::Value = toml::from_str(source).context("failed to parse config")?;
+        Self::resolve_toml_value(value, config_dir, true)
+    }
+
+    /// Resolve and validate a JSON editor model without applying the bindings
+    /// migration. This is used by the config studio preview after edits that
+    /// have not yet been written to a TOML file.
+    pub fn from_json_value(value: &serde_json::Value, config_dir: &Path) -> Result<Self> {
+        let mut config: Self =
+            serde_json::from_value(value.clone()).context("failed to parse config")?;
+        if config.theme.is_none() {
+            config.reconcile_legacy_switches();
+            config.validate().context("invalid configuration")?;
+            return Ok(config);
+        }
+        let value = toml::Value::try_from(config).context("failed to encode config")?;
+        Self::resolve_toml_value(value, config_dir, true)
+    }
+
+    /// Return the validated theme path and style keys for the active theme.
+    /// Theme inspection uses the same loader and validation as [`Self::load`].
+    pub fn theme_style_keys(theme: &str, config_dir: &Path) -> Result<(PathBuf, Vec<String>)> {
+        let (path, value) = load_validated_theme(theme, config_dir)?;
+        let keys = value
+            .get("style")
+            .and_then(toml::Value::as_table)
+            .map(|table| table.keys().cloned().collect())
+            .unwrap_or_default();
+        Ok((path, keys))
+    }
+
+    fn resolve_toml_value(
+        mut value: toml::Value,
+        config_dir: &Path,
+        validate: bool,
+    ) -> Result<Self> {
+        let theme_path = value
+            .get("theme")
+            .and_then(toml::Value::as_str)
+            .map(str::to_owned);
+        if let Some(theme) = theme_path {
+            let (_resolved, theme_value) = load_validated_theme(&theme, config_dir)?;
+            let table = value
+                .as_table_mut()
+                .expect("top-level config is always a table");
+            let style = table
+                .entry("style")
+                .or_insert_with(|| toml::Value::Table(toml::value::Table::new()));
+            let theme_style = theme_value
+                .get("style")
+                .expect("validated theme has a style table");
+            merge_style(style, theme_style);
+        }
+        let mut config: Self = value.try_into().context("failed to parse config")?;
+        config.reconcile_legacy_switches();
+        if validate {
+            config.validate().context("invalid configuration")?;
+        }
+        Ok(config)
+    }
+
+    /// Apply deprecated switches without silently changing behavior.
+    ///
+    /// `show_urgent_ring = false` used to suppress the `ring` preset. That
+    /// combination keeps its meaning by mapping to `urgent_indicator = "none"`;
+    /// every other use of the switch is now ignored.
+    pub fn reconcile_legacy_switches(&mut self) {
+        if self.style.show_urgent_ring == Some(false)
+            && self.style.urgent_indicator == UrgentIndicator::Ring
+        {
+            tracing::warn!(
+                "style.show_urgent_ring is deprecated; replace `urgent_indicator = \"ring\"` \
+                 plus `show_urgent_ring = false` with `urgent_indicator = \"none\"`"
+            );
+            self.style.urgent_indicator = UrgentIndicator::None;
+        }
+        self.style.show_urgent_ring = None;
+    }
+
+    /// Apply the bindings migration to this config and return its notes.
+    ///
+    /// The daemon calls this on load; editors can call it on a deserialized
+    /// [`Config`] (TOML or JSON) before saving. Running it on an already
+    /// migrated config returns no notes.
+    pub fn migrate(&mut self) -> Vec<String> {
+        self.gamepad.migrate()
+    }
+
+    /// Validate values that TOML and Serde cannot constrain by type.
+    ///
+    /// Logical pixel dimensions are limited to 8192. Durations are limited to
+    /// 60 seconds. Percent sizes use 0-100, while signed positions use
+    /// -100-100. These limits prevent accidental large buffers and timers.
+    pub fn validate(&self) -> Result<()> {
+        if let Some(error) = self.validate_all().into_iter().next() {
+            anyhow::bail!("{error}");
+        }
+        Ok(())
+    }
+
+    pub fn default_path() -> PathBuf {
+        let base = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
+            .unwrap_or_else(|| PathBuf::from("."));
+        base.join("niri-xmb/config.toml")
+    }
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            bars_enabled: true,
+            bars: Vec::new(),
+            popup: PopupConfig::default(),
+            peek: PeekConfig::default(),
+            animation: AnimationConfig::default(),
+            style: StyleConfig::default(),
+            behavior: BehaviorConfig::default(),
+            gamepad: GamepadConfig::default(),
+            theme: None,
+        }
+    }
+}
+
+/// Resolve a theme path relative to the config file that referenced it.
+///
+/// A leading `~/` expands to `$HOME`; an absolute path is used as-is; anything
+/// else is resolved relative to `config_dir`.
+fn resolve_theme_path(theme: &str, config_dir: &Path) -> PathBuf {
+    if let Some(rest) = theme.strip_prefix("~/")
+        && let Some(home) = std::env::var_os("HOME")
+    {
+        return PathBuf::from(home).join(rest);
+    }
+    let candidate = PathBuf::from(theme);
+    if candidate.is_absolute() {
+        candidate
+    } else {
+        config_dir.join(candidate)
+    }
+}
+
+/// Reject an empty theme reference before touching the filesystem.
+fn check_theme_reference(theme: &str) -> Result<()> {
+    if theme.trim().is_empty() {
+        anyhow::bail!("theme must not be empty");
+    }
+    Ok(())
+}
+
+/// Resolve, load, and semantically validate a theme reference.
+fn load_validated_theme(theme: &str, config_dir: &Path) -> Result<(PathBuf, toml::Value)> {
+    check_theme_reference(theme)?;
+    let (resolved, value) = load_theme(theme, config_dir)?;
+    validate_theme(&value, &resolved)?;
+    Ok((resolved, value))
+}
+
+fn load_theme(theme: &str, config_dir: &Path) -> Result<(PathBuf, toml::Value)> {
+    let resolved = resolve_theme_path(theme, config_dir);
+    let source = std::fs::read_to_string(&resolved)
+        .with_context(|| format!("failed to read theme {}", resolved.display()))?;
+    let value: toml::Value = toml::from_str(&source)
+        .with_context(|| format!("failed to parse theme {}", resolved.display()))?;
+    Ok((resolved, value))
+}
+
+/// Merge a theme's `[style]` table into the base config's `[style]` table,
+/// key by key, with the theme's values winning. Keys the theme does not set
+/// are left untouched in `base`, so a theme overriding only a few colours
+/// does not reset the rest of the style fields to defaults.
+fn merge_style(base: &mut toml::Value, theme: &toml::Value) {
+    let (Some(base_table), Some(theme_table)) = (base.as_table_mut(), theme.as_table()) else {
+        return;
+    };
+    for (key, value) in theme_table {
+        base_table.insert(key.clone(), value.clone());
+    }
+}
+
+fn validate_theme(theme: &toml::Value, path: &Path) -> Result<()> {
+    let table = theme
+        .as_table()
+        .with_context(|| format!("theme {} must contain a [style] table", path.display()))?;
+    let style = table
+        .get("style")
+        .with_context(|| format!("theme {} is missing required [style] table", path.display()))?;
+    if let Some(key) = table.keys().find(|key| key.as_str() != "style") {
+        anyhow::bail!(
+            "theme {} has unsupported top-level key {key:?}; only [style] is allowed",
+            path.display()
+        );
+    }
+    let style_table = style
+        .as_table()
+        .with_context(|| format!("theme {} field style must be a table", path.display()))?;
+
+    let mut merged = toml::Value::try_from(StyleConfig::default())
+        .context("failed to build default style for theme validation")?;
+    let known = merged
+        .as_table()
+        .expect("serialized StyleConfig is a table")
+        .keys()
+        .cloned()
+        .collect::<HashSet<_>>();
+    if let Some(key) = style_table.keys().find(|key| !known.contains(*key)) {
+        anyhow::bail!("theme {} has unknown style key style.{key}", path.display());
+    }
+    merge_style(&mut merged, style);
+    let parsed: StyleConfig = merged
+        .try_into()
+        .with_context(|| format!("theme {} has an invalid [style] field", path.display()))?;
+    parsed
+        .validate()
+        .with_context(|| format!("invalid theme {}", path.display()))
+}
