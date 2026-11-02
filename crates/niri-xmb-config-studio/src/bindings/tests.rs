@@ -36,10 +36,15 @@ fn face_labels_follow_the_selected_layout() {
     assert_eq!(button_face_label(Template::Xbox, "BTN_NORTH"), "Y");
     assert_eq!(button_face_label(Template::Xbox, "BTN_TL"), "LB");
     assert_eq!(button_face_label(Template::Xbox, "BTN_SELECT"), "Select");
-    assert_eq!(button_face_label(Template::Ds4, "BTN_SOUTH"), "Cross");
-    assert_eq!(button_face_label(Template::Ds4, "BTN_EAST"), "Circle");
-    assert_eq!(button_face_label(Template::Ds4, "BTN_WEST"), "Square");
-    assert_eq!(button_face_label(Template::Ds4, "BTN_NORTH"), "Triangle");
+    // DS4 labels name the position; the shape names stay in tooltips.
+    assert_eq!(button_face_label(Template::Ds4, "BTN_SOUTH"), "Face bottom");
+    assert_eq!(button_face_label(Template::Ds4, "BTN_EAST"), "Face right");
+    assert_eq!(button_face_label(Template::Ds4, "BTN_WEST"), "Face left");
+    assert_eq!(button_face_label(Template::Ds4, "BTN_NORTH"), "Face top");
+    assert_eq!(button_full_name(Template::Ds4, "BTN_SOUTH"), "Cross");
+    assert_eq!(button_full_name(Template::Ds4, "BTN_EAST"), "Circle");
+    assert_eq!(button_full_name(Template::Ds4, "BTN_WEST"), "Square");
+    assert_eq!(button_full_name(Template::Ds4, "BTN_NORTH"), "Triangle");
     assert_eq!(button_face_label(Template::Ds4, "BTN_TL"), "L1");
     assert_eq!(button_face_label(Template::Ds4, "BTN_START"), "Options");
     assert_eq!(button_face_label(Template::Switch, "BTN_SOUTH"), "B");
@@ -507,4 +512,261 @@ fn dropdown_hover_code_round_trips_through_egui_data() {
     assert_eq!(hovered_code(&ctx).as_deref(), Some("BTN_SOUTH"));
     clear_hover_code(&ctx);
     assert_eq!(hovered_code(&ctx), None);
+}
+
+#[test]
+fn every_layout_has_the_same_dpad_and_face_cross() {
+    let model = default_model();
+    for template in [Template::Xbox, Template::Ds4, Template::Switch] {
+        let dpad = dpad_view(template, &model, &Situation::Desktop);
+        let face = face_view(template, &model, &Situation::Desktop);
+        assert_eq!(dpad.cells.len(), 4);
+        assert_eq!(face.cells.len(), 4);
+        assert_eq!(
+            dpad.cells.iter().map(|cell| cell.code).collect::<Vec<_>>(),
+            DPAD.to_vec(),
+            "{} D-pad order",
+            template.label()
+        );
+        assert_eq!(
+            face.cells.iter().map(|cell| cell.code).collect::<Vec<_>>(),
+            FACE.to_vec(),
+            "{} face order",
+            template.label()
+        );
+        for cell in dpad.cells.iter().chain(face.cells.iter()) {
+            assert!(!cell.action.is_empty(), "{} action", template.label());
+            assert!(
+                cell.tooltip.contains(cell.code),
+                "{} tooltip {}",
+                template.label(),
+                cell.tooltip
+            );
+        }
+    }
+
+    // DualShock paints shapes in the same four positions; the others print
+    // the layout letter.
+    assert_eq!(face_mark(Template::Ds4, "BTN_NORTH"), CellMark::Triangle);
+    assert_eq!(face_mark(Template::Ds4, "BTN_EAST"), CellMark::Circle);
+    assert_eq!(face_mark(Template::Ds4, "BTN_SOUTH"), CellMark::Cross);
+    assert_eq!(face_mark(Template::Ds4, "BTN_WEST"), CellMark::Square);
+    assert_eq!(
+        face_mark(Template::Xbox, "BTN_NORTH"),
+        CellMark::Letter("Y")
+    );
+    assert_eq!(face_mark(Template::Xbox, "BTN_WEST"), CellMark::Letter("X"));
+    assert_eq!(face_mark(Template::Xbox, "BTN_EAST"), CellMark::Letter("B"));
+    assert_eq!(
+        face_mark(Template::Xbox, "BTN_SOUTH"),
+        CellMark::Letter("A")
+    );
+    assert_eq!(
+        face_mark(Template::Switch, "BTN_NORTH"),
+        CellMark::Letter("X")
+    );
+    assert_eq!(
+        face_mark(Template::Switch, "BTN_WEST"),
+        CellMark::Letter("Y")
+    );
+    assert_eq!(
+        face_mark(Template::Switch, "BTN_EAST"),
+        CellMark::Letter("A")
+    );
+    assert_eq!(
+        face_mark(Template::Switch, "BTN_SOUTH"),
+        CellMark::Letter("B")
+    );
+
+    // A face group has no shared family, so it never collapses to a summary.
+    assert!(
+        face_view(Template::Xbox, &model, &Situation::Desktop)
+            .summary
+            .is_empty()
+    );
+}
+
+#[test]
+fn dock_columns_group_every_valid_action_by_situation() {
+    let desktop = dock_columns(&Situation::Desktop);
+    assert_eq!(
+        desktop.iter().map(|(title, _)| *title).collect::<Vec<_>>(),
+        ["Mouse", "Keys", "Desktop / Niri", "Popup"]
+    );
+    let flat = desktop
+        .iter()
+        .flat_map(|(_, items)| items.iter().map(|(action, _)| *action))
+        .collect::<Vec<_>>();
+    assert_eq!(flat.len(), ACTIONS.len());
+    for action in &flat {
+        assert!(ACTIONS.contains(action), "{action} missing from ACTIONS");
+    }
+    assert!(flat.contains(&"xmb.open"));
+    for (_, items) in &desktop {
+        for (action, label) in items {
+            assert!(!label.is_empty(), "{action} has no label");
+            assert_ne!(label, action, "{action} must have a plain-language label");
+        }
+    }
+
+    let popup = dock_columns(&Situation::Popup);
+    assert_eq!(
+        popup.iter().map(|(title, _)| *title).collect::<Vec<_>>(),
+        ["Move selection", "Output", "Activate", "Close"]
+    );
+    let flat = popup
+        .iter()
+        .flat_map(|(_, items)| items.iter().map(|(action, _)| *action))
+        .collect::<Vec<_>>();
+    assert_eq!(flat, XMB_ACTIONS);
+    assert!(!flat.contains(&"open"));
+
+    assert_eq!(
+        dock_columns(&Situation::Hold("x".into()))
+            .iter()
+            .map(|(title, _)| *title)
+            .collect::<Vec<_>>(),
+        ["Mouse", "Keys", "Desktop / Niri", "Popup"]
+    );
+}
+
+#[test]
+fn combo_draft_uses_the_daemon_message_for_an_equal_pair() {
+    let other = BTreeSet::from(["BTN_SELECT".to_string(), "BTN_START".to_string()]);
+    assert_eq!(
+        combo_draft_error("BTN_SELECT", "BTN_START", &other).as_deref(),
+        Some("gamepad.mode.toggle must differ from gamepad.open_combo")
+    );
+    assert!(combo_draft_error("BTN_SELECT", "BTN_MODE", &other).is_none());
+    assert!(combo_draft_error("BTN_SELECT", "BTN_SELECT", &other).is_some());
+    assert!(combo_draft_error("", "BTN_START", &other).is_some());
+}
+
+#[test]
+fn dock_and_callouts_keep_their_rects_when_selection_changes() {
+    use crate::controller::ControllerTab;
+    use crate::{Section, StudioApp};
+    use egui_kittest::Harness;
+    let niri =
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/niri-xmb");
+    if !niri.is_file() {
+        eprintln!("skipping headless studio test: build target/debug/niri-xmb first");
+        return;
+    }
+    let config = std::path::PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../config/niri-xmb.toml.example"
+    ));
+    let mut harness = Harness::builder()
+        .with_size([1440.0, 920.0])
+        .wgpu()
+        .build_eframe(|cc| StudioApp::new(cc, config, niri));
+    harness.step();
+    {
+        let app = harness.state_mut();
+        app.section = Section::Controller;
+        app.controller_tab = ControllerTab::Bindings;
+        app.selected = "";
+        app.buttons.close_dock();
+    }
+    harness.step();
+    let empty = page_rects(&harness.ctx);
+    let dock = empty.dock.expect("the dock is always drawn");
+    assert_eq!(dock.height(), DOCK_HEIGHT, "dock reserved height");
+    assert!(empty.callouts.len() > 8, "{:?}", empty.callouts);
+
+    // Button dock.
+    harness
+        .state_mut()
+        .buttons
+        .open_dock_code("BTN_SOUTH", Situation::Desktop);
+    harness.step();
+    let open = page_rects(&harness.ctx);
+    assert_eq!(empty.dock, open.dock);
+    assert_eq!(empty.callouts, open.callouts);
+
+    // Combo editor uses the same reserved box.
+    harness.state_mut().buttons.open_dock_combo("toggle");
+    harness.step();
+    let combo = page_rects(&harness.ctx);
+    assert_eq!(empty.dock, combo.dock);
+    assert_eq!(empty.callouts, combo.callouts);
+
+    // Hold editor for a D-pad cell: still the same box and rows.
+    harness.state_mut().buttons.situation = Situation::Hold("monitor".into());
+    harness
+        .state_mut()
+        .buttons
+        .open_dock_code("BTN_DPAD_UP", Situation::Hold("monitor".into()));
+    harness.step();
+    let hold = page_rects(&harness.ctx);
+    assert_eq!(empty.dock, hold.dock);
+    assert_eq!(empty.callouts, hold.callouts);
+}
+
+/// The D-pad and face groups share one geometry, and the shoulder and stick
+/// rows sit on the same lines on both sides of the drawing.
+#[test]
+fn mirrored_columns_share_row_lines_and_cross_geometry() {
+    use crate::controller::ControllerTab;
+    use crate::{Section, StudioApp};
+    use egui_kittest::Harness;
+    let niri =
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/niri-xmb");
+    if !niri.is_file() {
+        eprintln!("skipping headless studio test: build target/debug/niri-xmb first");
+        return;
+    }
+    let config = std::path::PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../config/niri-xmb.toml.example"
+    ));
+    let mut harness = Harness::builder()
+        .with_size([1440.0, 920.0])
+        .wgpu()
+        .build_eframe(|cc| StudioApp::new(cc, config, niri));
+    harness.step();
+    {
+        let app = harness.state_mut();
+        app.section = Section::Controller;
+        app.controller_tab = ControllerTab::Bindings;
+        app.selected = "";
+        app.buttons.close_dock();
+    }
+    harness.step();
+    let rects = page_rects(&harness.ctx);
+    let find = |name: &str| {
+        rects
+            .callouts
+            .iter()
+            .find(|(candidate, _)| candidate == name)
+            .map(|(_, rect)| *rect)
+            .unwrap_or_else(|| panic!("{name} has no recorded rect: {:?}", rects.callouts))
+    };
+    let near = |a: f32, b: f32| (a - b).abs() <= 0.5;
+    for (left, right) in [
+        ("BTN_TL2", "BTN_TR2"),
+        ("BTN_TL", "BTN_TR"),
+        ("L stick", "R stick"),
+        ("BTN_THUMBL", "BTN_THUMBR"),
+    ] {
+        let (l, r) = (find(left), find(right));
+        eprintln!("{left}: {l:?}\n{right}: {r:?}");
+        assert!(near(l.top(), r.top()), "row tops differ for {left}/{right}");
+        assert!(
+            near(l.width(), r.width()),
+            "row widths differ for {left}/{right}"
+        );
+    }
+    let (dpad, face) = (find("D-pad"), find("Face buttons"));
+    eprintln!("D-pad: {dpad:?}\nFace: {face:?}");
+    assert!(near(dpad.top(), face.top()), "cross group tops differ");
+    assert!(
+        near(dpad.height(), face.height()),
+        "cross group heights differ"
+    );
+    assert!(
+        near(dpad.width(), face.width()),
+        "cross group widths differ"
+    );
 }

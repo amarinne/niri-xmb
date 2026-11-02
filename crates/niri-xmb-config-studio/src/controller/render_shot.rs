@@ -103,6 +103,60 @@ fn timing_popup_theme_edits() {
 }
 
 #[test]
+#[ignore = "renders all four controller tabs and checks the fixed tab strip"]
+fn render_controller_tabs_png() {
+    use super::{ControllerTab, tab_strip_rects};
+    let example = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../config/niri-xmb.toml.example"
+    );
+    let out_dir = PathBuf::from(env_or("SHOT_OUT_DIR", "target/shots/tabs"));
+    std::fs::create_dir_all(&out_dir).expect("create shot dir");
+    let config = PathBuf::from(env_or("SHOT_CONFIG", example));
+    let niri_xmb = PathBuf::from(env_or("SHOT_NIRI_XMB", &default_niri_xmb()));
+    let mut harness = Harness::builder()
+        .with_size([1440.0, 920.0])
+        .wgpu()
+        .build_eframe(|cc| StudioApp::new(cc, config, niri_xmb));
+    harness.step();
+    harness.ctx.set_zoom_factor(1.2);
+    harness.step();
+    {
+        let app = harness.state_mut();
+        app.section = Section::Controller;
+        app.template = super::Template::Ds4;
+        app.selected = "";
+        app.buttons.close_dock();
+    }
+    let mut baseline = None;
+    for (tab, name) in
+        ControllerTab::ALL
+            .into_iter()
+            .zip(["buttons", "analog", "diagnostics", "device"])
+    {
+        harness.state_mut().controller_tab = tab;
+        for _ in 0..3 {
+            harness.step();
+        }
+        let rects = tab_strip_rects(&harness.ctx).expect("the tab strip is recorded every frame");
+        if let Some(base) = baseline {
+            assert_eq!(
+                rects,
+                base,
+                "the fixed tab strip moved on the {} tab",
+                tab.label()
+            );
+        } else {
+            baseline = Some(rects);
+        }
+        let image = harness.render().expect("render");
+        image
+            .save(out_dir.join(format!("tab-{name}.png")))
+            .expect("save png");
+    }
+}
+
+#[test]
 #[ignore = "renders a PNG for manual review"]
 fn render_studio_png() {
     let example = concat!(
@@ -160,11 +214,22 @@ fn render_studio_png() {
         if std::env::var_os("SHOT_DEFAULTS").is_some() {
             app.buttons.show_defaults = true;
         }
-        if let Ok(code) = std::env::var("SHOT_PICKER") {
-            let anchor =
-                egui::Rect::from_min_size(egui::Pos2::new(420.0, 240.0), egui::Vec2::splat(1.0));
+        if let Ok(code) = std::env::var("SHOT_DOCK") {
             app.buttons
-                .open_picker(&code, app.buttons.situation.clone(), anchor);
+                .open_dock_code(&code, app.buttons.situation.clone());
+            if let Some(hotspot) = app
+                .template
+                .hotspots()
+                .iter()
+                .find(|hotspot| hotspot.code == Some(code.as_str()))
+            {
+                app.selected = hotspot.control;
+            }
+            app.buttons.reveal_dock();
+        }
+        if let Ok(kind) = std::env::var("SHOT_COMBO") {
+            app.buttons.open_dock_combo(&kind);
+            app.buttons.reveal_dock();
         }
     }
     if let Ok(collapsed) = std::env::var("SHOT_COLLAPSE") {

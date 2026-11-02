@@ -1,6 +1,6 @@
 //! Buttons page: one controller drawing, one situation switch, and one
-//! callout per button. Bindings are edited by clicking a callout and picking
-//! from the actions the daemon accepts in that situation.
+//! docked editor below the drawing. Clicking a callout or a painted control
+//! opens the dock, where the valid actions for that situation are listed.
 
 use crate::controller::Template;
 use crate::live::GamepadLiveView;
@@ -8,17 +8,14 @@ use crate::model::{
     defaults, get_path, remove_map_key, set_json_path, set_map_value, template_model,
 };
 use crate::widgets::{
-    Callout, NumericSpec, PickerChoice, Unit, action_picker_contents, callout_row, chip_button,
-    numeric_slider, segmented_tabs,
+    ActionColumn, Callout, CellMark, CrossCell, CrossGroup, NumericSpec, PickerChoice, Unit,
+    action_columns, callout_row, chip_button, cross_group, numeric_slider, segmented_tabs,
 };
 use crate::{
-    ACCENT, BORDER, FIELD_BG, OK, StudioApp, TEXT, TEXT_DIM, TEXT_MUTED, WARN, card_frame, i18n, tt,
+    ACCENT, BORDER, OK, StudioApp, TEXT, TEXT_DIM, TEXT_MUTED, WARN, card_frame, i18n, tt,
 };
 use eframe::egui;
-use egui::{
-    Align, Align2, Color32, ComboBox, FontId, Layout, Pos2, Rect, RichText, Sense, Stroke,
-    StrokeKind, Ui, Vec2,
-};
+use egui::{Align, ComboBox, Layout, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
 use niri_xmb::config::{TRIGGER_THRESHOLD_MAX, gamepad_hold_input, slider_typical};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -236,7 +233,7 @@ pub(crate) const XMB_ACTIONS: &[&str] = &[
 const DESKTOP_GROUPS: &[(&str, &[&str])] = &[
     ("Mouse", MOUSE_ACTIONS),
     ("Keys", KEY_ACTIONS),
-    ("Desktop", DESKTOP_ACTIONS),
+    ("Desktop / Niri", DESKTOP_ACTIONS),
     ("Popup", &["xmb.open"]),
 ];
 
@@ -257,31 +254,35 @@ const TRIGGER_THRESHOLD_SPEC: NumericSpec<f64> = NumericSpec::new(
     Unit::Percent,
 );
 
-/// Which ordered buttons exist on the drawing, split around the controller.
-const LEFT_BUTTONS: &[&str] = &["BTN_TL2", "BTN_TL", "BTN_SELECT", "BTN_THUMBL"];
-const RIGHT_BUTTONS: &[&str] = &[
-    "BTN_TR2",
-    "BTN_TR",
-    "BTN_START",
-    "BTN_MODE",
-    "BTN_NORTH",
-    "BTN_WEST",
-    "BTN_EAST",
-    "BTN_SOUTH",
-    "BTN_THUMBR",
-];
+/// Mirrored callout columns: each holds its trigger, bumper, one cross group,
+/// the stick, and the stick click. Shoulders and sticks mirror; Share, PS/Home,
+/// and Options sit in the centre strip under the drawing.
+const LEFT_SHOULDERS: &[&str] = &["BTN_TL2", "BTN_TL"];
+const RIGHT_SHOULDERS: &[&str] = &["BTN_TR2", "BTN_TR"];
+/// D-pad and face cells in visual order: up, left, right, down.
 const DPAD: [&str; 4] = [
     "BTN_DPAD_UP",
-    "BTN_DPAD_DOWN",
     "BTN_DPAD_LEFT",
     "BTN_DPAD_RIGHT",
+    "BTN_DPAD_DOWN",
 ];
+const FACE: [&str; 4] = ["BTN_NORTH", "BTN_WEST", "BTN_EAST", "BTN_SOUTH"];
+/// Centre strip under the drawing, left to right.
+const CENTRE_STRIP: [&str; 3] = ["BTN_SELECT", "BTN_MODE", "BTN_START"];
 const PADDLES: [&str; 4] = [
     "BTN_TRIGGER_HAPPY1",
     "BTN_TRIGGER_HAPPY2",
     "BTN_TRIGGER_HAPPY3",
     "BTN_TRIGGER_HAPPY4",
 ];
+
+/// The dock below the drawing keeps this height whether or not a control is
+/// selected, so selecting or closing a button never moves the page.
+pub(crate) const DOCK_HEIGHT: f32 = 268.0;
+/// Height available to the action groups inside the dock. The remaining
+/// space holds the header, the search row, one error line, and the inspector,
+/// so the dock never needs to grow.
+const DOCK_ACTIONS_HEIGHT: f32 = 144.0;
 
 /// The situation the callouts and picker show.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -339,8 +340,8 @@ enum ChangeKind {
     ComboToggle,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ComboKind {
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum ComboKind {
     Open,
     Toggle,
 }
@@ -368,35 +369,63 @@ impl ComboKind {
     }
 }
 
-#[derive(Clone)]
-struct Picker {
-    code: String,
-    target: Situation,
-    anchor: Rect,
-    search: String,
+/// What the dock currently edits. Both editors use the same reserved box.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum DockTarget {
+    Button { code: String, situation: Situation },
+    Combo(ComboKind),
 }
-/// Page-local state: the selected situation, the open popover, and the cached
+
+/// Page-local state: the selected situation, the dock target, and the cached
 /// defaults diff.
 #[derive(Default)]
 pub(crate) struct PageState {
     pub(crate) situation: Situation,
-    picker: Option<Picker>,
+    dock: Option<DockTarget>,
+    search: String,
+    scroll_to_dock: bool,
     pub(crate) show_defaults: bool,
     changes_revision: u64,
     changes_template: Option<Template>,
     changes: Vec<DefaultChange>,
-    combo_popover: Option<ComboKind>,
     adding_hold: bool,
 }
 
 impl PageState {
-    pub(crate) fn open_picker(&mut self, code: &str, target: Situation, anchor: Rect) {
-        self.picker = Some(Picker {
+    /// Open the dock for a button without scrolling. Used by tests and the
+    /// headless render, which cannot click.
+    pub(crate) fn open_dock_code(&mut self, code: &str, target: Situation) {
+        self.dock = Some(DockTarget::Button {
             code: code.to_string(),
-            target,
-            anchor,
-            search: String::new(),
+            situation: target,
         });
+        self.search.clear();
+    }
+
+    /// Open the combo editor dock from `"open"` or `"toggle"`.
+    pub(crate) fn open_dock_combo(&mut self, kind: &str) {
+        let kind = match kind {
+            "toggle" => ComboKind::Toggle,
+            _ => ComboKind::Open,
+        };
+        self.dock = Some(DockTarget::Combo(kind));
+        self.search.clear();
+    }
+
+    pub(crate) fn close_dock(&mut self) {
+        self.dock = None;
+        self.search.clear();
+    }
+
+    pub(crate) fn dock_target(&self) -> Option<&DockTarget> {
+        self.dock.as_ref()
+    }
+
+    /// Request a minimal page scroll that brings the dock into view. Only a
+    /// click that opens the dock does this; the reserved height itself never
+    /// changes.
+    pub(crate) fn reveal_dock(&mut self) {
+        self.scroll_to_dock = true;
     }
 
     fn refresh_changes(&mut self, template: Template, revision: u64, model: &Value) {
@@ -407,6 +436,49 @@ impl PageState {
         self.changes_revision = revision;
         self.changes_template = Some(template);
     }
+}
+
+/// Rects recorded during the last Buttons frame, for the no-shift check. All
+/// coordinates are screen coordinates, so the test must keep the scroll offset
+/// constant.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct PageRects {
+    pub dock: Option<Rect>,
+    pub callouts: Vec<(String, Rect)>,
+}
+
+const PAGE_RECTS_KEY: &str = "niri-xmb-studio-buttons-page-rects";
+
+fn begin_page_rects(ctx: &egui::Context) {
+    ctx.data_mut(|data| {
+        data.insert_temp(egui::Id::new(PAGE_RECTS_KEY), PageRects::default());
+    });
+}
+
+fn record_callout_rect(ctx: &egui::Context, name: &str, rect: Rect) {
+    ctx.data_mut(|data| {
+        let mut rects = data
+            .get_temp::<PageRects>(egui::Id::new(PAGE_RECTS_KEY))
+            .unwrap_or_default();
+        rects.callouts.push((name.to_string(), rect));
+        data.insert_temp(egui::Id::new(PAGE_RECTS_KEY), rects);
+    });
+}
+
+fn record_dock_rect(ctx: &egui::Context, rect: Rect) {
+    ctx.data_mut(|data| {
+        let mut rects = data
+            .get_temp::<PageRects>(egui::Id::new(PAGE_RECTS_KEY))
+            .unwrap_or_default();
+        rects.dock = Some(rect);
+        data.insert_temp(egui::Id::new(PAGE_RECTS_KEY), rects);
+    });
+}
+
+#[cfg(test)]
+pub(crate) fn page_rects(ctx: &egui::Context) -> PageRects {
+    ctx.data(|data| data.get_temp::<PageRects>(egui::Id::new(PAGE_RECTS_KEY)))
+        .unwrap_or_default()
 }
 
 /// egui temp-data key for the callout under the pointer, so the drawing rings
@@ -476,10 +548,12 @@ fn combo_button_menu(
 /// layout. Custom codes return `?`; the raw code stays in the tooltip.
 fn button_face_label(template: Template, code: &str) -> &'static str {
     match (template, code) {
-        (Template::Ds4, "BTN_SOUTH") => "Cross",
-        (Template::Ds4, "BTN_EAST") => "Circle",
-        (Template::Ds4, "BTN_WEST") => "Square",
-        (Template::Ds4, "BTN_NORTH") => "Triangle",
+        // DS4 face buttons are painted shapes on the page; text labels use the
+        // position so no shape name leaks into the UI. Tooltips keep the name.
+        (Template::Ds4, "BTN_SOUTH") => "Face bottom",
+        (Template::Ds4, "BTN_EAST") => "Face right",
+        (Template::Ds4, "BTN_WEST") => "Face left",
+        (Template::Ds4, "BTN_NORTH") => "Face top",
         (Template::Ds4, "BTN_TL") => "L1",
         (Template::Ds4, "BTN_TR") => "R1",
         (Template::Ds4, "BTN_TL2") => "L2",
@@ -520,6 +594,60 @@ fn button_face_label(template: Template, code: &str) -> &'static str {
         (_, "BTN_TRIGGER_HAPPY3") => "P3",
         (_, "BTN_TRIGGER_HAPPY4") => "P4",
         _ => "?",
+    }
+}
+
+/// The printed shape name, for tooltips only.
+fn button_full_name(template: Template, code: &str) -> &'static str {
+    match (template, code) {
+        (Template::Ds4, "BTN_NORTH") => "Triangle",
+        (Template::Ds4, "BTN_EAST") => "Circle",
+        (Template::Ds4, "BTN_SOUTH") => "Cross",
+        (Template::Ds4, "BTN_WEST") => "Square",
+        _ => button_face_label(template, code),
+    }
+}
+
+/// Painted face mark for one button in the selected layout. DualShock uses
+/// vector shapes because the studio font has no △ ○ ✕ □ glyphs; the other
+/// layouts print their letters.
+pub(crate) fn face_mark(template: Template, code: &str) -> CellMark {
+    match (template, code) {
+        (Template::Ds4, "BTN_NORTH") => CellMark::Triangle,
+        (Template::Ds4, "BTN_EAST") => CellMark::Circle,
+        (Template::Ds4, "BTN_SOUTH") => CellMark::Cross,
+        (Template::Ds4, "BTN_WEST") => CellMark::Square,
+        (Template::Switch, "BTN_NORTH") => CellMark::Letter("X"),
+        (Template::Switch, "BTN_WEST") => CellMark::Letter("Y"),
+        (Template::Switch, "BTN_EAST") => CellMark::Letter("A"),
+        (Template::Switch, "BTN_SOUTH") => CellMark::Letter("B"),
+        (_, "BTN_NORTH") => CellMark::Letter("Y"),
+        (_, "BTN_WEST") => CellMark::Letter("X"),
+        (_, "BTN_EAST") => CellMark::Letter("B"),
+        (_, "BTN_SOUTH") => CellMark::Letter("A"),
+        _ => CellMark::Letter("?"),
+    }
+}
+
+/// Short action text for a cross cell. The cell is narrower than a callout row,
+/// so the long Niri names are abbreviated; the tooltip keeps the full action.
+fn action_cell_label(action: &str) -> String {
+    match action {
+        "niri.focus-workspace-prev" => "Prev workspace".to_string(),
+        "niri.focus-workspace-next" => "Next workspace".to_string(),
+        "niri.focus-window-prev" => "Prev window".to_string(),
+        "niri.focus-window-next" => "Next window".to_string(),
+        "niri.move-window-workspace-prev" => "Window to prev ws".to_string(),
+        "niri.move-window-workspace-next" => "Window to next ws".to_string(),
+        "niri.move-column-left" => "Column left".to_string(),
+        "niri.move-column-right" => "Column right".to_string(),
+        "niri.focus-monitor-prev" => "Prev monitor".to_string(),
+        "niri.focus-monitor-next" => "Next monitor".to_string(),
+        "niri.move-window-monitor-prev" => "Window to prev mon".to_string(),
+        "niri.move-window-monitor-next" => "Window to next mon".to_string(),
+        "niri.toggle-overview" => "Overview".to_string(),
+        "niri.close-window" => "Close window".to_string(),
+        _ => action_label(action),
     }
 }
 
@@ -1005,50 +1133,73 @@ pub(crate) fn callout_view(
     view
 }
 
-/// D-pad callout state: the four direction labels and, when they form one
-/// family, one summary line.
+/// One cell of a cross group after the model is resolved.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct DpadView {
-    pub summary: String,
-    pub detail: String,
+pub(crate) struct CrossCellView {
+    pub code: &'static str,
+    pub action: String,
+    /// Full action and printed name, for the cell tooltip.
+    pub tooltip: String,
     pub changed: bool,
     pub dimmed: bool,
-    pub accent: bool,
-    pub dirs: Vec<(String, String)>,
 }
 
-pub(crate) fn dpad_view(template: Template, model: &Value, situation: &Situation) -> DpadView {
-    let mut dirs = Vec::new();
-    let mut actions = Vec::new();
-    for code in DPAD {
-        let view = callout_view(template, model, situation, code);
-        let name = button_face_label(template, code)
-            .trim_start_matches("D-pad ")
-            .to_string();
-        actions.push(view.main.clone());
-        dirs.push((name, view.main));
+/// A cross group's derived state: the four cells in visual order (up, left,
+/// right, down) and the summary line when they form a known set.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CrossView {
+    pub summary: String,
+    pub cells: Vec<CrossCellView>,
+}
+
+fn cross_cell(
+    template: Template,
+    model: &Value,
+    situation: &Situation,
+    code: &'static str,
+) -> CrossCellView {
+    let view = callout_view(template, model, situation, code);
+    let face = button_full_name(template, code);
+    let tooltip = if view.main == "—" {
+        format!("{face} ({code})\nNo action")
+    } else {
+        format!("{face} ({code})\n{}", view.main)
+    };
+    CrossCellView {
+        code,
+        action: action_cell_label(&view.main),
+        tooltip,
+        changed: view.changed,
+        dimmed: view.dimmed,
     }
+}
+
+/// Build the four cells of a cross and the shared dimming rule.
+fn cross_view(
+    template: Template,
+    model: &Value,
+    situation: &Situation,
+    codes: [&'static str; 4],
+    summary: String,
+) -> CrossView {
+    let cells = codes
+        .into_iter()
+        .map(|code| cross_cell(template, model, situation, code))
+        .collect::<Vec<_>>();
+    CrossView { summary, cells }
+}
+
+/// The D-pad group: four directions plus one summary line when the four form
+/// a known set (arrow keys, monitor focus, workspace, …).
+pub(crate) fn dpad_view(template: Template, model: &Value, situation: &Situation) -> CrossView {
+    let actions = DPAD.map(|code| callout_view(template, model, situation, code).main.clone());
     let summary = dpad_summary(situation, &actions);
-    let dimmed = matches!(situation, Situation::Hold(_))
-        && actions
-            .iter()
-            .all(|action| action == "—" || action == "Brake" || action == "Boost")
-        && summary.is_empty();
-    let detail = dirs
-        .iter()
-        .map(|(dir, action)| format!("{dir} {action}"))
-        .collect::<Vec<_>>()
-        .join(" · ");
-    let default_actions = DPAD.map(|code| default_action(situation, code));
-    let current_actions = DPAD.map(|code| current_action(model, situation, code));
-    DpadView {
-        summary,
-        detail,
-        changed: current_actions != default_actions,
-        dimmed,
-        accent: matches!(situation, Situation::Hold(_)) && !dimmed,
-        dirs,
-    }
+    cross_view(template, model, situation, DPAD, summary)
+}
+
+/// The face group: same cross geometry as the D-pad, on the opposite side.
+pub(crate) fn face_view(template: Template, model: &Value, situation: &Situation) -> CrossView {
+    cross_view(template, model, situation, FACE, String::new())
 }
 
 fn dpad_summary(situation: &Situation, actions: &[String]) -> String {
@@ -1057,9 +1208,9 @@ fn dpad_summary(situation: &Situation, actions: &[String]) -> String {
     }
     let popup = matches!(situation, Situation::Popup);
     let arrows = if popup {
-        ["Select up", "Select down", "Select left", "Select right"]
+        ["Select up", "Select left", "Select right", "Select down"]
     } else {
-        ["Up", "Down", "Left", "Right"]
+        ["Up", "Left", "Right", "Down"]
     };
     if actions
         .iter()
@@ -1074,14 +1225,8 @@ fn dpad_summary(situation: &Situation, actions: &[String]) -> String {
     }
     let workspace = [
         "Previous window",
-        "Next window",
         "Previous workspace",
         "Next workspace",
-    ];
-    let window = [
-        "Previous window",
-        "Next window",
-        "Previous window",
         "Next window",
     ];
     if actions
@@ -1091,18 +1236,24 @@ fn dpad_summary(situation: &Situation, actions: &[String]) -> String {
     {
         return "Workspace left / right · Window up / down".to_string();
     }
+    let window = [
+        "Column left",
+        "Move window to previous workspace",
+        "Move window to next workspace",
+        "Column right",
+    ];
     if actions
         .iter()
         .zip(window)
         .all(|(action, expected)| action == expected)
     {
-        return "Windows up / down".to_string();
+        return "Column up / down · Window to workspace left / right".to_string();
     }
     let monitor = [
         "Move window to previous monitor",
-        "Move window to next monitor",
         "Previous monitor",
         "Next monitor",
+        "Move window to next monitor",
     ];
     if actions
         .iter()
@@ -1114,7 +1265,7 @@ fn dpad_summary(situation: &Situation, actions: &[String]) -> String {
     String::new()
 }
 
-/// The action list the picker offers for a situation.
+/// The action list the dock offers for a situation.
 pub(crate) fn picker_groups(
     situation: &Situation,
 ) -> &'static [(&'static str, &'static [&'static str])] {
@@ -1122,6 +1273,40 @@ pub(crate) fn picker_groups(
         Situation::Popup => POPUP_GROUPS,
         Situation::Desktop | Situation::Hold(_) => DESKTOP_GROUPS,
     }
+}
+
+/// The dock's action columns: the same valid actions as the picker, labelled
+/// for compact cells.
+pub(crate) fn dock_columns(
+    situation: &Situation,
+) -> Vec<(&'static str, Vec<(&'static str, String)>)> {
+    picker_groups(situation)
+        .iter()
+        .map(|(title, items)| {
+            (
+                *title,
+                items
+                    .iter()
+                    .map(|action| (*action, action_cell_label(action)))
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
+/// The daemon's own error for a combo draft, shown under the Second field.
+pub(crate) fn combo_draft_error(
+    first: &str,
+    second: &str,
+    other: &BTreeSet<String>,
+) -> Option<String> {
+    if first.is_empty() || second.is_empty() || first == second {
+        return Some("Choose two different buttons".to_string());
+    }
+    if BTreeSet::from([first.to_string(), second.to_string()]) == *other {
+        return Some("gamepad.mode.toggle must differ from gamepad.open_combo".to_string());
+    }
+    None
 }
 
 /// A hold seeded from one input, or `None` when that single-input hold already
@@ -1285,18 +1470,28 @@ fn select_code_for(app: &mut StudioApp, code: &str) {
 
 impl StudioApp {
     /// The Buttons tab body. It replaces the old stage-plus-cards layout: the
-    /// drawing, the situation switch, and every callout share one card.
+    /// drawing, the situation switch, one docked editor, and the press-together
+    /// row share one card. Nothing floats above the drawing.
     pub(super) fn buttons_page(&mut self, ui: &mut Ui, live: &GamepadLiveView) {
+        begin_page_rects(ui.ctx());
         self.buttons
             .refresh_changes(self.template, self.model_revision, &self.model);
         self.buttons_header(ui);
         self.situation_switch(ui);
         self.buttons_stage(ui, live);
         ui.add_space(8.0);
+        self.buttons_dock(ui);
         self.press_together_row(ui);
-        ui.add_space(6.0);
-        self.buttons_inspector(ui);
-        self.buttons_popovers(ui);
+        ui.add_space(4.0);
+        if self.buttons.dock.is_some()
+            && ui.ctx().input(|input| input.key_pressed(egui::Key::Escape))
+        {
+            let was_button = matches!(self.buttons.dock, Some(DockTarget::Button { .. }));
+            self.buttons.close_dock();
+            if was_button {
+                self.deselect_control();
+            }
+        }
     }
 
     fn buttons_header(&mut self, ui: &mut Ui) {
@@ -1316,6 +1511,7 @@ impl StudioApp {
             if tt(ui.button("Reset all"), "ui.buttons.reset_all").clicked() {
                 reset_bindings_model(&mut self.model);
                 self.buttons.situation = Situation::Desktop;
+                self.buttons.close_dock();
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let mut selected = self.template;
@@ -1432,6 +1628,14 @@ impl StudioApp {
                 self.buttons.situation = Situation::Hold(name.clone());
                 self.buttons.adding_hold = false;
             }
+            // The dock follows the visible situation instead of keeping the
+            // one that was active when it opened.
+            if let Some(DockTarget::Button { code, .. }) = self.buttons.dock.clone() {
+                self.buttons.dock = Some(DockTarget::Button {
+                    code,
+                    situation: self.buttons.situation.clone(),
+                });
+            }
         }
         if self.buttons.adding_hold {
             let options = hold_input_options(&self.model);
@@ -1491,16 +1695,19 @@ impl StudioApp {
     fn buttons_stage(&mut self, ui: &mut Ui, live: &GamepadLiveView) {
         let width = ui.available_width();
         if width >= 820.0 {
-            let gap = 8.0;
-            let center = (width * 0.34).clamp(290.0, 360.0);
-            let side = ((width - center - gap * 2.0) * 0.5).max(180.0);
+            let gap = 10.0;
+            let center = (width * 0.34).clamp(290.0, 380.0);
+            let side = ((width - center - gap * 2.0) * 0.5).clamp(230.0, 420.0);
+            let total = side * 2.0 + center + gap * 2.0;
+            let lead = ((width - total) * 0.5).max(0.0);
             ui.horizontal_top(|ui| {
+                ui.add_space(lead);
                 ui.allocate_ui_with_layout(
                     Vec2::new(side, 0.0),
                     Layout::top_down(Align::Min),
                     |ui| {
                         ui.set_width(side);
-                        self.callout_column(ui, true);
+                        self.left_column(ui);
                     },
                 );
                 ui.add_space(gap);
@@ -1510,17 +1717,9 @@ impl StudioApp {
                     |ui| {
                         ui.set_width(center);
                         let map = self.controller_map_body(ui, live);
-                        if let Some(control) = map.clicked {
-                            self.select_control(control);
-                            if let Some(code) = self.selected_code() {
-                                let anchor = map.selected.unwrap_or(map.rect);
-                                self.buttons.open_picker(
-                                    code,
-                                    self.buttons.situation.clone(),
-                                    anchor,
-                                );
-                            }
-                        }
+                        self.handle_map_click(ui.ctx(), &map);
+                        ui.add_space(6.0);
+                        self.centre_strip(ui);
                     },
                 );
                 ui.add_space(gap);
@@ -1529,140 +1728,93 @@ impl StudioApp {
                     Layout::top_down(Align::Min),
                     |ui| {
                         ui.set_width(side);
-                        self.callout_column(ui, false);
+                        self.right_column(ui);
                     },
                 );
             });
         } else {
             ui.vertical_centered(|ui| {
                 let map = self.controller_map_body(ui, live);
-                if let Some(control) = map.clicked {
-                    self.select_control(control);
-                    if let Some(code) = self.selected_code() {
-                        let anchor = map.selected.unwrap_or(map.rect);
-                        self.buttons
-                            .open_picker(code, self.buttons.situation.clone(), anchor);
-                    }
-                }
+                self.handle_map_click(ui.ctx(), &map);
+                ui.add_space(6.0);
+                self.centre_strip(ui);
             });
             ui.add_space(6.0);
             ui.columns(2, |columns| {
-                self.callout_column(&mut columns[0], true);
-                self.callout_column(&mut columns[1], false);
+                self.left_column(&mut columns[0]);
+                self.right_column(&mut columns[1]);
             });
         }
     }
 
-    /// One side of the drawing: LT/LB/Select/D-pad/L stick/L3, or the right
-    /// half in controller order. Paddles appear when they are bound.
-    fn callout_column(&mut self, ui: &mut Ui, left: bool) {
-        let codes: &[&str] = if left { LEFT_BUTTONS } else { RIGHT_BUTTONS };
-        let mut clicked = None;
-        if left {
-            for code in ["BTN_TL2", "BTN_TL", "BTN_SELECT"] {
-                let view = callout_view(self.template, &self.model, &self.buttons.situation, code);
-                let response = self.draw_callout(ui, &view);
-                if response.clicked() {
-                    clicked = Some((view.code.clone(), response.rect));
-                }
-                self.show_field_error(ui, &self.buttons.situation.binding_path(code));
-                if code == "BTN_SELECT" {
-                    let dpad = dpad_view(self.template, &self.model, &self.buttons.situation);
-                    let (response, direction) = self.dpad_callout(ui, &dpad);
-                    if let Some(direction) = direction {
-                        let dpad_code = DPAD[direction];
-                        select_code_for(self, dpad_code);
-                        self.buttons.open_picker(
-                            dpad_code,
-                            self.buttons.situation.clone(),
-                            response.rect,
-                        );
-                    }
-                    self.show_field_error(ui, "gamepad.navi.layers");
-                }
-            }
-            let stick_view = CalloutView {
-                code: String::new(),
-                face: "L stick".to_string(),
-                main: "Pointer".to_string(),
-                detail: String::new(),
-                badge: None,
-                changed: false,
-                dimmed: false,
-                accent: false,
-                tooltip: "Left stick moves the pointer in every situation".to_string(),
-            };
-            self.draw_callout(ui, &stick_view);
-        } else {
-            for code in ["BTN_TR2", "BTN_TR", "BTN_START", "BTN_MODE"] {
-                let view = callout_view(self.template, &self.model, &self.buttons.situation, code);
-                let response = self.draw_callout(ui, &view);
-                if response.clicked() {
-                    clicked = Some((view.code.clone(), response.rect));
-                }
-                self.show_field_error(ui, &self.buttons.situation.binding_path(code));
-            }
-            for code in ["BTN_NORTH", "BTN_WEST", "BTN_EAST", "BTN_SOUTH"] {
-                let view = callout_view(self.template, &self.model, &self.buttons.situation, code);
-                let response = self.draw_callout(ui, &view);
-                if response.clicked() {
-                    clicked = Some((view.code.clone(), response.rect));
-                }
-                self.show_field_error(ui, &self.buttons.situation.binding_path(code));
-            }
-        }
-        for code in codes {
-            if !matches!(*code, "BTN_THUMBL" | "BTN_THUMBR") {
-                continue;
-            }
+    /// Left column, top to bottom: trigger, bumper, D-pad group, L stick, L3,
+    /// and the paddles when they carry a binding.
+    fn left_column(&mut self, ui: &mut Ui) {
+        for code in LEFT_SHOULDERS {
             let view = callout_view(self.template, &self.model, &self.buttons.situation, code);
-            let response = self.draw_callout(ui, &view);
-            if response.clicked() {
-                clicked = Some((view.code.clone(), response.rect));
-            }
-            self.show_field_error(ui, &self.buttons.situation.binding_path(code));
+            let response = self.draw_callout(ui, &view, false);
+            self.record_and_click(ui.ctx(), &response, &view.code);
         }
-        if !left {
-            let stick_view = CalloutView {
-                code: String::new(),
-                face: "R stick".to_string(),
-                main: "Scroll".to_string(),
-                detail: String::new(),
-                badge: None,
-                changed: false,
-                dimmed: false,
-                accent: false,
-                tooltip: "Right stick scrolls in every situation".to_string(),
-            };
-            self.draw_callout(ui, &stick_view);
+        self.dpad_group(ui);
+        self.stick_row(ui, true, false);
+        self.stick_click_row(ui, "BTN_THUMBL", false);
+        self.paddle_rows(ui);
+    }
+
+    /// Right column mirrors the left: trigger, bumper, face group, R stick, R3.
+    fn right_column(&mut self, ui: &mut Ui) {
+        for code in RIGHT_SHOULDERS {
+            let view = callout_view(self.template, &self.model, &self.buttons.situation, code);
+            let response = self.draw_callout(ui, &view, true);
+            self.record_and_click(ui.ctx(), &response, &view.code);
         }
-        if left {
-            let selected = self.selected_code();
-            let paddles = PADDLES
-                .iter()
-                .copied()
-                .filter(|code| {
-                    current_action(&self.model, &self.buttons.situation, code).is_some()
-                        || selected == Some(*code)
-                })
-                .collect::<Vec<_>>();
-            for code in paddles {
-                let view = callout_view(self.template, &self.model, &self.buttons.situation, code);
-                let response = self.draw_callout(ui, &view);
-                if response.clicked() {
-                    clicked = Some((view.code.clone(), response.rect));
-                }
-                self.show_field_error(ui, &self.buttons.situation.binding_path(code));
-            }
-        }
-        if let Some((code, anchor)) = clicked {
-            select_code_for(self, &code);
-            self.buttons
-                .open_picker(&code, self.buttons.situation.clone(), anchor);
+        self.face_group(ui);
+        self.stick_row(ui, false, true);
+        self.stick_click_row(ui, "BTN_THUMBR", true);
+    }
+
+    fn stick_click_row(&mut self, ui: &mut Ui, code: &'static str, mirrored: bool) {
+        let view = callout_view(self.template, &self.model, &self.buttons.situation, code);
+        let response = self.draw_callout(ui, &view, mirrored);
+        self.record_and_click(ui.ctx(), &response, &view.code);
+    }
+
+    fn stick_row(&mut self, ui: &mut Ui, left: bool, mirrored: bool) {
+        let face = if left { "L stick" } else { "R stick" };
+        let main = if left { "Pointer" } else { "Scroll" };
+        let view = CalloutView {
+            code: String::new(),
+            face: face.to_string(),
+            main: main.to_string(),
+            detail: String::new(),
+            badge: None,
+            changed: false,
+            dimmed: false,
+            accent: false,
+            tooltip: format!("{face} stays active in every situation"),
+        };
+        let response = self.draw_callout(ui, &view, mirrored);
+        record_callout_rect(ui.ctx(), face, response.rect);
+    }
+
+    fn paddle_rows(&mut self, ui: &mut Ui) {
+        let selected = self.selected_code();
+        let situation = self.buttons.situation.clone();
+        let paddles = PADDLES
+            .iter()
+            .copied()
+            .filter(|code| {
+                current_action(&self.model, &situation, code).is_some() || selected == Some(*code)
+            })
+            .collect::<Vec<_>>();
+        for code in paddles {
+            let view = callout_view(self.template, &self.model, &situation, code);
+            let response = self.draw_callout(ui, &view, false);
+            self.record_and_click(ui.ctx(), &response, &view.code);
         }
     }
 
-    fn draw_callout(&self, ui: &mut Ui, view: &CalloutView) -> egui::Response {
+    fn draw_callout(&self, ui: &mut Ui, view: &CalloutView, mirrored: bool) -> egui::Response {
         let selected = self.selected_code().is_some_and(|code| code == view.code);
         let response = callout_row(
             ui,
@@ -1675,6 +1827,7 @@ impl StudioApp {
                 dimmed: view.dimmed,
                 accent: view.accent,
                 selected,
+                mirrored,
                 tooltip: &view.tooltip,
             },
         );
@@ -1684,201 +1837,290 @@ impl StudioApp {
         response
     }
 
-    fn dpad_callout(&self, ui: &mut Ui, view: &DpadView) -> (egui::Response, Option<usize>) {
-        let height = 64.0;
-        let (rect, response) =
-            ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::click());
-        let fill = FIELD_BG;
-        let painter = ui.painter_at(rect);
-        painter.rect(
-            rect,
-            4.0,
-            fill,
-            Stroke::new(1.0_f32, BORDER),
-            StrokeKind::Inside,
-        );
-        let face_pos = Pos2::new(rect.left() + 7.0, rect.top() + 12.0);
-        painter.text(
-            face_pos,
-            Align2::LEFT_TOP,
-            "D-pad",
-            FontId::proportional(10.0),
-            if view.dimmed { TEXT_DIM } else { TEXT_MUTED },
-        );
-        if view.changed {
-            painter.circle_filled(
-                Pos2::new(rect.right() - 9.0, rect.top() + 12.0),
-                3.0,
-                ACCENT,
-            );
-        }
-        let cross = Rect::from_min_size(
-            Pos2::new(rect.left() + 58.0, rect.top() + 3.0),
-            Vec2::new(58.0, 58.0),
-        );
-        let arm = |x: f32, y: f32| Rect::from_min_size(Pos2::new(x, y), Vec2::new(19.0, 19.0));
-        let arms = [
-            arm(cross.center().x - 9.5, cross.top()),
-            arm(cross.center().x - 9.5, cross.bottom() - 19.0),
-            arm(cross.left(), cross.center().y - 9.5),
-            arm(cross.right() - 19.0, cross.center().y - 9.5),
-        ];
-        let mut hovered = None;
-        let mut clicked = None;
-        for (index, arm_rect) in arms.iter().enumerate() {
-            let response =
-                ui.interact(*arm_rect, ui.id().with(("dpad-arm", index)), Sense::click());
-            if response.hovered() {
-                hovered = Some(index);
-            }
-            if response.clicked() {
-                clicked = Some(index);
-            }
-            let fill = if hovered == Some(index) {
-                Color32::from_rgba_unmultiplied(116, 162, 255, 30)
-            } else {
-                Color32::from_rgb(32, 38, 48)
-            };
-            painter.rect(
-                *arm_rect,
-                2.0,
-                fill,
-                Stroke::new(1.0_f32, BORDER),
-                StrokeKind::Inside,
-            );
-        }
-        for (index, dir) in view.dirs.iter().enumerate() {
-            let arm_rect = arms[index];
-            painter.text(
-                arm_rect.center(),
-                Align2::CENTER_CENTER,
-                &dir.0,
-                FontId::proportional(8.0),
-                if view.dimmed { TEXT_DIM } else { TEXT_MUTED },
-            );
-        }
-        let text_x = cross.right() + 8.0;
-        let summary = if view.summary.is_empty() {
-            "Four directions"
-        } else {
-            &view.summary
-        };
-        painter.text(
-            Pos2::new(text_x, rect.top() + 6.0),
-            Align2::LEFT_TOP,
-            summary,
-            FontId::proportional(10.5),
-            if view.accent {
-                ACCENT
-            } else if view.dimmed {
-                TEXT_DIM
-            } else {
-                TEXT
-            },
-        );
-        if view.summary.is_empty() {
-            let galley = painter.layout(
-                view.detail.clone(),
-                FontId::proportional(9.0),
-                TEXT_DIM,
-                (rect.right() - text_x - 8.0).max(20.0),
-            );
-            painter.galley(Pos2::new(text_x, rect.top() + 21.0), galley, TEXT_DIM);
-        }
-        let response = response.on_hover_text(
-            view.dirs
-                .iter()
-                .map(|(dir, action)| format!("{dir}: {action}"))
-                .collect::<Vec<_>>()
-                .join("\n"),
-        );
-        (response, clicked)
-    }
-
-    fn press_together_row(&mut self, ui: &mut Ui) {
-        let open = combo_codes(&self.model["gamepad"]["open_combo"]);
-        let toggle = combo_codes(&self.model["gamepad"]["mode"]["toggle"]);
-        let full = !open.is_empty() && !toggle.is_empty();
-        let mut edit = None;
-        let mut add = false;
-        let mut threshold = self.model["gamepad"]["navi"]["pointer"]["trigger_threshold"]
-            .as_f64()
-            .unwrap_or(defaults::trigger_threshold());
-        let mut threshold_changed = false;
-        ui.horizontal_wrapped(|ui| {
-            ui.label(
-                RichText::new("Press together")
-                    .size(11.0)
-                    .strong()
-                    .color(TEXT_MUTED),
-            );
-            for (kind, codes) in [(ComboKind::Open, &open), (ComboKind::Toggle, &toggle)] {
-                let text = if codes.is_empty() {
-                    format!("{} · not set", kind.label())
-                } else {
-                    format!("{} · {}", combo_names(self.template, codes), kind.label())
-                };
-                if chip_button(ui, &text, !codes.is_empty()).clicked() {
-                    edit = Some(kind);
-                }
-                let _ = kind;
-            }
-            let add_button = ui.add_enabled(!full, egui::Button::new("+ Add"));
-            if add_button.clicked() {
-                add = true;
-            }
-            if full {
-                add_button.on_disabled_hover_text("Both combos are set");
-            }
-            ui.separator();
-            ui.label(
-                RichText::new(i18n::label_for_path(
-                    "gamepad.navi.pointer.trigger_threshold",
-                    "Trigger counts as held at",
-                ))
-                .size(10.5)
-                .color(TEXT_MUTED),
-            );
-            threshold_changed = numeric_slider(ui, &mut threshold, TRIGGER_THRESHOLD_SPEC);
-        });
-        if threshold_changed {
-            set_json_path(
-                &mut self.model,
-                "gamepad.navi.pointer.trigger_threshold",
-                json!(threshold),
-            );
-        }
-        self.show_field_error(ui, "gamepad.navi.pointer.trigger_threshold");
-        self.show_field_error(ui, "gamepad.open_combo");
-        self.show_field_error(ui, "gamepad.mode.toggle");
-        if let Some(kind) = edit {
-            self.buttons.combo_popover = Some(kind);
-        }
-        if add {
-            let kind = if open.is_empty() {
-                ComboKind::Open
-            } else {
-                ComboKind::Toggle
-            };
-            if let Some(seed) = seed_combo(kind, &self.model) {
-                set_json_path(&mut self.model, kind.path(), json!(seed));
-                self.buttons.combo_popover = Some(kind);
-            }
+    fn record_and_click(&mut self, ctx: &egui::Context, response: &egui::Response, code: &str) {
+        record_callout_rect(ctx, code, response.rect);
+        if response.clicked() {
+            self.handle_code_click(code);
         }
     }
 
-    fn buttons_inspector(&mut self, ui: &mut Ui) {
+    /// Two-click edit: a click opens the dock for that control, and a second
+    /// click on the same control closes it. Esc does the same.
+    fn handle_code_click(&mut self, code: &str) {
+        let same = matches!(
+            &self.buttons.dock,
+            Some(DockTarget::Button { code: open, .. }) if open == code
+        );
+        if same {
+            self.buttons.close_dock();
+            self.deselect_control();
+            return;
+        }
+        select_code_for(self, code);
+        let situation = self.buttons.situation.clone();
+        self.buttons.open_dock_code(code, situation);
+        self.buttons.reveal_dock();
+    }
+
+    fn handle_map_click(&mut self, ctx: &egui::Context, map: &crate::controller::map::MapBody) {
+        record_callout_rect(ctx, "pad", map.rect);
+        if map.clicked.is_none() {
+            return;
+        }
         let Some(code) = self.selected_code() else {
-            ui.label(
-                RichText::new(i18n::label_for_key(
-                    "ui.buttons.select_control",
-                    "Select a control on the drawing to see its actions.",
-                ))
-                .size(10.5)
-                .color(TEXT_DIM),
-            );
             return;
         };
+        let same = matches!(
+            &self.buttons.dock,
+            Some(DockTarget::Button { code: open, .. }) if open == code
+        );
+        if same {
+            self.buttons.close_dock();
+            self.deselect_control();
+            return;
+        }
+        let situation = self.buttons.situation.clone();
+        self.buttons.open_dock_code(code, situation);
+        self.buttons.reveal_dock();
+    }
+
+    fn dpad_group(&mut self, ui: &mut Ui) {
+        let view = dpad_view(self.template, &self.model, &self.buttons.situation);
+        let marks = [
+            CellMark::ArrowUp,
+            CellMark::ArrowLeft,
+            CellMark::ArrowRight,
+            CellMark::ArrowDown,
+        ];
+        if let Some(index) = self.draw_cross(ui, "D-pad", &view, &marks) {
+            self.handle_code_click(DPAD[index]);
+        }
+    }
+
+    fn face_group(&mut self, ui: &mut Ui) {
+        let view = face_view(self.template, &self.model, &self.buttons.situation);
+        let marks = FACE.map(|code| face_mark(self.template, code));
+        if let Some(index) = self.draw_cross(ui, "Face buttons", &view, &marks) {
+            self.handle_code_click(FACE[index]);
+        }
+    }
+
+    fn draw_cross(
+        &mut self,
+        ui: &mut Ui,
+        title: &str,
+        view: &CrossView,
+        marks: &[CellMark; 4],
+    ) -> Option<usize> {
+        let selected = self.selected_code();
+        let cells = std::array::from_fn(|index| CrossCell {
+            mark: marks[index],
+            action: &view.cells[index].action,
+            tooltip: &view.cells[index].tooltip,
+            changed: view.cells[index].changed,
+            dimmed: view.cells[index].dimmed,
+            selected: selected == Some(view.cells[index].code),
+        });
+        let (response, cell_rects, clicked) = cross_group(
+            ui,
+            &CrossGroup {
+                title,
+                summary: &view.summary,
+                cells,
+            },
+        );
+        record_callout_rect(ui.ctx(), title, response.rect);
+        for (index, rect) in cell_rects.iter().enumerate() {
+            record_callout_rect(ui.ctx(), view.cells[index].code, *rect);
+        }
+        clicked
+    }
+
+    /// Share, PS/Home, and Options in one strip under the drawing. The strip
+    /// keeps those controls out of the mirrored shoulder columns.
+    fn centre_strip(&mut self, ui: &mut Ui) {
+        let situation = self.buttons.situation.clone();
+        let ctx = ui.ctx().clone();
+        let mut clicked = None;
+        ui.columns(3, |columns| {
+            for (index, code) in CENTRE_STRIP.iter().enumerate() {
+                let view = callout_view(self.template, &self.model, &situation, code);
+                let response = self.draw_callout(&mut columns[index], &view, false);
+                record_callout_rect(&ctx, code, response.rect);
+                if response.clicked() {
+                    clicked = Some(*code);
+                }
+            }
+        });
+        if let Some(code) = clicked {
+            self.handle_code_click(code);
+        }
+    }
+
+    /// One reserved box below the drawing. With nothing selected it holds one
+    /// instruction line; with a selected control it holds the action groups;
+    /// with a combo chip it holds the two-input editor. Its height never
+    /// changes, so the drawing and callouts never move.
+    fn buttons_dock(&mut self, ui: &mut Ui) {
+        let width = ui.available_width();
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(width, DOCK_HEIGHT), Sense::hover());
+        record_dock_rect(ui.ctx(), rect);
+        let open = self.buttons.dock.is_some();
+        ui.painter().rect(
+            rect,
+            8.0,
+            crate::CARD,
+            Stroke::new(
+                if open { 1.2_f32 } else { 1.0_f32 },
+                if open { ACCENT } else { BORDER },
+            ),
+            StrokeKind::Inside,
+        );
+        let inner = rect.shrink2(Vec2::new(12.0, 9.0));
+        let target = self.buttons.dock.clone();
+        // A plain child UI, not a scope: the reserved rect above already
+        // advanced the page cursor by the full dock height.
+        let mut child = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(inner)
+                .layout(Layout::top_down(Align::Min)),
+        );
+        match target {
+            None => {
+                child.label(
+                    RichText::new(i18n::label_for_key(
+                        "ui.buttons.select_control",
+                        "Select a control on the drawing to see its actions.",
+                    ))
+                    .size(10.5)
+                    .color(TEXT_DIM),
+                );
+            }
+            Some(DockTarget::Button { code, situation }) => {
+                self.dock_button(&mut child, &code, &situation);
+            }
+            Some(DockTarget::Combo(kind)) => self.dock_combo(&mut child, kind),
+        }
+        if self.buttons.scroll_to_dock {
+            ui.scroll_to_rect(rect, None);
+            self.buttons.scroll_to_dock = false;
+        }
+    }
+
+    fn dock_button(&mut self, ui: &mut Ui, code: &str, situation: &Situation) {
+        let face = button_face_label(self.template, code);
+        let full = button_full_name(self.template, code);
+        let mut close = false;
+        ui.horizontal(|ui| {
+            if matches!(code, "BTN_NORTH" | "BTN_EAST" | "BTN_SOUTH" | "BTN_WEST") {
+                let (mark_rect, _) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
+                face_mark(self.template, code).paint(ui.painter(), mark_rect.center(), 13.0, TEXT);
+            }
+            ui.label(RichText::new(face).size(12.0).strong())
+                .on_hover_text(format!("{full}  ({code})"));
+            ui.label(
+                RichText::new(situation.label(self.template, &self.model))
+                    .size(10.0)
+                    .color(TEXT_MUTED),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.small_button("Close").clicked() {
+                    close = true;
+                }
+            });
+        });
+        ui.add_space(3.0);
+        let current = current_action(&self.model, situation, code);
+        let default = default_action(situation, code);
+        let mut choice = None;
+        let mut make_hold = false;
+        let can_hold =
+            matches!(situation, Situation::Desktop) && new_hold_seed(&self.model, code).is_some();
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.buttons.search)
+                    .hint_text(i18n::label_for_key("ui.buttons.search", "Search actions"))
+                    .desired_width(210.0),
+            );
+            if ui.button("Nothing").clicked() {
+                choice = Some(PickerChoice::Nothing);
+            }
+            let default_text = default.as_deref().map_or_else(
+                || "Default: nothing".to_string(),
+                |action| format!("Default: {}", action_label(action)),
+            );
+            if ui.button(RichText::new(default_text).size(10.5)).clicked() {
+                choice = Some(PickerChoice::Default);
+            }
+            if can_hold
+                && ui
+                    .button("Use as Hold…")
+                    .on_hover_text("Creates a Hold with this button as its input")
+                    .clicked()
+            {
+                make_hold = true;
+            }
+        });
+        ui.add_space(4.0);
+        let columns = dock_columns(situation);
+        let needle = self.buttons.search.trim().to_lowercase();
+        let filtered = columns
+            .into_iter()
+            .map(|(title, items)| {
+                let items = items
+                    .into_iter()
+                    .filter(|(action, label)| {
+                        needle.is_empty()
+                            || action.to_lowercase().contains(&needle)
+                            || label.to_lowercase().contains(&needle)
+                    })
+                    .collect::<Vec<_>>();
+                (title, items)
+            })
+            .collect::<Vec<_>>();
+        let view = filtered
+            .iter()
+            .map(|(title, items)| ActionColumn { title, items })
+            .collect::<Vec<_>>();
+        let picked = action_columns(
+            ui,
+            &view,
+            current.as_deref().unwrap_or(""),
+            DOCK_ACTIONS_HEIGHT,
+        );
+        if let Some(action) = picked {
+            choice = Some(PickerChoice::Action(action));
+        }
+        ui.add_space(4.0);
+        let situation_path = situation.binding_path(code);
+        self.show_field_error(ui, &situation_path);
+        if let Situation::Hold(name) = situation {
+            self.show_errors_for_prefix(ui, &format!("gamepad.navi.layers.{name}"));
+        }
+        self.dock_inspector(ui, code);
+        if let Some(choice) = choice {
+            apply_picker_choice(&mut self.model, situation, code, choice);
+            select_code_for(self, code);
+            self.buttons.close_dock();
+        } else if make_hold && let Some((name, layer)) = new_hold_seed(&self.model, code) {
+            set_json_path(
+                &mut self.model,
+                &format!("gamepad.navi.layers.{name}"),
+                layer,
+            );
+            self.buttons.situation = Situation::Hold(name.clone());
+            let situation = self.buttons.situation.clone();
+            self.buttons.open_dock_code(code, situation);
+            self.buttons.reveal_dock();
+        } else if close {
+            self.buttons.close_dock();
+            self.deselect_control();
+        }
+    }
+
+    /// The inspector line inside the dock: this control's action in every
+    /// situation, then a reset for the control.
+    fn dock_inspector(&mut self, ui: &mut Ui, code: &str) {
         let face = button_face_label(self.template, code);
         let desktop = current_action(&self.model, &Situation::Desktop, code);
         let popup = current_action(&self.model, &Situation::Popup, code);
@@ -1914,9 +2156,13 @@ impl StudioApp {
             parts.push(format!("{label}: {text}"));
         }
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(face).size(11.0).strong().color(ACCENT));
+            ui.label(RichText::new(face).size(10.5).strong().color(ACCENT))
+                .on_hover_text(format!(
+                    "{}  ({code})",
+                    button_full_name(self.template, code)
+                ));
             for part in &parts {
-                ui.label(RichText::new(part).size(10.0).color(TEXT_MUTED));
+                ui.label(RichText::new(part).size(9.5).color(TEXT_MUTED));
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui
@@ -1927,8 +2173,92 @@ impl StudioApp {
                 }
             });
         });
-        self.show_field_error(ui, &Situation::Desktop.binding_path(code));
-        self.show_field_error(ui, &Situation::Popup.binding_path(code));
+    }
+
+    fn dock_combo(&mut self, ui: &mut Ui, kind: ComboKind) {
+        let other = combo_codes(combo_value(&self.model["gamepad"], kind.other()));
+        let codes = combo_value(&self.model["gamepad"], kind)
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let mut first = codes
+            .first()
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let mut second = codes
+            .get(1)
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let mut close = false;
+        let mut clear = false;
+        let mut apply = false;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(kind.label()).size(12.0).strong());
+            ui.label(
+                RichText::new("Both buttons pressed together")
+                    .size(10.0)
+                    .color(TEXT_MUTED),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.small_button("Close").clicked() {
+                    close = true;
+                }
+            });
+        });
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("First").size(10.5).color(TEXT_MUTED));
+            let current = first.clone();
+            let partner = second.clone();
+            if let Some(code) = combo_button_menu(ui, &current, |candidate| {
+                !partner.is_empty()
+                    && BTreeSet::from([candidate.to_string(), partner.clone()]) == other
+            }) {
+                first = code.to_string();
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Second").size(10.5).color(TEXT_MUTED));
+            let current = second.clone();
+            let partner = first.clone();
+            if let Some(code) = combo_button_menu(ui, &current, |candidate| {
+                !partner.is_empty()
+                    && BTreeSet::from([candidate.to_string(), partner.clone()]) == other
+            }) {
+                second = code.to_string();
+            }
+        });
+        let error = combo_draft_error(&first, &second, &other);
+        if let Some(error) = &error {
+            ui.label(RichText::new(error).size(10.0).color(WARN));
+        } else {
+            ui.add_space(14.0);
+        }
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(error.is_none(), egui::Button::new("Apply"))
+                .clicked()
+            {
+                apply = true;
+            }
+            if ui.button("Cancel").clicked() {
+                close = true;
+            }
+            if ui.small_button("Clear").clicked() {
+                clear = true;
+            }
+        });
+        if clear {
+            set_json_path(&mut self.model, kind.path(), json!([]));
+            self.buttons.close_dock();
+        } else if apply {
+            set_json_path(&mut self.model, kind.path(), json!([first, second]));
+            self.buttons.close_dock();
+        } else if close {
+            self.buttons.close_dock();
+        }
     }
 
     fn reset_code_to_defaults(&mut self, code: &str) {
@@ -1958,219 +2288,87 @@ impl StudioApp {
         }
     }
 
-    /// The action picker and the combo editor float above the page beside the
-    /// control that opened them.
-    fn buttons_popovers(&mut self, ui: &mut Ui) {
-        self.action_picker_popover(ui);
-        self.combo_popover(ui);
-    }
-
-    fn action_picker_popover(&mut self, ui: &mut Ui) {
-        let Some(picker) = self.buttons.picker.clone() else {
-            return;
-        };
-        let situation = picker.target.clone();
-        let code = picker.code.clone();
-        let face = button_face_label(self.template, &code);
-        let default = default_action(&situation, &code);
-        let current = current_action(&self.model, &situation, &code);
-        let mut search = picker.search.clone();
-        let mut choice = None;
-        let mut close = false;
-        let screen = ui.ctx().screen_rect();
-        let width = 248.0;
-        let pos = Pos2::new(
-            (picker.anchor.right() + 6.0).min(screen.right() - width - 8.0),
-            (picker.anchor.top() - 4.0).clamp(screen.top() + 8.0, screen.bottom() - 220.0),
-        );
-        egui::Area::new(egui::Id::new("buttons-action-picker"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(pos)
-            .show(ui.ctx(), |ui| {
-                egui::Frame::new()
-                    .fill(crate::CARD)
-                    .stroke(Stroke::new(1.2_f32, ACCENT))
-                    .corner_radius(8.0)
-                    .inner_margin(egui::Margin::same(8))
-                    .show(ui, |ui| {
-                        ui.set_width(width);
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(face).size(12.0).strong());
-                            ui.label(
-                                RichText::new(situation.label(self.template, &self.model))
-                                    .size(10.0)
-                                    .color(TEXT_MUTED),
-                            );
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ui.small_button("Close").clicked() {
-                                    close = true;
-                                }
-                            });
-                        });
-                        ui.label(
-                            RichText::new(code.as_str())
-                                .monospace()
-                                .size(9.0)
-                                .color(TEXT_DIM),
-                        );
-                        ui.add_space(4.0);
-                        egui::ScrollArea::vertical()
-                            .id_salt("buttons-picker-scroll")
-                            .max_height(320.0)
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                choice = action_picker_contents(
-                                    ui,
-                                    &mut search,
-                                    picker_groups(&situation),
-                                    current.as_deref().unwrap_or(""),
-                                    default.as_deref(),
-                                    action_label,
-                                );
-                            });
-                        if matches!(situation, Situation::Desktop)
-                            && new_hold_seed(&self.model, &code).is_some()
-                            && ui
-                                .button("Use as Hold…")
-                                .on_hover_text("Creates a Hold with this button as its input")
-                                .clicked()
-                            && let Some((name, layer)) = new_hold_seed(&self.model, &code)
-                        {
-                            set_json_path(
-                                &mut self.model,
-                                &format!("gamepad.navi.layers.{name}"),
-                                layer,
-                            );
-                            self.buttons.situation = Situation::Hold(name);
-                            close = true;
-                        }
-                    });
-            });
-        if let Some(picker) = self.buttons.picker.as_mut() {
-            picker.search = search;
+    fn press_together_row(&mut self, ui: &mut Ui) {
+        let open = combo_codes(&self.model["gamepad"]["open_combo"]);
+        let toggle = combo_codes(&self.model["gamepad"]["mode"]["toggle"]);
+        let full = !open.is_empty() && !toggle.is_empty();
+        let mut edit = None;
+        let mut add = false;
+        let mut threshold = self.model["gamepad"]["navi"]["pointer"]["trigger_threshold"]
+            .as_f64()
+            .unwrap_or(defaults::trigger_threshold());
+        let mut threshold_changed = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new("Press together")
+                    .size(11.0)
+                    .strong()
+                    .color(TEXT_MUTED),
+            );
+            for (kind, codes) in [(ComboKind::Open, &open), (ComboKind::Toggle, &toggle)] {
+                let text = if codes.is_empty() {
+                    format!("{} · not set", kind.label())
+                } else {
+                    format!("{} · {}", combo_names(self.template, codes), kind.label())
+                };
+                if chip_button(ui, &text, !codes.is_empty()).clicked() {
+                    edit = Some(kind);
+                }
+            }
+            let add_button = ui.add_enabled(!full, egui::Button::new("+ Add"));
+            if add_button.clicked() {
+                add = true;
+            }
+            if full {
+                add_button.on_disabled_hover_text("Both combos are set");
+            }
+            ui.separator();
+            ui.label(
+                RichText::new(i18n::label_for_path(
+                    "gamepad.navi.pointer.trigger_threshold",
+                    "Trigger counts as held at",
+                ))
+                .size(10.5)
+                .color(TEXT_MUTED),
+            );
+            threshold_changed = numeric_slider(ui, &mut threshold, TRIGGER_THRESHOLD_SPEC);
+        });
+        if threshold_changed {
+            set_json_path(
+                &mut self.model,
+                "gamepad.navi.pointer.trigger_threshold",
+                json!(threshold),
+            );
         }
-        if close {
-            self.buttons.picker = None;
+        self.show_field_error(ui, "gamepad.navi.pointer.trigger_threshold");
+        if let Some(kind) = edit {
+            let same = self.buttons.dock_target() == Some(&DockTarget::Combo(kind));
+            if same {
+                self.buttons.close_dock();
+            } else {
+                self.deselect_control();
+                self.buttons.open_dock_combo(match kind {
+                    ComboKind::Open => "open",
+                    ComboKind::Toggle => "toggle",
+                });
+                self.buttons.reveal_dock();
+            }
         }
-        if let Some(choice) = choice {
-            apply_picker_choice(&mut self.model, &situation, &code, choice);
-            select_code_for(self, &code);
-            self.buttons.picker = None;
-        }
-        if ui.ctx().input(|input| input.key_pressed(egui::Key::Escape)) {
-            self.buttons.picker = None;
-        }
-    }
-
-    fn combo_popover(&mut self, ui: &mut Ui) {
-        let Some(kind) = self.buttons.combo_popover else {
-            return;
-        };
-        let other = combo_codes(combo_value(&self.model["gamepad"], kind.other()));
-        let codes = combo_value(&self.model["gamepad"], kind)
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
-        let mut first = codes
-            .first()
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
-        let mut second = codes
-            .get(1)
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
-        let mut close = false;
-        let mut clear = false;
-        let mut apply = false;
-        let screen = ui.ctx().screen_rect();
-        let pos = Pos2::new(
-            (screen.center().x - 150.0).max(8.0),
-            (screen.center().y - 110.0).max(8.0),
-        );
-        egui::Area::new(egui::Id::new("buttons-combo-editor"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(pos)
-            .show(ui.ctx(), |ui| {
-                egui::Frame::new()
-                    .fill(crate::CARD)
-                    .stroke(Stroke::new(1.2_f32, ACCENT))
-                    .corner_radius(8.0)
-                    .inner_margin(egui::Margin::same(10))
-                    .show(ui, |ui| {
-                        ui.set_width(300.0);
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(kind.label()).size(12.0).strong());
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ui.small_button("Close").clicked() {
-                                    close = true;
-                                }
-                            });
-                        });
-                        ui.label(
-                            RichText::new("Both buttons pressed together")
-                                .size(10.0)
-                                .color(TEXT_MUTED),
-                        );
-                        ui.add_space(4.0);
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new("First").size(10.5).color(TEXT_MUTED));
-                            let current = first.clone();
-                            let partner = second.clone();
-                            if let Some(code) = combo_button_menu(ui, &current, |candidate| {
-                                !partner.is_empty()
-                                    && BTreeSet::from([candidate.to_string(), partner.clone()])
-                                        == other
-                            }) {
-                                first = code.to_string();
-                            }
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new("Second").size(10.5).color(TEXT_MUTED));
-                            let current = second.clone();
-                            let partner = first.clone();
-                            if let Some(code) = combo_button_menu(ui, &current, |candidate| {
-                                !partner.is_empty()
-                                    && BTreeSet::from([candidate.to_string(), partner.clone()])
-                                        == other
-                            }) {
-                                second = code.to_string();
-                            }
-                        });
-                        ui.add_space(4.0);
-                        let pair = BTreeSet::from([first.clone(), second.clone()]);
-                        let valid = !first.is_empty()
-                            && !second.is_empty()
-                            && first != second
-                            && pair != other;
-                        if !valid {
-                            ui.label(
-                                RichText::new(
-                                    "Choose two different buttons that differ from the other combo",
-                                )
-                                .size(10.0)
-                                .color(WARN),
-                            );
-                        }
-                        ui.horizontal(|ui| {
-                            if ui.add_enabled(valid, egui::Button::new("Apply")).clicked() {
-                                apply = true;
-                            }
-                            if ui.small_button("Clear").clicked() {
-                                clear = true;
-                            }
-                        });
-                    });
-            });
-        if clear {
-            set_json_path(&mut self.model, kind.path(), json!([]));
-            self.buttons.combo_popover = None;
-        } else if apply {
-            set_json_path(&mut self.model, kind.path(), json!([first, second]));
-            self.buttons.combo_popover = None;
-        } else if close || ui.ctx().input(|input| input.key_pressed(egui::Key::Escape)) {
-            self.buttons.combo_popover = None;
+        if add {
+            let kind = if open.is_empty() {
+                ComboKind::Open
+            } else {
+                ComboKind::Toggle
+            };
+            if let Some(seed) = seed_combo(kind, &self.model) {
+                set_json_path(&mut self.model, kind.path(), json!(seed));
+                self.deselect_control();
+                self.buttons.open_dock_combo(match kind {
+                    ComboKind::Open => "open",
+                    ComboKind::Toggle => "toggle",
+                });
+                self.buttons.reveal_dock();
+            }
         }
     }
 }

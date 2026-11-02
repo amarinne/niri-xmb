@@ -375,6 +375,16 @@ impl StudioApp {
         }
     }
 
+    /// Clear the drawing selection. Closing the dock content also clears the
+    /// ring, so "nothing selected" means no dock content and no highlighted
+    /// control.
+    pub(crate) fn deselect_control(&mut self) {
+        if !self.selected.is_empty() {
+            self.selected = "";
+            self.selected_point = None;
+        }
+    }
+
     fn load(&mut self) {
         self.invalidate_transient_ui();
         let result = load_config(&self.niri_xmb, &json!({"path": self.config_path}));
