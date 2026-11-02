@@ -4,6 +4,7 @@
 # Usage:
 #   scripts/check.sh                  full check
 #   scripts/check.sh --quick          fmt + diff + ratchet + long-file checks
+#   scripts/check.sh --formal         full check, then scripts/formal.sh
 #   scripts/check.sh --update-baseline  rewrite scripts/check-baseline.txt
 
 set -euo pipefail
@@ -14,6 +15,7 @@ cd "$ROOT_DIR"
 BASELINE_FILE="$ROOT_DIR/scripts/check-baseline.txt"
 QUICK=0
 UPDATE_BASELINE=0
+RUN_FORMAL=0
 
 usage() {
     sed -n '2,9p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
@@ -26,6 +28,9 @@ while [ $# -gt 0 ]; do
             ;;
         --update-baseline)
             UPDATE_BASELINE=1
+            ;;
+        --formal)
+            RUN_FORMAL=1
             ;;
         -h | --help)
             usage
@@ -135,6 +140,11 @@ while IFS= read -r -d '' path; do
 done < <(find crates -name '*.rs' -print0)
 if [ "$long_files" -eq 0 ]; then
     printf '  No Rust file over 2500 lines.\n'
+fi
+
+if [ "$RUN_FORMAL" -eq 1 ]; then
+    step 'formal TLA+ model'
+    "$ROOT_DIR/scripts/formal.sh" || fail 'formal (scripts/formal.sh).'
 fi
 
 printf '\nCHECK PASSED\n'
