@@ -1228,10 +1228,11 @@ pub(super) struct DragButton(pub String);
 #[derive(Clone, Debug)]
 pub(super) struct DragAction(pub String);
 
-/// One callout beside the controller drawing: the button face sits on the
-/// edge nearest the controller, a separator line divides it from the
-/// assigned function, and the function sits on the far edge. The row is
-/// painted because the three columns must align at every width.
+/// One callout beside the controller drawing: a compact face chip sits on
+/// the edge nearest the controller, then a visible gap, then a shorter
+/// function box on the far edge. The two boxes read as one control without
+/// stretching the function across the whole column. The row is painted
+/// because the three columns must align at every width.
 pub(super) struct Callout<'a> {
     pub code: &'a str,
     pub face: &'a str,
@@ -1249,9 +1250,11 @@ pub(super) struct Callout<'a> {
 }
 
 pub(super) fn callout_row(ui: &mut Ui, callout: &Callout<'_>) -> egui::Response {
-    let height = 26.0;
+    const HEIGHT: f32 = 24.0;
+    const CHIP_GAP: f32 = 6.0;
+    const CHIP_PAD: f32 = 7.0;
     let (rect, response) = ui.allocate_exact_size(
-        Vec2::new(ui.available_width(), height),
+        Vec2::new(ui.available_width(), HEIGHT),
         Sense::click_and_drag(),
     );
     if !callout.code.is_empty() {
@@ -1263,22 +1266,26 @@ pub(super) fn callout_row(ui: &mut Ui, callout: &Callout<'_>) -> egui::Response 
             .pointer_interact_pos()
             .is_some_and(|pos| rect.contains(pos));
     let selected = callout.selected;
+    let hovered = response.hovered();
     let fill = if selected || drop_hover {
-        Color32::from_rgba_unmultiplied(116, 162, 255, 30)
-    } else if response.hovered() {
-        Color32::from_rgba_unmultiplied(116, 162, 255, 14)
+        Color32::from_rgba_unmultiplied(116, 162, 255, 34)
+    } else if hovered {
+        Color32::from_rgba_unmultiplied(116, 162, 255, 18)
     } else {
-        FIELD_BG
+        Color32::from_rgb(30, 35, 44)
+    };
+    let face_fill = if selected || drop_hover || hovered {
+        fill
+    } else {
+        Color32::from_rgb(37, 43, 54)
     };
     let stroke = if selected || drop_hover {
         Stroke::new(1.2_f32, ACCENT)
-    } else if response.hovered() {
+    } else if hovered {
         Stroke::new(1.0_f32, Color32::from_rgb(96, 108, 128))
     } else {
         Stroke::new(1.0_f32, BORDER)
     };
-    let painter = ui.painter_at(rect);
-    painter.rect(rect, 4.0, fill, stroke, StrokeKind::Inside);
     let text_color = if callout.dimmed {
         TEXT_DIM
     } else if callout.accent {
@@ -1286,36 +1293,173 @@ pub(super) fn callout_row(ui: &mut Ui, callout: &Callout<'_>) -> egui::Response 
     } else {
         TEXT
     };
-    let face_color = if callout.dimmed { TEXT_DIM } else { TEXT_MUTED };
+    // The face is a key-cap sized chip; full text colour keeps it strong
+    // without bolding a font the studio does not carry.
+    let face_color = if callout.dimmed { TEXT_DIM } else { TEXT };
+    let painter = ui.painter_at(rect);
     let face_galley = painter.layout_no_wrap(
         callout.face.to_string(),
-        FontId::proportional(10.0),
+        FontId::proportional(10.5),
         face_color,
     );
-    let face_width = face_galley.size().x;
-    // The face sits on the edge nearest the controller; a separator line
-    // divides it from the function, which sits on the far edge.
-    let (face_left, sep_x, mut action_left, mut action_right) = if callout.mirrored {
-        let face_left = rect.left() + 7.0;
-        let sep = face_left + face_width + 8.0;
-        (face_left, sep, sep + 8.0, rect.right() - 7.0)
+    let face_width = face_galley.size().x + 12.0;
+    let chip_height = HEIGHT - 4.0;
+    let chip_y = rect.top() + 2.0;
+    let face_rect = if callout.mirrored {
+        Rect::from_min_size(
+            Pos2::new(rect.left(), chip_y),
+            Vec2::new(face_width, chip_height),
+        )
     } else {
-        let face_left = rect.right() - 7.0 - face_width;
-        let sep = face_left - 8.0;
-        (face_left, sep, rect.left() + 7.0, sep - 8.0)
+        Rect::from_min_size(
+            Pos2::new(rect.right() - face_width, chip_y),
+            Vec2::new(face_width, chip_height),
+        )
     };
+    let main_galley = painter.layout_no_wrap(
+        callout.main.to_string(),
+        FontId::proportional(11.5),
+        text_color,
+    );
+    let badge_galley = callout
+        .badge
+        .map(|badge| painter.layout_no_wrap(badge.to_string(), FontId::proportional(9.0), WARN));
+    let badge_width = badge_galley
+        .as_ref()
+        .map_or(0.0, |galley| galley.size().x + 10.0);
+    let detail_galley = (!callout.detail.is_empty()).then(|| {
+        painter.layout_no_wrap(
+            callout.detail.to_string(),
+            FontId::proportional(9.5),
+            TEXT_DIM,
+        )
+    });
+    let detail_width = detail_galley.as_ref().map_or(0.0, |galley| galley.size().x);
+    let max_action_width = (rect.width() - face_width - CHIP_GAP).max(18.0);
+    let content_width = |with_detail: bool| {
+        let mut width = main_galley.size().x;
+        if callout.badge.is_some() {
+            width += badge_width + 6.0;
+        }
+        if with_detail && detail_galley.is_some() {
+            width += detail_width + 6.0;
+        }
+        width + CHIP_PAD * 2.0
+    };
+    let mut show_detail = detail_galley.is_some();
+    let mut action_width = content_width(true);
+    if action_width > max_action_width {
+        show_detail = false;
+        action_width = content_width(false);
+    }
+    let min_action_width = 30.0_f32.min(max_action_width);
+    let action_width = action_width.clamp(min_action_width, max_action_width);
+    let action_rect = if callout.mirrored {
+        Rect::from_min_size(
+            Pos2::new(rect.right() - action_width, chip_y),
+            Vec2::new(action_width, chip_height),
+        )
+    } else {
+        Rect::from_min_size(
+            Pos2::new(rect.left(), chip_y),
+            Vec2::new(action_width, chip_height),
+        )
+    };
+    painter.rect(face_rect, 4.0, face_fill, stroke, StrokeKind::Inside);
     painter.galley(
-        Pos2::new(face_left, rect.center().y - face_galley.size().y * 0.5),
+        Pos2::new(
+            face_rect.center().x - face_galley.size().x * 0.5,
+            face_rect.center().y - face_galley.size().y * 0.5,
+        ),
         face_galley,
         face_color,
     );
-    painter.line_segment(
-        [
-            Pos2::new(sep_x, rect.top() + 5.0),
-            Pos2::new(sep_x, rect.bottom() - 5.0),
-        ],
-        Stroke::new(1.0_f32, Color32::from_rgb(96, 108, 128)),
-    );
+    painter.rect(action_rect, 4.0, fill, stroke, StrokeKind::Inside);
+    let action_painter = painter.with_clip_rect(action_rect.intersect(painter.clip_rect()));
+    let baseline_y = |galley: &egui::Galley| action_rect.center().y - galley.size().y * 0.5;
+    if callout.mirrored {
+        // Nearest the face: badge, then detail, then the function text at
+        // the far end.
+        let mut cursor = action_rect.left() + CHIP_PAD;
+        if let Some(galley) = &badge_galley {
+            let size = galley.size() + Vec2::new(10.0, 3.0);
+            let badge_rect = Rect::from_min_size(
+                Pos2::new(cursor, action_rect.center().y - size.y * 0.5),
+                size,
+            );
+            action_painter.rect(
+                badge_rect,
+                7.0,
+                Color32::from_rgba_unmultiplied(230, 170, 70, 24),
+                Stroke::new(1.0_f32, WARN),
+                StrokeKind::Inside,
+            );
+            action_painter.galley(
+                Pos2::new(
+                    badge_rect.center().x - galley.size().x * 0.5,
+                    badge_rect.center().y - galley.size().y * 0.5,
+                ),
+                galley.clone(),
+                WARN,
+            );
+            cursor += badge_width + 6.0;
+        }
+        if show_detail && let Some(galley) = &detail_galley {
+            action_painter.galley(
+                Pos2::new(cursor, baseline_y(galley)),
+                galley.clone(),
+                TEXT_DIM,
+            );
+        }
+        action_painter.galley(
+            Pos2::new(
+                action_rect.right() - CHIP_PAD - main_galley.size().x,
+                baseline_y(&main_galley),
+            ),
+            main_galley.clone(),
+            text_color,
+        );
+    } else {
+        // Function text at the far end, then detail, then the badge nearest
+        // the face.
+        action_painter.galley(
+            Pos2::new(action_rect.left() + CHIP_PAD, baseline_y(&main_galley)),
+            main_galley.clone(),
+            text_color,
+        );
+        let mut cursor = action_rect.right() - CHIP_PAD;
+        if show_detail && let Some(galley) = &detail_galley {
+            cursor -= detail_width;
+            action_painter.galley(
+                Pos2::new(cursor, baseline_y(galley)),
+                galley.clone(),
+                TEXT_DIM,
+            );
+            cursor -= 6.0;
+        }
+        if let Some(galley) = &badge_galley {
+            let size = galley.size() + Vec2::new(10.0, 3.0);
+            let badge_rect = Rect::from_min_size(
+                Pos2::new(cursor - size.x, action_rect.center().y - size.y * 0.5),
+                size,
+            );
+            action_painter.rect(
+                badge_rect,
+                7.0,
+                Color32::from_rgba_unmultiplied(230, 170, 70, 24),
+                Stroke::new(1.0_f32, WARN),
+                StrokeKind::Inside,
+            );
+            action_painter.galley(
+                Pos2::new(
+                    badge_rect.center().x - galley.size().x * 0.5,
+                    badge_rect.center().y - galley.size().y * 0.5,
+                ),
+                galley.clone(),
+                WARN,
+            );
+        }
+    }
     if callout.changed {
         let dot_x = if callout.mirrored {
             rect.right() - 5.0
@@ -1323,88 +1467,6 @@ pub(super) fn callout_row(ui: &mut Ui, callout: &Callout<'_>) -> egui::Response 
             rect.left() + 5.0
         };
         painter.circle_filled(Pos2::new(dot_x, rect.top() + 5.0), 2.5, ACCENT);
-    }
-    if let Some(badge) = callout.badge {
-        let galley = painter.layout_no_wrap(badge.to_string(), FontId::proportional(9.0), WARN);
-        let size = galley.size() + Vec2::new(10.0, 3.0);
-        let badge_rect = if callout.mirrored {
-            Rect::from_min_size(Pos2::new(action_left, rect.center().y - size.y * 0.5), size)
-        } else {
-            Rect::from_min_size(
-                Pos2::new(action_right - size.x, rect.center().y - size.y * 0.5),
-                size,
-            )
-        };
-        painter.rect(
-            badge_rect,
-            7.0,
-            Color32::from_rgba_unmultiplied(230, 170, 70, 24),
-            Stroke::new(1.0_f32, WARN),
-            StrokeKind::Inside,
-        );
-        painter.galley(
-            Pos2::new(
-                badge_rect.center().x - galley.size().x * 0.5,
-                badge_rect.center().y - galley.size().y * 0.5,
-            ),
-            galley,
-            WARN,
-        );
-        if callout.mirrored {
-            action_left = badge_rect.right() + 6.0;
-        } else {
-            action_right = badge_rect.left() - 6.0;
-        }
-    }
-    if !callout.detail.is_empty() {
-        let detail_width = painter
-            .layout_no_wrap(
-                callout.detail.to_string(),
-                FontId::proportional(9.5),
-                TEXT_DIM,
-            )
-            .size()
-            .x;
-        let room = (action_right - action_left).max(0.0);
-        if detail_width + 60.0 < room {
-            if callout.mirrored {
-                painter.text(
-                    Pos2::new(action_left, rect.center().y),
-                    egui::Align2::LEFT_CENTER,
-                    callout.detail,
-                    FontId::proportional(9.5),
-                    TEXT_DIM,
-                );
-                action_left += detail_width + 8.0;
-            } else {
-                painter.text(
-                    Pos2::new(action_right, rect.center().y),
-                    egui::Align2::RIGHT_CENTER,
-                    callout.detail,
-                    FontId::proportional(9.5),
-                    TEXT_DIM,
-                );
-                action_right -= detail_width + 8.0;
-            }
-        }
-    }
-    // The function is anchored to the far edge, away from the controller.
-    if callout.mirrored {
-        painter.text(
-            Pos2::new(action_right, rect.center().y),
-            egui::Align2::RIGHT_CENTER,
-            callout.main,
-            FontId::proportional(10.5),
-            text_color,
-        );
-    } else {
-        painter.text(
-            Pos2::new(action_left, rect.center().y),
-            egui::Align2::LEFT_CENTER,
-            callout.main,
-            FontId::proportional(10.5),
-            text_color,
-        );
     }
     if callout.tooltip.is_empty() {
         response
