@@ -59,10 +59,12 @@ entry appears as **niri-xmb Config**.
   its source, stick, and tuning options.
 - **Buttons** is one full-width card. A fixed tab strip in the page header
   selects **Buttons**, **Analog**, **Diagnostics**, or **Device Settings** and
-  stays in the same place on every tab. A segmented switch selects **Base**
-  (`gamepad.navi.bindings`), **Popup open** (`gamepad.buttons`), **L**, **R**,
-  **LL**, **RR**, **L>R**, **R<L** (`gamepad.navi.xhb`), each **Hold …**
-  layer, or **+ Hold**, which seeds a layer from a chosen first input (a
+  stays in the same place on every tab. A segmented switch always shows
+  **Base** (`gamepad.navi.bindings`), **Popup open** (`gamepad.buttons`),
+  **L**, and **R** (`gamepad.navi.xhb`). **LL**, **RR**, **L>R**, and **R<L**
+  appear when that set has at least one binding; **Show all sets** in the
+  L1 / R1 sets panel keeps all six set tabs visible. Each **Hold …** layer and
+  **+ Hold** follows them, which seeds a layer from a chosen first input (a
   single-input hold unless that exact hold already exists). Above 820 px the
   controller drawing sits between mirrored callout columns: trigger, bumper,
   D-pad cross group, L stick, and L3 on the left; trigger, bumper, face cross
@@ -74,7 +76,11 @@ entry appears as **niri-xmb Config**.
   reserved height, so the page does not shift. Its content scrolls when needed. It shows one painted face mark and the
   situation, a search field, the removal choice, **Default: …**, **Use as
   Hold…**, and the valid actions in Mouse, Keys, Desktop / Niri, and Popup
-  columns. The Popup column offers only `open`. Base and Popup removal reads
+  columns. Desktop / Niri chips paint the niri motion axis: workspace and
+  window pairs stack vertically, column and monitor pairs lie side by side,
+  move chips carry an open shaft arrow inside the larger rectangle, and monitor
+  pairs are two screens with stands. The Popup column offers only `open`. Base
+  and Popup removal reads
   **Nothing** because it disables the input; a Hold reads **Use Base**, and a
   set reads **Use Hold / Base** because removal falls back. A
   **Falls back to:** line names the resolved action beneath a Hold or set. The
@@ -82,8 +88,15 @@ entry appears as **niri-xmb Config**.
   Esc closes it. An inspector inside the dock lists the Desktop, Popup, set
   overrides, and per-Hold actions, with **Reset <control> to defaults** on its
   own trailing row.
-- **L1 / R1 sets** edits the enable switch and double-tap window with the
-  shared numeric editor, plus learning-overlay visibility toggles. The overlay
+- **L1 / R1 sets** edits the enable switch, the activation mode, the
+  return-to-Base switch, the double-tap window with the shared numeric editor,
+  and the learning-overlay visibility toggles. **Activation** writes
+  `gamepad.navi.xhb.activation` as **Hold**, **Toggle**, or **Mixed**, and shows
+  **Hold** while the key is absent. **Return to Base after a set action** writes
+  `gamepad.navi.xhb.return_after_action`. The help line describes the gestures
+  for the selected mode; in Toggle mode a note states that double-tap sets
+  (LL, RR) apply in Hold mode. **Show all sets** is a studio preference, not a
+  config key. The overlay
   and **Show between holds** switches are disabled while shoulder sets are off;
   **Show between holds** also needs the overlay. Its factual note says
   **Desktop mode only. Hidden while the popup is open.** The daemon validates
