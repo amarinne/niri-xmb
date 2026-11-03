@@ -304,7 +304,6 @@ impl Page {
         if !self.requested_initial {
             self.requested_initial = true;
             self.refresh();
-            self.read_selected();
         }
         self.header(ui);
         self.status_card(ui, hot_save);
@@ -463,6 +462,9 @@ impl Page {
                     if self.activity == Some(Activity::Refresh) {
                         self.activity = None;
                         self.notice = None;
+                        if self.config.is_none() {
+                            self.read_selected();
+                        }
                     }
                 }
                 Event::Summary(Err(error)) => {
@@ -760,6 +762,28 @@ mod tests {
         page.read_slot(0);
         wait_for(&loads, 1);
         assert_eq!(saves.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn opening_the_page_loads_the_first_slot_after_identity_refresh() {
+        let (mut page, saves, loads) = test_page();
+        render(&mut page, false);
+        for _ in 0..200 {
+            render(&mut page, false);
+            if page.config.is_some() && !page.busy() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(page.summary.is_some(), "identity refresh completed");
+        assert!(
+            page.config.is_some(),
+            "the first slot must load without a second click"
+        );
+        assert!(page.led.is_some());
+        assert_eq!(loads.load(Ordering::SeqCst), 1);
+        assert_eq!(saves.load(Ordering::SeqCst), 0);
+        assert!(!page.dirty());
     }
 
     #[test]

@@ -721,8 +721,13 @@ impl GamepadConfig {
     pub(super) fn validate_all(&self) -> Vec<String> {
         let mut errors = Vec::new();
         let navi_has_input = self.navi.pointer.enabled
+            || self.navi.pointer.scroll_enabled
             || !self.navi.bindings.is_empty()
-            || !self.navi.layers.is_empty();
+            || !self.navi.layers.is_empty()
+            || (self.navi.xhb.enabled
+                && XhbSet::ALL
+                    .iter()
+                    .any(|set| !self.navi.xhb.bindings(*set).is_empty()));
         if self.enabled
             && self.preset == GamepadPreset::None
             && self.buttons.is_empty()

@@ -160,8 +160,8 @@ impl Loader {
             entry.name().is_some_and(|name| name.value() == "optional")
                 && entry.value().as_bool().unwrap_or(false)
         });
-        let path = if let Some(rest) = path.strip_prefix('~') {
-            expand_home(rest.trim_start_matches('/'))
+        let path = if path.starts_with('~') {
+            expand_home(path)
         } else {
             base.join(path)
         };
@@ -785,6 +785,22 @@ include "config.d/optional.kdl" optional=true
         assert_eq!(tee.action, "spawn");
         assert_eq!(tee.args, vec!["ghostty"]);
         assert_eq!(keymap.files.len(), 2);
+    }
+
+    #[test]
+    fn tilde_include_loads_from_home_instead_of_the_working_directory() {
+        let home = expand_home("~");
+        let name = format!(".niri-xmb-keymap-tilde-test-{}", std::process::id());
+        let fixture = Fixture {
+            dir: home.join(&name),
+        };
+        let included = fixture.write("binds.kdl", "binds { Mod+Q { close-window; }; }\n");
+        let root = fixture.write("config.kdl", &format!("include \"~/{name}/binds.kdl\"\n"));
+        let keymap = NiriKeymap::load(&root);
+        assert!(keymap.errors.is_empty(), "{:?}", keymap.errors);
+        assert_eq!(keymap.effective_count(), 1);
+        assert_eq!(keymap.binds[0].file, included);
+        assert_eq!(keymap.binds[0].action, "close-window");
     }
 
     #[test]
