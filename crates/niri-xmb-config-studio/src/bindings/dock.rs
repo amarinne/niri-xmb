@@ -58,9 +58,9 @@ enum IconBase {
     Close,
 }
 
-/// Axis of the pair's large rectangle from the small one. niri moves
-/// workspaces and the windows inside a column vertically; columns and
-/// outputs lie left/right. Monitor focus is sequential, not directional.
+/// Axis of the pair's large rectangle from the small one. Owner
+/// direction: workspaces move vertically; windows, columns and outputs
+/// lie left/right. Monitor focus is sequential, not directional.
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PairAxis {
@@ -96,11 +96,10 @@ impl DesktopIcon {
     #[cfg(test)]
     fn axis(self) -> Option<PairAxis> {
         match self.base {
-            IconBase::WorkspacePrev
-            | IconBase::WorkspaceNext
-            | IconBase::WindowPrev
-            | IconBase::WindowNext => Some(PairAxis::Vertical),
-            IconBase::ColumnPrev
+            IconBase::WorkspacePrev | IconBase::WorkspaceNext => Some(PairAxis::Vertical),
+            IconBase::WindowPrev
+            | IconBase::WindowNext
+            | IconBase::ColumnPrev
             | IconBase::ColumnNext
             | IconBase::MonitorPrev
             | IconBase::MonitorNext => Some(PairAxis::Horizontal),
@@ -111,10 +110,14 @@ impl DesktopIcon {
     /// Direction of the large rectangle from the small one.
     fn big_dir(self) -> Option<Arrow> {
         match self.base {
-            IconBase::WorkspacePrev | IconBase::WindowPrev => Some(Arrow::Up),
-            IconBase::WorkspaceNext | IconBase::WindowNext => Some(Arrow::Down),
-            IconBase::ColumnPrev | IconBase::MonitorPrev => Some(Arrow::Left),
-            IconBase::ColumnNext | IconBase::MonitorNext => Some(Arrow::Right),
+            IconBase::WorkspacePrev => Some(Arrow::Up),
+            IconBase::WorkspaceNext => Some(Arrow::Down),
+            IconBase::WindowPrev | IconBase::ColumnPrev | IconBase::MonitorPrev => {
+                Some(Arrow::Left)
+            }
+            IconBase::WindowNext | IconBase::ColumnNext | IconBase::MonitorNext => {
+                Some(Arrow::Right)
+            }
             IconBase::Overview | IconBase::Close => None,
         }
     }
@@ -1309,10 +1312,10 @@ mod tests {
                 "{action} has no painted icon"
             );
         }
-        // niri's real motions: workspaces and windows inside a column move
-        // vertically, columns and outputs lie left/right. Monitor focus is
-        // sequential and has no up/down direction. The move family adds its
-        // shaft arrow inside the big rectangle.
+        // Owner direction: workspaces move vertically, windows and columns
+        // lie left/right. Monitor focus is sequential and has no up/down
+        // direction. The move family adds its shaft arrow inside the big
+        // rectangle.
         for (action, base, axis, side, arrow) in [
             (
                 "niri.focus-workspace-prev",
@@ -1331,15 +1334,15 @@ mod tests {
             (
                 "niri.focus-window-prev",
                 IconBase::WindowPrev,
-                PairAxis::Vertical,
-                Some(Arrow::Up),
+                PairAxis::Horizontal,
+                Some(Arrow::Left),
                 None,
             ),
             (
                 "niri.focus-window-next",
                 IconBase::WindowNext,
-                PairAxis::Vertical,
-                Some(Arrow::Down),
+                PairAxis::Horizontal,
+                Some(Arrow::Right),
                 None,
             ),
             (
@@ -1434,12 +1437,11 @@ mod tests {
                 "{action} move arrow presence"
             );
         }
-        // Window focus is vertical and must not reuse the horizontal
-        // move-column pair.
+        // Window focus is horizontal and must not reuse the column pair.
         let window = desktop_icon("niri.focus-window-prev").unwrap();
         let column = desktop_icon("niri.move-column-left").unwrap();
         assert_ne!(window.base, column.base);
-        assert_eq!(window.axis(), Some(PairAxis::Vertical));
+        assert_eq!(window.axis(), Some(PairAxis::Horizontal));
         assert_eq!(column.axis(), Some(PairAxis::Horizontal));
         // Monitor focus and monitor move stay horizontal and never point
         // up or down.
