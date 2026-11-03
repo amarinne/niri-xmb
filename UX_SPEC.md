@@ -140,12 +140,26 @@ press within `double_tap_ms` activates LL or RR for that hold. The default is
 so it adds no latency to the first hold. Another button press cancels the tap
 candidate. A double hold does not arm a third tap as another double hold.
 
+`xhb.activation` selects the control type. `hold` is the default and matches
+the behaviour above. `toggle` latches L or R on a clean L1/R1 tap released
+without another button press; tapping the latched side again unlatches, and
+tapping the other side switches. It has no LL, RR, or ordered pair sets, and a
+physically held side stays active regardless of the latch. `mixed` keeps the
+single and ordered hold behaviour but has no LL/RR double sets; a clean press
+released within `double_tap_ms` latches, with the same tap-to-clear and
+other-side switching as toggle.
+
 Holding L1 then pressing R1 selects L>R (`l_r`). Holding R1 then pressing L1
 selects R<L (`r_l`). Event arrival order selects the first modifier when
 both presses arrive in one batch. Releasing either modifier immediately
 selects the remaining modifier's single or double set. Releasing both selects
-Base. Actions do not clear or latch a set. Mode switches and disconnects clear
-all tap and order state.
+Base. By default, actions do not clear or latch a set.
+
+`xhb.return_after_action` defaults to false. When true, a button action taken
+from the active set's own table returns to Base: an LL/RR hold falls back to
+L/R for the rest of that hold, and a toggle or mixed latch clears. A Hold or
+Base fall-through does not return. Mode switches and disconnects clear all tap,
+order, and latch state.
 
 An explicit active-set binding wins. An unassigned button uses the existing
 most-specific legacy Hold, then Base. This compatibility fall-through is a

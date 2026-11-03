@@ -6,8 +6,8 @@ use super::xhb::{MODIFIERS, XhbState};
 use crate::config::{
     GamepadConfig, GamepadHoldInput, GamepadMode, GamepadNaviConfig, GamepadPointerAccelConfig,
     GamepadPointerStick, GamepadTriggerPoint, NaviAction, PedalInput, PointerButton, PointerSource,
-    SpeedSocd, decel_factor, gamepad_button_code, gamepad_hold_input, parse_navi_action,
-    pedal_input,
+    SpeedSocd, XhbActivation, decel_factor, gamepad_button_code, gamepad_hold_input,
+    parse_navi_action, pedal_input,
 };
 use anyhow::Result;
 use evdev::{AbsoluteAxisCode, EventType, InputEvent};
@@ -108,6 +108,8 @@ impl LayerRuntime {
 #[derive(Debug, Clone)]
 pub(super) struct NaviRuntime {
     xhb_enabled: bool,
+    xhb_activation: XhbActivation,
+    xhb_return_after_action: bool,
     double_tap_window: Duration,
     sets: Vec<HashMap<u16, NaviAction>>,
     pub(super) mode_toggle: HashSet<u16>,
@@ -127,6 +129,8 @@ impl NaviRuntime {
         let pointer = &navi.pointer;
         Ok(Self {
             xhb_enabled: navi.xhb.enabled,
+            xhb_activation: navi.xhb.activation,
+            xhb_return_after_action: navi.xhb.return_after_action,
             double_tap_window: Duration::from_millis(navi.xhb.double_tap_ms),
             sets: crate::config::XhbSet::ALL
                 .into_iter()
@@ -345,7 +349,7 @@ impl NaviTracker {
         deferred_buttons.extend(navi.open_combo.iter().copied());
         deferred_buttons.extend(navi.mode_toggle.iter().copied());
         Self {
-            xhb: XhbState::default(),
+            xhb: XhbState::new(navi.xhb_activation),
             event_time: Duration::ZERO,
             held_actions: HashMap::new(),
             navi,
@@ -380,7 +384,7 @@ impl NaviTracker {
                 pressed: false,
             })
             .collect();
-        self.xhb = XhbState::default();
+        self.xhb = XhbState::new(self.navi.xhb_activation);
         self.held_actions.clear();
         self.pressed.clear();
         self.pending.clear();
@@ -608,6 +612,9 @@ impl NaviTracker {
                 } else {
                     self.set_action(code)
                 };
+                if own.is_some() && self.navi.xhb_return_after_action {
+                    self.xhb.note_set_action();
+                }
                 if let Some(action) = own.or_else(|| self.navi.bindings.get(&code).copied()) {
                     self.pending.insert(code, action);
                 }
@@ -631,8 +638,11 @@ impl NaviTracker {
     }
 
     fn button_press(&mut self, code: u16) -> Option<GamepadEvent> {
-        let (action, layer) = self.action_and_layer(code);
+        let (action, layer, from_set) = self.action_and_layer(code);
         let action = action?;
+        if from_set && self.navi.xhb_return_after_action {
+            self.xhb.note_set_action();
+        }
         if let Some(layer) = layer {
             self.mark_layer_used(layer);
         }
@@ -671,18 +681,18 @@ impl NaviTracker {
         self.action_and_layer(code).0
     }
 
-    /// Resolve an action and the layer that supplied it. A layer binding wins
-    /// over the Desktop table; buttons the layer does not bind fall through.
-    fn action_and_layer(&self, code: u16) -> (Option<NaviAction>, Option<usize>) {
+    /// Resolve an action, the layer that supplied it, and whether it came from
+    /// the active shoulder set rather than a Hold or Base fallback.
+    fn action_and_layer(&self, code: u16) -> (Option<NaviAction>, Option<usize>, bool) {
         if let Some(action) = self.set_action(code) {
-            return (Some(action), None);
+            return (Some(action), None, true);
         }
         if let Some(index) = self.active_layer_index()
             && let Some(action) = self.navi.layers[index].bindings.get(&code).copied()
         {
-            return (Some(action), Some(index));
+            return (Some(action), Some(index), false);
         }
-        (self.navi.bindings.get(&code).copied(), None)
+        (self.navi.bindings.get(&code).copied(), None, false)
     }
 
     fn set_action(&self, code: u16) -> Option<NaviAction> {
