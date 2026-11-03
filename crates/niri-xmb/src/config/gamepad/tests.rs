@@ -5,6 +5,29 @@ use evdev::{AbsoluteAxisCode, KeyCode};
 use std::collections::HashSet;
 
 #[test]
+fn scroll_only_and_shoulder_set_only_configs_are_valid_navi_input() {
+    for scroll in [false, true] {
+        let mut config = GamepadConfig {
+            enabled: true,
+            ..Default::default()
+        };
+        config.buttons.clear();
+        config.navi.bindings.clear();
+        config.navi.layers.clear();
+        config.navi.pointer.enabled = false;
+        config.navi.pointer.scroll_enabled = scroll;
+        if !scroll {
+            config.navi.xhb.l.insert("BTN_SOUTH".into(), "key.a".into());
+        }
+        assert!(
+            config.validate_all().is_empty(),
+            "{:?}",
+            config.validate_all()
+        );
+    }
+}
+
+#[test]
 fn migration_uses_the_largest_hold_axis_threshold_and_notes_dropped_ones() {
     let (config, notes) = load_source_with_notes(
         r#"
@@ -225,7 +248,7 @@ fn gamepad_rejects_empty_bindings_when_enabled_without_any_input() {
             devices = ["/dev/input/event0"]
             [gamepad.buttons]
             [gamepad.navi]
-            pointer = { enabled = false }
+            pointer = { enabled = false, scroll_enabled = false }
             bindings = {}
             layers = {}
             "#,
