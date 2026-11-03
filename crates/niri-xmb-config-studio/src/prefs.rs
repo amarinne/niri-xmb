@@ -1,6 +1,7 @@
 //! Studio-only preferences kept between runs, apart from the daemon config.
-//! Today that is the Hot save switch and which sections the user collapsed,
-//! so a restart does not silently turn Hot save off or reopen every section.
+//! Today that is the Hot save switch, which sections the user collapsed, and
+//! whether empty shoulder-set tabs stay visible, so a restart does not
+//! silently turn Hot save off, reopen every section, or hide those tabs.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -55,6 +56,17 @@ fn write_hot_save(path: &Path, on: bool) {
     write_key(path, "hot_save", serde_json::Value::Bool(on));
 }
 
+fn read_show_all_sets(path: &Path) -> bool {
+    read_document(path)
+        .get("show_all_sets")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false)
+}
+
+fn write_show_all_sets(path: &Path, on: bool) {
+    write_key(path, "show_all_sets", serde_json::Value::Bool(on));
+}
+
 fn read_collapsed(path: &Path) -> BTreeMap<String, bool> {
     read_document(path)
         .get("collapsed")
@@ -84,6 +96,16 @@ pub(crate) fn load_hot_save() -> bool {
 pub(crate) fn store_hot_save(on: bool) {
     if let Some(path) = path() {
         write_hot_save(&path, on);
+    }
+}
+
+pub(crate) fn load_show_all_sets() -> bool {
+    path().is_some_and(|path| read_show_all_sets(&path))
+}
+
+pub(crate) fn store_show_all_sets(on: bool) {
+    if let Some(path) = path() {
+        write_show_all_sets(&path, on);
     }
 }
 
@@ -117,6 +139,27 @@ mod tests {
         assert!(!read_hot_save(&file));
         std::fs::write(&file, "not json").unwrap();
         assert!(!read_hot_save(&file), "a corrupt file means off");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn show_all_sets_round_trips_and_keeps_other_preferences() {
+        let dir = temp_dir("show-all-sets");
+        let file = dir.join("nested").join("config-studio.json");
+        assert!(!read_show_all_sets(&file), "missing file means off");
+        write_hot_save(&file, true);
+        write_show_all_sets(&file, true);
+        assert!(read_show_all_sets(&file));
+        assert!(read_hot_save(&file), "show-all write keeps hot_save");
+        write_hot_save(&file, false);
+        assert!(
+            read_show_all_sets(&file),
+            "hot-save write keeps show_all_sets"
+        );
+        write_show_all_sets(&file, false);
+        assert!(!read_show_all_sets(&file));
+        std::fs::write(&file, "not json").unwrap();
+        assert!(!read_show_all_sets(&file), "a corrupt file means off");
         let _ = std::fs::remove_dir_all(dir);
     }
 

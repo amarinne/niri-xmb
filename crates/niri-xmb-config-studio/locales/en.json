@@ -318,6 +318,10 @@
       "description": "Trigger pull, in percent, at which a trigger input counts as held for every Hold.",
       "label": "Trigger counts as held at"
     },
+    "gamepad.navi.xhb.activation": {
+      "description": "How a shoulder press activates its set: hold, tap to toggle a latched set, or mixed.",
+      "label": "Activation"
+    },
     "gamepad.navi.xhb.double_tap_ms": {
       "description": "Maximum time in milliseconds from an unused shoulder release to its second press (150-500 ms).",
       "label": "Double-tap window"
@@ -333,6 +337,10 @@
     "gamepad.navi.xhb.overlay_always": {
       "description": "Show both shoulder sets between holds. Desktop mode only; hidden while the popup is open. Requires the learning overlay.",
       "label": "Show between holds"
+    },
+    "gamepad.navi.xhb.return_after_action": {
+      "description": "Return to the Base bindings after one action runs from a shoulder set instead of staying in that set.",
+      "label": "Return to Base after a set action"
     },
     "gamepad.open_combo": {
       "description": "Buttons held together (at least two) to open the XMB popup. Empty disables the combo.",
@@ -1434,6 +1442,26 @@
       "description": "Trigger response shaping presets. + Point edits the graph freely; the named presets set ready-made point sets.",
       "label": "Shape"
     },
+    "ui.xhb.help_fallback": {
+      "description": "Explains what an unassigned set button uses instead.",
+      "label": "Unassigned buttons use legacy Holds, then Base. Trigger speed pedals stay active."
+    },
+    "ui.xhb.help_hold": {
+      "description": "Lists the shoulder gestures while activation is Hold.",
+      "label": "Hold L1 or R1. Double-tap and hold for LL or RR. Hold both in order for L>R or R<L."
+    },
+    "ui.xhb.help_mixed": {
+      "description": "Lists the shoulder gestures while activation is Mixed.",
+      "label": "Hold L1 or R1, or tap to latch a set. Tap the latched shoulder again to return to Base. Double-tap and hold for LL or RR. Hold both in order for L>R or R<L."
+    },
+    "ui.xhb.help_toggle": {
+      "description": "Lists the shoulder gestures while activation is Toggle.",
+      "label": "Tap L1 or R1 to latch a set. Tap the latched shoulder again to return to Base."
+    },
+    "ui.xhb.hold_only_note": {
+      "description": "States that double-tap sets do not activate while Toggle is selected.",
+      "label": "Double-tap sets (LL, RR) apply in Hold mode."
+    },
     "ui.xhb.overlay_always_disabled_hint": {
       "description": "The between-holds view is part of the learning overlay.",
       "label": "Turn on Show learning overlay first."
@@ -1445,6 +1473,10 @@
     "ui.xhb.overlay_disabled_hint": {
       "description": "The overlay only works while shoulder sets are enabled.",
       "label": "Turn on Enable shoulder sets first."
+    },
+    "ui.xhb.show_all_sets": {
+      "description": "Show the empty LL, RR, L>R, and R<L tabs as well as the sets that have bindings.",
+      "label": "Show all sets"
     }
   }
 }

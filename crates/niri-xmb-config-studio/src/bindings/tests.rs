@@ -206,6 +206,42 @@ fn callout_labels_describe_each_situation() {
 }
 
 #[test]
+fn shoulder_set_tabs_default_to_sets_with_bindings() {
+    let mut model = default_model();
+    let sets = |model: &Value, show_all: bool| {
+        visible_situations(model, show_all)
+            .into_iter()
+            .filter_map(|situation| match situation {
+                Situation::Set(set) => Some(set),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    // L and R always show; the double-tap and ordered sets start hidden while
+    // their maps are empty.
+    assert_eq!(sets(&model, false), vec![XhbSet::L, XhbSet::R]);
+    assert_eq!(sets(&model, true), XhbSet::ALL.to_vec());
+
+    // A binding makes its set tab visible without the preference.
+    model["gamepad"]["navi"]["xhb"]["ll"] = json!({"BTN_SOUTH": "key.q"});
+    assert_eq!(sets(&model, false), vec![XhbSet::L, XhbSet::R, XhbSet::Ll]);
+
+    // Legacy Hold tabs keep their unconditional place after the sets.
+    model["gamepad"]["navi"]["layers"]["custom"] = json!({"hold": ["BTN_START"], "bindings": {}});
+    let visible = visible_situations(&model, false);
+    assert!(visible.contains(&Situation::Hold("custom".into())));
+    assert_eq!(&visible[..2], &[Situation::Desktop, Situation::Popup]);
+    let first_hold = visible
+        .iter()
+        .position(|situation| matches!(situation, Situation::Hold(_)))
+        .unwrap();
+    assert!(visible[..first_hold].iter().all(|situation| matches!(
+        situation,
+        Situation::Desktop | Situation::Popup | Situation::Set(_)
+    )));
+}
+
+#[test]
 fn changed_buttons_carry_a_dot_only_against_the_defaults() {
     let mut model = default_model();
     model["gamepad"]["navi"]["bindings"]["BTN_NORTH"] = json!("key.enter");
@@ -1445,6 +1481,10 @@ fn drag_and_drop_assigns_in_set_view() {
         return;
     };
     open_bindings(&mut harness);
+    // LL is empty at first, so its tab is hidden by default. The probe edits
+    // an empty set directly and turns on Show all sets to keep that tab
+    // reachable, matching the real UI path.
+    harness.state_mut().buttons.show_all_sets = true;
     let situation = Situation::Set(XhbSet::Ll);
     harness.state_mut().buttons.situation = situation.clone();
     harness

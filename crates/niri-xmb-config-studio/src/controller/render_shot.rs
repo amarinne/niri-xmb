@@ -19,6 +19,9 @@
 //! backups; `all` expands every card and `none` collapses every card), `SHOT_SYNC` (0 | 1), `SHOT_HOT` (any value: Hot save mode), `SHOT_CHANGES` (any value: edit a few
 //! keys and open the Changes popover), and
 //! `SHOT_SITUATION` (desktop | popup | l | r | ll | rr | l_r | r_l | Hold name),
+//! `SHOT_SHOW_ALL_SETS` (show every shoulder-set tab),
+//! `SHOT_DOCK` (button code to open in the dock), `SHOT_COMBO` (open | toggle),
+//! `SHOT_DOCK_DESKTOP` (scroll an open dock to Desktop / Niri),
 //! `SHOT_XHB_SETTINGS` (expand shoulder settings), `SHOT_XHB_MS` (window text),
 //! `SHOT_NIRI_XMB` (daemon binary that loads the config; default: the
 //! installed one, which may predate the validator under test).
@@ -227,6 +230,7 @@ fn render_studio_png() {
         _ => ControllerTab::Bindings,
     };
     if app.controller_tab == ControllerTab::Bindings {
+        app.buttons.show_all_sets = std::env::var_os("SHOT_SHOW_ALL_SETS").is_some();
         let situation = env_or("SHOT_SITUATION", "desktop");
         app.buttons.situation = match situation.as_str() {
             "popup" => Situation::Popup,
@@ -319,6 +323,9 @@ fn render_studio_png() {
     }
     if std::env::var_os("SHOT_HOT").is_some() {
         harness.state_mut().hot_save = true;
+    }
+    if std::env::var_os("SHOT_DOCK_DESKTOP").is_some() {
+        crate::bindings::request_dock_desktop_scroll(&harness.ctx);
     }
     for _ in 0..6 {
         harness.step();

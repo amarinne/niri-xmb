@@ -58,6 +58,16 @@ pub static CATALOG: &[Entry] = &[
         "Show between holds",
         "Show both shoulder sets between holds. Desktop mode only; hidden while the popup is open. Requires the learning overlay."
     ),
+    e!(
+        "gamepad.navi.xhb.activation",
+        "Activation",
+        "How a shoulder press activates its set: hold, tap to toggle a latched set, or mixed."
+    ),
+    e!(
+        "gamepad.navi.xhb.return_after_action",
+        "Return to Base after a set action",
+        "Return to the Base bindings after one action runs from a shoulder set instead of staying in that set."
+    ),
     // -- Controller: device -------------------------------------------------
     e!(
         "gamepad.navi.xhb.enabled",
@@ -859,6 +869,36 @@ pub static CATALOG: &[Entry] = &[
         "ui.buttons.grid_help",
         "Drag actions from the dock into a slot. Dim labels inherit Hold / Base bindings.",
         "Slots show the action that actually fires, including inherited Hold and Base bindings."
+    ),
+    e!(
+        "ui.xhb.help_hold",
+        "Hold L1 or R1. Double-tap and hold for LL or RR. Hold both in order for L>R or R<L.",
+        "Lists the shoulder gestures while activation is Hold."
+    ),
+    e!(
+        "ui.xhb.help_toggle",
+        "Tap L1 or R1 to latch a set. Tap the latched shoulder again to return to Base.",
+        "Lists the shoulder gestures while activation is Toggle."
+    ),
+    e!(
+        "ui.xhb.help_mixed",
+        "Hold L1 or R1, or tap to latch a set. Tap the latched shoulder again to return to Base. Double-tap and hold for LL or RR. Hold both in order for L>R or R<L.",
+        "Lists the shoulder gestures while activation is Mixed."
+    ),
+    e!(
+        "ui.xhb.help_fallback",
+        "Unassigned buttons use legacy Holds, then Base. Trigger speed pedals stay active.",
+        "Explains what an unassigned set button uses instead."
+    ),
+    e!(
+        "ui.xhb.hold_only_note",
+        "Double-tap sets (LL, RR) apply in Hold mode.",
+        "States that double-tap sets do not activate while Toggle is selected."
+    ),
+    e!(
+        "ui.xhb.show_all_sets",
+        "Show all sets",
+        "Show the empty LL, RR, L>R, and R<L tabs as well as the sets that have bindings."
     ),
     e!(
         "ui.xhb.overlay_disabled_hint",
