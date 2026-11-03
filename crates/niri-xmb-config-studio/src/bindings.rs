@@ -10,7 +10,7 @@ use crate::model::{
 use crate::widgets::{
     Callout, CellMark, CrossCell, CrossGroup, DragAction, DragButton, NumericSpec, PickerChoice,
     Unit, callout_row, chip_button, clear_drag_chip, cross_group, drag_chip, numeric_slider,
-    segmented_tabs, stacked_callout,
+    segmented_tabs_grouped, stacked_callout,
 };
 use crate::{
     ACCENT, BORDER, OK, StudioApp, TEXT, TEXT_DIM, TEXT_MUTED, WARN, card_frame, i18n, tt,
@@ -18,12 +18,14 @@ use crate::{
 
 mod dock;
 mod grid;
+mod labels;
 mod xhb;
 use dock::{DockPick, dock_picker};
 #[cfg(test)]
 use dock::{keyboard_rows, layout_key_actions};
 use eframe::egui;
 use egui::{Align, ComboBox, Layout, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
+use labels::*;
 use niri_xmb::config::XhbSet;
 use niri_xmb::config::{TRIGGER_THRESHOLD_MAX, gamepad_hold_input, slider_typical};
 use serde_json::{Value, json};
@@ -334,6 +336,15 @@ impl PageState {
         self.search.clear();
     }
 
+    /// Move an open dock to the button a drop just edited. The situation and
+    /// the search text stay as they are, so the dock keeps the same view.
+    pub(crate) fn retarget_dock(&mut self, code: &str, situation: &Situation) {
+        self.dock = Some(DockTarget::Button {
+            code: code.to_string(),
+            situation: situation.clone(),
+        });
+    }
+
     /// Open the combo editor dock from `"open"` or `"toggle"`.
     pub(crate) fn open_dock_combo(&mut self, kind: &str) {
         let kind = match kind {
@@ -428,8 +439,26 @@ pub(crate) fn page_rects(ctx: &egui::Context) -> PageRects {
 
 /// egui temp-data key for the callout under the pointer, so the drawing rings
 /// the same button. The drawing is painted before the callout rows, so it
-/// reads the value from the previous frame.
+/// reads the value collected on the previous frame.
 const HOVER_CODE_KEY: &str = "niri-xmb-studio-binding-hover-code";
+const HOVER_PREV_KEY: &str = "niri-xmb-studio-binding-hover-prev";
+
+/// Rotate the collected hover into the previous-frame slot and start a new
+/// collection. A frame with no hovered callout leaves the next drawing empty
+/// instead of keeping a stale ring.
+pub(super) fn begin_hover_frame(ctx: &egui::Context) {
+    ctx.data_mut(|data| {
+        let current = data.remove_temp::<String>(egui::Id::new(HOVER_CODE_KEY));
+        match current {
+            Some(code) => {
+                data.insert_temp(egui::Id::new(HOVER_PREV_KEY), code);
+            }
+            None => {
+                data.remove::<String>(egui::Id::new(HOVER_PREV_KEY));
+            }
+        }
+    });
+}
 
 pub(super) fn set_hover_code(ctx: &egui::Context, code: &str) {
     ctx.data_mut(|data| {
@@ -440,12 +469,13 @@ pub(super) fn set_hover_code(ctx: &egui::Context, code: &str) {
 #[cfg(test)]
 pub(super) fn clear_hover_code(ctx: &egui::Context) {
     ctx.data_mut(|data| {
-        data.remove::<String>(egui::Id::new(HOVER_CODE_KEY));
+        data.remove_temp::<String>(egui::Id::new(HOVER_CODE_KEY));
+        data.remove_temp::<String>(egui::Id::new(HOVER_PREV_KEY));
     });
 }
 
 pub(super) fn hovered_code(ctx: &egui::Context) -> Option<String> {
-    ctx.data(|data| data.get_temp::<String>(egui::Id::new(HOVER_CODE_KEY)))
+    ctx.data(|data| data.get_temp::<String>(egui::Id::new(HOVER_PREV_KEY)))
 }
 
 /// Menu of every standard button, including ones already bound elsewhere.
@@ -571,163 +601,6 @@ pub(crate) fn face_mark(template: Template, code: &str) -> CellMark {
         (_, "BTN_EAST") => CellMark::Letter("B"),
         (_, "BTN_SOUTH") => CellMark::Letter("A"),
         _ => CellMark::Letter("?"),
-    }
-}
-
-/// Short action text for a cross cell. The cell is narrower than a callout row,
-/// so the long Niri names are abbreviated; the tooltip keeps the full action.
-fn action_cell_label(action: &str) -> String {
-    match action {
-        "niri.focus-workspace-prev" => "Prev workspace".to_string(),
-        "niri.focus-workspace-next" => "Next workspace".to_string(),
-        "niri.focus-window-prev" => "Prev window".to_string(),
-        "niri.focus-window-next" => "Next window".to_string(),
-        "niri.move-window-workspace-prev" => "Window to prev ws".to_string(),
-        "niri.move-window-workspace-next" => "Window to next ws".to_string(),
-        "niri.move-column-left" => "Column left".to_string(),
-        "niri.move-column-right" => "Column right".to_string(),
-        "niri.focus-monitor-prev" => "Prev monitor".to_string(),
-        "niri.focus-monitor-next" => "Next monitor".to_string(),
-        "niri.move-window-monitor-prev" => "Window to prev mon".to_string(),
-        "niri.move-window-monitor-next" => "Window to next mon".to_string(),
-        "niri.toggle-overview" => "Overview".to_string(),
-        "niri.close-window" => "Close window".to_string(),
-        _ => action_label(action),
-    }
-}
-
-/// Trigger or layby axis in the selected layout's terms.
-fn axis_label(template: Template, axis: &str) -> String {
-    match axis {
-        "ABS_Z" => match template {
-            Template::Ds4 => "L2",
-            Template::Switch => "ZL",
-            Template::Xbox => "LT",
-        },
-        "ABS_RZ" => match template {
-            Template::Ds4 => "R2",
-            Template::Switch => "ZR",
-            Template::Xbox => "RT",
-        },
-        other => other,
-    }
-    .to_string()
-}
-
-/// What a bound action does, in plain words. Custom or unknown ids stay raw so
-/// a hand-written value is never hidden.
-fn action_label(action: &str) -> String {
-    if let Some(key) = action.strip_prefix("key.") {
-        return match key {
-            "esc" => "Esc".to_string(),
-            "enter" | "return" => "Enter".to_string(),
-            "space" => "Space".to_string(),
-            "tab" => "Tab".to_string(),
-            "leftctrl" => "Ctrl".to_string(),
-            "leftshift" => "Shift".to_string(),
-            "leftalt" => "Alt".to_string(),
-            "leftmeta" => "Super".to_string(),
-            "backspace" => "Backspace".to_string(),
-            "delete" | "del" => "Delete".to_string(),
-            "up" => "Up".to_string(),
-            "down" => "Down".to_string(),
-            "left" => "Left".to_string(),
-            "right" => "Right".to_string(),
-            other => other.to_ascii_uppercase(),
-        };
-    }
-    match action {
-        "up" => "Select up",
-        "down" => "Select down",
-        "left" => "Select left",
-        "right" => "Select right",
-        "tab" => "Next output",
-        "back" => "Previous output",
-        "confirm" => "Activate",
-        "close" => "Close popup",
-        "open" => "Open popup",
-        "pointer.left" => "Left click",
-        "pointer.right" => "Right click",
-        "pointer.middle" => "Middle click",
-        "pointer.back" => "Back mouse button",
-        "pointer.forward" => "Forward mouse button",
-        "pointer.move-up" => "Move pointer up",
-        "pointer.move-down" => "Move pointer down",
-        "pointer.move-left" => "Move pointer left",
-        "pointer.move-right" => "Move pointer right",
-        "pointer.scroll-up" => "Scroll up",
-        "pointer.scroll-down" => "Scroll down",
-        "pointer.scroll-left" => "Scroll left",
-        "pointer.scroll-right" => "Scroll right",
-        "xmb.open" => "Open popup",
-        "niri.focus-workspace-prev" => "Previous workspace",
-        "niri.focus-workspace-next" => "Next workspace",
-        "niri.focus-window-prev" => "Previous window",
-        "niri.focus-window-next" => "Next window",
-        "niri.move-window-workspace-prev" => "Move window to previous workspace",
-        "niri.move-window-workspace-next" => "Move window to next workspace",
-        "niri.move-column-left" => "Move column left",
-        "niri.move-column-right" => "Move column right",
-        "niri.focus-monitor-prev" => "Previous monitor",
-        "niri.focus-monitor-next" => "Next monitor",
-        "niri.move-window-monitor-prev" => "Move window to previous monitor",
-        "niri.move-window-monitor-next" => "Move window to next monitor",
-        "niri.toggle-overview" => "Toggle overview",
-        "niri.close-window" => "Close window",
-        _ => return action.to_string(),
-    }
-    .to_string()
-}
-
-/// A face name for text that joins inputs with " + ". Switch's "-" and "+"
-/// labels would otherwise read as separators, so they become words here; the
-/// callout on the controller keeps the glyph.
-fn combo_face_label(template: Template, code: &str) -> &'static str {
-    match button_face_label(template, code) {
-        "-" => "Minus",
-        "+" => "Plus",
-        other => other,
-    }
-}
-
-/// The input names a hold layer lists. An empty list still names the segment.
-fn hold_inputs_label(template: Template, layer: &Value) -> String {
-    let mut parts = Vec::new();
-    if let Some(holds) = layer["hold"].as_array() {
-        for hold in holds.iter().filter_map(Value::as_str) {
-            parts.push(match hold {
-                "ABS_Z" | "ABS_RZ" => axis_label(template, hold),
-                other => combo_face_label(template, other).to_string(),
-            });
-        }
-    }
-    if parts.is_empty() {
-        "(no input)".to_string()
-    } else {
-        parts.join(" + ")
-    }
-}
-
-/// "Hold LB" / "Hold LT + RT" / "Hold (no input)".
-fn hold_label(template: Template, layer: &Value) -> String {
-    format!("Hold {}", hold_inputs_label(template, layer))
-}
-
-fn combo_label(template: Template, combo: &Value) -> String {
-    let names = combo
-        .as_array()
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(Value::as_str)
-                .map(|code| combo_face_label(template, code).to_string())
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-    if names.is_empty() {
-        "not set".to_string()
-    } else {
-        names.join(" + ")
     }
 }
 
@@ -950,6 +823,9 @@ pub(crate) struct CalloutView {
     pub code: String,
     pub face: String,
     pub main: String,
+    /// Resolved raw action id, kept unformatted so compact cells can apply
+    /// their short labels exactly once.
+    pub raw: Option<String>,
     pub detail: String,
     pub badge: Option<String>,
     pub changed: bool,
@@ -971,6 +847,7 @@ pub(crate) fn callout_view(
         code: code.to_string(),
         face: face.clone(),
         main: now.as_deref().map_or_else(|| "—".to_string(), action_label),
+        raw: now.clone(),
         detail: String::new(),
         badge: None,
         changed: now != was,
@@ -1008,7 +885,10 @@ pub(crate) fn callout_view(
             }
             view.detail = detail.join(" · ");
         }
-        Situation::Set(set) => xhb::set_callout(&mut view, model, *set, code),
+        Situation::Set(set) => {
+            xhb::set_callout(&mut view, model, *set, code);
+            view.raw = resolved_set_action(model, *set, code);
+        }
         Situation::Popup => {
             view.tooltip = format!("{face}  ({code})\nPopup open action");
         }
@@ -1023,32 +903,38 @@ pub(crate) fn callout_view(
             };
             let held = layer_holds_code(layer, code);
             let membership_changed = codes(&layer["hold"]) != codes(&default_layer["hold"]);
-            let binding = layer_binding(layer, code).map(action_label);
+            let raw_binding = layer_binding(layer, code);
+            let binding = raw_binding.map(action_label);
             let default_binding = layer_binding(default_layer, code).map(action_label);
             if held {
                 view.badge = Some("Held".to_string());
                 view.detail = hold_label(template, layer);
                 if let Some(action) = &binding {
                     view.main = action.clone();
+                    view.raw = raw_binding.map(str::to_string);
                     view.accent = true;
                 } else {
                     view.main = desktop_label();
+                    view.raw = desktop.clone();
                     if now.is_none()
                         && let Some(role) = pedal_role(model, code)
                     {
                         view.main = role.to_string();
+                        view.raw = None;
                     }
                 }
                 view.dimmed = binding.is_none() && view.main == "—";
                 view.changed = membership_changed || binding != default_binding;
             } else if let Some(action) = &binding {
                 view.main = action.clone();
+                view.raw = raw_binding.map(str::to_string);
                 view.dimmed = false;
                 view.accent = true;
                 view.detail = hold_label(template, layer);
                 view.changed = binding != default_binding;
             } else {
                 view.main = desktop_label();
+                view.raw = desktop;
                 view.detail = "(Desktop)".to_string();
                 view.dimmed = true;
                 view.changed = membership_changed || default_binding.is_some();
@@ -1100,7 +986,10 @@ fn cross_cell(
     };
     CrossCellView {
         code,
-        action: action_cell_label(&view.main),
+        action: view
+            .raw
+            .as_deref()
+            .map_or_else(|| view.main.clone(), action_cell_label),
         tooltip,
         changed: view.changed,
         dimmed: view.dimmed,
@@ -1371,9 +1260,10 @@ fn revert_change(model: &mut Value, change: &DefaultChange) {
     }
 }
 
-/// Replace the three gamepad binding maps and both press-together combos with
-/// the daemon defaults. The caller records one history step for the whole
-/// replacement.
+/// Replace the three gamepad binding maps, six shoulder-set maps, and both
+/// press-together combos with the daemon defaults. Shoulder-set enable,
+/// timing, and overlay settings stay as they are. The caller records one
+/// history step for the whole replacement.
 fn reset_bindings_model(model: &mut Value) {
     let defaults = niri_xmb::config::GamepadConfig::default();
     let buttons = serde_json::to_value(defaults.buttons).unwrap_or(Value::Null);
@@ -1384,11 +1274,9 @@ fn reset_bindings_model(model: &mut Value) {
     set_json_path(model, "gamepad.buttons", buttons);
     set_json_path(model, "gamepad.navi.bindings", bindings);
     set_json_path(model, "gamepad.navi.layers", layers);
-    set_json_path(
-        model,
-        "gamepad.navi.xhb",
-        serde_json::to_value(defaults.navi.xhb).unwrap(),
-    );
+    for set in XhbSet::ALL {
+        set_json_path(model, &format!("gamepad.navi.xhb.{}", set.key()), json!({}));
+    }
     set_json_path(model, "gamepad.open_combo", open_combo);
     set_json_path(model, "gamepad.mode.toggle", toggle);
 }
@@ -1422,6 +1310,7 @@ impl StudioApp {
     /// row share one card. Nothing floats above the drawing.
     pub(super) fn buttons_page(&mut self, ui: &mut Ui, live: &GamepadLiveView) {
         begin_page_rects(ui.ctx());
+        begin_hover_frame(ui.ctx());
         self.buttons
             .refresh_changes(self.template, self.model_revision, &self.model);
         self.buttons_header(ui);
@@ -1578,6 +1467,31 @@ impl StudioApp {
             ));
         }
         labels.push("+ Hold".to_string());
+        let mut tooltips = vec![
+            "Desktop bindings used when no popup or shoulder set is active.".to_string(),
+            "Actions used while the popup is open.".to_string(),
+        ];
+        for set in XhbSet::ALL {
+            tooltips.push(
+                match set {
+                    XhbSet::L => "Hold L1.",
+                    XhbSet::R => "Hold R1.",
+                    XhbSet::Ll => "Tap L1, release, then hold L1.",
+                    XhbSet::Rr => "Tap R1, release, then hold R1.",
+                    XhbSet::LThenR => "Hold L1, then R1.",
+                    XhbSet::RThenL => "Hold R1, then L1.",
+                }
+                .to_string(),
+            );
+        }
+        for name in &names {
+            let layer = &self.model["gamepad"]["navi"]["layers"][name];
+            tooltips.push(format!(
+                "Legacy Hold: {}. A shoulder set overrides it.",
+                hold_label(self.template, layer)
+            ));
+        }
+        tooltips.push("Create a Hold from one input.".to_string());
         let selected = match &self.buttons.situation {
             Situation::Desktop => 0,
             Situation::Popup => 1,
@@ -1587,7 +1501,15 @@ impl StudioApp {
                 .position(|candidate| candidate == name)
                 .map_or(0, |index| index + 8),
         };
-        let clicked = segmented_tabs(ui, "buttons-situation", &labels, selected);
+        // Base/Popup, six shoulder sets, then legacy Holds and + Hold.
+        let clicked = segmented_tabs_grouped(
+            ui,
+            "buttons-situation",
+            &labels,
+            selected,
+            &[2, 8],
+            &tooltips,
+        );
         if let Some(index) = clicked {
             if index == labels.len() - 1 {
                 self.buttons.adding_hold = true;
@@ -1761,17 +1683,18 @@ impl StudioApp {
 
     fn stick_row(&mut self, ui: &mut Ui, left: bool, mirrored: bool) {
         let face = if left { "L stick" } else { "R stick" };
-        let main = if left { "Pointer" } else { "Scroll" };
+        let roles = stick_roles(&self.model, &self.buttons.situation, left);
         let view = CalloutView {
             code: String::new(),
             face: face.to_string(),
-            main: main.to_string(),
-            detail: String::new(),
+            main: roles.main,
+            raw: None,
+            detail: roles.detail,
             badge: None,
             changed: false,
-            dimmed: false,
+            dimmed: roles.dimmed,
             accent: false,
-            tooltip: format!("{face} stays active in every situation"),
+            tooltip: format!("{face}\n{}", roles.tooltip),
         };
         let response = self.draw_callout(ui, &view, mirrored);
         record_callout_rect(ui.ctx(), face, response.rect);
@@ -1831,6 +1754,8 @@ impl StudioApp {
                 PickerChoice::Action(action),
             );
             select_code_for(self, code);
+            let situation = self.buttons.situation.clone();
+            self.buttons.retarget_dock(code, &situation);
             return;
         }
         if response.clicked() {
@@ -1868,6 +1793,8 @@ impl StudioApp {
                 PickerChoice::Action(action.clone()),
             );
             select_code_for(self, code);
+            let situation = self.buttons.situation.clone();
+            self.buttons.retarget_dock(code, &situation);
             return;
         }
         if map.clicked.is_none() {
@@ -1948,6 +1875,7 @@ impl StudioApp {
                 PickerChoice::Action(action),
             );
             select_code_for(self, codes[index]);
+            self.buttons.retarget_dock(codes[index], &situation);
         } else if let Some(index) = outcome.clicked {
             self.handle_code_click(codes[index]);
         }
@@ -2061,12 +1989,18 @@ impl StudioApp {
         let full = button_full_name(self.template, code);
         let mut close = false;
         ui.horizontal(|ui| {
-            if matches!(code, "BTN_NORTH" | "BTN_EAST" | "BTN_SOUTH" | "BTN_WEST") {
-                let (mark_rect, _) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
+            let is_face = matches!(code, "BTN_NORTH" | "BTN_EAST" | "BTN_SOUTH" | "BTN_WEST");
+            if is_face {
+                // One painted mark only: the printed face letter would repeat
+                // the mark for Xbox and Switch layouts.
+                let (mark_rect, mark_response) =
+                    ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
                 face_mark(self.template, code).paint(ui.painter(), mark_rect.center(), 13.0, TEXT);
+                mark_response.on_hover_text(format!("{full}  ({code})"));
+            } else {
+                ui.label(RichText::new(face).size(12.0).strong())
+                    .on_hover_text(format!("{full}  ({code})"));
             }
-            ui.label(RichText::new(face).size(12.0).strong())
-                .on_hover_text(format!("{full}  ({code})"));
             ui.label(
                 RichText::new(situation.label(self.template, &self.model))
                     .size(10.0)
@@ -2086,6 +2020,17 @@ impl StudioApp {
             }
             return;
         }
+        if matches!(situation, Situation::Set(_) | Situation::Hold(_)) {
+            let (action, source) = fallback_text(&self.model, self.template, situation, code)
+                .unwrap_or_else(|| ("nothing".to_string(), "Base".to_string()));
+            let text = i18n::label_for_key(
+                "ui.buttons.falls_back_to",
+                "Falls back to: {action} ({source})",
+            )
+            .replace("{action}", &action)
+            .replace("{source}", &source);
+            ui.label(RichText::new(text).size(9.5).color(TEXT_MUTED));
+        }
         let current = current_action(&self.model, situation, code);
         let default = default_action(situation, code);
         let mut choice = None;
@@ -2098,13 +2043,13 @@ impl StudioApp {
                     .hint_text(i18n::label_for_key("ui.buttons.search", "Search actions"))
                     .desired_width(210.0),
             );
-            let nothing = ui.button("Nothing");
+            let nothing = ui.button(removal_label(situation));
             record_pick_rect(ui.ctx(), "dock:nothing", nothing.rect);
             if nothing.clicked() {
                 choice = Some(PickerChoice::Nothing);
             }
             let default_text = default.as_deref().map_or_else(
-                || "Default: nothing".to_string(),
+                || default_removal_label(situation).to_string(),
                 |action| format!("Default: {}", action_label(action)),
             );
             let default_button = ui.button(RichText::new(default_text).size(10.5));
@@ -2146,6 +2091,7 @@ impl StudioApp {
                 PickerChoice::Action(action),
             );
             select_code_for(self, &target);
+            self.buttons.retarget_dock(&target, situation);
         } else if let Some(choice) = choice {
             // Picking an action changes the binding in place; the dock stays
             // open on the same button so a misclick can be corrected at once.
@@ -2171,39 +2117,7 @@ impl StudioApp {
     /// situation, then a reset for the control.
     fn dock_inspector(&mut self, ui: &mut Ui, code: &str) {
         let face = button_face_label(self.template, code);
-        let desktop = current_action(&self.model, &Situation::Desktop, code);
-        let popup = current_action(&self.model, &Situation::Popup, code);
-        let mut parts = vec![
-            format!(
-                "Desktop: {}",
-                desktop
-                    .as_deref()
-                    .map_or_else(|| "—".to_string(), action_label)
-            ),
-            format!(
-                "Popup open: {}",
-                popup
-                    .as_deref()
-                    .map_or_else(|| "—".to_string(), action_label)
-            ),
-        ];
-        for name in hold_names(&self.model) {
-            let layer = &self.model["gamepad"]["navi"]["layers"][name];
-            let label = hold_label(self.template, layer);
-            let text = if let Some(action) = layer_binding(layer, code) {
-                action_label(action)
-            } else if codes(&layer["hold"]).contains(code) {
-                "Held".to_string()
-            } else {
-                format!(
-                    "{} (Desktop)",
-                    desktop
-                        .as_deref()
-                        .map_or_else(|| "—".to_string(), action_label)
-                )
-            };
-            parts.push(format!("{label}: {text}"));
-        }
+        let parts = inspector_parts(&self.model, self.template, code);
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(face).size(10.5).strong().color(ACCENT))
                 .on_hover_text(format!(
@@ -2213,6 +2127,10 @@ impl StudioApp {
             for part in &parts {
                 ui.label(RichText::new(part).size(9.5).color(TEXT_MUTED));
             }
+        });
+        // Reset keeps its own trailing row so long inspector text at narrow
+        // widths never runs under it.
+        ui.horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui
                     .small_button(format!("Reset {face} to defaults"))

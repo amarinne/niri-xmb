@@ -71,21 +71,29 @@ entry appears as **niri-xmb Config**.
   left, right, down, with the layout's painted face marks and a short action or
   `—`. Below 820 px the drawing stacks above the two columns. Clicking a callout
   or the drawing opens one docked editor below the drawing. The editor keeps a
-  reserved height, so the page does not shift. Its content scrolls when needed. It shows the face label (`BTN_*`
-  code in the tooltip), a search field, **Nothing**, **Default: …**, **Use as
+  reserved height, so the page does not shift. Its content scrolls when needed. It shows one painted face mark and the
+  situation, a search field, the removal choice, **Default: …**, **Use as
   Hold…**, and the valid actions in Mouse, Keys, Desktop / Niri, and Popup
-  columns. The Popup column offers only `open`. The combo editor uses the same
-  dock. A second click on the control, **Close**, or Esc closes it. An inspector
-  line inside the dock lists the Desktop, Popup, and per-Hold actions with
-  **Reset <control> to defaults**.
+  columns. The Popup column offers only `open`. Base and Popup removal reads
+  **Nothing** because it disables the input; a Hold reads **Use Base**, and a
+  set reads **Use Hold / Base** because removal falls back. A
+  **Falls back to:** line names the resolved action beneath a Hold or set. The
+  combo editor uses the same dock. A second click on the control, **Close**, or
+  Esc closes it. An inspector inside the dock lists the Desktop, Popup, set
+  overrides, and per-Hold actions, with **Reset <control> to defaults** on its
+  own trailing row.
 - **L1 / R1 sets** edits the enable switch and double-tap window with the
-  shared numeric editor, plus learning-overlay visibility toggles. The daemon
-  validates 150-500 ms; invalid text stays beside the field and blocks Save. Each set uses the same dock and
-  bidirectional drag-and-drop as Base. Shoulder views use a four-cross grid
-  with square slots: D-pad and face buttons per side. Click a slot to open the
-  dock, drag an action into it, or drag the slot onto an action in the dock.
-  The left and right headings identify their set. Extra buttons remain below
-  the grid. Base, Popup, and Hold keep the controller drawing. The passive
+  shared numeric editor, plus learning-overlay visibility toggles. The overlay
+  and **Show between holds** switches are disabled while shoulder sets are off;
+  **Show between holds** also needs the overlay. Its factual note says
+  **Desktop mode only. Hidden while the popup is open.** The daemon validates
+  150-500 ms; invalid text stays beside the field and blocks Save. Each set uses
+  the same dock and bidirectional drag-and-drop as Base. Shoulder views use a
+  four-cross grid with square slots: D-pad and face buttons per side. Click a
+  slot to open the dock, drag an action into it, or drag the slot onto an action
+  in the dock. The left and right headings identify their set; below the width
+  of both panels at the 60 pt slot unit they stack in separate rows. Extra
+  buttons remain below the grid. Base, Popup, and Hold keep the controller drawing. The passive
   daemon overlay uses these slot positions and enlarges the held side.
   Unassigned actions fall through to legacy Holds and Base. L1/R1 tap actions are edited only in Base.
 - **Press together** edits the open-popup combo and the game/desktop toggle as
@@ -94,8 +102,9 @@ entry appears as **niri-xmb Config**.
   `gamepad.navi.pointer.trigger_threshold`. The header chip reads **Defaults ·
   N changes** against the built-in defaults, **Show** lists each changed
   binding, hold, or combo with **Revert**, **Reset all** restores every
-  binding, hold, and combo in one undo step, and **Layout** switches the
-  drawing between Xbox, DualShock, and Switch labels without touching the
+  binding, Hold, combo, and shoulder-set map in one undo step while keeping the
+  shoulder-set enable, timing, and overlay settings, and **Layout** switches
+  the drawing between Xbox, DualShock, and Switch labels without touching the
   config.
 - The dock lists actions as plain-language buttons; open combo, mode toggle,
   and hold lists use the shared input picker, so button codes never need

@@ -484,7 +484,14 @@ fn reset_replaces_all_binding_maps_holds_and_combos() {
             "mode": {"toggle": ["BTN_SELECT", "BTN_MODE"]},
             "navi": {
                 "bindings": {"BTN_NORTH": "pointer.middle"},
-                "layers": {"custom": {"hold": ["BTN_MODE"], "bindings": {}}}
+                "layers": {"custom": {"hold": ["BTN_MODE"], "bindings": {}}},
+                "xhb": {
+                    "enabled": false,
+                    "double_tap_ms": 310,
+                    "overlay": false,
+                    "overlay_always": true,
+                    "ll": {"BTN_SOUTH": "key.q"}
+                }
             }
         }
     });
@@ -514,9 +521,25 @@ fn reset_replaces_all_binding_maps_holds_and_combos() {
         get_path(&model, "gamepad.navi.bindings.BTN_NORTH"),
         Some(&json!("xmb.open"))
     );
+    // Reset clears the six set maps but keeps the shoulder-set settings.
+    for set in XhbSet::ALL {
+        assert_eq!(
+            get_path(&model, &format!("gamepad.navi.xhb.{}", set.key())),
+            Some(&json!({})),
+            "{} set map",
+            set.label()
+        );
+    }
+    assert_eq!(model["gamepad"]["navi"]["xhb"]["enabled"], json!(false));
+    assert_eq!(model["gamepad"]["navi"]["xhb"]["double_tap_ms"], json!(310));
+    assert_eq!(model["gamepad"]["navi"]["xhb"]["overlay"], json!(false));
+    assert_eq!(
+        model["gamepad"]["navi"]["xhb"]["overlay_always"],
+        json!(true)
+    );
     assert!(
         default_changes(Template::Xbox, &model).is_empty(),
-        "resetting must land exactly on the defaults"
+        "resetting must land exactly on the default bindings"
     );
 }
 
@@ -567,13 +590,238 @@ fn migration_on_load_is_one_undo_step() {
 
 #[test]
 fn dropdown_hover_code_round_trips_through_egui_data() {
-    // The drawing still reads hover state through the page helpers.
+    // The drawing reads the previous frame, so rotation publishes the code
+    // one frame later and clears it when no callout is hovered.
     let ctx = egui::Context::default();
     assert_eq!(crate::bindings::hovered_code(&ctx), None);
     set_hover_code(&ctx, "BTN_SOUTH");
+    begin_hover_frame(&ctx);
     assert_eq!(hovered_code(&ctx).as_deref(), Some("BTN_SOUTH"));
+    begin_hover_frame(&ctx);
+    assert_eq!(hovered_code(&ctx), None);
     clear_hover_code(&ctx);
     assert_eq!(hovered_code(&ctx), None);
+}
+
+#[test]
+fn drop_retargets_the_dock_and_keeps_search() {
+    let mut state = PageState::default();
+    state.open_dock_code("BTN_SOUTH", Situation::Desktop);
+    state.search = "prev".into();
+    state.retarget_dock("BTN_EAST", &Situation::Desktop);
+    assert!(matches!(
+        state.dock_target(),
+        Some(DockTarget::Button { code, situation })
+            if code == "BTN_EAST" && *situation == Situation::Desktop
+    ));
+    assert_eq!(
+        state.search, "prev",
+        "a drop keeps the filtered action list"
+    );
+
+    state.open_dock_code("BTN_SOUTH", Situation::Set(XhbSet::Ll));
+    state.retarget_dock("BTN_DPAD_UP", &Situation::Set(XhbSet::R));
+    assert!(matches!(
+        state.dock_target(),
+        Some(DockTarget::Button { code, situation })
+            if code == "BTN_DPAD_UP" && *situation == Situation::Set(XhbSet::R)
+    ));
+}
+
+#[test]
+fn removal_choices_name_the_actual_fallback() {
+    assert_eq!(removal_label(&Situation::Desktop), "Nothing");
+    assert_eq!(removal_label(&Situation::Popup), "Nothing");
+    assert_eq!(removal_label(&Situation::Set(XhbSet::L)), "Use Hold / Base");
+    assert_eq!(
+        removal_label(&Situation::Hold("workspace".into())),
+        "Use Base"
+    );
+    assert_eq!(
+        default_removal_label(&Situation::Desktop),
+        "Default: nothing"
+    );
+    assert_eq!(
+        default_removal_label(&Situation::Set(XhbSet::L)),
+        "Default: Hold / Base"
+    );
+    assert_eq!(
+        default_removal_label(&Situation::Hold("workspace".into())),
+        "Default: Base"
+    );
+}
+
+#[test]
+fn set_and_hold_fallbacks_resolve_to_the_real_action() {
+    let model = default_model();
+    let set = Situation::Set(XhbSet::L);
+    assert_eq!(
+        fallback_text(&model, Template::Xbox, &set, "BTN_DPAD_UP"),
+        Some(("Previous window".to_string(), "Hold LB".to_string()))
+    );
+    assert_eq!(
+        fallback_text(&model, Template::Xbox, &set, "BTN_NORTH"),
+        Some(("Open popup".to_string(), "Base".to_string()))
+    );
+    assert_eq!(
+        fallback_text(
+            &model,
+            Template::Xbox,
+            &Situation::Hold("workspace".into()),
+            "BTN_SOUTH"
+        ),
+        Some(("Left click".to_string(), "Base".to_string()))
+    );
+}
+
+#[test]
+fn inspector_lists_set_overrides_beside_holds() {
+    let mut model = default_model();
+    model["gamepad"]["navi"]["xhb"]["ll"]["BTN_SOUTH"] = json!("key.q");
+    let parts = inspector_parts(&model, Template::Xbox, "BTN_SOUTH");
+    assert!(
+        parts.iter().any(|part| part == "Desktop: Left click"),
+        "{parts:?}"
+    );
+    assert!(
+        parts.iter().any(|part| part == "Popup open: Activate"),
+        "{parts:?}"
+    );
+    assert!(parts.iter().any(|part| part == "LL: Q"), "{parts:?}");
+    assert!(
+        parts
+            .iter()
+            .any(|part| part == "Hold LB: Left click (Desktop)"),
+        "{parts:?}"
+    );
+}
+
+#[test]
+fn compact_cross_labels_use_inherited_actions_once() {
+    let mut model = default_model();
+    model["gamepad"]["navi"]["bindings"]["BTN_DPAD_UP"] = json!("niri.focus-workspace-prev");
+    model["gamepad"]["navi"]["bindings"]["BTN_DPAD_DOWN"] =
+        json!("niri.move-window-workspace-next");
+    // Without a legacy Hold the set cells inherit Base.
+    model["gamepad"]["navi"]["layers"] = json!({});
+    let situation = Situation::Set(XhbSet::Ll);
+    let view = dpad_view(Template::Xbox, &model, &situation);
+    assert_eq!(view.cells[0].action, "Prev workspace");
+    assert_eq!(view.cells[3].action, "Window to next ws");
+    assert_eq!(
+        callout_view(Template::Xbox, &model, &situation, "BTN_DPAD_UP")
+            .raw
+            .as_deref(),
+        Some("niri.focus-workspace-prev")
+    );
+}
+
+#[test]
+fn stick_callouts_follow_pointer_and_scroll_settings() {
+    let mut model = default_model();
+    let desktop = Situation::Desktop;
+    assert_eq!(
+        stick_roles(&model, &desktop, true).main,
+        "Pointer",
+        "default left stick"
+    );
+    assert_eq!(
+        stick_roles(&model, &desktop, false).main,
+        "Scroll",
+        "default right stick"
+    );
+
+    model["gamepad"]["navi"]["pointer"]["stick"] = json!("right");
+    model["gamepad"]["navi"]["pointer"]["scroll_stick"] = json!("left");
+    assert_eq!(stick_roles(&model, &desktop, true).main, "Scroll");
+    assert_eq!(stick_roles(&model, &desktop, false).main, "Pointer");
+
+    model["gamepad"]["navi"]["pointer"]["enabled"] = json!(false);
+    assert_eq!(stick_roles(&model, &desktop, true).main, "Scroll");
+    assert_eq!(stick_roles(&model, &desktop, false).main, "—");
+    model["gamepad"]["navi"]["pointer"]["enabled"] = json!(true);
+
+    // Restore the default assignment for the popup check.
+    model["gamepad"]["navi"]["pointer"]["stick"] = json!("left");
+    model["gamepad"]["navi"]["pointer"]["scroll_stick"] = json!("right");
+    let popup = Situation::Popup;
+    let right = stick_roles(&model, &popup, false);
+    assert_eq!(right.main, "Scroll inactive");
+    assert_eq!(right.detail, "Inactive while popup is open");
+    assert!(right.tooltip.contains("popup"), "{}", right.tooltip);
+
+    model["gamepad"]["navi"]["pointer"]["scroll_source"] = json!("dpad");
+    assert_eq!(stick_roles(&model, &desktop, false).main, "—");
+
+    model["gamepad"]["navi"]["pointer"]["scroll_stick"] = json!("right");
+    model["gamepad"]["navi"]["pointer"]["source"] = json!("auto");
+    model["gamepad"]["navi"]["pointer"]["scroll_source"] = json!("auto");
+    model["gamepad"]["navi"]["pointer"]["stick"] = json!("left");
+    model["gamepad"]["navi"]["pointer"]["scroll_stick"] = json!("left");
+    assert_eq!(stick_roles(&model, &desktop, true).main, "Pointer + Scroll");
+}
+
+#[test]
+fn hover_ring_clears_when_pointer_leaves_a_callout() {
+    use egui::Event;
+    let Some(mut harness) = studio_harness([1440.0, 1020.0], EXAMPLE_CONFIG) else {
+        return;
+    };
+    open_bindings(&mut harness);
+    let rects = page_rects(&harness.ctx);
+    let callout = page_center(&rects, "BTN_TL");
+    harness
+        .input_mut()
+        .events
+        .push(Event::PointerMoved(callout));
+    harness.step();
+    harness.step();
+    assert_eq!(
+        hovered_code(&harness.ctx).as_deref(),
+        Some("BTN_TL"),
+        "the drawing sees the hover after one rotation"
+    );
+    harness
+        .input_mut()
+        .events
+        .push(Event::PointerMoved(egui::pos2(2.0, 2.0)));
+    harness.step();
+    harness.step();
+    assert_eq!(
+        hovered_code(&harness.ctx),
+        None,
+        "leaving the callout clears the ring instead of keeping it"
+    );
+}
+
+#[test]
+fn narrow_dock_stacks_the_keyboard_under_the_mouse() {
+    let Some(mut harness) = studio_harness([700.0, 1020.0], EXAMPLE_CONFIG) else {
+        return;
+    };
+    open_bindings(&mut harness);
+    harness
+        .state_mut()
+        .buttons
+        .open_dock_code("BTN_SOUTH", Situation::Desktop);
+    harness.step();
+    let rects = page_rects(&harness.ctx);
+    let mouse = rects
+        .picks
+        .iter()
+        .find(|(name, _)| name == "dock:pointer.left")
+        .map(|(_, rect)| *rect)
+        .expect("mouse M1 rect");
+    let key = rects
+        .picks
+        .iter()
+        .find(|(name, _)| name == "dock:key.q")
+        .map(|(_, rect)| *rect)
+        .expect("key Q rect");
+    assert!(
+        mouse.bottom() < key.top(),
+        "the keyboard sits below the mouse: {mouse:?} {key:?}"
+    );
 }
 
 #[test]
@@ -1006,6 +1254,10 @@ fn drag_and_drop_assigns_in_both_directions() {
             .as_str()
             .map(str::to_string)
     };
+    let dock_code = |harness: &Harness<StudioApp>| match harness.state().buttons.dock_target() {
+        Some(DockTarget::Button { code, .. }) => Some(code.clone()),
+        _ => None,
+    };
 
     harness
         .render()
@@ -1030,15 +1282,30 @@ fn drag_and_drop_assigns_in_both_directions() {
             .expect("save mid-drag render");
     });
     assert_eq!(binding(&harness, "BTN_TL2").as_deref(), Some("xmb.open"));
+    assert_eq!(
+        dock_code(&harness).as_deref(),
+        Some("BTN_TL2"),
+        "a callout drop moves the dock to the dropped-on button"
+    );
     // Mouse zone -> cross cell.
     drag(&mut harness, mouse_left, y_cell);
     assert_eq!(
         binding(&harness, "BTN_NORTH").as_deref(),
         Some("pointer.left")
     );
+    assert_eq!(
+        dock_code(&harness).as_deref(),
+        Some("BTN_NORTH"),
+        "a cross drop moves the dock"
+    );
     // Key cap -> pad hotspot (A button on the drawing).
     drag(&mut harness, key_q, hotspot("BTN_SOUTH"));
     assert_eq!(binding(&harness, "BTN_SOUTH").as_deref(), Some("key.q"));
+    assert_eq!(
+        dock_code(&harness).as_deref(),
+        Some("BTN_SOUTH"),
+        "a pad drop moves the dock"
+    );
     harness
         .render()
         .expect("render")
@@ -1047,18 +1314,26 @@ fn drag_and_drop_assigns_in_both_directions() {
             "/../../target/dnd-actions-onto-buttons.png"
         ))
         .expect("save render");
-    // Callout button -> key cap.
+    // Callout button -> key cap. A button dropped on a picker item assigns
+    // there, and the dock follows it instead of staying on the old button.
     drag(&mut harness, lb, key_w);
     assert_eq!(binding(&harness, "BTN_TL").as_deref(), Some("key.w"));
+    assert_eq!(
+        dock_code(&harness).as_deref(),
+        Some("BTN_TL"),
+        "an AssignTo drop moves the dock"
+    );
     // Cross-cell button -> desktop chip.
     drag(&mut harness, b_cell, prev_ws_chip);
     assert_eq!(
         binding(&harness, "BTN_EAST").as_deref(),
         Some("niri.focus-workspace-prev")
     );
+    assert_eq!(dock_code(&harness).as_deref(), Some("BTN_EAST"));
     // Pad hotspot button (Guide) -> key cap.
     drag(&mut harness, hotspot("BTN_MODE"), key_e);
     assert_eq!(binding(&harness, "BTN_MODE").as_deref(), Some("key.e"));
+    assert_eq!(dock_code(&harness).as_deref(), Some("BTN_MODE"));
     harness
         .render()
         .expect("render")
@@ -1153,8 +1428,13 @@ fn set_picker_fallback_reset_and_validation_use_daemon_contract() {
             "{errors:?}"
         );
     }
+    // Reset keeps the shoulder-set settings, so repair the invalid value first
+    // and prove it survives along with a cleared set map.
+    model["gamepad"]["navi"]["xhb"]["double_tap_ms"] = json!(310);
+    model["gamepad"]["navi"]["xhb"]["ll"] = json!({"BTN_SOUTH": "key.q"});
     reset_bindings_model(&mut model);
-    assert_eq!(model["gamepad"]["navi"]["xhb"]["double_tap_ms"], json!(280));
+    assert_eq!(model["gamepad"]["navi"]["xhb"]["double_tap_ms"], json!(310));
+    assert_eq!(model["gamepad"]["navi"]["xhb"]["ll"], json!({}));
     assert!(crate::validation::field_errors(&model).is_empty());
 }
 
@@ -1203,6 +1483,46 @@ fn drag_and_drop_assigns_in_set_view() {
     assert_eq!(harness.state().model["gamepad"]["navi"]["xhb"]["ll"], ll);
     assert_eq!(harness.state().model["gamepad"]["navi"]["bindings"], before);
     assert_eq!(harness.state().buttons.situation, Situation::Set(XhbSet::R));
+    assert!(matches!(
+        harness.state().buttons.dock_target(),
+        Some(DockTarget::Button { code, situation })
+            if code == "BTN_NORTH" && *situation == Situation::Set(XhbSet::R)
+    ));
+    // A grid-to-grid drop copies the RESOLVED action, including an inherited
+    // Base binding. The dock follows the destination set.
+    harness.state_mut().buttons.situation = Situation::Set(XhbSet::Ll);
+    harness.step();
+    let rects = page_rects(&harness.ctx);
+    let inherited_source = page_center(&rects, "xhb:ll:BTN_DPAD_UP");
+    let inherited_target = page_center(&rects, "xhb:r:BTN_DPAD_UP");
+    assert!(
+        current_action(
+            &harness.state().model,
+            &Situation::Set(XhbSet::Ll),
+            "BTN_DPAD_UP"
+        )
+        .is_none(),
+        "the source slot is inherited, not explicit"
+    );
+    let expected = resolved_set_action(&harness.state().model, XhbSet::Ll, "BTN_DPAD_UP")
+        .expect("the inherited slot resolves to an action");
+    drag(&mut harness, inherited_source, inherited_target);
+    assert_eq!(
+        current_action(
+            &harness.state().model,
+            &Situation::Set(XhbSet::R),
+            "BTN_DPAD_UP"
+        )
+        .as_deref(),
+        Some(expected.as_str()),
+        "the resolved inherited action is copied, not skipped"
+    );
+    assert_eq!(harness.state().model["gamepad"]["navi"]["bindings"], before);
+    assert!(matches!(
+        harness.state().buttons.dock_target(),
+        Some(DockTarget::Button { code, situation })
+            if code == "BTN_DPAD_UP" && *situation == Situation::Set(XhbSet::R)
+    ));
 
     // Starting a grid drag keeps filtered action targets stable.
     harness.state_mut().buttons.search = "key.w".into();
