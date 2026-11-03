@@ -454,6 +454,65 @@ fn return_after_action_falls_back_from_double_and_clears_latches() {
 }
 
 #[test]
+fn return_after_action_waits_for_a_deferred_tap_and_keeps_a_consumed_hold() {
+    for mode in [XhbActivation::Toggle, XhbActivation::Mixed] {
+        for used in [false, true] {
+            let mut config = configured();
+            config.navi.xhb.activation = mode;
+            config.navi.xhb.return_after_action = true;
+            config.navi.xhb.l.insert("BTN_START".into(), "key.z".into());
+            config.navi.layers.insert(
+                "custom".into(),
+                crate::config::GamepadLayerConfig {
+                    hold: vec!["BTN_START".into()],
+                    bindings: [("BTN_WEST".into(), "key.w".into())].into(),
+                    ..Default::default()
+                },
+            );
+            let mut tracker = navi_tracker_from(config);
+            tracker.update(&key(KeyCode::BTN_TL, 1));
+            tracker.update(&key(KeyCode::BTN_TL, 0));
+            assert!(tracker.update(&key(KeyCode::BTN_START, 1)).is_empty());
+            assert_eq!(
+                tracker.xhb.active(),
+                Some(XhbSet::L),
+                "{mode:?}: no action has run yet"
+            );
+            if used {
+                assert_eq!(
+                    tracker.update(&key(KeyCode::BTN_WEST, 1)),
+                    keyboard(KeyCode::KEY_W, true)
+                );
+                tracker.update(&key(KeyCode::BTN_WEST, 0));
+            }
+            let released = tracker.update(&key(KeyCode::BTN_START, 0));
+            if used {
+                assert!(released.is_empty(), "used Hold must not tap");
+                assert_eq!(
+                    tracker.xhb.active(),
+                    Some(XhbSet::L),
+                    "consumed tap must not clear the latch"
+                );
+            } else {
+                assert_eq!(
+                    released,
+                    [
+                        keyboard(KeyCode::KEY_Z, true),
+                        keyboard(KeyCode::KEY_Z, false)
+                    ]
+                    .concat()
+                );
+                assert_eq!(
+                    tracker.xhb.active(),
+                    None,
+                    "the completed set tap clears the latch"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn learning_active_slots_match_dispatch_with_sets_holds_pedals_and_reset() {
     use niri_xmb::xhb_grid::CODES;
     for events in [

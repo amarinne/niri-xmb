@@ -6,7 +6,7 @@ use super::xhb::{MODIFIERS, XhbState};
 use crate::config::{
     GamepadConfig, GamepadHoldInput, GamepadMode, GamepadNaviConfig, GamepadPointerAccelConfig,
     GamepadPointerStick, GamepadTriggerPoint, NaviAction, PedalInput, PointerButton, PointerSource,
-    SpeedSocd, XhbActivation, decel_factor, gamepad_button_code, gamepad_hold_input,
+    SpeedSocd, XhbActivation, XhbSet, decel_factor, gamepad_button_code, gamepad_hold_input,
     parse_navi_action, pedal_input,
 };
 use anyhow::Result;
@@ -124,6 +124,14 @@ pub(super) struct NaviRuntime {
 }
 
 impl NaviRuntime {
+    pub(super) fn has_input(&self) -> bool {
+        self.pointer.enabled
+            || self.pointer.scroll_enabled
+            || !self.bindings.is_empty()
+            || !self.layers.is_empty()
+            || (self.xhb_enabled && self.sets.iter().any(|set| !set.is_empty()))
+    }
+
     pub(super) fn from_config(config: &GamepadConfig) -> Result<Self> {
         let navi: &GamepadNaviConfig = &config.navi;
         let pointer = &navi.pointer;
@@ -307,6 +315,8 @@ pub(super) struct NaviTracker {
     deferred_buttons: HashSet<u16>,
     /// Own action of each deferred button, taken from the Desktop table.
     pending: HashMap<u16, NaviAction>,
+    /// Set that supplied an action waiting for an unused release.
+    pending_sets: HashMap<u16, XhbSet>,
     /// Deferred buttons whose hold or combo ran while they were held.
     used: HashSet<u16>,
     /// Buttons of the open combo currently held.
@@ -357,6 +367,7 @@ impl NaviTracker {
             pressed: HashSet::new(),
             deferred_buttons,
             pending: HashMap::new(),
+            pending_sets: HashMap::new(),
             used: HashSet::new(),
             combo_down: HashSet::new(),
             combo_fired: false,
@@ -388,6 +399,7 @@ impl NaviTracker {
         self.held_actions.clear();
         self.pressed.clear();
         self.pending.clear();
+        self.pending_sets.clear();
         self.used.clear();
         self.combo_down.clear();
         self.combo_fired = false;
@@ -542,8 +554,12 @@ impl NaviTracker {
             });
         }
         let pending = self.pending.remove(&code);
+        let set = self.pending_sets.remove(&code);
         let used = self.used.remove(&code);
         if !used && let Some(action) = pending {
+            if set.is_some() && set == self.xhb.active() {
+                self.xhb.note_set_action();
+            }
             events.extend(self.tap_events(action));
         }
         events
@@ -613,7 +629,8 @@ impl NaviTracker {
                     self.set_action(code)
                 };
                 if own.is_some() && self.navi.xhb_return_after_action {
-                    self.xhb.note_set_action();
+                    self.pending_sets
+                        .insert(code, self.xhb.active().expect("set action"));
                 }
                 if let Some(action) = own.or_else(|| self.navi.bindings.get(&code).copied()) {
                     self.pending.insert(code, action);
@@ -753,12 +770,24 @@ impl NaviTracker {
     /// One-step credit for a digital scroll press. A stick-source scroll
     /// consumer ignores digital input entirely, including this tap.
     fn digital_scroll_event(&self, vertical: i8, horizontal: i8) -> Option<GamepadEvent> {
-        if self.navi.pointer.scroll_source == PointerSource::Stick {
+        if !self.navi.pointer.scroll_enabled
+            || self.navi.pointer.scroll_source == PointerSource::Stick
+        {
             return None;
         }
         Some(GamepadEvent::PointerScroll {
-            steps: f32::from(vertical),
-            horizontal: f32::from(horizontal),
+            steps: f32::from(vertical)
+                * if self.navi.pointer.scroll_invert_y {
+                    -1.0
+                } else {
+                    1.0
+                },
+            horizontal: f32::from(horizontal)
+                * if self.navi.pointer.scroll_invert_x {
+                    -1.0
+                } else {
+                    1.0
+                },
         })
     }
 
@@ -885,7 +914,7 @@ impl NaviTracker {
             return Vec::new();
         }
         self.last_tick = now;
-        if !self.navi.pointer.enabled {
+        if !self.navi.pointer.enabled && !self.navi.pointer.scroll_enabled {
             return Vec::new();
         }
 
@@ -960,7 +989,7 @@ impl NaviTracker {
             y * self.navi.pointer.speed * pointer_multiplier * dt,
             self.navi.pointer.max_step,
         );
-        if dx.abs() > 0.01 || dy.abs() > 0.01 {
+        if self.navi.pointer.enabled && (dx.abs() > 0.01 || dy.abs() > 0.01) {
             events.push(GamepadEvent::PointerMotion { dx, dy });
         }
 
@@ -2014,3 +2043,7 @@ mod tests {
 #[cfg(test)]
 #[path = "navi_xhb_tests.rs"]
 mod xhb_tests;
+
+#[cfg(test)]
+#[path = "navi_audit_tests.rs"]
+mod audit_tests;

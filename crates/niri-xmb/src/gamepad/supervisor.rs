@@ -453,9 +453,7 @@ fn start_reader(
     record_controller(path, &device, preset);
     let bindings = binding_map_for(config)
         .with_context(|| format!("gamepad bindings for {}", path.display()))?;
-    let navi_has_input =
-        navi.pointer.enabled || !navi.bindings.is_empty() || !navi.layers.is_empty();
-    if !has_gamepad_input(&bindings, combo_codes) && !navi_has_input {
+    if !has_gamepad_input(&bindings, combo_codes) && !navi.has_input() {
         tracing::warn!(
             path = %path.display(),
             preset = ?preset,

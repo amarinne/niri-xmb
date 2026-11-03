@@ -21,6 +21,10 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
 
+#[cfg(test)]
+#[path = "widgets_audit_tests.rs"]
+mod audit_tests;
+
 /// Stable ids for the collapsible sections. Keys are persisted in
 /// `$XDG_STATE_HOME/niri-xmb/config-studio.json`, so they must not change
 /// when a card is renamed or moved.
@@ -802,6 +806,7 @@ pub(super) fn numeric_slider<T: NumericValue>(
             .add_sized(
                 [width, 20.0],
                 egui::Slider::new(&mut slider_value, typical)
+                    .clamping(egui::SliderClamping::Edits)
                     .step_by(spec.step)
                     .show_value(false),
             )
@@ -825,7 +830,9 @@ pub(super) fn numeric_slider<T: NumericValue>(
         );
         static_unit_label(ui, spec.unit);
     });
-    *value = spec.to_stored(snap_to_step(T::from_f64(shown), spec).to_f64());
+    if shown != before.to_f64() * spec.unit.scale() {
+        *value = spec.to_stored(snap_to_step(T::from_f64(shown), spec).to_f64());
+    }
     *value != before
 }
 
