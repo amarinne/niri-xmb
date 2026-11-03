@@ -16,7 +16,7 @@ fn activation_help_fallback(activation: &str) -> &'static str {
             "Tap L1 or R1 to latch a set. Tap the latched shoulder again to return to Base."
         }
         "mixed" => {
-            "Hold L1 or R1, or tap to latch a set. Tap the latched shoulder again to return to Base. Double-tap and hold for LL or RR. Hold both in order for L>R or R<L."
+            "Hold L1 or R1, or tap to latch a set. Tap the latched shoulder again to return to Base. Hold both in order for L>R or R<L."
         }
         _ => "Hold L1 or R1. Double-tap and hold for LL or RR. Hold both in order for L>R or R<L.",
     }
@@ -36,18 +36,20 @@ impl StudioApp {
                 self.bool_field(ui, "gamepad.navi.xhb.overlay_always", "Always in Desktop");
                 let activation = self.activation_field(ui);
                 self.return_after_action_field(ui);
-                self.numeric_field(
-                    ui,
-                    "gamepad.navi.xhb.double_tap_ms",
-                    "Double-tap window",
-                    NumericSpec::new(
-                        XHB_DOUBLE_TAP_MIN_MS,
-                        XHB_DOUBLE_TAP_MAX_MS,
-                        180.0..=380.0,
-                        1.0,
-                        Unit::Ms,
-                    ),
-                );
+                ui.add_enabled_ui(activation != "toggle", |ui| {
+                    self.numeric_field(
+                        ui,
+                        "gamepad.navi.xhb.double_tap_ms",
+                        "Tap window",
+                        NumericSpec::new(
+                            XHB_DOUBLE_TAP_MIN_MS,
+                            XHB_DOUBLE_TAP_MAX_MS,
+                            180.0..=380.0,
+                            1.0,
+                            Unit::Ms,
+                        ),
+                    );
+                });
                 ui.label(
                     RichText::new(i18n::label_for_key(
                         activation_help_key(&activation),
@@ -64,7 +66,7 @@ impl StudioApp {
                     .size(10.0)
                     .color(TEXT_DIM),
                 );
-                if activation == "toggle" {
+                if activation != "hold" {
                     ui.label(
                         RichText::new(i18n::label_for_key(
                             "ui.xhb.hold_only_note",
@@ -123,7 +125,7 @@ impl StudioApp {
         let mut value = get_path(&self.model, path)
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        let label = i18n::label_for_key(path, "Return to Base after a set action");
+        let label = i18n::label_for_key(path, "Return after a set action");
         let changed = ui
             .horizontal(|ui| {
                 ui.add_space(crate::widgets::stable_label_width(ui));
@@ -255,7 +257,7 @@ mod tests {
 
         assert!(activation_help_fallback("hold").contains("Double-tap"));
         assert!(!activation_help_fallback("toggle").contains("Double-tap"));
-        assert!(activation_help_fallback("mixed").contains("Double-tap"));
+        assert!(!activation_help_fallback("mixed").contains("Double-tap"));
         assert!(activation_help_fallback("toggle").contains("latch"));
     }
 }

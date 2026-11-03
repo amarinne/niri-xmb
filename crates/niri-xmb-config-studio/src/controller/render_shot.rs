@@ -23,6 +23,7 @@
 //! `SHOT_DOCK` (button code to open in the dock), `SHOT_COMBO` (open | toggle),
 //! `SHOT_DOCK_DESKTOP` (scroll an open dock to Desktop / Niri),
 //! `SHOT_XHB_SETTINGS` (expand shoulder settings), `SHOT_XHB_MS` (window text),
+//! `SHOT_XHB_ACTIVATION` (hold | toggle | mixed),
 //! `SHOT_NIRI_XMB` (daemon binary that loads the config; default: the
 //! installed one, which may predate the validator under test).
 //! Set `SHOT_HOVER=workspace` to seed a deterministic snapshot and render a
@@ -305,6 +306,11 @@ fn render_studio_png() {
             harness.state().ui_epoch,
         ));
         harness.ctx.data_mut(|data| data.insert_temp(id, synced));
+    }
+    if let Ok(activation) = std::env::var("SHOT_XHB_ACTIVATION") {
+        assert!(["hold", "toggle", "mixed"].contains(&activation.as_str()));
+        harness.state_mut().model["gamepad"]["navi"]["xhb"]["activation"] =
+            serde_json::json!(activation);
     }
     if let Ok(ms) = std::env::var("SHOT_XHB_MS") {
         harness.state_mut().model["gamepad"]["navi"]["xhb"]["double_tap_ms"] =
