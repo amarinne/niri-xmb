@@ -21,6 +21,33 @@ pub(crate) struct MapBody {
     pub(crate) dropped: Option<(String, String)>,
 }
 
+/// The controller page is stacked when it is not wide enough for the fixed
+/// side-by-side stage. In the wide layout the stage column takes at most
+/// 580pt of the central area, while the stacked page loses only its margins,
+/// so a card that fills nearly the whole central width is the stacked one.
+/// Keep in sync with the breakpoint in `StudioApp::controller_section`.
+pub(super) fn stacked_controller_page(ui: &Ui) -> bool {
+    let central = ui.ctx().available_rect().width();
+    stacked_from_widths(central, ui.available_width())
+}
+
+fn stacked_from_widths(central: f32, card: f32) -> bool {
+    central > 0.0 && card > central - 300.0
+}
+
+/// A painted drop target cannot use `Response::hovered`: it is false while
+/// another widget is dragged. Test the payload and the pointer position like
+/// the callout and grid slots do. Only hotspots with a button code accept a
+/// drop.
+fn drop_highlight(ui: &Ui, rect: Rect, accepts: bool) -> bool {
+    accepts
+        && egui::DragAndDrop::payload::<DragAction>(ui.ctx()).is_some()
+        && ui
+            .ctx()
+            .pointer_interact_pos()
+            .is_some_and(|pos| rect.contains(pos))
+}
+
 fn diagnostics_label(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).size(10.0).strong().color(TEXT_MUTED));
     ui.add_space(4.0);
@@ -179,7 +206,12 @@ impl StudioApp {
             .then(|| crate::bindings::hovered_code(ui.ctx()))
             .flatten();
         let width = ui.available_width().min(560.0);
-        let height = (width * 0.72).clamp(220.0, 340.0);
+        let mut height = (width * 0.72).clamp(220.0, 340.0);
+        if stacked_controller_page(ui) {
+            // The stacked page shows the editable Analog cards below this
+            // card; keep the drawing from filling the first screen.
+            height = height.min(240.0);
+        }
         let (box_rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
         if let Some(backdrop) = template.backdrop() {
             ui.painter().rect_filled(box_rect, 10.0, backdrop);
@@ -246,27 +278,35 @@ impl StudioApp {
             }
             let is_pressed = self.hotspot_pressed(hotspot, live);
             let hovered = response.hovered() || hover_code.as_deref() == hotspot.code;
-            let (shape_fill, shape_stroke) = match (is_pressed, selected, hovered) {
-                (true, true, _) => (
-                    Color32::from_rgba_unmultiplied(116, 162, 255, 120),
-                    Stroke::new(2.5_f32, Color32::WHITE),
-                ),
-                (true, false, _) => (
-                    Color32::from_rgba_unmultiplied(116, 162, 255, 90),
-                    Stroke::new(2.0_f32, Color32::WHITE),
-                ),
-                (false, true, _) => (
-                    Color32::from_rgba_unmultiplied(116, 162, 255, 45),
+            let drop_hover = drop_highlight(ui, interact_rect, hotspot.code.is_some());
+            let (shape_fill, shape_stroke) = if drop_hover {
+                (
+                    Color32::from_rgba_unmultiplied(116, 162, 255, 60),
                     Stroke::new(2.0_f32, ACCENT),
-                ),
-                (false, false, true) => (
-                    Color32::from_rgba_unmultiplied(116, 162, 255, 25),
-                    Stroke::new(1.5_f32, Color32::from_rgb(220, 230, 245)),
-                ),
-                (false, false, false) => (
-                    Color32::TRANSPARENT,
-                    Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(116, 162, 255, 110)),
-                ),
+                )
+            } else {
+                match (is_pressed, selected, hovered) {
+                    (true, true, _) => (
+                        Color32::from_rgba_unmultiplied(116, 162, 255, 120),
+                        Stroke::new(2.5_f32, Color32::WHITE),
+                    ),
+                    (true, false, _) => (
+                        Color32::from_rgba_unmultiplied(116, 162, 255, 90),
+                        Stroke::new(2.0_f32, Color32::WHITE),
+                    ),
+                    (false, true, _) => (
+                        Color32::from_rgba_unmultiplied(116, 162, 255, 45),
+                        Stroke::new(2.0_f32, ACCENT),
+                    ),
+                    (false, false, true) => (
+                        Color32::from_rgba_unmultiplied(116, 162, 255, 25),
+                        Stroke::new(1.5_f32, Color32::from_rgb(220, 230, 245)),
+                    ),
+                    (false, false, false) => (
+                        Color32::TRANSPARENT,
+                        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(116, 162, 255, 110)),
+                    ),
+                }
             };
 
             match hotspot.shape {
@@ -408,7 +448,9 @@ impl StudioApp {
                     if let Some(pts) = Self::dpad_polygon(template, rect, hotspot.shape) {
                         let scale = rect.width() / 441.0;
                         let art = DpadVectorArtwork::global();
-                        let fill = if is_pressed {
+                        let fill = if drop_hover {
+                            Color32::from_rgba_unmultiplied(116, 162, 255, 60)
+                        } else if is_pressed {
                             Color32::from_rgba_unmultiplied(116, 162, 255, 72)
                         } else if selected {
                             Color32::from_rgba_unmultiplied(116, 162, 255, 30)
@@ -417,7 +459,9 @@ impl StudioApp {
                         } else {
                             art.fill_color
                         };
-                        let shape_stroke = if is_pressed {
+                        let shape_stroke = if drop_hover {
+                            Stroke::new(2.0_f32, ACCENT)
+                        } else if is_pressed {
                             Stroke::new((1.8 * scale).max(1.5), Color32::WHITE)
                         } else if selected {
                             Stroke::new((2.0 * scale).max(1.5), ACCENT)
@@ -433,7 +477,9 @@ impl StudioApp {
             }
 
             if let Some(arrow_pts) = Self::dpad_arrow(template, rect, hotspot.shape) {
-                let arrow_color = if is_pressed {
+                let arrow_color = if drop_hover {
+                    ACCENT
+                } else if is_pressed {
                     Color32::WHITE
                 } else if selected {
                     ACCENT
@@ -451,7 +497,7 @@ impl StudioApp {
                 let well_radius = rect.height() * (37.5 / 403.0);
                 let pos = Pos2::new(center.x, center.y + well_radius + 4.0);
                 let stick_font = FontId::monospace((rect.width() * 0.022).clamp(9.0, 11.5));
-                let text_color = if selected {
+                let text_color = if selected || drop_hover {
                     Color32::WHITE
                 } else {
                     Color32::from_rgb(193, 215, 238)
@@ -464,12 +510,14 @@ impl StudioApp {
                 let text_pos = Pos2::new(center.x - galley.size().x * 0.5, pos.y);
                 let pill_rect =
                     Rect::from_min_size(text_pos, galley.size()).expand2(Vec2::new(4.0, 2.0));
-                let pill_fill = if selected {
+                let pill_fill = if selected || drop_hover {
                     Color32::from_rgba_unmultiplied(28, 38, 54, 230)
                 } else {
                     Color32::from_rgba_unmultiplied(16, 20, 26, 220)
                 };
-                let pill_stroke = if selected {
+                let pill_stroke = if drop_hover {
+                    Stroke::new(2.0_f32, ACCENT)
+                } else if selected {
                     Stroke::new(1.5_f32, ACCENT)
                 } else if hovered {
                     Stroke::new(1.0_f32, Color32::from_rgb(220, 230, 245))
@@ -669,5 +717,53 @@ impl StudioApp {
             "gamepad.mode.reset_on_disconnect",
             "Reset on disconnect",
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DragAction, drop_highlight, stacked_from_widths};
+    use eframe::egui::{self, Rect, Vec2};
+
+    #[test]
+    fn stacked_page_matches_the_full_width_card() {
+        // 900pt window: the stacked page leaves only the margins to the card.
+        assert!(stacked_from_widths(700.0, 650.0));
+        // 1440pt window: the wide layout gives the stage column at most 580pt.
+        assert!(!stacked_from_widths(1250.0, 560.0));
+        // Even on an ultrawide window the stage column stays a fraction of the
+        // central area, while a stacked card still fills it.
+        assert!(!stacked_from_widths(2500.0, 560.0));
+        assert!(stacked_from_widths(2500.0, 2450.0));
+    }
+
+    #[test]
+    fn drag_highlight_follows_the_pointer_and_the_payload() {
+        let ctx = egui::Context::default();
+        let mut input = egui::RawInput::default();
+        input
+            .events
+            .push(egui::Event::PointerMoved(egui::Pos2::new(10.0, 10.0)));
+        let mut with_payload = false;
+        let mut outside = true;
+        let mut no_code = true;
+        let mut without_payload = true;
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let hotspot = Rect::from_min_size(egui::Pos2::ZERO, Vec2::splat(20.0));
+                let elsewhere =
+                    Rect::from_min_size(egui::Pos2::new(100.0, 100.0), Vec2::splat(20.0));
+                egui::DragAndDrop::set_payload(ctx, DragAction("pointer.left".into()));
+                with_payload = drop_highlight(ui, hotspot, true);
+                outside = drop_highlight(ui, elsewhere, true);
+                no_code = drop_highlight(ui, hotspot, false);
+                egui::DragAndDrop::clear_payload(ctx);
+                without_payload = drop_highlight(ui, hotspot, true);
+            });
+        });
+        assert!(with_payload, "a payload over the hotspot must highlight");
+        assert!(!outside, "the pointer is outside the hotspot");
+        assert!(!no_code, "a hotspot without a button code accepts no drop");
+        assert!(!without_payload, "no dragged action, no highlight");
     }
 }
