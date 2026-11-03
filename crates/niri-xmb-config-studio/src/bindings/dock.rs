@@ -61,7 +61,6 @@ enum IconBase {
 /// Axis of the pair's large rectangle from the small one. Owner
 /// direction: workspaces move vertically; windows, columns and outputs
 /// lie left/right. Monitor focus is sequential, not directional.
-#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PairAxis {
     Vertical,
@@ -93,7 +92,8 @@ impl DesktopIcon {
     }
 
     /// Axis the pair is painted on. `None` for the single-frame icons.
-    #[cfg(test)]
+    /// `paint_desktop_icon` derives its stacked flag from this, so the
+    /// axis test below covers the runtime layout.
     fn axis(self) -> Option<PairAxis> {
         match self.base {
             IconBase::WorkspacePrev | IconBase::WorkspaceNext => Some(PairAxis::Vertical),
@@ -364,22 +364,29 @@ fn paint_overview(painter: &egui::Painter, area: Rect, stroke: Stroke) {
 fn paint_desktop_icon(painter: &egui::Painter, rect: Rect, icon: DesktopIcon, color: Color32) {
     let stroke = Stroke::new(1.0_f32, color);
     let area = rect.shrink(1.0);
+    let stacked = icon.axis() == Some(PairAxis::Vertical);
     let mut big = Rect::NOTHING;
     match icon.base {
         IconBase::WorkspacePrev | IconBase::WorkspaceNext => {
-            big = paint_focus_pair(painter, area, icon.big_dir().unwrap(), true, stroke);
+            big = paint_focus_pair(painter, area, icon.big_dir().unwrap(), stacked, stroke);
         }
         IconBase::WindowPrev | IconBase::WindowNext => {
-            // A column of windows: the stacked pair stays narrower than a
+            // The side-by-side window pair stays narrower than a
             // workspace pair.
             let column = Rect::from_min_max(
                 Pos2::new(area.left() + 4.0, area.top()),
                 Pos2::new(area.right() - 4.0, area.bottom()),
             );
-            big = paint_focus_pair(painter, column, icon.big_dir().unwrap(), true, stroke);
+            big = paint_focus_pair(
+                painter,
+                column,
+                icon.big_dir().unwrap(),
+                stacked,
+                stroke,
+            );
         }
         IconBase::ColumnPrev | IconBase::ColumnNext => {
-            big = paint_focus_pair(painter, area, icon.big_dir().unwrap(), false, stroke);
+            big = paint_focus_pair(painter, area, icon.big_dir().unwrap(), stacked, stroke);
         }
         IconBase::MonitorPrev | IconBase::MonitorNext => {
             big = paint_monitor_pair(painter, area, icon.big_dir().unwrap(), stroke);
