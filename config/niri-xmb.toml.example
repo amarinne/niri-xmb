@@ -267,7 +267,9 @@ BTN_DPAD_RIGHT = "key.right"
 # existing Hold layers, then Base; only put overrides in these tables.
 [gamepad.navi.xhb]
 enabled = true
+activation = "hold" # hold, toggle, or mixed.
 double_tap_ms = 280 # Valid range: 150-500 ms after an unused release.
+return_after_action = false # Return to Base after a set action: LL/RR -> L/R, or clear a latch.
 overlay = true # Passive binding guide; the held side is enlarged.
 overlay_always = false # Keep both sides visible between holds in Desktop mode.
 [gamepad.navi.xhb.l]

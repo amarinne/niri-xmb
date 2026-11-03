@@ -1,5 +1,5 @@
 use super::*;
-use crate::config::{NaviNiriAction, XhbSet};
+use crate::config::{NaviNiriAction, XhbActivation, XhbSet};
 use crate::gamepad::test_support::{abs, key, navi_tracker_from};
 use evdev::KeyCode;
 
@@ -283,6 +283,173 @@ fn device_timestamps_keep_queued_gaps_and_ties_deterministic() {
         assert_eq!(tracker.xhb.active(), Some(expected));
         tracker.update_at(&key(KeyCode::BTN_TR, 1), Duration::from_millis(1010 + gap));
         assert_eq!(tracker.xhb.active(), Some(XhbSet::LThenR));
+    }
+}
+
+#[test]
+fn toggle_latches_switches_and_unlatches_without_changing_base_taps() {
+    let mut config = configured();
+    config.navi.xhb.activation = XhbActivation::Toggle;
+    let mut tracker = navi_tracker_from(config);
+    let at = |ms| Duration::from_millis(ms);
+    tracker.update_at(&key(KeyCode::BTN_TL, 1), at(1000));
+    tracker.update_at(&key(KeyCode::BTN_TL, 0), at(1010));
+    assert_eq!(tracker.xhb.active(), Some(XhbSet::L));
+    assert_eq!(tracker.learning_state().active, Some(XhbSet::L));
+    assert_eq!(
+        tracker.update_at(&key(KeyCode::BTN_SOUTH, 1), at(1020)),
+        keyboard(KeyCode::KEY_A, true)
+    );
+    tracker.update_at(&key(KeyCode::BTN_SOUTH, 0), at(1030));
+    // Actions do not clear a latch by default.
+    assert_eq!(tracker.xhb.active(), Some(XhbSet::L));
+
+    tracker.update_at(&key(KeyCode::BTN_TR, 1), at(1040));
+    assert_eq!(tracker.xhb.active(), Some(XhbSet::R));
+    tracker.update_at(&key(KeyCode::BTN_TR, 0), at(1050));
+    assert_eq!(tracker.xhb.active(), Some(XhbSet::R));
+    assert_eq!(
+        tracker.update_at(&key(KeyCode::BTN_SOUTH, 1), at(1060)),
+        keyboard(KeyCode::KEY_B, true)
+    );
+    tracker.update_at(&key(KeyCode::BTN_SOUTH, 0), at(1065));
+
+    tracker.update_at(&key(KeyCode::BTN_TR, 1), at(1070));
+    tracker.update_at(&key(KeyCode::BTN_TR, 0), at(1080));
+    assert_eq!(tracker.xhb.active(), None);
+    assert_eq!(tracker.learning_state().active, None);
+    assert_eq!(
+        tracker.update_at(&key(KeyCode::BTN_SOUTH, 1), at(1090)),
+        vec![GamepadEvent::PointerButton {
+            button: KeyCode::BTN_LEFT.0,
+            pressed: true
+        }]
+    );
+}
+
+#[test]
+fn toggle_chord_press_does_not_latch() {
+    let mut config = configured();
+    config.navi.xhb.activation = XhbActivation::Toggle;
+    let mut tracker = navi_tracker_from(config);
+    tracker.update_at(&key(KeyCode::BTN_TL, 1), Duration::from_millis(1000));
+    tracker.update_at(&key(KeyCode::BTN_SOUTH, 1), Duration::from_millis(1005));
+    tracker.update_at(&key(KeyCode::BTN_SOUTH, 0), Duration::from_millis(1008));
+    tracker.update_at(&key(KeyCode::BTN_TL, 0), Duration::from_millis(1010));
+    assert_eq!(tracker.xhb.active(), None);
+}
+
+#[test]
+fn mixed_short_tap_latches_but_long_press_does_not() {
+    let mut config = configured();
+    config.navi.xhb.activation = XhbActivation::Mixed;
+    let mut tracker = navi_tracker_from(config);
+    let at = |ms| Duration::from_millis(ms);
+    tracker.update_at(&key(KeyCode::BTN_TL, 1), at(1000));
+    tracker.update_at(&key(KeyCode::BTN_TL, 0), at(1400));
+    assert_eq!(tracker.xhb.active(), None, "long press does not latch");
+
+    tracker.update_at(&key(KeyCode::BTN_TL, 1), at(1500));
+    tracker.update_at(&key(KeyCode::BTN_TL, 0), at(1510));
+    assert_eq!(tracker.xhb.active(), Some(XhbSet::L));
+    assert_eq!(tracker.learning_state().active, Some(XhbSet::L));
+    tracker.update_at(&key(KeyCode::BTN_TL, 1), at(1520));
+    tracker.update_at(&key(KeyCode::BTN_TL, 0), at(1530));
+    assert_eq!(tracker.xhb.active(), None);
+}
+
+#[test]
+fn mixed_has_no_double_set_but_keeps_ordered_pairs() {
+    let mut config = configured();
+    config.navi.xhb.activation = XhbActivation::Mixed;
+    let mut tracker = navi_tracker_from(config);
+    let at = |ms| Duration::from_millis(ms);
+    tracker.update_at(&key(KeyCode::BTN_TL, 1), at(1000));
+    tracker.update_at(&key(KeyCode::BTN_TL, 0), at(1010));
+    tracker.update_at(&key(KeyCode::BTN_TL, 1), at(1020));
+    assert_eq!(tracker.xhb.active(), Some(XhbSet::L), "no LL in mixed");
+    tracker.update_at(&key(KeyCode::BTN_TR, 1), at(1030));
+    assert_eq!(tracker.xhb.active(), Some(XhbSet::LThenR));
+    assert_eq!(
+        tracker.update_at(&key(KeyCode::BTN_SOUTH, 1), at(1040)),
+        keyboard(KeyCode::KEY_E, true)
+    );
+    tracker.update_at(&key(KeyCode::BTN_SOUTH, 0), at(1045));
+    tracker.update_at(&key(KeyCode::BTN_TL, 0), at(1050));
+    assert_eq!(tracker.xhb.active(), Some(XhbSet::R));
+}
+
+#[test]
+fn return_after_action_falls_back_from_double_and_clears_latches() {
+    let mut config = configured();
+    config.navi.xhb.return_after_action = true;
+    let mut tracker = navi_tracker_from(config);
+    let at = |ms| Duration::from_millis(ms);
+    tracker.update_at(&key(KeyCode::BTN_TL, 1), at(1000));
+    tracker.update_at(&key(KeyCode::BTN_TL, 0), at(1010));
+    tracker.update_at(&key(KeyCode::BTN_TL, 1), at(1020));
+    assert_eq!(tracker.xhb.active(), Some(XhbSet::Ll));
+    assert_eq!(
+        tracker.update_at(&key(KeyCode::BTN_WEST, 1), at(1022)),
+        vec![GamepadEvent::PointerButton {
+            button: KeyCode::BTN_MIDDLE.0,
+            pressed: true
+        }]
+    );
+    assert_eq!(
+        tracker.xhb.active(),
+        Some(XhbSet::Ll),
+        "Base fall-through does not return"
+    );
+    tracker.update_at(&key(KeyCode::BTN_WEST, 0), at(1024));
+    assert_eq!(
+        tracker.update_at(&key(KeyCode::BTN_SOUTH, 1), at(1030)),
+        keyboard(KeyCode::KEY_C, true)
+    );
+    assert_eq!(tracker.xhb.active(), Some(XhbSet::L));
+    tracker.update_at(&key(KeyCode::BTN_SOUTH, 0), at(1035));
+    assert_eq!(
+        tracker.update_at(&key(KeyCode::BTN_SOUTH, 1), at(1040)),
+        keyboard(KeyCode::KEY_A, true)
+    );
+    tracker.update_at(&key(KeyCode::BTN_SOUTH, 0), at(1045));
+    tracker.update_at(&key(KeyCode::BTN_TL, 0), at(1050));
+    assert_eq!(tracker.xhb.active(), None);
+
+    for mode in [XhbActivation::Toggle, XhbActivation::Mixed] {
+        let mut config = configured();
+        config.navi.xhb.activation = mode;
+        config.navi.xhb.return_after_action = true;
+        let mut tracker = navi_tracker_from(config);
+        tracker.update_at(&key(KeyCode::BTN_TL, 1), at(2000));
+        tracker.update_at(&key(KeyCode::BTN_TL, 0), at(2010));
+        assert_eq!(tracker.xhb.active(), Some(XhbSet::L));
+        assert_eq!(
+            tracker.update_at(&key(KeyCode::BTN_WEST, 1), at(2012)),
+            vec![GamepadEvent::PointerButton {
+                button: KeyCode::BTN_MIDDLE.0,
+                pressed: true
+            }]
+        );
+        assert_eq!(
+            tracker.xhb.active(),
+            Some(XhbSet::L),
+            "{mode:?} Base fall-through keeps the latch"
+        );
+        tracker.update_at(&key(KeyCode::BTN_WEST, 0), at(2014));
+        assert_eq!(
+            tracker.update_at(&key(KeyCode::BTN_SOUTH, 1), at(2020)),
+            keyboard(KeyCode::KEY_A, true)
+        );
+        assert_eq!(tracker.xhb.active(), None, "{mode:?} latch clears");
+        tracker.update_at(&key(KeyCode::BTN_SOUTH, 0), at(2025));
+        assert_eq!(
+            tracker.update_at(&key(KeyCode::BTN_SOUTH, 1), at(2030)),
+            vec![GamepadEvent::PointerButton {
+                button: KeyCode::BTN_LEFT.0,
+                pressed: true
+            }]
+        );
     }
 }
 
