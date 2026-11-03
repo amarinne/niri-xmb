@@ -7,6 +7,10 @@ use crate::keymap;
 use crate::widgets::{DragAction, DragButton};
 use egui::{Color32, Pos2};
 
+/// Below this dock content width the mouse and keyboard stack instead of
+/// squeezing the keyboard below its minimum label size.
+const NARROW_DOCK: f32 = 760.0;
+
 /// A pick in the dock: assign an action to the button the dock is editing,
 /// or assign it to another button dropped onto the item.
 pub(super) enum DockPick {
@@ -795,13 +799,51 @@ pub(super) fn keyboard_rows() -> Vec<Vec<DockKey>> {
     rows
 }
 
-/// The Keys group as a miniature ANSI board, scaled to the dock row.
+/// Width the keyboard needs for every printed cap label to stay at 9pt.
+fn keyboard_min_width(ui: &Ui, rows: &[Vec<DockKey>]) -> f32 {
+    const PAD: f32 = 4.0;
+    const GAP: f32 = 2.0;
+    let columns = rows
+        .iter()
+        .map(|row| row.iter().map(|key| key.units as f32).sum::<f32>())
+        .fold(0.0_f32, f32::max);
+    let painter = ui.painter();
+    let mut unit = 0.0_f32;
+    for key in rows.iter().flatten().filter(|key| !key.label.is_empty()) {
+        let label = painter
+            .layout_no_wrap(key.label.clone(), egui::FontId::proportional(9.0), TEXT)
+            .size()
+            .x;
+        unit = unit.max((label + GAP + 4.0) / key.units.max(1) as f32);
+    }
+    unit * columns + PAD * 2.0 + 12.0
+}
+
+/// The Keys group as a miniature ANSI board, scaled to the dock row. Labels
+/// keep at least 9pt; a narrow dock scrolls the board sideways instead.
 fn keyboard_visual(ui: &mut Ui, width: f32, current: &str) -> Option<DockPick> {
+    let rows = keyboard_rows();
+    let min_width = keyboard_min_width(ui, &rows);
+    if width + 0.5 < min_width {
+        return egui::ScrollArea::horizontal()
+            .id_salt("dock-keyboard-scroll")
+            .max_height(DOCK_VISUAL_HEIGHT + 14.0)
+            .show(ui, |ui| keyboard_visual_rows(ui, min_width, current, &rows))
+            .inner;
+    }
+    keyboard_visual_rows(ui, width, current, &rows)
+}
+
+fn keyboard_visual_rows(
+    ui: &mut Ui,
+    width: f32,
+    current: &str,
+    rows: &[Vec<DockKey>],
+) -> Option<DockPick> {
     const PAD: f32 = 4.0;
     const GAP: f32 = 2.0;
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, DOCK_VISUAL_HEIGHT), Sense::hover());
     panel_box(ui, rect, "KEYBOARD");
-    let rows = keyboard_rows();
     let board = Rect::from_min_max(
         Pos2::new(rect.left() + 6.0, rect.top() + 20.0),
         Pos2::new(rect.right() - 6.0, rect.bottom() - 6.0),
@@ -843,7 +885,7 @@ fn keyboard_visual(ui: &mut Ui, width: f32, current: &str) -> Option<DockPick> {
                 Some(action) => {
                     let font = (cell * 0.38)
                         .min((cap.width() - 4.0) / (key.label.chars().count().max(1) as f32 * 0.62))
-                        .clamp(5.5, 9.5);
+                        .clamp(9.0, 11.0);
                     merge_pick(
                         &mut picked,
                         zone_pick(
@@ -876,7 +918,7 @@ fn keyboard_visual(ui: &mut Ui, width: f32, current: &str) -> Option<DockPick> {
                                 (cap.width() - 4.0)
                                     / (key.label.chars().count().max(1) as f32 * 0.62),
                             )
-                            .clamp(5.0, 8.5);
+                            .clamp(9.0, 10.0);
                         painter.text(
                             cap.center(),
                             egui::Align2::CENTER_CENTER,
@@ -931,10 +973,10 @@ fn action_chip(ui: &mut Ui, action: &str, label: &str, current: &str) -> Option<
     }
 }
 
-/// Desktop / Niri actions in two fixed groups with even chips, and the
+/// Desktop / Niri actions in three fixed groups with even chips, and the
 /// single Popup action in its own compact column.
 fn desktop_visual(ui: &mut Ui, current: &str) -> Option<DockPick> {
-    let groups: [(&str, &[&str]); 2] = [
+    let groups: [(&str, &[&str]); 3] = [
         (
             "Focus",
             &[
@@ -956,9 +998,9 @@ fn desktop_visual(ui: &mut Ui, current: &str) -> Option<DockPick> {
                 "niri.move-column-right",
                 "niri.move-window-monitor-prev",
                 "niri.move-window-monitor-next",
-                "niri.close-window",
             ],
         ),
+        ("Other", &["niri.close-window"]),
     ];
     let row_width = |actions: &[&str]| {
         actions
@@ -967,14 +1009,17 @@ fn desktop_visual(ui: &mut Ui, current: &str) -> Option<DockPick> {
             .sum::<f32>()
             + 3.0 * (actions.len().saturating_sub(1)) as f32
     };
-    let groups_width = row_width(groups[0].1).max(row_width(groups[1].1));
+    let groups_width = groups
+        .iter()
+        .map(|(_, actions)| row_width(actions))
+        .fold(0.0_f32, f32::max);
     let popup_width = action_chip_width(ui, "xmb.open", "Open popup").max(112.0) + 16.0;
     let available = ui.available_width();
     let width = (groups_width + popup_width + 26.0).min(available);
     let height = if groups_width + 26.0 > width - popup_width {
-        196.0
+        226.0
     } else {
-        126.0
+        156.0
     };
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
     panel_box(ui, rect, "DESKTOP / NIRI");
@@ -1012,11 +1057,6 @@ fn desktop_visual(ui: &mut Ui, current: &str) -> Option<DockPick> {
     merge_pick(
         &mut picked,
         action_chip(&mut child, "xmb.open", "Open popup", current),
-    );
-    child.label(
-        RichText::new("Only while on the Desktop.")
-            .size(8.0)
-            .color(TEXT_DIM),
     );
     picked
 }
@@ -1084,12 +1124,22 @@ pub(super) fn dock_picker(
             });
         }
         Situation::Desktop | Situation::Hold(_) | Situation::Set(_) => {
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                merge_pick(&mut picked, mouse_visual(ui, 248.0, current));
-                let rest = ui.available_width();
-                merge_pick(&mut picked, keyboard_visual(ui, rest, current));
-            });
+            let width = ui.available_width();
+            if width < NARROW_DOCK {
+                merge_pick(&mut picked, mouse_visual(ui, width.min(248.0), current));
+                ui.add_space(4.0);
+                merge_pick(
+                    &mut picked,
+                    keyboard_visual(ui, ui.available_width(), current),
+                );
+            } else {
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    merge_pick(&mut picked, mouse_visual(ui, 248.0, current));
+                    let rest = ui.available_width();
+                    merge_pick(&mut picked, keyboard_visual(ui, rest, current));
+                });
+            }
             ui.add_space(6.0);
             merge_pick(&mut picked, desktop_visual(ui, current));
         }

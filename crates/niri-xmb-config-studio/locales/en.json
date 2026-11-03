@@ -331,8 +331,8 @@
       "label": "Show learning overlay"
     },
     "gamepad.navi.xhb.overlay_always": {
-      "description": "Show both shoulder sets between holds. Requires the learning overlay. Hide it in Game mode and while the popup is open.",
-      "label": "Always in Desktop"
+      "description": "Show both shoulder sets between holds. Desktop mode only; hidden while the popup is open. Requires the learning overlay.",
+      "label": "Show between holds"
     },
     "gamepad.open_combo": {
       "description": "Buttons held together (at least two) to open the XMB popup. Empty disables the combo.",
@@ -634,6 +634,18 @@
       "description": "Validate and write the config file, then restart the daemon so it takes effect.",
       "label": "Save & Restart"
     },
+    "ui.buttons.default_hold_fallback": {
+      "description": "No Hold default exists; removing the binding falls back to Base.",
+      "label": "Default: Base"
+    },
+    "ui.buttons.default_set_fallback": {
+      "description": "No shoulder-set default exists; removing the binding falls back to a legacy Hold, then Base.",
+      "label": "Default: Hold / Base"
+    },
+    "ui.buttons.falls_back_to": {
+      "description": "Shows the resolved action when this Hold or shoulder set has no binding.",
+      "label": "Falls back to: {action} ({source})"
+    },
     "ui.buttons.game_mode_off": {
       "description": "Set a Game / Desktop press-together combo below to let the pad switch to Game mode.",
       "label": "No mode switch set: the pad always uses these Desktop bindings."
@@ -642,12 +654,20 @@
       "description": "In Game mode the pad controls the game and these bindings are off; press the same combo again for Desktop mode.",
       "label": "Press {toggle} together to switch mode"
     },
+    "ui.buttons.grid_help": {
+      "description": "Slots show the action that actually fires, including inherited Hold and Base bindings.",
+      "label": "Drag actions from the dock into a slot. Dim labels inherit Hold / Base bindings."
+    },
+    "ui.buttons.hold_fallback": {
+      "description": "Remove this Hold binding so the Base action acts again.",
+      "label": "Use Base"
+    },
     "ui.buttons.layout": {
       "description": "Face labels and controller drawing used by the page. It does not change stored bindings.",
       "label": "Layout"
     },
     "ui.buttons.reset_all": {
-      "description": "Replace all bindings, Holds, and press-together combos with the daemon defaults.",
+      "description": "Replace all bindings, Holds, press-together combos, and shoulder-set bindings with the daemon defaults. Keep shoulder-set enable, timing, and overlay settings.",
       "label": "Reset all"
     },
     "ui.buttons.search": {
@@ -658,9 +678,21 @@
       "description": "Click a button or stick on the controller to edit its binding.",
       "label": "Select a control on the drawing to see its actions."
     },
+    "ui.buttons.set_fallback": {
+      "description": "Remove this shoulder-set binding so a matching legacy Hold, then Base, acts again.",
+      "label": "Use Hold / Base"
+    },
     "ui.buttons.show_defaults": {
       "description": "List every binding, Hold, and combo that differs from the daemon defaults.",
       "label": "Show"
+    },
+    "ui.buttons.stick_popup_detail": {
+      "description": "Scroll stops while the popup is open.",
+      "label": "Inactive while popup is open"
+    },
+    "ui.buttons.stick_scroll_inactive": {
+      "description": "Scroll does not act while the popup is open.",
+      "label": "Scroll inactive"
     },
     "ui.card.animation": {
       "description": "Popup animation durations and opening scale.",
@@ -1401,6 +1433,18 @@
     "ui.trigger.shape": {
       "description": "Trigger response shaping presets. + Point edits the graph freely; the named presets set ready-made point sets.",
       "label": "Shape"
+    },
+    "ui.xhb.overlay_always_disabled_hint": {
+      "description": "The between-holds view is part of the learning overlay.",
+      "label": "Turn on Show learning overlay first."
+    },
+    "ui.xhb.overlay_always_note": {
+      "description": "The between-holds view never covers games or the open popup.",
+      "label": "Desktop mode only. Hidden while the popup is open."
+    },
+    "ui.xhb.overlay_disabled_hint": {
+      "description": "The overlay only works while shoulder sets are enabled.",
+      "label": "Turn on Enable shoulder sets first."
     }
   }
 }
