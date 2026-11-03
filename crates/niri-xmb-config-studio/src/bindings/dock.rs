@@ -377,13 +377,7 @@ fn paint_desktop_icon(painter: &egui::Painter, rect: Rect, icon: DesktopIcon, co
                 Pos2::new(area.left() + 4.0, area.top()),
                 Pos2::new(area.right() - 4.0, area.bottom()),
             );
-            big = paint_focus_pair(
-                painter,
-                column,
-                icon.big_dir().unwrap(),
-                stacked,
-                stroke,
-            );
+            big = paint_focus_pair(painter, column, icon.big_dir().unwrap(), stacked, stroke);
         }
         IconBase::ColumnPrev | IconBase::ColumnNext => {
             big = paint_focus_pair(painter, area, icon.big_dir().unwrap(), stacked, stroke);
