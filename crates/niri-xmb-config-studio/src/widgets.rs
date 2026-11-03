@@ -971,11 +971,60 @@ impl StudioApp {
         let mut value = get_path(&self.model, path)
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        let xhb_enabled = get_path(&self.model, "gamepad.navi.xhb.enabled")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let overlay = get_path(&self.model, "gamepad.navi.xhb.overlay")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        // The overlay depends on shoulder sets, and the between-holds view
+        // depends on the overlay. Keeping the rule here means every caller
+        // gets the same disabled state and explanation.
+        let (enabled, disabled_hint) = match path {
+            "gamepad.navi.xhb.overlay" => (
+                xhb_enabled,
+                i18n::label_for_key(
+                    "ui.xhb.overlay_disabled_hint",
+                    "Turn on Enable shoulder sets first.",
+                ),
+            ),
+            "gamepad.navi.xhb.overlay_always" => (
+                xhb_enabled && overlay,
+                if xhb_enabled {
+                    i18n::label_for_key(
+                        "ui.xhb.overlay_always_disabled_hint",
+                        "Turn on Show learning overlay first.",
+                    )
+                } else {
+                    i18n::label_for_key(
+                        "ui.xhb.overlay_disabled_hint",
+                        "Turn on Enable shoulder sets first.",
+                    )
+                },
+            ),
+            _ => (true, ""),
+        };
         let changed = field_row_path(ui, Some(path), label, |ui| {
-            ui.checkbox(&mut value, "").changed()
+            let response = ui.add_enabled(enabled, egui::Checkbox::new(&mut value, ""));
+            let response = if enabled {
+                response
+            } else {
+                response.on_disabled_hover_text(disabled_hint)
+            };
+            response.changed()
         });
         if changed {
             set_json_path(&mut self.model, path, Value::Bool(value));
+        }
+        if path == "gamepad.navi.xhb.overlay_always" {
+            ui.label(
+                RichText::new(i18n::label_for_key(
+                    "ui.xhb.overlay_always_note",
+                    "Desktop mode only. Hidden while the popup is open.",
+                ))
+                .size(9.0)
+                .color(TEXT_DIM),
+            );
         }
     }
 
@@ -1987,16 +2036,38 @@ pub(super) fn segmented_tabs(
     labels: &[String],
     selected: usize,
 ) -> Option<usize> {
+    segmented_tabs_grouped(ui, id, labels, selected, &[], &[])
+}
+
+/// Segmented switch with wider gaps before each group and optional hover
+/// text. `group_starts` lists the first index of every group after the first.
+pub(super) fn segmented_tabs_grouped(
+    ui: &mut Ui,
+    id: &str,
+    labels: &[String],
+    selected: usize,
+    group_starts: &[usize],
+    tooltips: &[String],
+) -> Option<usize> {
     let mut clicked = None;
     ui.push_id(id, |ui| {
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
             for (index, label) in labels.iter().enumerate() {
+                ui.spacing_mut().item_spacing.x = if index > 0 && group_starts.contains(&index) {
+                    12.0
+                } else {
+                    4.0
+                };
                 let galley =
                     ui.painter()
                         .layout_no_wrap(label.clone(), FontId::proportional(10.5), TEXT);
                 let size = Vec2::new(galley.size().x + 22.0, 24.0);
                 let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+                let response = if let Some(tip) = tooltips.get(index) {
+                    response.on_hover_text(tip)
+                } else {
+                    response
+                };
                 let active = index == selected;
                 let fill = if active {
                     Color32::from_rgba_unmultiplied(116, 162, 255, 60)

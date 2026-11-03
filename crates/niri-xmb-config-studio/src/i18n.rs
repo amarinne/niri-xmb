@@ -55,8 +55,8 @@ pub static CATALOG: &[Entry] = &[
     ),
     e!(
         "gamepad.navi.xhb.overlay_always",
-        "Always in Desktop",
-        "Show both shoulder sets between holds. Requires the learning overlay. Hide it in Game mode and while the popup is open."
+        "Show between holds",
+        "Show both shoulder sets between holds. Desktop mode only; hidden while the popup is open. Requires the learning overlay."
     ),
     // -- Controller: device -------------------------------------------------
     e!(
@@ -793,7 +793,7 @@ pub static CATALOG: &[Entry] = &[
     e!(
         "ui.buttons.reset_all",
         "Reset all",
-        "Replace all bindings, Holds, and press-together combos with the daemon defaults."
+        "Replace all bindings, Holds, press-together combos, and shoulder-set bindings with the daemon defaults. Keep shoulder-set enable, timing, and overlay settings."
     ),
     e!(
         "ui.buttons.layout",
@@ -819,6 +819,61 @@ pub static CATALOG: &[Entry] = &[
         "ui.buttons.search",
         "Search actions",
         "Filter the action list by name."
+    ),
+    e!(
+        "ui.buttons.set_fallback",
+        "Use Hold / Base",
+        "Remove this shoulder-set binding so a matching legacy Hold, then Base, acts again."
+    ),
+    e!(
+        "ui.buttons.hold_fallback",
+        "Use Base",
+        "Remove this Hold binding so the Base action acts again."
+    ),
+    e!(
+        "ui.buttons.default_set_fallback",
+        "Default: Hold / Base",
+        "No shoulder-set default exists; removing the binding falls back to a legacy Hold, then Base."
+    ),
+    e!(
+        "ui.buttons.default_hold_fallback",
+        "Default: Base",
+        "No Hold default exists; removing the binding falls back to Base."
+    ),
+    e!(
+        "ui.buttons.falls_back_to",
+        "Falls back to: {action} ({source})",
+        "Shows the resolved action when this Hold or shoulder set has no binding."
+    ),
+    e!(
+        "ui.buttons.stick_scroll_inactive",
+        "Scroll inactive",
+        "Scroll does not act while the popup is open."
+    ),
+    e!(
+        "ui.buttons.stick_popup_detail",
+        "Inactive while popup is open",
+        "Scroll stops while the popup is open."
+    ),
+    e!(
+        "ui.buttons.grid_help",
+        "Drag actions from the dock into a slot. Dim labels inherit Hold / Base bindings.",
+        "Slots show the action that actually fires, including inherited Hold and Base bindings."
+    ),
+    e!(
+        "ui.xhb.overlay_disabled_hint",
+        "Turn on Enable shoulder sets first.",
+        "The overlay only works while shoulder sets are enabled."
+    ),
+    e!(
+        "ui.xhb.overlay_always_disabled_hint",
+        "Turn on Show learning overlay first.",
+        "The between-holds view is part of the learning overlay."
+    ),
+    e!(
+        "ui.xhb.overlay_always_note",
+        "Desktop mode only. Hidden while the popup is open.",
+        "The between-holds view never covers games or the open popup."
     ),
     // -- Sections, cards, headings ---------------------------------------------------------
     e!(
