@@ -5,6 +5,18 @@ use std::collections::BTreeMap;
 pub const XHB_DOUBLE_TAP_MIN_MS: u64 = 150;
 pub const XHB_DOUBLE_TAP_MAX_MS: u64 = 500;
 
+/// How a shoulder set stays selected. `Hold` matches the original behaviour,
+/// `Toggle` latches on a clean tap, and `Mixed` holds while pressed and latches
+/// on a clean tap shorter than `double_tap_ms`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum XhbActivation {
+    #[default]
+    Hold,
+    Toggle,
+    Mixed,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum XhbSet {
     L,
@@ -52,7 +64,11 @@ impl XhbSet {
 #[serde(default, deny_unknown_fields)]
 pub struct GamepadXhbConfig {
     pub enabled: bool,
+    pub activation: XhbActivation,
     pub double_tap_ms: u64,
+    /// Return to Base after an action from the active set: LL/RR fall back to
+    /// L/R for the rest of the hold, and a Toggle/Mixed latch clears.
+    pub return_after_action: bool,
     /// Show the passive binding guide while a shoulder is held.
     pub overlay: bool,
     /// Keep both sides visible in Desktop mode, including between holds.
@@ -69,7 +85,9 @@ impl Default for GamepadXhbConfig {
     fn default() -> Self {
         Self {
             enabled: true,
+            activation: XhbActivation::Hold,
             double_tap_ms: 280,
+            return_after_action: false,
             overlay: true,
             overlay_always: false,
             l: BTreeMap::new(),
@@ -158,6 +176,33 @@ mod tests {
                 .iter()
                 .any(|error| error.contains("gamepad.navi.xhb.ll.BTN_SOUTH"))
         );
+    }
+    #[test]
+    fn activation_and_return_after_action_default_and_round_trip() {
+        let config = GamepadXhbConfig::default();
+        assert_eq!(config.activation, XhbActivation::Hold);
+        assert!(!config.return_after_action);
+        let parsed: GamepadXhbConfig = toml::from_str(
+            r#"
+activation = "toggle"
+return_after_action = true
+"#,
+        )
+        .unwrap();
+        assert_eq!(parsed.activation, XhbActivation::Toggle);
+        assert!(parsed.return_after_action);
+        let serialized = toml::to_string(&parsed).unwrap();
+        let restored: GamepadXhbConfig = toml::from_str(&serialized).unwrap();
+        assert_eq!(restored, parsed);
+        for (mode, expected) in [
+            ("hold", XhbActivation::Hold),
+            ("mixed", XhbActivation::Mixed),
+        ] {
+            let parsed: GamepadXhbConfig =
+                toml::from_str(&format!("activation = \"{mode}\"\n")).unwrap();
+            assert_eq!(parsed.activation, expected);
+        }
+        assert!(toml::from_str::<GamepadXhbConfig>("activation = \"double\"\n").is_err());
     }
     #[test]
     fn omitted_xhb_keeps_custom_button_and_trigger_layers_through_migration() {
