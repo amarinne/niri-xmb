@@ -319,6 +319,8 @@ pub(crate) struct PageState {
     search: String,
     scroll_to_dock: bool,
     pub(crate) show_defaults: bool,
+    /// Show empty LL/RR/L>R/R<L tabs instead of only sets with bindings.
+    pub(crate) show_all_sets: bool,
     changes_revision: u64,
     changes_template: Option<Template>,
     changes: Vec<DefaultChange>,
@@ -392,6 +394,18 @@ pub(crate) struct PageRects {
 }
 
 const PAGE_RECTS_KEY: &str = "niri-xmb-studio-buttons-page-rects";
+
+/// Review renders can scroll the open dock to the Desktop / Niri groups; the
+/// preference is test-only and never affects the running studio.
+#[cfg(test)]
+const DOCK_DESKTOP_SCROLL_KEY: &str = "niri-xmb-studio-dock-desktop-scroll";
+
+#[cfg(test)]
+pub(crate) fn request_dock_desktop_scroll(ctx: &egui::Context) {
+    ctx.data_mut(|data| {
+        data.insert_temp(egui::Id::new(DOCK_DESKTOP_SCROLL_KEY), true);
+    });
+}
 
 fn begin_page_rects(ctx: &egui::Context) {
     ctx.data_mut(|data| {
@@ -664,6 +678,26 @@ fn hold_names(model: &Value) -> Vec<String> {
         .as_object()
         .map(|layers| layers.keys().cloned().collect())
         .unwrap_or_default()
+}
+
+fn set_has_bindings(model: &Value, set: XhbSet) -> bool {
+    model["gamepad"]["navi"]["xhb"][set.key()]
+        .as_object()
+        .is_some_and(|bindings| !bindings.is_empty())
+}
+
+/// Tabs offered by the situation switch. L and R always show; the double-tap
+/// and ordered sets show when they have a binding or the studio preference
+/// asks for every set. Legacy Holds always show.
+fn visible_situations(model: &Value, show_all_sets: bool) -> Vec<Situation> {
+    let mut situations = vec![Situation::Desktop, Situation::Popup];
+    for set in XhbSet::ALL {
+        if matches!(set, XhbSet::L | XhbSet::R) || show_all_sets || set_has_bindings(model, set) {
+            situations.push(Situation::Set(set));
+        }
+    }
+    situations.extend(hold_names(model).into_iter().map(Situation::Hold));
+    situations
 }
 
 fn member_of(model: &Value, path: &str, code: &str) -> bool {
@@ -1456,24 +1490,31 @@ impl StudioApp {
     }
 
     fn situation_switch(&mut self, ui: &mut Ui) {
-        let names = hold_names(&self.model);
         self.xhb_controls(ui);
-        let mut labels = vec!["Base".to_string(), "Popup open".to_string()];
-        labels.extend(XhbSet::ALL.map(|set| set.label().to_string()));
-        for name in &names {
-            labels.push(hold_label(
-                self.template,
-                &self.model["gamepad"]["navi"]["layers"][name],
-            ));
+        let situations = visible_situations(&self.model, self.buttons.show_all_sets);
+        if !situations.contains(&self.buttons.situation) {
+            // A set tab disappears when its last binding is removed or
+            // "Show all sets" turns off. Return the page to Base.
+            self.buttons.situation = Situation::Desktop;
+            if let Some(DockTarget::Button { code, .. }) = self.buttons.dock.clone() {
+                self.buttons.dock = Some(DockTarget::Button {
+                    code,
+                    situation: Situation::Desktop,
+                });
+            }
         }
-        labels.push("+ Hold".to_string());
-        let mut tooltips = vec![
-            "Desktop bindings used when no popup or shoulder set is active.".to_string(),
-            "Actions used while the popup is open.".to_string(),
-        ];
-        for set in XhbSet::ALL {
-            tooltips.push(
-                match set {
+        let mut labels = situations
+            .iter()
+            .map(|situation| situation.label(self.template, &self.model))
+            .collect::<Vec<_>>();
+        let mut tooltips = situations
+            .iter()
+            .map(|situation| match situation {
+                Situation::Desktop => {
+                    "Desktop bindings used when no popup or shoulder set is active.".to_string()
+                }
+                Situation::Popup => "Actions used while the popup is open.".to_string(),
+                Situation::Set(set) => match set {
                     XhbSet::L => "Hold L1.",
                     XhbSet::R => "Hold R1.",
                     XhbSet::Ll => "Tap L1, release, then hold L1.",
@@ -1482,48 +1523,41 @@ impl StudioApp {
                     XhbSet::RThenL => "Hold R1, then L1.",
                 }
                 .to_string(),
-            );
-        }
-        for name in &names {
-            let layer = &self.model["gamepad"]["navi"]["layers"][name];
-            tooltips.push(format!(
-                "Legacy Hold: {}. A shoulder set overrides it.",
-                hold_label(self.template, layer)
-            ));
-        }
+                Situation::Hold(name) => {
+                    let layer = &self.model["gamepad"]["navi"]["layers"][name];
+                    format!(
+                        "Legacy Hold: {}. A shoulder set overrides it.",
+                        hold_label(self.template, layer)
+                    )
+                }
+            })
+            .collect::<Vec<_>>();
+        labels.push("+ Hold".to_string());
         tooltips.push("Create a Hold from one input.".to_string());
-        let selected = match &self.buttons.situation {
-            Situation::Desktop => 0,
-            Situation::Popup => 1,
-            Situation::Set(set) => *set as usize + 2,
-            Situation::Hold(name) => names
-                .iter()
-                .position(|candidate| candidate == name)
-                .map_or(0, |index| index + 8),
-        };
-        // Base/Popup, six shoulder sets, then legacy Holds and + Hold.
+        let selected = situations
+            .iter()
+            .position(|situation| *situation == self.buttons.situation)
+            .unwrap_or(0);
+        let mut group_starts = vec![2];
+        if let Some(index) = situations
+            .iter()
+            .position(|situation| matches!(situation, Situation::Hold(_)))
+        {
+            group_starts.push(index);
+        }
         let clicked = segmented_tabs_grouped(
             ui,
             "buttons-situation",
             &labels,
             selected,
-            &[2, 8],
+            &group_starts,
             &tooltips,
         );
         if let Some(index) = clicked {
             if index == labels.len() - 1 {
                 self.buttons.adding_hold = true;
-            } else if index == 0 {
-                self.buttons.situation = Situation::Desktop;
-                self.buttons.adding_hold = false;
-            } else if index == 1 {
-                self.buttons.situation = Situation::Popup;
-                self.buttons.adding_hold = false;
-            } else if index < 8 {
-                self.buttons.situation = Situation::Set(XhbSet::ALL[index - 2]);
-                self.buttons.adding_hold = false;
-            } else if let Some(name) = names.get(index - 8) {
-                self.buttons.situation = Situation::Hold(name.clone());
+            } else if let Some(situation) = situations.get(index) {
+                self.buttons.situation = situation.clone();
                 self.buttons.adding_hold = false;
             }
             // The dock follows the visible situation instead of keeping the
@@ -1962,21 +1996,35 @@ impl StudioApp {
             .id_salt("buttons-dock-content")
             .max_height(inner.height())
             .auto_shrink([false, false])
-            .show(&mut child, |child| match target {
-                None => {
-                    child.label(
-                        RichText::new(i18n::label_for_key(
-                            "ui.buttons.select_control",
-                            "Select a control on the drawing to see its actions.",
-                        ))
-                        .size(10.5)
-                        .color(TEXT_DIM),
-                    );
+            .show(&mut child, |child| {
+                match target {
+                    None => {
+                        child.label(
+                            RichText::new(i18n::label_for_key(
+                                "ui.buttons.select_control",
+                                "Select a control on the drawing to see its actions.",
+                            ))
+                            .size(10.5)
+                            .color(TEXT_DIM),
+                        );
+                    }
+                    Some(DockTarget::Button { code, situation }) => {
+                        self.dock_button(child, &code, &situation);
+                    }
+                    Some(DockTarget::Combo(kind)) => self.dock_combo(child, kind),
                 }
-                Some(DockTarget::Button { code, situation }) => {
-                    self.dock_button(child, &code, &situation);
+                #[cfg(test)]
+                if child
+                    .ctx()
+                    .data(|data| data.get_temp::<bool>(egui::Id::new(DOCK_DESKTOP_SCROLL_KEY)))
+                    .unwrap_or(false)
+                    && let Some((_, rect)) = page_rects(child.ctx())
+                        .picks
+                        .iter()
+                        .find(|(name, _)| name == "dock:niri.focus-workspace-prev")
+                {
+                    child.scroll_to_rect(*rect, None);
                 }
-                Some(DockTarget::Combo(kind)) => self.dock_combo(child, kind),
             });
         if self.buttons.scroll_to_dock {
             ui.scroll_to_rect(rect, None);

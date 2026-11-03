@@ -299,7 +299,11 @@ impl StudioApp {
             template: Template::Xbox,
             selected: Template::Xbox.default_control(),
             controller_tab: ControllerTab::Bindings,
-            buttons: bindings::PageState::default(),
+            buttons: {
+                let mut buttons = bindings::PageState::default();
+                buttons.show_all_sets = prefs::load_show_all_sets();
+                buttons
+            },
             migration_notes: Vec::new(),
             migration_base: None,
             popup_tab: PopupTab::PanelPlacements,
