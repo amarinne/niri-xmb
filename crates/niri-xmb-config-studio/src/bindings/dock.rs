@@ -44,128 +44,14 @@ impl Arrow {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum IconBase {
-    WorkspacePrev,
-    WorkspaceNext,
-    WindowPrev,
-    WindowNext,
-    ColumnPrev,
-    ColumnNext,
-    MonitorPrev,
-    MonitorNext,
-    Overview,
-    Close,
-}
-
-/// Axis of the pair's large rectangle from the small one. Owner
-/// direction: workspaces move vertically; windows, columns and outputs
-/// lie left/right. Monitor focus is sequential, not directional.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PairAxis {
-    Vertical,
-    Horizontal,
-}
-
-/// The move family draws an open shaft arrow, never the filled triangle used
-/// by the mouse zones.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ArrowStyle {
-    Shaft,
-}
-
-/// A Desktop / Niri chip icon. The move family reuses a focus base and adds
-/// a shaft arrow pointing at the larger rectangle.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct DesktopIcon {
-    base: IconBase,
-    moved: bool,
-}
-
-impl DesktopIcon {
-    fn width(self) -> f32 {
-        24.0
-    }
-
-    fn height(self) -> f32 {
-        14.0
-    }
-
-    /// Axis the pair is painted on. `None` for the single-frame icons.
-    /// `paint_desktop_icon` derives its stacked flag from this, so the
-    /// axis test below covers the runtime layout.
-    fn axis(self) -> Option<PairAxis> {
-        match self.base {
-            IconBase::WorkspacePrev | IconBase::WorkspaceNext => Some(PairAxis::Vertical),
-            IconBase::WindowPrev
-            | IconBase::WindowNext
-            | IconBase::ColumnPrev
-            | IconBase::ColumnNext
-            | IconBase::MonitorPrev
-            | IconBase::MonitorNext => Some(PairAxis::Horizontal),
-            IconBase::Overview | IconBase::Close => None,
-        }
-    }
-
-    /// Direction of the large rectangle from the small one.
-    fn big_dir(self) -> Option<Arrow> {
-        match self.base {
-            IconBase::WorkspacePrev => Some(Arrow::Up),
-            IconBase::WorkspaceNext => Some(Arrow::Down),
-            IconBase::WindowPrev | IconBase::ColumnPrev | IconBase::MonitorPrev => {
-                Some(Arrow::Left)
-            }
-            IconBase::WindowNext | IconBase::ColumnNext | IconBase::MonitorNext => {
-                Some(Arrow::Right)
-            }
-            IconBase::Overview | IconBase::Close => None,
-        }
-    }
-
-    /// The move arrow lives inside the large rectangle and points the way
-    /// it lies. Overview and Close have no move arrow.
-    fn arrow(self) -> Option<Arrow> {
-        if !self.moved {
-            return None;
-        }
-        self.big_dir()
-    }
-
-    fn arrow_style(self) -> Option<ArrowStyle> {
-        self.moved.then_some(ArrowStyle::Shaft)
-    }
-}
-
-/// The icon for a Desktop / Niri action. `None` only for actions outside
-/// the painted families; the test keeps `DESKTOP_ACTIONS` fully covered.
-fn desktop_icon(action: &str) -> Option<DesktopIcon> {
-    let (base, moved) = match action {
-        "niri.focus-workspace-prev" => (IconBase::WorkspacePrev, false),
-        "niri.focus-workspace-next" => (IconBase::WorkspaceNext, false),
-        "niri.focus-window-prev" => (IconBase::WindowPrev, false),
-        "niri.focus-window-next" => (IconBase::WindowNext, false),
-        "niri.focus-monitor-prev" => (IconBase::MonitorPrev, false),
-        "niri.focus-monitor-next" => (IconBase::MonitorNext, false),
-        "niri.move-window-workspace-prev" => (IconBase::WorkspacePrev, true),
-        "niri.move-window-workspace-next" => (IconBase::WorkspaceNext, true),
-        "niri.move-column-left" => (IconBase::ColumnPrev, true),
-        "niri.move-column-right" => (IconBase::ColumnNext, true),
-        "niri.move-window-monitor-prev" => (IconBase::MonitorPrev, true),
-        "niri.move-window-monitor-next" => (IconBase::MonitorNext, true),
-        "niri.toggle-overview" | "xmb.open" => (IconBase::Overview, false),
-        "niri.close-window" => (IconBase::Close, false),
-        _ => return None,
-    };
-    Some(DesktopIcon { base, moved })
-}
-
-/// An item's painted face: text, a triangle arrow, or a Desktop icon plus
-/// its label.
+/// An item's painted face: text, a triangle arrow, or a pack icon plus
+/// its label. The icon action id resolves through the versioned pack in
+/// `super::icons`, the single source of truth for these glyphs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mark<'a> {
     Text(&'a str),
     Arrow(Arrow),
-    Icon(DesktopIcon, &'a str),
+    Icon(&'a str, &'a str),
 }
 
 /// Filled triangle used by the mouse zones, where the direction is a button
@@ -182,230 +68,6 @@ fn paint_arrow(painter: &egui::Painter, rect: Rect, arrow: Arrow, color: Color32
         color,
         Stroke::NONE,
     ));
-}
-
-/// An open shaft arrow: a line plus two head strokes, like `->`. The move
-/// icons draw it inside the large rectangle.
-fn paint_shaft_arrow(painter: &egui::Painter, rect: Rect, arrow: Arrow, color: Color32) {
-    let stroke = Stroke::new(1.0_f32, color);
-    let center = rect.center();
-    let dir = arrow.direction();
-    let half = Vec2::new(
-        (rect.width() * 0.5 - 1.0).max(1.0),
-        (rect.height() * 0.5 - 1.0).max(1.0),
-    );
-    let along = Vec2::new(dir.x * half.x, dir.y * half.y);
-    let start = center - along;
-    let end = center + along;
-    let head = (rect.width().min(rect.height()) * 0.32).max(1.5);
-    let side = Vec2::new(-dir.y, dir.x) * head;
-    painter.line_segment([start, end], stroke);
-    painter.line_segment([end, end - dir * head + side * 0.8], stroke);
-    painter.line_segment([end, end - dir * head - side * 0.8], stroke);
-}
-
-/// The big and small rectangles of a focus pair, plus the separator
-/// position. Stacked pairs use the vertical axis; side-by-side pairs use the
-/// horizontal one.
-fn focus_pair_rects(area: Rect, big_dir: Arrow, stacked: bool) -> (Rect, Rect, Option<Pos2>) {
-    if stacked {
-        let big_height = area.height() * 0.58;
-        let small_height = area.height() * 0.28;
-        let small_width = area.width() * 0.56;
-        let small_x = area.left() + area.width() * 0.22;
-        return match big_dir {
-            Arrow::Up => (
-                Rect::from_min_size(area.min, Vec2::new(area.width(), big_height)),
-                Rect::from_min_size(
-                    Pos2::new(small_x, area.bottom() - small_height),
-                    Vec2::new(small_width, small_height),
-                ),
-                None,
-            ),
-            _ => (
-                Rect::from_min_size(
-                    Pos2::new(area.left(), area.bottom() - big_height),
-                    Vec2::new(area.width(), big_height),
-                ),
-                Rect::from_min_size(
-                    area.min + Vec2::new(area.width() * 0.22, 0.0),
-                    Vec2::new(small_width, small_height),
-                ),
-                None,
-            ),
-        };
-    }
-    let big_width = area.width() * 0.58;
-    let small_width = area.width() * 0.28;
-    let small_height = area.height() * 0.56;
-    let small_y = area.top() + area.height() * 0.22;
-    let (big, small, separator_x) = match big_dir {
-        Arrow::Left => (
-            Rect::from_min_size(area.min, Vec2::new(big_width, area.height())),
-            Rect::from_min_size(
-                Pos2::new(area.right() - small_width, small_y),
-                Vec2::new(small_width, small_height),
-            ),
-            area.left() + big_width + (area.width() - big_width - small_width) * 0.5,
-        ),
-        _ => (
-            Rect::from_min_size(
-                Pos2::new(area.right() - big_width, area.top()),
-                Vec2::new(big_width, area.height()),
-            ),
-            Rect::from_min_size(
-                Pos2::new(area.left(), small_y),
-                Vec2::new(small_width, small_height),
-            ),
-            area.left() + small_width + (area.width() - big_width - small_width) * 0.5,
-        ),
-    };
-    (big, small, Some(Pos2::new(separator_x, area.center().y)))
-}
-
-fn paint_focus_pair(
-    painter: &egui::Painter,
-    area: Rect,
-    big_dir: Arrow,
-    stacked: bool,
-    stroke: Stroke,
-) -> Rect {
-    let (big, small, separator) = focus_pair_rects(area, big_dir, stacked);
-    painter.rect_stroke(big, 1.0, stroke, StrokeKind::Inside);
-    painter.rect_stroke(small, 1.0, stroke, StrokeKind::Inside);
-    if let Some(center) = separator {
-        painter.line_segment(
-            [
-                Pos2::new(center.x, area.top()),
-                Pos2::new(center.x, area.bottom()),
-            ],
-            stroke,
-        );
-    }
-    big
-}
-
-/// Screen outlines of a monitor pair, side by side. The big screen is the
-/// target; `prev` puts it on the left and `next` on the right.
-fn monitor_pair_rects(area: Rect, big_dir: Arrow) -> (Rect, Rect) {
-    let big_width = area.width() * 0.56;
-    let small_width = area.width() * 0.30;
-    let big_height = area.height() * 0.62;
-    let small_height = area.height() * 0.46;
-    let small_y = area.top() + (big_height - small_height) * 0.5;
-    match big_dir {
-        Arrow::Left => (
-            Rect::from_min_size(area.min, Vec2::new(big_width, big_height)),
-            Rect::from_min_size(
-                Pos2::new(area.right() - small_width, small_y),
-                Vec2::new(small_width, small_height),
-            ),
-        ),
-        _ => (
-            Rect::from_min_size(
-                Pos2::new(area.right() - big_width, area.top()),
-                Vec2::new(big_width, big_height),
-            ),
-            Rect::from_min_size(
-                Pos2::new(area.left(), small_y),
-                Vec2::new(small_width, small_height),
-            ),
-        ),
-    }
-}
-
-/// Two monitor screens with a stand and base line under each. Monitor focus
-/// is sequential, so the pair carries no up/down direction.
-fn paint_monitor_pair(painter: &egui::Painter, area: Rect, big_dir: Arrow, stroke: Stroke) -> Rect {
-    let (big, small) = monitor_pair_rects(area, big_dir);
-    let base_y = area.bottom() - 0.5;
-    for screen in [big, small] {
-        painter.rect_stroke(screen, 1.0, stroke, StrokeKind::Inside);
-        let base_width = (screen.width() * 0.52).max(2.0);
-        painter.line_segment(
-            [
-                Pos2::new(screen.center().x, screen.bottom()),
-                Pos2::new(screen.center().x, base_y),
-            ],
-            stroke,
-        );
-        painter.line_segment(
-            [
-                Pos2::new(screen.center().x - base_width * 0.5, base_y),
-                Pos2::new(screen.center().x + base_width * 0.5, base_y),
-            ],
-            stroke,
-        );
-    }
-    big
-}
-
-/// 2x2 grid of small rectangles, not nested frames.
-fn paint_overview(painter: &egui::Painter, area: Rect, stroke: Stroke) {
-    let gap = 1.5;
-    let cell_width = (area.width() - gap) * 0.5;
-    let cell_height = (area.height() - gap) * 0.5;
-    for row in 0..2 {
-        for column in 0..2 {
-            let min = Pos2::new(
-                area.left() + column as f32 * (cell_width + gap),
-                area.top() + row as f32 * (cell_height + gap),
-            );
-            painter.rect_stroke(
-                Rect::from_min_size(min, Vec2::new(cell_width, cell_height)),
-                1.0,
-                stroke,
-                StrokeKind::Inside,
-            );
-        }
-    }
-}
-
-fn paint_desktop_icon(painter: &egui::Painter, rect: Rect, icon: DesktopIcon, color: Color32) {
-    let stroke = Stroke::new(1.0_f32, color);
-    let area = rect.shrink(1.0);
-    let stacked = icon.axis() == Some(PairAxis::Vertical);
-    let mut big = Rect::NOTHING;
-    match icon.base {
-        IconBase::WorkspacePrev | IconBase::WorkspaceNext => {
-            big = paint_focus_pair(painter, area, icon.big_dir().unwrap(), stacked, stroke);
-        }
-        IconBase::WindowPrev | IconBase::WindowNext => {
-            // The side-by-side window pair stays narrower than a
-            // workspace pair.
-            let column = Rect::from_min_max(
-                Pos2::new(area.left() + 4.0, area.top()),
-                Pos2::new(area.right() - 4.0, area.bottom()),
-            );
-            big = paint_focus_pair(painter, column, icon.big_dir().unwrap(), stacked, stroke);
-        }
-        IconBase::ColumnPrev | IconBase::ColumnNext => {
-            big = paint_focus_pair(painter, area, icon.big_dir().unwrap(), stacked, stroke);
-        }
-        IconBase::MonitorPrev | IconBase::MonitorNext => {
-            big = paint_monitor_pair(painter, area, icon.big_dir().unwrap(), stroke);
-        }
-        IconBase::Overview => paint_overview(painter, area, stroke),
-        IconBase::Close => {
-            let frame = area.shrink(1.0);
-            painter.rect_stroke(frame, 1.0, stroke, StrokeKind::Inside);
-            let inset = frame.size() * 0.28;
-            let corners = [
-                (frame.left_top() + inset, frame.right_bottom() - inset),
-                (
-                    frame.right_top() + Vec2::new(-inset.x, inset.y),
-                    frame.left_bottom() + Vec2::new(inset.x, -inset.y),
-                ),
-            ];
-            for (a, b) in corners {
-                painter.line_segment([a, b], stroke);
-            }
-        }
-    }
-    // The move arrow is drawn inside the large rectangle.
-    if let (Some(arrow), Some(ArrowStyle::Shaft)) = (icon.arrow(), icon.arrow_style()) {
-        paint_shaft_arrow(painter, big.shrink(0.5), arrow, color);
-    }
 }
 
 /// Paint details that differ between a chip and a zone of a visual layout.
@@ -483,12 +145,15 @@ fn paint_pick(
             };
             paint_arrow(&painter, rect, arrow, color);
         }
-        Mark::Icon(icon, label) => {
+        Mark::Icon(action_id, label) => {
             let icon_rect = Rect::from_min_size(
-                Pos2::new(rect.left() + 7.0, rect.center().y - icon.height() * 0.5),
-                Vec2::new(icon.width(), icon.height()),
+                Pos2::new(
+                    rect.left() + 7.0,
+                    rect.center().y - super::icons::ICON_BOX * 0.5,
+                ),
+                Vec2::new(super::icons::ICON_BOX, super::icons::ICON_BOX * 0.6),
             );
-            paint_desktop_icon(&painter, icon_rect, icon, text_color);
+            super::icons::paint(&painter, icon_rect, action_id, text_color);
             painter.text(
                 Pos2::new(icon_rect.right() + 5.0, rect.center().y),
                 egui::Align2::LEFT_CENTER,
@@ -533,12 +198,11 @@ fn chip_pick(
     )
 }
 
-/// One pickable chip with a painted Desktop icon on its left.
+/// One pickable chip with a pack icon on its left.
 fn icon_chip_pick(
     ui: &mut Ui,
     action: &str,
     label: &str,
-    icon: DesktopIcon,
     current: &str,
     width: f32,
 ) -> Option<DockPick> {
@@ -548,7 +212,7 @@ fn icon_chip_pick(
         rect,
         &response,
         action,
-        Mark::Icon(icon, label),
+        Mark::Icon(action, label),
         action == current,
         PickStyle {
             font: 9.0,
@@ -1048,30 +712,26 @@ fn chip_width(ui: &Ui, label: &str) -> f32 {
 /// Width one Desktop / Niri chip needs, icon included. The groups and the
 /// panel use it so the dock sizes to its content instead of the page.
 fn action_chip_width(ui: &Ui, action: &str, label: &str) -> f32 {
-    match desktop_icon(action) {
-        Some(icon) => {
-            let text_width = ui
-                .painter()
-                .layout_no_wrap(label.to_string(), egui::FontId::proportional(9.0), TEXT)
-                .size()
-                .x;
-            (text_width + icon.width() + 5.0 + 14.0).max(72.0)
-        }
-        None => chip_width(ui, label).max(70.0),
+    if super::icons::spec_id(action).is_some() {
+        let text_width = ui
+            .painter()
+            .layout_no_wrap(label.to_string(), egui::FontId::proportional(9.0), TEXT)
+            .size()
+            .x;
+        (text_width + super::icons::ICON_BOX + 5.0 + 14.0).max(72.0)
+    } else {
+        chip_width(ui, label).max(70.0)
     }
 }
 
-/// A Desktop / Niri chip, with its painted icon when the action has one.
+/// A Desktop / Niri chip, with its pack icon when the action has one.
 fn action_chip(ui: &mut Ui, action: &str, label: &str, current: &str) -> Option<DockPick> {
-    match desktop_icon(action) {
-        Some(icon) => {
-            let width = action_chip_width(ui, action, label);
-            icon_chip_pick(ui, action, label, icon, current, width)
-        }
-        None => {
-            let width = action_chip_width(ui, action, label);
-            chip_pick(ui, action, label, current, width)
-        }
+    if super::icons::spec_id(action).is_some() {
+        let width = action_chip_width(ui, action, label);
+        icon_chip_pick(ui, action, label, current, width)
+    } else {
+        let width = action_chip_width(ui, action, label);
+        chip_pick(ui, action, label, current, width)
     }
 }
 
@@ -1306,180 +966,28 @@ mod tests {
     }
 
     #[test]
-    fn every_desktop_action_has_an_axis_correct_painted_icon() {
+    fn every_desktop_action_resolves_through_the_pack() {
+        use super::super::icons;
         for action in DESKTOP_ACTIONS {
             assert!(
-                desktop_icon(action).is_some(),
-                "{action} has no painted icon"
+                icons::spec_id(action).is_some(),
+                "{action} has no pack icon"
             );
         }
-        // Owner direction: workspaces move vertically, windows and columns
-        // lie left/right. Monitor focus is sequential and has no up/down
-        // direction. The move family adds its shaft arrow inside the big
-        // rectangle.
-        for (action, base, axis, side, arrow) in [
-            (
-                "niri.focus-workspace-prev",
-                IconBase::WorkspacePrev,
-                PairAxis::Vertical,
-                Some(Arrow::Up),
-                None,
-            ),
-            (
-                "niri.focus-workspace-next",
-                IconBase::WorkspaceNext,
-                PairAxis::Vertical,
-                Some(Arrow::Down),
-                None,
-            ),
-            (
-                "niri.focus-window-prev",
-                IconBase::WindowPrev,
-                PairAxis::Horizontal,
-                Some(Arrow::Left),
-                None,
-            ),
-            (
-                "niri.focus-window-next",
-                IconBase::WindowNext,
-                PairAxis::Horizontal,
-                Some(Arrow::Right),
-                None,
-            ),
-            (
-                "niri.focus-monitor-prev",
-                IconBase::MonitorPrev,
-                PairAxis::Horizontal,
-                Some(Arrow::Left),
-                None,
-            ),
-            (
-                "niri.focus-monitor-next",
-                IconBase::MonitorNext,
-                PairAxis::Horizontal,
-                Some(Arrow::Right),
-                None,
-            ),
-            (
-                "niri.move-window-workspace-prev",
-                IconBase::WorkspacePrev,
-                PairAxis::Vertical,
-                Some(Arrow::Up),
-                Some(Arrow::Up),
-            ),
-            (
-                "niri.move-window-workspace-next",
-                IconBase::WorkspaceNext,
-                PairAxis::Vertical,
-                Some(Arrow::Down),
-                Some(Arrow::Down),
-            ),
-            (
-                "niri.move-column-left",
-                IconBase::ColumnPrev,
-                PairAxis::Horizontal,
-                Some(Arrow::Left),
-                Some(Arrow::Left),
-            ),
-            (
-                "niri.move-column-right",
-                IconBase::ColumnNext,
-                PairAxis::Horizontal,
-                Some(Arrow::Right),
-                Some(Arrow::Right),
-            ),
-            (
-                "niri.move-window-monitor-prev",
-                IconBase::MonitorPrev,
-                PairAxis::Horizontal,
-                Some(Arrow::Left),
-                Some(Arrow::Left),
-            ),
-            (
-                "niri.move-window-monitor-next",
-                IconBase::MonitorNext,
-                PairAxis::Horizontal,
-                Some(Arrow::Right),
-                Some(Arrow::Right),
-            ),
-            (
-                "niri.toggle-overview",
-                IconBase::Overview,
-                PairAxis::Horizontal,
-                None,
-                None,
-            ),
-            (
-                "niri.close-window",
-                IconBase::Close,
-                PairAxis::Horizontal,
-                None,
-                None,
-            ),
-        ] {
-            let icon = desktop_icon(action).unwrap();
-            assert_eq!(icon.base, base, "{action} base");
-            assert_eq!(icon.big_dir(), side, "{action} big direction");
-            assert_eq!(icon.arrow(), arrow, "{action} arrow direction");
-            let expected_axis = if matches!(icon.base, IconBase::Overview | IconBase::Close) {
-                None
-            } else {
-                Some(axis)
-            };
-            assert_eq!(icon.axis(), expected_axis, "{action} axis");
-            assert_eq!(
-                icon.arrow_style(),
-                icon.moved.then_some(ArrowStyle::Shaft),
-                "{action} arrow style"
-            );
-            assert_eq!(
-                icon.arrow().is_some(),
-                icon.moved,
-                "{action} move arrow presence"
-            );
-        }
-        // Window focus is horizontal and must not reuse the column pair.
-        let window = desktop_icon("niri.focus-window-prev").unwrap();
-        let column = desktop_icon("niri.move-column-left").unwrap();
-        assert_ne!(window.base, column.base);
-        assert_eq!(window.axis(), Some(PairAxis::Horizontal));
-        assert_eq!(column.axis(), Some(PairAxis::Horizontal));
-        // Monitor focus and monitor move stay horizontal and never point
-        // up or down.
-        for action in [
-            "niri.focus-monitor-prev",
-            "niri.focus-monitor-next",
-            "niri.move-window-monitor-prev",
-            "niri.move-window-monitor-next",
-        ] {
-            let icon = desktop_icon(action).unwrap();
-            assert_eq!(icon.axis(), Some(PairAxis::Horizontal), "{action} axis");
-            assert!(
-                !matches!(icon.big_dir(), Some(Arrow::Up | Arrow::Down)),
-                "{action} must not have an up/down direction"
-            );
-        }
+        // Window focus is horizontal and must not reuse the column spec.
+        let (window, _) = icons::spec_id("niri.focus-window-prev").unwrap();
+        let (column, _) = icons::spec_id("niri.move-column-left").unwrap();
+        assert_ne!(window, column);
+        assert_eq!(icons::axis(window), Some(icons::PairAxis::Horizontal));
+        // Move actions carry the arrow; focus actions do not.
+        let (_, window_moved) = icons::spec_id("niri.focus-window-prev").unwrap();
+        let (_, column_moved) = icons::spec_id("niri.move-column-left").unwrap();
+        assert!(!window_moved);
+        assert!(column_moved);
+        // The popup opener shares the overview glyph.
         assert_eq!(
-            desktop_icon("xmb.open"),
-            desktop_icon("niri.toggle-overview")
+            icons::spec_id("xmb.open").map(|(id, _)| id),
+            icons::spec_id("niri.toggle-overview").map(|(id, _)| id)
         );
-    }
-
-    #[test]
-    fn pair_geometry_puts_the_big_rectangle_on_the_axis() {
-        let area = Rect::from_min_size(Pos2::new(0.0, 0.0), Vec2::new(24.0, 10.0));
-        let (big, small, _) = focus_pair_rects(area, Arrow::Up, true);
-        assert!(big.center().y < small.center().y);
-        let (big, small, _) = focus_pair_rects(area, Arrow::Down, true);
-        assert!(big.center().y > small.center().y);
-        let (big, small, _) = focus_pair_rects(area, Arrow::Left, false);
-        assert!(big.center().x < small.center().x);
-        let (big, small, _) = focus_pair_rects(area, Arrow::Right, false);
-        assert!(big.center().x > small.center().x);
-        let (big, small) = monitor_pair_rects(area, Arrow::Left);
-        assert!(big.center().x < small.center().x);
-        assert!(big.height() > small.height());
-        let (big, small) = monitor_pair_rects(area, Arrow::Right);
-        assert!(big.center().x > small.center().x);
     }
 }

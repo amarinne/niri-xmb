@@ -18,6 +18,7 @@ use crate::{
 
 mod dock;
 mod grid;
+mod icons;
 mod labels;
 mod xhb;
 use dock::{DockPick, dock_picker};
