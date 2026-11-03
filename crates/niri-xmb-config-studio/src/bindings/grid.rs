@@ -11,6 +11,29 @@ const BADGE_SIZE: f32 = 15.0;
 
 const _: () = assert!(SLOT_UNIT_MAX <= 60.0);
 
+/// Set-panel geometry. The two panels sit side by side when both fit at the
+/// full slot unit; below that they stack so the unit and compact labels stay
+/// readable.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct GridLayout {
+    unit: f32,
+    stacked: bool,
+}
+
+fn grid_layout(available: f32) -> GridLayout {
+    let side = WIDTH * SLOT_UNIT_MAX;
+    let stacked = available < side * 2.0 + SET_GAP;
+    let unit = if stacked {
+        (available / WIDTH).min(SLOT_UNIT_MAX)
+    } else {
+        ((available - SET_GAP) / (WIDTH * 2.0)).min(SLOT_UNIT_MAX)
+    };
+    GridLayout { unit, stacked }
+}
+
+const SET_GAP: f32 = 22.0;
+const STACK_GAP: f32 = 16.0;
+
 /// The small icon badge overlaps the slot's top-left corner.
 fn slot_badge_rect(slot: Rect) -> Rect {
     Rect::from_min_size(
@@ -30,25 +53,43 @@ impl StudioApp {
         } else {
             [XhbSet::L, selected]
         };
-        let gap = 22.0;
-        let unit = ((ui.available_width() - gap) / (WIDTH * 2.)).min(SLOT_UNIT_MAX);
-        let width = WIDTH * unit * 2. + gap;
-        let (area, _) = ui.allocate_exact_size(
-            Vec2::new(ui.available_width(), unit * 3. + 42.),
-            Sense::hover(),
-        );
-        let origin = egui::pos2(area.center().x - width * 0.5, area.top() + 30.);
+        let gap = SET_GAP;
+        let layout = grid_layout(ui.available_width());
+        let unit = layout.unit;
+        let panel_height = unit * 3. + 32.;
+        let height = if layout.stacked {
+            10. + panel_height * 2. + STACK_GAP
+        } else {
+            unit * 3. + 42.
+        };
+        let width = WIDTH * unit;
+        let (area, _) =
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
+        let origin_x = if layout.stacked {
+            area.center().x - width * 0.5
+        } else {
+            area.center().x - (width * 2. + gap) * 0.5
+        };
         let mut picked = None;
         let mut dropped = None;
         for (side, set) in sets.into_iter().enumerate() {
-            let left = origin.x + side as f32 * (WIDTH * unit + gap);
+            let top = if layout.stacked {
+                area.top() + 5. + side as f32 * (panel_height + STACK_GAP)
+            } else {
+                area.top() + 5.
+            };
+            let left = if layout.stacked {
+                origin_x
+            } else {
+                origin_x + side as f32 * (width + gap)
+            };
             let accent = if side == active_side {
                 ACCENT
             } else {
                 TEXT_MUTED
             };
             ui.painter().text(
-                egui::pos2(left, area.top() + 5.),
+                egui::pos2(left, top),
                 egui::Align2::LEFT_TOP,
                 format!(
                     "{}  ·  {}",
@@ -62,17 +103,18 @@ impl StudioApp {
             for (index, code) in CODES.into_iter().enumerate() {
                 let (col, row) = POSITIONS[index];
                 let rect = Rect::from_min_size(
-                    egui::pos2(left + col * unit, origin.y + row * unit),
+                    egui::pos2(left + col * unit, top + 25. + row * unit),
                     Vec2::splat(unit - SLOT_GAP),
                 );
                 let view = callout_view(self.template, &self.model, &situation, code);
                 // Compact slots use the same short cell labels as the dock
                 // chips, so prev/next rows stay distinguishable instead of
-                // both eliding to "Move window ...".
-                let main = current_action(&self.model, &situation, code)
+                // both eliding to "Move window ...". The resolved raw action
+                // keeps inherited fallbacks short too.
+                let main = view
+                    .raw
                     .as_deref()
-                    .map(action_cell_label)
-                    .unwrap_or_else(|| view.main.clone());
+                    .map_or_else(|| view.main.clone(), action_cell_label);
                 let response = ui.interact(
                     rect,
                     ui.id().with(("xhb-slot", set.key(), code)),
@@ -152,12 +194,20 @@ impl StudioApp {
                 if response.hovered() {
                     set_hover_code(ui.ctx(), code);
                 }
-                if let Some(action) = response.dnd_release_payload::<DragAction>() {
-                    dropped = Some((set, code, PickerChoice::Action(action.0.clone())));
-                }
-                if let Some(button) = response.dnd_release_payload::<DragButton>()
-                    && let Some(action) =
-                        current_action(&self.model, &self.buttons.situation, &button.0)
+                // `dnd_release_payload` takes the payload out of the context
+                // before downcasting, so check which kind is held instead of
+                // asking the same response for one type after the other.
+                if egui::DragAndDrop::has_payload_of_type::<DragAction>(ui.ctx()) {
+                    if let Some(action) = response.dnd_release_payload::<DragAction>() {
+                        dropped = Some((set, code, PickerChoice::Action(action.0.clone())));
+                    }
+                } else if let Some(button) = response.dnd_release_payload::<DragButton>()
+                    && let Some(action) = match &self.buttons.situation {
+                        Situation::Set(source) => {
+                            resolved_set_action(&self.model, *source, &button.0)
+                        }
+                        situation => current_action(&self.model, situation, &button.0),
+                    }
                 {
                     dropped = Some((set, code, PickerChoice::Action(action)));
                 }
@@ -172,7 +222,11 @@ impl StudioApp {
         }
         if let Some((set, code, choice)) = dropped {
             apply_picker_choice(&mut self.model, &Situation::Set(set), code, choice);
-            self.select_grid_slot(set, code);
+            // The dock follows the slot the drop wrote, and keeps any filtered
+            // action list so the next drop lands in the same search results.
+            self.buttons.situation = Situation::Set(set);
+            self.buttons.retarget_dock(code, &Situation::Set(set));
+            select_code_for(self, code);
         } else if let Some((set, code, clicked)) = picked {
             if clicked && self.buttons.situation == Situation::Set(set) {
                 self.handle_code_click(code);
@@ -187,9 +241,10 @@ impl StudioApp {
             }
         }
         ui.label(
-            RichText::new(
+            RichText::new(i18n::label_for_key(
+                "ui.buttons.grid_help",
                 "Drag actions from the dock into a slot. Dim labels inherit Hold / Base bindings.",
-            )
+            ))
             .size(10.5)
             .color(TEXT_MUTED),
         );
@@ -228,5 +283,23 @@ mod tests {
             badge.right() < slot.center().x && badge.bottom() < slot.center().y,
             "the badge stays in its corner instead of covering the label"
         );
+    }
+
+    #[test]
+    fn narrow_grid_stacks_both_sets_at_the_full_slot_unit() {
+        let wide = grid_layout(1440.0);
+        assert!(!wide.stacked);
+        assert_eq!(wide.unit, SLOT_UNIT_MAX);
+
+        let narrow = grid_layout(700.0);
+        assert!(narrow.stacked, "two panels no longer fit side by side");
+        assert_eq!(narrow.unit, SLOT_UNIT_MAX, "stacking keeps the 60 pt unit");
+
+        // One panel still fits at 60 pt; below that the unit shrinks instead
+        // of letting the slots overflow the page.
+        let tiny = grid_layout(350.0);
+        assert!(tiny.stacked);
+        assert!(tiny.unit < SLOT_UNIT_MAX);
+        assert!(tiny.unit > 0.0);
     }
 }
