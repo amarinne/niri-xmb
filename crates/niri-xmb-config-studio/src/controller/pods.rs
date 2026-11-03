@@ -1,6 +1,7 @@
 //! Pointer/scroll pods, acceleration settings and response graphs.
 
 use super::hotspots::navi_map_for_context;
+use super::map::stacked_controller_page;
 use crate::curves::{axis_shape, decel_multiplier, pedal_pull, shape_path, trigger_axis_label};
 use crate::live::GamepadLiveView;
 use crate::model::{
@@ -394,6 +395,12 @@ impl StudioApp {
             }
         });
         ui.add_space(8.0);
+        if stacked_controller_page(ui) {
+            // The stacked page shows the editable cards first; the response
+            // graphs they tune follow instead of filling the first screen.
+            self.stick_response(ui, view, synced);
+            ui.add_space(8.0);
+        }
         let rows = self.acceleration_section(ui, view, synced);
         self.keep_synced(synced);
         // A clicked trigger links to its pedal input row; a stick to its card.
@@ -427,6 +434,11 @@ impl StudioApp {
     /// above carry the speed values so they are not repeated under each plot.
     pub(super) fn stick_live_panel(&mut self, ui: &mut Ui, view: &GamepadLiveView, synced: bool) {
         self.live_readout(ui, view);
+        if stacked_controller_page(ui) {
+            // `analog_tab` redraws the stick graphs after its editable cards,
+            // so this card keeps only the live meters in the stacked page.
+            return;
+        }
         ui.add_space(6.0);
         ui.separator();
         ui.add_space(6.0);
