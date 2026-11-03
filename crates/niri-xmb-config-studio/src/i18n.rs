@@ -51,7 +51,7 @@ pub static CATALOG: &[Entry] = &[
     e!(
         "gamepad.navi.xhb.overlay",
         "Show learning overlay",
-        "Show the binding grid while L1 or R1 is held. The active side is enlarged."
+        "Show the binding grid while a shoulder set is active. The active side is enlarged."
     ),
     e!(
         "gamepad.navi.xhb.overlay_always",
@@ -65,19 +65,19 @@ pub static CATALOG: &[Entry] = &[
     ),
     e!(
         "gamepad.navi.xhb.return_after_action",
-        "Return to Base after a set action",
-        "Return to the Base bindings after one action runs from a shoulder set instead of staying in that set."
+        "Return after a set action",
+        "Clear a latched set or return LL/RR to L/R after a set binding runs. Held shoulders remain active."
     ),
     // -- Controller: device -------------------------------------------------
     e!(
         "gamepad.navi.xhb.enabled",
         "Enable shoulder sets",
-        "Use L1 and R1 for hold, double-tap hold, and ordered two-button sets."
+        "Use L1 and R1 to select shoulder sets with the selected activation mode."
     ),
     e!(
         "gamepad.navi.xhb.double_tap_ms",
-        "Double-tap window",
-        "Maximum time in milliseconds from an unused shoulder release to its second press (150-500 ms)."
+        "Tap window",
+        "Hold: maximum gap from an unused shoulder release to its second press. Mixed: maximum tap duration to latch a set (150-500 ms)."
     ),
     e!(
         "gamepad.enabled",
@@ -882,7 +882,7 @@ pub static CATALOG: &[Entry] = &[
     ),
     e!(
         "ui.xhb.help_mixed",
-        "Hold L1 or R1, or tap to latch a set. Tap the latched shoulder again to return to Base. Double-tap and hold for LL or RR. Hold both in order for L>R or R<L.",
+        "Hold L1 or R1, or tap to latch a set. Tap the latched shoulder again to return to Base. Hold both in order for L>R or R<L.",
         "Lists the shoulder gestures while activation is Mixed."
     ),
     e!(
@@ -893,7 +893,7 @@ pub static CATALOG: &[Entry] = &[
     e!(
         "ui.xhb.hold_only_note",
         "Double-tap sets (LL, RR) apply in Hold mode.",
-        "States that double-tap sets do not activate while Toggle is selected."
+        "States that double-tap sets do not activate in Toggle or Mixed mode."
     ),
     e!(
         "ui.xhb.show_all_sets",
