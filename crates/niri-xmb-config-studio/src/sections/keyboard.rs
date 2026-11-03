@@ -86,12 +86,10 @@ impl StudioApp {
         let remaining = ui.available_size();
         let mut clicked = None;
         if body.x >= KEYBOARD_WIDE_MIN {
-            // Wide layout: board on the left, bind table on the right. The
-            // board takes every point the table can spare, up to the maximum
-            // key size, so the full-size keyboard stays readable.
-            let map_w = (body.x - KEYBOARD_LIST_MIN - 14.0)
-                .min(keyboard_board_size(KEYBOARD_MAX_KEY).x + 8.0);
-            let list_w = (body.x - map_w - 14.0).max(KEYBOARD_LIST_MIN);
+            // Wide layout: board on the left, bind table on the right. Cap the
+            // board and reserve the table's minimum first, so the action
+            // column gets the spare width instead of truncating.
+            let (map_w, list_w) = keyboard_wide_widths(body.x);
             ui.horizontal_top(|ui| {
                 ui.allocate_ui_with_layout(
                     Vec2::new(map_w, remaining.y),
@@ -393,7 +391,10 @@ const KEYBOARD_MAX_KEY: f32 = 40.0;
 /// Smallest 1u key edge that still reads as a keyboard in a short layout.
 const KEYBOARD_MIN_KEY: f32 = 9.0;
 /// Width the bind table needs for its three columns beside the board.
-const KEYBOARD_LIST_MIN: f32 = 360.0;
+const KEYBOARD_LIST_MIN: f32 = 420.0;
+/// Widest board in the side-by-side layout. Above this the bind table gets
+/// the extra width, so its action column stops truncating.
+const KEYBOARD_BOARD_MAX: f32 = 720.0;
 /// Below this page width the board stacks above the table: a full-size board
 /// and the table no longer both fit at a readable key size.
 const KEYBOARD_WIDE_MIN: f32 = 1080.0;
@@ -401,6 +402,15 @@ const KEYBOARD_WIDE_MIN: f32 = 1080.0;
 fn keyboard_legend_height(available: Vec2) -> f32 {
     let _ = available;
     0.0
+}
+
+/// Board and table widths for the side-by-side layout. The table keeps its
+/// minimum when the page can spare it; the board cannot grow past its cap, so
+/// wider pages give the spare width to the table.
+fn keyboard_wide_widths(body_width: f32) -> (f32, f32) {
+    let map_w = (body_width - KEYBOARD_LIST_MIN - 14.0).min(KEYBOARD_BOARD_MAX);
+    let list_w = (body_width - map_w - 14.0).max(KEYBOARD_LIST_MIN);
+    (map_w, list_w)
 }
 
 fn keyboard_board_size(cell: f32) -> Vec2 {
@@ -662,6 +672,21 @@ fn egui_key_id(key: egui::Key) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wide_layout_reserves_the_action_table() {
+        // At the breakpoint the table gets its minimum; the board yields.
+        let (map, list) = keyboard_wide_widths(KEYBOARD_WIDE_MIN);
+        assert!(map <= KEYBOARD_BOARD_MAX);
+        assert!(list >= KEYBOARD_LIST_MIN);
+        // Wider pages grow the table, not the board, past the cap.
+        let (wide_map, wide_list) = keyboard_wide_widths(1800.0);
+        assert_eq!(wide_map, KEYBOARD_BOARD_MAX);
+        assert_eq!(wide_list, 1800.0 - KEYBOARD_BOARD_MAX - 14.0);
+        assert!(wide_list > list);
+        // Columns plus the gap fit the page exactly.
+        assert!((map + list + 14.0 - KEYBOARD_WIDE_MIN).abs() < 0.5);
+    }
 
     #[test]
     fn keyboard_cell_keeps_key_proportions() {
