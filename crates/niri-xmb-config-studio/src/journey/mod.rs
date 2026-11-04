@@ -1288,6 +1288,7 @@ mod tests {
 
     // D8 journeys (on-screen keyboard, pickers) live in tests/osk.rs.
     mod osk;
+    mod popup_verbs;
 
     // ---- Keyboard journeys (slice 3f) ----
     //

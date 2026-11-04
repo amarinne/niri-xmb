@@ -350,8 +350,20 @@
       "description": "Buttons held together (at least two) to open the XMB popup. Empty disables the combo.",
       "label": "Open combo"
     },
+    "gamepad.popup.*": {
+      "description": "Inputs used by this verb while the manual popup is open.",
+      "label": "Popup verb"
+    },
+    "gamepad.popup.*.buttons": {
+      "description": "Evdev names or codes separated by commas. Confirm and Close also accept auto.",
+      "label": "Gamepad buttons"
+    },
+    "gamepad.popup.*.key": {
+      "description": "XKB keysym sent by the keyboard. ISO_Left_Tab is Shift+Tab.",
+      "label": "Keyboard key"
+    },
     "gamepad.preset": {
-      "description": "Built-in button layout: none (only your explicit bindings), auto (detect Xbox/DS4/Flydigi per device), xbox, or ds4.",
+      "description": "Device normalization: none, auto, xbox, ds4, or flydigi. Does not change popup bindings.",
       "label": "Preset"
     },
     "peek.arm_grace_ms": {
