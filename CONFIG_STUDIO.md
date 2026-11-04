@@ -60,20 +60,13 @@ entry appears as **niri-xmb Config**.
 - **Buttons** is one full-width card. A fixed tab strip in the page header
   selects **Buttons**, **Analog**, **Diagnostics**, or **Device Settings** and
   stays in the same place on every tab. A segmented switch always shows
-  **Base** (`gamepad.navi.bindings`), **Popup open** (`gamepad.popup`),
+  **Base** (`gamepad.navi.bindings`),
   each configured modset (`gamepad.navi.modset`), and **In the studio**.
   **+ Modset** adds a unique name and an unused single-input activator.
   Every entry can be renamed or deleted. Activator inputs accept comma-separated
   buttons and `ABS_Z` / `ABS_RZ`. Each entry allows one to four distinct inputs;
   the list allows eight entries. Names and activator sets must be unique.
   Errors appear beside the input in daemon wording and block Save.
-  **Popup open** shows eight fixed verb rows: Up, Down, Left, Right, Confirm,
-  Next, Previous, and Close. Each row edits an XKB keyboard key and a
-  comma-separated list of gamepad buttons. Confirm and Close accept `auto`
-  for identity-based face buttons. Each row has a Default button. All inputs
-  and Default buttons are Content focus stops. Daemon validation errors appear
-  beside the input and block Save. Defaults, Changes, undo, and per-field
-  revert include both inputs. This situation has no popup-action picker.
   Base and In the studio keep the controller drawing and dock. Above 820 px the
   controller drawing sits between mirrored callout columns: trigger, bumper,
   D-pad cross group, L stick, and L3 on the left; trigger, bumper, face cross
@@ -162,6 +155,19 @@ entry appears as **niri-xmb Config**.
   with `+ New theme`), colors, geometry, and bar configuration. The selected
   theme supplies the displayed style values, and a field the theme sets is
   edited in the theme file.
+- **Popup inputs:** the Popup section has five tabs: Panel & Placements,
+  Behavior, Peek & Animation, Theme & Colors, Bars, and Inputs. **Inputs**
+  shows eight verb rows: Up, Down, Left, Right, Confirm, Next, Previous, and
+  Close. Each row edits comma-separated keyboard keys and gamepad buttons.
+  Keys accept one to eight XKB names. ASCII letters ignore case, so `w`
+  handles Shift+w and Caps Lock+w. `ISO_Left_Tab` is Shift+Tab. Confirm and
+  Close accept `auto`. The keys-only **Confirm button** control selects Cross
+  (Xbox A / South, default) or Circle (Xbox B / East) on every layout. Close
+  uses the other face button. Explicit per-verb lists override the setting.
+  Each row has a Default button. All fields and Default buttons are Content focus stops. F9 opens
+  the on-screen keyboard for either input list. Daemon errors appear once
+  beside the field, name the invalid entry, and block Save. Defaults, Changes,
+  undo, Reset all, and per-field revert include both lists.
 - **Popup preview:** on the Popup page, a Live preview card holds the daemon's
   own renderer with the edited config and the live status/snapshot, so icons,
   layout, emphasis, and hit zones match the real panel. Hovering highlights the

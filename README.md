@@ -35,12 +35,18 @@ Sticks continue moving the pointer while the popup is open.
 
 `[gamepad.popup]` defines eight verbs: `up`, `down`, `left`, `right`, `confirm`,
 `next`, `previous`, and `close`. Each row configures both inputs, for example
-`previous = { key = "ISO_Left_Tab", buttons = ["BTN_TL"] }`. Keyboard keys use
-XKB names; `ISO_Left_Tab` is Shift+Tab. Button lists accept evdev names or
-16-bit codes. Confirm and Close can use `auto`, resolved from the existing
-controller identity and `gamepad.hints`. The [example config](config/niri-xmb.toml.example)
-contains the complete default table. Edit both inputs in the studio's Buttons
-page, **Popup open** situation. Invalid fields block Save.
+`previous = { keys = ["ISO_Left_Tab"], buttons = ["BTN_TL"] }`. Keyboard keys use
+one to eight XKB names. ASCII letters ignore case, so `w` also handles
+Shift+w and Caps Lock+w. `ISO_Left_Tab` is Shift+Tab. Button lists accept evdev
+names or 16-bit codes. Set `gamepad.popup_confirm_button` to `"cross"` (default) or
+`"circle"` on any controller layout. Cross (Xbox A / South) confirms by default;
+Circle (Xbox B / East) closes. The circle setting reverses those two buttons.
+Confirm and Close can use `auto` to follow this setting. Explicit per-verb
+button lists override the setting and remain unchanged.
+
+The [example config](config/niri-xmb.toml.example) contains the complete default table. Edit both input lists in the studio's
+**Popup → Inputs** tab, separated by commas, for example `Up, w`. Unknown keys
+and duplicate keys show errors beside the field and block Save.
 
 In navi mode, analog triggers also shape pointer and scroll speed around the
 configured baseline: LT is a precision/deceleration control and RT is a boost.
