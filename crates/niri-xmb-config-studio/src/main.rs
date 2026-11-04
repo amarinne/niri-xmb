@@ -23,6 +23,7 @@ mod prefs;
 mod preview;
 mod sections;
 mod single_instance;
+mod style;
 mod ui;
 mod validation;
 mod widgets;
@@ -43,25 +44,13 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+use style::{
+    ACCENT, BG, BORDER, CARD, CARD_RADIUS, ERROR, FIELD_BG, HANDLE_RING, NAV_BAR_RADIUS,
+    NAV_RADIUS, NAV_SELECTED, NAV_TEXT, NAV_TEXT_SELECTED, OK, PANEL, TEXT, TEXT_DIM, TEXT_MUTED,
+    WARN,
+};
 
 const DEFAULT_CONFIG: &str = "~/.config/niri-xmb/config.toml";
-
-const BG: Color32 = Color32::from_rgb(16, 18, 22);
-const PANEL: Color32 = Color32::from_rgb(20, 23, 28);
-const CARD: Color32 = Color32::from_rgb(25, 29, 35);
-const FIELD_BG: Color32 = Color32::from_rgb(13, 15, 19);
-const BORDER: Color32 = Color32::from_rgb(42, 48, 58);
-const NAV_SELECTED: Color32 = Color32::from_rgb(33, 42, 58);
-const ACCENT: Color32 = Color32::from_rgb(116, 162, 255);
-const TEXT: Color32 = Color32::from_rgb(226, 231, 240);
-const TEXT_MUTED: Color32 = Color32::from_rgb(142, 151, 166);
-const TEXT_DIM: Color32 = Color32::from_rgb(100, 109, 124);
-const OK: Color32 = Color32::from_rgb(118, 196, 146);
-const WARN: Color32 = Color32::from_rgb(230, 170, 70);
-const ERROR: Color32 = Color32::from_rgb(232, 112, 112);
-const WIDGET_INACTIVE_BG: Color32 = Color32::from_rgb(32, 37, 45);
-const WIDGET_HOVERED_BG: Color32 = Color32::from_rgb(42, 49, 60);
-const WIDGET_ACTIVE_BG: Color32 = Color32::from_rgb(46, 56, 72);
 
 // Numeric rows cover the daemon's full validated range. Text boxes accept
 // every value the validator allows, so typing is never narrower than the slider.
@@ -1060,37 +1049,7 @@ impl eframe::App for StudioApp {
 }
 
 fn configure(ctx: &egui::Context) {
-    let mut visuals = egui::Visuals::dark();
-    visuals.panel_fill = PANEL;
-    visuals.window_fill = PANEL;
-    visuals.window_stroke = Stroke::new(1.0_f32, BORDER);
-    visuals.extreme_bg_color = FIELD_BG;
-    visuals.faint_bg_color = CARD;
-    visuals.text_edit_bg_color = Some(FIELD_BG);
-    visuals.selection.bg_fill =
-        Color32::from_rgba_unmultiplied(ACCENT.r(), ACCENT.g(), ACCENT.b(), 80);
-    visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT);
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER);
-    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT);
-    visuals.widgets.inactive.bg_fill = WIDGET_INACTIVE_BG;
-    visuals.widgets.inactive.weak_bg_fill = WIDGET_INACTIVE_BG;
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER);
-    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT);
-    visuals.widgets.hovered.bg_fill = WIDGET_HOVERED_BG;
-    visuals.widgets.hovered.weak_bg_fill = WIDGET_HOVERED_BG;
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, ACCENT);
-    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
-    visuals.widgets.active.bg_fill = WIDGET_ACTIVE_BG;
-    visuals.widgets.active.weak_bg_fill = WIDGET_ACTIVE_BG;
-    visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, ACCENT);
-    visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
-    ctx.set_visuals(visuals);
-
-    let mut style = (*ctx.style()).clone();
-    style.spacing.item_spacing = Vec2::new(8.0, 6.0);
-    style.spacing.button_padding = Vec2::new(10.0, 4.0);
-    style.spacing.interact_size.y = 22.0;
-    ctx.set_style(style);
+    style::apply(ctx);
     ctx.set_zoom_factor(DEFAULT_UI_ZOOM);
 }
 
@@ -1100,7 +1059,7 @@ pub(crate) fn card_frame() -> egui::Frame {
     egui::Frame::new()
         .fill(CARD)
         .stroke(Stroke::new(1.0_f32, BORDER))
-        .corner_radius(8.0)
+        .corner_radius(CARD_RADIUS)
         .inner_margin(egui::Margin::same(10))
 }
 
@@ -1291,26 +1250,22 @@ fn mini_heading(ui: &mut Ui, text: &str) {
 fn paint_handle(painter: &egui::Painter, center: Pos2, color: Color32, active: bool) {
     let radius = if active { 6.5 } else { 5.0 };
     painter.circle_filled(center, radius, color);
-    painter.circle_stroke(
-        center,
-        radius + 1.0,
-        Stroke::new(1.0_f32, Color32::from_rgb(240, 244, 250)),
-    );
+    painter.circle_stroke(center, radius + 1.0, Stroke::new(1.0_f32, HANDLE_RING));
 }
 
 fn nav_item(ui: &mut Ui, selected: bool, label: &str) -> egui::Response {
     let width = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 34.0), Sense::click());
     if selected {
-        ui.painter().rect_filled(rect, 7.0, NAV_SELECTED);
+        ui.painter().rect_filled(rect, NAV_RADIUS, NAV_SELECTED);
         let bar = Rect::from_min_max(
             Pos2::new(rect.min.x, rect.min.y + 9.0),
             Pos2::new(rect.min.x + 3.0, rect.max.y - 9.0),
         );
-        ui.painter().rect_filled(bar, 1.5, ACCENT);
+        ui.painter().rect_filled(bar, NAV_BAR_RADIUS, ACCENT);
     } else if response.hovered() {
         ui.painter()
-            .rect_filled(rect, 7.0, Color32::from_rgba_unmultiplied(255, 255, 255, 8));
+            .rect_filled(rect, NAV_RADIUS, style::nav_hovered());
     }
     ui.painter().text(
         Pos2::new(rect.min.x + 13.0, rect.center().y),
@@ -1318,9 +1273,9 @@ fn nav_item(ui: &mut Ui, selected: bool, label: &str) -> egui::Response {
         label,
         FontId::proportional(13.5),
         if selected {
-            Color32::from_rgb(236, 241, 250)
+            NAV_TEXT_SELECTED
         } else {
-            Color32::from_rgb(190, 198, 211)
+            NAV_TEXT
         },
     );
     if response.hovered() {
