@@ -2,7 +2,7 @@
 //! run it explicitly, for example:
 //!
 //! ```sh
-//! SHOT_TAB=pedals SHOT_SEL=RT SHOT_OUT=/tmp/pedals.png \
+//! SHOT_TAB=pedals SHOT_SEL=RT SHOT_OUT=target/pedals.png \
 //!   cargo test -p niri-xmb-config-studio render_studio_png -- --ignored
 //! ```
 //!
@@ -18,10 +18,10 @@
 //! mapping | sticks | triggers | motion | vibration | macros | lighting |
 //! backups; `all` expands every card and `none` collapses every card), `SHOT_SYNC` (0 | 1), `SHOT_HOT` (any value: Hot save mode), `SHOT_CHANGES` (any value: edit a few
 //! keys and open the Changes popover), and
-//! `SHOT_SITUATION` (desktop | popup | studio | l | r | ll | rr | l_r | r_l | Hold name),
+//! `SHOT_SITUATION` (desktop | popup | studio | modset index),
 //! `SHOT_NO_STUDIO_TABLE` (any value: drop the studio table, as right after its Reset),
 //! `SHOT_INPUT_STATE` (down | off | noreader: force one D9 banner state),
-//! `SHOT_SHOW_ALL_SETS` (show every shoulder-set tab), `SHOT_LINES` (draw
+//! `SHOT_LINES` (draw
 //! the link lines),
 //! `SHOT_FOCUS` (keyboard-focus one item: a situation-tab index, `nav:N` for
 //! the sidebar, `tabs:N` for the controller tab strip, `call:N` for the Nth
@@ -36,7 +36,7 @@
 //! for the failed-open banner; combine with `SHOT_INPUT_STATE=down`),
 //! `SHOT_DOCK` (button code to open in the dock), `SHOT_COMBO` (open | toggle),
 //! `SHOT_DOCK_DESKTOP` (scroll an open dock to Desktop / Niri),
-//! `SHOT_XHB_SETTINGS` (expand shoulder settings), `SHOT_XHB_MS` (window text),
+//! `SHOT_XHB_SETTINGS` (expand modset settings), `SHOT_XHB_MS` (window text),
 //! `SHOT_XHB_ACTIVATION` (hold | toggle | mixed),
 //! `SHOT_NIRI_XMB` (daemon binary that loads the config; default: the
 //! installed one, which may predate the validator under test).
@@ -260,7 +260,6 @@ fn render_studio_png() {
         _ => ControllerTab::Bindings,
     };
     if app.controller_tab == ControllerTab::Bindings {
-        app.buttons.show_all_sets = std::env::var_os("SHOT_SHOW_ALL_SETS").is_some();
         app.buttons.lines_loaded = true;
         app.buttons.show_lines = std::env::var_os("SHOT_LINES").is_some();
         let situation = env_or("SHOT_SITUATION", "desktop");
@@ -268,10 +267,10 @@ fn render_studio_png() {
             "popup" => Situation::Popup,
             "studio" => Situation::Studio,
             "desktop" | "" => Situation::Desktop,
-            name => niri_xmb::config::XhbSet::ALL
-                .into_iter()
-                .find(|set| set.key() == name)
-                .map_or_else(|| Situation::Hold(name.to_string()), Situation::Set),
+            name => name
+                .parse::<usize>()
+                .ok()
+                .map_or(Situation::Desktop, Situation::Set),
         };
         if std::env::var_os("SHOT_DEFAULTS").is_some() {
             app.buttons.show_defaults = true;
@@ -393,7 +392,7 @@ fn render_studio_png() {
             serde_json::json!(activation);
     }
     if let Ok(ms) = std::env::var("SHOT_XHB_MS") {
-        harness.state_mut().model["gamepad"]["navi"]["xhb"]["double_tap_ms"] =
+        harness.state_mut().model["gamepad"]["navi"]["xhb"]["tap_ms"] =
             ms.parse::<u64>().map_or_else(
                 |_| serde_json::json!(ms),
                 |number| serde_json::json!(number),

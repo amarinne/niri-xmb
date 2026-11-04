@@ -66,33 +66,33 @@ pub static CATALOG: &[Entry] = &[
     e!(
         "gamepad.navi.xhb.overlay",
         "Show learning overlay",
-        "Show the binding grid while a shoulder set is active. The active side is enlarged."
+        "Show the active modset and its effective bindings in the existing cross grid."
     ),
     e!(
         "gamepad.navi.xhb.overlay_always",
-        "Show between holds",
-        "Show both shoulder sets between holds. Desktop mode only; hidden while the popup is open. Requires the learning overlay."
+        "Show between activations",
+        "Show Base between activations in Desktop mode. Hidden while the popup is open. Requires the learning overlay."
     ),
     e!(
         "gamepad.navi.xhb.activation",
         "Activation",
-        "How a shoulder press activates its set: hold, tap to toggle a latched set, or mixed."
+        "Single-button activation: hold, toggle on a clean tap, or mixed. Composed and trigger activators are hold-only."
     ),
     e!(
         "gamepad.navi.xhb.return_after_action",
-        "Return after a set action",
-        "Clear a latched set or return LL/RR to L/R after a set binding runs. Held shoulders remain active."
+        "Clear latch after action",
+        "Clear a latch after an action from the active modset. Physically held activators stay active."
     ),
     // -- Controller: device -------------------------------------------------
     e!(
         "gamepad.navi.xhb.enabled",
-        "Enable shoulder sets",
-        "Use L1 and R1 to select shoulder sets with the selected activation mode."
+        "Enable modsets",
+        "Use the configured modset activators."
     ),
     e!(
-        "gamepad.navi.xhb.double_tap_ms",
+        "gamepad.navi.xhb.tap_ms",
         "Tap window",
-        "Hold: maximum gap from an unused shoulder release to its second press. Mixed: maximum tap duration to latch a set (150-500 ms)."
+        "Maximum clean tap duration for Mixed activation (150-500 ms). Toggle has no tap duration limit."
     ),
     e!(
         "gamepad.enabled",
@@ -260,12 +260,12 @@ pub static CATALOG: &[Entry] = &[
     e!(
         "gamepad.navi.pointer.speed_socd",
         "Speed SOCD",
-        "How simultaneous LT decel and RT accel resolve (SOCD): last/first pressed wins, both cancel, both multiply, or decel/accel wins. Affects speed only, not bindings or layers."
+        "How simultaneous LT decel and RT accel resolve (SOCD): last/first pressed wins, both cancel, both multiply, or decel/accel wins. Affects speed only, not bindings or modsets."
     ),
     e!(
         "gamepad.navi.pointer.trigger_threshold",
         "Trigger counts as held at",
-        "Trigger pull, in percent, at which a trigger input counts as held for every Hold."
+        "Trigger pull, in percent, at which a trigger input counts as held for modset activation."
     ),
     e!(
         "gamepad.navi.pointer.decel_axis",
@@ -640,11 +640,26 @@ pub static CATALOG: &[Entry] = &[
         "Wheel repeat",
         "Minimum milliseconds between wheel-triggered workspace switches. Higher stops one scroll flick skipping several workspaces."
     ),
-    // -- Layers -----------------------------------------------------------------------
     e!(
-        "gamepad.navi.layers.*.hold",
-        "Hold buttons",
-        "Buttons that must all be held to activate this layer. While held, the layer's bindings replace the base navi bindings."
+        "ui.modset.add",
+        "+ Modset",
+        "Add a modset with a unique name and an unused activator. Up to eight entries."
+    ),
+    e!(
+        "ui.modset.delete",
+        "Delete modset",
+        "Remove the selected modset and its bindings."
+    ),
+    // -- Modsets -----------------------------------------------------------------------
+    e!(
+        "gamepad.navi.modset.*.activator",
+        "Activator inputs",
+        "One to four distinct buttons or ABS_Z / ABS_RZ axes. Largest matching activator wins; list order breaks ties."
+    ),
+    e!(
+        "gamepad.navi.modset.*.name",
+        "Modset name",
+        "A non-empty unique name. Composed labels join single-input modset names."
     ),
     // -- Style colors ------------------------------------------------------------------
     e!(
@@ -818,7 +833,7 @@ pub static CATALOG: &[Entry] = &[
     e!(
         "ui.buttons.show_defaults",
         "Show",
-        "List every binding, Hold, and combo that differs from the daemon defaults."
+        "List bindings, modsets, and combos that differ from the daemon defaults."
     ),
     e!(
         "ui.buttons.show_lines",
@@ -828,7 +843,7 @@ pub static CATALOG: &[Entry] = &[
     e!(
         "ui.buttons.reset_all",
         "Reset all",
-        "Replace all bindings, Holds, press-together combos, and shoulder-set bindings with the daemon defaults. Keep shoulder-set enable, timing, and overlay settings."
+        "Replace bindings, modsets, and press-together combos with daemon defaults. Keep activation and overlay settings."
     ),
     e!(
         "ui.buttons.layout",
@@ -857,23 +872,13 @@ pub static CATALOG: &[Entry] = &[
     ),
     e!(
         "ui.buttons.set_fallback",
-        "Use Hold / Base",
-        "Remove this shoulder-set binding so a matching legacy Hold, then Base, acts again."
-    ),
-    e!(
-        "ui.buttons.hold_fallback",
         "Use Base",
-        "Remove this Hold binding so the Base action acts again."
+        "Remove this modset binding so Base acts again."
     ),
     e!(
         "ui.buttons.default_set_fallback",
-        "Default: Hold / Base",
-        "No shoulder-set default exists; removing the binding falls back to a legacy Hold, then Base."
-    ),
-    e!(
-        "ui.buttons.default_hold_fallback",
         "Default: Base",
-        "No Hold default exists; removing the binding falls back to Base."
+        "Remove this modset binding to use Base."
     ),
     e!(
         "ui.buttons.studio_fallback",
@@ -893,7 +898,7 @@ pub static CATALOG: &[Entry] = &[
     e!(
         "ui.buttons.falls_back_to",
         "Falls back to: {action} ({source})",
-        "Shows the resolved action when this Hold or shoulder set has no binding."
+        "Shows the Base action when this modset has no binding."
     ),
     e!(
         "ui.buttons.stick_scroll_inactive",
@@ -907,59 +912,29 @@ pub static CATALOG: &[Entry] = &[
     ),
     e!(
         "ui.buttons.grid_help",
-        "Drag actions from the dock into a slot. Dim labels inherit Hold / Base bindings.",
-        "Slots show the action that actually fires, including inherited Hold and Base bindings."
-    ),
-    e!(
-        "ui.xhb.help_hold",
-        "Hold L1 or R1. Double-tap and hold for LL or RR. Hold both in order for L>R or R<L.",
-        "Lists the shoulder gestures while activation is Hold."
-    ),
-    e!(
-        "ui.xhb.help_toggle",
-        "Tap L1 or R1 to latch a set. Tap the latched shoulder again to return to Base.",
-        "Lists the shoulder gestures while activation is Toggle."
-    ),
-    e!(
-        "ui.xhb.help_mixed",
-        "Hold L1 or R1, or tap to latch a set. Tap the latched shoulder again to return to Base. Hold both in order for L>R or R<L.",
-        "Lists the shoulder gestures while activation is Mixed."
-    ),
-    e!(
-        "ui.xhb.help_fallback",
-        "Unassigned buttons use legacy Holds, then Base. Trigger speed pedals stay active.",
-        "Explains what an unassigned set button uses instead."
-    ),
-    e!(
-        "ui.xhb.hold_only_note",
-        "Double-tap sets (LL, RR) apply in Hold mode.",
-        "States that double-tap sets do not activate in Toggle or Mixed mode."
-    ),
-    e!(
-        "ui.xhb.show_all_sets",
-        "Show all sets",
-        "Show the empty LL, RR, L>R, and R<L tabs as well as the sets that have bindings."
+        "Drag actions from the dock into a slot. Dim labels inherit Base bindings.",
+        "Slots show the action that fires, including Base fall-through."
     ),
     e!(
         "ui.xhb.overlay_disabled_hint",
-        "Turn on Enable shoulder sets first.",
-        "The overlay only works while shoulder sets are enabled."
+        "Turn on Enable modsets first.",
+        "The overlay only works while modsets are enabled."
     ),
     e!(
         "ui.xhb.overlay_always_disabled_hint",
         "Turn on Show learning overlay first.",
-        "The between-holds view is part of the learning overlay."
+        "The between-activations view is part of the learning overlay."
     ),
     e!(
         "ui.xhb.overlay_always_note",
         "Desktop mode only. Hidden while the popup is open.",
-        "The between-holds view never covers games or the open popup."
+        "The between-activations view never covers games or the open popup."
     ),
     // -- Sections, cards, headings ---------------------------------------------------------
     e!(
         "ui.section.controller",
         "Controller",
-        "Gamepad device, pointer, bindings, and layers."
+        "Gamepad device, pointer, bindings, and modsets."
     ),
     e!(
         "ui.card.pointer",
@@ -1924,12 +1899,11 @@ pub static CATALOG: &[Entry] = &[
     ),
 ];
 
-/// Replace dynamic path segments with `*`: numeric indices and layer names.
+/// Replace dynamic path segments with `*`: numeric indices.
 pub fn normalize_path(path: &str) -> String {
     let mut out: Vec<String> = Vec::new();
     for part in path.split('.') {
         let dynamic = part.parse::<usize>().is_ok()
-            || out.last().map(String::as_str) == Some("layers")
             || out.iter().map(String::as_str).eq(["gamepad", "popup"]);
         out.push(if dynamic {
             "*".into()
@@ -2054,8 +2028,8 @@ mod tests {
     fn dynamic_paths_normalize_to_catalog_keys() {
         assert_eq!(normalize_path("bars.2.output"), "bars.*.output");
         assert_eq!(
-            normalize_path("gamepad.navi.layers.monitor.hold"),
-            "gamepad.navi.layers.*.hold"
+            normalize_path("gamepad.navi.modset.2.activator"),
+            "gamepad.navi.modset.*.activator"
         );
         assert!(entry_for_path("bars.0.scroll_repeat_ms").is_some());
         assert!(entry_for_path("popup.placements.1.margin").is_some());
@@ -2101,10 +2075,10 @@ mod tests {
             "gamepad.navi",
             "gamepad.navi.bindings",
             "gamepad.navi.xhb",
-            "gamepad.navi.layers",
-            "gamepad.navi.layers.",
+            "gamepad.navi.modset",
+            "gamepad.navi.modset.",
             "gamepad.navi.studio",
-            "gamepad.navi.layers.workspace.bindings",
+            "gamepad.navi.modset.0.bindings",
             "gamepad.navi.pointer",
             "gamepad.navi.pointer.trigger_points",
             "gamepad.navi.pointer.trigger_deadzone",
@@ -2112,9 +2086,7 @@ mod tests {
             "gamepad.navi.pointer.scroll_accel",
             "popup.placements",
             "gamepad.mode",
-            // A layer name from a patch test fixture, not a field.
-            "gamepad.navi.layers.workspace",
-            "gamepad.navi.layers.one",
+            // A modset list path from a patch test fixture, not a field.
             // Path-prefix literals used when building longer paths.
             "gamepad.",
         ];

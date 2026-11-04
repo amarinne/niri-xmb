@@ -1,264 +1,227 @@
-//! Shoulder set views share the existing dock and binding model.
-use super::diff::{ChangeKind, DefaultChange};
+//! Modset list editing shares the existing binding dock and grid.
 use super::*;
-use niri_xmb::config::{XHB_DOUBLE_TAP_MAX_MS, XHB_DOUBLE_TAP_MIN_MS, XhbSet};
+use niri_xmb::config::{GamepadModsetConfig, MODSET_MAX_COUNT, XHB_TAP_MAX_MS, XHB_TAP_MIN_MS};
 
-fn activation_help_key(activation: &str) -> &'static str {
-    match activation {
-        "toggle" => "ui.xhb.help_toggle",
-        "mixed" => "ui.xhb.help_mixed",
-        _ => "ui.xhb.help_hold",
-    }
+pub(super) fn set_label(model: &Value, index: usize) -> String {
+    let sets: Vec<GamepadModsetConfig> =
+        serde_json::from_value(model["gamepad"]["navi"]["modset"].clone()).unwrap_or_default();
+    niri_xmb::config::modset_label(&sets, index)
 }
 
-fn activation_help_fallback(activation: &str) -> &'static str {
-    match activation {
-        "toggle" => {
-            "Tap L1 or R1 to latch a set. Tap the latched shoulder again to return to Base."
-        }
-        "mixed" => {
-            "Hold L1 or R1, or tap to latch a set. Tap the latched shoulder again to return to Base. Hold both in order for L>R or R<L."
-        }
-        _ => "Hold L1 or R1. Double-tap and hold for LL or RR. Hold both in order for L>R or R<L.",
+pub(super) fn default_set_action(model: &Value, index: usize, code: &str) -> Option<String> {
+    let activator: BTreeSet<_> = codes(&model["gamepad"]["navi"]["modset"][index]["activator"])
+        .iter()
+        .filter_map(|input| niri_xmb::config::gamepad_modset_input(input).ok())
+        .collect();
+    let defaults = niri_xmb::config::default_modsets();
+    defaults
+        .iter()
+        .find(|set| {
+            set.activator
+                .iter()
+                .filter_map(|input| niri_xmb::config::gamepad_modset_input(input).ok())
+                .collect::<BTreeSet<_>>()
+                == activator
+        })
+        .and_then(|set| set.bindings.get(code))
+        .cloned()
+}
+
+pub(super) fn activator_label(model: &Value, index: usize) -> String {
+    codes(&model["gamepad"]["navi"]["modset"][index]["activator"])
+        .into_iter()
+        .collect::<Vec<_>>()
+        .join(" + ")
+}
+
+pub(super) fn new_modset_seed(model: &Value) -> Option<Value> {
+    if modset_count(model) >= MODSET_MAX_COUNT {
+        return None;
     }
+    let names: BTreeSet<_> = model["gamepad"]["navi"]["modset"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|set| set["name"].as_str().map(str::trim))
+        .collect();
+    let name = (1..)
+        .map(|number| format!("Mod set {number}"))
+        .find(|name| !names.contains(name.as_str()))?;
+    let input = BUTTONS
+        .iter()
+        .map(|(code, _)| *code)
+        .chain(MODSET_AXES.iter().copied())
+        .find(|input| {
+            !model["gamepad"]["navi"]["modset"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|set| {
+                    codes(&set["activator"]).len() == 1
+                        && codes(&set["activator"]).iter().any(|existing| {
+                            niri_xmb::config::gamepad_modset_input(existing).ok()
+                                == niri_xmb::config::gamepad_modset_input(input).ok()
+                        })
+                        || set["bindings"].as_object().is_some_and(|bindings| {
+                            bindings.keys().any(|button| {
+                                niri_xmb::config::gamepad_modset_input(button).ok()
+                                    == niri_xmb::config::gamepad_modset_input(input).ok()
+                            })
+                        })
+                })
+        })?;
+    Some(json!({"name": name, "activator": [input], "bindings": {}}))
 }
 
 impl StudioApp {
+    pub(super) fn add_modset(&mut self) {
+        if let Some(seed) = new_modset_seed(&self.model) {
+            let index = modset_count(&self.model);
+            if let Some(sets) = self.model["gamepad"]["navi"]["modset"].as_array_mut() {
+                sets.push(seed);
+                self.buttons.situation = Situation::Set(index);
+                self.buttons.close_dock();
+            }
+        }
+    }
+
+    pub(super) fn modset_fields(&mut self, ui: &mut Ui, index: usize) {
+        let prefix = format!("gamepad.navi.modset.{index}");
+        self.text_field_row(ui, &format!("{prefix}.name"), "Modset name", None);
+        self.modset_activator_field(ui, &format!("{prefix}.activator"));
+        ui.label(RichText::new("Buttons and ABS_Z / ABS_RZ, separated by commas. Composed and trigger activators are hold-only.").size(10.).color(TEXT_DIM));
+        let delete = ui.small_button(i18n::label_for_key("ui.modset.delete", "Delete modset"));
+        self.note_content(&delete);
+        record_pick_rect(ui.ctx(), "modset:delete", delete.rect);
+        if delete.clicked() {
+            if let Some(sets) = self.model["gamepad"]["navi"]["modset"].as_array_mut() {
+                sets.remove(index);
+            }
+            self.buttons.situation = Situation::Desktop;
+            self.buttons.close_dock();
+        }
+        self.show_errors_for_prefix(ui, &format!("{prefix}.bindings"));
+    }
+
+    fn modset_activator_field(&mut self, ui: &mut Ui, path: &str) {
+        let value = get_path(&self.model, path).cloned().unwrap_or(Value::Null);
+        let id = ui.make_persistent_id(path);
+        let mut draft: (Value, String) = ui
+            .ctx()
+            .data_mut(|data| data.get_temp(id))
+            .unwrap_or_else(|| {
+                (
+                    value.clone(),
+                    value
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                )
+            });
+        if draft.0 != value {
+            draft = (
+                value.clone(),
+                value
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            );
+        }
+        crate::widgets::field_row_path(ui, Some(path), "Activator inputs", |ui| {
+            let response = ui.add(
+                egui::TextEdit::singleline(&mut draft.1)
+                    .id(id)
+                    .desired_width(360.),
+            );
+            self.note_content(&response);
+            record_pick_rect(ui.ctx(), "modset:activator", response.rect);
+            if response.changed() {
+                let value = json!(draft.1.split(',').map(str::trim).collect::<Vec<_>>());
+                set_json_path(&mut self.model, path, value.clone());
+                draft.0 = value;
+            }
+            response.changed()
+        });
+        ui.ctx().data_mut(|data| data.insert_temp(id, draft));
+        self.show_field_error(ui, path);
+    }
+
     pub(super) fn xhb_controls(&mut self, ui: &mut Ui) {
         crate::widgets::collapse_unless_set(ui, "xhb-settings");
         crate::widgets::collapsible_frame(
             ui,
             egui::Frame::NONE,
             "xhb-settings",
-            "L1 / R1 sets",
+            "Modset settings",
             |ui| {
-                self.bool_field(ui, "gamepad.navi.xhb.enabled", "Enable shoulder sets");
+                ui.label(
+                    RichText::new(format!(
+                        "{} / {MODSET_MAX_COUNT} modsets",
+                        modset_count(&self.model)
+                    ))
+                    .size(10.)
+                    .color(TEXT_DIM),
+                );
+                self.bool_field(ui, "gamepad.navi.xhb.enabled", "Enable modsets");
                 self.bool_field(ui, "gamepad.navi.xhb.overlay", "Show learning overlay");
-                self.bool_field(ui, "gamepad.navi.xhb.overlay_always", "Always in Desktop");
-                let activation = self.activation_field(ui);
-                self.return_after_action_field(ui);
-                ui.add_enabled_ui(activation != "toggle", |ui| {
-                    self.numeric_field(
-                        ui,
-                        "gamepad.navi.xhb.double_tap_ms",
-                        "Tap window",
-                        NumericSpec::new(
-                            XHB_DOUBLE_TAP_MIN_MS,
-                            XHB_DOUBLE_TAP_MAX_MS,
-                            180.0..=380.0,
-                            1.0,
-                            Unit::Ms,
-                        ),
-                    );
-                });
-                ui.label(
-                    RichText::new(i18n::label_for_key(
-                        activation_help_key(&activation),
-                        activation_help_fallback(&activation),
-                    ))
-                    .size(10.0)
-                    .color(TEXT_DIM),
+                self.bool_field(
+                    ui,
+                    "gamepad.navi.xhb.overlay_always",
+                    "Show between activations",
                 );
-                ui.label(
-                    RichText::new(i18n::label_for_key(
-                        "ui.xhb.help_fallback",
-                        "Unassigned buttons use legacy Holds, then Base. Trigger speed pedals stay active.",
-                    ))
-                    .size(10.0)
-                    .color(TEXT_DIM),
+                self.segmented_field(
+                    ui,
+                    "gamepad.navi.xhb.activation",
+                    "Activation",
+                    &["hold", "toggle", "mixed"],
                 );
-                if activation != "hold" {
-                    ui.label(
-                        RichText::new(i18n::label_for_key(
-                            "ui.xhb.hold_only_note",
-                            "Double-tap sets (LL, RR) apply in Hold mode.",
-                        ))
-                        .size(10.0)
-                        .color(TEXT_DIM),
-                    );
-                }
-                self.show_all_sets_field(ui);
+                self.bool_field(
+                    ui,
+                    "gamepad.navi.xhb.return_after_action",
+                    "Clear latch after action",
+                );
+                self.numeric_field(
+                    ui,
+                    "gamepad.navi.xhb.tap_ms",
+                    "Tap window",
+                    NumericSpec::new(XHB_TAP_MIN_MS, XHB_TAP_MAX_MS, 180.0..=380.0, 1.0, Unit::Ms),
+                );
+                ui.label(RichText::new("Hold selects while pressed. Toggle latches a clean tap. Mixed latches a clean tap within the tap window. Unbound buttons use Base.").size(10.).color(TEXT_DIM));
             },
         );
-    }
-
-    /// The stored activation mode, or `hold` while the key is absent.
-    fn activation_field(&mut self, ui: &mut Ui) -> String {
-        let mut activation = get_path(&self.model, "gamepad.navi.xhb.activation")
-            .and_then(Value::as_str)
-            .unwrap_or("hold")
-            .to_string();
-        let changed = crate::widgets::field_row_path(
-            ui,
-            Some("gamepad.navi.xhb.activation"),
-            "Activation",
-            |ui| {
-                let mut changed = false;
-                ui.horizontal_wrapped(|ui| {
-                    for option in ["hold", "toggle", "mixed"] {
-                        changed |= ui
-                            .selectable_value(
-                                &mut activation,
-                                option.to_string(),
-                                crate::widgets::segmented_option_label(option),
-                            )
-                            .changed();
-                    }
-                });
-                changed
-            },
-        );
-        if changed {
-            set_json_path(
-                &mut self.model,
-                "gamepad.navi.xhb.activation",
-                Value::String(activation.clone()),
-            );
-        }
-        self.show_field_error(ui, "gamepad.navi.xhb.activation");
-        activation
-    }
-
-    /// The long label does not fit the shared right-aligned label column, so
-    /// the checkbox starts in that column and its label runs to the right.
-    fn return_after_action_field(&mut self, ui: &mut Ui) {
-        let path = "gamepad.navi.xhb.return_after_action";
-        let mut value = get_path(&self.model, path)
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let label = i18n::label_for_key(path, "Return after a set action");
-        let changed = ui
-            .horizontal(|ui| {
-                ui.add_space(crate::widgets::stable_label_width(ui));
-                let response = ui.add(egui::Checkbox::new(
-                    &mut value,
-                    RichText::new(label).size(10.5),
-                ));
-                if let Some(hover) = i18n::hover_for(Some(path), label) {
-                    response.on_hover_text(hover).changed()
-                } else {
-                    response.changed()
-                }
-            })
-            .inner;
-        if changed {
-            set_json_path(&mut self.model, path, Value::Bool(value));
-        }
-        self.show_field_error(ui, path);
-    }
-
-    fn show_all_sets_field(&mut self, ui: &mut Ui) {
-        let mut show_all = self.buttons.show_all_sets;
-        let changed = crate::widgets::field_row_path(
-            ui,
-            None,
-            i18n::label_for_key("ui.xhb.show_all_sets", "Show all sets"),
-            |ui| ui.checkbox(&mut show_all, "").changed(),
-        );
-        if changed {
-            self.buttons.show_all_sets = show_all;
-            crate::prefs::store_show_all_sets(show_all);
-        }
+        self.show_exact_field_error(ui, "gamepad.navi.modset");
     }
 }
 
-pub(super) fn set_callout(view: &mut CalloutView, model: &Value, set: XhbSet, code: &str) {
-    let modifier = matches!(
-        (set, code),
-        (
-            XhbSet::L | XhbSet::Ll | XhbSet::LThenR | XhbSet::RThenL,
-            "BTN_TL"
-        ) | (
-            XhbSet::R | XhbSet::Rr | XhbSet::LThenR | XhbSet::RThenL,
-            "BTN_TR"
-        )
-    );
-    if modifier {
-        view.badge = Some("Held".into());
+pub(super) fn set_callout(view: &mut CalloutView, model: &Value, set: usize, code: &str) {
+    if set_modifier(model, set, code) {
+        view.badge = Some("Activator".into());
         view.detail = "Base tap when unused".into();
         view.main = current_action(model, &Situation::Desktop, code)
             .as_deref()
             .map_or_else(|| "—".into(), action_label);
     } else if current_action(model, &Situation::Set(set), code).is_some() {
         view.accent = true;
-        view.detail = set.label().into();
+        view.detail = set_label(model, set);
     } else {
-        // Show fallback for the known shoulder holds. Other physical inputs
-        // (including the speed pedals) may activate a more specific Hold.
-        let held = match set {
-            XhbSet::L | XhbSet::Ll => vec![evdev_code("BTN_TL")],
-            XhbSet::R | XhbSet::Rr => vec![evdev_code("BTN_TR")],
-            _ => vec![evdev_code("BTN_TL"), evdev_code("BTN_TR")],
-        };
-        let mut active = None;
-        for name in hold_names(model) {
-            let layer = &model["gamepad"]["navi"]["layers"][&name];
-            let inputs = codes(&layer["hold"]);
-            if !inputs.is_empty()
-                && inputs.iter().all(|input| held.contains(&evdev_code(input)))
-                && active
-                    .as_ref()
-                    .is_none_or(|(count, _)| inputs.len() > *count)
-            {
-                active = Some((inputs.len(), layer));
-            }
-        }
-        let legacy = active.and_then(|(_, layer)| layer_binding(layer, code).map(str::to_string));
-        let action = legacy.or_else(|| current_action(model, &Situation::Desktop, code));
+        let action = current_action(model, &Situation::Desktop, code);
         view.main = action.as_deref().map_or_else(|| "—".into(), action_label);
-        view.detail = "(Hold / Base)".into();
+        view.detail = "(Base)".into();
         view.dimmed = true;
         if action.is_none()
             && let Some(role) = pedal_role(model, code)
         {
-            view.main = role.to_string();
+            view.main = role.into();
             view.detail.clear();
             view.dimmed = false;
         }
     }
-    view.tooltip.push_str(
-        "\nSet binding overrides legacy Holds and Base. Modifier buttons keep their Base tap.",
-    );
-}
-
-pub(super) fn set_changes(model: &Value, template: Template) -> Vec<DefaultChange> {
-    let mut changes = Vec::new();
-    for set in XhbSet::ALL {
-        if let Some(bindings) = model["gamepad"]["navi"]["xhb"][set.key()].as_object() {
-            for (code, action) in bindings {
-                changes.push(DefaultChange {
-                    kind: ChangeKind::Set(set),
-                    code: code.clone(),
-                    label: format!("{} · {}", button_face_label(template, code), set.label()),
-                    current: action
-                        .as_str()
-                        .map_or_else(|| "nothing".into(), action_label),
-                    default: "Hold / Base".into(),
-                });
-            }
-        }
-    }
-    changes
-}
-
-fn evdev_code(button: &str) -> Option<u16> {
-    niri_xmb::config::gamepad_button_code(button).ok()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn activation_help_text_follows_the_mode() {
-        assert_eq!(activation_help_key("hold"), "ui.xhb.help_hold");
-        assert_eq!(activation_help_key("toggle"), "ui.xhb.help_toggle");
-        assert_eq!(activation_help_key("mixed"), "ui.xhb.help_mixed");
-        assert_eq!(activation_help_key("anything-else"), "ui.xhb.help_hold");
-
-        assert!(activation_help_fallback("hold").contains("Double-tap"));
-        assert!(!activation_help_fallback("toggle").contains("Double-tap"));
-        assert!(!activation_help_fallback("mixed").contains("Double-tap"));
-        assert!(activation_help_fallback("toggle").contains("latch"));
-    }
+    view.tooltip
+        .push_str("\nModset binding overrides Base. Activator buttons keep their Base tap.");
 }

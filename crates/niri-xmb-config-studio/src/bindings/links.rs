@@ -1,6 +1,6 @@
 //! Modifier buttons and the pages they open.
 //!
-//! A shoulder or trigger that opens a shoulder set or a legacy Hold is a
+//! An input that activates a modset is a
 //! modifier. Each modifier has one colour. The callout row shows a tag in
 //! that colour, and every page it opens carries the same colour on its tab.
 //! The optional lines draw those links, and draw a line from each callout
@@ -26,31 +26,25 @@ pub(super) fn modifier_color(code: &str) -> Color32 {
 /// Buttons that open this page when they are held.
 pub(super) fn page_modifiers(model: &Value, situation: &Situation) -> Vec<&'static str> {
     match situation {
-        Situation::Set(set) => match set {
-            XhbSet::L | XhbSet::Ll => vec!["BTN_TL"],
-            XhbSet::R | XhbSet::Rr => vec!["BTN_TR"],
-            XhbSet::LThenR | XhbSet::RThenL => vec!["BTN_TL", "BTN_TR"],
-        },
-        Situation::Hold(name) => {
-            let layer = &model["gamepad"]["navi"]["layers"][name];
-            BUTTONS
-                .iter()
-                .map(|(code, _)| *code)
-                .filter(|code| layer_holds_code(layer, code))
-                .collect()
-        }
+        Situation::Set(set) => BUTTONS
+            .iter()
+            .map(|(code, _)| *code)
+            .filter(|code| {
+                codes(&model["gamepad"]["navi"]["modset"][*set]["activator"])
+                    .iter()
+                    .any(|input| {
+                        let (first, second) = input_aliases(code);
+                        input == first || second == Some(input.as_str())
+                    })
+            })
+            .collect(),
         Situation::Desktop | Situation::Popup | Situation::Studio => Vec::new(),
     }
 }
 
 /// Names of the visible pages a button opens, as the tabs name them.
-pub(super) fn modifier_page_names(
-    model: &Value,
-    template: Template,
-    show_all_sets: bool,
-    code: &str,
-) -> Vec<String> {
-    visible_situations(model, show_all_sets)
+pub(super) fn modifier_page_names(model: &Value, template: Template, code: &str) -> Vec<String> {
+    visible_situations(model)
         .into_iter()
         .filter(|situation| page_modifiers(model, situation).contains(&code))
         .map(|situation| situation.label(template, model))
@@ -60,12 +54,11 @@ pub(super) fn modifier_page_names(
 impl StudioApp {
     /// A click on a modifier tag shows the first page its button opens.
     pub(super) fn open_modifier_page(&mut self, code: &str) {
-        let first = visible_situations(&self.model, self.buttons.show_all_sets)
+        let first = visible_situations(&self.model)
             .into_iter()
             .find(|situation| page_modifiers(&self.model, situation).contains(&code));
         if let Some(situation) = first {
             self.buttons.situation = situation.clone();
-            self.buttons.adding_hold = false;
             if let Some(DockTarget::Button { code, .. }) = self.buttons.dock.clone() {
                 self.buttons.dock = Some(DockTarget::Button { code, situation });
             }
@@ -75,8 +68,7 @@ impl StudioApp {
     /// Tag text for a callout row: the names of the pages the button opens,
     /// or `None` when it opens none.
     pub(super) fn modifier_tag(&self, code: &str) -> Option<String> {
-        let names =
-            modifier_page_names(&self.model, self.template, self.buttons.show_all_sets, code);
+        let names = modifier_page_names(&self.model, self.template, code);
         (!names.is_empty()).then(|| names.join(" · "))
     }
 
@@ -96,7 +88,7 @@ impl StudioApp {
     /// Distinct modifiers that open a visible page: one lane each.
     fn modifier_lanes(&self) -> Vec<&'static str> {
         let mut lanes = Vec::new();
-        for situation in visible_situations(&self.model, self.buttons.show_all_sets) {
+        for situation in visible_situations(&self.model) {
             for code in page_modifiers(&self.model, &situation) {
                 if !lanes.contains(&code) {
                     lanes.push(code);
@@ -296,7 +288,7 @@ impl StudioApp {
 const LANE_STEP: f32 = 4.0;
 
 fn page_modifiers_any(app: &StudioApp, code: &str) -> bool {
-    visible_situations(&app.model, app.buttons.show_all_sets)
+    visible_situations(&app.model)
         .iter()
         .any(|situation| page_modifiers(&app.model, situation).contains(&code))
 }

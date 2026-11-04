@@ -178,9 +178,13 @@
       "description": "Buttons held together (at least two) to switch between game and navi mode. Empty disables the toggle.",
       "label": "Mode toggle"
     },
-    "gamepad.navi.layers.*.hold": {
-      "description": "Buttons that must all be held to activate this layer. While held, the layer's bindings replace the base navi bindings.",
-      "label": "Hold buttons"
+    "gamepad.navi.modset.*.activator": {
+      "description": "One to four distinct buttons or ABS_Z / ABS_RZ axes. Largest matching activator wins; list order breaks ties.",
+      "label": "Activator inputs"
+    },
+    "gamepad.navi.modset.*.name": {
+      "description": "A non-empty unique name. Composed labels join single-input modset names.",
+      "label": "Modset name"
     },
     "gamepad.navi.pointer.accel.boost_cap": {
       "description": "Pointer speed multiplier at full gas. 1 keeps baseline speed; values above 1 speed the pointer up. Range 1–100, shown in x.",
@@ -299,7 +303,7 @@
       "label": "Speed"
     },
     "gamepad.navi.pointer.speed_socd": {
-      "description": "How simultaneous LT decel and RT accel resolve (SOCD): last/first pressed wins, both cancel, both multiply, or decel/accel wins. Affects speed only, not bindings or layers.",
+      "description": "How simultaneous LT decel and RT accel resolve (SOCD): last/first pressed wins, both cancel, both multiply, or decel/accel wins. Affects speed only, not bindings or modsets.",
       "label": "Speed SOCD"
     },
     "gamepad.navi.pointer.stick": {
@@ -319,32 +323,32 @@
       "label": "Pull cap"
     },
     "gamepad.navi.pointer.trigger_threshold": {
-      "description": "Trigger pull, in percent, at which a trigger input counts as held for every Hold.",
+      "description": "Trigger pull, in percent, at which a trigger input counts as held for modset activation.",
       "label": "Trigger counts as held at"
     },
     "gamepad.navi.xhb.activation": {
-      "description": "How a shoulder press activates its set: hold, tap to toggle a latched set, or mixed.",
+      "description": "Single-button activation: hold, toggle on a clean tap, or mixed. Composed and trigger activators are hold-only.",
       "label": "Activation"
     },
-    "gamepad.navi.xhb.double_tap_ms": {
-      "description": "Hold: maximum gap from an unused shoulder release to its second press. Mixed: maximum tap duration to latch a set (150-500 ms).",
-      "label": "Tap window"
-    },
     "gamepad.navi.xhb.enabled": {
-      "description": "Use L1 and R1 to select shoulder sets with the selected activation mode.",
-      "label": "Enable shoulder sets"
+      "description": "Use the configured modset activators.",
+      "label": "Enable modsets"
     },
     "gamepad.navi.xhb.overlay": {
-      "description": "Show the binding grid while a shoulder set is active. The active side is enlarged.",
+      "description": "Show the active modset and its effective bindings in the existing cross grid.",
       "label": "Show learning overlay"
     },
     "gamepad.navi.xhb.overlay_always": {
-      "description": "Show both shoulder sets between holds. Desktop mode only; hidden while the popup is open. Requires the learning overlay.",
-      "label": "Show between holds"
+      "description": "Show Base between activations in Desktop mode. Hidden while the popup is open. Requires the learning overlay.",
+      "label": "Show between activations"
     },
     "gamepad.navi.xhb.return_after_action": {
-      "description": "Clear a latched set or return LL/RR to L/R after a set binding runs. Held shoulders remain active.",
-      "label": "Return after a set action"
+      "description": "Clear a latch after an action from the active modset. Physically held activators stay active.",
+      "label": "Clear latch after action"
+    },
+    "gamepad.navi.xhb.tap_ms": {
+      "description": "Maximum clean tap duration for Mixed activation (150-500 ms). Toggle has no tap duration limit.",
+      "label": "Tap window"
     },
     "gamepad.open_combo": {
       "description": "Buttons held together (at least two) to open the XMB popup. Empty disables the combo.",
@@ -662,20 +666,16 @@
       "description": "Validate and write the config file, then restart the daemon so it takes effect.",
       "label": "Save & Restart"
     },
-    "ui.buttons.default_hold_fallback": {
-      "description": "No Hold default exists; removing the binding falls back to Base.",
-      "label": "Default: Base"
-    },
     "ui.buttons.default_set_fallback": {
-      "description": "No shoulder-set default exists; removing the binding falls back to a legacy Hold, then Base.",
-      "label": "Default: Hold / Base"
+      "description": "Remove this modset binding to use Base.",
+      "label": "Default: Base"
     },
     "ui.buttons.default_studio_fallback": {
       "description": "No built-in studio key exists for this button; removing the binding falls back to Base.",
       "label": "Default: Base"
     },
     "ui.buttons.falls_back_to": {
-      "description": "Shows the resolved action when this Hold or shoulder set has no binding.",
+      "description": "Shows the Base action when this modset has no binding.",
       "label": "Falls back to: {action} ({source})"
     },
     "ui.buttons.game_mode_off": {
@@ -687,19 +687,15 @@
       "label": "Press {toggle} together to switch mode"
     },
     "ui.buttons.grid_help": {
-      "description": "Slots show the action that actually fires, including inherited Hold and Base bindings.",
-      "label": "Drag actions from the dock into a slot. Dim labels inherit Hold / Base bindings."
-    },
-    "ui.buttons.hold_fallback": {
-      "description": "Remove this Hold binding so the Base action acts again.",
-      "label": "Use Base"
+      "description": "Slots show the action that fires, including Base fall-through.",
+      "label": "Drag actions from the dock into a slot. Dim labels inherit Base bindings."
     },
     "ui.buttons.layout": {
       "description": "Button glyph family used by the page: auto follows the connected pad, or pin a family. Stored in gamepad.hints.",
       "label": "Layout"
     },
     "ui.buttons.reset_all": {
-      "description": "Replace all bindings, Holds, press-together combos, and shoulder-set bindings with the daemon defaults. Keep shoulder-set enable, timing, and overlay settings.",
+      "description": "Replace bindings, modsets, and press-together combos with daemon defaults. Keep activation and overlay settings.",
       "label": "Reset all"
     },
     "ui.buttons.reset_studio": {
@@ -715,11 +711,11 @@
       "label": "Select a control on the drawing to see its actions."
     },
     "ui.buttons.set_fallback": {
-      "description": "Remove this shoulder-set binding so a matching legacy Hold, then Base, acts again.",
-      "label": "Use Hold / Base"
+      "description": "Remove this modset binding so Base acts again.",
+      "label": "Use Base"
     },
     "ui.buttons.show_defaults": {
-      "description": "List every binding, Hold, and combo that differs from the daemon defaults.",
+      "description": "List bindings, modsets, and combos that differ from the daemon defaults.",
       "label": "Show"
     },
     "ui.buttons.show_lines": {
@@ -1458,6 +1454,14 @@
       "description": "How popup navigation and dragging behave.",
       "label": "Input"
     },
+    "ui.modset.add": {
+      "description": "Add a modset with a unique name and an unused activator. Up to eight entries.",
+      "label": "+ Modset"
+    },
+    "ui.modset.delete": {
+      "description": "Remove the selected modset and its bindings.",
+      "label": "Delete modset"
+    },
     "ui.preset.precise": {
       "description": "Trigger preset: very gentle early response for fine speed control, still reaching full pull.",
       "label": "Precise"
@@ -1471,48 +1475,24 @@
       "label": "Soft start"
     },
     "ui.section.controller": {
-      "description": "Gamepad device, pointer, bindings, and layers.",
+      "description": "Gamepad device, pointer, bindings, and modsets.",
       "label": "Controller"
     },
     "ui.trigger.shape": {
       "description": "Trigger response shaping presets. + Point edits the graph freely; the named presets set ready-made point sets.",
       "label": "Shape"
     },
-    "ui.xhb.help_fallback": {
-      "description": "Explains what an unassigned set button uses instead.",
-      "label": "Unassigned buttons use legacy Holds, then Base. Trigger speed pedals stay active."
-    },
-    "ui.xhb.help_hold": {
-      "description": "Lists the shoulder gestures while activation is Hold.",
-      "label": "Hold L1 or R1. Double-tap and hold for LL or RR. Hold both in order for L>R or R<L."
-    },
-    "ui.xhb.help_mixed": {
-      "description": "Lists the shoulder gestures while activation is Mixed.",
-      "label": "Hold L1 or R1, or tap to latch a set. Tap the latched shoulder again to return to Base. Hold both in order for L>R or R<L."
-    },
-    "ui.xhb.help_toggle": {
-      "description": "Lists the shoulder gestures while activation is Toggle.",
-      "label": "Tap L1 or R1 to latch a set. Tap the latched shoulder again to return to Base."
-    },
-    "ui.xhb.hold_only_note": {
-      "description": "States that double-tap sets do not activate in Toggle or Mixed mode.",
-      "label": "Double-tap sets (LL, RR) apply in Hold mode."
-    },
     "ui.xhb.overlay_always_disabled_hint": {
-      "description": "The between-holds view is part of the learning overlay.",
+      "description": "The between-activations view is part of the learning overlay.",
       "label": "Turn on Show learning overlay first."
     },
     "ui.xhb.overlay_always_note": {
-      "description": "The between-holds view never covers games or the open popup.",
+      "description": "The between-activations view never covers games or the open popup.",
       "label": "Desktop mode only. Hidden while the popup is open."
     },
     "ui.xhb.overlay_disabled_hint": {
-      "description": "The overlay only works while shoulder sets are enabled.",
-      "label": "Turn on Enable shoulder sets first."
-    },
-    "ui.xhb.show_all_sets": {
-      "description": "Show the empty LL, RR, L>R, and R<L tabs as well as the sets that have bindings.",
-      "label": "Show all sets"
+      "description": "The overlay only works while modsets are enabled.",
+      "label": "Turn on Enable modsets first."
     }
   }
 }

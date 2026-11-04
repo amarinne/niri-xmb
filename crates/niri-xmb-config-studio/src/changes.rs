@@ -21,12 +21,21 @@ pub(super) struct ChangeRow {
 const MAX_VALUE_CHARS: usize = 40;
 
 pub(super) fn change_rows(loaded: &Value, patch: &Patch, file: &str) -> Vec<ChangeRow> {
-    let set = patch.set.iter().map(|(path, value)| ChangeRow {
-        file: file.to_string(),
-        path: path.clone(),
-        before: display_value(get_path(loaded, path)),
-        after: display_value(Some(value)),
-        removed: false,
+    let set = patch.set.iter().flat_map(|(path, value)| {
+        let before = get_path(loaded, path);
+        if path == "gamepad.navi.modset" {
+            let mut rows = Vec::new();
+            modset_rows(&mut rows, file, path, before, Some(value));
+            rows
+        } else {
+            vec![ChangeRow {
+                file: file.to_string(),
+                path: path.clone(),
+                before: display_value(before),
+                after: display_value(Some(value)),
+                removed: false,
+            }]
+        }
     });
     let removed = patch.remove.iter().map(|path| ChangeRow {
         file: file.to_string(),
@@ -36,6 +45,62 @@ pub(super) fn change_rows(loaded: &Value, patch: &Patch, file: &str) -> Vec<Chan
         removed: true,
     });
     set.chain(removed).collect()
+}
+
+/// Saving replaces the ordered list atomically. Review shows its edited leaves
+/// so a binding change cannot disappear inside a shortened array value.
+fn modset_rows(
+    rows: &mut Vec<ChangeRow>,
+    file: &str,
+    path: &str,
+    before: Option<&Value>,
+    after: Option<&Value>,
+) {
+    if before == after {
+        return;
+    }
+    if before.is_some_and(Value::is_object) || after.is_some_and(Value::is_object) {
+        let keys: std::collections::BTreeSet<_> = before
+            .into_iter()
+            .chain(after)
+            .filter_map(Value::as_object)
+            .flat_map(|map| map.keys())
+            .collect();
+        for key in keys {
+            modset_rows(
+                rows,
+                file,
+                &format!("{path}.{key}"),
+                before.and_then(|value| value.get(key)),
+                after.and_then(|value| value.get(key)),
+            );
+        }
+    } else if before.is_some_and(Value::is_array) || after.is_some_and(Value::is_array) {
+        let count = before
+            .into_iter()
+            .chain(after)
+            .filter_map(Value::as_array)
+            .map(Vec::len)
+            .max()
+            .unwrap_or(0);
+        for index in 0..count {
+            modset_rows(
+                rows,
+                file,
+                &format!("{path}.{index}"),
+                before.and_then(|value| value.get(index)),
+                after.and_then(|value| value.get(index)),
+            );
+        }
+    } else {
+        rows.push(ChangeRow {
+            file: file.into(),
+            path: path.into(),
+            before: display_value(before),
+            after: after.map_or_else(|| "removed".into(), |value| display_value(Some(value))),
+            removed: after.is_none(),
+        });
+    }
 }
 
 /// Short, human text for a config value. Floats drop float noise
@@ -85,6 +150,30 @@ mod tests {
     use super::*;
     use crate::model::compute_patch;
     use serde_json::json;
+
+    #[test]
+    fn modset_binding_and_activator_edits_show_the_exact_changed_fields() {
+        let before = json!({"gamepad":{"navi":{"modset":[{"name":"Custom","activator":["BTN_WEST"],"bindings":{"BTN_SOUTH":"key.a"}}]}}});
+        let mut after = before.clone();
+        after["gamepad"]["navi"]["modset"][0]["bindings"]["BTN_SOUTH"] = json!("key.b");
+        after["gamepad"]["navi"]["modset"][0]["activator"] = json!(["BTN_NORTH", "ABS_Z"]);
+        let patch = compute_patch(&before, &after);
+        assert_eq!(patch.set.len(), 1);
+        let rows = change_rows(&before, &patch, "config.toml");
+        assert_eq!(rows.len(), 3);
+        let binding = rows
+            .iter()
+            .find(|row| row.path.ends_with("bindings.BTN_SOUTH"))
+            .unwrap();
+        assert_eq!(binding.before, "\"key.a\"");
+        assert_eq!(binding.after, "\"key.b\"");
+        let deleted = change_rows(&after, &compute_patch(&after, &before), "config.toml");
+        assert!(
+            deleted
+                .iter()
+                .any(|row| row.path.ends_with("activator.1") && row.removed)
+        );
+    }
 
     #[test]
     fn rows_show_old_and_new_values() {

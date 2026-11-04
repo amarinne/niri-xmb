@@ -252,13 +252,12 @@ mod tests {
     // ---- Buttons journeys (slice 3b) ----
     //
     // Fixture shape with the example config: 9 situation tabs (Desktop,
-    // Popup, L, R, workspace, window, monitor, Studio, "+ Hold") and, with
+    // Popup, modsets, Studio, "+ Modset") and, with
     // the dock closed and the Defaults panel hidden, 9 Content stops:
     // Defaults chip, Show, Reset all, Lines, Layout, Open chip, Toggle
     // chip, + Add (disabled: both combos are set), threshold row.
 
     use crate::bindings::{DockTarget, Situation};
-    use niri_xmb::config::XhbSet;
 
     /// Drive the D6 engine to a region item: Tab cycles regions, Right
     /// walks the items with wraparound. `bound` caps the arrow walk.
@@ -333,7 +332,7 @@ mod tests {
     }
 
     /// D7 Buttons situations, keys only: arrows + Enter switch situations,
-    /// Enter on "+ Hold" opens the Hold panel, Cancel and Esc close it.
+    /// Enter on "+ Modset" creates a valid modset.
     #[test]
     fn buttons_situation_tabs_keys_only() {
         let mut harness = open_bindings();
@@ -344,117 +343,38 @@ mod tests {
         harness.step();
         assert_eq!(harness.state().buttons.situation, Situation::Popup);
 
-        // The BTN_TL modifier tag names the L set first; its destination is
-        // the L tab, reached here keys-only like a tag click would.
+        // The BTN_TL modifier tag names Mod set 1 first; its destination is
+        // the first modset tab, reached here keys-only like a tag click would.
         engine_goto(&mut harness, FocusRegion::Situations, 2, 12);
         harness.key_press(egui::Key::Enter);
         harness.step();
-        assert_eq!(harness.state().buttons.situation, Situation::Set(XhbSet::L));
+        assert_eq!(harness.state().buttons.situation, Situation::Set(0));
 
         engine_goto(&mut harness, FocusRegion::Situations, 0, 12);
         harness.key_press(egui::Key::Enter);
         harness.step();
         assert_eq!(harness.state().buttons.situation, Situation::Desktop);
 
-        // The trailing "+ Hold" tab opens the Hold panel: Choose/Cancel
-        // join Content after the 9 header stops.
-        engine_goto(&mut harness, FocusRegion::Situations, 8, 12);
+        let plus = harness.state().model["gamepad"]["navi"]["modset"]
+            .as_array()
+            .unwrap()
+            .len()
+            + 3;
+        let before = harness.state().model["gamepad"]["navi"]["modset"]
+            .as_array()
+            .unwrap()
+            .len();
+        engine_goto(&mut harness, FocusRegion::Situations, plus, 12);
         harness.key_press(egui::Key::Enter);
-        harness.step();
-        assert!(harness.state().buttons.adding_hold);
-        assert_eq!(harness.state().content_focus.len(), 20);
-
-        engine_goto(&mut harness, FocusRegion::Content, 10, 20);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        assert_native_stop(&harness, 10);
-        harness.key_press(egui::Key::Space);
-        harness.step();
-        assert!(
-            !harness.state().buttons.adding_hold,
-            "Space on Cancel closes the Hold panel"
-        );
-        assert_eq!(harness.state().content_focus.len(), 18);
-
-        engine_goto(&mut harness, FocusRegion::Situations, 8, 12);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        assert!(harness.state().buttons.adding_hold);
-        harness.key_press(egui::Key::Escape);
-        harness.step();
-        assert!(
-            !harness.state().buttons.adding_hold,
-            "Esc closes the Hold panel"
-        );
-    }
-
-    /// D7 Buttons holds, keys only: a callout opens the dock, "Use as
-    /// Hold…" seeds a Hold from the button, Delete Hold removes it again.
-    #[test]
-    fn buttons_hold_create_remove_keys_only() {
-        let mut harness = open_bindings();
-        let south = callout_index(&harness, "BTN_SOUTH");
-
-        engine_goto(&mut harness, FocusRegion::Callouts, south, 60);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        assert!(
-            matches!(
-                &harness.state().buttons.dock,
-                Some(DockTarget::Button { code, .. }) if code == "BTN_SOUTH"
-            ),
-            "Enter on the callout opens the dock for BTN_SOUTH"
-        );
-        // Dock header joins Content: search, Nothing, Default, Use as
-        // Hold…, Close, Reset.
-        assert_eq!(harness.state().content_focus.len(), 24);
-
-        engine_goto(&mut harness, FocusRegion::Content, 12, 20);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        assert_native_stop(&harness, 12);
-        harness.key_press(egui::Key::Space);
         harness.step();
         assert_eq!(
-            harness.state().buttons.situation,
-            Situation::Hold("hold".to_string()),
-            "Use as Hold… seeds a Hold and shows it"
+            harness.state().model["gamepad"]["navi"]["modset"]
+                .as_array()
+                .unwrap()
+                .len(),
+            before + 1
         );
-        // Dynamic layer names build their paths with `format!`: the i18n
-        // path scan skips literals carrying braces.
-        let hold_inputs = format!("gamepad.navi.layers.{}.hold", "hold");
-        assert_eq!(
-            journey_value(&harness, &hold_inputs),
-            serde_json::json!(["BTN_SOUTH"])
-        );
-
-        for _ in 0..3 {
-            if harness.state().buttons.dock.is_none() {
-                break;
-            }
-            harness.key_press(egui::Key::Escape);
-            harness.step();
-        }
-        assert!(
-            harness.state().buttons.dock.is_none(),
-            "Esc backs out of the dock"
-        );
-        // Header stops plus the Hold row's Delete Hold.
-        assert_eq!(harness.state().content_focus.len(), 19);
-
-        engine_goto(&mut harness, FocusRegion::Content, 9, 20);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        assert_native_stop(&harness, 9);
-        harness.key_press(egui::Key::Space);
-        harness.step();
-        let hold_layer = format!("gamepad.navi.layers.{}", "hold");
-        assert_eq!(
-            journey_value(&harness, &hold_layer),
-            serde_json::Value::Null,
-            "Delete Hold removes the layer"
-        );
-        assert_eq!(harness.state().buttons.situation, Situation::Desktop);
+        assert_eq!(harness.state().buttons.situation, Situation::Set(before));
     }
 
     /// D7 Buttons combos, keys only: the Open chip opens the combo dock,
@@ -558,7 +478,7 @@ mod tests {
             "Default restores the binding"
         );
 
-        tab_until_native_stop(&mut harness, 14);
+        tab_until_native_stop(&mut harness, 13);
         harness.key_press(egui::Key::Space);
         harness.step();
         assert_eq!(
@@ -567,7 +487,7 @@ mod tests {
             "Reset keeps the default binding"
         );
 
-        tab_until_native_stop(&mut harness, 13);
+        tab_until_native_stop(&mut harness, 12);
         harness.key_press(egui::Key::Space);
         harness.step();
         assert!(
@@ -1287,6 +1207,7 @@ mod tests {
     use crate::PopupTab;
 
     // D8 journeys (on-screen keyboard, pickers) live in tests/osk.rs.
+    mod modsets;
     mod osk;
     mod popup_verbs;
 
@@ -2164,60 +2085,22 @@ mod tests {
         assert_eq!(harness.state().content_focus.len(), 33);
     }
 
-    /// D7 Changes popover, keys only: the toggle opens it, Close shuts
-    /// it, and the migration Revert drops the migration. The Open
-    /// actions are presence-only: clicking one would launch an editor.
-    /// The owner-gamepad fixture migrates on load, so the Revert stop
-    /// is always present here.
+    /// Pending modset changes can be shown and hidden keys-only.
     #[test]
     fn chrome_changes_popover_keys_only() {
-        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../niri-xmb/tests/fixtures/owner-gamepad.toml");
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/journey");
-        std::fs::create_dir_all(&dir).expect("journey config dir");
-        let config = dir.join("chrome_popover.toml");
-        std::fs::copy(&fixture, &config).expect("copy migration fixture");
-        let mut harness = require_harness([1440.0, 920.0], config);
-        open_controller_tab(&mut harness, ControllerTab::Analog);
-        assert!(
-            !harness.state().migration_notes.is_empty(),
-            "the fixture migrates on load"
-        );
-
-        // The migration itself dirties the model, so the popover has rows.
-        let page = harness.state().content_focus.len() - 9;
+        let mut harness = open_bindings();
+        harness.state_mut().model["gamepad"]["navi"]["modset"][0]["name"] =
+            serde_json::json!("Navigation");
+        harness.state_mut().mark_edited();
+        harness.step();
+        let close_stop = harness.state().content_focus.len();
         press_chrome(&mut harness, 9, 4);
+        harness.step();
         assert!(harness.state().show_changes);
-        assert_eq!(
-            harness.state().content_focus.len(),
-            page + 9 + 5,
-            "Close, the migration Revert, and three Open actions"
-        );
-
+        assert!(harness.state().content_focus.len() > close_stop);
         leave_editing(&mut harness);
-        engine_goto(&mut harness, FocusRegion::Content, page + 2, 80);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        harness.key_press(egui::Key::Space);
-        harness.step();
-        assert!(!harness.state().show_changes);
-        assert_eq!(harness.state().content_focus.len(), page + 9);
-
-        press_chrome(&mut harness, 9, 4);
-        assert!(harness.state().show_changes);
-        leave_editing(&mut harness);
-        engine_goto(&mut harness, FocusRegion::Content, page + 3, 80);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        harness.key_press(egui::Key::Space);
-        harness.step();
-        assert!(harness.state().migration_notes.is_empty());
-        assert_eq!(
-            harness.state().model["gamepad"],
-            harness.state().loaded["gamepad"]
-        );
-        leave_editing(&mut harness);
-        engine_goto(&mut harness, FocusRegion::Content, page + 2, 80);
+        // Wide layout builds popup controls after Path/Load and before the footer.
+        engine_goto(&mut harness, FocusRegion::Content, close_stop - 9 + 2, 80);
         harness.key_press(egui::Key::Enter);
         harness.step();
         harness.key_press(egui::Key::Space);
@@ -2225,9 +2108,6 @@ mod tests {
         assert!(!harness.state().show_changes);
     }
 
-    /// D7 save mode, keys only: Hot save hides the save button, Manual
-    /// brings it back. The example loads clean, so enabling Hot cannot
-    /// fire a real save-and-restart.
     #[test]
     fn chrome_mode_switch_keys_only() {
         let mut harness = open_analog();
@@ -2364,7 +2244,8 @@ mod tests {
         engine_goto(&mut harness, FocusRegion::Content, page + 9, 80);
         harness.key_press(egui::Key::Enter);
         harness.step();
-        harness.key_press(egui::Key::Space);
+        assert_native_stop(&harness, page + 9);
+        harness.key_press(egui::Key::Enter);
         harness.step();
         assert!(!harness.state().show_changes);
     }

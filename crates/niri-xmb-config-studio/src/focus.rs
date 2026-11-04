@@ -16,7 +16,7 @@ pub(crate) enum FocusRegion {
     NavRail,
     /// The Controller page tab strip (Buttons, Analog, Diagnostics, Device).
     ControllerTabs,
-    /// The Buttons page situation tabs (Desktop, Popup, sets, Holds).
+    /// The Buttons page situation tabs (Desktop, Popup, modsets).
     Situations,
     /// The clickable button callouts, in draw order. Shoulder-set grids use
     /// their own UI and stay out until they get a region.
@@ -24,7 +24,7 @@ pub(crate) enum FocusRegion {
     /// The open dock's pickable items in draw order: Nothing, Default, then
     /// every action the mouse, keyboard and desktop visuals offer.
     Dock,
-    /// The shoulder-set grid slots in draw order: one panel's eight slots,
+    /// The modset grid slots in draw order: one panel's eight slots,
     /// then the other's, then the buttons outside the crosses.
     Grid,
     /// Native widgets in build order: shared fields record their id and

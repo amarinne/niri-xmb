@@ -265,10 +265,10 @@ impl StudioApp {
         if path == "gamepad.navi.bindings" {
             "Navi base".to_string()
         } else if let Some(name) = path
-            .strip_prefix("gamepad.navi.layers.")
+            .strip_prefix("gamepad.navi.modset.")
             .and_then(|rest| rest.strip_suffix(".bindings"))
         {
-            format!("Layer {name}")
+            format!("Modset {name}")
         } else {
             path.to_string()
         }
@@ -317,7 +317,7 @@ impl StudioApp {
                     prompt.cross.len(),
                     if prompt.cross.len() == 1 { "" } else { "s" }
                 ),
-                "Choosing a stick leaves these layer binds inert unless they are removed now."
+                "Choosing a stick leaves these modset bindings inert unless they are removed now."
                     .to_string(),
                 &["Remove them", "Keep them", "Cancel"],
             )
@@ -1442,8 +1442,8 @@ mod tests {
             Some("gamepad.navi.bindings")
         );
         assert_eq!(
-            navi_map_for_context("workspace").as_deref(),
-            Some("gamepad.navi.layers.workspace.bindings")
+            navi_map_for_context("0").as_deref(),
+            Some("gamepad.navi.modset.0.bindings")
         );
         assert_eq!(binding_path("xmb"), "gamepad.popup");
     }
