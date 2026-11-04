@@ -2,10 +2,13 @@
 //! desktop groups. Every item is clickable, draggable onto a controller
 //! button, and a drop target for a dragged button.
 
+mod mouse;
+
 use super::*;
 use crate::keymap;
 use crate::widgets::{DragAction, DragButton};
 use egui::{Color32, Pos2};
+use mouse::{MOUSE_WIDTH, mouse_visual};
 
 /// Below this dock content width the mouse and keyboard stack instead of
 /// squeezing the keyboard below its minimum label size.
@@ -54,20 +57,15 @@ enum Mark<'a> {
     Icon(&'a str, &'a str),
 }
 
-/// Filled triangle used by the mouse zones, where the direction is a button
-/// itself.
+/// Chevron used by the mouse zones, where the direction is a button itself.
 fn paint_arrow(painter: &egui::Painter, rect: Rect, arrow: Arrow, color: Color32) {
-    let center = rect.center();
-    let radius = rect.size().min_elem() * 0.4;
-    let direction = arrow.direction();
-    let tip = center + direction * radius;
-    let side = Vec2::new(-direction.y, direction.x) * (radius * 0.72);
-    let back = center - direction * (radius * 0.55);
-    painter.add(egui::Shape::convex_polygon(
-        vec![tip, back + side, back - side],
+    crate::widgets::icons::paint_chevron(
+        painter,
+        rect.center(),
+        arrow.direction(),
+        rect.size().min_elem() * 0.5,
         color,
-        Stroke::NONE,
-    ));
+    );
 }
 
 /// Paint details that differ between a chip and a zone of a visual layout.
@@ -151,7 +149,7 @@ fn paint_pick(
                     rect.left() + 7.0,
                     rect.center().y - super::icons::ICON_BOX * 0.5,
                 ),
-                Vec2::new(super::icons::ICON_BOX, super::icons::ICON_BOX * 0.6),
+                Vec2::splat(super::icons::ICON_BOX),
             );
             super::icons::paint(&painter, icon_rect, action_id, text_color);
             painter.text(
@@ -257,215 +255,6 @@ fn panel_box(ui: &mut Ui, rect: Rect, title: &str) {
         egui::FontId::proportional(8.5),
         TEXT_DIM,
     );
-}
-
-/// One zone of the painted mouse. The list order is also the paint order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum MouseZone {
-    Left,
-    Right,
-    WheelUp,
-    Middle,
-    WheelDown,
-    Forward,
-    Back,
-    MoveUp,
-    MoveDown,
-    MoveLeft,
-    MoveRight,
-    ScrollLeft,
-    ScrollRight,
-}
-
-/// Every zone in the mouse, in paint order. The test proves this carries
-/// each `MOUSE_ACTIONS` entry exactly once.
-const MOUSE_ZONES: [MouseZone; 13] = [
-    MouseZone::Left,
-    MouseZone::Right,
-    MouseZone::WheelUp,
-    MouseZone::Middle,
-    MouseZone::WheelDown,
-    MouseZone::Back,
-    MouseZone::Forward,
-    MouseZone::MoveUp,
-    MouseZone::MoveDown,
-    MouseZone::MoveLeft,
-    MouseZone::MoveRight,
-    MouseZone::ScrollLeft,
-    MouseZone::ScrollRight,
-];
-
-impl MouseZone {
-    fn action(self) -> &'static str {
-        match self {
-            Self::Left => "pointer.left",
-            Self::Right => "pointer.right",
-            Self::WheelUp => "pointer.scroll-up",
-            Self::Middle => "pointer.middle",
-            Self::WheelDown => "pointer.scroll-down",
-            Self::Forward => "pointer.forward",
-            Self::Back => "pointer.back",
-            Self::MoveUp => "pointer.move-up",
-            Self::MoveDown => "pointer.move-down",
-            Self::MoveLeft => "pointer.move-left",
-            Self::MoveRight => "pointer.move-right",
-            Self::ScrollLeft => "pointer.scroll-left",
-            Self::ScrollRight => "pointer.scroll-right",
-        }
-    }
-
-    fn mark(self) -> Mark<'static> {
-        match self {
-            Self::Left => Mark::Text("M1"),
-            Self::Right => Mark::Text("M2"),
-            Self::Middle => Mark::Text("M3"),
-            Self::Back => Mark::Text("M4"),
-            Self::Forward => Mark::Text("M5"),
-            Self::WheelUp | Self::MoveUp => Mark::Arrow(Arrow::Up),
-            Self::WheelDown | Self::MoveDown => Mark::Arrow(Arrow::Down),
-            Self::MoveLeft | Self::ScrollLeft => Mark::Arrow(Arrow::Left),
-            Self::MoveRight | Self::ScrollRight => Mark::Arrow(Arrow::Right),
-        }
-    }
-
-    /// Full hover name, so every painted mark also says where it sits.
-    fn description(self) -> &'static str {
-        match self {
-            Self::Left => "M1 left button",
-            Self::Right => "M2 right button",
-            Self::Middle => "M3 wheel click",
-            Self::Back => "M4 back button",
-            Self::Forward => "M5 forward button",
-            Self::WheelUp => "Scroll up",
-            Self::WheelDown => "Scroll down",
-            Self::ScrollLeft => "Scroll left",
-            Self::ScrollRight => "Scroll right",
-            Self::MoveUp => "Move pointer up",
-            Self::MoveDown => "Move pointer down",
-            Self::MoveLeft => "Move pointer left",
-            Self::MoveRight => "Move pointer right",
-        }
-    }
-
-    fn tooltip(self) -> String {
-        format!("{} · {}", self.description(), action_label(self.action()))
-    }
-
-    /// Body-relative geometry. The body is a tall rounded oval: M1 and M2
-    /// split its top, M3 is the vertical wheel in the centre, M4/M5 stack on
-    /// the left edge (M4 above M5), scroll arrows surround the wheel, and the
-    /// move arrows sit outside the body on all four sides.
-    fn rect(self, body: Rect) -> Rect {
-        let mid = body.center().x;
-        let top = body.top();
-        let left = body.left();
-        let right = body.right();
-        let bottom = body.bottom();
-        let center_y = body.center().y;
-        let size =
-            |x: f32, y: f32, w: f32, h: f32| Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h));
-        match self {
-            Self::Left => Rect::from_min_max(
-                Pos2::new(left + 8.0, top + 10.0),
-                Pos2::new(mid - 8.0, top + 44.0),
-            ),
-            Self::Right => Rect::from_min_max(
-                Pos2::new(mid + 8.0, top + 10.0),
-                Pos2::new(right - 8.0, top + 44.0),
-            ),
-            Self::WheelUp => size(mid - 8.0, top + 6.0, 16.0, 14.0),
-            Self::Middle => size(mid - 9.0, top + 24.0, 18.0, 36.0),
-            Self::WheelDown => size(mid - 8.0, top + 64.0, 16.0, 14.0),
-            Self::Back => size(left - 15.0, top + 36.0, 22.0, 22.0),
-            Self::Forward => size(left - 15.0, top + 62.0, 22.0, 22.0),
-            Self::MoveUp => size(mid - 10.0, top - 18.0, 20.0, 16.0),
-            Self::MoveDown => size(mid - 10.0, bottom + 2.0, 20.0, 16.0),
-            Self::MoveLeft => size(left - 46.0, center_y - 8.0, 20.0, 16.0),
-            Self::MoveRight => size(right + 26.0, center_y - 8.0, 20.0, 16.0),
-            Self::ScrollLeft => size(mid - 22.0, top + 35.0, 10.0, 14.0),
-            Self::ScrollRight => size(mid + 12.0, top + 35.0, 10.0, 14.0),
-        }
-    }
-}
-
-fn mouse_body(panel: Rect) -> Rect {
-    Rect::from_min_size(
-        Pos2::new(panel.left() + 74.0, panel.top() + 22.0),
-        Vec2::new(100.0, 106.0),
-    )
-}
-
-/// The mouse group as a tall rounded mouse. M1/M2 split the top, M3 is the
-/// wheel oval straddling that split, M4/M5 are stacked on the left edge (M4
-/// above M5), the scroll arrows surround M3, and the move arrows surround
-/// the whole body.
-fn mouse_visual(ui: &mut Ui, width: f32, current: &str) -> Option<DockPick> {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, DOCK_VISUAL_HEIGHT), Sense::hover());
-    panel_box(ui, rect, "MOUSE");
-    let body = mouse_body(rect);
-    let painter = ui.painter_at(rect);
-    let fill = Color32::from_rgb(30, 35, 44);
-    let stroke = Stroke::new(1.0_f32, BORDER);
-    // The rounded body reads as an oval mouse; the top segments, wheel and
-    // side buttons are painted first, then their pick zones sit on top.
-    painter.rect(body, 30.0, fill, stroke, StrokeKind::Inside);
-    for zone in [MouseZone::Left, MouseZone::Right] {
-        painter.rect(
-            zone.rect(body),
-            14.0,
-            Color32::from_rgb(37, 43, 54),
-            stroke,
-            StrokeKind::Inside,
-        );
-    }
-    let wheel = MouseZone::Middle.rect(body);
-    painter.add(egui::Shape::ellipse_filled(
-        wheel.center(),
-        wheel.size() * 0.5,
-        Color32::from_rgb(37, 43, 54),
-    ));
-    painter.add(egui::Shape::ellipse_stroke(
-        wheel.center(),
-        wheel.size() * 0.5,
-        stroke,
-    ));
-    for zone in [MouseZone::Back, MouseZone::Forward] {
-        painter.rect(
-            zone.rect(body),
-            8.0,
-            Color32::from_rgb(37, 43, 54),
-            stroke,
-            StrokeKind::Inside,
-        );
-    }
-    let mut picked = None;
-    for zone in MOUSE_ZONES {
-        merge_pick(
-            &mut picked,
-            zone_pick(
-                ui,
-                zone.action(),
-                zone.rect(body),
-                zone.action(),
-                zone.mark(),
-                current,
-                PickStyle {
-                    font: 8.5,
-                    boxed: false,
-                    radius: if matches!(
-                        zone,
-                        MouseZone::Left | MouseZone::Right | MouseZone::Back | MouseZone::Forward
-                    ) {
-                        10.0
-                    } else {
-                        12.0
-                    },
-                    tooltip: &zone.tooltip(),
-                },
-            ),
-        );
-    }
-    picked
 }
 
 /// One cap of the dock's miniature ANSI board. Empty ids are layout gaps.
@@ -735,10 +524,24 @@ fn action_chip(ui: &mut Ui, action: &str, label: &str, current: &str) -> Option<
     }
 }
 
-/// Desktop / Niri actions in three fixed groups with even chips, and the
-/// single Popup action in its own compact column.
+/// Width of the group name at the start of a Desktop / Niri row.
+const GROUP_LABEL: f32 = 34.0;
+
+fn group_label(ui: &mut Ui, title: &str) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(GROUP_LABEL - 3.0, 22.0), Sense::hover());
+    ui.painter().text(
+        rect.left_center(),
+        egui::Align2::LEFT_CENTER,
+        title,
+        egui::FontId::proportional(8.5),
+        TEXT_DIM,
+    );
+}
+
+/// Desktop / Niri actions: the Focus and Move groups on the left, and a
+/// column with the Popup and Other actions on the right.
 fn desktop_visual(ui: &mut Ui, current: &str) -> Option<DockPick> {
-    let groups: [(&str, &[&str]); 3] = [
+    let groups: [(&str, &[&str]); 2] = [
         (
             "Focus",
             &[
@@ -762,7 +565,10 @@ fn desktop_visual(ui: &mut Ui, current: &str) -> Option<DockPick> {
                 "niri.move-window-monitor-next",
             ],
         ),
-        ("Other", &["niri.close-window"]),
+    ];
+    let side: [(&str, &str, &str); 2] = [
+        ("Popup", "xmb.open", "Open popup"),
+        ("Other", "niri.close-window", "Close window"),
     ];
     let row_width = |actions: &[&str]| {
         actions
@@ -774,21 +580,24 @@ fn desktop_visual(ui: &mut Ui, current: &str) -> Option<DockPick> {
     let groups_width = groups
         .iter()
         .map(|(_, actions)| row_width(actions))
-        .fold(0.0_f32, f32::max);
-    let popup_width = action_chip_width(ui, "xmb.open", "Open popup").max(112.0) + 16.0;
+        .fold(0.0_f32, f32::max)
+        + GROUP_LABEL;
+    let side_width = side
+        .iter()
+        .map(|(_, action, label)| action_chip_width(ui, action, label))
+        .fold(112.0_f32, f32::max)
+        + GROUP_LABEL
+        + 16.0;
     let available = ui.available_width();
-    let width = (groups_width + popup_width + 26.0).min(available);
-    let height = if groups_width + 26.0 > width - popup_width {
-        226.0
-    } else {
-        156.0
-    };
+    let width = (groups_width + side_width + 26.0).min(available);
+    let wrapped = groups_width + 26.0 > width - side_width;
+    let height = if wrapped { 118.0 } else { 78.0 };
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
     panel_box(ui, rect, "DESKTOP / NIRI");
     let mut picked = None;
     let groups_rect = Rect::from_min_max(
         rect.min + Vec2::new(8.0, 20.0),
-        Pos2::new(rect.right() - popup_width - 8.0, rect.bottom() - 6.0),
+        Pos2::new(rect.right() - side_width - 8.0, rect.bottom() - 4.0),
     );
     let mut child = ui.new_child(
         egui::UiBuilder::new()
@@ -796,30 +605,33 @@ fn desktop_visual(ui: &mut Ui, current: &str) -> Option<DockPick> {
             .layout(Layout::top_down(Align::Min)),
     );
     for (title, actions) in groups {
-        child.label(RichText::new(title).size(8.5).color(TEXT_DIM));
         child.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::new(3.0, 3.0);
+            group_label(ui, title);
             for action in actions {
                 let label = action_cell_label(action);
                 merge_pick(&mut picked, action_chip(ui, action, &label, current));
             }
         });
-        child.add_space(2.0);
+        child.add_space(1.0);
     }
-    let popup_rect = Rect::from_min_max(
-        Pos2::new(rect.right() - popup_width, rect.top() + 20.0),
-        Pos2::new(rect.right() - 8.0, rect.bottom() - 6.0),
+    let side_rect = Rect::from_min_max(
+        Pos2::new(rect.right() - side_width, rect.top() + 20.0),
+        Pos2::new(rect.right() - 8.0, rect.bottom() - 4.0),
     );
     let mut child = ui.new_child(
         egui::UiBuilder::new()
-            .max_rect(popup_rect)
+            .max_rect(side_rect)
             .layout(Layout::top_down(Align::Min)),
     );
-    child.label(RichText::new("Popup").size(8.5).color(TEXT_DIM));
-    merge_pick(
-        &mut picked,
-        action_chip(&mut child, "xmb.open", "Open popup", current),
-    );
+    for (title, action, label) in side {
+        child.horizontal(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(3.0, 3.0);
+            group_label(ui, title);
+            merge_pick(&mut picked, action_chip(ui, action, label, current));
+        });
+        child.add_space(1.0);
+    }
     picked
 }
 
@@ -888,7 +700,10 @@ pub(super) fn dock_picker(
         Situation::Desktop | Situation::Hold(_) | Situation::Set(_) => {
             let width = ui.available_width();
             if width < NARROW_DOCK {
-                merge_pick(&mut picked, mouse_visual(ui, width.min(248.0), current));
+                merge_pick(
+                    &mut picked,
+                    mouse_visual(ui, width.min(MOUSE_WIDTH), current),
+                );
                 ui.add_space(4.0);
                 merge_pick(
                     &mut picked,
@@ -897,7 +712,7 @@ pub(super) fn dock_picker(
             } else {
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
-                    merge_pick(&mut picked, mouse_visual(ui, 248.0, current));
+                    merge_pick(&mut picked, mouse_visual(ui, MOUSE_WIDTH, current));
                     let rest = ui.available_width();
                     merge_pick(&mut picked, keyboard_visual(ui, rest, current));
                 });
@@ -912,58 +727,6 @@ pub(super) fn dock_picker(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn every_mouse_action_is_reachable_exactly_once() {
-        let mut actions: Vec<&str> = MOUSE_ZONES.iter().map(|zone| zone.action()).collect();
-        actions.sort_unstable();
-        let mut expected = MOUSE_ACTIONS.to_vec();
-        expected.sort_unstable();
-        assert_eq!(actions, expected);
-    }
-
-    #[test]
-    fn mouse_body_matches_the_owner_sketch() {
-        let body = mouse_body(Rect::from_min_size(
-            Pos2::new(10.0, 20.0),
-            Vec2::new(248.0, DOCK_VISUAL_HEIGHT),
-        ));
-        assert!(
-            body.width() < body.height(),
-            "the mouse is taller than wide"
-        );
-        let rect = MouseZone::rect;
-        // M1 and M2 split the top around the centre wheel.
-        assert!(rect(MouseZone::Left, body).right() < body.center().x);
-        assert!(rect(MouseZone::Right, body).left() > body.center().x);
-        assert_eq!(
-            rect(MouseZone::Left, body).top(),
-            rect(MouseZone::Right, body).top()
-        );
-        // M3 straddles that split, with scroll arrows all around it.
-        let wheel = rect(MouseZone::Middle, body);
-        assert!((wheel.center().x - body.center().x).abs() < 0.01);
-        assert!(rect(MouseZone::WheelUp, body).bottom() < wheel.top());
-        assert!(rect(MouseZone::WheelDown, body).top() > wheel.bottom());
-        assert!(rect(MouseZone::ScrollLeft, body).right() < wheel.left());
-        assert!(rect(MouseZone::ScrollRight, body).left() > wheel.right());
-        // M4 is the upper side button and M5 the lower one.
-        let back = rect(MouseZone::Back, body);
-        let forward = rect(MouseZone::Forward, body);
-        assert!(back.top() < forward.top());
-        assert!(back.bottom() < forward.top());
-        assert_eq!(MouseZone::Back.action(), "pointer.back");
-        assert_eq!(MouseZone::Forward.action(), "pointer.forward");
-        assert_eq!(MouseZone::Back.mark(), Mark::Text("M4"));
-        assert_eq!(MouseZone::Forward.mark(), Mark::Text("M5"));
-        assert!(back.center().x < body.left());
-        assert!(forward.center().x < body.left());
-        // Move arrows surround the body on the outside.
-        assert!(rect(MouseZone::MoveUp, body).bottom() <= body.top());
-        assert!(rect(MouseZone::MoveDown, body).top() >= body.bottom());
-        assert!(rect(MouseZone::MoveLeft, body).right() <= body.left());
-        assert!(rect(MouseZone::MoveRight, body).left() >= body.right());
-    }
 
     #[test]
     fn every_desktop_action_resolves_through_the_pack() {

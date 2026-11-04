@@ -19,7 +19,8 @@
 //! backups; `all` expands every card and `none` collapses every card), `SHOT_SYNC` (0 | 1), `SHOT_HOT` (any value: Hot save mode), `SHOT_CHANGES` (any value: edit a few
 //! keys and open the Changes popover), and
 //! `SHOT_SITUATION` (desktop | popup | l | r | ll | rr | l_r | r_l | Hold name),
-//! `SHOT_SHOW_ALL_SETS` (show every shoulder-set tab),
+//! `SHOT_SHOW_ALL_SETS` (show every shoulder-set tab), `SHOT_LINES` (draw
+//! the link lines),
 //! `SHOT_DOCK` (button code to open in the dock), `SHOT_COMBO` (open | toggle),
 //! `SHOT_DOCK_DESKTOP` (scroll an open dock to Desktop / Niri),
 //! `SHOT_XHB_SETTINGS` (expand shoulder settings), `SHOT_XHB_MS` (window text),
@@ -232,6 +233,8 @@ fn render_studio_png() {
     };
     if app.controller_tab == ControllerTab::Bindings {
         app.buttons.show_all_sets = std::env::var_os("SHOT_SHOW_ALL_SETS").is_some();
+        app.buttons.lines_loaded = true;
+        app.buttons.show_lines = std::env::var_os("SHOT_LINES").is_some();
         let situation = env_or("SHOT_SITUATION", "desktop");
         app.buttons.situation = match situation.as_str() {
             "popup" => Situation::Popup,

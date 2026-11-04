@@ -175,17 +175,27 @@ fn callout_labels_describe_each_situation() {
     assert_eq!(popup.main, "Activate");
     assert!(!popup.dimmed);
 
-    // LB is a hold input in the default config: the callout names the hold
-    // and keeps the tap action visible.
+    // LB is a hold input in the default config: the callout keeps the tap
+    // action visible, and the modifier tag names the pages it opens.
     let lb = callout_view(Template::Xbox, &model, &Situation::Desktop, "BTN_TL");
     assert_eq!(lb.main, "Back mouse button");
-    assert!(lb.detail.contains("Hold LB"), "{}", lb.detail);
+    assert_eq!(
+        links::modifier_page_names(&model, Template::Xbox, false, "BTN_TL"),
+        ["L", "Hold LB"]
+    );
 
-    // Trigger buttons share their axis with the Hold, so the callout names
-    // the Hold on the pedal and the mode-toggle detail reaches Guide.
+    // Trigger buttons share their axis with the Hold, so the pedal is a
+    // modifier too and the mode-toggle detail reaches Guide.
     let lt = callout_view(Template::Xbox, &model, &Situation::Desktop, "BTN_TL2");
     assert_eq!(lt.main, "Brake");
-    assert!(lt.detail.contains("Hold LT + RT"), "{}", lt.detail);
+    assert_eq!(
+        links::modifier_page_names(&model, Template::Xbox, false, "BTN_TL2"),
+        ["Hold LT + RT"]
+    );
+    assert!(
+        links::modifier_page_names(&model, Template::Xbox, false, "BTN_SOUTH").is_empty(),
+        "a face button opens no page"
+    );
     let guide = callout_view(Template::Xbox, &model, &Situation::Desktop, "BTN_MODE");
     assert!(guide.detail.contains("mode toggle"), "{}", guide.detail);
 
@@ -997,7 +1007,11 @@ fn dock_and_callouts_keep_their_rects_when_selection_changes() {
     open_bindings(&mut harness);
     let empty = page_rects(&harness.ctx);
     let dock = empty.dock.expect("the dock is always drawn");
-    assert_eq!(dock.height(), DOCK_HEIGHT, "dock reserved height");
+    assert!(
+        (DOCK_MIN_HEIGHT..=DOCK_HEIGHT).contains(&dock.height()),
+        "dock reserved height {}",
+        dock.height()
+    );
     assert!(empty.callouts.len() > 8, "{:?}", empty.callouts);
 
     // Button dock.
@@ -1639,4 +1653,172 @@ fn set_edits_save_reload_and_remove_without_changing_legacy_tables() {
             .into_iter()
             .all(|set| reloaded.gamepad.navi.xhb.bindings(set).is_empty())
     );
+}
+
+/// The Base page must not scroll in a window with room for it. A window of
+/// 1440pt by 1100pt stands for a large display; the dock then takes its full
+/// height. The page above the dock plus the smallest dock must also fit the
+/// height of a 1080p display, so a window that size does not scroll either.
+#[test]
+fn base_page_fits_without_scrolling() {
+    const PAGE_ABOVE_DOCK_BUDGET: f32 = 800.0 - DOCK_MIN_HEIGHT - PAGE_TAIL;
+    let Some(mut harness) = studio_harness([1440.0, 1100.0], EXAMPLE_CONFIG) else {
+        return;
+    };
+    open_bindings(&mut harness);
+    harness.step();
+    let rects = page_rects(&harness.ctx);
+    let dock = rects.dock.expect("the dock is drawn");
+    let (above, viewport) = rects.fit.expect("the page records its fit");
+    assert_eq!(
+        dock.height(),
+        DOCK_HEIGHT,
+        "a large window gives the full dock"
+    );
+    assert!(
+        above + dock.height() + PAGE_TAIL <= viewport + 0.5,
+        "the page needs {} of {viewport}",
+        above + dock.height() + PAGE_TAIL
+    );
+    assert!(
+        above <= PAGE_ABOVE_DOCK_BUDGET,
+        "the page above the dock is {above}pt; the budget is {PAGE_ABOVE_DOCK_BUDGET}pt"
+    );
+}
+
+/// An open button dock shows its whole content, with no scrollbar of its
+/// own, in a large window and in the smallest window that gives the dock
+/// its full page budget.
+#[test]
+fn open_dock_shows_all_its_content_without_scrolling() {
+    for height in [1100.0, 850.0] {
+        let Some(mut harness) = studio_harness([1440.0, height], EXAMPLE_CONFIG) else {
+            return;
+        };
+        open_bindings(&mut harness);
+        harness
+            .state_mut()
+            .buttons
+            .open_dock_code("BTN_SOUTH", Situation::Desktop);
+        harness.step();
+        harness.step();
+        let rects = page_rects(&harness.ctx);
+        let (content, visible) = rects.dock_scroll.expect("the dock records its scroll area");
+        assert!(
+            content <= visible + 0.5,
+            "{height}pt window: the dock needs {content}pt and shows {visible}pt"
+        );
+    }
+}
+
+#[test]
+fn shoulders_and_triggers_are_the_modifiers_of_their_pages() {
+    let model = default_model();
+    assert_eq!(
+        links::page_modifiers(&model, &Situation::Set(XhbSet::L)),
+        ["BTN_TL"]
+    );
+    assert_eq!(
+        links::page_modifiers(&model, &Situation::Set(XhbSet::Rr)),
+        ["BTN_TR"]
+    );
+    assert_eq!(
+        links::page_modifiers(&model, &Situation::Set(XhbSet::LThenR)),
+        ["BTN_TL", "BTN_TR"]
+    );
+    assert!(links::page_modifiers(&model, &Situation::Desktop).is_empty());
+    assert!(links::page_modifiers(&model, &Situation::Popup).is_empty());
+    // A legacy Hold names its own inputs; the default pedal Hold is held by
+    // both triggers.
+    let pedals = hold_names(&model)
+        .into_iter()
+        .map(Situation::Hold)
+        .find(|situation| {
+            let modifiers = links::page_modifiers(&model, situation);
+            modifiers.contains(&"BTN_TL2") && modifiers.contains(&"BTN_TR2")
+        });
+    assert!(pedals.is_some(), "the trigger Hold lists both triggers");
+    // Every modifier button has its own colour.
+    let colors = ["BTN_TL", "BTN_TR", "BTN_TL2", "BTN_TR2"].map(links::modifier_color);
+    for (index, color) in colors.iter().enumerate() {
+        assert!(
+            !colors[index + 1..].contains(color),
+            "colour {index} repeats"
+        );
+    }
+    // Tabs carry one colour bar per modifier of their page.
+    let app_marks = |situation: &Situation| {
+        links::page_modifiers(&model, situation)
+            .into_iter()
+            .map(links::modifier_color)
+            .count()
+    };
+    assert_eq!(app_marks(&Situation::Set(XhbSet::RThenL)), 2);
+}
+
+#[test]
+fn modifier_tags_sit_on_the_far_side_and_lines_follow_the_toggle() {
+    let Some(mut harness) = studio_harness([1440.0, 1100.0], EXAMPLE_CONFIG) else {
+        return;
+    };
+    open_bindings(&mut harness);
+    harness.step();
+    let tag = |harness: &Harness<StudioApp>, code: &str| {
+        crate::widgets::pod_geometry(&harness.ctx, code).unwrap_or_else(|| panic!("{code} pod"))
+    };
+    // Left column: the face chip faces the drawing on the right, the tag
+    // sits left of the function box. The right column mirrors it.
+    let lb = tag(&harness, "BTN_TL");
+    let lb_tag = lb.tag.expect("LB opens pages, so its row carries a tag");
+    assert!(
+        lb_tag.right() < lb.face.left(),
+        "{lb_tag:?} vs {:?}",
+        lb.face
+    );
+    let rb = tag(&harness, "BTN_TR");
+    let rb_tag = rb.tag.expect("RB opens pages, so its row carries a tag");
+    assert!(
+        rb_tag.left() > rb.face.right(),
+        "{rb_tag:?} vs {:?}",
+        rb.face
+    );
+    // The toggle is on the page and defaults off; the lane space only
+    // exists while the lines are on.
+    assert!(!harness.state().buttons.show_lines);
+    let off = harness.state().lane_space();
+    harness.state_mut().buttons.show_lines = true;
+    harness.step();
+    assert!(harness.state().lane_space() > off);
+}
+
+#[test]
+fn cross_groups_are_compact_and_sit_against_the_drawing() {
+    let Some(mut harness) = studio_harness([1440.0, 1100.0], EXAMPLE_CONFIG) else {
+        return;
+    };
+    open_bindings(&mut harness);
+    let rects = page_rects(&harness.ctx);
+    let find = |name: &str| {
+        rects
+            .callouts
+            .iter()
+            .find(|(candidate, _)| candidate == name)
+            .map(|(_, rect)| *rect)
+            .unwrap_or_else(|| panic!("{name} has no recorded rect"))
+    };
+    let (dpad, face) = (find("D-pad"), find("Face buttons"));
+    assert!(
+        dpad.width() <= 250.0,
+        "D-pad group is {}pt wide",
+        dpad.width()
+    );
+    assert!(
+        face.width() <= 250.0,
+        "face group is {}pt wide",
+        face.width()
+    );
+    // The left group ends where the left callout rows end; the right group
+    // starts where the right rows start.
+    assert!((dpad.right() - find("BTN_TL").right()).abs() <= 0.5);
+    assert!((face.left() - find("BTN_TR").left()).abs() <= 0.5);
 }

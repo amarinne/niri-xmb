@@ -694,6 +694,10 @@
       "description": "List every binding, Hold, and combo that differs from the daemon defaults.",
       "label": "Show"
     },
+    "ui.buttons.show_lines": {
+      "description": "Draw a line from each button row to its button on the controller, and from each modifier button to the pages it opens.",
+      "label": "Lines"
+    },
     "ui.buttons.stick_popup_detail": {
       "description": "Scroll stops while the popup is open.",
       "label": "Inactive while popup is open"

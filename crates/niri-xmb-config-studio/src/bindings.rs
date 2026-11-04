@@ -8,9 +8,9 @@ use crate::model::{
     defaults, get_path, remove_map_key, set_json_path, set_map_value, template_model,
 };
 use crate::widgets::{
-    Callout, CellMark, CrossCell, CrossGroup, DragAction, DragButton, NumericSpec, PickerChoice,
-    Unit, callout_row, chip_button, clear_drag_chip, cross_group, drag_chip, numeric_slider,
-    segmented_tabs_grouped, stacked_callout,
+    Callout, CellMark, CrossCell, CrossGroup, DragAction, DragButton, ModTag, NumericSpec,
+    PickerChoice, Unit, callout_row, chip_button, clear_drag_chip, cross_group, drag_chip,
+    numeric_slider, segmented_tabs_marked, stacked_callout,
 };
 use crate::{
     ACCENT, BORDER, OK, StudioApp, TEXT, TEXT_DIM, TEXT_MUTED, WARN, card_frame, i18n, tt,
@@ -20,6 +20,7 @@ mod dock;
 mod grid;
 mod icons;
 mod labels;
+mod links;
 mod xhb;
 use dock::{DockPick, dock_picker};
 #[cfg(test)]
@@ -205,14 +206,19 @@ const PADDLES: [&str; 4] = [
 
 /// The dock below the drawing keeps this height whether or not a control is
 /// selected, so selecting or closing a button never moves the page.
-pub(crate) const DOCK_HEIGHT: f32 = 404.0;
+pub(crate) const DOCK_HEIGHT: f32 = 312.0;
+/// The smallest dock height; a shorter window scrolls the dock contents.
+const DOCK_MIN_HEIGHT: f32 = 300.0;
+/// Page height below the dock: the gap, the card margin, the card spacing
+/// and the section's bottom space.
+const PAGE_TAIL: f32 = 50.0;
 /// The picker groups size to their chips, so the dock never needs the full
 /// page width; cap it and centre it under the drawing.
 const DOCK_MAX_WIDTH: f32 = 960.0;
 /// Height of the visual mouse/keyboard row inside the dock. The desktop
 /// groups, one error line, and the inspector fill the rest, so the dock
 /// never needs to grow.
-const DOCK_VISUAL_HEIGHT: f32 = 148.0;
+const DOCK_VISUAL_HEIGHT: f32 = 128.0;
 
 /// The situation the callouts and picker show.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -322,6 +328,15 @@ pub(crate) struct PageState {
     pub(crate) show_defaults: bool,
     /// Show empty LL/RR/L>R/R<L tabs instead of only sets with bindings.
     pub(crate) show_all_sets: bool,
+    /// Draw the link lines. Loaded from the studio preferences on the first
+    /// frame; `lines_loaded` keeps a headless render from being overwritten.
+    pub(crate) show_lines: bool,
+    pub(crate) lines_loaded: bool,
+    /// Rect of every situation tab in the last frame, for the link lines.
+    tab_rects: Vec<(Situation, Rect)>,
+    /// Top of the scrolling page content, so the dock can take exactly the
+    /// height the window has left and the page never scrolls.
+    pub(crate) page_origin: f32,
     changes_revision: u64,
     changes_template: Option<Template>,
     changes: Vec<DefaultChange>,
@@ -390,6 +405,10 @@ impl PageState {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct PageRects {
     pub dock: Option<Rect>,
+    /// Page height above the dock and the viewport height, as last measured.
+    pub fit: Option<(f32, f32)>,
+    /// Content height and visible height of the dock's own scroll area.
+    pub dock_scroll: Option<(f32, f32)>,
     pub callouts: Vec<(String, Rect)>,
     pub picks: Vec<(String, Rect)>,
 }
@@ -432,6 +451,26 @@ fn record_pick_rect(ctx: &egui::Context, name: &str, rect: Rect) {
             .get_temp::<PageRects>(egui::Id::new(PAGE_RECTS_KEY))
             .unwrap_or_default();
         rects.picks.push((name.to_string(), rect));
+        data.insert_temp(egui::Id::new(PAGE_RECTS_KEY), rects);
+    });
+}
+
+fn record_fit(ctx: &egui::Context, above_dock: f32, viewport: f32) {
+    ctx.data_mut(|data| {
+        let mut rects = data
+            .get_temp::<PageRects>(egui::Id::new(PAGE_RECTS_KEY))
+            .unwrap_or_default();
+        rects.fit = Some((above_dock, viewport));
+        data.insert_temp(egui::Id::new(PAGE_RECTS_KEY), rects);
+    });
+}
+
+fn record_dock_scroll(ctx: &egui::Context, content: f32, visible: f32) {
+    ctx.data_mut(|data| {
+        let mut rects = data
+            .get_temp::<PageRects>(egui::Id::new(PAGE_RECTS_KEY))
+            .unwrap_or_default();
+        rects.dock_scroll = Some((content, visible));
         data.insert_temp(egui::Id::new(PAGE_RECTS_KEY), rects);
     });
 }
@@ -661,19 +700,6 @@ fn default_action(situation: &Situation, code: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-fn layers_holding(model: &Value, code: &str) -> Vec<String> {
-    model["gamepad"]["navi"]["layers"]
-        .as_object()
-        .map(|layers| {
-            layers
-                .iter()
-                .filter(|(_, layer)| layer_holds_code(layer, code))
-                .map(|(name, _)| name.clone())
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
 fn hold_names(model: &Value) -> Vec<String> {
     model["gamepad"]["navi"]["layers"]
         .as_object()
@@ -898,16 +924,8 @@ pub(crate) fn callout_view(
                 view.main = role.to_string();
                 view.dimmed = false;
             }
-            let holds = layers_holding(model, code);
+            // The pages a modifier opens are named by the row's modifier tag.
             let mut detail = Vec::new();
-            if !holds.is_empty() {
-                let names = holds
-                    .iter()
-                    .map(|name| hold_label(template, &model["gamepad"]["navi"]["layers"][name]))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                detail.push(names);
-            }
             let mut combos = Vec::new();
             if member_of(model, "open_combo", code) {
                 combos.push("open combo");
@@ -1346,14 +1364,18 @@ impl StudioApp {
     pub(super) fn buttons_page(&mut self, ui: &mut Ui, live: &GamepadLiveView) {
         begin_page_rects(ui.ctx());
         begin_hover_frame(ui.ctx());
+        if !self.buttons.lines_loaded {
+            self.buttons.show_lines = crate::prefs::load_show_lines();
+            self.buttons.lines_loaded = true;
+        }
         self.buttons
             .refresh_changes(self.template, self.model_revision, &self.model);
         self.buttons_header(ui);
+        self.press_together_row(ui);
         self.situation_switch(ui);
         self.buttons_stage(ui, live);
-        ui.add_space(8.0);
+        ui.add_space(6.0);
         self.buttons_dock(ui);
-        self.press_together_row(ui);
         ui.add_space(4.0);
         if self.buttons.dock.is_some()
             && ui.ctx().input(|input| input.key_pressed(egui::Key::Escape))
@@ -1403,6 +1425,18 @@ impl StudioApp {
                 self.buttons.situation = Situation::Desktop;
                 self.buttons.close_dock();
             }
+            let lines = tt(
+                chip_button(
+                    ui,
+                    i18n::label_for_key("ui.buttons.show_lines", "Lines"),
+                    self.buttons.show_lines,
+                ),
+                "ui.buttons.show_lines",
+            );
+            if lines.clicked() {
+                self.buttons.show_lines = !self.buttons.show_lines;
+                crate::prefs::store_show_lines(self.buttons.show_lines);
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let mut selected = self.template;
                 ComboBox::from_id_salt("buttons-layout")
@@ -1428,30 +1462,31 @@ impl StudioApp {
                 );
             });
         });
-        ui.horizontal(|ui| {
-            let toggle = combo_label(self.template, &self.model["gamepad"]["mode"]["toggle"]);
-            let note = if toggle == "not set" {
-                i18n::label_for_key(
-                    "ui.buttons.game_mode_off",
-                    "No mode switch set: the pad always uses these Desktop bindings.",
-                )
-                .to_string()
-            } else {
-                format!(
-                    "{}: in Game mode the pad controls the game and these bindings are off; press it again for Desktop mode.",
-                    i18n::label_for_key(
-                        "ui.buttons.game_mode_only",
-                        "Press {toggle} together to switch mode",
-                    )
-                    .replace("{toggle}", &toggle)
-                )
-            };
-            ui.label(RichText::new(note).size(10.0).color(TEXT_DIM));
-        });
         if self.buttons.show_defaults {
             self.defaults_panel(ui);
         }
-        ui.add_space(4.0);
+        ui.add_space(2.0);
+    }
+
+    /// What the mode-toggle combo does, for its chip tooltip.
+    fn mode_note(&self) -> String {
+        let toggle = combo_label(self.template, &self.model["gamepad"]["mode"]["toggle"]);
+        if toggle == "not set" {
+            i18n::label_for_key(
+                "ui.buttons.game_mode_off",
+                "No mode switch set: the pad always uses these Desktop bindings.",
+            )
+            .to_string()
+        } else {
+            format!(
+                "{}: in Game mode the pad controls the game and these bindings are off; press it again for Desktop mode.",
+                i18n::label_for_key(
+                    "ui.buttons.game_mode_only",
+                    "Press {toggle} together to switch mode",
+                )
+                .replace("{toggle}", &toggle)
+            )
+        }
     }
 
     fn defaults_panel(&mut self, ui: &mut Ui) {
@@ -1546,14 +1581,18 @@ impl StudioApp {
         {
             group_starts.push(index);
         }
-        let clicked = segmented_tabs_grouped(
+        let mut marks = self.tab_marks(&situations);
+        marks.push(Vec::new());
+        let (clicked, rects) = segmented_tabs_marked(
             ui,
             "buttons-situation",
             &labels,
             selected,
             &group_starts,
             &tooltips,
+            &marks,
         );
+        self.buttons.tab_rects = situations.iter().cloned().zip(rects).collect();
         if let Some(index) = clicked {
             if index == labels.len() - 1 {
                 self.buttons.adding_hold = true;
@@ -1622,7 +1661,7 @@ impl StudioApp {
         } else {
             self.show_errors_for_prefix(ui, "gamepad.buttons");
         }
-        ui.add_space(6.0);
+        ui.add_space(self.lane_space());
     }
 
     fn buttons_stage(&mut self, ui: &mut Ui, live: &GamepadLiveView) {
@@ -1633,10 +1672,11 @@ impl StudioApp {
         let width = ui.available_width();
         if width >= 820.0 {
             let gap = 10.0;
-            let center = (width * 0.34).clamp(290.0, 380.0);
-            let side = ((width - center - gap * 2.0) * 0.5).clamp(230.0, 420.0);
+            let center = (width * 0.3).clamp(280.0, 340.0);
+            let side = ((width - center - gap * 2.0) * 0.5).clamp(240.0, 360.0);
             let total = side * 2.0 + center + gap * 2.0;
             let lead = ((width - total) * 0.5).max(0.0);
+            let mut drawn = None;
             ui.horizontal_top(|ui| {
                 ui.add_space(lead);
                 ui.allocate_ui_with_layout(
@@ -1655,6 +1695,7 @@ impl StudioApp {
                         ui.set_width(center);
                         let map = self.controller_map_body(ui, live);
                         self.handle_map_click(ui.ctx(), &map);
+                        drawn = Some(map);
                         ui.add_space(6.0);
                         self.centre_strip(ui);
                     },
@@ -1669,6 +1710,9 @@ impl StudioApp {
                     },
                 );
             });
+            if let Some(map) = drawn {
+                self.draw_links(ui, &map);
+            }
         } else {
             ui.vertical_centered(|ui| {
                 let map = self.controller_map_body(ui, live);
@@ -1754,6 +1798,10 @@ impl StudioApp {
 
     fn draw_callout(&self, ui: &mut Ui, view: &CalloutView, mirrored: bool) -> egui::Response {
         let selected = self.selected_code().is_some_and(|code| code == view.code);
+        let tag = (!view.code.is_empty())
+            .then(|| self.modifier_tag(&view.code))
+            .flatten();
+        let color = links::modifier_color(&view.code);
         let response = callout_row(
             ui,
             &Callout {
@@ -1765,6 +1813,7 @@ impl StudioApp {
                 changed: view.changed,
                 dimmed: view.dimmed,
                 accent: view.accent,
+                modifier: tag.as_deref().map(|text| ModTag { text, color }),
                 selected,
                 mirrored,
                 tooltip: &view.tooltip,
@@ -1944,6 +1993,7 @@ impl StudioApp {
                         changed: view.changed,
                         dimmed: view.dimmed,
                         accent: view.accent,
+                        modifier: None,
                         selected,
                         mirrored: false,
                         tooltip: &tooltip,
@@ -1960,6 +2010,14 @@ impl StudioApp {
         }
     }
 
+    /// The dock takes the window height left below the page content, within
+    /// its limits, so a window of normal height shows the whole page without
+    /// scrolling. It depends on the window only, never on the selection.
+    fn dock_height(&self, ui: &Ui) -> f32 {
+        let used = ui.cursor().top() - self.buttons.page_origin;
+        (ui.clip_rect().height() - used - PAGE_TAIL).clamp(DOCK_MIN_HEIGHT, DOCK_HEIGHT)
+    }
+
     /// One reserved box below the drawing. With nothing selected it holds one
     /// instruction line; with a selected control it holds the action groups;
     /// with a combo chip it holds the two-input editor. Its height never
@@ -1967,10 +2025,16 @@ impl StudioApp {
     fn buttons_dock(&mut self, ui: &mut Ui) {
         let available = ui.available_width();
         let width = available.min(DOCK_MAX_WIDTH);
-        let (slot, _) = ui.allocate_exact_size(Vec2::new(available, DOCK_HEIGHT), Sense::hover());
+        let height = self.dock_height(ui);
+        record_fit(
+            ui.ctx(),
+            ui.cursor().top() - self.buttons.page_origin,
+            ui.clip_rect().height(),
+        );
+        let (slot, _) = ui.allocate_exact_size(Vec2::new(available, height), Sense::hover());
         let rect = Rect::from_min_size(
             Pos2::new(slot.center().x - width * 0.5, slot.top()),
-            Vec2::new(width, DOCK_HEIGHT),
+            Vec2::new(width, height),
         );
         record_dock_rect(ui.ctx(), rect);
         let open = self.buttons.dock.is_some();
@@ -1984,7 +2048,7 @@ impl StudioApp {
             ),
             StrokeKind::Inside,
         );
-        let inner = rect.shrink2(Vec2::new(12.0, 9.0));
+        let inner = rect.shrink2(Vec2::new(12.0, 7.0));
         let target = self.buttons.dock.clone();
         // A plain child UI, not a scope: the reserved rect above already
         // advanced the page cursor by the full dock height.
@@ -1993,7 +2057,7 @@ impl StudioApp {
                 .max_rect(inner)
                 .layout(Layout::top_down(Align::Min)),
         );
-        egui::ScrollArea::vertical()
+        let scroll = egui::ScrollArea::vertical()
             .id_salt("buttons-dock-content")
             .max_height(inner.height())
             .auto_shrink([false, false])
@@ -2027,6 +2091,7 @@ impl StudioApp {
                     child.scroll_to_rect(*rect, None);
                 }
             });
+        record_dock_scroll(ui.ctx(), scroll.content_size.y, scroll.inner_rect.height());
         if self.buttons.scroll_to_dock {
             ui.scroll_to_rect(rect, None);
             self.buttons.scroll_to_dock = false;
@@ -2037,6 +2102,17 @@ impl StudioApp {
         let face = button_face_label(self.template, code);
         let full = button_full_name(self.template, code);
         let mut close = false;
+        let mut reset = false;
+        let selects_sets =
+            matches!(situation, Situation::Set(_)) && matches!(code, "BTN_TL" | "BTN_TR");
+        let current = current_action(&self.model, situation, code);
+        let default = default_action(situation, code);
+        let mut choice = None;
+        let mut make_hold = false;
+        let can_hold =
+            matches!(situation, Situation::Desktop) && new_hold_seed(&self.model, code).is_some();
+        // One header row: the control, the search box and the three standing
+        // choices on the left, Reset and Close on the right.
         ui.horizontal(|ui| {
             let is_face = matches!(code, "BTN_NORTH" | "BTN_EAST" | "BTN_SOUTH" | "BTN_WEST");
             if is_face {
@@ -2055,14 +2131,50 @@ impl StudioApp {
                     .size(10.0)
                     .color(TEXT_MUTED),
             );
+            if !selects_sets {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.buttons.search)
+                        .hint_text(i18n::label_for_key("ui.buttons.search", "Search actions"))
+                        .desired_width(180.0),
+                );
+                let nothing = ui.button(removal_label(situation));
+                record_pick_rect(ui.ctx(), "dock:nothing", nothing.rect);
+                if nothing.clicked() {
+                    choice = Some(PickerChoice::Nothing);
+                }
+                let default_text = default.as_deref().map_or_else(
+                    || default_removal_label(situation).to_string(),
+                    |action| format!("Default: {}", action_label(action)),
+                );
+                let default_button = ui.button(RichText::new(default_text).size(10.5));
+                record_pick_rect(ui.ctx(), "dock:default", default_button.rect);
+                if default_button.clicked() {
+                    choice = Some(PickerChoice::Default);
+                }
+                if can_hold
+                    && ui
+                        .button("Use as Hold…")
+                        .on_hover_text("Creates a Hold with this button as its input")
+                        .clicked()
+                {
+                    make_hold = true;
+                }
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.small_button("Close").clicked() {
                     close = true;
                 }
+                if !selects_sets
+                    && ui
+                        .small_button(format!("Reset {face} to defaults"))
+                        .clicked()
+                {
+                    reset = true;
+                }
             });
         });
-        ui.add_space(3.0);
-        if matches!(situation, Situation::Set(_)) && matches!(code, "BTN_TL" | "BTN_TR") {
+        ui.add_space(2.0);
+        if selects_sets {
             ui.label("This button selects sets. Edit its unused tap in Base.");
             if close {
                 self.buttons.close_dock();
@@ -2080,42 +2192,7 @@ impl StudioApp {
             .replace("{source}", &source);
             ui.label(RichText::new(text).size(9.5).color(TEXT_MUTED));
         }
-        let current = current_action(&self.model, situation, code);
-        let default = default_action(situation, code);
-        let mut choice = None;
-        let mut make_hold = false;
-        let can_hold =
-            matches!(situation, Situation::Desktop) && new_hold_seed(&self.model, code).is_some();
-        ui.horizontal(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.buttons.search)
-                    .hint_text(i18n::label_for_key("ui.buttons.search", "Search actions"))
-                    .desired_width(210.0),
-            );
-            let nothing = ui.button(removal_label(situation));
-            record_pick_rect(ui.ctx(), "dock:nothing", nothing.rect);
-            if nothing.clicked() {
-                choice = Some(PickerChoice::Nothing);
-            }
-            let default_text = default.as_deref().map_or_else(
-                || default_removal_label(situation).to_string(),
-                |action| format!("Default: {}", action_label(action)),
-            );
-            let default_button = ui.button(RichText::new(default_text).size(10.5));
-            record_pick_rect(ui.ctx(), "dock:default", default_button.rect);
-            if default_button.clicked() {
-                choice = Some(PickerChoice::Default);
-            }
-            if can_hold
-                && ui
-                    .button("Use as Hold…")
-                    .on_hover_text("Creates a Hold with this button as its input")
-                    .clicked()
-            {
-                make_hold = true;
-            }
-        });
-        ui.add_space(4.0);
+        ui.add_space(2.0);
         let needle = self.buttons.search.trim().to_lowercase();
         let mut assign_to = None;
         match dock_picker(ui, situation, current.as_deref().unwrap_or(""), &needle) {
@@ -2130,6 +2207,9 @@ impl StudioApp {
             self.show_errors_for_prefix(ui, &format!("gamepad.navi.layers.{name}"));
         }
         self.dock_inspector(ui, code);
+        if reset {
+            self.reset_code_to_defaults(code);
+        }
         if let Some((target, action)) = assign_to {
             // A button dropped on an item is assigned that item's action in
             // the situation the dock is showing; the dock stays open.
@@ -2176,18 +2256,6 @@ impl StudioApp {
             for part in &parts {
                 ui.label(RichText::new(part).size(9.5).color(TEXT_MUTED));
             }
-        });
-        // Reset keeps its own trailing row so long inspector text at narrow
-        // widths never runs under it.
-        ui.horizontal(|ui| {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui
-                    .small_button(format!("Reset {face} to defaults"))
-                    .clicked()
-                {
-                    self.reset_code_to_defaults(code);
-                }
-            });
         });
     }
 
@@ -2322,6 +2390,7 @@ impl StudioApp {
             .as_f64()
             .unwrap_or(defaults::trigger_threshold());
         let mut threshold_changed = false;
+        let mode_note = self.mode_note();
         ui.horizontal_wrapped(|ui| {
             ui.label(
                 RichText::new("Press together")
@@ -2335,7 +2404,13 @@ impl StudioApp {
                 } else {
                     format!("{} · {}", combo_names(self.template, codes), kind.label())
                 };
-                if chip_button(ui, &text, !codes.is_empty()).clicked() {
+                let chip = chip_button(ui, &text, !codes.is_empty());
+                let chip = if kind == ComboKind::Toggle {
+                    chip.on_hover_text(&mode_note)
+                } else {
+                    chip
+                };
+                if chip.clicked() {
                     edit = Some(kind);
                 }
             }
