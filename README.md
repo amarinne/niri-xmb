@@ -50,7 +50,21 @@ configured baseline: LT is a precision/deceleration control and RT is a boost.
 Trigger points are piecewise-linear `{ pull, output }` pairs; empty points fall
 back to the power curve. `speed_socd` resolves simultaneous LT/RT speed inputs:
 `last`, `first`, `cancel` (neither), `multiply`, `prio_decel`, or `prio_accel`.
-Trigger bindings and layers are unaffected.
+Trigger bindings and modsets are unaffected.
+
+`gamepad.navi.modset` is a list of named binding maps. Each `activator` contains
+one to four distinct buttons or trigger axes (`ABS_Z`, `ABS_RZ`). Configure up
+to eight entries. All activator inputs must be held, in any order. The largest
+matching entry wins; list order breaks ties. Unbound inputs use Base directly.
+The studio adds, deletes, renames, and edits entries with inline validation.
+The learning overlay shows the active entry in the existing cross grid.
+
+`gamepad.navi.xhb` keeps the shared activation and overlay settings. `hold`
+selects while pressed. `toggle` and `mixed` can latch single-button entries;
+composed and trigger entries are hold-only. `tap_ms` defaults to 280 and accepts
+150–500 ms. `return_after_action` clears only a latch. Old fixed set keys and
+`gamepad.navi.layers` are removed; convert them explicitly before loading.
+See [the example config](config/niri-xmb.toml.example) for the full defaults.
 
 `gamepad.open_combo` holds at least two unique buttons together on one
 controller to open the manual popup from hidden or peek in navi mode; it is
