@@ -317,18 +317,33 @@ pub(crate) fn callout_row(ui: &mut Ui, callout: &Callout<'_>) -> egui::Response 
         );
     });
     if callout.changed {
-        let dot_x = if callout.mirrored {
-            rect.right() - 5.0
-        } else {
-            rect.left() + 5.0
-        };
-        painter.circle_filled(Pos2::new(dot_x, rect.top() + 5.0), 2.5, ACCENT);
+        // The dot sits on the function box it describes, not at the far edge
+        // of the row.
+        painter.circle_filled(
+            Pos2::new(action_rect.right() - 5.0, action_rect.top() + 5.0),
+            2.5,
+            ACCENT,
+        );
     }
-    if callout.tooltip.is_empty() {
-        response
-    } else {
-        response.on_hover_text(callout.tooltip)
+    hover_with_changed(response, callout.tooltip, callout.changed)
+}
+
+/// Hover text with a line that names the dot on a changed control.
+fn hover_with_changed(response: egui::Response, tooltip: &str, changed: bool) -> egui::Response {
+    match (tooltip.is_empty(), changed) {
+        (true, false) => response,
+        (true, true) => response.on_hover_text(CHANGED_NOTE),
+        (false, false) => response.on_hover_text(tooltip),
+        (false, true) => response.on_hover_text(format!("{tooltip}\n{CHANGED_NOTE}")),
     }
+}
+
+/// What the blue dot on a control means.
+const CHANGED_NOTE: &str = "Blue dot: differs from the default.";
+
+#[cfg(test)]
+pub(crate) fn changed_note() -> &'static str {
+    CHANGED_NOTE
 }
 
 /// Gap between the function box and the modifier tag. The two are separate
@@ -518,11 +533,7 @@ pub(crate) fn stacked_callout(ui: &mut Ui, callout: &Callout<'_>) -> egui::Respo
     if callout.changed {
         painter.circle_filled(Pos2::new(rect.right() - 6.0, rect.top() + 6.0), 2.5, ACCENT);
     }
-    if callout.tooltip.is_empty() {
-        response
-    } else {
-        response.on_hover_text(callout.tooltip)
-    }
+    hover_with_changed(response, callout.tooltip, callout.changed)
 }
 
 /// Painted mark on one arm of a cross callout. The studio font lacks the
@@ -829,11 +840,7 @@ pub(crate) fn cross_group(ui: &mut Ui, group: &CrossGroup<'_>) -> CrossOutcome {
             galley,
             text_color,
         );
-        let response = if cell.tooltip.is_empty() {
-            response
-        } else {
-            response.on_hover_text(cell.tooltip)
-        };
+        let response = hover_with_changed(response, cell.tooltip, cell.changed);
         if response.clicked() {
             clicked = Some(index);
         }

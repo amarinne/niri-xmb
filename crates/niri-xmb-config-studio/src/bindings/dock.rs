@@ -10,15 +10,64 @@ use crate::widgets::{DragAction, DragButton};
 use egui::{Color32, Pos2};
 use mouse::{MOUSE_WIDTH, mouse_visual};
 
-/// Below this dock content width the mouse and keyboard stack instead of
-/// squeezing the keyboard below its minimum label size.
-const NARROW_DOCK: f32 = 760.0;
-
 /// A pick in the dock: assign an action to the button the dock is editing,
 /// or assign it to another button dropped onto the item.
 pub(super) enum DockPick {
+    /// A primary click: show where the action is used, change nothing.
+    Explore(String),
+    /// A right click: set the action on the button the dock is editing.
     Assign(String),
-    AssignTo { code: String, action: String },
+    AssignTo {
+        code: String,
+        action: String,
+    },
+}
+
+impl StudioApp {
+    /// The inspector line inside the dock: this control's action in every
+    /// situation, then a reset for the control.
+    pub(super) fn dock_inspector(&mut self, ui: &mut Ui, code: &str, situation: &Situation) {
+        let face = button_face_label(self.template, code);
+        let parts = inspector_parts(&self.model, self.template, code);
+        let explored = self.buttons.explored.as_ref().map(|action| {
+            let users = BUTTONS
+                .iter()
+                .filter(|(button, _)| {
+                    current_action(&self.model, situation, button).as_deref() == Some(action)
+                })
+                .map(|(button, _)| button_face_label(self.template, button))
+                .collect::<Vec<_>>();
+            let scope = situation.label(self.template, &self.model);
+            if users.is_empty() {
+                format!("{}: not bound in {scope}", action_label(action))
+            } else {
+                format!(
+                    "{}: bound to {} in {scope}",
+                    action_label(action),
+                    users.join(", ")
+                )
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            if let Some(text) = &explored {
+                ui.label(RichText::new(text).size(10.0).color(TEXT));
+                ui.label(RichText::new("·").size(9.5).color(TEXT_DIM));
+            }
+            ui.label(RichText::new(face).size(10.5).strong().color(ACCENT))
+                .on_hover_text(format!(
+                    "{}  ({code})",
+                    button_full_name(self.template, code)
+                ));
+            for part in &parts {
+                ui.label(RichText::new(part).size(9.5).color(TEXT_MUTED));
+            }
+        });
+    }
+}
+
+/// Temp-data id of the action the dock is exploring, so every item can ring it.
+pub(super) fn explored_id() -> egui::Id {
+    egui::Id::new("niri-xmb-dock-explored-action")
 }
 
 /// Keep the first pick of a frame; later draws in the same frame are inert.
@@ -98,10 +147,16 @@ fn paint_pick(
             .ctx()
             .pointer_interact_pos()
             .is_some_and(|pos| rect.contains(pos));
-    let active = current || drop_hover || response.hovered();
+    let explored = ui
+        .ctx()
+        .data(|data| data.get_temp::<String>(explored_id()))
+        .is_some_and(|explored| explored == action);
+    let active = current || drop_hover || response.hovered() || explored;
     let painter = ui.painter_at(rect);
     let fill = if current || drop_hover {
         Color32::from_rgba_unmultiplied(116, 162, 255, 60)
+    } else if explored {
+        Color32::from_rgba_unmultiplied(116, 162, 255, 30)
     } else if response.hovered() {
         Color32::from_rgba_unmultiplied(116, 162, 255, 18)
     } else if style.boxed {
@@ -111,6 +166,8 @@ fn paint_pick(
     };
     let stroke = if current || drop_hover {
         Stroke::new(2.0_f32, ACCENT)
+    } else if explored {
+        Stroke::new(1.5_f32, Color32::from_rgb(220, 230, 245))
     } else if response.hovered() {
         Stroke::new(1.0_f32, Color32::from_rgb(96, 108, 128))
     } else if style.boxed {
@@ -136,7 +193,7 @@ fn paint_pick(
         Mark::Arrow(arrow) => {
             let color = if current || drop_hover {
                 Color32::WHITE
-            } else if response.hovered() {
+            } else if response.hovered() || explored {
                 TEXT
             } else {
                 TEXT_MUTED
@@ -161,11 +218,16 @@ fn paint_pick(
             );
         }
     }
-    let response = response.clone().on_hover_text(style.tooltip);
+    let response = response.clone().on_hover_text(format!(
+        "{}\nClick: show where it is used. Right-click: set it. Drag onto a button: set it there.",
+        style.tooltip
+    ));
     if dropped.is_some() {
         dropped
-    } else if response.clicked() {
+    } else if response.secondary_clicked() {
         Some(DockPick::Assign(action.to_string()))
+    } else if response.clicked() {
+        Some(DockPick::Explore(action.to_string()))
     } else {
         None
     }
@@ -299,6 +361,9 @@ pub(super) fn layout_key_actions() -> Vec<&'static str> {
         .collect()
 }
 
+/// Quarter-unit column where the numeric keypad starts in the shared layout.
+const KEYPAD_START: u16 = 74;
+
 /// The miniature keyboard's rows, taken from the shared ANSI layout so it
 /// matches the Keyboard page. Together they carry every key action exactly
 /// once; any action missing from the layout is appended as a final cap row
@@ -307,8 +372,16 @@ pub(super) fn keyboard_rows() -> Vec<Vec<DockKey>> {
     let mut rows: Vec<Vec<DockKey>> = Vec::new();
     let mut present = std::collections::BTreeSet::new();
     for row in keymap::ANSI_ROWS {
+        // The numeric keypad has no pickable action. Leaving it out keeps the
+        // board narrow enough to show without a scrollbar.
+        let mut start = 0u16;
         let caps = row
             .iter()
+            .take_while(|(_, units)| {
+                let inside = start < KEYPAD_START;
+                start += *units as u16;
+                inside
+            })
             .map(|(id, units)| {
                 let action = (!id.is_empty()).then(|| dock_key_action(id)).flatten();
                 if let Some(action) = action {
@@ -386,7 +459,8 @@ fn keyboard_visual(ui: &mut Ui, width: f32, current: &str) -> Option<DockPick> {
             .show(ui, |ui| keyboard_visual_rows(ui, min_width, current, &rows))
             .inner;
     }
-    keyboard_visual_rows(ui, width, current, &rows)
+    // Keys keep their shape: a wide dock does not stretch the board.
+    keyboard_visual_rows(ui, width.min(min_width * 1.12), current, &rows)
 }
 
 fn keyboard_visual_rows(
@@ -399,6 +473,7 @@ fn keyboard_visual_rows(
     const GAP: f32 = 2.0;
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, DOCK_VISUAL_HEIGHT), Sense::hover());
     panel_box(ui, rect, "KEYBOARD");
+    record_pick_rect(ui.ctx(), "keyboard-board", rect);
     let board = Rect::from_min_max(
         Pos2::new(rect.left() + 6.0, rect.top() + 20.0),
         Pos2::new(rect.right() - 6.0, rect.bottom() - 6.0),
@@ -699,7 +774,8 @@ pub(super) fn dock_picker(
         }
         Situation::Desktop | Situation::Hold(_) | Situation::Set(_) => {
             let width = ui.available_width();
-            if width < NARROW_DOCK {
+            let board_min = keyboard_min_width(ui, &keyboard_rows());
+            if width < MOUSE_WIDTH + 6.0 + board_min {
                 merge_pick(
                     &mut picked,
                     mouse_visual(ui, width.min(MOUSE_WIDTH), current),
