@@ -1,3 +1,4 @@
+use super::diff::{ChangeKind, default_changes, reset_bindings_model, revert_change};
 use super::*;
 use crate::controller::ControllerTab;
 use crate::{Section, StudioApp};
