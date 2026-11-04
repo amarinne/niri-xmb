@@ -1,6 +1,8 @@
 //! D8 journeys: the on-screen keyboard and the live pickers, keys only.
 
 use super::*;
+use crate::journey::press_verb;
+use crate::verbs::Verb;
 
 /// D8 on-screen keyboard on the Keyboard page filter: F9 on the filter
 /// stop opens it, Enter types the highlighted key, Esc closes it.
@@ -169,7 +171,7 @@ fn output_picker_cycles_live_outputs_keys_only() {
 
 /// D8 colour editor, keys only: F9 on a colour stop opens it, Down and
 /// Left change the alpha row, the swatch row applies a preset keeping that
-/// alpha, Esc closes, and the pad's Keyboard and Back roles do the same.
+/// alpha, Esc closes, and pad confirm and close do the same.
 #[test]
 fn colour_editor_adjusts_and_picks_swatches_keys_only() {
     let mut harness = open_popup(PopupTab::Theme);
@@ -241,13 +243,9 @@ fn colour_editor_adjusts_and_picks_swatches_keys_only() {
         Some(FocusPosition(FocusRegion::Content, stop))
     );
 
-    // The fallback pad reaches the same editor.
-    harness
-        .state_mut()
-        .apply_takeover_role(crate::takeover::TakeoverRole::Keyboard, true);
+    // Pad confirm reaches the same editor, and pad close leaves it.
+    press_verb(&mut harness, Verb::Confirm);
     assert!(harness.state().colour_edit.is_some());
-    harness
-        .state_mut()
-        .apply_takeover_role(crate::takeover::TakeoverRole::Back, true);
+    press_verb(&mut harness, Verb::Close);
     assert!(harness.state().colour_edit.is_none());
 }
