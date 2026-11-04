@@ -1,4 +1,5 @@
 //! Shoulder set views share the existing dock and binding model.
+use super::diff::{ChangeKind, DefaultChange};
 use super::*;
 use niri_xmb::config::{XHB_DOUBLE_TAP_MAX_MS, XHB_DOUBLE_TAP_MIN_MS, XhbSet};
 
