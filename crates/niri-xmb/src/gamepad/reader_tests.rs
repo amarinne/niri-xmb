@@ -24,7 +24,7 @@ fn keyboard(code: KeyCode, pressed: bool) -> Vec<GamepadEvent> {
 }
 
 #[test]
-fn event_boundary_studio_then_most_specific_modset_then_base() {
+fn event_boundary_navi_studio_uses_most_specific_modset_then_base() {
     let mut config = GamepadConfig::default();
     config
         .navi
@@ -45,10 +45,11 @@ fn event_boundary_studio_then_most_specific_modset_then_base() {
     });
     for (studio, set, hold, expected) in [
         (false, false, false, KeyCode::KEY_A),
+        (true, false, false, KeyCode::KEY_A),
         (false, false, true, KeyCode::KEY_A),
         (false, true, true, KeyCode::KEY_C),
         (false, true, false, KeyCode::KEY_B),
-        (true, true, true, KeyCode::KEY_D),
+        (true, true, true, KeyCode::KEY_C),
     ] {
         let mut mapper = mapper(&config, studio, false, GamepadMode::Navi);
         if hold {
@@ -189,4 +190,120 @@ fn event_boundary_popup_keeps_toggle_and_rescue_in_both_modes() {
         assert!(toggle);
         assert!(events.is_empty());
     }
+}
+
+#[test]
+fn event_boundary_game_studio_routes_all_configured_verbs_and_grabs() {
+    use crate::config::{GamepadHints, PopupBinding, PopupConfirmButton};
+    for hints in [
+        GamepadHints::Auto,
+        GamepadHints::Playstation,
+        GamepadHints::Xbox,
+        GamepadHints::Nintendo,
+    ] {
+        for confirm in [PopupConfirmButton::Cross, PopupConfirmButton::Circle] {
+            for explicit in [false, true] {
+                let mut config = GamepadConfig {
+                    hints,
+                    popup_confirm_button: confirm,
+                    ..GamepadConfig::default()
+                };
+                config.mode.grab_in_navi = false;
+                // Bind every verb explicitly, or exercise the shared defaults and auto resolver.
+                if explicit {
+                    for (verb, code) in PopupVerb::ALL.into_iter().zip(704..712) {
+                        config.popup.insert(
+                            verb.name().into(),
+                            PopupBinding {
+                                keys: vec![],
+                                buttons: vec![code.to_string()],
+                            },
+                        );
+                    }
+                }
+                let buttons = super::presets::binding_map_for(&config).unwrap();
+                let mut mapper = mapper(&config, true, false, GamepadMode::Game);
+                assert!(mapper.wants_grab());
+                for verb in PopupVerb::ALL {
+                    let code = *buttons.iter().find(|(_, value)| **value == verb).unwrap().0;
+                    assert_eq!(
+                        feed(&mut mapper, key(KeyCode(code), 1)),
+                        vec![GamepadEvent::Studio { verb, window: 1 }]
+                    );
+                    assert!(feed(&mut mapper, key(KeyCode(code), 0)).is_empty());
+                }
+                if !explicit {
+                    let code = if confirm == PopupConfirmButton::Cross {
+                        KeyCode::BTN_SOUTH
+                    } else {
+                        KeyCode::BTN_EAST
+                    };
+                    assert_eq!(
+                        feed(&mut mapper, key(code, 1)),
+                        vec![GamepadEvent::Studio {
+                            verb: PopupVerb::Confirm,
+                            window: 1
+                        }]
+                    );
+                    feed(&mut mapper, key(code, 0));
+                }
+                assert!(feed(&mut mapper, key(KeyCode::BTN_WEST, 1)).is_empty());
+                assert!(feed(&mut mapper, key(KeyCode::BTN_WEST, 0)).is_empty());
+                assert!(feed(&mut mapper, abs(AbsoluteAxisCode::ABS_X, 32767)).is_empty());
+                assert!(feed(&mut mapper, abs(AbsoluteAxisCode::ABS_Z, 255)).is_empty());
+                assert!(mapper.tick().is_empty());
+                assert!(mapper.tracker.learning_state().active.is_none());
+            }
+        }
+    }
+}
+
+#[test]
+fn event_boundary_game_studio_focus_exit_releases_target_and_gates_held_inputs() {
+    use super::context::VerbTarget;
+    let config = GamepadConfig::default();
+    let mut context = PadContext::new(GamepadMode::Game);
+    let mut mapper = PadMapper::new(&config, context.clone(), HashMap::new());
+    feed(&mut mapper, key(KeyCode::BTN_SOUTH, 1));
+    context.focus(Some((1, "niri-xmb-config-studio".into())), false);
+    mapper.sync(context.clone());
+    assert!(mapper.wants_grab());
+    assert!(feed(&mut mapper, key(KeyCode::BTN_SOUTH, 1)).is_empty());
+    feed(&mut mapper, key(KeyCode::BTN_SOUTH, 0));
+    assert_eq!(
+        feed(&mut mapper, key(KeyCode::BTN_SOUTH, 1)),
+        vec![GamepadEvent::Studio {
+            verb: PopupVerb::Confirm,
+            window: 1
+        }]
+    );
+    context.focus(Some((2, "game".into())), false);
+    mapper.sync(context.clone());
+    assert_eq!(context.verb_target(), None);
+    assert!(!mapper.wants_grab());
+    feed(&mut mapper, key(KeyCode::BTN_SOUTH, 0));
+    assert!(feed(&mut mapper, key(KeyCode::BTN_SOUTH, 1)).is_empty());
+    context.focus(Some((1, "niri-xmb-config-studio".into())), false);
+    mapper.sync(context.clone());
+    assert_eq!(context.mode(), GamepadMode::Game);
+    assert_eq!(context.verb_target(), Some(VerbTarget::Studio(1)));
+    assert!(feed(&mut mapper, key(KeyCode::BTN_SOUTH, 1)).is_empty());
+    feed(&mut mapper, key(KeyCode::BTN_SOUTH, 0));
+    assert_eq!(
+        feed(&mut mapper, key(KeyCode::BTN_SOUTH, 1)),
+        vec![GamepadEvent::Studio {
+            verb: PopupVerb::Confirm,
+            window: 1
+        }]
+    );
+    context.focus(context.focus.clone(), true);
+    mapper.sync(context.clone());
+    feed(&mut mapper, key(KeyCode::BTN_SOUTH, 0));
+    assert_eq!(
+        feed(&mut mapper, key(KeyCode::BTN_SOUTH, 1)),
+        vec![GamepadEvent::Popup(PopupVerb::Confirm)]
+    );
+    context.focus(context.focus.clone(), false);
+    mapper.sync(context);
+    assert!(feed(&mut mapper, key(KeyCode::BTN_SOUTH, 1)).is_empty());
 }

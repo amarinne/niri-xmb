@@ -1,6 +1,6 @@
 //! Per-device mapping and nonblocking evdev reader.
 use super::GamepadEvent;
-use super::context::{GrabRetry, InputGate, PadContext, QueuedEvent, RescueHold};
+use super::context::{GrabRetry, InputGate, PadContext, QueuedEvent, RescueHold, VerbTarget};
 use super::discovery::device_axis_ranges;
 use super::navi::{NaviRuntime, NaviTracker};
 use super::presets::binding_map_for;
@@ -48,8 +48,7 @@ impl PadMapper {
         } else {
             &configured
         };
-        let mut tracker = NaviTracker::new(runtime.clone(), ranges.clone());
-        tracker.set_studio(context.studio() && !context.popup);
+        let tracker = NaviTracker::new(runtime.clone(), ranges.clone());
         Self {
             tracker,
             popup: HatTracker::new(runtime.open_combo.clone(), runtime.mode_toggle.clone()),
@@ -73,7 +72,7 @@ impl PadMapper {
         // Focus moving between ordinary windows keeps held buttons, a held
         // stick, and the input gate: only toggle-set latches clear, so a
         // stick that pushes the pointer across a window or monitor edge keeps
-        // moving it. Popup, studio, bypass, and mode changes reset fully.
+        // moving it. Verb-target, bypass, and mode changes reset fully.
         if self.context.means_same_as(&context) {
             self.tracker.clear_latches();
             self.context = context;
@@ -88,8 +87,6 @@ impl PadMapper {
             &self.configured
         };
         self.tracker = NaviTracker::new(runtime.clone(), self.ranges.clone());
-        self.tracker
-            .set_studio(self.context.studio() && !self.context.popup);
         self.popup.reset();
         self.popup = HatTracker::new(runtime.open_combo.clone(), runtime.mode_toggle.clone());
         self.mode_combo = ComboTracker::new(runtime.mode_toggle.clone());
@@ -113,7 +110,7 @@ impl PadMapper {
     }
 
     pub fn wants_grab(&self) -> bool {
-        self.context.popup
+        self.context.verb_target().is_some()
             || (self.context.mode() == GamepadMode::Navi
                 && if self.context.default_controls {
                     self.defaults.grab_in_navi
@@ -135,12 +132,11 @@ impl PadMapper {
         } else {
             &self.bindings
         };
-        let studio_button =
-            event.event_type() == EventType::KEY && self.tracker.studio_bound(event.code());
-        if self.context.popup {
-            // Keep only analog state in the desktop tracker. Popup buttons must
-            // never arm desktop sets, holds, clicks, or virtual keyboard keys.
-            if event.event_type() == EventType::ABSOLUTE
+        if let Some(target) = self.context.verb_target() {
+            // Only the popup keeps desktop analog state. Verb buttons never
+            // arm desktop sets, holds, clicks, or virtual keyboard keys.
+            if target == VerbTarget::Popup
+                && event.event_type() == EventType::ABSOLUTE
                 && super::hat::hat_axis(event.code()).is_none()
             {
                 self.tracker.update_at(event, timestamp);
@@ -149,7 +145,15 @@ impl PadMapper {
                 .popup
                 .update(event, bindings)
                 .into_iter()
-                .filter(|event| matches!(event, GamepadEvent::Popup(_)))
+                .filter_map(|event| match (target, event) {
+                    (VerbTarget::Popup, GamepadEvent::Popup(verb)) => {
+                        Some(GamepadEvent::Popup(verb))
+                    }
+                    (VerbTarget::Studio(window), GamepadEvent::Popup(verb)) => {
+                        Some(GamepadEvent::Studio { verb, window })
+                    }
+                    _ => None,
+                })
                 .collect();
             return (false, events);
         }
@@ -158,9 +162,8 @@ impl PadMapper {
         }
         let mut events = self.tracker.update_at(event, timestamp);
         // The desktop path consumes only the open combo, never popup bindings.
-        if !studio_button
-            && self.popup.update(event, &HashMap::new())
-                == Some(GamepadEvent::Navi(NaviAction::XmbOpen))
+        if self.popup.update(event, &HashMap::new())
+            == Some(GamepadEvent::Navi(NaviAction::XmbOpen))
         {
             events.push(GamepadEvent::Navi(NaviAction::XmbOpen));
         }

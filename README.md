@@ -26,12 +26,20 @@ Gamepad input is enabled by default. The `[gamepad]` table selects a built-in
 VADER4 devices in Xbox/xpad mode resolve to `xbox`; Sony controllers resolve
 to `ds4`. The preset controls device normalization, independently of popup inputs.
 
-Controllers start in **game** mode. Outside the popup, games receive normal
-input without a grab. The mode toggle (`BTN_MODE` + `BTN_START` by default)
+Controllers start in **game** mode. Outside the popup and the focused config
+studio, games receive normal input without a grab. The mode toggle (`BTN_MODE` + `BTN_START` by default)
 switches to **navi** mode, which grabs the controller for desktop navigation.
 The manual popup accepts pad input and grabs the controller in either mode.
 Closing it restores the current mode's grab policy without changing the mode.
 Sticks continue moving the pointer while the popup is open.
+
+The config studio is an ordinary desktop window in **navi** mode. Base bindings
+and modsets apply: a button bound to a click clicks, D-pad bindings send their
+keys, and the stick moves the pointer. The studio does not force a mode.
+In **game** mode, focusing the studio grabs the controller and sends the eight
+popup verbs to that window through `subscribe`. Other buttons and analog inputs
+have no studio action. The popup takes priority when it owns keyboard focus.
+Leaving the studio releases its game-mode grab. The mode stays unchanged.
 
 `[gamepad.popup]` defines eight verbs: `up`, `down`, `left`, `right`, `confirm`,
 `next`, `previous`, and `close`. Each row configures both inputs, for example
@@ -238,6 +246,11 @@ niri-xmb print-default-config
 
 `subscribe` streams daemon state as newline-delimited JSON frames until
 interrupted, reconnecting with bounded backoff while the daemon restarts.
+Snapshot and gamepad state frames coalesce to the newest state. Studio input
+frames use `{"type":"verb","verb":"confirm","seq":N,"window":42}`.
+`seq` increases for each verb within one daemon instance. Each subscriber has
+an independent FIFO of 32 verb frames. Repeated verbs stay separate and ordered;
+overflow drops the oldest unsent verb. New subscribers do not receive old input.
 
 The default configuration path is `~/.config/niri-xmb/config.toml`.
 

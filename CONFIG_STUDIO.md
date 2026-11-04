@@ -123,9 +123,12 @@ entry appears as **niri-xmb Config**.
   The daemon learning overlay shows the current modset with the same grid.
   Composed labels join single-input entry names, or use activator names when
   no complete set of component entries exists.
-  **In the studio** edits the bindings used while the studio window is focused:
-  unbound buttons use Base, and its Reset removes the table to restore the
-  built-in keys.
+  **In the studio** still edits the legacy studio table. That table no longer
+  affects daemon input. In navi mode, the studio uses Base and modsets like any
+  desktop window. In game mode, it receives the configured popup verbs through
+  the daemon stream. The popup takes priority while it owns keyboard focus.
+  Slice S4 removes the legacy table, `studio_effective` status, this card, and
+  `Situation::Studio`.
 - **Press together** sits above the situation switch. It edits the open-popup combo and the game/desktop toggle as
   two-input pairs, seeded with valid inputs and guarded against the same pair;
   the shared **Trigger counts as held at** slider writes
