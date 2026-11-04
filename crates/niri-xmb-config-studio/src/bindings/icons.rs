@@ -7,19 +7,20 @@
 //! left/right). Nothing outside this module needs the pack schema.
 //!
 //! Pack layout (`assets/icons/<pack>/desktop.json`) supports stacked,
-//! side, screens, grid and close pairs. `target` is where the big rectangle
-//! lies. Move actions reuse the focus spec and add a shaft arrow inside the
-//! big rectangle pointing at it.
+//! side, screens, grid and close icons. A pair icon draws two frames and
+//! fills the `target` frame, the one the action goes to. Move actions reuse
+//! the focus spec and add a chevron in the target frame. `titled` frames
+//! carry a title bar, which marks a window.
 
-use eframe::egui::{Color32, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2};
+use crate::widgets::icons::{dim, paint_chevron, paint_frame, stroke, tint};
+use eframe::egui::{Color32, Painter, Pos2, Rect, StrokeKind, Vec2};
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 const DEFAULT_PACK: &str = include_str!("../../../../assets/icons/default/desktop.json");
 
-/// Chip icon box width; the painted height is `ICON_BOX * 0.6`, matching the
-/// previous hand-rolled geometry so chip widths do not shift.
-pub(super) const ICON_BOX: f32 = 24.0;
+/// Side of the square icon box in a chip.
+pub(super) const ICON_BOX: f32 = 16.0;
 
 /// Pair axis, as painted. `None` for the single-frame icons.
 /// Test-only observability over the same pack the renderer reads.
@@ -53,7 +54,7 @@ impl Target {
 pub(super) struct IconSpec {
     layout: String,
     target: Option<Target>,
-    padding: f32,
+    titled: bool,
 }
 
 struct Pack {
@@ -76,13 +77,13 @@ fn parse_pack(json: &str) -> Pack {
             "right" => Some(Target::Right),
             _ => None,
         };
-        let padding = spec["padding"].as_f64().unwrap_or(0.0) as f32;
+        let titled = spec["titled"].as_bool().unwrap_or(false);
         specs.insert(
             id.clone(),
             IconSpec {
                 layout,
                 target,
-                padding,
+                titled,
             },
         );
     }
@@ -142,138 +143,100 @@ pub(super) fn big_direction(spec_id: &str) -> Option<Vec2> {
     spec(spec_id)?.target.map(Target::direction)
 }
 
-/// An open shaft arrow: a line plus two head strokes, like `->`.
-fn paint_shaft_arrow(painter: &Painter, rect: Rect, direction: Vec2, color: Color32) {
-    let stroke = Stroke::new(1.0_f32, color);
-    let center = rect.center();
-    let half = Vec2::new(
-        (rect.width() * 0.5 - 1.0).max(1.0),
-        (rect.height() * 0.5 - 1.0).max(1.0),
-    );
-    let along = Vec2::new(direction.x * half.x, direction.y * half.y);
-    let start = center - along;
-    let end = center + along;
-    let head = (rect.width().min(rect.height()) * 0.32).max(1.5);
-    let side = Vec2::new(-direction.y, direction.x) * head;
-    painter.line_segment([start, end], stroke);
-    painter.line_segment([end, end - direction * head + side * 0.8], stroke);
-    painter.line_segment([end, end - direction * head - side * 0.8], stroke);
-}
+/// Frame colour for the frame an action does not go to.
+const QUIET: u8 = 150;
 
-fn paint_pair(painter: &Painter, area: Rect, spec: &IconSpec, stroke: Stroke) -> Rect {
+/// Two frames laid out on an axis; the target frame is the larger one and is
+/// filled. Returns the target frame's rect.
+fn paint_pair(painter: &Painter, area: Rect, spec: &IconSpec, color: Color32) -> Rect {
     let target = spec.target.expect("pair specs need a target");
+    let quiet = dim(color, QUIET);
     match spec.layout.as_str() {
         "stacked" => {
-            let big_height = area.height() * 0.58;
-            let small_height = area.height() * 0.28;
-            let small_width = area.width() * 0.56;
-            let small_x = area.left() + area.width() * 0.22;
-            let (big, small) = match target {
-                Target::Top => (
-                    Rect::from_min_size(area.min, Vec2::new(area.width(), big_height)),
-                    Rect::from_min_size(
-                        Pos2::new(small_x, area.bottom() - small_height),
-                        Vec2::new(small_width, small_height),
-                    ),
-                ),
-                _ => (
-                    Rect::from_min_size(
-                        Pos2::new(area.left(), area.bottom() - big_height),
-                        Vec2::new(area.width(), big_height),
-                    ),
-                    Rect::from_min_size(
-                        area.min + Vec2::new(area.width() * 0.22, 0.0),
-                        Vec2::new(small_width, small_height),
-                    ),
-                ),
+            // Workspaces: two wide bars, one above the other.
+            let height = 5.6;
+            let top = Rect::from_min_size(
+                Pos2::new(area.left(), area.top() + 1.2),
+                Vec2::new(area.width(), height),
+            );
+            let bottom = Rect::from_min_size(
+                Pos2::new(area.left(), area.bottom() - 1.2 - height),
+                Vec2::new(area.width(), height),
+            );
+            let (big, small) = if target == Target::Top {
+                (top, bottom)
+            } else {
+                (bottom, top)
             };
-            painter.rect_stroke(big, 1.0, stroke, StrokeKind::Inside);
-            painter.rect_stroke(small, 1.0, stroke, StrokeKind::Inside);
+            paint_frame(painter, small, 1.8, quiet, false, false);
+            paint_frame(painter, big, 1.8, color, true, false);
             big
         }
         "side" => {
-            let area = Rect::from_min_max(
-                Pos2::new(area.left() + spec.padding, area.top()),
-                Pos2::new(area.right() - spec.padding, area.bottom()),
-            );
-            let big_width = area.width() * 0.58;
-            let small_width = area.width() * 0.28;
-            let small_height = area.height() * 0.56;
-            let small_y = area.top() + area.height() * 0.22;
-            let (big, small, separator_x) = match target {
-                Target::Left => (
-                    Rect::from_min_size(area.min, Vec2::new(big_width, area.height())),
+            // Windows and columns: two tall frames side by side.
+            let height = area.height() - 2.0;
+            let big_width = 7.6;
+            let small_width = 4.6;
+            let gap = 2.0;
+            let width = big_width + small_width + gap;
+            let left = area.center().x - width * 0.5;
+            let top = area.top() + 1.0;
+            let (big, small) = if target == Target::Left {
+                (
+                    Rect::from_min_size(Pos2::new(left, top), Vec2::new(big_width, height)),
                     Rect::from_min_size(
-                        Pos2::new(area.right() - small_width, small_y),
-                        Vec2::new(small_width, small_height),
+                        Pos2::new(left + big_width + gap, top),
+                        Vec2::new(small_width, height),
                     ),
-                    area.left() + big_width + (area.width() - big_width - small_width) * 0.5,
-                ),
-                _ => (
+                )
+            } else {
+                (
                     Rect::from_min_size(
-                        Pos2::new(area.right() - big_width, area.top()),
-                        Vec2::new(big_width, area.height()),
+                        Pos2::new(left + small_width + gap, top),
+                        Vec2::new(big_width, height),
                     ),
-                    Rect::from_min_size(
-                        Pos2::new(area.left(), small_y),
-                        Vec2::new(small_width, small_height),
-                    ),
-                    area.left() + small_width + (area.width() - big_width - small_width) * 0.5,
-                ),
+                    Rect::from_min_size(Pos2::new(left, top), Vec2::new(small_width, height)),
+                )
             };
-            painter.rect_stroke(big, 1.0, stroke, StrokeKind::Inside);
-            painter.rect_stroke(small, 1.0, stroke, StrokeKind::Inside);
-            painter.line_segment(
-                [
-                    Pos2::new(separator_x, area.top()),
-                    Pos2::new(separator_x, area.bottom()),
-                ],
-                stroke,
-            );
+            paint_frame(painter, small, 1.8, quiet, false, spec.titled);
+            paint_frame(painter, big, 1.8, color, true, spec.titled);
             big
         }
         "screens" => {
-            let big_width = area.width() * 0.56;
-            let small_width = area.width() * 0.30;
-            let big_height = area.height() * 0.62;
-            let small_height = area.height() * 0.46;
-            let small_y = area.top() + (big_height - small_height) * 0.5;
-            let (big, small) = match target {
-                Target::Left => (
-                    Rect::from_min_size(area.min, Vec2::new(big_width, big_height)),
-                    Rect::from_min_size(
-                        Pos2::new(area.right() - small_width, small_y),
-                        Vec2::new(small_width, small_height),
-                    ),
-                ),
-                _ => (
-                    Rect::from_min_size(
-                        Pos2::new(area.right() - big_width, area.top()),
-                        Vec2::new(big_width, big_height),
-                    ),
-                    Rect::from_min_size(
-                        Pos2::new(area.left(), small_y),
-                        Vec2::new(small_width, small_height),
-                    ),
-                ),
+            // Monitors: two screens with a stand each.
+            let big_size = Vec2::new(8.6, 6.4);
+            let small_size = Vec2::new(5.4, 4.4);
+            let gap = 1.8;
+            let left = area.center().x - (big_size.x + small_size.x + gap) * 0.5;
+            let top = area.top() + 2.0;
+            let (big, small) = if target == Target::Left {
+                (
+                    Rect::from_min_size(Pos2::new(left, top), big_size),
+                    Rect::from_min_size(Pos2::new(left + big_size.x + gap, top + 1.0), small_size),
+                )
+            } else {
+                (
+                    Rect::from_min_size(Pos2::new(left + small_size.x + gap, top), big_size),
+                    Rect::from_min_size(Pos2::new(left, top + 1.0), small_size),
+                )
             };
-            let base_y = area.bottom() - 0.5;
-            for screen in [big, small] {
-                painter.rect_stroke(screen, 1.0, stroke, StrokeKind::Inside);
-                let base_width = (screen.width() * 0.52).max(2.0);
+            for (screen, tone, filled) in [(small, quiet, false), (big, color, true)] {
+                paint_frame(painter, screen, 1.6, tone, filled, false);
+                let base = screen.bottom() + 2.6;
                 painter.line_segment(
                     [
                         Pos2::new(screen.center().x, screen.bottom()),
-                        Pos2::new(screen.center().x, base_y),
+                        Pos2::new(screen.center().x, base),
                     ],
-                    stroke,
+                    stroke(tone),
                 );
+                let half = (screen.width() * 0.3).max(1.6);
                 painter.line_segment(
                     [
-                        Pos2::new(screen.center().x - base_width * 0.5, base_y),
-                        Pos2::new(screen.center().x + base_width * 0.5, base_y),
+                        Pos2::new(screen.center().x - half, base),
+                        Pos2::new(screen.center().x + half, base),
                     ],
-                    stroke,
+                    stroke(tone),
                 );
             }
             big
@@ -282,66 +245,61 @@ fn paint_pair(painter: &Painter, area: Rect, spec: &IconSpec, stroke: Stroke) ->
     }
 }
 
-/// 2x2 grid of small rectangles, not nested frames.
-fn paint_grid(painter: &Painter, area: Rect, stroke: Stroke) {
-    let gap = 1.5;
-    let cell_width = (area.width() - gap) * 0.5;
-    let cell_height = (area.height() - gap) * 0.5;
+/// 2x2 grid of rounded squares: every window at once.
+fn paint_grid(painter: &Painter, area: Rect, color: Color32) {
+    let gap = 2.0;
+    let side = (area.width().min(area.height()) - gap - 2.0) * 0.5;
+    let origin = area.center() - Vec2::splat(side + gap * 0.5);
     for row in 0..2 {
         for column in 0..2 {
-            let min = Pos2::new(
-                area.left() + column as f32 * (cell_width + gap),
-                area.top() + row as f32 * (cell_height + gap),
-            );
-            painter.rect_stroke(
-                Rect::from_min_size(min, Vec2::new(cell_width, cell_height)),
-                1.0,
-                stroke,
-                StrokeKind::Inside,
-            );
+            let min = origin + Vec2::new(column as f32, row as f32) * (side + gap);
+            let cell = Rect::from_min_size(min, Vec2::splat(side));
+            painter.rect_stroke(cell, 1.6, stroke(color), StrokeKind::Inside);
         }
     }
 }
 
-fn paint_close(painter: &Painter, area: Rect, stroke: Stroke) {
-    let frame = area.shrink(1.0);
-    painter.rect_stroke(frame, 1.0, stroke, StrokeKind::Inside);
-    let inset = frame.size() * 0.28;
-    let corners = [
-        (frame.left_top() + inset, frame.right_bottom() - inset),
-        (
-            frame.right_top() + Vec2::new(-inset.x, inset.y),
-            frame.left_bottom() + Vec2::new(inset.x, -inset.y),
-        ),
-    ];
-    for (a, b) in corners {
-        painter.line_segment([a, b], stroke);
+/// A window frame with a cross: close the window.
+fn paint_close(painter: &Painter, area: Rect, color: Color32) {
+    let frame = area.shrink2(Vec2::new(0.5, 1.5));
+    painter.rect_filled(frame, 2.0, tint(color));
+    painter.rect_stroke(frame, 2.0, stroke(color), StrokeKind::Inside);
+    let center = frame.center();
+    let reach = 2.6;
+    for (a, b) in [
+        (Vec2::new(-reach, -reach), Vec2::new(reach, reach)),
+        (Vec2::new(reach, -reach), Vec2::new(-reach, reach)),
+    ] {
+        painter.line_segment([center + a, center + b], stroke(color));
     }
 }
 
-/// Paint a Desktop / Niri action icon. The move family reuses the focus
-/// spec and adds a shaft arrow inside the big rectangle.
+/// Paint a Desktop / Niri action icon in a square `rect`. The move family
+/// reuses the focus spec and adds a chevron in the target frame.
 pub(super) fn paint(painter: &Painter, rect: Rect, action: &str, color: Color32) {
     let Some((id, moved)) = spec_id(action) else {
         return;
     };
     let Some(spec) = spec(id) else { return };
-    let stroke = Stroke::new(1.0_f32, color);
-    let area = rect.shrink(1.0);
+    let area = Rect::from_center_size(rect.center(), Vec2::splat(ICON_BOX));
     let big = match spec.layout.as_str() {
         "grid" => {
-            paint_grid(painter, area, stroke);
+            paint_grid(painter, area, color);
             Rect::NOTHING
         }
         "close" => {
-            paint_close(painter, area, stroke);
+            paint_close(painter, area, color);
             Rect::NOTHING
         }
-        _ => paint_pair(painter, area, spec, stroke),
+        _ => paint_pair(painter, area, spec, color),
     };
-    // The move arrow is drawn inside the large rectangle.
     if moved && let Some(direction) = big_direction(id) {
-        paint_shaft_arrow(painter, big.shrink(2.5), direction, color);
+        let spot = if spec.titled {
+            big.center() + Vec2::new(0.0, 1.6)
+        } else {
+            big.center()
+        };
+        paint_chevron(painter, spot, direction, 3.6, color);
     }
 }
 

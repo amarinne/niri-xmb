@@ -1,11 +1,11 @@
 {
   "pack": "default",
-  "comment": "Desktop / Niri chip icons. Single source of truth for the studio dock and its tests. Owner direction: workspaces move vertically; windows, columns and outputs lie left/right. Monitor focus is sequential. Move actions add a shaft arrow inside the big rectangle; focus actions have none.",
+  "comment": "Desktop / Niri chip icons. Single source of truth for the studio dock and its tests. Owner direction: workspaces move vertically; windows, columns and outputs lie left/right. Monitor focus is sequential. Pair icons fill the frame the action goes to. Move actions add a chevron in that frame; focus actions have none. Titled frames are windows.",
   "specs": {
     "workspace-prev": { "layout": "stacked", "target": "top" },
     "workspace-next": { "layout": "stacked", "target": "bottom" },
-    "window-prev": { "layout": "side", "target": "left", "padding": 4.0 },
-    "window-next": { "layout": "side", "target": "right", "padding": 4.0 },
+    "window-prev": { "layout": "side", "target": "left", "titled": true },
+    "window-next": { "layout": "side", "target": "right", "titled": true },
     "column-left": { "layout": "side", "target": "left" },
     "column-right": { "layout": "side", "target": "right" },
     "monitor-prev": { "layout": "screens", "target": "left" },

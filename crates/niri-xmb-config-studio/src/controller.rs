@@ -11,9 +11,10 @@ pub(crate) use hotspots::Template;
 
 use self::hotspots::{is_left_stick, is_right_stick, stick_control_for_template};
 use crate::live::{GamepadLiveView, LiveState};
-use crate::widgets::{SectionId, section_card_keyed};
+use crate::widgets::{SectionId, icons, section_card_keyed};
 use crate::{
-    ACCENT, BORDER, ERROR, FIELD_BG, OK, StudioApp, TEXT_DIM, TEXT_MUTED, WARN, draw_cursor_icon,
+    ACCENT, BORDER, ERROR, FIELD_BG, OK, StudioApp, TEXT_DIM, TEXT_MUTED, WARN, card_frame,
+    draw_cursor_icon,
 };
 use eframe::egui;
 use egui::{
@@ -68,50 +69,9 @@ pub(crate) fn tab_strip_rects(ctx: &egui::Context) -> Option<TabStripRects> {
     ctx.data(|data| data.get_temp::<TabStripRects>(egui::Id::new(TAB_STRIP_KEY)))
 }
 
-fn draw_keyboard_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
-    let body = Rect::from_center_size(rect.center(), Vec2::new(13.0, 9.0));
-    let stroke = Stroke::new(1.0_f32, color);
-    painter.rect_stroke(body, 1.5, stroke, StrokeKind::Inside);
-    for step in 1..3 {
-        let x = body.left() + body.width() * step as f32 / 3.0;
-        painter.line_segment(
-            [
-                Pos2::new(x, body.top() + 2.0),
-                Pos2::new(x, body.bottom() - 3.0),
-            ],
-            stroke,
-        );
-    }
-    painter.line_segment(
-        [
-            Pos2::new(body.left() + 3.0, body.bottom() - 2.0),
-            Pos2::new(body.right() - 3.0, body.bottom() - 2.0),
-        ],
-        stroke,
-    );
-}
-
-fn draw_clock_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
-    let center = rect.center();
-    let stroke = Stroke::new(1.0_f32, color);
-    painter.circle_stroke(center, 6.0, stroke);
-    painter.line_segment([center, center + Vec2::new(0.0, -4.0)], stroke);
-    painter.line_segment([center, center + Vec2::new(3.0, 1.5)], stroke);
-}
-
-fn draw_gear_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
-    let center = rect.center();
-    let stroke = Stroke::new(1.0_f32, color);
-    painter.circle_stroke(center, 3.0, stroke);
-    for index in 0..8 {
-        let angle = std::f32::consts::TAU * index as f32 / 8.0;
-        let dir = Vec2::new(angle.cos(), angle.sin());
-        painter.line_segment([center + dir * 4.5, center + dir * 6.5], stroke);
-    }
-}
-
 impl StudioApp {
     pub(super) fn controller_section(&mut self, ui: &mut Ui) {
+        self.buttons.page_origin = ui.min_rect().top();
         self.controller_page_header(ui);
 
         let live = self
@@ -122,15 +82,17 @@ impl StudioApp {
         let view = GamepadLiveView::from_status(&live.status);
         if self.controller_tab == ControllerTab::Bindings {
             // The Buttons page owns the whole width: one drawing, one
-            // situation switch, and the callouts share a single card.
-            section_card_keyed(
-                ui,
-                SectionId::ControllerPanel.key(),
-                ControllerTab::Bindings.label(),
-                |ui| {
-                    self.controller_tabs_panel(ui, &live, &view);
-                },
-            );
+            // situation switch, and the callouts share a single card. The
+            // tab strip above already names the page, so the card has no
+            // header of its own.
+            let width = ui.available_width();
+            let frame = card_frame();
+            let margin = frame.inner_margin.sum().x;
+            frame.show(ui, |ui| {
+                ui.set_width((width - margin).max(0.0));
+                self.controller_tabs_panel(ui, &live, &view);
+            });
+            ui.add_space(8.0);
             return;
         }
         let synced = self.analog_sync_state(ui);
@@ -374,10 +336,10 @@ impl StudioApp {
             Vec2::new(16.0, 14.0),
         );
         match tab {
-            ControllerTab::Bindings => draw_keyboard_icon(painter, icon, color),
+            ControllerTab::Bindings => icons::paint_keyboard(painter, icon, color),
             ControllerTab::Analog => draw_cursor_icon(painter, icon, color),
-            ControllerTab::Diagnostics => draw_clock_icon(painter, icon, color),
-            ControllerTab::Device => draw_gear_icon(painter, icon, color),
+            ControllerTab::Diagnostics => icons::paint_clock(painter, icon, color),
+            ControllerTab::Device => icons::paint_gear(painter, icon, color),
         }
         painter.galley(
             Pos2::new(rect.min.x + 28.0, rect.center().y - galley.size().y / 2.0),

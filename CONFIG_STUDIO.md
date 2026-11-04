@@ -71,23 +71,33 @@ entry appears as **niri-xmb Config**.
   group, R stick, and R3 on the right. Share, PS/Home, and Options sit in one
   strip under the drawing. Each cross group has four cells in visual order up,
   left, right, down, with the layout's painted face marks and a short action or
-  `—`. Below 820 px the drawing stacks above the two columns. Clicking a callout
+  `—`. A cross group is about 235 pt wide and sits against the drawing, like the
+  callout rows. A button that is held to open a page is a modifier: its row
+  shows a tag with the page names, in the colour of that button, and each page
+  tab carries the same colour as a bar on its bottom edge. The **Lines** chip
+  turns on lines from each row to its button on the drawing, and from each
+  page tab to the tag of its modifier. It is a studio preference and is off by
+  default. Below 820 px the drawing stacks above the two columns. Clicking a callout
   or the drawing opens one docked editor below the drawing. The editor keeps a
-  reserved height, so the page does not shift. Its content scrolls when needed. It shows one painted face mark and the
-  situation, a search field, the removal choice, **Default: …**, **Use as
-  Hold…**, and the valid actions in Mouse, Keys, Desktop / Niri, and Popup
-  columns. Desktop / Niri chips paint the niri motion axis: workspace and
-  window pairs stack vertically, column and monitor pairs lie side by side,
-  move chips carry an open shaft arrow inside the larger rectangle, and monitor
-  pairs are two screens with stands. The Popup column offers only `open`. Base
+  window height that is left below the page, from 300 to 312 pt, so a window
+  with room for the page does not scroll, and the page does not shift when the
+  selection changes. Its content scrolls only in a smaller window. The header
+  row shows one painted face mark and the situation, a search field, the
+  removal choice, **Default: …**, **Use as Hold…**, **Reset <control> to
+  defaults**, and **Close**. Below it are the valid actions: a mouse picture
+  with the buttons M1 to M5 and two arrow clusters for scrolling and for
+  moving the pointer, a keyboard, and the Desktop / Niri and Popup actions.
+  Desktop / Niri chips draw two frames and fill the frame the action goes to:
+  workspace pairs stack vertically, window and column pairs lie side by side,
+  and monitor pairs are two screens with stands. Move chips add a chevron in
+  the filled frame. The Popup group offers only `open`. Base
   and Popup removal reads
   **Nothing** because it disables the input; a Hold reads **Use Base**, and a
   set reads **Use Hold / Base** because removal falls back. A
   **Falls back to:** line names the resolved action beneath a Hold or set. The
   combo editor uses the same dock. A second click on the control, **Close**, or
   Esc closes it. An inspector inside the dock lists the Desktop, Popup, set
-  overrides, and per-Hold actions, with **Reset <control> to defaults** on its
-  own trailing row.
+  overrides, and per-Hold actions.
 - **L1 / R1 sets** edits the enable switch, the activation mode, the
   return-to-Base switch, the double-tap window with the shared numeric editor,
   and the learning-overlay visibility toggles. **Activation** writes
@@ -109,7 +119,7 @@ entry appears as **niri-xmb Config**.
   buttons remain below the grid. Base, Popup, and Hold keep the controller drawing. The passive
   daemon overlay uses these slot positions and enlarges the held side.
   Unassigned actions fall through to legacy Holds and Base. L1/R1 tap actions are edited only in Base.
-- **Press together** edits the open-popup combo and the game/desktop toggle as
+- **Press together** sits above the situation switch. It edits the open-popup combo and the game/desktop toggle as
   two-input pairs, seeded with valid inputs and guarded against the same pair;
   the shared **Trigger counts as held at** slider writes
   `gamepad.navi.pointer.trigger_threshold`. The header chip reads **Defaults ·
