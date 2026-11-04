@@ -70,8 +70,9 @@ entry appears as **niri-xmb Config**.
   D-pad cross group, L stick, and L3 on the left; trigger, bumper, face cross
   group, R stick, and R3 on the right. Share, PS/Home, and Options sit in one
   strip under the drawing. Each cross group has four cells in visual order up,
-  left, right, down, with the layout's painted face marks and a short action or
-  `—`. A cross group is about 235 pt wide and sits against the drawing, like the
+  left, right, down. Each cell is two separate buttons, as in the callout rows:
+  the layout's painted face mark next to the drawing, and the short action or
+  `—` assigned to it. One click or drop target covers both. A cross group is about 235 pt wide and sits against the drawing, like the
   callout rows. A button that is held to open a page is a modifier: its row
   shows a tag with the page names, in the colour of that button, and each page
   tab carries the same colour as a bar on its bottom edge. The tag is a button
