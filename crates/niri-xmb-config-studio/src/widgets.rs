@@ -29,7 +29,7 @@ mod callouts;
 pub(crate) mod icons;
 pub(super) use callouts::{
     Callout, CellMark, CrossCell, CrossGroup, ModTag, callout_row, cross_group, pod_geometry,
-    stacked_callout,
+    stacked_callout, take_tag_click,
 };
 
 /// Stable ids for the collapsible sections. Keys are persisted in

@@ -1822,3 +1822,27 @@ fn cross_groups_are_compact_and_sit_against_the_drawing() {
     assert!((dpad.right() - find("BTN_TL").right()).abs() <= 0.5);
     assert!((face.left() - find("BTN_TR").left()).abs() <= 0.5);
 }
+
+#[test]
+fn clicking_a_modifier_tag_shows_its_first_page() {
+    let Some(mut harness) = studio_harness([1440.0, 1100.0], EXAMPLE_CONFIG) else {
+        return;
+    };
+    open_bindings(&mut harness);
+    harness.step();
+    let tag = crate::widgets::pod_geometry(&harness.ctx, "BTN_TL")
+        .and_then(|pod| pod.tag)
+        .expect("LB carries a modifier tag");
+    // The tag is apart from the function box: a visible gap separates them.
+    let row = page_rects(&harness.ctx)
+        .callouts
+        .iter()
+        .find(|(name, _)| name == "BTN_TL")
+        .map(|(_, rect)| *rect)
+        .expect("LB row");
+    assert!(tag.right() < row.right(), "the tag sits inside the row");
+    assert_eq!(harness.state().buttons.situation, Situation::Desktop);
+    click(&mut harness, tag.center());
+    harness.step();
+    assert_eq!(harness.state().buttons.situation, Situation::Set(XhbSet::L));
+}

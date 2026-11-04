@@ -1374,6 +1374,9 @@ impl StudioApp {
         self.press_together_row(ui);
         self.situation_switch(ui);
         self.buttons_stage(ui, live);
+        if let Some(code) = crate::widgets::take_tag_click(ui.ctx()) {
+            self.open_modifier_page(&code);
+        }
         ui.add_space(6.0);
         self.buttons_dock(ui);
         ui.add_space(4.0);
