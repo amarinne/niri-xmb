@@ -10,8 +10,9 @@ use crate::model::{
     direction_replacements, get_path, reset_consumer as reset_consumer_model, set_json_path,
 };
 use crate::widgets::{
-    NumericSpec, SectionId, Unit, collapsible_frame, conflict_banner, field_row_path,
-    paint_invalid_border, responsive_group_columns, responsive_group_columns_min, source_selector,
+    NumericSpec, SectionId, Unit, collapsible_frame, combo_arrow_step, conflict_banner,
+    field_row_path, paint_invalid_border, responsive_group_columns, responsive_group_columns_min,
+    source_selector,
 };
 use crate::{
     ACCENT, BORDER, FIELD_BG, OK, SourcePrompt, StudioApp, TEXT, TEXT_DIM, TEXT_MUTED, WARN,
@@ -322,7 +323,11 @@ impl StudioApp {
             )
         };
         let keys = Self::conflict_keys(&binds);
-        match conflict_banner(ui, &title, &details, &keys, actions) {
+        let (clicked, responses) = conflict_banner(ui, &title, &details, &keys, actions);
+        for response in &responses {
+            self.note_content(response);
+        }
+        match clicked {
             Some(0) => self.commit_source_prompt(true),
             Some(1) if !has_replacements => self.commit_source_prompt(false),
             Some(1) | Some(2) => self.source_prompt = None,
@@ -483,6 +488,7 @@ impl StudioApp {
                 "Scroll uses the pointer's deadzone, curve and pedal multipliers. \
                  Source, stick, speed and invert stay separate.",
             );
+        self.note_content(&toggle);
         if toggle.changed() && synced {
             copy_pointer_response_to_scroll(&mut self.model);
         }
@@ -563,6 +569,7 @@ impl StudioApp {
                     } else {
                         toggle
                     };
+                self.note_content(&toggle);
                 if toggle.changed() {
                     set_json_path(&mut self.model, enabled_path, Value::Bool(enabled));
                 }
@@ -572,6 +579,7 @@ impl StudioApp {
                             "Restore {} defaults, keeping the chosen source",
                             consumer.label().to_lowercase()
                         ));
+                        self.note_content(&reset);
                         let clicked = reset.clicked();
                         tt(reset, "ui.action.reset_consumer");
                         if clicked {
@@ -586,23 +594,27 @@ impl StudioApp {
             let sections = consumer_sections(enabled);
             if sections.source {
                 let choice = self.source_choice(consumer);
+                let salt = if is_pointer {
+                    "pointer-source-dropdown"
+                } else {
+                    "scroll-source-dropdown"
+                };
                 ui.horizontal(|ui| {
                     let options = ["Left Stick", "Right Stick", "D-pad"];
                     let hint = self.conflict_hint(consumer, &["C1", "C2", "C3", "C4"]);
                     let mut response = None;
                     Self::conflict_marked(ui, hint, |ui| {
-                        response = source_selector(
+                        // Pointer picks and arrow cycles arrive alike.
+                        let (picked, menu) = source_selector(
                             ui,
-                            if is_pointer {
-                                "pointer-source-dropdown"
-                            } else {
-                                "scroll-source-dropdown"
-                            },
+                            salt,
                             choice.label(),
                             &options,
                             Self::source_choice_index(choice),
                             true,
                         );
+                        self.note_content(&menu);
+                        response = picked;
                     });
                     if active {
                         target = Some(ui.min_rect());
@@ -749,6 +761,7 @@ impl StudioApp {
             if let Some(hover) = crate::i18n::hover_for(Some(&path), "Enabled") {
                 check = check.on_hover_text(hover);
             }
+            self.note_content(&check);
             if check.changed() {
                 set_json_path(&mut self.model, &path, Value::Bool(enabled));
             }
@@ -784,6 +797,24 @@ impl StudioApp {
         };
         let other = self.trigger_axis(other_key);
         let current = self.trigger_axis(key);
+        // Arrow cycle over the same options the popup offers, skipping the
+        // other pedal's input like its disabled row does.
+        let step = combo_arrow_step(ui, &path);
+        if step != 0 {
+            let options = Self::pedal_input_options();
+            let position = options.iter().position(|code| *code == current);
+            let len = options.len() as isize;
+            let start = position.map_or(if step > 0 { -1 } else { 0 }, |index| index as isize);
+            for offset in 1..=len {
+                let code = options[(start + step as isize * offset).rem_euclid(len) as usize];
+                if code != other {
+                    set_json_path(&mut self.model, &path, Value::String(code.to_string()));
+                    break;
+                }
+            }
+        }
+        // The cycle above may have moved the value; re-read for the popup.
+        let current = self.trigger_axis(key);
         let mut value = current.clone();
         let combo = egui::ComboBox::from_id_salt(&path)
             .width(120.0)
@@ -799,10 +830,20 @@ impl StudioApp {
                     });
                 }
             });
+        self.note_content(&combo.response);
         if value != current {
             set_json_path(&mut self.model, &path, Value::String(value));
         }
         combo.response.rect
+    }
+
+    /// Pedal input options in popup order: the two analog triggers first,
+    /// then every controller button.
+    fn pedal_input_options() -> Vec<&'static str> {
+        ["ABS_Z", "ABS_RZ"]
+            .into_iter()
+            .chain(crate::bindings::BUTTONS.iter().map(|(code, _)| *code))
+            .collect()
     }
 
     /// One input row: a gauge in the colour of its line on the graph, then

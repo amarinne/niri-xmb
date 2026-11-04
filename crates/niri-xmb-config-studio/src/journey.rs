@@ -643,6 +643,394 @@ mod tests {
         );
     }
 
+    // ---- Analog journeys (slice 3c) ----
+    //
+    // Fixture shape with the example config (synced: scroll matches the
+    // pointer): 30 Content stops. Shared deadzone/curve (0, 1), Sync (2),
+    // pointer card (Enabled 3, Reset 4, source 5, Speed 6, Max step 7,
+    // inverts 8-9), scroll card (10-15 mirrored), accel Enabled (16),
+    // decel input (17), Full decel (18), accel input (19), Full accel
+    // (20), Smoothing (21), SOCD (22), preset (23), +Point (24), Edit as
+    // points (25), Clear (26), Pull deadzone (27), Pull cap (28), Shape
+    // curve (29; hidden once points exist).
+
+    fn open_analog() -> Harness<'static, StudioApp> {
+        let config = journey_config("analog");
+        let mut harness = require_harness([1440.0, 920.0], config);
+        open_controller_tab(&mut harness, ControllerTab::Analog);
+        harness
+    }
+
+    /// Retype the numeric box at Content stop `stop`, already editing it:
+    /// clear past any display length, then type. Clearing empties the
+    /// box, and the first valid-to-invalid transition churns auto-ids and
+    /// drops native focus (known wart); only then re-enter the stop for
+    /// the box's new id. Re-entering while focus holds would send Enter
+    /// to the text box, which surrenders focus on single-line fields.
+    fn retype_numeric_stop(harness: &mut Harness<StudioApp>, stop: usize, text: &str) {
+        for _ in 0..12 {
+            harness.key_press(egui::Key::Backspace);
+            harness.step();
+        }
+        let expected = harness.state().content_focus.get(stop).map(|(id, _)| *id);
+        let focused = harness.ctx.memory(|memory| memory.focused());
+        if focused.is_none() || focused != expected {
+            engine_goto(harness, FocusRegion::Content, stop, 60);
+            harness.key_press(egui::Key::Enter);
+            harness.step();
+            assert_native_stop(harness, stop);
+        }
+        type_text(harness, text);
+    }
+
+    /// Run a source cycle and confirm the conflict prompt when one rises.
+    /// Banner actions join Content right after Sync; the first action
+    /// always applies the source (Replace rewrites, Remove clears cross).
+    fn cycle_source(harness: &mut Harness<StudioApp>, down: bool) {
+        let before = harness.state().content_focus.len();
+        if down {
+            harness.key_press(egui::Key::ArrowDown);
+        } else {
+            harness.key_press(egui::Key::ArrowUp);
+        }
+        harness.step();
+        if harness.state().source_prompt.is_none() {
+            return;
+        }
+        let grown = harness.state().content_focus.len() - before;
+        assert!(
+            grown == 2 || grown == 3,
+            "the prompt banner adds 2-3 action stops, added {grown}"
+        );
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+        engine_goto(harness, FocusRegion::Content, 3, 60);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        harness.key_press(egui::Key::Space);
+        harness.step();
+        assert!(
+            harness.state().source_prompt.is_none(),
+            "the banner action commits the source"
+        );
+        assert_eq!(harness.state().content_focus.len(), before);
+    }
+
+    /// D7 Analog consumers, keys only: Enabled toggles the card's rows,
+    /// arrows cycle the source, Speed retypes, Reset restores defaults.
+    #[test]
+    fn analog_consumers_keys_only() {
+        let mut harness = open_analog();
+        assert_eq!(harness.state().content_focus.len(), 30);
+
+        engine_goto(&mut harness, FocusRegion::Content, 3, 40);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        assert_native_stop(&harness, 3);
+        harness.key_press(egui::Key::Space);
+        harness.step();
+        assert_eq!(
+            journey_value(&harness, "gamepad.navi.pointer.enabled"),
+            serde_json::json!(false)
+        );
+        // Source, Speed, Max step, inverts and Reset leave with the card.
+        assert_eq!(harness.state().content_focus.len(), 24);
+        harness.key_press(egui::Key::Space);
+        harness.step();
+        assert_eq!(
+            journey_value(&harness, "gamepad.navi.pointer.enabled"),
+            serde_json::json!(true)
+        );
+        assert_eq!(harness.state().content_focus.len(), 30);
+
+        // Leave editing so the engine owns Tab again.
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+        engine_goto(&mut harness, FocusRegion::Content, 5, 40);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        assert_native_stop(&harness, 5);
+        harness.step();
+        cycle_source(&mut harness, true);
+        assert_eq!(
+            journey_value(&harness, "gamepad.navi.pointer.stick"),
+            serde_json::json!("right"),
+            "Down cycles the source left -> right"
+        );
+        // Leave editing so the engine owns Tab again.
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+        engine_goto(&mut harness, FocusRegion::Content, 5, 40);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        harness.step();
+        cycle_source(&mut harness, true);
+        assert_eq!(
+            journey_value(&harness, "gamepad.navi.pointer.source"),
+            serde_json::json!("dpad"),
+            "Down cycles the source right -> D-pad"
+        );
+
+        // Leave editing so the engine owns Tab again.
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+        engine_goto(&mut harness, FocusRegion::Content, 6, 40);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        assert_native_stop(&harness, 6);
+        retype_numeric_stop(&mut harness, 6, "4000");
+        assert_eq!(
+            journey_value(&harness, "gamepad.navi.pointer.speed"),
+            serde_json::json!(4000.0)
+        );
+
+        // Leave editing so the engine owns Tab again.
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+        engine_goto(&mut harness, FocusRegion::Content, 4, 40);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        harness.key_press(egui::Key::Space);
+        harness.step();
+        assert_eq!(
+            journey_value(&harness, "gamepad.navi.pointer.speed"),
+            serde_json::json!(3200.0),
+            "Reset restores the daemon default speed"
+        );
+    }
+
+    /// D7 Analog sync, keys only: Sync off splits the response rows per
+    /// consumer, Sync back on copies the pointer's values to scroll.
+    #[test]
+    fn analog_sync_keys_only() {
+        let mut harness = open_analog();
+        engine_goto(&mut harness, FocusRegion::Content, 2, 40);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        harness.key_press(egui::Key::Space);
+        harness.step();
+        // Unsynced: 4 response rows left, a 3-stop shared frame plus two
+        // 11-stop consumer frames right; Sync moves to stop 4.
+        assert_eq!(harness.state().content_focus.len(), 43);
+
+        // Leave editing so the engine owns Tab again.
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+        engine_goto(&mut harness, FocusRegion::Content, 2, 40);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        assert_native_stop(&harness, 2);
+        retype_numeric_stop(&mut harness, 2, "25");
+        assert_eq!(
+            journey_value(&harness, "gamepad.navi.pointer.scroll_deadzone"),
+            serde_json::json!(0.25)
+        );
+        assert_eq!(
+            journey_value(&harness, "gamepad.navi.pointer.deadzone"),
+            serde_json::json!(0.1),
+            "the pointer keeps its own deadzone while unsynced"
+        );
+
+        // Leave editing so the engine owns Tab again.
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+        engine_goto(&mut harness, FocusRegion::Content, 4, 40);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        harness.key_press(egui::Key::Space);
+        harness.step();
+        assert_eq!(harness.state().content_focus.len(), 30);
+        assert_eq!(
+            journey_value(&harness, "gamepad.navi.pointer.scroll_deadzone"),
+            serde_json::json!(0.1),
+            "Sync on copies the pointer deadzone to scroll"
+        );
+    }
+
+    /// D7 Analog acceleration, keys only: pedal inputs cycle skipping the
+    /// other pedal, multipliers retype, SOCD and presets cycle, the pull
+    /// sliders step under arrows.
+    #[test]
+    fn analog_accel_keys_only() {
+        let mut harness = open_analog();
+
+        engine_goto(&mut harness, FocusRegion::Content, 17, 40);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        assert_native_stop(&harness, 17);
+        harness.step();
+        // ABS_Z(0) -> ABS_RZ(1) is the other pedal's input, so Down skips
+        // to the first button.
+        harness.key_press(egui::Key::ArrowDown);
+        harness.step();
+        assert_eq!(
+            journey_value(&harness, "gamepad.navi.pointer.decel_axis"),
+            serde_json::json!("BTN_DPAD_UP")
+        );
+        harness.key_press(egui::Key::ArrowUp);
+        harness.step();
+        assert_eq!(
+            journey_value(&harness, "gamepad.navi.pointer.decel_axis"),
+            serde_json::json!("ABS_Z")
+        );
+
+        // Leave editing so the engine owns Tab again.
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+        engine_goto(&mut harness, FocusRegion::Content, 18, 40);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        assert_native_stop(&harness, 18);
+        retype_numeric_stop(&mut harness, 18, "0.2");
+        assert_eq!(
+            journey_value(&harness, "gamepad.navi.pointer.accel.decel_floor"),
+            serde_json::json!(0.2)
+        );
+
+        // Leave editing so the engine owns Tab again.
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+        engine_goto(&mut harness, FocusRegion::Content, 22, 40);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        harness.step();
+        harness.key_press(egui::Key::ArrowDown);
+        harness.step();
+        assert_eq!(
+            journey_value(&harness, "gamepad.navi.pointer.speed_socd"),
+            serde_json::json!("first"),
+            "Down cycles the SOCD last -> first"
+        );
+
+        // Leave editing so the engine owns Tab again.
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+        engine_goto(&mut harness, FocusRegion::Content, 29, 40);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        assert_native_stop(&harness, 29);
+        retype_numeric_stop(&mut harness, 29, "5");
+        assert_eq!(
+            journey_value(&harness, "gamepad.navi.pointer.trigger_curve"),
+            serde_json::json!(5.0)
+        );
+
+        // Custom -> Linear resets the curve; Linear -> Soft start writes
+        // two shape points and hides the curve row.
+        // Leave editing so the engine owns Tab again.
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+        engine_goto(&mut harness, FocusRegion::Content, 23, 40);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        harness.step();
+        harness.key_press(egui::Key::ArrowDown);
+        harness.step();
+        assert_eq!(
+            journey_value(&harness, "gamepad.navi.pointer.trigger_curve"),
+            serde_json::json!(1.0)
+        );
+        harness.key_press(egui::Key::ArrowDown);
+        harness.step();
+        assert_eq!(
+            journey_value(&harness, "gamepad.navi.pointer.trigger_points")
+                .as_array()
+                .map(Vec::len),
+            Some(2)
+        );
+        assert_eq!(harness.state().content_focus.len(), 29);
+
+        // Leave editing so the engine owns Tab again.
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+        engine_goto(&mut harness, FocusRegion::Content, 27, 40);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        assert_native_stop(&harness, 27);
+        harness.key_press(egui::Key::ArrowRight);
+        harness.step();
+        assert_ne!(
+            journey_value(&harness, "gamepad.navi.pointer.trigger_deadzone"),
+            serde_json::json!(0.1),
+            "Right steps the pull deadzone slider"
+        );
+    }
+
+    /// D7 Analog shape points, keys only: + Point adds and selects a
+    /// point, its Pull slider moves under arrows, Delete point and Clear
+    /// remove points again.
+    #[test]
+    fn analog_shape_points_keys_only() {
+        let mut harness = open_analog();
+        engine_goto(&mut harness, FocusRegion::Content, 24, 40);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        harness.key_press(egui::Key::Space);
+        harness.step();
+        assert_eq!(
+            journey_value(&harness, "gamepad.navi.pointer.trigger_points")
+                .as_array()
+                .map(Vec::len),
+            Some(1),
+            "+ Point adds one shape point"
+        );
+        // Inspector Delete/Pull/Shape join before the deadzone; the curve
+        // row hides while points exist.
+        assert_eq!(harness.state().content_focus.len(), 32);
+
+        let before = journey_value(&harness, "gamepad.navi.pointer.trigger_points");
+        // Leave editing so the engine owns Tab again.
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+        engine_goto(&mut harness, FocusRegion::Content, 28, 40);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        assert_native_stop(&harness, 28);
+        harness.key_press(egui::Key::ArrowRight);
+        harness.step();
+        assert_ne!(
+            journey_value(&harness, "gamepad.navi.pointer.trigger_points"),
+            before,
+            "Right moves the selected point's pull"
+        );
+
+        // Leave editing so the engine owns Tab again.
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+        engine_goto(&mut harness, FocusRegion::Content, 27, 40);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        harness.key_press(egui::Key::Space);
+        harness.step();
+        assert_eq!(
+            journey_value(&harness, "gamepad.navi.pointer.trigger_points")
+                .as_array()
+                .map(Vec::len),
+            Some(0),
+            "Delete point removes the selected point"
+        );
+        assert_eq!(harness.state().content_focus.len(), 30);
+
+        // Leave editing so the engine owns Tab again.
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+        engine_goto(&mut harness, FocusRegion::Content, 24, 40);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        harness.key_press(egui::Key::Space);
+        harness.step();
+        tab_until_native_stop(&mut harness, 26);
+        harness.key_press(egui::Key::Space);
+        harness.step();
+        assert_eq!(
+            journey_value(&harness, "gamepad.navi.pointer.trigger_points")
+                .as_array()
+                .map(Vec::len),
+            Some(0),
+            "Clear removes every point"
+        );
+    }
+
     /// D7 Diagnostics, keys only: PageUp/PageDown scroll the long content.
     #[test]
     fn diagnostics_scroll_keys_only() {
