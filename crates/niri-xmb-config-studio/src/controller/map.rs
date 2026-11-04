@@ -19,6 +19,9 @@ pub(crate) struct MapBody {
     pub(crate) clicked: Option<&'static str>,
     /// `(button code, action)` when an action was dropped on a hotspot.
     pub(crate) dropped: Option<(String, String)>,
+    /// Hotspot centres on the drawing as `(control, button code, centre)`,
+    /// for the lines from the callout rows to the buttons they edit.
+    pub(crate) anchors: Vec<(&'static str, Option<&'static str>, Pos2)>,
 }
 
 /// The controller page is stacked when it is not wide enough for the fixed
@@ -206,7 +209,7 @@ impl StudioApp {
             .then(|| crate::bindings::hovered_code(ui.ctx()))
             .flatten();
         let width = ui.available_width().min(560.0);
-        let mut height = (width * 0.72).clamp(220.0, 340.0);
+        let mut height = (width * 0.62).clamp(200.0, 340.0);
         if stacked_controller_page(ui) {
             // The stacked page shows the editable Analog cards below this
             // card; keep the drawing from filling the first screen.
@@ -246,11 +249,13 @@ impl StudioApp {
         }
         let mut clicked = None;
         let mut dropped = None;
+        let mut anchors = Vec::new();
         for hotspot in template.hotspots() {
             let center = Pos2::new(
                 rect.min.x + hotspot.x * rect.width(),
                 rect.min.y + hotspot.y * rect.height(),
             );
+            anchors.push((hotspot.control, hotspot.code, center));
             let hit = Rect::from_center_size(
                 center,
                 Vec2::new(hotspot.w * rect.width(), hotspot.h * rect.width()),
@@ -538,6 +543,7 @@ impl StudioApp {
             rect: box_rect,
             clicked,
             dropped,
+            anchors,
         }
     }
 
