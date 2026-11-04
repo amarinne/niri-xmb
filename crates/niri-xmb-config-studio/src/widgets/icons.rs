@@ -1,14 +1,30 @@
 //! Painted icons for the studio. The studio font lacks most symbol glyphs,
-//! so every icon is drawn. One style for all of them: 1.4 pt strokes, round
-//! caps, a 16 pt square grid, and a tint fill to mark the active part.
+//! so every icon is drawn.
+//!
+//! Icons must stay legible at low resolution. Every edge is snapped to a
+//! physical pixel and every stroke is a whole number of pixels, so a frame
+//! has the same crisp border on every side at any scale. Solid fills carry
+//! the meaning (the target frame, the active part); thin detail does not.
 
-use eframe::egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2};
+use eframe::egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, Vec2};
 
-/// Stroke width shared by every icon.
-pub(crate) const STROKE: f32 = 1.4;
+/// Stroke width in points before snapping. The snapped width is at least
+/// one physical pixel.
+const STROKE: f32 = 1.4;
 
-pub(crate) fn stroke(color: Color32) -> Stroke {
-    Stroke::new(STROKE, color)
+fn snap(painter: &Painter, value: f32) -> f32 {
+    let ppp = painter.pixels_per_point();
+    (value * ppp).round() / ppp
+}
+
+/// Stroke width: a whole number of physical pixels, never thinner than one.
+pub(crate) fn thickness(painter: &Painter) -> f32 {
+    let ppp = painter.pixels_per_point();
+    (STROKE * ppp).round().max(1.0) / ppp
+}
+
+pub(crate) fn stroke(painter: &Painter, color: Color32) -> Stroke {
+    Stroke::new(thickness(painter), color)
 }
 
 /// The same colour at a lower opacity, for the quiet parts of an icon.
@@ -16,22 +32,119 @@ pub(crate) fn dim(color: Color32, alpha: u8) -> Color32 {
     Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha)
 }
 
-/// Tint used to fill the active part of an icon.
-pub(crate) fn tint(color: Color32) -> Color32 {
-    dim(color, 64)
+/// A square drawing grid whose origin sits on a physical pixel. Coordinates
+/// are in points from the top-left corner; every rect drawn through it is
+/// snapped to whole pixels.
+#[derive(Clone, Copy)]
+pub(crate) struct Grid {
+    origin: Pos2,
 }
 
-/// Round end cap for a stroke that ends in free space.
-fn cap(painter: &Painter, at: Pos2, color: Color32) {
-    painter.circle_filled(at, STROKE * 0.5, color);
-}
-
-fn polyline(painter: &Painter, points: Vec<Pos2>, color: Color32) {
-    if let (Some(first), Some(last)) = (points.first().copied(), points.last().copied()) {
-        cap(painter, first, color);
-        cap(painter, last, color);
+impl Grid {
+    /// A grid of `size` points centred on `center`.
+    pub(crate) fn centered(painter: &Painter, center: Pos2, size: f32) -> Self {
+        Self {
+            origin: Pos2::new(
+                snap(painter, center.x - size * 0.5),
+                snap(painter, center.y - size * 0.5),
+            ),
+        }
     }
-    painter.add(Shape::line(points, stroke(color)));
+
+    fn rect(&self, painter: &Painter, x0: f32, y0: f32, x1: f32, y1: f32) -> Rect {
+        let min = Pos2::new(
+            snap(painter, self.origin.x + x0),
+            snap(painter, self.origin.y + y0),
+        );
+        let max = Pos2::new(
+            snap(painter, self.origin.x + x1),
+            snap(painter, self.origin.y + y1),
+        );
+        // Never collapse a part to nothing.
+        let step = 1.0 / painter.pixels_per_point();
+        Rect::from_min_max(
+            min,
+            Pos2::new(max.x.max(min.x + step), max.y.max(min.y + step)),
+        )
+    }
+
+    /// A solid rectangle.
+    pub(crate) fn fill(
+        &self,
+        painter: &Painter,
+        (x0, y0, x1, y1): (f32, f32, f32, f32),
+        color: Color32,
+    ) {
+        painter.rect_filled(self.rect(painter, x0, y0, x1, y1), 0.0, color);
+    }
+
+    /// A rectangle border drawn inward from the snapped outer edge as four
+    /// solid bars.
+    pub(crate) fn frame(
+        &self,
+        painter: &Painter,
+        (x0, y0, x1, y1): (f32, f32, f32, f32),
+        color: Color32,
+    ) {
+        let outer = self.rect(painter, x0, y0, x1, y1);
+        let t = thickness(painter);
+        let bars = [
+            Rect::from_min_max(outer.min, Pos2::new(outer.max.x, outer.min.y + t)),
+            Rect::from_min_max(Pos2::new(outer.min.x, outer.max.y - t), outer.max),
+            Rect::from_min_max(
+                Pos2::new(outer.min.x, outer.min.y + t),
+                Pos2::new(outer.min.x + t, outer.max.y - t),
+            ),
+            Rect::from_min_max(
+                Pos2::new(outer.max.x - t, outer.min.y + t),
+                Pos2::new(outer.max.x, outer.max.y - t),
+            ),
+        ];
+        for bar in bars {
+            painter.rect_filled(bar, 0.0, color);
+        }
+    }
+
+    /// A short thick line, snapped at both ends.
+    pub(crate) fn line(
+        &self,
+        painter: &Painter,
+        (x0, y0): (f32, f32),
+        (x1, y1): (f32, f32),
+        color: Color32,
+    ) {
+        let point = |x: f32, y: f32| {
+            Pos2::new(
+                snap(painter, self.origin.x + x),
+                snap(painter, self.origin.y + y),
+            )
+        };
+        painter.line_segment([point(x0, y0), point(x1, y1)], stroke(painter, color));
+    }
+
+    /// A solid triangle pointing along the unit axis vector `dir`, centred
+    /// on `(x, y)`, `size` points across.
+    pub(crate) fn arrowhead(
+        &self,
+        painter: &Painter,
+        (x, y): (f32, f32),
+        dir: Vec2,
+        size: f32,
+        color: Color32,
+    ) {
+        let center = Pos2::new(self.origin.x + x, self.origin.y + y);
+        let side = Vec2::new(-dir.y, dir.x);
+        let half = size * 0.5;
+        painter.add(Shape::convex_polygon(
+            vec![
+                center + dir * half,
+                center - dir * half * 0.8 + side * half,
+                center - dir * half * 0.8 - side * half,
+            ],
+            color,
+            Stroke::NONE,
+        ));
+    }
 }
 
 /// An open chevron pointing along `dir` (a unit axis vector), `size` wide.
@@ -40,101 +153,52 @@ pub(crate) fn paint_chevron(painter: &Painter, center: Pos2, dir: Vec2, size: f3
     let side = Vec2::new(-dir.y, dir.x);
     let tip = center + dir * (half * 0.55);
     let back = center - dir * (half * 0.55);
-    polyline(
-        painter,
-        vec![back + side * half, tip, back - side * half],
-        color,
-    );
+    let points = [back + side * half, tip, back - side * half]
+        .map(|point| Pos2::new(snap(painter, point.x), snap(painter, point.y)));
+    painter.add(Shape::line(points.to_vec(), stroke(painter, color)));
 }
 
 /// Two stacked pages: the mark for a modifier that opens extra pages.
 pub(crate) fn paint_pages(painter: &Painter, rect: Rect, color: Color32) {
-    let unit = rect.width().min(rect.height());
-    let page = unit * 0.68;
-    let origin = rect.center() - Vec2::splat(unit * 0.5);
-    let back = Rect::from_min_size(origin, Vec2::splat(page));
-    let front = Rect::from_min_size(origin + Vec2::splat(unit - page), Vec2::splat(page));
-    polyline(
-        painter,
-        vec![back.left_bottom(), back.left_top(), back.right_top()],
-        dim(color, 170),
-    );
-    painter.rect_filled(front, 1.5, tint(color));
-    painter.rect_stroke(front, 1.5, stroke(color), StrokeKind::Inside);
-}
-
-/// A window frame. `titled` adds a title bar line.
-pub(crate) fn paint_frame(
-    painter: &Painter,
-    rect: Rect,
-    radius: f32,
-    color: Color32,
-    filled: bool,
-    titled: bool,
-) {
-    if filled {
-        painter.rect_filled(rect, radius, tint(color));
-    }
-    painter.rect_stroke(rect, radius, stroke(color), StrokeKind::Inside);
-    if titled && rect.height() > 7.0 {
-        let y = rect.top() + 3.2;
-        painter.line_segment(
-            [Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)],
-            stroke(color),
-        );
-    }
+    let grid = Grid::centered(painter, rect.center(), 9.0);
+    grid.frame(painter, (0.0, 0.0, 6.0, 6.0), dim(color, 170));
+    grid.fill(painter, (3.0, 3.0, 9.0, 9.0), color);
 }
 
 /// Keyboard: the Buttons tab.
 pub(crate) fn paint_keyboard(painter: &Painter, rect: Rect, color: Color32) {
-    let body = Rect::from_center_size(rect.center(), Vec2::new(14.0, 9.5));
-    painter.rect_stroke(body, 2.0, stroke(color), StrokeKind::Inside);
-    for row in 0..2 {
-        for column in 0..3 {
-            painter.circle_filled(
-                Pos2::new(
-                    body.left() + 3.4 + column as f32 * 3.6,
-                    body.top() + 2.9 + row as f32 * 2.2,
-                ),
-                0.55,
-                color,
-            );
-        }
-    }
-    painter.line_segment(
-        [
-            Pos2::new(body.left() + 3.6, body.bottom() - 2.0),
-            Pos2::new(body.right() - 3.6, body.bottom() - 2.0),
-        ],
-        stroke(color),
-    );
+    let grid = Grid::centered(painter, rect.center(), 16.0);
+    grid.frame(painter, (1.0, 3.5, 15.0, 12.5), color);
+    grid.fill(painter, (3.5, 6.0, 5.5, 7.5), color);
+    grid.fill(painter, (7.0, 6.0, 9.0, 7.5), color);
+    grid.fill(painter, (10.5, 6.0, 12.5, 7.5), color);
+    grid.fill(painter, (4.5, 9.0, 11.5, 10.5), color);
 }
 
 /// Clock: the Diagnostics tab.
 pub(crate) fn paint_clock(painter: &Painter, rect: Rect, color: Color32) {
     let center = rect.center();
-    painter.circle_stroke(center, 6.2, stroke(color));
-    polyline(
-        painter,
+    painter.circle_stroke(center, 6.2, stroke(painter, color));
+    painter.add(Shape::line(
         vec![
             center + Vec2::new(0.0, -3.6),
             center,
             center + Vec2::new(2.8, 1.6),
         ],
-        color,
-    );
+        stroke(painter, color),
+    ));
 }
 
 /// Gear: the Device Settings tab.
 pub(crate) fn paint_gear(painter: &Painter, rect: Rect, color: Color32) {
     let center = rect.center();
-    painter.circle_stroke(center, 3.0, stroke(color));
+    painter.circle_stroke(center, 3.0, stroke(painter, color));
     for index in 0..8 {
         let angle = std::f32::consts::TAU * index as f32 / 8.0;
         let dir = Vec2::new(angle.cos(), angle.sin());
         painter.line_segment(
             [center + dir * 4.8, center + dir * 6.6],
-            Stroke::new(STROKE + 0.4, color),
+            Stroke::new(thickness(painter) + 0.5, color),
         );
     }
 }

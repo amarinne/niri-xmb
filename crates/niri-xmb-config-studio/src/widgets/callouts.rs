@@ -186,11 +186,7 @@ pub(crate) fn callout_row(ui: &mut Ui, callout: &Callout<'_>) -> egui::Response 
             Vec2::new(action_width, chip_height),
         )
     };
-    let face_stroke = match callout.modifier {
-        Some(tag) if !(selected || drop_hover) => Stroke::new(1.2_f32, tag.color),
-        _ => stroke,
-    };
-    painter.rect(face_rect, 4.0, face_fill, face_stroke, StrokeKind::Inside);
+    painter.rect(face_rect, 4.0, face_fill, stroke, StrokeKind::Inside);
     painter.galley(
         Pos2::new(
             face_rect.center().x - face_galley.size().x * 0.5,
@@ -285,9 +281,28 @@ pub(crate) fn callout_row(ui: &mut Ui, callout: &Callout<'_>) -> egui::Response 
             );
         }
     }
-    let tag_rect = callout
-        .modifier
-        .and_then(|tag| paint_mod_tag(&painter, rect, action_rect, callout.mirrored, tag));
+    let tag_key = if callout.code.is_empty() {
+        callout.face
+    } else {
+        callout.code
+    };
+    let tag_rect = callout.modifier.and_then(|tag| {
+        let rect = mod_tag_rect(&painter, rect, action_rect, callout.mirrored, tag)?;
+        // The tag is a button of its own, apart from the function box: a
+        // click shows the first page this button opens.
+        let tag_response = ui
+            .interact(rect, ui.id().with(("mod-tag", tag_key)), Sense::click())
+            .on_hover_text(format!(
+                "Pages this button opens: {}. Click to show the first.",
+                tag.text
+            ));
+        if tag_response.clicked() {
+            ui.ctx()
+                .data_mut(|data| data.insert_temp(tag_click_id(), tag_key.to_string()));
+        }
+        paint_mod_tag(&painter, rect, tag, tag_response.hovered());
+        Some(rect)
+    });
     ui.ctx().data_mut(|data| {
         data.insert_temp(
             pod_key(if callout.code.is_empty() {
@@ -316,26 +331,37 @@ pub(crate) fn callout_row(ui: &mut Ui, callout: &Callout<'_>) -> egui::Response 
     }
 }
 
-/// The modifier tag sits on the far side of the function box, in the free
-/// space of the row: a page-stack glyph and the page names. It is dropped
-/// when the row has no room for at least the glyph.
-fn paint_mod_tag(
+/// Gap between the function box and the modifier tag. The two are separate
+/// buttons, so the gap is wider than the one between face and function.
+const TAG_GAP: f32 = 12.0;
+const TAG_GLYPH: f32 = 9.0;
+const TAG_PAD: f32 = 6.0;
+
+/// Id of the temp value that holds the code of a clicked modifier tag.
+fn tag_click_id() -> egui::Id {
+    egui::Id::new("niri-xmb-modifier-tag-click")
+}
+
+/// The code of the modifier tag clicked this frame, if any.
+pub(crate) fn take_tag_click(ctx: &egui::Context) -> Option<String> {
+    ctx.data_mut(|data| data.remove_temp::<String>(tag_click_id()))
+}
+
+/// Where the modifier tag goes: on the far side of the function box, in the
+/// free space of the row. `None` when the row has no room for the glyph.
+fn mod_tag_rect(
     painter: &egui::Painter,
     row: Rect,
     action: Rect,
     mirrored: bool,
     tag: ModTag<'_>,
 ) -> Option<Rect> {
-    const GAP: f32 = 6.0;
-    const GLYPH: f32 = 9.0;
-    const PAD: f32 = 6.0;
-    let height = action.height();
     let room = if mirrored {
-        row.right() - action.right() - GAP
+        row.right() - action.right() - TAG_GAP
     } else {
-        action.left() - GAP - row.left()
+        action.left() - TAG_GAP - row.left()
     };
-    let text_room = room - PAD * 2.0 - GLYPH - 4.0;
+    let text_room = room - TAG_PAD * 2.0 - TAG_GLYPH - 4.0;
     if text_room < 8.0 {
         return None;
     }
@@ -346,37 +372,47 @@ fn paint_mod_tag(
         tag.color,
         text_room,
     );
-    let width = PAD * 2.0 + GLYPH + 4.0 + galley.size().x;
+    let width = TAG_PAD * 2.0 + TAG_GLYPH + 4.0 + galley.size().x;
     let min = if mirrored {
-        Pos2::new(action.right() + GAP, action.top())
+        Pos2::new(action.right() + TAG_GAP, action.top())
     } else {
-        Pos2::new(action.left() - GAP - width, action.top())
+        Pos2::new(action.left() - TAG_GAP - width, action.top())
     };
-    let rect = Rect::from_min_size(min, Vec2::new(width, height));
+    Some(Rect::from_min_size(min, Vec2::new(width, action.height())))
+}
+
+fn paint_mod_tag(painter: &egui::Painter, rect: Rect, tag: ModTag<'_>, hovered: bool) {
+    let galley = elided_galley(
+        painter,
+        tag.text,
+        FontId::proportional(9.5),
+        tag.color,
+        rect.width() - TAG_PAD * 2.0 - TAG_GLYPH - 4.0,
+    );
+    let fill_alpha = if hovered { 60 } else { 26 };
     painter.rect(
         rect,
-        height * 0.5,
-        Color32::from_rgba_unmultiplied(tag.color.r(), tag.color.g(), tag.color.b(), 26),
+        rect.height() * 0.5,
+        Color32::from_rgba_unmultiplied(tag.color.r(), tag.color.g(), tag.color.b(), fill_alpha),
         Stroke::new(1.0_f32, tag.color),
         StrokeKind::Inside,
     );
     super::icons::paint_pages(
         painter,
         Rect::from_center_size(
-            Pos2::new(rect.left() + PAD + GLYPH * 0.5, rect.center().y),
-            Vec2::splat(GLYPH),
+            Pos2::new(rect.left() + TAG_PAD + TAG_GLYPH * 0.5, rect.center().y),
+            Vec2::splat(TAG_GLYPH),
         ),
         tag.color,
     );
     painter.galley(
         Pos2::new(
-            rect.left() + PAD + GLYPH + 4.0,
+            rect.left() + TAG_PAD + TAG_GLYPH + 4.0,
             rect.center().y - galley.size().y * 0.5,
         ),
         galley,
         tag.color,
     );
-    Some(rect)
 }
 
 /// Trim text to `max_width`, ending with ASCII dots. Long Niri names keep
@@ -522,7 +558,7 @@ impl CellMark {
     }
 
     pub(crate) fn paint(self, painter: &egui::Painter, center: Pos2, size: f32, color: Color32) {
-        let stroke = super::icons::stroke(color);
+        let stroke = super::icons::stroke(painter, color);
         let r = size * 0.5;
         match self {
             Self::ArrowUp | Self::ArrowDown | Self::ArrowLeft | Self::ArrowRight => {

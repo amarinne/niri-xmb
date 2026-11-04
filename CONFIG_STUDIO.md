@@ -74,7 +74,9 @@ entry appears as **niri-xmb Config**.
   `—`. A cross group is about 235 pt wide and sits against the drawing, like the
   callout rows. A button that is held to open a page is a modifier: its row
   shows a tag with the page names, in the colour of that button, and each page
-  tab carries the same colour as a bar on its bottom edge. The **Lines** chip
+  tab carries the same colour as a bar on its bottom edge. The tag is a button
+  of its own, apart from the function box: a click shows the first of its
+  pages. The **Lines** chip
   turns on lines from each row to its button on the drawing, and from each
   page tab to the tag of its modifier. It is a studio preference and is off by
   default. Below 820 px the drawing stacks above the two columns. Clicking a callout
@@ -88,9 +90,10 @@ entry appears as **niri-xmb Config**.
   with the buttons M1 to M5 and two arrow clusters for scrolling and for
   moving the pointer, a keyboard, and the Desktop / Niri and Popup actions.
   Desktop / Niri chips draw two frames and fill the frame the action goes to:
-  workspace pairs stack vertically, window and column pairs lie side by side,
-  and monitor pairs are two screens with stands. Move chips add a chevron in
-  the filled frame. The Popup group offers only `open`. Base
+  workspace pairs stack vertically, window and column pairs lie side by side
+  (windows are tiles of unequal width), and monitor pairs are two screens over
+  a base. Move chips add an arrowhead in the filled frame. Icon parts are
+  snapped to whole physical pixels, so they stay crisp at any scale. The Popup group offers only `open`. Base
   and Popup removal reads
   **Nothing** because it disables the input; a Hold reads **Use Base**, and a
   set reads **Use Hold / Base** because removal falls back. A

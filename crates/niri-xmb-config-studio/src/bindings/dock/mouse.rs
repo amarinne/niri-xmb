@@ -121,8 +121,15 @@ impl MouseZone {
         }
     }
 
+    /// The hover text names the zone and the action. Arrow keys have no
+    /// separate zone name, so the action alone is shown once.
     fn tooltip(self) -> String {
-        format!("{} · {}", self.description(), action_label(self.action()))
+        let action = action_label(self.action());
+        if self.description() == action {
+            action
+        } else {
+            format!("{} · {action}", self.description())
+        }
     }
 
     /// Whether the zone is an arrow key in a cluster.
@@ -221,7 +228,7 @@ fn paint_body(painter: &egui::Painter, layout: MouseLayout) {
         wheel,
         5.0,
         Color32::from_rgb(70, 80, 98),
-        stroke(Color32::from_rgb(130, 145, 168)),
+        stroke(painter, Color32::from_rgb(130, 145, 168)),
         StrokeKind::Inside,
     );
     for step in 1..4 {
@@ -313,6 +320,21 @@ mod tests {
         let mut expected = MOUSE_ACTIONS.to_vec();
         expected.sort_unstable();
         assert_eq!(actions, expected);
+    }
+
+    #[test]
+    fn hover_text_names_an_action_only_once() {
+        for zone in MOUSE_ZONES {
+            let tip = zone.tooltip();
+            let action = action_label(zone.action());
+            assert_eq!(
+                tip.matches(&action).count(),
+                1,
+                "{zone:?} repeats its action in {tip:?}"
+            );
+        }
+        assert_eq!(MouseZone::ScrollLeft.tooltip(), "Scroll left");
+        assert_eq!(MouseZone::Left.tooltip(), "M1 left button · Left click");
     }
 
     #[test]
