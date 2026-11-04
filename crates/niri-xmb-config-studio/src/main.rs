@@ -11,6 +11,7 @@
 
 mod bindings;
 mod changes;
+mod colour_editor;
 mod controller;
 mod curves;
 mod flydigi;
@@ -289,6 +290,12 @@ struct StudioApp {
     osk_rect: Rect,
     /// Free-text stops this frame as (Content stop index, what edits it).
     text_stops: Vec<(usize, osk::OskTarget)>,
+    /// D8 colour editor, open on a colour stop.
+    colour_edit: Option<colour_editor::ColourEditState>,
+    /// Colour editor window rect last frame, so a click outside closes it.
+    colour_rect: Rect,
+    /// Colour stops this frame as (Content stop index, model path).
+    colour_stops: Vec<(usize, String)>,
     /// D9 fallback takeover: drives the focus engine from a self-opened pad
     /// while the daemon is unreachable.
     takeover: TakeoverController,
@@ -386,6 +393,9 @@ impl StudioApp {
             osk: None,
             osk_rect: Rect::NOTHING,
             text_stops: Vec::new(),
+            colour_edit: None,
+            colour_rect: Rect::NOTHING,
+            colour_stops: Vec::new(),
             takeover: TakeoverController::default(),
             content_focus: Vec::new(),
             chrome_stops: Vec::new(),
@@ -1110,7 +1120,7 @@ impl StudioApp {
         // through fields, arrows move the cursor, Enter activates natively,
         // and Esc leaves the field. F10 always toggles the menu.
         let browse = !native_before;
-        let acting = self.show_menu || self.osk.is_some() || browse;
+        let acting = self.show_menu || self.osk.is_some() || self.colour_edit.is_some() || browse;
         let mut acted = false;
         let mut requested = false;
         let (keys, f10, f9) = ctx.input_mut(|input| {
@@ -1167,7 +1177,7 @@ impl StudioApp {
             self.toggle_menu();
         }
         if f9 && !self.show_menu {
-            self.toggle_osk();
+            self.toggle_editor();
             acted = true;
         }
         if self.show_menu {
@@ -1182,6 +1192,25 @@ impl StudioApp {
             }
             if enter {
                 self.menu_activate();
+            }
+        } else if self.colour_edit.is_some() {
+            if tab || back_tab {
+                self.colour_move_row(if back_tab && !tab { -1 } else { 1 });
+            }
+            if left {
+                self.colour_adjust(-1);
+            }
+            if right {
+                self.colour_adjust(1);
+            }
+            if up {
+                self.colour_move_row(-1);
+            }
+            if down {
+                self.colour_move_row(1);
+            }
+            if enter {
+                self.colour_activate();
             }
         } else if self.osk.is_some() {
             if tab || back_tab {
@@ -1323,6 +1352,8 @@ impl StudioApp {
             self.show_menu = false;
         } else if self.osk.is_some() {
             self.osk = None;
+        } else if self.colour_edit.is_some() {
+            self.colour_edit = None;
         } else if editing {
             // Native focus already left the field; the engine resumes where
             // editing started.
@@ -1349,7 +1380,7 @@ impl StudioApp {
             }
             Role::Keyboard => {
                 if keyboard && !self.show_menu {
-                    self.toggle_osk();
+                    self.toggle_editor();
                 }
                 None
             }
@@ -1362,6 +1393,17 @@ impl StudioApp {
                     Role::Next | Role::Right | Role::Down => self.menu_move(1),
                     Role::Prev | Role::Left | Role::Up => self.menu_move(-1),
                     Role::Confirm => self.menu_activate(),
+                    Role::Menu | Role::Back | Role::Keyboard => {}
+                }
+                None
+            }
+            _ if self.colour_edit.is_some() => {
+                match role {
+                    Role::Next | Role::Down => self.colour_move_row(1),
+                    Role::Prev | Role::Up => self.colour_move_row(-1),
+                    Role::Left => self.colour_adjust(-1),
+                    Role::Right => self.colour_adjust(1),
+                    Role::Confirm => self.colour_activate(),
                     Role::Menu | Role::Back | Role::Keyboard => {}
                 }
                 None
@@ -1494,6 +1536,7 @@ impl eframe::App for StudioApp {
         self.content_focus.extend(chrome);
         self.main_menu(ctx);
         self.osk_window(ctx);
+        self.colour_window(ctx);
         self.focus.end();
         self.handle_nav_keys(ctx, native_before);
         self.poll_takeover(ctx, native_before);

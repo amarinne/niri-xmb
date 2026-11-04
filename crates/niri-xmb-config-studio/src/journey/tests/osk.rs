@@ -166,3 +166,88 @@ fn output_picker_cycles_live_outputs_keys_only() {
         serde_json::json!(names[(first + 1) % names.len()])
     );
 }
+
+/// D8 colour editor, keys only: F9 on a colour stop opens it, Down and
+/// Left change the alpha row, the swatch row applies a preset keeping that
+/// alpha, Esc closes, and the pad's Keyboard and Back roles do the same.
+#[test]
+fn colour_editor_adjusts_and_picks_swatches_keys_only() {
+    let mut harness = open_popup(PopupTab::Theme);
+    let (stop, path) = harness
+        .state()
+        .colour_stops
+        .first()
+        .cloned()
+        .expect("the theme tab has colour fields");
+    engine_goto(&mut harness, FocusRegion::Content, stop, 80);
+    harness.key_press(egui::Key::F9);
+    harness.step();
+    assert!(
+        harness.state().colour_edit.is_some(),
+        "F9 opens on a colour stop"
+    );
+    assert!(harness.state().osk.is_none());
+    assert_eq!(harness.state().hint_state().0, "Colour");
+    harness.step();
+
+    let alpha_of = |hex: &str| u8::from_str_radix(&hex[1..3], 16).expect("hex alpha");
+    let before = journey_value(&harness, &path)
+        .as_str()
+        .expect("colour text")
+        .to_string();
+    for _ in 0..3 {
+        harness.key_press(egui::Key::ArrowDown);
+        harness.step();
+    }
+    harness.key_press(if alpha_of(&before) > 0 {
+        egui::Key::ArrowLeft
+    } else {
+        egui::Key::ArrowRight
+    });
+    harness.step();
+    let nudged = journey_value(&harness, &path)
+        .as_str()
+        .expect("colour text")
+        .to_string();
+    assert_ne!(
+        alpha_of(&nudged),
+        alpha_of(&before),
+        "alpha row changed the alpha"
+    );
+
+    // Swatch row: Right picks the second swatch, Enter applies its RGB.
+    harness.key_press(egui::Key::ArrowDown);
+    harness.step();
+    harness.key_press(egui::Key::ArrowRight);
+    harness.step();
+    harness.key_press(egui::Key::Enter);
+    harness.step();
+    let applied = journey_value(&harness, &path)
+        .as_str()
+        .expect("colour text")
+        .to_string();
+    assert!(applied.ends_with("C8C8C8"), "swatch RGB applied: {applied}");
+    assert_eq!(
+        alpha_of(&applied),
+        alpha_of(&nudged),
+        "swatch keeps the alpha"
+    );
+
+    harness.key_press(egui::Key::Escape);
+    harness.step();
+    assert!(harness.state().colour_edit.is_none());
+    assert_eq!(
+        harness.state().focus.current(),
+        Some(FocusPosition(FocusRegion::Content, stop))
+    );
+
+    // The fallback pad reaches the same editor.
+    harness
+        .state_mut()
+        .apply_takeover_role(crate::takeover::TakeoverRole::Keyboard, true);
+    assert!(harness.state().colour_edit.is_some());
+    harness
+        .state_mut()
+        .apply_takeover_role(crate::takeover::TakeoverRole::Back, true);
+    assert!(harness.state().colour_edit.is_none());
+}
