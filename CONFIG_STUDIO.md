@@ -164,8 +164,10 @@ entry appears as **niri-xmb Config**.
   Close accept `auto`. The keys-only **Confirm button** control selects Cross
   (Xbox A / South, default) or Circle (Xbox B / East) on every layout. Close
   uses the other face button. Explicit per-verb lists override the setting.
-  Each row has a Default button. All fields and Default buttons are Content focus stops. F9 opens
-  the on-screen keyboard for either input list. Daemon errors appear once
+  Each row has a Default button. All fields and Default buttons are Content focus stops. Pad
+  confirm or F9 opens the on-screen keyboard for either input list. A key that
+  the studio cannot read, such as a keypad key, shows a warning under the
+  field. The warning does not block Save. Daemon errors appear once
   beside the field, name the invalid entry, and block Save. Defaults, Changes,
   undo, Reset all, and per-field revert include both lists.
 - **Popup preview:** on the Popup page, a Live preview card holds the daemon's
@@ -201,6 +203,40 @@ entry appears as **niri-xmb Config**.
 - Below 820 px the Buttons drawing stacks above two callout columns; below
   700 px the rail becomes a top strip, and below 900/1000 px the controller,
   trigger, and appearance grids stack.
+
+## Keyboard and pad navigation
+
+The studio uses the eight popup verbs: up, down, left, right, confirm, next,
+previous, and close. The keyboard and the pad send the same verbs.
+
+- **Keyboard keys.** The studio reads the keys of each verb from
+  `[gamepad.popup]` in the saved config file. Unsaved edits on Popup > Inputs
+  do not change navigation until you save. When the file has no valid table,
+  the studio uses the daemon defaults: arrows, Return, Tab, Shift+Tab, and
+  Escape. ASCII letters ignore case and Shift, as in the popup.
+- **Regions.** Next and previous move to the next or previous region: the
+  sidebar, the tab strip, the situation tabs, the callouts, the dock, the
+  grid, and the page fields. Up, down, left, and right move inside the region.
+- **Confirm.** Confirm runs the focused item. On a page field, a keyboard
+  confirm gives the field native focus, so you can type into it. A pad
+  confirm opens the on-screen keyboard on a text field and the colour editor
+  on a colour field. On other fields, the pad gives native focus, and the
+  next pad confirm acts as Enter on that field.
+- **Typing.** While a text field has native focus, the verb keys stay with the
+  field, so no character is lost. Only Escape and function keys bound to close
+  leave the field.
+- **Close.** Close goes back one level: the menu, the on-screen keyboard, the
+  colour editor, the focused field, the dock, and then the focus ring. When no
+  item has focus, close opens the main menu. Close again shuts the menu.
+- **Main menu.** F10 also opens the main menu, and F9 also opens the
+  on-screen keyboard or the colour editor.
+- **Pad verbs.** In game mode, the daemon sends pad verbs to the focused
+  studio as `verb` frames on the live socket (daemon slice S2). The studio
+  applies a frame only while its window has focus, keeps the frame order, and
+  drops a repeated `seq`. The studio does not match the frame's `window` id,
+  because it does not know its own Niri window id. While the daemon is
+  stopped, the D9 fallback pad sends the same verbs, plus its F9 and F10
+  buttons.
 
 ## Inline validation
 

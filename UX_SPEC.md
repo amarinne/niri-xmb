@@ -465,6 +465,19 @@ The Changes list names the file each change goes to, and Save writes every
 changed file or reports the failure of the file that did not save.
 Switching the `Theme file` dropdown re-reads the style values for display.
 
+## Config studio navigation
+
+The studio uses the eight popup verbs for keys-only and pad operation.
+Keyboard verbs use the keys of `[gamepad.popup]` in the saved config. Unsaved
+edits do not change navigation. Pad confirm on a text field opens the
+on-screen keyboard. Pad confirm on a colour field opens the colour editor.
+Keyboard confirm on a field starts native editing, and typing keeps every
+character. Close goes back one level; with no focused item it opens the main
+menu, and close again shuts it. In game mode, the daemon sends pad verbs to the
+focused studio over the live socket (slice S2). Until S2 lands, the daemon
+still sends the keys of `gamepad.navi.studio.bindings` while the studio is
+focused.
+
 ## Config studio numeric inputs
 
 Each numeric row pairs a slider with an editable value box.
