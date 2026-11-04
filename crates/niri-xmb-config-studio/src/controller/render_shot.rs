@@ -443,13 +443,13 @@ fn render_studio_png() {
             // The grid replaces the callouts on set situations, so it is
             // fourth like the callouts are.
             "grid" => 3,
-            // Native stops come third on tabs without Bindings regions;
-            // FlyDigi has no tab strip, so they come second there.
+            // Native stops come third where a tab strip sits between the
+            // sidebar and the content, second everywhere else.
             "content" => {
-                if harness.state().section == Section::FlyDigi {
-                    1
-                } else {
+                if harness.state().section == Section::Controller {
                     2
+                } else {
+                    1
                 }
             }
             other => panic!("unknown SHOT_FOCUS region={other}"),

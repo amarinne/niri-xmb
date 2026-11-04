@@ -38,7 +38,9 @@ impl StudioApp {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(title).size(12.0).strong());
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.small_button("Delete").clicked() {
+                        let delete = ui.small_button("Delete");
+                        self.content_focus.push((delete.id, delete.rect));
+                        if delete.clicked() {
                             remove = Some(index);
                         }
                     });
@@ -72,7 +74,9 @@ impl StudioApp {
             {
                 bars.remove(index);
             }
-            if tt(ui.button("Add bar"), "ui.action.add_bar").clicked() {
+            let add = tt(ui.button("Add bar"), "ui.action.add_bar");
+            self.content_focus.push((add.id, add.rect));
+            if add.clicked() {
                 let seed = self.output_seed("bars");
                 if let Some(bars) = self.model["bars"].as_array_mut() {
                     bars.push(validation::default_bar(seed));

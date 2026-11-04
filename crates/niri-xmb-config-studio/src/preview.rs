@@ -29,7 +29,7 @@ pub(crate) struct PreviewState {
     selection: Option<PreviewSelection>,
     selection_at: Instant,
     /// Local-only urgent styling simulation for the live preview.
-    urgent: bool,
+    pub(crate) urgent: bool,
     /// Resolved config is reused until the editor model changes. Resolution
     /// includes the daemon's theme overlay and validation.
     config_revision: u64,
@@ -121,7 +121,9 @@ impl StudioApp {
                         } else {
                             "Send urgent notice"
                         };
-                        if ui.small_button(label).clicked() {
+                        let urgent = ui.small_button(label);
+                        self.content_focus.push((urgent.id, urgent.rect));
+                        if urgent.clicked() {
                             self.preview.urgent = !self.preview.urgent;
                             self.preview.key.clear();
                         }

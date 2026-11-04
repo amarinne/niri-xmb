@@ -1011,9 +1011,12 @@ impl StudioApp {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
+        let slots = &mut self.content_focus;
         let changed = field_row_path(ui, Some(path), label, |ui| {
-            ui.add(egui::TextEdit::singleline(&mut value).desired_width(input_width(ui)))
-                .changed()
+            let editor =
+                ui.add(egui::TextEdit::singleline(&mut value).desired_width(input_width(ui)));
+            slots.push((editor.id, editor.rect));
+            editor.changed()
         });
         if changed {
             // An empty theme means "no theme", not an invalid empty path.
@@ -1210,17 +1213,18 @@ impl StudioApp {
             .unwrap_or("")
             .to_string();
         let old = value.clone();
+        let slots = &mut self.content_focus;
         let changed = field_row_path(ui, Some(path), label, |ui| {
             let mut changed = false;
             ui.horizontal_wrapped(|ui| {
                 for option in options {
-                    changed |= ui
-                        .selectable_value(
-                            &mut value,
-                            (*option).to_string(),
-                            segmented_option_label(option),
-                        )
-                        .changed();
+                    let pick = ui.selectable_value(
+                        &mut value,
+                        (*option).to_string(),
+                        segmented_option_label(option),
+                    );
+                    slots.push((pick.id, pick.rect));
+                    changed |= pick.changed();
                 }
             });
             changed
@@ -1287,6 +1291,7 @@ impl StudioApp {
         let (mut unit, initial_text, _parsed) = parse_length_value(source);
         let mut text = self.numeric_text.get(path).cloned().unwrap_or(initial_text);
         let reference_extent = self.length_reference_extent(path);
+        let mut unit_stop = None;
         let (changed, editor) = field_row_tracked(ui, Some(path), label, |ui| {
             let (min, max) = length_slider_bounds(bounds, unit);
             let typical = default_length(path).map_or(min..=max, |default| {
@@ -1308,10 +1313,11 @@ impl StudioApp {
                     LengthUnit::Pixels => LengthUnit::Percent,
                     LengthUnit::Percent => LengthUnit::Pixels,
                 };
-                switched = ui
+                let button = ui
                     .small_button(spec.unit.suffix())
-                    .on_hover_text(format!("Switch to {}", next.label()))
-                    .clicked();
+                    .on_hover_text(format!("Switch to {}", next.label()));
+                switched = button.clicked();
+                unit_stop = Some((button.id, button.rect));
             });
             if switched {
                 let next = match unit {
@@ -1330,6 +1336,9 @@ impl StudioApp {
             (changed || switched, editor)
         });
         self.content_focus.push((editor.id, editor.rect));
+        if let Some(unit_stop) = unit_stop {
+            self.content_focus.push(unit_stop);
+        }
         if changed {
             self.numeric_text.insert(path.to_string(), text.clone());
             set_json_path(&mut self.model, path, format_length_value(unit, &text));
@@ -1350,22 +1359,24 @@ impl StudioApp {
             draft.0 = model_value.clone();
         }
         let mut value = draft.0.clone();
+        let slots = &mut self.content_focus;
         let changed = field_row_path(ui, Some(path), label, |ui| {
             // The row scope already excludes the label, so reserve only the
             // swatch and the spacing around it. A narrow column shrinks the
             // field instead of painting over the neighbouring column.
             let text_width = (ui.available_width() - 56.0).clamp(64.0, 128.0);
-            let text_changed = ui
-                .add(egui::TextEdit::singleline(&mut value).desired_width(text_width))
-                .changed();
+            let hex = ui.add(egui::TextEdit::singleline(&mut value).desired_width(text_width));
+            slots.push((hex.id, hex.rect));
+            let text_changed = hex.changed();
             let mut changed = text_changed;
             // Interactive swatch: picking a colour writes it back as hex,
             // typing hex updates the swatch on the next frame.
             let mut swatch = style_color(&value);
-            if egui::color_picker::color_edit_button_srgba(ui, &mut swatch, Alpha::OnlyBlend)
-                .on_hover_text("Pick a colour")
-                .changed()
-            {
+            let picker =
+                egui::color_picker::color_edit_button_srgba(ui, &mut swatch, Alpha::OnlyBlend)
+                    .on_hover_text("Pick a colour");
+            slots.push((picker.id, picker.rect));
+            if picker.changed() {
                 value = color_to_hex(swatch);
                 changed = true;
             }

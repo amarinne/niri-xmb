@@ -2,7 +2,8 @@
 
 use crate::model::{expand_home, get_path, set_json_path};
 use crate::widgets::{
-    NumericSpec, SectionId, Unit, field_row_path, input_width, responsive_table, section_card_keyed,
+    NumericSpec, SectionId, Unit, combo_arrow_step, field_row_path, input_width, responsive_table,
+    section_card_keyed,
 };
 use crate::{StudioApp, TEXT_MUTED, tt};
 use eframe::egui;
@@ -377,13 +378,28 @@ impl StudioApp {
             .unwrap_or("linear")
             .to_string();
         let old = mode.clone();
+        let slots = &mut self.content_focus;
         let changed = field_row_path(ui, Some("style.background_mode"), "Panel fill", |ui| {
             let mut changed = false;
-            ComboBox::from_id_salt("style.background_mode")
+            // Arrow cycle over the popup order before the menu renders.
+            const OPTIONS: [&str; 3] = ["flat", "linear", "radial"];
+            let step = combo_arrow_step(ui, "style.background_mode");
+            if step != 0 {
+                let position = OPTIONS
+                    .iter()
+                    .position(|option| *option == mode)
+                    .map_or(if step > 0 { -1 } else { 0 }, |at| at as isize);
+                let next = OPTIONS[(position + step as isize).rem_euclid(3) as usize];
+                if next != mode {
+                    mode = next.to_string();
+                    changed = true;
+                }
+            }
+            let menu = ComboBox::from_id_salt("style.background_mode")
                 .width(input_width(ui).clamp(90.0, 280.0))
                 .selected_text(fill_mode_label(&mode))
                 .show_ui(ui, |ui| {
-                    for option in ["flat", "linear", "radial"] {
+                    for option in OPTIONS {
                         changed |= ui
                             .selectable_value(
                                 &mut mode,
@@ -393,6 +409,7 @@ impl StudioApp {
                             .changed();
                     }
                 });
+            slots.push((menu.response.id, menu.response.rect));
             changed
         });
         if changed || mode != old {
@@ -426,9 +443,31 @@ impl StudioApp {
                 .unwrap_or_else(|| current.clone())
         };
         let old = selected.clone();
+        // Popup order, shared by the menu and the arrow cycle: (none),
+        // every discovered theme, then a missing selected file.
+        let mut options = vec![String::new()];
+        options.extend(candidates.iter().cloned());
+        if !old.is_empty() && !candidates.contains(&old) {
+            options.push(old.clone());
+        }
+        let slots = &mut self.content_focus;
         field_row_path(ui, Some("theme"), "Theme file", |ui| {
             let mut changed = false;
-            ComboBox::from_id_salt("theme-selector")
+            let step = combo_arrow_step(ui, "theme-selector");
+            if step != 0 && !options.is_empty() {
+                let position = options
+                    .iter()
+                    .position(|option| *option == selected)
+                    .map_or(if step > 0 { -1 } else { 0 }, |at| at as isize);
+                let next = options
+                    [(position + step as isize).rem_euclid(options.len() as isize) as usize]
+                    .clone();
+                if next != selected {
+                    selected = next;
+                    changed = true;
+                }
+            }
+            let menu = ComboBox::from_id_salt("theme-selector")
                 .width(input_width(ui).clamp(90.0, 280.0))
                 .selected_text(if selected.is_empty() {
                     "(none)".to_string()
@@ -436,24 +475,18 @@ impl StudioApp {
                     theme_display_name(&selected).to_string()
                 })
                 .show_ui(ui, |ui| {
-                    changed |= ui
-                        .selectable_value(&mut selected, String::new(), "(none)")
-                        .changed();
-                    for candidate in &candidates {
+                    for option in &options {
+                        let label = if option.is_empty() {
+                            "(none)"
+                        } else {
+                            theme_display_name(option)
+                        };
                         changed |= ui
-                            .selectable_value(
-                                &mut selected,
-                                candidate.clone(),
-                                theme_display_name(candidate),
-                            )
-                            .changed();
-                    }
-                    if !old.is_empty() && !candidates.contains(&old) {
-                        changed |= ui
-                            .selectable_value(&mut selected, old.clone(), theme_display_name(&old))
+                            .selectable_value(&mut selected, option.clone(), label)
                             .changed();
                     }
                 });
+            slots.push((menu.response.id, menu.response.rect));
             changed
         });
         if selected != old {
@@ -468,7 +501,9 @@ impl StudioApp {
             );
         }
         ui.horizontal(|ui| {
-            if tt(ui.button("+ New theme"), "ui.action.new_theme").clicked() {
+            let new_theme = tt(ui.button("+ New theme"), "ui.action.new_theme");
+            self.content_focus.push((new_theme.id, new_theme.rect));
+            if new_theme.clicked() {
                 match create_theme_file(&self.config_path, &self.model) {
                     Some(path) => self.change_theme(Some(path)),
                     None => {
