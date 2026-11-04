@@ -468,11 +468,14 @@ mod headless_layout_tests {
         harness.state_mut().section = Section::Controller;
         harness.state_mut().controller_tab = ControllerTab::Bindings;
         harness.step();
+        // The Buttons page records Content stops (header chips, combos, the
+        // threshold slider), so Content joins the cycle before the wrap.
         for expected in [
             FocusRegion::NavRail,
             FocusRegion::ControllerTabs,
             FocusRegion::Situations,
             FocusRegion::Callouts,
+            FocusRegion::Content,
             FocusRegion::NavRail,
         ] {
             harness.key_press(egui::Key::Tab);

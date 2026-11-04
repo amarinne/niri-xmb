@@ -10,13 +10,14 @@ use crate::model::{
 };
 use crate::widgets::{
     Callout, CellMark, CrossCell, CrossGroup, DragAction, DragButton, ModTag, NumericSpec,
-    PickerChoice, Unit, callout_row, chip_button, clear_drag_chip, cross_group, drag_chip,
-    numeric_slider, segmented_tabs_marked, stacked_callout,
+    PickerChoice, Unit, callout_row, chip_button, clear_drag_chip, combo_arrow_step, cross_group,
+    drag_chip, numeric_slider_tracked, segmented_tabs_marked, stacked_callout,
 };
 use crate::{
     ACCENT, BORDER, OK, StudioApp, TEXT, TEXT_DIM, TEXT_MUTED, WARN, card_frame, i18n, tt,
 };
 
+mod combo;
 mod diff;
 mod dock;
 mod grid;
@@ -310,8 +311,8 @@ pub(crate) enum DockTarget {
 #[derive(Default)]
 pub(crate) struct PageState {
     pub(crate) situation: Situation,
-    dock: Option<DockTarget>,
-    search: String,
+    pub(crate) dock: Option<DockTarget>,
+    pub(crate) search: String,
     scroll_to_dock: bool,
     pub(crate) show_defaults: bool,
     /// Show empty LL/RR/L>R/R<L tabs instead of only sets with bindings.
@@ -335,8 +336,9 @@ pub(crate) struct PageState {
     /// Rect of the dock search box in the last frame, for headless probes.
     search_rect: Option<Rect>,
     /// Clickable callouts in draw order with their rects, rebuilt every
-    /// frame; the D6 engine focuses and rings them by index.
-    callout_rects: Vec<(String, Rect)>,
+    /// frame; the D6 engine focuses and rings them by index. Journeys read
+    /// it to find a button's callout index without hard-coding layout.
+    pub(crate) callout_rects: Vec<(String, Rect)>,
     /// Callout code clicked this frame, resolved to a focus index once the
     /// order above is complete.
     callout_clicked: Option<String>,
@@ -349,6 +351,17 @@ pub(crate) struct PageState {
     /// Grid slots in draw order with their set and rect, rebuilt every frame
     /// a shoulder set shows; `None` sets are the buttons outside the crosses.
     grid_items: Vec<(Option<XhbSet>, String, Rect)>,
+    /// The combo dock's First/Second draft. Frame-locals would rebuild it
+    /// from the model every frame and eat picks before Apply runs.
+    combo_draft: Option<ComboDraft>,
+}
+
+/// First/Second draft for one combo dock target.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ComboDraft {
+    kind: ComboKind,
+    first: String,
+    second: String,
 }
 
 impl PageState {
@@ -562,44 +575,6 @@ pub(super) fn hovered_code(ctx: &egui::Context) -> Option<String> {
 /// Menu of every standard button, including ones already bound elsewhere.
 /// `disabled` entries are hidden because picking them would make the combo
 /// equal the other combo, which the daemon rejects.
-fn combo_button_menu(
-    ui: &mut Ui,
-    current: &str,
-    blocked: impl Fn(&str) -> bool,
-) -> Option<&'static str> {
-    let mut picked = None;
-    ComboBox::from_id_salt(("combo-button", current))
-        .width(180.0)
-        .selected_text(RichText::new(current).size(10.5))
-        .show_ui(ui, |ui| {
-            for (code, label) in BUTTONS {
-                if blocked(code) {
-                    ui.add_enabled(
-                        false,
-                        egui::Button::new(
-                            RichText::new(format!("{code}   {label}"))
-                                .monospace()
-                                .size(10.5),
-                        ),
-                    )
-                    .on_disabled_hover_text("The other combo already uses this pair");
-                } else if ui
-                    .selectable_label(
-                        *code == current,
-                        RichText::new(format!("{code}   {label}"))
-                            .monospace()
-                            .size(10.5),
-                    )
-                    .clicked()
-                {
-                    picked = Some(*code);
-                    ui.close();
-                }
-            }
-        });
-    picked
-}
-
 /// The face label printed on the controller for a button code in the selected
 /// layout. Custom codes return `?`; the raw code stays in the tooltip.
 fn button_face_label(template: Template, code: &str) -> &'static str {
@@ -1302,13 +1277,19 @@ impl StudioApp {
             count => format!("Defaults · {count} changes"),
         };
         ui.horizontal(|ui| {
-            if chip_button(ui, &title, count > 0).clicked() {
+            let defaults_chip = chip_button(ui, &title, count > 0);
+            self.note_content(&defaults_chip);
+            if defaults_chip.clicked() {
                 self.buttons.show_defaults = !self.buttons.show_defaults;
             }
-            if tt(ui.button("Show"), "ui.buttons.show_defaults").clicked() {
+            let show = tt(ui.button("Show"), "ui.buttons.show_defaults");
+            self.note_content(&show);
+            if show.clicked() {
                 self.buttons.show_defaults = !self.buttons.show_defaults;
             }
-            if tt(ui.button("Reset all"), "ui.buttons.reset_all").clicked() {
+            let reset_all = tt(ui.button("Reset all"), "ui.buttons.reset_all");
+            self.note_content(&reset_all);
+            if reset_all.clicked() {
                 reset_bindings_model(&mut self.model);
                 self.buttons.situation = Situation::Desktop;
                 self.buttons.close_dock();
@@ -1321,6 +1302,7 @@ impl StudioApp {
                 ),
                 "ui.buttons.show_lines",
             );
+            self.note_content(&lines);
             if lines.clicked() {
                 self.buttons.show_lines = !self.buttons.show_lines;
                 crate::prefs::store_show_lines(self.buttons.show_lines);
@@ -1332,7 +1314,18 @@ impl StudioApp {
                     .find(|(value, _)| *value == current)
                     .map(|(_, label)| *label)
                     .unwrap_or("Auto");
-                ComboBox::from_id_salt("buttons-layout")
+                let step = combo_arrow_step(ui, "buttons-layout");
+                if step != 0 {
+                    let position = HINT_OPTIONS
+                        .iter()
+                        .position(|(value, _)| *value == current)
+                        .unwrap_or(0);
+                    let next = (position as isize + step as isize)
+                        .rem_euclid(HINT_OPTIONS.len() as isize)
+                        as usize;
+                    self.set_hints(HINT_OPTIONS[next].0);
+                }
+                let layout = ComboBox::from_id_salt("buttons-layout")
                     .width(92.0)
                     .selected_text(RichText::new(selected_label).size(10.5))
                     .show_ui(ui, |ui| {
@@ -1342,6 +1335,7 @@ impl StudioApp {
                             }
                         }
                     });
+                self.note_content(&layout.response);
                 ui.label(
                     RichText::new(i18n::label_for_key("ui.buttons.layout", "Layout"))
                         .size(10.5)
@@ -1401,7 +1395,9 @@ impl StudioApp {
                     );
                     ui.label(RichText::new("->").size(10.0).color(TEXT_DIM));
                     ui.label(RichText::new(&change.default).size(10.0).color(OK));
-                    if ui.small_button("Revert").clicked() {
+                    let revert_button = ui.small_button("Revert");
+                    self.note_content(&revert_button);
+                    if revert_button.clicked() {
                         revert = Some(index);
                     }
                 });
@@ -1482,9 +1478,12 @@ impl StudioApp {
             &tooltips,
             &marks,
         );
+        let plus_rect = rects.get(situations.len()).copied();
         self.buttons.tab_rects = situations.iter().cloned().zip(rects).collect();
+        // The trailing "+ Hold" tab is the last situation stop: Enter on it
+        // opens the Hold panel instead of selecting a situation.
         self.focus
-            .register(FocusRegion::Situations, situations.len());
+            .register(FocusRegion::Situations, situations.len() + 1);
         for (item, situation) in situations.iter().enumerate() {
             if self.focus.focused(FocusRegion::Situations, item)
                 && let Some((_, rect)) = self
@@ -1496,6 +1495,13 @@ impl StudioApp {
                 paint_focus_ring(ui, *rect);
                 break;
             }
+        }
+        if self
+            .focus
+            .focused(FocusRegion::Situations, situations.len())
+            && let Some(rect) = plus_rect
+        {
+            paint_focus_ring(ui, rect);
         }
         if let Some(index) = clicked {
             if index == labels.len() - 1 {
@@ -1515,7 +1521,7 @@ impl StudioApp {
                         .size(10.5)
                         .color(TEXT_MUTED),
                 );
-                ui.menu_button("Choose input", |ui| {
+                let choose = ui.menu_button("Choose input", |ui| {
                     if options.is_empty() {
                         ui.label(
                             RichText::new("Every input already holds a single-input Hold")
@@ -1537,7 +1543,10 @@ impl StudioApp {
                         }
                     }
                 });
-                if ui.small_button("Cancel").clicked() {
+                self.note_content(&choose.response);
+                let cancel = ui.small_button("Cancel");
+                self.note_content(&cancel);
+                if cancel.clicked() {
                     self.buttons.adding_hold = false;
                 }
             });
@@ -1554,7 +1563,27 @@ impl StudioApp {
             }
         }
         if let Situation::Hold(name) = &self.buttons.situation {
+            let name = name.clone();
             self.show_errors_for_prefix(ui, &format!("gamepad.navi.layers.{name}"));
+            // A Hold is otherwise removable only through Defaults revert;
+            // this button keeps create/remove keys-only reachable.
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(hold_label(
+                        self.template,
+                        &self.model["gamepad"]["navi"]["layers"][&name],
+                    ))
+                    .size(10.5)
+                    .color(TEXT_MUTED),
+                );
+                let delete = ui.small_button("Delete Hold");
+                self.note_content(&delete);
+                if delete.clicked() {
+                    remove_map_key(&mut self.model, "gamepad.navi.layers", &name);
+                    self.buttons.situation = Situation::Desktop;
+                    self.buttons.close_dock();
+                }
+            });
         } else if matches!(self.buttons.situation, Situation::Studio) {
             self.show_errors_for_prefix(ui, "gamepad.navi.studio");
         } else {
@@ -2047,8 +2076,10 @@ impl StudioApp {
                         .desired_width(180.0),
                 );
                 self.buttons.search_rect = Some(search.rect);
+                self.note_content(&search);
                 let nothing = ui.button(removal_label(situation));
                 record_pick_rect(ui.ctx(), "dock:nothing", nothing.rect);
+                self.note_content(&nothing);
                 if nothing.clicked() {
                     choice = Some(PickerChoice::Nothing);
                 }
@@ -2058,28 +2089,37 @@ impl StudioApp {
                 );
                 let default_button = ui.button(RichText::new(default_text).size(10.5));
                 record_pick_rect(ui.ctx(), "dock:default", default_button.rect);
+                self.note_content(&default_button);
                 if default_button.clicked() {
                     choice = Some(PickerChoice::Default);
                 }
-                if can_hold
-                    && ui
-                        .button("Use as Hold…")
-                        .on_hover_text("Creates a Hold with this button as its input")
-                        .clicked()
-                {
-                    make_hold = true;
+                let hold_seed = if can_hold {
+                    Some(
+                        ui.button("Use as Hold…")
+                            .on_hover_text("Creates a Hold with this button as its input"),
+                    )
+                } else {
+                    None
+                };
+                if let Some(hold_seed) = hold_seed {
+                    self.note_content(&hold_seed);
+                    if hold_seed.clicked() {
+                        make_hold = true;
+                    }
                 }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.small_button("Close").clicked() {
+                let close_button = ui.small_button("Close");
+                self.note_content(&close_button);
+                if close_button.clicked() {
                     close = true;
                 }
-                if !selects_sets
-                    && ui
-                        .small_button(format!("Reset {face} to defaults"))
-                        .clicked()
-                {
-                    reset = true;
+                if !selects_sets {
+                    let reset_button = ui.small_button(format!("Reset {face} to defaults"));
+                    self.note_content(&reset_button);
+                    if reset_button.clicked() {
+                        reset = true;
+                    }
                 }
             });
         });
@@ -2169,92 +2209,6 @@ impl StudioApp {
         }
     }
 
-    fn dock_combo(&mut self, ui: &mut Ui, kind: ComboKind) {
-        let other = codes(combo_value(&self.model["gamepad"], kind.other()));
-        let codes = combo_value(&self.model["gamepad"], kind)
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
-        let mut first = codes
-            .first()
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
-        let mut second = codes
-            .get(1)
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
-        let mut close = false;
-        let mut clear = false;
-        let mut apply = false;
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(kind.label()).size(12.0).strong());
-            ui.label(
-                RichText::new("Both buttons pressed together")
-                    .size(10.0)
-                    .color(TEXT_MUTED),
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.small_button("Close").clicked() {
-                    close = true;
-                }
-            });
-        });
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("First").size(10.5).color(TEXT_MUTED));
-            let current = first.clone();
-            let partner = second.clone();
-            if let Some(code) = combo_button_menu(ui, &current, |candidate| {
-                !partner.is_empty()
-                    && BTreeSet::from([candidate.to_string(), partner.clone()]) == other
-            }) {
-                first = code.to_string();
-            }
-        });
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Second").size(10.5).color(TEXT_MUTED));
-            let current = second.clone();
-            let partner = first.clone();
-            if let Some(code) = combo_button_menu(ui, &current, |candidate| {
-                !partner.is_empty()
-                    && BTreeSet::from([candidate.to_string(), partner.clone()]) == other
-            }) {
-                second = code.to_string();
-            }
-        });
-        let error = combo_draft_error(&first, &second, &other);
-        if let Some(error) = &error {
-            ui.label(RichText::new(error).size(10.0).color(WARN));
-        } else {
-            ui.add_space(14.0);
-        }
-        ui.horizontal(|ui| {
-            if ui
-                .add_enabled(error.is_none(), egui::Button::new("Apply"))
-                .clicked()
-            {
-                apply = true;
-            }
-            if ui.button("Cancel").clicked() {
-                close = true;
-            }
-            if ui.small_button("Clear").clicked() {
-                clear = true;
-            }
-        });
-        if clear {
-            set_json_path(&mut self.model, kind.path(), json!([]));
-            self.buttons.close_dock();
-        } else if apply {
-            set_json_path(&mut self.model, kind.path(), json!([first, second]));
-            self.buttons.close_dock();
-        } else if close {
-            self.buttons.close_dock();
-        }
-    }
-
     fn reset_code_to_defaults(&mut self, code: &str) {
         for situation in [Situation::Desktop, Situation::Popup] {
             let default = default_action(&situation, code);
@@ -2326,11 +2280,13 @@ impl StudioApp {
                 } else {
                     chip
                 };
+                self.note_content(&chip);
                 if chip.clicked() {
                     edit = Some(kind);
                 }
             }
             let add_button = ui.add_enabled(!full, egui::Button::new("+ Add"));
+            self.note_content(&add_button);
             if add_button.clicked() {
                 add = true;
             }
@@ -2346,7 +2302,10 @@ impl StudioApp {
                 .size(10.5)
                 .color(TEXT_MUTED),
             );
-            threshold_changed = numeric_slider(ui, &mut threshold, TRIGGER_THRESHOLD_SPEC);
+            let (slider_changed, slider) =
+                numeric_slider_tracked(ui, &mut threshold, TRIGGER_THRESHOLD_SPEC);
+            threshold_changed = slider_changed;
+            self.note_content(&slider);
         });
         if threshold_changed {
             set_json_path(

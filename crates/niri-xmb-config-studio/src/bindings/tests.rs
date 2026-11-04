@@ -1118,7 +1118,9 @@ fn dock_and_callouts_keep_their_rects_when_selection_changes() {
     assert_eq!(empty.dock, combo.dock);
     assert_eq!(empty.callouts, combo.callouts);
 
-    // Hold editor for a D-pad cell: still the same box and rows.
+    // Hold editor for a D-pad cell: the Hold header row (label + Delete
+    // Hold) shifts the page down, so the box and rows keep their size but
+    // not their position.
     harness.state_mut().buttons.situation = Situation::Hold("monitor".into());
     harness
         .state_mut()
@@ -1126,8 +1128,14 @@ fn dock_and_callouts_keep_their_rects_when_selection_changes() {
         .open_dock_code("BTN_DPAD_UP", Situation::Hold("monitor".into()));
     harness.step();
     let hold = page_rects(&harness.ctx);
-    assert_eq!(empty.dock, hold.dock);
-    assert_eq!(empty.callouts, hold.callouts);
+    assert_eq!(
+        empty.dock.map(|rect| rect.size()),
+        hold.dock.map(|rect| rect.size())
+    );
+    assert_eq!(empty.callouts.len(), hold.callouts.len());
+    for ((_, before), (_, after)) in empty.callouts.iter().zip(hold.callouts.iter()) {
+        assert_eq!(before.size(), after.size());
+    }
 }
 
 #[test]

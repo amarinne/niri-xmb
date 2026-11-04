@@ -6,10 +6,13 @@ use super::*;
 
 impl StudioApp {
     /// Select a situation tab by index, from a pointer click or Enter on a
-    /// focused tab. Out-of-range indices are ignored.
+    /// focused tab. The trailing "+ Hold" tab opens the Hold panel instead
+    /// of selecting a situation. Out-of-range indices are ignored.
     pub(crate) fn activate_situation_tab(&mut self, index: usize) {
         let situations = visible_situations(&self.model, self.buttons.show_all_sets);
-        if let Some(situation) = situations.get(index) {
+        if index == situations.len() {
+            self.buttons.adding_hold = true;
+        } else if let Some(situation) = situations.get(index) {
             self.buttons.situation = situation.clone();
             self.buttons.adding_hold = false;
         }
