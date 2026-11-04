@@ -207,7 +207,7 @@ mod tests {
     use crate::config::{Config, GamepadPreset};
 
     #[test]
-    fn popup_defaults_preserve_keys_shoulders_and_identity() {
+    fn popup_defaults_preserve_keys_and_shoulders() {
         let table = default_popup_bindings();
         assert!(validate_popup(&table).is_empty());
         for (name, key) in [
@@ -222,6 +222,16 @@ mod tests {
         ] {
             assert_eq!(popup_verb_for_keysym(&table, key), PopupVerb::parse(name));
         }
+        for hints in [GamepadHints::Xbox, GamepadHints::Playstation] {
+            let map = popup_button_map(&table, hints).unwrap();
+            assert_eq!(map[&KeyCode::BTN_TL.0], PopupVerb::Previous);
+            assert_eq!(map[&KeyCode::BTN_TR.0], PopupVerb::Next);
+        }
+    }
+
+    #[test]
+    fn popup_defaults_pin_xbox_and_playstation_confirm_close_layouts() {
+        let table = default_popup_bindings();
         for (hints, confirm, close) in [
             (GamepadHints::Xbox, KeyCode::BTN_SOUTH, KeyCode::BTN_EAST),
             (
@@ -233,8 +243,9 @@ mod tests {
             let map = popup_button_map(&table, hints).unwrap();
             assert_eq!(map[&confirm.0], PopupVerb::Confirm);
             assert_eq!(map[&close.0], PopupVerb::Close);
-            assert_eq!(map[&KeyCode::BTN_TL.0], PopupVerb::Previous);
-            assert_eq!(map[&KeyCode::BTN_TR.0], PopupVerb::Next);
+            assert_eq!(map[&KeyCode::BTN_NORTH.0], PopupVerb::Confirm);
+            assert_eq!(map[&KeyCode::BTN_SELECT.0], PopupVerb::Close);
+            assert!(!map.contains_key(&KeyCode::BTN_WEST.0));
         }
     }
 
