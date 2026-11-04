@@ -90,7 +90,7 @@ mod tests {
         let config = journey_config("device");
         let mut harness = require_harness([1440.0, 920.0], config);
         open_controller_tab(&mut harness, ControllerTab::Device);
-        assert_eq!(harness.state().content_focus.len(), 6);
+        assert_eq!(harness.state().content_focus.len(), 15);
 
         harness.key_press(egui::Key::Tab);
         harness.step();
@@ -306,7 +306,7 @@ mod tests {
     #[test]
     fn buttons_situation_tabs_keys_only() {
         let mut harness = open_bindings();
-        assert_eq!(harness.state().content_focus.len(), 9);
+        assert_eq!(harness.state().content_focus.len(), 18);
 
         engine_goto(&mut harness, FocusRegion::Situations, 1, 12);
         harness.key_press(egui::Key::Enter);
@@ -331,7 +331,7 @@ mod tests {
         harness.key_press(egui::Key::Enter);
         harness.step();
         assert!(harness.state().buttons.adding_hold);
-        assert_eq!(harness.state().content_focus.len(), 11);
+        assert_eq!(harness.state().content_focus.len(), 20);
 
         engine_goto(&mut harness, FocusRegion::Content, 10, 20);
         harness.key_press(egui::Key::Enter);
@@ -343,7 +343,7 @@ mod tests {
             !harness.state().buttons.adding_hold,
             "Space on Cancel closes the Hold panel"
         );
-        assert_eq!(harness.state().content_focus.len(), 9);
+        assert_eq!(harness.state().content_focus.len(), 18);
 
         engine_goto(&mut harness, FocusRegion::Situations, 8, 12);
         harness.key_press(egui::Key::Enter);
@@ -376,7 +376,7 @@ mod tests {
         );
         // Dock header joins Content: search, Nothing, Default, Use as
         // Hold…, Close, Reset.
-        assert_eq!(harness.state().content_focus.len(), 15);
+        assert_eq!(harness.state().content_focus.len(), 24);
 
         engine_goto(&mut harness, FocusRegion::Content, 12, 20);
         harness.key_press(egui::Key::Enter);
@@ -409,7 +409,7 @@ mod tests {
             "Esc backs out of the dock"
         );
         // Header stops plus the Hold row's Delete Hold.
-        assert_eq!(harness.state().content_focus.len(), 10);
+        assert_eq!(harness.state().content_focus.len(), 19);
 
         engine_goto(&mut harness, FocusRegion::Content, 9, 20);
         harness.key_press(egui::Key::Enter);
@@ -447,7 +447,7 @@ mod tests {
             "Space on the Open chip opens the combo dock"
         );
         // Combo dock: Close, First, Second, Apply, Cancel, Clear.
-        assert_eq!(harness.state().content_focus.len(), 15);
+        assert_eq!(harness.state().content_focus.len(), 24);
 
         tab_until_native_stop(&mut harness, 10);
         harness.step();
@@ -683,6 +683,108 @@ mod tests {
         type_text(harness, text);
     }
 
+    /// Chrome stop `index` trails the page: path, load, undo, redo,
+    /// changes, manual, hot, save, restart. `trailing` is 9 in Manual
+    /// mode, 8 in Hot save where the save button hides.
+    fn chrome_stop(harness: &Harness<StudioApp>, trailing: usize, index: usize) -> usize {
+        harness.state().content_focus.len() - trailing + index
+    }
+
+    /// Leave editing; safe in Browse too (the void re-enters below).
+    fn leave_editing(harness: &mut Harness<StudioApp>) {
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+    }
+
+    /// Operate a chrome button keys-only from any state: arrows to the
+    /// stop, Enter hands native focus over, Space activates.
+    fn press_chrome(harness: &mut Harness<StudioApp>, trailing: usize, index: usize) {
+        leave_editing(harness);
+        let stop = chrome_stop(harness, trailing, index);
+        engine_goto(harness, FocusRegion::Content, stop, 80);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        assert_native_stop(harness, stop);
+        harness.key_press(egui::Key::Space);
+        harness.step();
+    }
+
+    /// Retype a long text stop (the command-bar path): clear past any
+    /// path length, re-enter when emptying drops native focus, then type.
+    fn retype_long_stop(harness: &mut Harness<StudioApp>, stop: usize, text: &str) {
+        for _ in 0..120 {
+            harness.key_press(egui::Key::Backspace);
+            harness.step();
+        }
+        let expected = harness.state().content_focus.get(stop).map(|(id, _)| *id);
+        let focused = harness.ctx.memory(|memory| memory.focused());
+        if focused.is_none() || focused != expected {
+            engine_goto(harness, FocusRegion::Content, stop, 80);
+            harness.key_press(egui::Key::Enter);
+            harness.step();
+            assert_native_stop(harness, stop);
+        }
+        type_text(harness, text);
+    }
+
+    /// Step until `done` or `max` frames pass; save and restart finish
+    /// on worker threads, so the journey polls instead of sleeping.
+    fn poll_frames(
+        harness: &mut Harness<StudioApp>,
+        max: usize,
+        done: impl Fn(&Harness<StudioApp>) -> bool,
+    ) {
+        for _ in 0..max {
+            if done(harness) {
+                return;
+            }
+            harness.step();
+        }
+        assert!(done(harness), "background work settled within {max} frames");
+    }
+
+    /// Daemon status through the worktree binary, best effort: journeys
+    /// compare before/after text to prove a failed restart touched
+    /// nothing, without requiring a live daemon. `last_scan_ms` ticks
+    /// every rescan, so it is stripped before comparing.
+    fn daemon_status_text() -> String {
+        let raw = std::process::Command::new(daemon_binary())
+            .arg("status")
+            .output()
+            .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+            .unwrap_or_default();
+        if let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&raw) {
+            if let Some(discovery) = value.pointer_mut("/gamepad/discovery") {
+                discovery
+                    .as_object_mut()
+                    .map(|map| map.remove("last_scan_ms"));
+            }
+            return serde_json::to_string(&value).unwrap_or(raw);
+        }
+        raw
+    }
+
+    /// Dismiss the global error banner keys-only. The banner trails the
+    /// Content region, so it always holds the last stop while showing.
+    fn dismiss_error_banner(harness: &mut Harness<StudioApp>) {
+        leave_editing(harness);
+        assert!(
+            !harness.state().error.is_empty(),
+            "a banner is showing to dismiss"
+        );
+        let before = harness.state().content_focus.len();
+        engine_goto(harness, FocusRegion::Content, before - 1, 80);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        harness.key_press(egui::Key::Space);
+        harness.step();
+        assert!(
+            harness.state().error.is_empty(),
+            "Space on Dismiss clears the banner"
+        );
+        assert_eq!(harness.state().content_focus.len(), before - 1);
+    }
+
     /// Run a source cycle and confirm the conflict prompt when one rises.
     /// Banner actions join Content right after Sync; the first action
     /// always applies the source (Replace rewrites, Remove clears cross).
@@ -721,7 +823,7 @@ mod tests {
     #[test]
     fn analog_consumers_keys_only() {
         let mut harness = open_analog();
-        assert_eq!(harness.state().content_focus.len(), 30);
+        assert_eq!(harness.state().content_focus.len(), 39);
 
         engine_goto(&mut harness, FocusRegion::Content, 3, 40);
         harness.key_press(egui::Key::Enter);
@@ -734,14 +836,14 @@ mod tests {
             serde_json::json!(false)
         );
         // Source, Speed, Max step, inverts and Reset leave with the card.
-        assert_eq!(harness.state().content_focus.len(), 24);
+        assert_eq!(harness.state().content_focus.len(), 33);
         harness.key_press(egui::Key::Space);
         harness.step();
         assert_eq!(
             journey_value(&harness, "gamepad.navi.pointer.enabled"),
             serde_json::json!(true)
         );
-        assert_eq!(harness.state().content_focus.len(), 30);
+        assert_eq!(harness.state().content_focus.len(), 39);
 
         // Leave editing so the engine owns Tab again.
         harness.key_press(egui::Key::Escape);
@@ -811,7 +913,7 @@ mod tests {
         harness.step();
         // Unsynced: 4 response rows left, a 3-stop shared frame plus two
         // 11-stop consumer frames right; Sync moves to stop 4.
-        assert_eq!(harness.state().content_focus.len(), 43);
+        assert_eq!(harness.state().content_focus.len(), 52);
 
         // Leave editing so the engine owns Tab again.
         harness.key_press(egui::Key::Escape);
@@ -834,12 +936,15 @@ mod tests {
         // Leave editing so the engine owns Tab again.
         harness.key_press(egui::Key::Escape);
         harness.step();
+        // Clearing the box raised a banner; dismiss it keys-only so the
+        // Sync toggle below sees the valid-state stop count.
+        dismiss_error_banner(&mut harness);
         engine_goto(&mut harness, FocusRegion::Content, 4, 40);
         harness.key_press(egui::Key::Enter);
         harness.step();
         harness.key_press(egui::Key::Space);
         harness.step();
-        assert_eq!(harness.state().content_focus.len(), 30);
+        assert_eq!(harness.state().content_focus.len(), 39);
         assert_eq!(
             journey_value(&harness, "gamepad.navi.pointer.scroll_deadzone"),
             serde_json::json!(0.1),
@@ -915,6 +1020,13 @@ mod tests {
             serde_json::json!(5.0)
         );
 
+        // Leave editing so the engine owns Tab again.
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+        // Clearing the box raised a banner; dismiss it keys-only so the
+        // curve cycle below sees the valid-state stop count.
+        dismiss_error_banner(&mut harness);
+
         // Custom -> Linear resets the curve; Linear -> Soft start writes
         // two shape points and hides the curve row.
         // Leave editing so the engine owns Tab again.
@@ -938,7 +1050,7 @@ mod tests {
                 .map(Vec::len),
             Some(2)
         );
-        assert_eq!(harness.state().content_focus.len(), 29);
+        assert_eq!(harness.state().content_focus.len(), 38);
 
         // Leave editing so the engine owns Tab again.
         harness.key_press(egui::Key::Escape);
@@ -976,7 +1088,7 @@ mod tests {
         );
         // Inspector Delete/Pull/Shape join before the deadzone; the curve
         // row hides while points exist.
-        assert_eq!(harness.state().content_focus.len(), 32);
+        assert_eq!(harness.state().content_focus.len(), 41);
 
         let before = journey_value(&harness, "gamepad.navi.pointer.trigger_points");
         // Leave editing so the engine owns Tab again.
@@ -1009,7 +1121,7 @@ mod tests {
             Some(0),
             "Delete point removes the selected point"
         );
-        assert_eq!(harness.state().content_focus.len(), 30);
+        assert_eq!(harness.state().content_focus.len(), 39);
 
         // Leave editing so the engine owns Tab again.
         harness.key_press(egui::Key::Escape);
@@ -1158,7 +1270,7 @@ mod tests {
     #[test]
     fn keyboard_toolbar_keys_only() {
         let mut harness = open_keyboard();
-        assert_eq!(harness.state().content_focus.len(), 106);
+        assert_eq!(harness.state().content_focus.len(), 115);
 
         engine_goto(&mut harness, FocusRegion::Content, 0, 120);
         harness.key_press(egui::Key::Enter);
@@ -1170,7 +1282,7 @@ mod tests {
             "zzz-no-such-bind-zzz".to_string()
         );
         harness.step();
-        assert_eq!(harness.state().content_focus.len(), 107);
+        assert_eq!(harness.state().content_focus.len(), 116);
         harness.key_press(egui::Key::Escape);
         harness.step();
 
@@ -1182,7 +1294,7 @@ mod tests {
         harness.step();
         assert_eq!(harness.state().keymap_search, String::new());
         harness.step();
-        assert_eq!(harness.state().content_focus.len(), 106);
+        assert_eq!(harness.state().content_focus.len(), 115);
         harness.key_press(egui::Key::Escape);
         harness.step();
 
@@ -1192,7 +1304,7 @@ mod tests {
         harness.key_press(egui::Key::Space);
         harness.step();
         harness.step();
-        assert_eq!(harness.state().content_focus.len(), 106);
+        assert_eq!(harness.state().content_focus.len(), 115);
     }
 
     /// D7 Keyboard board, keys only: Space on the escape cap selects it
@@ -1201,7 +1313,7 @@ mod tests {
     #[test]
     fn keyboard_board_keys_only() {
         let mut harness = open_keyboard();
-        assert_eq!(harness.state().content_focus.len(), 106);
+        assert_eq!(harness.state().content_focus.len(), 115);
 
         engine_goto(&mut harness, FocusRegion::Content, 2, 120);
         harness.key_press(egui::Key::Enter);
@@ -1211,7 +1323,7 @@ mod tests {
         harness.step();
         assert_eq!(harness.state().keymap_selected, Some("escape".to_string()));
         harness.step();
-        assert_eq!(harness.state().content_focus.len(), 107);
+        assert_eq!(harness.state().content_focus.len(), 116);
         harness.key_press(egui::Key::Escape);
         harness.step();
 
@@ -1223,7 +1335,7 @@ mod tests {
         harness.step();
         assert_eq!(harness.state().keymap_selected, None);
         harness.step();
-        assert_eq!(harness.state().content_focus.len(), 106);
+        assert_eq!(harness.state().content_focus.len(), 115);
         harness.key_press(egui::Key::Escape);
         harness.step();
 
@@ -1261,7 +1373,7 @@ mod tests {
     #[test]
     fn popup_panel_keys_only() {
         let mut harness = open_popup(PopupTab::PanelPlacements);
-        assert_eq!(harness.state().content_focus.len(), 51);
+        assert_eq!(harness.state().content_focus.len(), 60);
 
         // Urgent simulation toggles twice from the preview card button.
         engine_goto(&mut harness, FocusRegion::Content, 0, 60);
@@ -1284,7 +1396,7 @@ mod tests {
         harness.key_press(egui::Key::Space);
         harness.step();
         assert_eq!(harness.state().popup_tab, PopupTab::BehaviorPeekAnimation);
-        assert_eq!(harness.state().content_focus.len(), 32);
+        assert_eq!(harness.state().content_focus.len(), 41);
         harness.key_press(egui::Key::Escape);
         harness.step();
         engine_goto(&mut harness, FocusRegion::Content, 1, 60);
@@ -1293,7 +1405,7 @@ mod tests {
         harness.key_press(egui::Key::Space);
         harness.step();
         assert_eq!(harness.state().popup_tab, PopupTab::PanelPlacements);
-        assert_eq!(harness.state().content_focus.len(), 51);
+        assert_eq!(harness.state().content_focus.len(), 60);
         harness.key_press(egui::Key::Escape);
         harness.step();
 
@@ -1389,7 +1501,7 @@ mod tests {
                 .map_or(0, Vec::len),
             3
         );
-        assert_eq!(harness.state().content_focus.len(), 61);
+        assert_eq!(harness.state().content_focus.len(), 70);
         harness.key_press(egui::Key::Escape);
         harness.step();
         engine_goto(&mut harness, FocusRegion::Content, 50, 60);
@@ -1404,7 +1516,7 @@ mod tests {
                 .map_or(0, Vec::len),
             2
         );
-        assert_eq!(harness.state().content_focus.len(), 51);
+        assert_eq!(harness.state().content_focus.len(), 60);
     }
 
     /// D7 Popup behavior, keys only: navigation pick, grab/deadline
@@ -1412,7 +1524,7 @@ mod tests {
     #[test]
     fn popup_behavior_keys_only() {
         let mut harness = open_popup(PopupTab::BehaviorPeekAnimation);
-        assert_eq!(harness.state().content_focus.len(), 32);
+        assert_eq!(harness.state().content_focus.len(), 41);
 
         engine_goto(&mut harness, FocusRegion::Content, 5, 60);
         harness.key_press(egui::Key::Enter);
@@ -1484,7 +1596,7 @@ mod tests {
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/journey/themes");
         std::fs::remove_dir_all(&journey_dir).ok();
         let mut harness = open_popup(PopupTab::Theme);
-        assert_eq!(harness.state().content_focus.len(), 58);
+        assert_eq!(harness.state().content_focus.len(), 67);
 
         // Fill mode radial -> flat hides the end color; -> linear shows
         // the end color and the angle row.
@@ -1500,7 +1612,7 @@ mod tests {
             serde_json::json!("flat")
         );
         harness.step();
-        assert_eq!(harness.state().content_focus.len(), 56);
+        assert_eq!(harness.state().content_focus.len(), 65);
         harness.key_press(egui::Key::ArrowDown);
         harness.step();
         assert_eq!(
@@ -1508,7 +1620,7 @@ mod tests {
             serde_json::json!("linear")
         );
         harness.step();
-        assert_eq!(harness.state().content_focus.len(), 59);
+        assert_eq!(harness.state().content_focus.len(), 68);
         harness.key_press(egui::Key::Escape);
         harness.step();
 
@@ -1542,7 +1654,7 @@ mod tests {
             serde_json::json!("none")
         );
         harness.step();
-        assert_eq!(harness.state().content_focus.len(), 58);
+        assert_eq!(harness.state().content_focus.len(), 67);
         harness.key_press(egui::Key::Escape);
         harness.step();
 
@@ -1586,7 +1698,7 @@ mod tests {
     #[test]
     fn popup_bars_keys_only() {
         let mut harness = open_popup(PopupTab::Bars);
-        assert_eq!(harness.state().content_focus.len(), 7);
+        assert_eq!(harness.state().content_focus.len(), 16);
 
         let enabled_before = journey_value(&harness, "bars_enabled");
         engine_goto(&mut harness, FocusRegion::Content, 5, 40);
@@ -1611,7 +1723,7 @@ mod tests {
             harness.state().model["bars"].as_array().map_or(0, Vec::len),
             1
         );
-        assert_eq!(harness.state().content_focus.len(), 24);
+        assert_eq!(harness.state().content_focus.len(), 33);
         harness.key_press(egui::Key::Escape);
         harness.step();
 
@@ -1656,7 +1768,7 @@ mod tests {
             harness.state().model["bars"].as_array().map_or(0, Vec::len),
             0
         );
-        assert_eq!(harness.state().content_focus.len(), 7);
+        assert_eq!(harness.state().content_focus.len(), 16);
     }
 
     /// D7 FlyDigi status, keys only: the engine reaches every status stop,
@@ -1664,7 +1776,7 @@ mod tests {
     #[test]
     fn flydigi_status_keys_only() {
         let mut harness = open_flydigi(FixtureState::Idle);
-        assert_eq!(harness.state().content_focus.len(), 267);
+        assert_eq!(harness.state().content_focus.len(), 276);
 
         engine_goto(&mut harness, FocusRegion::Content, 0, 300);
         harness.key_press(egui::Key::Enter);
@@ -1713,7 +1825,7 @@ mod tests {
         // The key edit adds Discard, the header Revert all, the row Revert;
         // the cycle's popup close repaints, so the same step already shows
         // all 270 and the combo sits at 16 with native focus still on it.
-        assert_eq!(harness.state().content_focus.len(), 270);
+        assert_eq!(harness.state().content_focus.len(), 279);
         assert_native_stop(&harness, 16);
         harness.key_press(egui::Key::Escape);
         harness.step();
@@ -1730,7 +1842,7 @@ mod tests {
             harness.state().flydigi.config.as_ref().unwrap().keys[18].turbo,
             0
         );
-        assert_eq!(harness.state().content_focus.len(), 268);
+        assert_eq!(harness.state().content_focus.len(), 277);
         harness.key_press(egui::Key::Escape);
         harness.step();
 
@@ -1745,7 +1857,7 @@ mod tests {
             "ff14X"
         );
         harness.step();
-        assert_eq!(harness.state().content_focus.len(), 268);
+        assert_eq!(harness.state().content_focus.len(), 277);
     }
 
     /// D7 FlyDigi macros, keys only: Add macro seeds one editable step,
@@ -1769,7 +1881,7 @@ mod tests {
         // delay, key, press, release) plus Add step, plus Discard on the
         // dirty page: 10 new stops, one frame after the push.
         harness.step();
-        assert_eq!(harness.state().content_focus.len(), 277);
+        assert_eq!(harness.state().content_focus.len(), 286);
         harness.key_press(egui::Key::Escape);
         harness.step();
 
@@ -1819,7 +1931,7 @@ mod tests {
             0
         );
         harness.step();
-        assert_eq!(harness.state().content_focus.len(), 272);
+        assert_eq!(harness.state().content_focus.len(), 281);
         harness.key_press(egui::Key::Escape);
         harness.step();
         engine_goto(&mut harness, FocusRegion::Content, 103, 300);
@@ -1839,7 +1951,7 @@ mod tests {
             0
         );
         harness.step();
-        assert_eq!(harness.state().content_focus.len(), 267);
+        assert_eq!(harness.state().content_focus.len(), 276);
     }
 
     /// D7 FlyDigi validation, keys only: an over-long name blocks Save
@@ -1862,7 +1974,7 @@ mod tests {
             "11 UTF-16 units exceed the 10-unit controller limit"
         );
         harness.step();
-        assert_eq!(harness.state().content_focus.len(), 268);
+        assert_eq!(harness.state().content_focus.len(), 277);
         harness.key_press(egui::Key::Escape);
         harness.step();
 
@@ -1875,7 +1987,7 @@ mod tests {
         harness.step();
         assert_eq!(
             harness.state().content_focus.len(),
-            268,
+            277,
             "invalid edits never open the write confirm"
         );
         harness.key_press(egui::Key::Escape);
@@ -1901,7 +2013,7 @@ mod tests {
         harness.key_press(egui::Key::Space);
         harness.step();
         harness.step();
-        assert_eq!(harness.state().content_focus.len(), 270);
+        assert_eq!(harness.state().content_focus.len(), 279);
         harness.key_press(egui::Key::Escape);
         harness.step();
         // Dirty Discard sits at 3, slots at 4-7, Confirm 8, Cancel 9.
@@ -1912,7 +2024,7 @@ mod tests {
         harness.key_press(egui::Key::Space);
         harness.step();
         harness.step();
-        assert_eq!(harness.state().content_focus.len(), 268);
+        assert_eq!(harness.state().content_focus.len(), 277);
     }
 
     /// D7 FlyDigi disconnected, keys only: Retry, Refresh, Read slot, a
@@ -1921,7 +2033,7 @@ mod tests {
     #[test]
     fn flydigi_disconnected_keys_only() {
         let mut harness = open_flydigi(FixtureState::Disconnected);
-        assert_eq!(harness.state().content_focus.len(), 8);
+        assert_eq!(harness.state().content_focus.len(), 17);
 
         engine_goto(&mut harness, FocusRegion::Content, 0, 30);
         harness.key_press(egui::Key::Enter);
@@ -1934,5 +2046,315 @@ mod tests {
         harness.key_press(egui::Key::Enter);
         harness.step();
         assert_native_stop(&harness, 7);
+    }
+
+    /// D7 command bar, keys only: Load swaps the config, a missing path
+    /// shows the banner with a Null model, and Load recovers back.
+    #[test]
+    fn chrome_command_bar_keys_only() {
+        let config = journey_config("chrome_bar");
+        let mut harness = require_harness([1440.0, 920.0], config);
+        open_controller_tab(&mut harness, ControllerTab::Analog);
+        assert_eq!(harness.state().content_focus.len(), 39);
+        let good_path = harness.state().config_path.clone();
+
+        let path = chrome_stop(&harness, 9, 0);
+        engine_goto(&mut harness, FocusRegion::Content, path, 80);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        assert_native_stop(&harness, path);
+        retype_long_stop(&mut harness, path, "/nonexistent-dir-xyz/chrome.toml");
+        press_chrome(&mut harness, 9, 1);
+        assert_eq!(harness.state().model, serde_json::Value::Null);
+        assert!(
+            harness.state().error.contains("No such"),
+            "missing file explains itself: {}",
+            harness.state().error
+        );
+        dismiss_error_banner(&mut harness);
+
+        let path = chrome_stop(&harness, 9, 0);
+        engine_goto(&mut harness, FocusRegion::Content, path, 80);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        assert_native_stop(&harness, path);
+        retype_long_stop(&mut harness, path, &good_path);
+        press_chrome(&mut harness, 9, 1);
+        assert!(harness.state().model != serde_json::Value::Null);
+        assert!(harness.state().error.is_empty());
+        assert_eq!(
+            journey_value(&harness, "gamepad.navi.pointer.enabled"),
+            serde_json::json!(true)
+        );
+    }
+
+    /// D7 history, keys only: an edit pushes undo; undo restores the
+    /// value and redo re-applies it.
+    #[test]
+    fn chrome_history_keys_only() {
+        let mut harness = open_analog();
+        assert_eq!(harness.state().content_focus.len(), 39);
+
+        engine_goto(&mut harness, FocusRegion::Content, 3, 40);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        harness.key_press(egui::Key::Space);
+        harness.step();
+        assert_eq!(
+            journey_value(&harness, "gamepad.navi.pointer.enabled"),
+            serde_json::json!(false)
+        );
+        assert_eq!(harness.state().content_focus.len(), 33);
+        let depth = harness.state().history_undo.len();
+
+        press_chrome(&mut harness, 9, 2);
+        assert_eq!(
+            journey_value(&harness, "gamepad.navi.pointer.enabled"),
+            serde_json::json!(true)
+        );
+        assert_eq!(harness.state().content_focus.len(), 39);
+        assert_eq!(harness.state().history_undo.len(), depth - 1);
+        assert_eq!(harness.state().history_redo.len(), 1);
+
+        press_chrome(&mut harness, 9, 3);
+        assert_eq!(
+            journey_value(&harness, "gamepad.navi.pointer.enabled"),
+            serde_json::json!(false)
+        );
+        assert_eq!(harness.state().content_focus.len(), 33);
+    }
+
+    /// D7 Changes popover, keys only: the toggle opens it, Close shuts
+    /// it, and the migration Revert drops the migration. The Open
+    /// actions are presence-only: clicking one would launch an editor.
+    /// The owner-gamepad fixture migrates on load, so the Revert stop
+    /// is always present here.
+    #[test]
+    fn chrome_changes_popover_keys_only() {
+        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../niri-xmb/tests/fixtures/owner-gamepad.toml");
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/journey");
+        std::fs::create_dir_all(&dir).expect("journey config dir");
+        let config = dir.join("chrome_popover.toml");
+        std::fs::copy(&fixture, &config).expect("copy migration fixture");
+        let mut harness = require_harness([1440.0, 920.0], config);
+        open_controller_tab(&mut harness, ControllerTab::Analog);
+        assert!(
+            !harness.state().migration_notes.is_empty(),
+            "the fixture migrates on load"
+        );
+
+        // The migration itself dirties the model, so the popover has rows.
+        let page = harness.state().content_focus.len() - 9;
+        press_chrome(&mut harness, 9, 4);
+        assert!(harness.state().show_changes);
+        assert_eq!(
+            harness.state().content_focus.len(),
+            page + 9 + 5,
+            "Close, the migration Revert, and three Open actions"
+        );
+
+        leave_editing(&mut harness);
+        engine_goto(&mut harness, FocusRegion::Content, page + 2, 80);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        harness.key_press(egui::Key::Space);
+        harness.step();
+        assert!(!harness.state().show_changes);
+        assert_eq!(harness.state().content_focus.len(), page + 9);
+
+        press_chrome(&mut harness, 9, 4);
+        assert!(harness.state().show_changes);
+        leave_editing(&mut harness);
+        engine_goto(&mut harness, FocusRegion::Content, page + 3, 80);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        harness.key_press(egui::Key::Space);
+        harness.step();
+        assert!(harness.state().migration_notes.is_empty());
+        assert_eq!(
+            harness.state().model["gamepad"],
+            harness.state().loaded["gamepad"]
+        );
+        leave_editing(&mut harness);
+        engine_goto(&mut harness, FocusRegion::Content, page + 2, 80);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        harness.key_press(egui::Key::Space);
+        harness.step();
+        assert!(!harness.state().show_changes);
+    }
+
+    /// D7 save mode, keys only: Hot save hides the save button, Manual
+    /// brings it back. The example loads clean, so enabling Hot cannot
+    /// fire a real save-and-restart.
+    #[test]
+    fn chrome_mode_switch_keys_only() {
+        let mut harness = open_analog();
+        let base = harness.state().content_focus.len();
+        assert_eq!(harness.state().model, harness.state().loaded);
+        assert!(!harness.state().save_in_flight);
+
+        press_chrome(&mut harness, 9, 6);
+        assert!(harness.state().hot_save);
+        assert!(
+            !harness.state().save_in_flight,
+            "an empty patch never starts the save worker"
+        );
+        assert!(harness.state().error.is_empty());
+        assert_eq!(harness.state().content_focus.len(), base - 1);
+
+        press_chrome(&mut harness, 8, 5);
+        assert!(!harness.state().hot_save);
+        assert_eq!(harness.state().content_focus.len(), base);
+    }
+
+    /// D7 Save blocked, keys only: an invalid edit disables Save. The
+    /// disabled stop refuses native focus, and Space starts no worker
+    /// and writes nothing.
+    #[test]
+    fn chrome_save_blocked_keys_only() {
+        let config = journey_config("chrome_blocked");
+        let mut harness = require_harness([1440.0, 920.0], config.clone());
+        open_controller_tab(&mut harness, ControllerTab::Analog);
+        let text_before = std::fs::read_to_string(&config).expect("journey config");
+
+        engine_goto(&mut harness, FocusRegion::Content, 6, 40);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        assert_native_stop(&harness, 6);
+        retype_numeric_stop(&mut harness, 6, "abc");
+        assert!(harness.state().dirty());
+        assert!(!harness.state().field_errors.is_empty());
+        if !harness.state().error.is_empty() {
+            dismiss_error_banner(&mut harness);
+        }
+
+        leave_editing(&mut harness);
+        let save = chrome_stop(&harness, 9, 7);
+        engine_goto(&mut harness, FocusRegion::Content, save, 80);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        assert!(
+            harness.ctx.memory(|memory| memory.focused()).is_none(),
+            "a disabled Save refuses native focus"
+        );
+        harness.key_press(egui::Key::Space);
+        harness.step();
+        assert!(!harness.state().save_in_flight);
+        for _ in 0..10 {
+            harness.step();
+        }
+        assert!(!harness.state().save_in_flight);
+        assert_eq!(
+            std::fs::read_to_string(&config).expect("journey config"),
+            text_before
+        );
+    }
+
+    /// D7 save conflict, keys only: an external edit fails the save
+    /// with the conflict message, keeps the file, and never restarts.
+    #[test]
+    fn chrome_save_conflict_keys_only() {
+        let config = journey_config("chrome_conflict");
+        let mut harness = require_harness([1440.0, 920.0], config.clone());
+        open_controller_tab(&mut harness, ControllerTab::Analog);
+        let text_before = std::fs::read_to_string(&config).expect("journey config");
+
+        engine_goto(&mut harness, FocusRegion::Content, 3, 40);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        harness.key_press(egui::Key::Space);
+        harness.step();
+        std::fs::write(&config, format!("{text_before}\n# journey external edit\n"))
+            .expect("external edit");
+
+        press_chrome(&mut harness, 9, 7);
+        poll_frames(&mut harness, 400, |harness| !harness.state().save_in_flight);
+        assert!(
+            harness.state().error.contains("changed on disk"),
+            "conflict explains itself: {}",
+            harness.state().error
+        );
+        assert!(
+            std::fs::read_to_string(&config)
+                .expect("journey config")
+                .ends_with("# journey external edit\n")
+        );
+        assert!(harness.state().is_dirty);
+        assert!(!harness.state().restart_in_flight);
+    }
+
+    /// D7 Restart guarded, keys only: an invalid file fails validation
+    /// before the daemon is touched, and the live status is unchanged.
+    #[test]
+    fn chrome_restart_invalid_keys_only() {
+        let config = journey_config("chrome_restart");
+        let mut harness = require_harness([1440.0, 920.0], config.clone());
+        open_controller_tab(&mut harness, ControllerTab::Analog);
+        let status_before = daemon_status_text();
+        std::fs::write(&config, "[[[ broken toml \n").expect("break the config");
+
+        press_chrome(&mut harness, 9, 8);
+        poll_frames(&mut harness, 400, |harness| {
+            !harness.state().restart_in_flight
+        });
+        assert!(
+            harness.state().error.contains("validation"),
+            "restart fails before stopping anything: {}",
+            harness.state().error
+        );
+        assert_eq!(daemon_status_text(), status_before);
+    }
+
+    /// D7 narrow action bar, keys only: under 700 px the same 9 chrome
+    /// stops trail the page and the Changes toggle still works. Narrow
+    /// builds the footer before the popover, so Close trails it.
+    #[test]
+    fn chrome_narrow_action_bar_keys_only() {
+        let config = journey_config("chrome_narrow");
+        let mut harness = require_harness([640.0, 920.0], config);
+        open_controller_tab(&mut harness, ControllerTab::Analog);
+        assert_eq!(harness.state().content_focus.len(), 39);
+        let page = 39 - 9;
+
+        press_chrome(&mut harness, 9, 4);
+        assert!(harness.state().show_changes);
+        leave_editing(&mut harness);
+        engine_goto(&mut harness, FocusRegion::Content, page + 9, 80);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        harness.key_press(egui::Key::Space);
+        harness.step();
+        assert!(!harness.state().show_changes);
+    }
+
+    /// D7 first run, keys only: a missing config opens with the banner
+    /// and a Null model instead of crashing, and Load recovers fully.
+    #[test]
+    fn chrome_first_run_keys_only() {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/journey");
+        std::fs::create_dir_all(&dir).expect("journey config dir");
+        let missing = dir.join("chrome_missing.toml");
+        let _ = std::fs::remove_file(&missing);
+        let mut harness = require_harness([1440.0, 920.0], missing);
+        assert_eq!(harness.state().model, serde_json::Value::Null);
+        assert!(!harness.state().error.is_empty());
+        dismiss_error_banner(&mut harness);
+
+        let good = journey_config("chrome_first_run").display().to_string();
+        let path = chrome_stop(&harness, 9, 0);
+        engine_goto(&mut harness, FocusRegion::Content, path, 80);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        assert_native_stop(&harness, path);
+        retype_long_stop(&mut harness, path, &good);
+        press_chrome(&mut harness, 9, 1);
+        assert!(harness.state().model != serde_json::Value::Null);
+        assert!(harness.state().error.is_empty());
+        assert_eq!(
+            journey_value(&harness, "gamepad.navi.pointer.enabled"),
+            serde_json::json!(true)
+        );
     }
 }

@@ -289,6 +289,10 @@ struct StudioApp {
     /// fields push their id and rect while drawing. Backs the Content
     /// region; Enter hands native focus to the stop's id.
     content_focus: Vec<(Id, Rect)>,
+    /// Command bar, footer and popover stops, collected while they draw
+    /// (before the page) and appended after the page stops, so Tab lands
+    /// on page fields first and the chrome trails the Content region.
+    chrome_stops: Vec<(Id, Rect)>,
     /// The content ScrollArea's id, visible height, and maximum vertical
     /// offset last frame, for key scrolling and journey scroll assertions.
     content_scroll_id: Option<Id>,
@@ -374,6 +378,7 @@ impl StudioApp {
             menu_rect: Rect::NOTHING,
             takeover: TakeoverController::default(),
             content_focus: Vec::new(),
+            chrome_stops: Vec::new(),
             content_scroll_id: None,
             content_visible_height: 0.0,
             content_scroll_max: 0.0,
@@ -1419,6 +1424,8 @@ impl eframe::App for StudioApp {
             self.nav_strip(ctx);
         }
         self.content(ctx);
+        let chrome = std::mem::take(&mut self.chrome_stops);
+        self.content_focus.extend(chrome);
         self.main_menu(ctx);
         self.focus.end();
         self.handle_nav_keys(ctx, native_before);
