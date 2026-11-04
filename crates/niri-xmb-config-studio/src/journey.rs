@@ -1138,6 +1138,113 @@ mod tests {
 
     use crate::PopupTab;
 
+    // ---- Keyboard journeys (slice 3f) ----
+    //
+    // Stop map: filter text 0, clear 1 (only while the filter is
+    // non-empty), selected-key chip next while a key is selected, Reload
+    // after those, then the 104 ANSI caps in draw order (escape first).
+
+    fn open_keyboard() -> Harness<'static, StudioApp> {
+        let config = journey_config("keyboard");
+        let mut harness = require_harness([1440.0, 920.0], config);
+        harness.state_mut().section = Section::Keyboard;
+        harness.step();
+        harness.step();
+        harness
+    }
+
+    /// D7 Keyboard toolbar, keys only: filter text lands and shows
+    /// Clear, Clear empties it, Reload re-reads without moving stops.
+    #[test]
+    fn keyboard_toolbar_keys_only() {
+        let mut harness = open_keyboard();
+        assert_eq!(harness.state().content_focus.len(), 106);
+
+        engine_goto(&mut harness, FocusRegion::Content, 0, 120);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        assert_native_stop(&harness, 0);
+        type_text(&mut harness, "zzz-no-such-bind-zzz");
+        assert_eq!(
+            harness.state().keymap_search,
+            "zzz-no-such-bind-zzz".to_string()
+        );
+        harness.step();
+        assert_eq!(harness.state().content_focus.len(), 107);
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+
+        engine_goto(&mut harness, FocusRegion::Content, 1, 120);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        assert_native_stop(&harness, 1);
+        harness.key_press(egui::Key::Space);
+        harness.step();
+        assert_eq!(harness.state().keymap_search, String::new());
+        harness.step();
+        assert_eq!(harness.state().content_focus.len(), 106);
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+
+        engine_goto(&mut harness, FocusRegion::Content, 1, 120);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        harness.key_press(egui::Key::Space);
+        harness.step();
+        harness.step();
+        assert_eq!(harness.state().content_focus.len(), 106);
+    }
+
+    /// D7 Keyboard board, keys only: Space on the escape cap selects it
+    /// and shows the chip, Space on the chip clears it, Space on the cap
+    /// again toggles it off.
+    #[test]
+    fn keyboard_board_keys_only() {
+        let mut harness = open_keyboard();
+        assert_eq!(harness.state().content_focus.len(), 106);
+
+        engine_goto(&mut harness, FocusRegion::Content, 2, 120);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        assert_native_stop(&harness, 2);
+        harness.key_press(egui::Key::Space);
+        harness.step();
+        assert_eq!(harness.state().keymap_selected, Some("escape".to_string()));
+        harness.step();
+        assert_eq!(harness.state().content_focus.len(), 107);
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+
+        // The chip sits at 1 while no filter text is typed.
+        engine_goto(&mut harness, FocusRegion::Content, 1, 120);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        harness.key_press(egui::Key::Space);
+        harness.step();
+        assert_eq!(harness.state().keymap_selected, None);
+        harness.step();
+        assert_eq!(harness.state().content_focus.len(), 106);
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+
+        // Selecting from the cap and pressing it again toggles off.
+        engine_goto(&mut harness, FocusRegion::Content, 2, 120);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        harness.key_press(egui::Key::Space);
+        harness.step();
+        assert_eq!(harness.state().keymap_selected, Some("escape".to_string()));
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+        // The chip pushed the escape cap from 2 to 3.
+        engine_goto(&mut harness, FocusRegion::Content, 3, 120);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        harness.key_press(egui::Key::Space);
+        harness.step();
+        assert_eq!(harness.state().keymap_selected, None);
+    }
+
     fn open_popup(tab: PopupTab) -> Harness<'static, StudioApp> {
         let config = journey_config("popup");
         let mut harness = require_harness([1440.0, 920.0], config);

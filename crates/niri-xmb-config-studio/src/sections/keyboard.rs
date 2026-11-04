@@ -96,7 +96,15 @@ impl StudioApp {
                     Layout::top_down(Align::Min),
                     |ui| {
                         ui.set_min_width(map_w);
-                        clicked = self.keyboard_map(ui, &pressed, &index, &query);
+                        let (cap, stops) = Self::keyboard_map(
+                            self.keymap_selected.as_deref(),
+                            ui,
+                            &pressed,
+                            &index,
+                            &query,
+                        );
+                        clicked = cap;
+                        self.content_focus.extend(stops);
                     },
                 );
                 ui.add_space(14.0);
@@ -120,7 +128,15 @@ impl StudioApp {
                 Vec2::new(remaining.x, map_h),
                 Layout::top_down(Align::Min),
                 |ui| {
-                    clicked = self.keyboard_map(ui, &pressed, &index, &query);
+                    let (cap, stops) = Self::keyboard_map(
+                        self.keymap_selected.as_deref(),
+                        ui,
+                        &pressed,
+                        &index,
+                        &query,
+                    );
+                    clicked = cap;
+                    self.content_focus.extend(stops);
                 },
             );
             ui.add_space(6.0);
@@ -144,27 +160,33 @@ impl StudioApp {
         duplicates: usize,
     ) {
         ui.horizontal(|ui| {
-            ui.add(
+            let filter = ui.add(
                 egui::TextEdit::singleline(&mut self.keymap_search)
                     .hint_text("Filter action, hotkey, or title")
                     .desired_width(230.0),
             );
-            if !self.keymap_search.is_empty() && ui.small_button("Clear").clicked() {
-                self.keymap_search.clear();
+            self.content_focus.push((filter.id, filter.rect));
+            if !self.keymap_search.is_empty() {
+                let clear = ui.small_button("Clear");
+                self.content_focus.push((clear.id, clear.rect));
+                if clear.clicked() {
+                    self.keymap_search.clear();
+                }
             }
-            if let Some(selected) = self.keymap_selected.clone()
-                && ui
+            if let Some(selected) = self.keymap_selected.clone() {
+                let chip = ui
                     .button(format!("{}  ×", keymap::key_label(&selected)))
-                    .on_hover_text("Clear the selected key")
-                    .clicked()
-            {
-                self.keymap_selected = None;
+                    .on_hover_text("Clear the selected key");
+                self.content_focus.push((chip.id, chip.rect));
+                if chip.clicked() {
+                    self.keymap_selected = None;
+                }
             }
-            if ui
+            let reload = ui
                 .button("Reload")
-                .on_hover_text("Re-read the Niri config and its includes")
-                .clicked()
-            {
+                .on_hover_text("Re-read the Niri config and its includes");
+            self.content_focus.push((reload.id, reload.rect));
+            if reload.clicked() {
                 self.reload_keymap();
             }
             let mut stats = format!(
@@ -195,12 +217,12 @@ impl StudioApp {
     }
 
     fn keyboard_map(
-        &self,
+        selected: Option<&str>,
         ui: &mut Ui,
         pressed: &BTreeSet<&'static str>,
         index: &HashMap<&'static str, Vec<&keymap::NiriBind>>,
         query: &str,
-    ) -> Option<&'static str> {
+    ) -> (Option<&'static str>, Vec<(egui::Id, Rect)>) {
         let avail = ui.available_size();
         let cell = keyboard_cell(avail);
         let board_size = keyboard_board_size(cell);
@@ -208,26 +230,30 @@ impl StudioApp {
             // Too narrow for the minimum key size: keep the caps readable and
             // let the board scroll instead of squeezing or clipping it.
             let mut clicked = None;
+            let mut stops = Vec::new();
             ScrollArea::horizontal()
                 .id_salt("keyboard-map-scroll")
                 .max_height(board_size.y + 12.0)
                 .show(ui, |ui| {
                     ui.set_min_width(board_size.x);
-                    clicked = self.keyboard_board(ui, pressed, index, query, cell);
+                    let (cap, rows) =
+                        Self::keyboard_board(selected, ui, pressed, index, query, cell);
+                    clicked = cap;
+                    stops = rows;
                 });
-            return clicked;
+            return (clicked, stops);
         }
-        self.keyboard_board(ui, pressed, index, query, cell)
+        Self::keyboard_board(selected, ui, pressed, index, query, cell)
     }
 
     fn keyboard_board(
-        &self,
+        selected: Option<&str>,
         ui: &mut Ui,
         pressed: &BTreeSet<&'static str>,
         index: &HashMap<&'static str, Vec<&keymap::NiriBind>>,
         query: &str,
         cell: f32,
-    ) -> Option<&'static str> {
+    ) -> (Option<&'static str>, Vec<(egui::Id, Rect)>) {
         let legend_h = keyboard_legend_height(ui.available_size());
         let unit = cell / 4.0;
         let gap = (unit * 0.18).clamp(1.0, 2.8);
@@ -252,6 +278,7 @@ impl StudioApp {
             StrokeKind::Inside,
         );
         let mut clicked = None;
+        let mut stops = Vec::new();
         for (row_index, keys) in keymap::ANSI_ROWS.iter().enumerate() {
             let y = board.min.y + KEYBOARD_PAD + row_index as f32 * cell;
             let mut x = board.min.x + KEYBOARD_PAD;
@@ -272,7 +299,7 @@ impl StudioApp {
                 let binds = index.get(id).map(Vec::as_slice).unwrap_or_default();
                 let bound = binds.len();
                 let is_pressed = pressed.contains(id);
-                let is_selected = self.keymap_selected.as_deref() == Some(*id);
+                let is_selected = selected == Some(*id);
                 let search_hit =
                     !query.is_empty() && binds.iter().any(|bind| keymap_matches(bind, query));
                 let (fill, stroke) = if is_pressed {
@@ -321,6 +348,7 @@ impl StudioApp {
                 }
                 let response =
                     ui.interact(cap, ui.id().with(("keyboard-key", *id)), Sense::click());
+                stops.push((response.id, response.rect));
                 if response.clicked() {
                     clicked = Some(*id);
                 }
@@ -352,7 +380,7 @@ impl StudioApp {
                 x += cap_width;
             }
         }
-        clicked
+        (clicked, stops)
     }
 
     fn reload_keymap(&mut self) {
