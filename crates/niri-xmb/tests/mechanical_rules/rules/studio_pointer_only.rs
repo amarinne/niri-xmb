@@ -40,6 +40,10 @@ const KEYBOARD_TWINS: &[(&str, &str)] = &[
         "slot drag: Enter on a grid slot opens the dock and assigns there",
     ),
     (
+        "colour_editor.rs",
+        "slider drags: Up/Down pick a row and Left/Right change it",
+    ),
+    (
         "curves.rs",
         "graph drags and clicks: the numeric fields beside each graph set the same values",
     ),

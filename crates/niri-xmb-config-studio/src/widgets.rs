@@ -1474,12 +1474,14 @@ impl StudioApp {
         }
         let mut value = draft.0.clone();
         let slots = &mut self.content_focus;
+        let colour_stops = &mut self.colour_stops;
         let changed = field_row_path(ui, Some(path), label, |ui| {
             // The row scope already excludes the label, so reserve only the
             // swatch and the spacing around it. A narrow column shrinks the
             // field instead of painting over the neighbouring column.
             let text_width = (ui.available_width() - 56.0).clamp(64.0, 128.0);
             let hex = ui.add(egui::TextEdit::singleline(&mut value).desired_width(text_width));
+            colour_stops.push((slots.len(), path.to_string()));
             slots.push((hex.id, hex.rect));
             let text_changed = hex.changed();
             let mut changed = text_changed;
@@ -1489,6 +1491,7 @@ impl StudioApp {
             let picker =
                 egui::color_picker::color_edit_button_srgba(ui, &mut swatch, Alpha::OnlyBlend)
                     .on_hover_text("Pick a colour");
+            colour_stops.push((slots.len(), path.to_string()));
             slots.push((picker.id, picker.rect));
             if picker.changed() {
                 value = color_to_hex(swatch);

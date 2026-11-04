@@ -31,6 +31,7 @@
 //! such as the Device tab),
 //! `SHOT_MENU` (any value: open the F10 main menu),
 //! `SHOT_OSK` (any value: open the on-screen keyboard on the config path),
+//! `SHOT_COLOUR` (any value: open the colour editor on `style.background`),
 //! `SHOT_TAKEOVER` (pad name to inject as the active fallback, or `error`
 //! for the failed-open banner; combine with `SHOT_INPUT_STATE=down`),
 //! `SHOT_DOCK` (button code to open in the dock), `SHOT_COMBO` (open | toggle),
@@ -470,6 +471,14 @@ fn render_studio_png() {
             harness.key_press(arrow);
             harness.step();
         }
+        harness.step();
+    }
+    if std::env::var_os("SHOT_COLOUR").is_some() {
+        harness.state_mut().colour_edit = Some(crate::colour_editor::ColourEditState {
+            path: "style.background".to_string(),
+            row: 3,
+            swatch: 5,
+        });
         harness.step();
     }
     if std::env::var_os("SHOT_OSK").is_some() {

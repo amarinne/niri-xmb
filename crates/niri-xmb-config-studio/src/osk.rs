@@ -89,9 +89,18 @@ impl StudioApp {
             .map(|(_, target)| target.clone())
     }
 
-    /// F9 / pad Y: open the keyboard on the focused text stop, or close it.
-    pub(crate) fn toggle_osk(&mut self) {
-        if self.osk.take().is_some() {
+    /// F9 / pad Y: open the keyboard on the focused text stop, the colour
+    /// editor on a colour stop, or close whichever is open.
+    pub(crate) fn toggle_editor(&mut self) {
+        if self.osk.take().is_some() || self.colour_edit.take().is_some() {
+            return;
+        }
+        if let Some(path) = self.colour_target_at_focus() {
+            self.colour_edit = Some(crate::colour_editor::ColourEditState {
+                path,
+                row: 0,
+                swatch: 0,
+            });
             return;
         }
         if let Some(target) = self.osk_target_at_focus() {

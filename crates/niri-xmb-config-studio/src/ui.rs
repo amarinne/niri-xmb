@@ -414,6 +414,17 @@ impl StudioApp {
                 ],
             );
         }
+        if self.colour_edit.is_some() {
+            return (
+                "Colour".to_string(),
+                vec![
+                    ("Up/Down".to_string(), "row".to_string()),
+                    ("Left/Right".to_string(), "change".to_string()),
+                    ("Enter".to_string(), "pick swatch".to_string()),
+                    ("F9".to_string(), "done".to_string()),
+                ],
+            );
+        }
         if self.osk.is_some() {
             return (
                 "Keyboard".to_string(),
@@ -838,6 +849,7 @@ impl StudioApp {
     pub(crate) fn content(&mut self, ctx: &egui::Context) {
         self.content_focus.clear();
         self.text_stops.clear();
+        self.colour_stops.clear();
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
