@@ -33,6 +33,17 @@ pub enum GamepadPreset {
     Flydigi,
 }
 
+/// Requested controller glyph family, independent of the mapping preset.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GamepadHints {
+    #[default]
+    Auto,
+    Xbox,
+    Playstation,
+    Nintendo,
+}
+
 /// Game or desktop-navigation mode for the controller.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -280,6 +291,8 @@ pub enum GamepadAction {
 #[serde(default)]
 pub struct GamepadConfig {
     pub enabled: bool,
+    pub hints: GamepadHints,
+    pub rescue_combo: bool,
     /// Built-in layout, automatic detection, or no preset. Explicit
     /// `buttons` entries override preset entries by evdev code.
     pub preset: GamepadPreset,
@@ -557,9 +570,40 @@ pub struct GamepadLayerConfig {
     pub bindings: BTreeMap<String, String>,
 }
 
+/// A missing table uses defaults; an explicitly empty bindings map inherits Base.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GamepadStudioConfig {
+    pub bindings: BTreeMap<String, String>,
+}
+
+impl Default for GamepadStudioConfig {
+    fn default() -> Self {
+        Self {
+            bindings: [
+                ("BTN_DPAD_UP", "key.up"),
+                ("BTN_DPAD_DOWN", "key.down"),
+                ("BTN_DPAD_LEFT", "key.left"),
+                ("BTN_DPAD_RIGHT", "key.right"),
+                ("BTN_SOUTH", "key.enter"),
+                ("BTN_EAST", "key.esc"),
+                ("BTN_WEST", "key.backspace"),
+                ("BTN_NORTH", "key.f9"),
+                ("BTN_TL", "key.pageup"),
+                ("BTN_TR", "key.pagedown"),
+                ("BTN_START", "key.f10"),
+            ]
+            .into_iter()
+            .map(|(key, action)| (key.into(), action.into()))
+            .collect(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GamepadNaviConfig {
+    pub studio: GamepadStudioConfig,
     pub xhb: GamepadXhbConfig,
     pub pointer: GamepadPointerConfig,
     pub bindings: BTreeMap<String, String>,
@@ -569,6 +613,7 @@ pub struct GamepadNaviConfig {
 impl Default for GamepadNaviConfig {
     fn default() -> Self {
         Self {
+            studio: GamepadStudioConfig::default(),
             pointer: GamepadPointerConfig::default(),
             xhb: GamepadXhbConfig::default(),
             bindings: default_navi_bindings(),
@@ -600,7 +645,9 @@ pub(super) fn default_navi_bindings() -> BTreeMap<String, String> {
 impl Default for GamepadConfig {
     fn default() -> Self {
         Self {
-            enabled: false,
+            enabled: true,
+            hints: GamepadHints::Auto,
+            rescue_combo: true,
             preset: GamepadPreset::default(),
             devices: Vec::new(),
             buttons: default_xmb_bindings(),
@@ -721,7 +768,9 @@ fn default_navi_layers() -> BTreeMap<String, GamepadLayerConfig> {
 impl GamepadConfig {
     pub(super) fn validate_all(&self) -> Vec<String> {
         let mut errors = Vec::new();
-        let navi_has_input = self.navi.pointer.enabled
+        let navi_has_input = self.rescue_combo
+            || !self.navi.studio.bindings.is_empty()
+            || self.navi.pointer.enabled
             || self.navi.pointer.scroll_enabled
             || !self.navi.bindings.is_empty()
             || !self.navi.layers.is_empty()
@@ -1040,6 +1089,18 @@ impl GamepadConfig {
         changed
     }
 
+    /// Recovery replaces all control behavior and preserves source eligibility.
+    pub fn default_controls(&self) -> Self {
+        Self {
+            enabled: self.enabled,
+            devices: self.devices.clone(),
+            preset: self.preset,
+            hints: self.hints,
+            rescue_combo: self.rescue_combo,
+            ..Self::default()
+        }
+    }
+
     /// Parse and validate the simultaneous open-combo codes.
     pub fn open_combo_codes(&self) -> Result<HashSet<u16>> {
         combo_codes(&self.open_combo, "gamepad.open_combo")
@@ -1170,6 +1231,10 @@ impl GamepadNaviConfig {
         collect(
             &mut errors,
             validate_navi_bindings(&self.bindings, "gamepad.navi.bindings"),
+        );
+        collect(
+            &mut errors,
+            validate_navi_bindings(&self.studio.bindings, "gamepad.navi.studio.bindings"),
         );
         let mut holds: Vec<(String, HashSet<GamepadHoldInput>)> = Vec::new();
         for (name, layer) in &self.layers {

@@ -192,6 +192,11 @@ mod tests {
             true,
             Some(GamepadStatus {
                 mode: GamepadMode::Navi,
+                default_controls: false,
+                hints: crate::config::GamepadHints::Auto,
+                hints_resolved: crate::config::GamepadHints::Xbox,
+                active_device: Some("/dev/input/event10".into()),
+                readers: Vec::new(),
                 preset: crate::config::GamepadPreset::Auto,
                 open_combo: true,
                 devices: 1,
@@ -201,6 +206,7 @@ mod tests {
                     preset: crate::config::GamepadPreset::Xbox,
                     vendor: 0x37d7,
                     product: 0x2401,
+                    hints: crate::config::GamepadHints::Xbox,
                 }],
                 live: vec![gamepad::GamepadDeviceLive {
                     path: "/dev/input/event10".into(),

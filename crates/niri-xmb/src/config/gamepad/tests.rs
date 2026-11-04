@@ -131,9 +131,9 @@ fn owner_gamepad_fixture_migrates_to_popup_only_actions() {
     assert_eq!(before, toml::to_string_pretty(&config).unwrap());
 }
 #[test]
-fn gamepad_is_disabled_by_default() {
+fn gamepad_is_enabled_by_default() {
     let config = Config::default();
-    assert!(!config.gamepad.enabled);
+    assert!(config.gamepad.enabled);
     assert_eq!(config.gamepad.preset, GamepadPreset::None);
     assert!(config.gamepad.devices.is_empty());
     assert_eq!(config.gamepad.buttons, default_xmb_bindings());
@@ -245,12 +245,14 @@ fn gamepad_rejects_empty_bindings_when_enabled_without_any_input() {
         r#"
             [gamepad]
             enabled = true
+            rescue_combo = false
             devices = ["/dev/input/event0"]
             [gamepad.buttons]
             [gamepad.navi]
             pointer = { enabled = false, scroll_enabled = false }
             bindings = {}
             layers = {}
+            [gamepad.navi.studio.bindings]
             "#,
         None,
     )
@@ -1013,4 +1015,67 @@ fn gamepad_rejects_duplicate_button_codes() {
     )
     .unwrap_err();
     assert!(format!("{error:#}").contains("duplicate code"), "{error:#}");
+}
+
+#[test]
+fn controller_studio_enabled_compatibility_matrix() {
+    for (text, enabled) in [
+        ("", true),
+        ("[gamepad]", true),
+        ("[gamepad]\nenabled = true", true),
+        ("[gamepad]\nenabled = false", false),
+    ] {
+        let config: Config = toml::from_str(text).unwrap();
+        assert_eq!(config.gamepad.enabled, enabled, "{text}");
+        assert_eq!(config.gamepad.mode.default, GamepadMode::Game);
+        assert!(config.gamepad.devices.is_empty());
+    }
+}
+
+#[test]
+fn studio_table_absence_empty_and_base_edits_are_independent_without_migration() {
+    let absent: Config = toml::from_str("[gamepad.navi.bindings]\nBTN_SOUTH = 'key.f8'").unwrap();
+    assert_eq!(
+        absent.gamepad.navi.studio.bindings["BTN_SOUTH"],
+        "key.enter"
+    );
+    let mut empty: Config = toml::from_str("[gamepad.navi.studio.bindings]").unwrap();
+    assert!(empty.gamepad.navi.studio.bindings.is_empty());
+    assert_eq!(empty.gamepad.navi.bindings["BTN_SOUTH"], "pointer.left");
+    let before = empty.gamepad.navi.bindings.clone();
+    empty
+        .gamepad
+        .navi
+        .studio
+        .bindings
+        .insert("BTN_SOUTH".into(), "key.f8".into());
+    empty.migrate();
+    assert_eq!(empty.gamepad.navi.bindings, before);
+    assert_eq!(empty.gamepad.navi.studio.bindings["BTN_SOUTH"], "key.f8");
+    let roundtrip: Config = toml::from_str(&toml::to_string(&empty).unwrap()).unwrap();
+    assert_eq!(roundtrip.gamepad.navi.studio, empty.gamepad.navi.studio);
+}
+
+#[test]
+fn studio_and_rescue_are_valid_standalone_input_sources() {
+    for (rescue, studio) in [
+        (true, ""),
+        (false, ""),
+        (true, "[gamepad.navi.studio.bindings]"),
+    ] {
+        load_source(&format!("[gamepad]\nrescue_combo = {rescue}\nbuttons = {{}}\n[gamepad.navi]\nbindings = {{}}\nlayers = {{}}\npointer = {{ enabled = false, scroll_enabled = false }}\n{studio}"), None).unwrap();
+    }
+}
+
+#[test]
+fn hints_and_rescue_defaults_round_trip_without_touching_user_bindings() {
+    for hints in ["auto", "xbox", "playstation", "nintendo"] {
+        let config: Config = toml::from_str(&format!("[gamepad]\nhints = '{hints}'\nrescue_combo = false\n[gamepad.navi.bindings]\nBTN_SOUTH = 'key.f8'")).unwrap();
+        let json = serde_json::to_value(&config).unwrap();
+        assert_eq!(json["gamepad"]["hints"], hints);
+        assert!(!config.gamepad.rescue_combo);
+        assert_eq!(config.gamepad.navi.bindings["BTN_SOUTH"], "key.f8");
+        assert!(!toml::to_string(&config).unwrap().contains("hints_resolved"));
+    }
+    assert!(GamepadConfig::default().rescue_combo);
 }

@@ -14,6 +14,7 @@ fn reader_starts_for_scroll_only_and_enabled_shoulder_set_only() {
     config.navi.pointer.scroll_enabled = false;
     config.navi.bindings.clear();
     config.navi.layers.clear();
+    config.navi.studio.bindings.clear();
     assert!(!NaviRuntime::from_config(&config).unwrap().has_input());
     config.navi.pointer.scroll_enabled = true;
     assert!(NaviRuntime::from_config(&config).unwrap().has_input());

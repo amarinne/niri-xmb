@@ -1,42 +1,27 @@
 //! Hotplug supervisor, reader threads, and the public gamepad service.
 
 use super::GamepadEvent;
-use super::discovery::{
-    DeviceCandidate, NodeId, device_axis_ranges, discover_snapshot, hotplug_diff,
-};
-use super::navi::{NaviRuntime, NaviTracker};
-use super::presets::{
-    binding_map_for, detect_preset, has_gamepad_input, normalize_event_for_preset,
-    record_controller,
-};
+use super::context::{OutputLedger, PadContext, QueuedEvent};
+use super::discovery::{DeviceCandidate, NodeId, discover_snapshot, hotplug_diff};
+use super::navi::NaviRuntime;
+use super::presets::{binding_map_for, has_gamepad_input, record_controller, resolve_identity};
+use super::reader::reader_loop;
 use super::status::{
     GamepadDeviceStatus, GamepadDiscoveryError, GamepadDiscoveryStatus, GamepadLive, GamepadShared,
     GamepadStatus, build_status, gamepad_publisher_loop, live_session_is_active,
 };
-use super::xmb::{ComboTracker, HatTracker};
-use super::{mode_from_u8, mode_to_u8, toggle_mode};
-use crate::config::{GamepadAction, GamepadConfig, GamepadMode, GamepadPreset, NaviAction};
+use crate::config::{GamepadConfig, GamepadHints, GamepadMode, GamepadPreset};
 use crate::wayland::WakeHandle;
 use anyhow::{Context, Result};
-use crossbeam_channel::{Receiver, Sender, TrySendError, bounded};
-use evdev::{Device, EventType};
-use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use crossbeam_channel::{Receiver, Sender, bounded, unbounded};
+use evdev::Device;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-const ACTION_QUEUE: usize = 512;
-const POLL_TIMEOUT: Timespec = Timespec {
-    tv_sec: 0,
-    tv_nsec: 200_000_000,
-};
-const NAVI_POLL_TIMEOUT: Timespec = Timespec {
-    tv_sec: 0,
-    tv_nsec: 8_000_000,
-};
 const HOTPLUG_POLL_INTERVAL: Duration = Duration::from_millis(500);
 const HOTPLUG_SLEEP_SLICE: Duration = Duration::from_millis(100);
 const READER_RETRY_BACKOFF: Duration = Duration::from_secs(2);
@@ -46,7 +31,8 @@ const READER_RETRY_BACKOFF: Duration = Duration::from_secs(2);
 /// Dropping the service stops the watcher and joins every reader. The receiver
 /// is drained by the daemon loop after it is woken.
 pub struct GamepadService {
-    rx: Receiver<GamepadEvent>,
+    rx: Receiver<QueuedEvent>,
+    outputs: Mutex<OutputLedger>,
     shared: GamepadShared,
     supervisor: Option<JoinHandle<()>>,
     publisher: Option<JoinHandle<()>>,
@@ -60,6 +46,7 @@ struct ActiveReader {
     preset: GamepadPreset,
     vendor: u16,
     product: u16,
+    hints: GamepadHints,
 }
 
 impl GamepadService {
@@ -90,9 +77,10 @@ impl GamepadService {
                 return None;
             }
         };
-        let (tx, rx) = bounded(ACTION_QUEUE);
+        // Releases must never be dropped or block a reader being joined.
+        let (tx, rx) = unbounded();
         let stop = Arc::new(AtomicBool::new(false));
-        let mode = Arc::new(AtomicU8::new(mode_to_u8(navi.default_mode)));
+        let context = Arc::new(Mutex::new(PadContext::new(navi.default_mode)));
         let devices = Arc::new(AtomicUsize::new(0));
         let connected = Arc::new(Mutex::new(Vec::new()));
         let live = Arc::new(Mutex::new(HashMap::new()));
@@ -115,7 +103,9 @@ impl GamepadService {
         let (live_notify, notify_rx) = bounded::<()>(1);
         let shared = GamepadShared {
             stop,
-            mode,
+            context,
+            hints: config.hints,
+            readers: Arc::new(Mutex::new(HashMap::new())),
             preset,
             open_combo,
             devices,
@@ -148,6 +138,7 @@ impl GamepadService {
         match supervisor {
             Ok(handle) => Some(Self {
                 rx,
+                outputs: Mutex::new(OutputLedger::default()),
                 shared,
                 supervisor: Some(handle),
                 publisher,
@@ -164,7 +155,7 @@ impl GamepadService {
 
     /// Current game/navi mode.
     pub fn mode(&self) -> GamepadMode {
-        mode_from_u8(self.shared.mode.load(Ordering::Relaxed))
+        self.shared.context.lock().unwrap().mode()
     }
 
     /// Current mode, configured preset, combo availability, and reader count.
@@ -172,18 +163,62 @@ impl GamepadService {
         build_status(&self.shared)
     }
 
-    /// Prefer a held set, then the first connected device in path order.
-    pub fn learning_state(&self) -> Option<niri_xmb::xhb_grid::LearningState> {
-        let live = self.shared.live.lock().ok()?;
-        live.iter()
-            .filter_map(|(path, state)| state.learning.as_ref().map(|state| (path, state)))
-            .min_by_key(|(path, state)| (state.active.is_none(), *path))
-            .map(|(_, state)| state.clone())
+    pub fn set_context(&self, focus: Option<(u64, String)>, popup: bool) {
+        let mut context = self.shared.context.lock().unwrap();
+        let generation = context.generation;
+        context.focus(focus, popup);
+        let changed = generation != context.generation;
+        drop(context);
+        if changed {
+            let _ = self.shared.live_notify.try_send(());
+        }
     }
 
-    /// Next queued event, if any. Called by the daemon loop after a wake.
+    pub fn default_controls(&self, enabled: Option<bool>) -> bool {
+        let mut context = self.shared.context.lock().unwrap();
+        if let Some(enabled) = enabled {
+            context.defaults(enabled);
+        }
+        let active = context.default_controls;
+        drop(context);
+        let _ = self.shared.live_notify.try_send(());
+        self.shared.wake.wake();
+        active
+    }
+
+    pub fn rescue_progress(&self) -> Option<u8> {
+        self.shared
+            .live
+            .lock()
+            .ok()?
+            .values()
+            .filter_map(|state| state.rescue_progress)
+            .max()
+    }
+
+    /// All presentation consumers select the same deliberately active pad.
+    pub fn learning_state(&self) -> Option<niri_xmb::xhb_grid::LearningState> {
+        let status = self.status();
+        status
+            .live
+            .iter()
+            .find(|state| Some(&state.path) == status.active_device.as_ref())?
+            .learning
+            .clone()
+    }
+
     pub fn try_recv(&self) -> Option<GamepadEvent> {
-        self.rx.try_recv().ok()
+        loop {
+            let generation = self.shared.context.lock().unwrap().generation;
+            let mut outputs = self.outputs.lock().unwrap();
+            if let Some(event) = outputs.next_release(generation) {
+                return Some(event);
+            }
+            let queued = self.rx.try_recv().ok()?;
+            if let Some(event) = outputs.accept(queued, generation) {
+                return Some(event);
+            }
+        }
     }
 }
 
@@ -202,36 +237,12 @@ impl Drop for GamepadService {
     }
 }
 
-fn apply_mode_grab(device: &mut Device, mode: GamepadMode, grab_in_navi: bool, path: &Path) {
-    match (mode, grab_in_navi) {
-        (GamepadMode::Navi, true) => {
-            if let Err(error) = device.grab() {
-                tracing::warn!(
-                    path = %path.display(),
-                    %error,
-                    "cannot grab gamepad for navi mode"
-                );
-            }
-        }
-        (GamepadMode::Game, _) => {
-            if let Err(error) = device.ungrab() {
-                tracing::debug!(
-                    path = %path.display(),
-                    %error,
-                    "cannot ungrab gamepad after navi mode"
-                );
-            }
-        }
-        (GamepadMode::Navi, false) => {}
-    }
-}
-
 fn supervisor_loop(
     config: Arc<GamepadConfig>,
     combo_codes: Arc<HashSet<u16>>,
     navi: Arc<NaviRuntime>,
     shared: GamepadShared,
-    tx: Sender<GamepadEvent>,
+    tx: Sender<QueuedEvent>,
 ) {
     let mut active: HashMap<NodeId, ActiveReader> = HashMap::new();
     let mut retry_at: HashMap<NodeId, Instant> = HashMap::new();
@@ -383,6 +394,7 @@ fn supervisor_loop(
                     preset: reader.preset,
                     vendor: reader.vendor,
                     product: reader.product,
+                    hints: reader.hints,
                 })
                 .collect();
             next.sort_by(|a, b| a.path.cmp(&b.path));
@@ -403,12 +415,13 @@ fn supervisor_loop(
             && active.is_empty()
             && desired_candidates.is_empty()
             && navi.reset_on_disconnect
-            && mode_from_u8(shared.mode.load(Ordering::Relaxed)) != GamepadMode::Game
         {
-            shared
-                .mode
-                .store(mode_to_u8(GamepadMode::Game), Ordering::Relaxed);
-            let _ = tx.try_send(GamepadEvent::ModeChanged(GamepadMode::Game));
+            let mut context = shared.context.lock().unwrap();
+            if context.requested != GamepadMode::Game {
+                context.requested = GamepadMode::Game;
+                context.generation += 1;
+                shared.wake.wake();
+            }
             had_active = false;
         }
 
@@ -439,42 +452,41 @@ fn start_reader(
     combo_codes: &HashSet<u16>,
     navi: &NaviRuntime,
     shared: &GamepadShared,
-    tx: &Sender<GamepadEvent>,
+    tx: &Sender<QueuedEvent>,
 ) -> Result<Option<ActiveReader>> {
     let device =
         Device::open(path).with_context(|| format!("cannot open gamepad {}", path.display()))?;
     device
         .set_nonblocking(true)
         .with_context(|| format!("cannot make gamepad nonblocking: {}", path.display()))?;
-    let preset = match config.preset {
-        GamepadPreset::Auto => detect_preset(path, &device),
-        preset => preset,
-    };
-    record_controller(path, &device, preset);
-    let bindings = binding_map_for(config)
-        .with_context(|| format!("gamepad bindings for {}", path.display()))?;
-    if !has_gamepad_input(&bindings, combo_codes) && !navi.has_input() {
-        tracing::warn!(
-            path = %path.display(),
-            preset = ?preset,
-            "gamepad has no button bindings, open combo, or navi input; skipping"
-        );
-        return Ok(None);
-    }
-
     let name = device.name().unwrap_or("unknown").to_string();
     let input_id = device.input_id();
     let (vendor, product) = (input_id.vendor(), input_id.product());
+    let has_face_buttons = device.supported_keys().is_some_and(|keys| {
+        keys.contains(evdev::KeyCode::BTN_SOUTH) && keys.contains(evdev::KeyCode::BTN_EAST)
+    });
+    let (preset, hints) = resolve_identity(
+        config.preset,
+        &path.display().to_string(),
+        &name,
+        vendor,
+        has_face_buttons,
+    );
+    record_controller(path, &device, preset);
+    let bindings = binding_map_for(config)
+        .with_context(|| format!("gamepad bindings for {}", path.display()))?;
+    if !config.rescue_combo && !has_gamepad_input(&bindings, combo_codes) && !navi.has_input() {
+        tracing::warn!(path = %path.display(), "gamepad has no configured input; skipping");
+        return Ok(None);
+    }
     let binding_count = bindings.len();
-    let bindings = Arc::new(bindings);
-    let combo_codes = combo_codes.clone();
-    let navi = Arc::new(navi.clone());
     let shared = shared.clone();
     let live_key = path.display().to_string();
     let reader_stop = Arc::new(AtomicBool::new(false));
     let thread_stop = Arc::clone(&reader_stop);
     let thread_path = path.to_path_buf();
     let tx = tx.clone();
+    let config_owned = config.clone();
     let handle = thread::Builder::new()
         .name("niri-xmb-gamepad".into())
         .spawn(move || {
@@ -486,9 +498,7 @@ fn start_reader(
                 thread_path,
                 device,
                 preset,
-                bindings,
-                combo_codes,
-                navi,
+                config_owned,
                 &shared,
                 thread_stop,
                 tx,
@@ -515,201 +525,8 @@ fn start_reader(
         preset,
         vendor,
         product,
+        hints,
     }))
-}
-
-fn queue_gamepad_event(
-    tx: &Sender<GamepadEvent>,
-    event: GamepadEvent,
-    full_logged: &mut bool,
-) -> Result<bool, ()> {
-    match tx.try_send(event) {
-        Ok(()) => Ok(true),
-        Err(TrySendError::Full(_)) => {
-            if !*full_logged {
-                *full_logged = true;
-                tracing::warn!("gamepad event queue full; dropping input");
-            }
-            Ok(false)
-        }
-        Err(TrySendError::Disconnected(_)) => Err(()),
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn reader_loop(
-    path: PathBuf,
-    mut device: Device,
-    preset: GamepadPreset,
-    bindings: Arc<HashMap<u16, GamepadAction>>,
-    combo_codes: HashSet<u16>,
-    navi: Arc<NaviRuntime>,
-    shared: &GamepadShared,
-    stop: Arc<AtomicBool>,
-    tx: Sender<GamepadEvent>,
-) {
-    let ranges = device_axis_ranges(&device);
-    let live_key = path.display().to_string();
-    let mut xmb_tracker = HatTracker::new(combo_codes, navi.mode_toggle.clone());
-    let mut navi_tracker = NaviTracker::new(Arc::clone(&navi), ranges.clone());
-    let mut mode_combo = ComboTracker::new(navi.mode_toggle.clone());
-    let mut last_mode = mode_from_u8(shared.mode.load(Ordering::Relaxed));
-    apply_mode_grab(&mut device, last_mode, navi.grab_in_navi, &path);
-    let mut full_logged = false;
-
-    loop {
-        if stop.load(Ordering::Relaxed) {
-            break;
-        }
-
-        let observed_mode = mode_from_u8(shared.mode.load(Ordering::Relaxed));
-        if observed_mode != last_mode {
-            apply_mode_grab(&mut device, observed_mode, navi.grab_in_navi, &path);
-            let _ = navi_tracker.reset();
-            last_mode = observed_mode;
-            if let Ok(mut live) = shared.live.lock()
-                && let Some(state) = live.get_mut(&live_key)
-            {
-                state.clear();
-            }
-            let _ = shared.live_notify.try_send(());
-        }
-
-        let timeout = if last_mode == GamepadMode::Navi {
-            &NAVI_POLL_TIMEOUT
-        } else {
-            &POLL_TIMEOUT
-        };
-        let mut fds = [PollFd::new(&device, PollFlags::IN)];
-        match poll(&mut fds, Some(timeout)) {
-            Ok(0) => {
-                if last_mode == GamepadMode::Navi {
-                    let mut sent = false;
-                    for event in navi_tracker.tick() {
-                        let Ok(queued) = queue_gamepad_event(&tx, event, &mut full_logged) else {
-                            return;
-                        };
-                        sent |= queued;
-                    }
-                    if sent {
-                        shared.wake.wake();
-                    }
-                }
-                continue;
-            }
-            Ok(_) => {
-                let ready = fds[0].revents();
-                if ready.intersects(PollFlags::ERR | PollFlags::HUP | PollFlags::NVAL) {
-                    break;
-                }
-                if !ready.contains(PollFlags::IN) {
-                    continue;
-                }
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(error) => {
-                tracing::warn!(path = %path.display(), %error, "gamepad poll failed");
-                break;
-            }
-        }
-
-        let events = match device.fetch_events() {
-            Ok(events) => events.collect::<Vec<_>>(),
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => Vec::new(),
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => Vec::new(),
-            Err(error) => {
-                tracing::warn!(path = %path.display(), %error, "gamepad read failed");
-                break;
-            }
-        };
-
-        let mut sent = false;
-        let mut live_changed = false;
-        for raw_event in events {
-            let event = normalize_event_for_preset(&raw_event, preset);
-            if let Ok(mut live) = shared.live.lock()
-                && let Some(state) = live.get_mut(&live_key)
-            {
-                live_changed |= state.record(&event, &ranges);
-            }
-            if event.event_type() == EventType::KEY && mode_combo.feed(event.code(), event.value())
-            {
-                let next = toggle_mode(&shared.mode);
-                apply_mode_grab(&mut device, next, navi.grab_in_navi, &path);
-                let _ = navi_tracker.reset();
-                xmb_tracker.reset();
-                last_mode = next;
-                if let Ok(mut live) = shared.live.lock()
-                    && let Some(state) = live.get_mut(&live_key)
-                {
-                    state.clear();
-                }
-                live_changed = true;
-                let Ok(queued) =
-                    queue_gamepad_event(&tx, GamepadEvent::ModeChanged(next), &mut full_logged)
-                else {
-                    return;
-                };
-                sent |= queued;
-                continue;
-            }
-
-            if let Some(action) = xmb_tracker.update(&event, &bindings)
-                && last_mode == GamepadMode::Navi
-            {
-                // `open` is no longer a Popup-table action. The open combo is
-                // its only remaining source, and the popup opens through the
-                // same Desktop path as a button bound to xmb.open.
-                let event = match action {
-                    GamepadAction::Open => GamepadEvent::Navi(NaviAction::XmbOpen),
-                    action => GamepadEvent::Xmb(action),
-                };
-                let Ok(queued) = queue_gamepad_event(&tx, event, &mut full_logged) else {
-                    return;
-                };
-                sent |= queued;
-            }
-
-            if last_mode == GamepadMode::Navi {
-                for navi_event in navi_tracker.update_at(
-                    &event,
-                    raw_event
-                        .timestamp()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .unwrap_or_default(),
-                ) {
-                    let Ok(queued) = queue_gamepad_event(&tx, navi_event, &mut full_logged) else {
-                        return;
-                    };
-                    sent |= queued;
-                }
-            }
-        }
-
-        if last_mode == GamepadMode::Navi {
-            for event in navi_tracker.tick() {
-                let Ok(queued) = queue_gamepad_event(&tx, event, &mut full_logged) else {
-                    return;
-                };
-                sent |= queued;
-            }
-        }
-        if let Ok(mut live) = shared.live.lock()
-            && let Some(state) = live.get_mut(&live_key)
-        {
-            let learning = (last_mode == GamepadMode::Navi).then(|| navi_tracker.learning_state());
-            live_changed |= state.learning != learning;
-            state.learning = learning;
-        }
-        if live_changed {
-            shared.wake.wake();
-            let _ = shared.live_notify.try_send(());
-        }
-        if sent {
-            shared.wake.wake();
-        }
-    }
-    tracing::debug!(path = %path.display(), "gamepad reader stopped");
 }
 
 #[cfg(test)]
@@ -720,6 +537,76 @@ mod tests {
     #[test]
     fn disabled_gamepad_does_not_start_a_service() {
         let wake = WakePipe::new().unwrap().handle();
-        assert!(GamepadService::start(&GamepadConfig::default(), wake, None).is_none());
+        assert!(
+            GamepadService::start(
+                &GamepadConfig {
+                    enabled: false,
+                    ..GamepadConfig::default()
+                },
+                wake,
+                None
+            )
+            .is_none()
+        );
+    }
+}
+
+#[cfg(test)]
+mod compatibility_tests {
+    use super::*;
+    use crate::config::GamepadMode;
+    use crate::wayland::WakePipe;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn compatibility_matrix_no_pad_permission_failure_and_explicit_disable() {
+        let root =
+            std::env::temp_dir().join(format!("niri-xmb-reader-matrix-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let denied = root.join("denied");
+        std::fs::write(&denied, []).unwrap();
+        std::fs::set_permissions(&denied, std::fs::Permissions::from_mode(0o0)).unwrap();
+        assert_eq!(
+            std::fs::File::open(&denied).unwrap_err().kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+        for (path, enabled) in [
+            (root.join("absent"), true),
+            (denied.clone(), true),
+            (denied, false),
+        ] {
+            let wake = WakePipe::new().unwrap();
+            let config = GamepadConfig {
+                enabled,
+                devices: vec![path.display().to_string()],
+                ..GamepadConfig::default()
+            };
+            let service = GamepadService::start(&config, wake.handle(), None);
+            if !enabled {
+                assert!(service.is_none());
+                continue;
+            }
+            let service = service.unwrap();
+            let deadline = Instant::now() + Duration::from_secs(2);
+            loop {
+                let status = service.status();
+                assert_eq!(status.mode, GamepadMode::Game);
+                assert_eq!(status.devices, 0);
+                assert!(status.readers.is_empty());
+                if status.discovery.as_ref().is_some_and(|d| {
+                    d.errors
+                        .iter()
+                        .any(|e| e.kind == "open_failed" && e.path == path.display().to_string())
+                }) {
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "missing open failure: {status:?}"
+                );
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 }
