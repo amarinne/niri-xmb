@@ -414,6 +414,17 @@ impl StudioApp {
                 ],
             );
         }
+        if self.osk.is_some() {
+            return (
+                "Keyboard".to_string(),
+                vec![
+                    ("Arrows".to_string(), "move".to_string()),
+                    ("Enter".to_string(), "type".to_string()),
+                    ("F9".to_string(), "done".to_string()),
+                    ("Esc".to_string(), "close".to_string()),
+                ],
+            );
+        }
         // Native focus wins over a suspended engine: while editing, Tab
         // chains fields and Esc leaves the field, whatever the engine holds.
         if self.native_focused {
@@ -826,6 +837,7 @@ impl StudioApp {
 
     pub(crate) fn content(&mut self, ctx: &egui::Context) {
         self.content_focus.clear();
+        self.text_stops.clear();
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()

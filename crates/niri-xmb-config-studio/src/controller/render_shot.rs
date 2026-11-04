@@ -30,6 +30,7 @@
 //! `content:N` for the Nth native stop on tabs without Bindings regions,
 //! such as the Device tab),
 //! `SHOT_MENU` (any value: open the F10 main menu),
+//! `SHOT_OSK` (any value: open the on-screen keyboard on the config path),
 //! `SHOT_TAKEOVER` (pad name to inject as the active fallback, or `error`
 //! for the failed-open banner; combine with `SHOT_INPUT_STATE=down`),
 //! `SHOT_DOCK` (button code to open in the dock), `SHOT_COMBO` (open | toggle),
@@ -469,6 +470,15 @@ fn render_studio_png() {
             harness.key_press(arrow);
             harness.step();
         }
+        harness.step();
+    }
+    if std::env::var_os("SHOT_OSK").is_some() {
+        harness.state_mut().osk = Some(crate::osk::OskState {
+            target: crate::osk::OskTarget::ConfigPath,
+            row: 1,
+            col: 2,
+            shift: false,
+        });
         harness.step();
     }
     // The production preview renders off-thread; give the headless capture

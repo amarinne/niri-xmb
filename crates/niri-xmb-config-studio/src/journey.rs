@@ -1698,6 +1698,90 @@ mod tests {
         );
     }
 
+    /// D8 on-screen keyboard, keys only: F9 opens it on a free-text stop,
+    /// arrows pick keys, Enter types, Backspace edits, Done closes, and a
+    /// non-text stop ignores F9.
+    #[test]
+    fn osk_types_into_a_text_field_keys_only() {
+        let mut harness = open_popup(PopupTab::Bars);
+        engine_goto(&mut harness, FocusRegion::Content, 5, 40);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        harness.key_press(egui::Key::Space);
+        harness.step();
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+        engine_goto(&mut harness, FocusRegion::Content, 6, 40);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        harness.key_press(egui::Key::Space);
+        harness.step();
+        harness.step();
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+
+        // Stop 6 (the Add bar button) is not text: F9 does nothing.
+        engine_goto(&mut harness, FocusRegion::Content, 6, 40);
+        harness.key_press(egui::Key::F9);
+        harness.step();
+        assert!(harness.state().osk.is_none());
+
+        // Stop 7 is the Output text box.
+        engine_goto(&mut harness, FocusRegion::Content, 7, 40);
+        let before = journey_value(&harness, "bars.0.output")
+            .as_str()
+            .unwrap_or("")
+            .to_string();
+        harness.key_press(egui::Key::F9);
+        harness.step();
+        assert!(harness.state().osk.is_some(), "F9 opens on a text stop");
+        assert_eq!(harness.state().hint_state().0, "Keyboard");
+        harness.step();
+
+        // Starts on q; Enter types it, Right to w, Down to s.
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        harness.key_press(egui::Key::ArrowRight);
+        harness.step();
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        harness.key_press(egui::Key::ArrowDown);
+        harness.step();
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        assert_eq!(
+            journey_value(&harness, "bars.0.output"),
+            serde_json::json!(format!("{before}qws"))
+        );
+
+        // Down twice reaches the control row at Space; Right to Backspace.
+        harness.key_press(egui::Key::ArrowDown);
+        harness.step();
+        harness.key_press(egui::Key::ArrowDown);
+        harness.step();
+        harness.key_press(egui::Key::ArrowRight);
+        harness.step();
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        assert_eq!(
+            journey_value(&harness, "bars.0.output"),
+            serde_json::json!(format!("{before}qw"))
+        );
+
+        // Esc closes, keeps the text, and the engine resumes on the stop.
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+        assert!(harness.state().osk.is_none());
+        assert_eq!(
+            journey_value(&harness, "bars.0.output"),
+            serde_json::json!(format!("{before}qw"))
+        );
+        assert_eq!(
+            harness.state().focus.current(),
+            Some(FocusPosition(FocusRegion::Content, 7))
+        );
+    }
+
     /// D7 Popup bars, keys only: enable, add, edge cycle, output retype,
     /// delete. An empty example starts at 7 stops.
     #[test]
