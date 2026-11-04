@@ -333,6 +333,12 @@ pub(crate) struct PageState {
     pub(crate) adding_hold: bool,
     /// Rect of the dock search box in the last frame, for headless probes.
     search_rect: Option<Rect>,
+    /// Clickable callouts in draw order with their rects, rebuilt every
+    /// frame; the D6 engine focuses and rings them by index.
+    callout_rects: Vec<(String, Rect)>,
+    /// Callout code clicked this frame, resolved to a focus index once the
+    /// order above is complete.
+    callout_clicked: Option<String>,
 }
 
 impl PageState {
@@ -1205,6 +1211,8 @@ impl StudioApp {
     pub(super) fn buttons_page(&mut self, ui: &mut Ui, live: &GamepadLiveView) {
         begin_page_rects(ui.ctx());
         begin_hover_frame(ui.ctx());
+        self.buttons.callout_rects.clear();
+        self.buttons.callout_clicked = None;
         if !self.buttons.lines_loaded {
             self.buttons.show_lines = crate::prefs::load_show_lines();
             self.buttons.lines_loaded = true;
@@ -1215,6 +1223,7 @@ impl StudioApp {
         self.press_together_row(ui);
         self.situation_switch(ui);
         self.buttons_stage(ui, live);
+        self.callouts_focus_pass(ui);
         if let Some(code) = crate::widgets::take_tag_click(ui.ctx()) {
             self.open_modifier_page(&code);
         }
@@ -1706,6 +1715,9 @@ impl StudioApp {
 
     fn record_and_click(&mut self, ctx: &egui::Context, response: &egui::Response, code: &str) {
         record_callout_rect(ctx, code, response.rect);
+        self.buttons
+            .callout_rects
+            .push((code.to_string(), response.rect));
         if let Some(action) = response.dnd_release_payload::<DragAction>() {
             // An action dropped on this callout is assigned to its button.
             let action = action.0.clone();
@@ -1722,7 +1734,38 @@ impl StudioApp {
             return;
         }
         if response.clicked() {
+            self.buttons.callout_clicked = Some(code.to_string());
             self.handle_code_click(code);
+        }
+    }
+
+    /// Register the callouts drawn this frame, sync a click to its index, and
+    /// ring the focused one. Runs after the stage so the order is complete.
+    fn callouts_focus_pass(&mut self, ui: &mut Ui) {
+        self.focus
+            .register(FocusRegion::Callouts, self.buttons.callout_rects.len());
+        if let Some(code) = self.buttons.callout_clicked.clone()
+            && let Some(index) = self
+                .buttons
+                .callout_rects
+                .iter()
+                .position(|(drawn, _)| drawn == &code)
+        {
+            self.focus.focus(FocusRegion::Callouts, index);
+        }
+        for (index, (_, rect)) in self.buttons.callout_rects.iter().enumerate() {
+            if self.focus.focused(FocusRegion::Callouts, index) {
+                paint_focus_ring(ui, *rect);
+                break;
+            }
+        }
+    }
+
+    /// Open or close the dock for the callout at `index`, like a click.
+    pub(crate) fn activate_callout(&mut self, index: usize) {
+        if let Some((code, _)) = self.buttons.callout_rects.get(index) {
+            let code = code.clone();
+            self.handle_code_click(&code);
         }
     }
 

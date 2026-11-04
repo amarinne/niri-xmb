@@ -472,6 +472,7 @@ mod headless_layout_tests {
             FocusRegion::NavRail,
             FocusRegion::ControllerTabs,
             FocusRegion::Situations,
+            FocusRegion::Callouts,
             FocusRegion::NavRail,
         ] {
             harness.key_press(egui::Key::Tab);

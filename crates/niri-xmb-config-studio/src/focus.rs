@@ -18,6 +18,9 @@ pub(crate) enum FocusRegion {
     ControllerTabs,
     /// The Buttons page situation tabs (Desktop, Popup, sets, Holds).
     Situations,
+    /// The clickable button callouts, in draw order. Shoulder-set grids use
+    /// their own UI and stay out until they get a region.
+    Callouts,
 }
 
 /// A position inside the registered regions.

@@ -1041,12 +1041,17 @@ fn model_theme(model: &Value) -> Option<String> {
 
 impl StudioApp {
     /// D6 keyboard mode. Tab enters and cycles regions, arrows move within
-    /// the region, Enter activates, Esc backs out one level. Arrows and Enter
-    /// never activate from pointer mode while a native edit holds focus, so a
-    /// text field keeps its keys until Tab surrenders it.
-    fn handle_nav_keys(&mut self, ctx: &egui::Context) {
+    /// the region, Enter activates, Esc backs out one level. While a native
+    /// edit holds focus the engine stays out entirely, so Tab chains through
+    /// text fields exactly as before keyboard mode existed; Esc returns to
+    /// the void and the next Tab from there enters keyboard mode.
+    fn handle_nav_keys(&mut self, ctx: &egui::Context, native_before: bool) {
         self.native_focused = ctx.memory(|memory| memory.focused().is_some());
         let active = self.focus.is_active();
+        // The gate reads pre-build focus: this frame's own Tab already moved
+        // native focus during the build, so the post-build read would always
+        // look owned.
+        let steer = active || !native_before;
         let (tab, back_tab, left, right, up, down, enter, esc) = ctx.input_mut(|input| {
             (
                 input.consume_key(Modifiers::NONE, Key::Tab),
@@ -1059,10 +1064,10 @@ impl StudioApp {
                 input.consume_key(Modifiers::NONE, Key::Escape),
             )
         });
-        if tab || back_tab {
-            self.focus.tab_next(back_tab && !tab);
-        }
-        if active || !self.native_focused {
+        if steer {
+            if tab || back_tab {
+                self.focus.tab_next(back_tab && !tab);
+            }
             if left || up {
                 self.focus.move_within(-1);
             }
@@ -1078,11 +1083,12 @@ impl StudioApp {
             }
         }
         // The dock consumes Esc itself while open, so this arm only sees the
-        // presses below it: the Hold panel, then keyboard mode itself.
-        if esc && (active || !self.native_focused) {
+        // presses below it: the Hold panel, then keyboard mode itself. It runs
+        // only in keyboard mode, so Esc in a text field just leaves the field.
+        if esc && active {
             if self.buttons.adding_hold {
                 self.buttons.adding_hold = false;
-            } else if active {
+            } else {
                 self.focus.clear();
             }
         }
@@ -1108,6 +1114,9 @@ impl StudioApp {
                     self.select_controller_tab(*tab);
                 }
             }
+            Some(focus::FocusPosition(focus::FocusRegion::Callouts, index)) => {
+                self.activate_callout(index);
+            }
             None => {}
         }
     }
@@ -1130,6 +1139,9 @@ impl eframe::App for StudioApp {
         });
         // D6 regions register while the content builds; the nav pass runs
         // after it so native edits consume the keys they own first.
+        // Snapshot native focus first: this frame's own Tab moves it during
+        // the build, which would make the nav gate always see it as owned.
+        let native_before = ctx.memory(|memory| memory.focused().is_some());
         self.focus.begin();
         self.poll_save();
         self.poll_restart();
@@ -1164,7 +1176,7 @@ impl eframe::App for StudioApp {
         }
         self.content(ctx);
         self.focus.end();
-        self.handle_nav_keys(ctx);
+        self.handle_nav_keys(ctx, native_before);
         if self.focus.is_active() {
             // Keyboard mode owns Tab/arrows/Enter/Esc, but egui moves its own
             // spatial focus on Tab/arrows with no opt-out, so surrender
