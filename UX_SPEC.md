@@ -217,6 +217,9 @@ accept `auto`: Xbox-style Confirm is South and Close is East; PlayStation-style
 Confirm is East and Close is South. Existing controller identity resolution
 and `gamepad.hints` select this family independently of the mapping preset.
 Explicit evdev names or numeric codes replace automatic face buttons.
+PlayStation Close changes from the old popup table's East to South, retaining
+Select as an alias. This follows the circle-confirm and cross-cancel convention
+and prevents East from serving both Confirm and Close.
 
 Popup input works in game and navi modes. Opening the popup grabs the pad;
 closing it restores the mode's grab policy. The requested and effective mode
