@@ -756,16 +756,33 @@ impl StudioApp {
         {
             return;
         }
+        let title = if state == StudioInputState::DaemonDown && self.takeover.is_active() {
+            "Fallback controller input"
+        } else {
+            "No controller input"
+        };
         let body = match state {
             StudioInputState::Ok => return,
             StudioInputState::DaemonDown => {
-                "Daemon not running. Controller input is unavailable until it starts."
+                if let Some(name) = self.takeover.active_name() {
+                    let display = self.takeover.active_display().unwrap_or("unknown device");
+                    format!(
+                        "Daemon not running. Driving the studio from {name} ({display}). \
+                         D-pad moves, A confirms, B goes back, Start opens the menu."
+                    )
+                } else if let Some(error) = self.takeover.last_error() {
+                    format!("Daemon not running. Fallback input failed: {error}")
+                } else {
+                    "Daemon not running. Controller input is unavailable until it starts."
+                        .to_string()
+                }
             }
             StudioInputState::GamepadOff => {
                 "Gamepad input is off in the daemon. Turn on Enabled on the Device tab, then save."
+                    .to_string()
             }
             StudioInputState::NoReader => {
-                "A controller is connected, but the daemon opened no reader for it."
+                "A controller is connected, but the daemon opened no reader for it.".to_string()
             }
         };
         egui::Frame::new()
@@ -775,7 +792,7 @@ impl StudioApp {
             .inner_margin(egui::Margin::same(10))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(RichText::new("No controller input").strong().color(WARN));
+                ui.label(RichText::new(title).strong().color(WARN));
                 ui.label(
                     RichText::new(body)
                         .size(11.5)

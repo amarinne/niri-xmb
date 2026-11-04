@@ -45,11 +45,7 @@ pub struct GamepadStatus {
     pub studio_effective: BTreeMap<String, String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GamepadDiscoveryError {
-    pub kind: String,
-    pub path: String,
-}
+pub use super::shared::GamepadDiscoveryError;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct GamepadDiscoveryStatus {
