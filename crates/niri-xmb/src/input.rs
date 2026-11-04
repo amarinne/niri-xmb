@@ -577,6 +577,8 @@ impl DaemonState {
         niri_tx: &crossbeam_channel::Sender<NiriRequest>,
         keyboard_emitter: &mut Option<KeyboardEmitter>,
     ) -> Result<()> {
+        let popup_owns_input =
+            gamepad_popup_owns_input(self.panel.mode(), surfaces.popup_has_keyboard_focus());
         match event {
             GamepadEvent::ModeChanged(next) => {
                 if next == GamepadMode::Game {
@@ -605,7 +607,7 @@ impl DaemonState {
                             self.open_manual_popup(surfaces, renderer, config, keyboard_emitter)?;
                     }
                     NaviAction::Niri(action) => {
-                        if self.panel.mode() == PopupMode::Manual {
+                        if popup_owns_input {
                             return Ok(());
                         }
                         if submit_niri_command(niri_tx, NiriCommand::Navi(action)) {
@@ -613,12 +615,12 @@ impl DaemonState {
                         }
                     }
                     NaviAction::Scroll(direction) => {
-                        if self.panel.mode() != PopupMode::Manual {
+                        if !popup_owns_input {
                             surfaces.pointer_scroll(f64::from(direction), 0.0);
                         }
                     }
                     NaviAction::ScrollH(direction) => {
-                        if self.panel.mode() != PopupMode::Manual {
+                        if !popup_owns_input {
                             surfaces.pointer_scroll(0.0, f64::from(direction));
                         }
                     }
@@ -631,10 +633,10 @@ impl DaemonState {
                 }
             }
             GamepadEvent::PointerButton { button, pressed } => {
-                if self.gamepad_mode != GamepadMode::Navi {
+                if pressed && self.gamepad_mode != GamepadMode::Navi {
                     return Ok(());
                 }
-                if self.panel.mode() == PopupMode::Manual {
+                if popup_owns_input {
                     if !pressed && self.gamepad_pointer_buttons.remove(&button) {
                         surfaces.pointer_button(u32::from(button), false);
                     }
@@ -648,16 +650,22 @@ impl DaemonState {
                 }
             }
             GamepadEvent::PointerScroll { steps, horizontal } => {
-                if self.gamepad_mode == GamepadMode::Navi && self.panel.mode() != PopupMode::Manual
-                {
+                if self.gamepad_mode == GamepadMode::Navi && !popup_owns_input {
                     surfaces.pointer_scroll(f64::from(steps), f64::from(horizontal));
                 }
             }
             GamepadEvent::Keyboard { code, pressed } => {
                 // While the popup is manual it owns the keyboard. Drop new
                 // presses; releases still pass so no key can stick.
-                if gamepad_keyboard_passes(self.gamepad_mode, self.panel.mode(), pressed)
-                    && let Some(emitter) = keyboard_emitter.as_mut()
+                if gamepad_keyboard_passes(
+                    self.gamepad_mode,
+                    if popup_owns_input {
+                        PopupMode::Manual
+                    } else {
+                        PopupMode::Hidden
+                    },
+                    pressed,
+                ) && let Some(emitter) = keyboard_emitter.as_mut()
                 {
                     emitter.emit(code, pressed)?;
                 }
@@ -807,7 +815,7 @@ fn gamepad_open_allowed(mode: PopupMode) -> bool {
 /// Desktop press cannot also reach the focused app. Releases still pass, so a
 /// key that was held when the popup opened cannot stick.
 fn gamepad_keyboard_passes(mode: GamepadMode, panel: PopupMode, pressed: bool) -> bool {
-    mode == GamepadMode::Navi && !(panel == PopupMode::Manual && pressed)
+    !pressed || (mode == GamepadMode::Navi && panel != PopupMode::Manual)
 }
 
 /// Resolve wheel input against the last target requested by this bar, rather
@@ -1348,5 +1356,39 @@ mod tests {
             preview: None,
         };
         assert!(press.popup_move());
+    }
+}
+
+#[cfg(test)]
+mod context_release_tests {
+    use super::*;
+    #[test]
+    fn context_releases_pass_after_returning_to_game() {
+        assert!(gamepad_keyboard_passes(
+            GamepadMode::Game,
+            PopupMode::Hidden,
+            false
+        ));
+        assert!(!gamepad_keyboard_passes(
+            GamepadMode::Game,
+            PopupMode::Hidden,
+            true
+        ));
+    }
+}
+
+pub(super) fn gamepad_popup_owns_input(mode: PopupMode, keyboard_focused: bool) -> bool {
+    mode == PopupMode::Manual && keyboard_focused
+}
+
+#[cfg(test)]
+mod popup_pad_focus_tests {
+    use super::*;
+    #[test]
+    fn popup_pad_precedence_requires_manual_mode_and_actual_keyboard_focus() {
+        assert!(!gamepad_popup_owns_input(PopupMode::Manual, false));
+        assert!(gamepad_popup_owns_input(PopupMode::Manual, true));
+        assert!(!gamepad_popup_owns_input(PopupMode::Peek, true));
+        assert!(!gamepad_popup_owns_input(PopupMode::Hidden, true));
     }
 }

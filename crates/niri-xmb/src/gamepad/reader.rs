@@ -1,0 +1,375 @@
+//! Per-device mapping and nonblocking evdev reader.
+use super::GamepadEvent;
+use super::context::{GrabRetry, InputGate, PadContext, QueuedEvent, RescueHold};
+use super::discovery::device_axis_ranges;
+use super::navi::{NaviRuntime, NaviTracker};
+use super::presets::{binding_map_for, normalize_event_for_preset};
+use super::status::{GamepadReaderStatus, GamepadShared};
+use super::xmb::{ComboTracker, HatTracker};
+use crate::config::{GamepadAction, GamepadConfig, GamepadMode, GamepadPreset, NaviAction};
+use crossbeam_channel::Sender;
+use evdev::{Device, EventType, InputEvent};
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+use std::time::{Duration, Instant};
+
+pub(super) struct PadMapper {
+    context: PadContext,
+    configured: Arc<NaviRuntime>,
+    defaults: Arc<NaviRuntime>,
+    pub tracker: NaviTracker,
+    popup: HatTracker,
+    mode_combo: ComboTracker,
+    gate: InputGate,
+    ranges: HashMap<u16, (i32, i32)>,
+    bindings: HashMap<u16, GamepadAction>,
+    default_bindings: HashMap<u16, GamepadAction>,
+    rescue: Option<RescueHold>,
+}
+
+impl PadMapper {
+    pub fn new(
+        config: &GamepadConfig,
+        context: PadContext,
+        ranges: HashMap<u16, (i32, i32)>,
+    ) -> Self {
+        let configured = Arc::new(NaviRuntime::from_config(config).expect("validated config"));
+        let defaults = Arc::new(
+            NaviRuntime::from_config(&config.default_controls()).expect("built-in controls"),
+        );
+        let runtime = if context.default_controls {
+            &defaults
+        } else {
+            &configured
+        };
+        let mut tracker = NaviTracker::new(runtime.clone(), ranges.clone());
+        tracker.set_studio(context.studio() && !context.popup);
+        Self {
+            tracker,
+            popup: HatTracker::new(runtime.open_combo.clone(), runtime.mode_toggle.clone()),
+            mode_combo: ComboTracker::new(runtime.mode_toggle.clone()),
+            configured: configured.clone(),
+            defaults: defaults.clone(),
+            context,
+            gate: InputGate::default(),
+            ranges,
+            bindings: binding_map_for(config).expect("validated bindings"),
+            rescue: config.rescue_combo.then(RescueHold::default),
+            default_bindings: binding_map_for(&config.default_controls())
+                .expect("built-in bindings"),
+        }
+    }
+
+    pub fn sync(&mut self, context: PadContext) -> Vec<GamepadEvent> {
+        if context.generation == self.context.generation {
+            return Vec::new();
+        }
+        let released = self.tracker.reset();
+        self.gate.transition();
+        self.context = context;
+        let runtime = if self.context.default_controls {
+            &self.defaults
+        } else {
+            &self.configured
+        };
+        self.tracker = NaviTracker::new(runtime.clone(), self.ranges.clone());
+        self.tracker
+            .set_studio(self.context.studio() && !self.context.popup);
+        self.popup.reset();
+        self.popup = HatTracker::new(runtime.open_combo.clone(), runtime.mode_toggle.clone());
+        self.mode_combo = ComboTracker::new(runtime.mode_toggle.clone());
+        released
+    }
+
+    pub fn rescue_feed(&mut self, event: &InputEvent, now: Instant) {
+        if let Some(rescue) = &mut self.rescue {
+            rescue.feed(event, now);
+        }
+    }
+
+    pub fn rescue_activate(&mut self, now: Instant) -> bool {
+        self.rescue
+            .as_mut()
+            .is_some_and(|rescue| rescue.activate(now))
+    }
+
+    pub fn rescue_progress(&self, now: Instant) -> Option<u8> {
+        self.rescue.as_ref().and_then(|rescue| rescue.progress(now))
+    }
+
+    pub fn wants_grab(&self) -> bool {
+        self.context.mode() == GamepadMode::Navi
+            && if self.context.default_controls {
+                self.defaults.grab_in_navi
+            } else {
+                self.configured.grab_in_navi
+            }
+    }
+
+    pub fn feed(&mut self, event: &InputEvent, timestamp: Duration) -> (bool, Vec<GamepadEvent>) {
+        if !self.gate.feed(event, &self.ranges) {
+            return (false, Vec::new());
+        }
+        if event.event_type() == EventType::KEY && self.mode_combo.feed(event.code(), event.value())
+        {
+            return (true, Vec::new());
+        }
+        if self.context.mode() != GamepadMode::Navi {
+            return (false, Vec::new());
+        }
+        let bindings = if self.context.default_controls {
+            &self.default_bindings
+        } else {
+            &self.bindings
+        };
+        let studio_button =
+            event.event_type() == EventType::KEY && self.tracker.studio_bound(event.code());
+        let popup_action = if studio_button {
+            None
+        } else {
+            self.popup.update(event, bindings)
+        };
+        if self.context.popup {
+            return (
+                false,
+                popup_action.map(GamepadEvent::Xmb).into_iter().collect(),
+            );
+        }
+        let mut events = self.tracker.update_at(event, timestamp);
+        // Ordinary Popup-table actions never run outside the manual popup.
+        if popup_action == Some(GamepadAction::Open) {
+            events.push(GamepadEvent::Navi(NaviAction::XmbOpen));
+        }
+        (false, events)
+    }
+
+    pub fn tick(&mut self) -> Vec<GamepadEvent> {
+        if self.context.mode() == GamepadMode::Navi && !self.context.popup {
+            self.tracker.tick()
+        } else {
+            Vec::new()
+        }
+    }
+}
+
+// This entry point owns one already-open device and its complete shutdown path.
+pub(super) fn reader_loop(
+    path: PathBuf,
+    mut device: Device,
+    preset: GamepadPreset,
+    config: GamepadConfig,
+    shared: &GamepadShared,
+    stop: Arc<AtomicBool>,
+    tx: Sender<QueuedEvent>,
+) {
+    let ranges = device_axis_ranges(&device);
+    let source = path.display().to_string();
+    let mut context = shared.context.lock().unwrap().clone();
+    let mut mapper = PadMapper::new(&config, context.clone(), ranges.clone());
+    // The first context also requires held inputs to be released after reconnect.
+    if let Ok(keys) = device.get_key_state() {
+        for key in keys.iter() {
+            let event =
+                normalize_event_for_preset(&InputEvent::new(EventType::KEY.0, key.0, 1), preset);
+            mapper.gate.feed(&event, &ranges);
+        }
+    }
+    if let Ok(axes) = device.get_abs_state() {
+        for code in ranges.keys() {
+            mapper.gate.feed(
+                &InputEvent::new(EventType::ABSOLUTE.0, *code, axes[*code as usize].value),
+                &ranges,
+            );
+        }
+    }
+    mapper.gate.transition();
+    let mut grab_retry = GrabRetry::default();
+    grab_retry.reset(Instant::now());
+    let mut reader = GamepadReaderStatus {
+        path: source.clone(),
+        owns_pad: false,
+        grabbed: false,
+        grab_error: None,
+    };
+    let send = |generation, events: Vec<GamepadEvent>| {
+        let sent = !events.is_empty();
+        for event in events {
+            if tx
+                .send(QueuedEvent {
+                    source: source.clone(),
+                    generation,
+                    event,
+                })
+                .is_err()
+            {
+                return;
+            }
+        }
+        if sent {
+            shared.wake.wake();
+        }
+    };
+    loop {
+        if stop.load(Ordering::Relaxed) || shared.stop.load(Ordering::Relaxed) {
+            break;
+        }
+        let now = Instant::now();
+        if mapper.rescue_activate(now) {
+            let mut current = shared.context.lock().unwrap();
+            let enabled = !current.default_controls;
+            current.defaults(enabled);
+            let _ = shared.live_notify.try_send(());
+            shared.wake.wake();
+        }
+        let next = shared.context.lock().unwrap().clone();
+        if next.generation != context.generation {
+            send(context.generation, mapper.sync(next.clone()));
+            context = next;
+            grab_retry.reset(now);
+            send(
+                context.generation,
+                vec![GamepadEvent::ModeChanged(context.mode())],
+            );
+        }
+        let wants_grab = mapper.wants_grab();
+        if wants_grab && !reader.grabbed && grab_retry.due(now) {
+            match device.grab() {
+                Ok(()) => {
+                    reader.grabbed = true;
+                    reader.grab_error = None;
+                }
+                Err(error) => {
+                    reader.grab_error = Some(error.to_string());
+                    tracing::warn!(path = %path.display(), %error, "cannot grab gamepad; retrying for five seconds");
+                }
+            }
+            grab_retry.attempted(now, reader.grabbed);
+        } else if !wants_grab && reader.grabbed {
+            match device.ungrab() {
+                Ok(()) => {
+                    reader.grabbed = false;
+                    reader.grab_error = None;
+                }
+                Err(error) => {
+                    reader.grab_error = Some(error.to_string());
+                }
+            }
+        }
+        if !wants_grab && !reader.grabbed {
+            reader.grab_error = None;
+        }
+        reader.owns_pad = !wants_grab || reader.grabbed;
+        if let Ok(mut readers) = shared.readers.lock()
+            && readers.get(&source) != Some(&reader)
+        {
+            readers.insert(source.clone(), reader.clone());
+            let _ = shared.live_notify.try_send(());
+        }
+        let mut changed = false;
+        if let Ok(mut live) = shared.live.lock()
+            && let Some(state) = live.get_mut(&source)
+        {
+            let progress = mapper.rescue_progress(now);
+            changed |= state.rescue_progress != progress;
+            state.rescue_progress = progress;
+            let previous_input = state.last_input;
+            state.deliberate_tick(now);
+            changed |= state.last_input != previous_input;
+            let learning =
+                (context.mode() == GamepadMode::Navi).then(|| mapper.tracker.learning_state());
+            changed |= state.learning != learning;
+            state.learning = learning;
+        }
+        if changed {
+            let _ = shared.live_notify.try_send(());
+            shared.wake.wake();
+        }
+        send(context.generation, mapper.tick());
+        let timeout = Timespec {
+            tv_sec: 0,
+            tv_nsec: if context.mode() == GamepadMode::Navi {
+                8_000_000
+            } else {
+                50_000_000
+            },
+        };
+        let mut fds = [PollFd::new(&device, PollFlags::IN)];
+        match poll(&mut fds, Some(&timeout)) {
+            Ok(0) => continue,
+            Ok(_) => {
+                let ready = fds[0].revents();
+                if ready.intersects(PollFlags::ERR | PollFlags::HUP | PollFlags::NVAL) {
+                    break;
+                }
+                if !ready.contains(PollFlags::IN) {
+                    continue;
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => {
+                tracing::warn!(%error, "gamepad poll failed");
+                break;
+            }
+        }
+        let events = match device.fetch_events() {
+            Ok(events) => events.collect::<Vec<_>>(),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+                ) =>
+            {
+                continue;
+            }
+            Err(error) => {
+                tracing::warn!(%error, "gamepad read failed");
+                break;
+            }
+        };
+        for raw in events {
+            // Do not map a batch with a context superseded during the poll.
+            let next = shared.context.lock().unwrap().clone();
+            if next.generation != context.generation {
+                send(context.generation, mapper.sync(next.clone()));
+                context = next;
+                grab_retry.reset(Instant::now());
+                send(
+                    context.generation,
+                    vec![GamepadEvent::ModeChanged(context.mode())],
+                );
+            }
+            let event = normalize_event_for_preset(&raw, preset);
+            // Recovery observes physical input before any configurable resolver.
+            mapper.rescue_feed(&event, Instant::now());
+            if let Ok(mut live) = shared.live.lock()
+                && let Some(state) = live.get_mut(&source)
+                && state.record(&event, &ranges)
+            {
+                let _ = shared.live_notify.try_send(());
+            }
+            let timestamp = raw
+                .timestamp()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default();
+            let (toggle, events) = mapper.feed(&event, timestamp);
+            if toggle {
+                shared.context.lock().unwrap().toggle();
+                shared.wake.wake();
+                continue;
+            }
+            send(context.generation, events);
+        }
+    }
+    send(context.generation, mapper.tracker.reset());
+    // Closing the file descriptor always releases its EVIOCGRAB.
+    if let Ok(mut readers) = shared.readers.lock() {
+        readers.remove(&source);
+    }
+    let _ = shared.live_notify.try_send(());
+    shared.wake.wake();
+}

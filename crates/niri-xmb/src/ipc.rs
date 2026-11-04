@@ -59,6 +59,9 @@ pub enum ControlCommand {
     Hide,
     Toggle,
     Status,
+    GamepadDefaultControls {
+        enabled: Option<bool>,
+    },
     Snapshot {
         output: Option<String>,
     },
@@ -383,6 +386,21 @@ fn parse_command(command: &str) -> std::result::Result<ControlCommand, String> {
         ["hide"] => Ok(ControlCommand::Hide),
         ["toggle"] => Ok(ControlCommand::Toggle),
         ["status"] => Ok(ControlCommand::Status),
+        [
+            "gamepad",
+            "default-controls",
+            value @ ("on" | "off" | "status"),
+        ] => Ok(ControlCommand::GamepadDefaultControls {
+            enabled: match *value {
+                "on" => Some(true),
+                "off" => Some(false),
+                _ => None,
+            },
+        }),
+        ["gamepad", ..] => Err(
+            "error: invalid gamepad command; expected gamepad default-controls on|off|status\n"
+                .into(),
+        ),
         ["snapshot"] => Ok(ControlCommand::Snapshot { output: None }),
         ["snapshot", output] => Ok(ControlCommand::Snapshot {
             output: Some((*output).to_string()),
@@ -484,6 +502,14 @@ fn serialize_command(command: ControlCommand) -> String {
         ControlCommand::Hide => "hide".into(),
         ControlCommand::Toggle => "toggle".into(),
         ControlCommand::Status => "status".into(),
+        ControlCommand::GamepadDefaultControls { enabled } => format!(
+            "gamepad default-controls {}",
+            match enabled {
+                Some(true) => "on",
+                Some(false) => "off",
+                None => "status",
+            }
+        ),
         ControlCommand::Snapshot { output } => {
             output.map_or_else(|| "snapshot".into(), |name| format!("snapshot {name}"))
         }
@@ -825,5 +851,30 @@ mod tests {
             COMMAND_IO_TIMEOUT > DAEMON_REPLY_TIMEOUT,
             "the client must outlast the daemon, or they race at the boundary"
         );
+    }
+}
+
+#[cfg(test)]
+mod default_controls_tests {
+    use super::*;
+    #[test]
+    fn default_controls_wire_round_trip_and_rejects_invalid_arguments() {
+        for value in ["on", "off", "status"] {
+            let wire = format!("gamepad default-controls {value}");
+            let command = parse_command(&wire).expect("default-controls command");
+            assert_eq!(serialize_command(command.clone()), wire);
+            assert_eq!(
+                parse_command(&serialize_command(command.clone())),
+                Ok(command)
+            );
+        }
+        for wire in [
+            "gamepad",
+            "gamepad default-controls",
+            "gamepad default-controls yes",
+            "gamepad default-controls on extra",
+        ] {
+            assert!(parse_command(wire).is_err());
+        }
     }
 }

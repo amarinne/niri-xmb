@@ -120,6 +120,7 @@ pub(super) struct NaviRuntime {
     pub(super) trigger_threshold: f32,
     pub(super) pointer: PointerRuntime,
     pub(super) bindings: HashMap<u16, NaviAction>,
+    studio: HashMap<u16, NaviAction>,
     pub(super) layers: Vec<LayerRuntime>,
 }
 
@@ -127,6 +128,7 @@ impl NaviRuntime {
     pub(super) fn has_input(&self) -> bool {
         self.pointer.enabled
             || self.pointer.scroll_enabled
+            || !self.studio.is_empty()
             || !self.bindings.is_empty()
             || !self.layers.is_empty()
             || (self.xhb_enabled && self.sets.iter().any(|set| !set.is_empty()))
@@ -183,6 +185,7 @@ impl NaviRuntime {
                 scroll_accel: AccelRuntime::from_config(&pointer.scroll_accel),
             },
             bindings: navi_action_map(&navi.bindings)?,
+            studio: navi_action_map(&navi.studio.bindings)?,
             layers: navi
                 .layers
                 .values()
@@ -305,6 +308,7 @@ fn shape_trigger(
 
 pub(super) struct NaviTracker {
     xhb: XhbState,
+    studio: bool,
     event_time: Duration,
     held_actions: HashMap<u16, NaviAction>,
     navi: Arc<NaviRuntime>,
@@ -360,6 +364,7 @@ impl NaviTracker {
         deferred_buttons.extend(navi.mode_toggle.iter().copied());
         Self {
             xhb: XhbState::new(navi.xhb_activation),
+            studio: false,
             event_time: Duration::ZERO,
             held_actions: HashMap::new(),
             navi,
@@ -387,7 +392,7 @@ impl NaviTracker {
     }
 
     pub(super) fn reset(&mut self) -> Vec<GamepadEvent> {
-        let released = self
+        let mut released: Vec<_> = self
             .keyboard_hold
             .drain()
             .map(|(_, code)| GamepadEvent::Keyboard {
@@ -395,6 +400,14 @@ impl NaviTracker {
                 pressed: false,
             })
             .collect();
+        released.extend(
+            self.pointer_hold
+                .drain()
+                .map(|(_, button)| GamepadEvent::PointerButton {
+                    button: button.code(),
+                    pressed: false,
+                }),
+        );
         self.xhb = XhbState::new(self.navi.xhb_activation);
         self.held_actions.clear();
         self.pressed.clear();
@@ -415,6 +428,14 @@ impl NaviTracker {
         self.last_speed_side = None;
         self.first_speed_side = None;
         released
+    }
+
+    pub(super) fn set_studio(&mut self, studio: bool) {
+        self.studio = studio;
+    }
+
+    pub(super) fn studio_bound(&self, code: u16) -> bool {
+        self.studio && self.navi.studio.contains_key(&code)
     }
 
     #[cfg(test)]
@@ -608,7 +629,7 @@ impl NaviTracker {
             if !self.pressed.insert(code) {
                 return Vec::new();
             }
-            if self.navi.xhb_enabled {
+            if self.navi.xhb_enabled && !self.studio_bound(code) {
                 self.xhb
                     .press(code, self.event_time, self.navi.double_tap_window);
                 // Any chord use suppresses shoulder taps, including Base fall-through.
@@ -621,7 +642,7 @@ impl NaviTracker {
                     }
                 }
             }
-            if self.deferred_buttons.contains(&code) {
+            if self.deferred_buttons.contains(&code) && !self.studio_bound(code) {
                 self.combo_press(code);
                 let own = if MODIFIERS.contains(&code) {
                     None
@@ -646,7 +667,7 @@ impl NaviTracker {
                 self.combo_down.remove(&code);
                 self.combo_fired = false;
             }
-            if self.navi.xhb_enabled {
+            if self.navi.xhb_enabled && !self.studio_bound(code) {
                 self.xhb.release(code, self.event_time);
             }
             self.held_actions.remove(&code);
@@ -701,6 +722,11 @@ impl NaviTracker {
     /// Resolve an action, the layer that supplied it, and whether it came from
     /// the active shoulder set rather than a Hold or Base fallback.
     fn action_and_layer(&self, code: u16) -> (Option<NaviAction>, Option<usize>, bool) {
+        if self.studio
+            && let Some(action) = self.navi.studio.get(&code).copied()
+        {
+            return (Some(action), None, false);
+        }
         if let Some(action) = self.set_action(code) {
             return (Some(action), None, true);
         }
@@ -755,9 +781,12 @@ impl NaviTracker {
             };
             state.sides[side] = CODES.map(|code| {
                 let code = crate::config::gamepad_button_code(code).expect("grid button");
-                self.navi.sets[set as usize]
+                self.navi
+                    .studio
                     .get(&code)
                     .copied()
+                    .filter(|_| self.studio)
+                    .or_else(|| self.navi.sets[set as usize].get(&code).copied())
                     .or_else(|| {
                         layer.and_then(|i| self.navi.layers[i].bindings.get(&code).copied())
                     })
@@ -797,7 +826,10 @@ impl NaviTracker {
     fn active_layer_index(&self) -> Option<usize> {
         let mut best: Option<usize> = None;
         for (index, layer) in self.navi.layers.iter().enumerate() {
-            if !layer.is_active(&self.pressed, &self.axes, self.navi.trigger_threshold) {
+            if layer.hold.iter().any(
+                |input| matches!(input, GamepadHoldInput::Button(code) if self.studio_bound(*code)),
+            ) || !layer.is_active(&self.pressed, &self.axes, self.navi.trigger_threshold)
+            {
                 continue;
             }
             if best.is_none_or(|current| layer.hold.len() > self.navi.layers[current].hold.len()) {

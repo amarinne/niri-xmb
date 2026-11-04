@@ -66,6 +66,9 @@ impl DaemonState {
                 self.dirty = true;
                 "ok\n".into()
             }
+            ControlCommand::GamepadDefaultControls { enabled } => {
+                self.handle_default_controls(sources.gamepad, enabled)
+            }
             ControlCommand::Status => self.status_response(
                 surfaces.cursor_restore_available(),
                 sources.gamepad.map(|gamepad| gamepad.status()),
