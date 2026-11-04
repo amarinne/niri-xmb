@@ -94,3 +94,26 @@ fn popup_verbs_both_inputs_validation_and_default_keys_only() {
     assert!(harness.state().field_errors.is_empty());
     assert_eq!(journey_value(&harness, "gamepad.navi"), saved);
 }
+
+#[test]
+fn popup_verb_controls_fit_a_compact_window() {
+    let config = journey_config("popup_verbs_compact");
+    let mut harness = require_harness([900.0, 800.0], config);
+    open_controller_tab(&mut harness, ControllerTab::Bindings);
+    engine_goto(&mut harness, FocusRegion::Situations, 1, 12);
+    harness.key_press(egui::Key::Enter);
+    harness.step();
+    let screen = harness.ctx.screen_rect();
+    let controls = page_rects(&harness.ctx)
+        .picks
+        .into_iter()
+        .filter(|(name, _)| name.starts_with("popup:"))
+        .collect::<Vec<_>>();
+    assert_eq!(controls.len(), 24);
+    for (name, rect) in controls {
+        assert!(
+            screen.contains_rect(rect),
+            "{name} is outside the viewport: {rect:?}"
+        );
+    }
+}

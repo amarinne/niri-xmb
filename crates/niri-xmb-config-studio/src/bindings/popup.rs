@@ -87,9 +87,11 @@ impl StudioApp {
                 "Gamepad buttons",
             ));
         });
+        let row_width = ui
+            .available_width()
+            .min(ui.clip_rect().right() - ui.cursor().left() - 12.0);
         let buttons_width =
-            (ui.available_width() - 80.0 - 150.0 - 70.0 - 3.0 * ui.spacing().item_spacing.x)
-                .max(80.0);
+            (row_width - 80.0 - 150.0 - 70.0 - 3.0 * ui.spacing().item_spacing.x).max(80.0);
         for verb in PopupVerb::ALL {
             let name = verb.name();
             ui.push_id(("popup-verb", name), |ui| {
