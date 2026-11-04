@@ -9,7 +9,7 @@ fn showing_a_slider_preserves_a_valid_value_between_slider_steps() {
         for _ in 0..3 {
             let _ = ctx.run(egui::RawInput::default(), |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    assert!(!numeric_slider(ui, &mut value, spec));
+                    assert!(!numeric_slider_tracked(ui, &mut value, spec).0);
                 });
             });
         }

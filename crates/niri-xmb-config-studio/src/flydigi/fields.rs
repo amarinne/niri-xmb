@@ -6,9 +6,10 @@
 //! editor never invents Hz, percent or a preset name.
 
 use crate::flydigi::labels::turbo_type_name;
-use crate::flydigi::t;
+use crate::flydigi::{ContentStops, t};
 use crate::widgets::{
-    NumericSpec, Unit, collapsible_frame, field_row_path, input_width, numeric_slider,
+    NumericSpec, Unit, collapsible_frame, combo_arrow_step, field_row_path, field_row_tracked,
+    input_width, numeric_slider_tracked,
 };
 use crate::{BORDER, FIELD_BG, TEXT_DIM, TEXT_MUTED};
 use eframe::egui;
@@ -31,47 +32,91 @@ pub(crate) const MS_SPEC: NumericSpec<u64> =
 pub(crate) const LEVEL_SPEC: NumericSpec<u64> =
     NumericSpec::new(0, 255, 0.0..=100.0, 1.0, Unit::Raw);
 
-pub(crate) fn byte_row(ui: &mut Ui, label: &str, value: &mut u8) -> bool {
-    byte_row_spec(ui, label, value, BYTE_SPEC)
+/// Record one FlyDigi widget stop for the Content region, in build
+/// order. Builders take the stop list instead of the page: their value
+/// borrows already hold `config`, so `&mut Page` would not compile.
+pub(crate) fn note_stop(stops: &mut ContentStops, response: &egui::Response) {
+    stops.push((response.id, response.rect));
+}
+
+pub(crate) fn byte_row(stops: &mut ContentStops, ui: &mut Ui, label: &str, value: &mut u8) -> bool {
+    byte_row_spec(stops, ui, label, value, BYTE_SPEC)
 }
 
 pub(crate) fn byte_row_spec(
+    stops: &mut ContentStops,
     ui: &mut Ui,
     label: &str,
     value: &mut u8,
     spec: NumericSpec<u64>,
 ) -> bool {
     let mut wide = u64::from(*value);
-    let changed = field_row_path(ui, None, label, |ui| numeric_slider(ui, &mut wide, spec));
+    let (changed, slider) = field_row_tracked(ui, None, label, |ui| {
+        numeric_slider_tracked(ui, &mut wide, spec)
+    });
+    note_stop(stops, &slider);
     if changed {
         *value = wide.min(u64::from(u8::MAX)) as u8;
     }
     changed
 }
 
-pub(crate) fn ms_row(ui: &mut Ui, label: &str, value: &mut u16) -> bool {
+pub(crate) fn ms_row(stops: &mut ContentStops, ui: &mut Ui, label: &str, value: &mut u16) -> bool {
     let mut wide = u64::from(*value);
-    let changed = field_row_path(ui, None, label, |ui| numeric_slider(ui, &mut wide, MS_SPEC));
+    let (changed, slider) = field_row_tracked(ui, None, label, |ui| {
+        numeric_slider_tracked(ui, &mut wide, MS_SPEC)
+    });
+    note_stop(stops, &slider);
     if changed {
         *value = wide.min(u64::from(u16::MAX)) as u16;
     }
     changed
 }
 
-pub(crate) fn switch_row(ui: &mut Ui, label: &str, value: &mut bool) -> bool {
+pub(crate) fn switch_row(
+    stops: &mut ContentStops,
+    ui: &mut Ui,
+    label: &str,
+    value: &mut bool,
+) -> bool {
     let mut changed = false;
     ui.horizontal(|ui| {
         ui.label(RichText::new(label).size(11.0).color(TEXT_MUTED));
-        changed = ui.checkbox(value, "").changed();
+        let check = ui.checkbox(value, "");
+        note_stop(stops, &check);
+        changed = check.changed();
     });
     changed
 }
 
 /// Physical-key picker used by motion and macro fields.
-pub(crate) fn key_combo(ui: &mut Ui, id: impl std::hash::Hash, value: &mut u8) -> bool {
+pub(crate) fn key_combo(
+    stops: &mut ContentStops,
+    ui: &mut Ui,
+    id: impl std::hash::Hash + Clone,
+    value: &mut u8,
+) -> bool {
     let mut changed = false;
+    // Arrow cycle over the key table, like the popup rows.
+    let step = combo_arrow_step(ui, id.clone());
+    if step != 0 && !KEY_NAMES.is_empty() {
+        let len = KEY_NAMES.len() as isize;
+        let at = usize::from(*value);
+        let position = if at < KEY_NAMES.len() {
+            at as isize
+        } else if step > 0 {
+            -1
+        } else {
+            0
+        };
+        let next = (position + step as isize).rem_euclid(len) as usize;
+        if next as u8 != *value {
+            *value = next as u8;
+            changed = true;
+        }
+    }
     let current = crate::flydigi::labels::key_name(*value);
-    ComboBox::from_id_salt(id)
+    let menu = ComboBox::from_id_salt(id)
         .width(input_width(ui).clamp(80.0, 170.0))
         .selected_text(current)
         .show_ui(ui, |ui| {
@@ -83,25 +128,60 @@ pub(crate) fn key_combo(ui: &mut Ui, id: impl std::hash::Hash, value: &mut u8) -
                 }
             }
         });
+    note_stop(stops, &menu.response);
     changed
 }
 
 pub(crate) fn key_combo_row(
+    stops: &mut ContentStops,
     ui: &mut Ui,
-    id: impl std::hash::Hash,
+    id: impl std::hash::Hash + Clone,
     label: &str,
     value: &mut u8,
 ) -> bool {
-    field_row_path(ui, None, label, |ui| key_combo(ui, id, value))
+    // The row helper owns the only `Response` the row builds, so the
+    // combo records itself and the row stays a plain wrapper.
+    field_row_path(ui, None, label, |ui| key_combo(stops, ui, id, value))
 }
 
 /// Mapping target picker. Options are grouped by target kind and use readable
 /// names; an unknown stored id stays selectable so opening the menu cannot
 /// silently replace it.
-pub(crate) fn target_combo(ui: &mut Ui, index: usize, target: &mut KeyTarget) -> bool {
+pub(crate) fn target_combo(
+    stops: &mut ContentStops,
+    ui: &mut Ui,
+    index: usize,
+    target: &mut KeyTarget,
+) -> bool {
     let mut changed = false;
     let current = *target;
-    ComboBox::from_id_salt(("flydigi-target", index))
+    // Arrow cycle over the popup order: the two mappings, the stored
+    // unknown id when present, every button, then the joystick targets.
+    let step = combo_arrow_step(ui, ("flydigi-target", index));
+    if step != 0 {
+        let mut options = vec![KeyTarget::Identity, KeyTarget::KeyboardMouse];
+        if let KeyTarget::Unknown(id) = current {
+            options.push(KeyTarget::Unknown(id));
+        }
+        options.extend(
+            KEY_NAMES
+                .iter()
+                .enumerate()
+                .map(|(id, _)| KeyTarget::Button(id as u8)),
+        );
+        options.extend(JOY_TARGETS.iter().map(|(id, _)| KeyTarget::Joy(*id)));
+        let position = options
+            .iter()
+            .position(|option| *option == current)
+            .map_or(if step > 0 { -1 } else { 0 }, |at| at as isize);
+        let next = options[(position + step as isize).rem_euclid(options.len() as isize) as usize];
+        if next != current {
+            *target = next;
+            changed = true;
+        }
+    }
+    let current = *target;
+    let menu = ComboBox::from_id_salt(("flydigi-target", index))
         .width(132.0)
         .selected_text(crate::flydigi::labels::target_label(current))
         .show_ui(ui, |ui| {
@@ -160,15 +240,36 @@ pub(crate) fn target_combo(ui: &mut Ui, index: usize, target: &mut KeyTarget) ->
                 }
             }
         });
+    note_stop(stops, &menu.response);
     changed
 }
 
 /// Turbo type picker: type 1 is named after the tool that writes it, every
 /// other stored value is shown as a numbered type.
-pub(crate) fn turbo_type_combo(ui: &mut Ui, index: usize, value: &mut u8) -> bool {
+pub(crate) fn turbo_type_combo(
+    stops: &mut ContentStops,
+    ui: &mut Ui,
+    index: usize,
+    value: &mut u8,
+) -> bool {
     let mut changed = false;
     let current = *value;
-    ComboBox::from_id_salt(("flydigi-turbo-type", index))
+    // Arrow cycle over the popup order before the menu renders.
+    let step = combo_arrow_step(ui, ("flydigi-turbo-type", index));
+    if step != 0 {
+        const OPTIONS: [u8; 3] = [1, 0, 2];
+        let position = OPTIONS
+            .iter()
+            .position(|option| *option == current)
+            .map_or(if step > 0 { -1 } else { 0 }, |at| at as isize);
+        let next = OPTIONS[(position + step as isize).rem_euclid(3) as usize];
+        if next != current {
+            *value = next;
+            changed = true;
+        }
+    }
+    let current = *value;
+    let menu = ComboBox::from_id_salt(("flydigi-turbo-type", index))
         .width(178.0)
         .selected_text(turbo_type_name(current))
         .show_ui(ui, |ui| {
@@ -194,6 +295,7 @@ pub(crate) fn turbo_type_combo(ui: &mut Ui, index: usize, value: &mut u8) -> boo
                 );
             }
         });
+    note_stop(stops, &menu.response);
     changed
 }
 

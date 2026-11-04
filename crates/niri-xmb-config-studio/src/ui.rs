@@ -844,7 +844,11 @@ impl StudioApp {
                         }
                         match self.section {
                             Section::Controller => self.controller_section(ui),
-                            Section::FlyDigi => self.flydigi.show(ui, self.hot_save),
+                            Section::FlyDigi => {
+                                self.flydigi.show(ui, self.hot_save);
+                                let stops = std::mem::take(&mut self.flydigi.content_stops);
+                                self.content_focus.extend(stops);
+                            }
                             Section::Popup => self.popup_section(ui),
                             Section::Keyboard => self.keyboard_section(ui),
                         }

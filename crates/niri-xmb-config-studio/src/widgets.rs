@@ -834,20 +834,11 @@ pub(super) fn paint_invalid_border(ui: &mut Ui, rect: Rect, invalid: bool) {
     }
 }
 
-/// Slider plus drag value for a value that is always valid, used by the
-/// trigger curve and axis threshold editors. The slider spans the typical
-/// range; the drag value accepts the full daemon range.
-pub(super) fn numeric_slider<T: NumericValue>(
-    ui: &mut Ui,
-    value: &mut T,
-    spec: NumericSpec<T>,
-) -> bool {
-    numeric_slider_tracked(ui, value, spec).0
-}
-
-/// `numeric_slider` plus the slider `Response`, for Content focus
-/// recording. The row response is inert; the slider holds native focus,
-/// so Enter on the stop operates the slider and Tab reaches the value.
+/// Slider plus drag value for a value that is always valid, plus the slider
+/// `Response` for Content focus recording. The row response is inert; the
+/// slider holds native focus, so Enter on the stop operates the slider and
+/// Tab reaches the value. The slider spans the typical range; the drag
+/// value accepts the full daemon range.
 pub(super) fn numeric_slider_tracked<T: NumericValue>(
     ui: &mut Ui,
     value: &mut T,
@@ -1131,7 +1122,7 @@ impl StudioApp {
 /// it from following the arrows. The button id repeats
 /// ComboBox::from_id_salt's derivation (`Id::new` then
 /// `ui.make_persistent_id`).
-pub(super) fn combo_arrow_step(ui: &mut Ui, id_salt: impl std::hash::Hash) -> i32 {
+pub(crate) fn combo_arrow_step(ui: &mut Ui, id_salt: impl std::hash::Hash) -> i32 {
     let button_id = ui.make_persistent_id(egui::Id::new(id_salt));
     if !ui.memory(|memory| memory.has_focus(button_id)) {
         return 0;
@@ -1513,31 +1504,11 @@ pub(super) fn drag_chip_state(ctx: &egui::Context) -> Option<DragChip> {
     ctx.data(|data| data.get_temp::<DragChip>(egui::Id::new(DRAG_CHIP_KEY)))
 }
 
-/// Horizontal segmented switch. Returns the newly clicked index.
-pub(super) fn segmented_tabs(
-    ui: &mut Ui,
-    id: &str,
-    labels: &[String],
-    selected: usize,
-) -> Option<usize> {
-    segmented_tabs_grouped(ui, id, labels, selected, &[], &[])
-}
-
-/// Segmented switch with wider gaps before each group and optional hover
-/// text. `group_starts` lists the first index of every group after the first.
-pub(super) fn segmented_tabs_grouped(
-    ui: &mut Ui,
-    id: &str,
-    labels: &[String],
-    selected: usize,
-    group_starts: &[usize],
-    tooltips: &[String],
-) -> Option<usize> {
-    segmented_tabs_marked(ui, id, labels, selected, group_starts, tooltips, &[]).0
-}
-
-/// Like [`segmented_tabs_grouped`], and also returns each tab's rect. `marks`
-/// holds, per tab, the colours drawn as a bar along its bottom edge.
+/// Horizontal segmented switch with wider gaps before each group and
+/// optional hover text. `group_starts` lists the first index of every group
+/// after the first. Returns the newly clicked index, each tab's rect, and
+/// each tab's click response for Content stops. `marks` holds, per tab,
+/// the colours drawn as a bar along its bottom edge.
 pub(super) fn segmented_tabs_marked(
     ui: &mut Ui,
     id: &str,
@@ -1546,9 +1517,10 @@ pub(super) fn segmented_tabs_marked(
     group_starts: &[usize],
     tooltips: &[String],
     marks: &[Vec<Color32>],
-) -> (Option<usize>, Vec<Rect>) {
+) -> (Option<usize>, Vec<Rect>, Vec<egui::Response>) {
     let mut clicked = None;
     let mut rects = Vec::with_capacity(labels.len());
+    let mut tabs = Vec::with_capacity(labels.len());
     ui.push_id(id, |ui| {
         ui.horizontal_wrapped(|ui| {
             for (index, label) in labels.iter().enumerate() {
@@ -1602,10 +1574,11 @@ pub(super) fn segmented_tabs_marked(
                 if response.clicked() && !active {
                     clicked = Some(index);
                 }
+                tabs.push(response);
             }
         });
     });
-    (clicked, rects)
+    (clicked, rects, tabs)
 }
 
 /// Picker entry kind: remove the binding, restore the default action, or set

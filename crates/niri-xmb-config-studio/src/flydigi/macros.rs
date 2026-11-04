@@ -2,10 +2,10 @@
 //! daemon-backed limits. Add actions only commit when the whole profile still
 //! encodes.
 
-use crate::flydigi::fields::{key_combo, key_combo_row, ms_row};
+use crate::flydigi::fields::{key_combo, key_combo_row, ms_row, note_stop};
 use crate::flydigi::labels::macro_trigger_label;
-use crate::flydigi::{Page, SECTION_MACROS, t};
-use crate::widgets::section_card_keyed;
+use crate::flydigi::{ContentStops, Page, SECTION_MACROS, t};
+use crate::widgets::{combo_arrow_step, section_card_keyed};
 use crate::{ERROR, TEXT, TEXT_DIM, TEXT_MUTED, card_frame};
 use eframe::egui;
 use egui::{ComboBox, RichText};
@@ -16,6 +16,7 @@ impl Page {
         let Some(config) = self.config.as_mut() else {
             return;
         };
+        let stops = &mut self.content_stops;
         section_card_keyed(
             ui,
             SECTION_MACROS,
@@ -51,18 +52,17 @@ impl Page {
                                         .size(10.0)
                                         .color(TEXT_MUTED),
                                 );
-                                key_combo(ui, ("macro-button", index), &mut macro_.button);
-                                macro_trigger_picker(ui, index, &mut macro_.trigger_type);
+                                key_combo(stops, ui, ("macro-button", index), &mut macro_.button);
+                                macro_trigger_picker(stops, ui, index, &mut macro_.trigger_type);
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
-                                        if ui
-                                            .small_button(t(
-                                                "ui.flydigi.remove_macro",
-                                                "Remove macro",
-                                            ))
-                                            .clicked()
-                                        {
+                                        let remove = ui.small_button(t(
+                                            "ui.flydigi.remove_macro",
+                                            "Remove macro",
+                                        ));
+                                        note_stop(stops, &remove);
+                                        if remove.clicked() {
                                             remove_macro = Some(index);
                                         }
                                     },
@@ -87,15 +87,21 @@ impl Page {
                                         .size(10.0)
                                         .color(TEXT_DIM),
                                     );
-                                    if ui
-                                        .small_button(t("ui.flydigi.remove_step", "Remove"))
-                                        .clicked()
-                                    {
+                                    let remove =
+                                        ui.small_button(t("ui.flydigi.remove_step", "Remove"));
+                                    note_stop(stops, &remove);
+                                    if remove.clicked() {
                                         remove_step = Some((index, step_index));
                                     }
                                 });
-                                ms_row(ui, t("ui.flydigi.macro_time", "Delay"), &mut step.time_ms);
+                                ms_row(
+                                    stops,
+                                    ui,
+                                    t("ui.flydigi.macro_time", "Delay"),
+                                    &mut step.time_ms,
+                                );
                                 key_combo_row(
+                                    stops,
                                     ui,
                                     ("macro-step-key", index, step_index),
                                     t("ui.flydigi.macro_key", "Key"),
@@ -108,29 +114,28 @@ impl Page {
                                             .color(TEXT_MUTED),
                                     );
                                     let mut pressed = step.state != 0;
-                                    let mut changed = ui
-                                        .selectable_value(
-                                            &mut pressed,
-                                            true,
-                                            t("ui.flydigi.press", "Press"),
-                                        )
-                                        .changed();
-                                    changed |= ui
-                                        .selectable_value(
-                                            &mut pressed,
-                                            false,
-                                            t("ui.flydigi.release", "Release"),
-                                        )
-                                        .changed();
+                                    let press = ui.selectable_value(
+                                        &mut pressed,
+                                        true,
+                                        t("ui.flydigi.press", "Press"),
+                                    );
+                                    note_stop(stops, &press);
+                                    let mut changed = press.changed();
+                                    let release = ui.selectable_value(
+                                        &mut pressed,
+                                        false,
+                                        t("ui.flydigi.release", "Release"),
+                                    );
+                                    note_stop(stops, &release);
+                                    changed |= release.changed();
                                     if changed {
                                         step.state = u8::from(pressed);
                                     }
                                 });
                             }
-                            if ui
-                                .small_button(t("ui.flydigi.add_step", "Add step"))
-                                .clicked()
-                            {
+                            let add = ui.small_button(t("ui.flydigi.add_step", "Add step"));
+                            note_stop(stops, &add);
+                            if add.clicked() {
                                 add_step = Some((index, macro_step_seed()));
                             }
                         });
@@ -161,7 +166,7 @@ impl Page {
                 }
                 ui.horizontal_wrapped(|ui| {
                     let at_limit = config.macros.len() >= MACRO_LIMIT;
-                    if ui
+                    let add = ui
                         .add_enabled(
                             !at_limit,
                             egui::Button::new(t("ui.flydigi.add_macro", "Add macro")),
@@ -169,9 +174,9 @@ impl Page {
                         .on_disabled_hover_text(t(
                             "ui.flydigi.macro_limit",
                             "A profile can hold at most 5 macros.",
-                        ))
-                        .clicked()
-                    {
+                        ));
+                    note_stop(stops, &add);
+                    if add.clicked() {
                         let mut trial = config.clone();
                         trial.macros.push(macro_seed());
                         match trial.to_bytes() {
@@ -201,9 +206,20 @@ impl Page {
     }
 }
 
-fn macro_trigger_picker(ui: &mut egui::Ui, index: usize, value: &mut u8) {
+fn macro_trigger_picker(stops: &mut ContentStops, ui: &mut egui::Ui, index: usize, value: &mut u8) {
     let current = *value;
-    ComboBox::from_id_salt(("macro-trigger", index))
+    // Arrow cycle over the popup order before the menu renders.
+    let step = combo_arrow_step(ui, ("macro-trigger", index));
+    if step != 0 {
+        const OPTIONS: [u8; 3] = [0, 1, 2];
+        let position = OPTIONS
+            .iter()
+            .position(|option| *option == current)
+            .map_or(if step > 0 { -1 } else { 0 }, |at| at as isize);
+        *value = OPTIONS[(position + step as isize).rem_euclid(3) as usize];
+    }
+    let current = *value;
+    let menu = ComboBox::from_id_salt(("macro-trigger", index))
         .width(96.0)
         .selected_text(macro_trigger_label(current))
         .show_ui(ui, |ui| {
@@ -223,6 +239,7 @@ fn macro_trigger_picker(ui: &mut egui::Ui, index: usize, value: &mut u8) {
                 );
             }
         });
+    note_stop(stops, &menu.response);
     ui.label(
         RichText::new(t("ui.flydigi.macro_trigger", "Trigger mode"))
             .size(9.5)

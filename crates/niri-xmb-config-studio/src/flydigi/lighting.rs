@@ -1,7 +1,7 @@
 //! Advanced lighting card: header levels, one colour for every unit, and the
 //! 16x10 per-unit RGB grid.
 
-use crate::flydigi::fields::{LEVEL_SPEC, advanced, byte_row, byte_row_spec, raw_note};
+use crate::flydigi::fields::{LEVEL_SPEC, advanced, byte_row, byte_row_spec, note_stop, raw_note};
 use crate::flydigi::{Page, SECTION_LIGHTING, t};
 use crate::widgets::{responsive_group_columns_min, section_card_keyed};
 use crate::{TEXT, TEXT_DIM, TEXT_MUTED};
@@ -29,6 +29,7 @@ impl Page {
             );
             return;
         };
+        let stops = &mut self.content_stops;
         section_card_keyed(
             ui,
             SECTION_LIGHTING,
@@ -44,18 +45,26 @@ impl Page {
                 );
                 ui.add_space(4.0);
                 byte_row_spec(
+                    stops,
                     ui,
                     t("ui.flydigi.brightness", "Brightness"),
                     &mut led.light_scale,
                     LEVEL_SPEC,
                 );
                 byte_row(
+                    stops,
                     ui,
                     t("ui.flydigi.loop_start", "Loop start"),
                     &mut led.loop_start,
                 );
-                byte_row(ui, t("ui.flydigi.loop_end", "Loop end"), &mut led.loop_end);
                 byte_row(
+                    stops,
+                    ui,
+                    t("ui.flydigi.loop_end", "Loop end"),
+                    &mut led.loop_end,
+                );
+                byte_row(
+                    stops,
                     ui,
                     t("ui.flydigi.loop_time", "Loop time"),
                     &mut led.loop_time,
@@ -72,7 +81,9 @@ impl Page {
                         led.groups[0].units[0].g,
                         led.groups[0].units[0].b,
                     ];
-                    if ui.color_edit_button_srgb(&mut color).changed() {
+                    let all_units = ui.color_edit_button_srgb(&mut color);
+                    note_stop(stops, &all_units);
+                    if all_units.changed() {
                         led.set_all(Rgb::new(color[0], color[1], color[2]));
                     }
                     ui.label(
@@ -105,11 +116,11 @@ impl Page {
                         for unit in 0..LED_UNITS_PER_GROUP {
                             let rgb = &mut led.groups[group].units[unit];
                             let mut color = [rgb.r, rgb.g, rgb.b];
-                            if ui
+                            let swatch = ui
                                 .color_edit_button_srgb(&mut color)
-                                .on_hover_text(format!("Group {}, unit {}", group + 1, unit + 1))
-                                .changed()
-                            {
+                                .on_hover_text(format!("Group {}, unit {}", group + 1, unit + 1));
+                            note_stop(stops, &swatch);
+                            if swatch.changed() {
                                 *rgb = Rgb::new(color[0], color[1], color[2]);
                             }
                         }
@@ -118,9 +129,20 @@ impl Page {
                 ui.add_space(6.0);
                 advanced(ui, "flydigi.lighting-advanced", |ui| {
                     raw_note(ui);
-                    byte_row(ui, t("ui.flydigi.led_type", "Blob type"), &mut led.type_);
-                    byte_row(ui, t("ui.flydigi.led_mode", "Mode"), &mut led.led_mode);
                     byte_row(
+                        stops,
+                        ui,
+                        t("ui.flydigi.led_type", "Blob type"),
+                        &mut led.type_,
+                    );
+                    byte_row(
+                        stops,
+                        ui,
+                        t("ui.flydigi.led_mode", "Mode"),
+                        &mut led.led_mode,
+                    );
+                    byte_row(
+                        stops,
                         ui,
                         t("ui.flydigi.rgb_count", "RGB unit count"),
                         &mut led.rgb_num,

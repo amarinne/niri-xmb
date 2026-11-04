@@ -1,9 +1,9 @@
 //! Key mapping card: keys grouped by shell area, mapped keys first, identity
 //! rows quiet, one revert per changed key.
 
-use crate::flydigi::fields::{RATE_SPEC, target_combo, turbo_type_combo};
+use crate::flydigi::fields::{RATE_SPEC, note_stop, target_combo, turbo_type_combo};
 use crate::flydigi::labels::{KEY_GROUPS, key_name, target_label, turbo_type_name};
-use crate::flydigi::{Page, SECTION_MAPPING, t};
+use crate::flydigi::{ContentStops, Page, SECTION_MAPPING, t};
 use crate::widgets::{chip_button, responsive_group_columns_min, section_card_keyed};
 use crate::{ACCENT, TEXT, TEXT_DIM, TEXT_MUTED};
 use eframe::egui;
@@ -41,6 +41,7 @@ impl Page {
         };
         let baseline = self.baseline_config.as_ref();
         let show_identity = &mut self.show_identity;
+        let stops = &mut self.content_stops;
         section_card_keyed(
             ui,
             SECTION_MAPPING,
@@ -80,8 +81,13 @@ impl Page {
                         )
                     };
                     let _ = chip_button(ui, &text, changes > 0);
-                    if changes > 0 && ui.button(t("ui.flydigi.revert_all", "Revert all")).clicked() {
-                        revert_all = true;
+                    if changes > 0 {
+                        let revert_button =
+                            ui.button(t("ui.flydigi.revert_all", "Revert all"));
+                        note_stop(stops, &revert_button);
+                        if revert_button.clicked() {
+                            revert_all = true;
+                        }
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let label = if *show_identity {
@@ -89,14 +95,14 @@ impl Page {
                         } else {
                             t("ui.flydigi.show_unchanged", "Show unchanged keys")
                         };
-                        if ui
+                        let toggle = ui
                             .selectable_label(*show_identity, label)
                             .on_hover_text(t(
                                 "ui.flydigi.chip_hover",
                                 "Click to show or hide keys that still use their stored identity mapping.",
-                            ))
-                            .clicked()
-                        {
+                            ));
+                        note_stop(stops, &toggle);
+                        if toggle.clicked() {
                             *show_identity = !*show_identity;
                         }
                     });
@@ -137,7 +143,7 @@ impl Page {
                         ui.add_space(2.0);
                         for &index in group.keys {
                             if is_notable(config, baseline, index) {
-                                key_row(ui, index, config, baseline, true);
+                                key_row(stops, ui, index, config, baseline, true);
                             }
                         }
                         let identity = group
@@ -155,7 +161,7 @@ impl Page {
                                         .color(TEXT_DIM),
                                 );
                                 for index in identity {
-                                    key_row(ui, index, config, baseline, false);
+                                    key_row(stops, ui, index, config, baseline, false);
                                 }
                             } else {
                                 let response = ui.small_button(format!(
@@ -163,6 +169,7 @@ impl Page {
                                     identity.len(),
                                     t("ui.flydigi.unchanged", "unchanged")
                                 ));
+                                note_stop(stops, &response);
                                 if response.clicked() {
                                     *show_identity = true;
                                 }
@@ -189,6 +196,7 @@ fn is_notable(
 }
 
 fn key_row(
+    stops: &mut ContentStops,
     ui: &mut Ui,
     index: usize,
     config: &mut ControllerConfig,
@@ -207,18 +215,20 @@ fn key_row(
             &key_name(index as u8),
             if notable { TEXT } else { TEXT_DIM },
         );
-        let _ = target_combo(ui, index, &mut key.target);
+        let _ = target_combo(stops, ui, index, &mut key.target);
         let turbo = ui.selectable_label(key.turbo > 0, t("ui.flydigi.turbo", "Turbo"));
+        note_stop(stops, &turbo);
         if turbo.clicked() {
             key.turbo = if key.turbo > 0 { 0 } else { TURBO_SEED };
         }
         if changed {
             let (rect, _) = ui.allocate_exact_size(Vec2::splat(6.0), Sense::hover());
             ui.painter().circle_filled(rect.center(), 2.5, ACCENT);
-            if ui
+            let revert = ui
                 .small_button(t("ui.flydigi.revert", "Revert"))
-                .on_hover_text(stored_tooltip(stored.as_ref()))
-                .clicked()
+                .on_hover_text(stored_tooltip(stored.as_ref()));
+            note_stop(stops, &revert);
+            if revert.clicked()
                 && let Some(stored) = stored.clone()
             {
                 *key = stored;
@@ -239,7 +249,10 @@ fn key_row(
                 "Stored burst value, 1-255. Zero turns turbo off; the firmware rate scale is not documented.",
             ));
             let mut rate = u64::from(key.turbo);
-            if crate::widgets::numeric_slider(ui, &mut rate, RATE_SPEC) {
+            let (rate_changed, rate_slider) =
+                crate::widgets::numeric_slider_tracked(ui, &mut rate, RATE_SPEC);
+            note_stop(stops, &rate_slider);
+            if rate_changed {
                 key.turbo = rate.min(u64::from(u8::MAX)) as u8;
             }
         });
@@ -254,7 +267,7 @@ fn key_row(
                 "ui.flydigi.turbo_type",
                 "Stored turbo mode byte; type 1 is the value Space Station writes.",
             ));
-            turbo_type_combo(ui, index, &mut key.turbo_type);
+            turbo_type_combo(stops, ui, index, &mut key.turbo_type);
         });
     }
 }
