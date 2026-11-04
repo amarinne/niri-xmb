@@ -1,0 +1,130 @@
+//! D6 keyboard-mode passes for the Buttons page regions: register the drawn
+//! items, sync pointer clicks to focus indices, ring the focused item, and
+//! run Enter activation exactly like the matching click.
+
+use super::*;
+
+impl StudioApp {
+    /// Select a situation tab by index, from a pointer click or Enter on a
+    /// focused tab. Out-of-range indices are ignored.
+    pub(crate) fn activate_situation_tab(&mut self, index: usize) {
+        let situations = visible_situations(&self.model, self.buttons.show_all_sets);
+        if let Some(situation) = situations.get(index) {
+            self.buttons.situation = situation.clone();
+            self.buttons.adding_hold = false;
+        }
+        self.follow_dock_to_situation();
+    }
+
+    /// The dock follows the visible situation instead of keeping the one
+    /// that was active when it opened.
+    pub(super) fn follow_dock_to_situation(&mut self) {
+        if let Some(DockTarget::Button { code, .. }) = self.buttons.dock.clone() {
+            self.buttons.dock = Some(DockTarget::Button {
+                code,
+                situation: self.buttons.situation.clone(),
+            });
+        }
+    }
+
+    /// Register the callouts drawn this frame, sync a click to its index, and
+    /// ring the focused one. Runs after the stage so the order is complete.
+    pub(super) fn callouts_focus_pass(&mut self, ui: &mut Ui) {
+        self.focus
+            .register(FocusRegion::Callouts, self.buttons.callout_rects.len());
+        if let Some(code) = self.buttons.callout_clicked.clone()
+            && let Some(index) = self
+                .buttons
+                .callout_rects
+                .iter()
+                .position(|(drawn, _)| drawn == &code)
+        {
+            self.focus.focus(FocusRegion::Callouts, index);
+        }
+        for (index, (_, rect)) in self.buttons.callout_rects.iter().enumerate() {
+            if self.focus.focused(FocusRegion::Callouts, index) {
+                paint_focus_ring(ui, *rect);
+                break;
+            }
+        }
+    }
+
+    /// Open or close the dock for the callout at `index`, like a click.
+    pub(crate) fn activate_callout(&mut self, index: usize) {
+        if let Some((code, _)) = self.buttons.callout_rects.get(index) {
+            let code = code.clone();
+            self.handle_code_click(&code);
+        }
+    }
+
+    /// Register the dock items drawn this frame, sync a fresh explore to its
+    /// index, and ring the focused one. Runs after the dock so the recorded
+    /// order is complete.
+    pub(super) fn dock_focus_pass(&mut self, ui: &mut Ui) {
+        let rects = page_rects(ui.ctx());
+        let items = dock_focus_items(&rects);
+        self.focus.register(FocusRegion::Dock, items.len());
+        self.buttons.dock_items = items
+            .iter()
+            .map(|(key, rect)| (key.to_string(), *rect))
+            .collect();
+        if self.buttons.explored != self.buttons.explored_synced {
+            self.buttons.explored_synced = self.buttons.explored.clone();
+            if let Some(explored) = &self.buttons.explored
+                && let Some(index) = items.iter().position(|(key, _)| key == explored)
+            {
+                self.focus.focus(FocusRegion::Dock, index);
+            }
+        }
+        if let Some(FocusPosition(FocusRegion::Dock, index)) = self.focus.current()
+            && let Some((_, rect)) = items.get(index)
+        {
+            // The ring paints outside the dock's scroll area, so skip it while
+            // the item is scrolled out of the dock box.
+            let visible = rects.dock.is_some_and(|dock| dock.intersects(*rect));
+            if visible {
+                paint_focus_ring(ui, *rect);
+                if !self.focus.position_unchanged() {
+                    ui.ctx().data_mut(|data| {
+                        data.insert_temp(egui::Id::new(DOCK_FOCUS_SCROLL_KEY), Some(*rect));
+                    });
+                }
+            }
+        }
+    }
+
+    /// Edit the grid slot at `index`, like a click: a slot on the shown set
+    /// toggles its dock, a slot on the other side selects it first, and a
+    /// button outside the crosses toggles its dock.
+    pub(crate) fn activate_grid_slot(&mut self, index: usize) {
+        let Some((set, code, _)) = self.buttons.grid_items.get(index).cloned() else {
+            return;
+        };
+        match set {
+            Some(set) if self.buttons.situation == Situation::Set(set) => {
+                self.handle_code_click(&code);
+            }
+            Some(set) => self.select_grid_slot(set, &code),
+            None => self.handle_code_click(&code),
+        }
+    }
+
+    /// Assign the dock item at `index`, like a right-click: Nothing and
+    /// Default run their header choice, an action assigns it. The dock stays
+    /// open, like a pick. Button docks only; anything else has no items.
+    pub(crate) fn activate_dock_item(&mut self, index: usize) {
+        let Some(DockTarget::Button { code, situation }) = self.buttons.dock.clone() else {
+            return;
+        };
+        let Some((key, _)) = self.buttons.dock_items.get(index) else {
+            return;
+        };
+        let choice = match key.as_str() {
+            "nothing" => PickerChoice::Nothing,
+            "default" => PickerChoice::Default,
+            action => PickerChoice::Action(action.to_string()),
+        };
+        apply_picker_choice(&mut self.model, &situation, &code, choice);
+        select_code_for(self, &code);
+    }
+}

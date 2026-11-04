@@ -24,6 +24,9 @@ pub(crate) enum FocusRegion {
     /// The open dock's pickable items in draw order: Nothing, Default, then
     /// every action the mouse, keyboard and desktop visuals offer.
     Dock,
+    /// The shoulder-set grid slots in draw order: one panel's eight slots,
+    /// then the other's, then the buttons outside the crosses.
+    Grid,
 }
 
 /// A position inside the registered regions.

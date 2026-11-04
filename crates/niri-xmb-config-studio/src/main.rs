@@ -1120,6 +1120,9 @@ impl StudioApp {
             Some(focus::FocusPosition(focus::FocusRegion::Dock, index)) => {
                 self.activate_dock_item(index);
             }
+            Some(focus::FocusPosition(focus::FocusRegion::Grid, index)) => {
+                self.activate_grid_slot(index);
+            }
             None => {}
         }
     }
