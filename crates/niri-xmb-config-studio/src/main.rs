@@ -271,6 +271,12 @@ struct StudioApp {
     /// Whether an egui-native widget held focus after the content build, so
     /// keyboard mode can tell a text edit that owns keys from pointer mode.
     native_focused: bool,
+    /// F10 main menu: Save & Restart, Undo, Redo, Restart daemon, Changes.
+    show_menu: bool,
+    /// Selected menu row. Always an enabled one; arrows skip disabled rows.
+    menu_index: usize,
+    /// Menu window rect last frame, so a click outside it closes the menu.
+    menu_rect: Rect,
 }
 
 impl StudioApp {
@@ -346,6 +352,9 @@ impl StudioApp {
             flydigi: flydigi::Page::new(),
             focus: focus::FocusEngine::default(),
             native_focused: false,
+            show_menu: false,
+            menu_index: 0,
+            menu_rect: Rect::NOTHING,
         };
         app.live_thread = Some(spawn_live(
             cc.egui_ctx.clone(),
@@ -1044,7 +1053,8 @@ impl StudioApp {
     /// the region, Enter activates, Esc backs out one level. While a native
     /// edit holds focus the engine stays out entirely, so Tab chains through
     /// text fields exactly as before keyboard mode existed; Esc returns to
-    /// the void and the next Tab from there enters keyboard mode.
+    /// the void and the next Tab from there enters keyboard mode. F10 toggles
+    /// the modal main menu, which owns the nav keys while open.
     fn handle_nav_keys(&mut self, ctx: &egui::Context, native_before: bool) {
         self.native_focused = ctx.memory(|memory| memory.focused().is_some());
         let active = self.focus.is_active();
@@ -1052,7 +1062,7 @@ impl StudioApp {
         // native focus during the build, so the post-build read would always
         // look owned.
         let steer = active || !native_before;
-        let (tab, back_tab, left, right, up, down, enter, esc) = ctx.input_mut(|input| {
+        let (tab, back_tab, left, right, up, down, enter, esc, f10) = ctx.input_mut(|input| {
             (
                 input.consume_key(Modifiers::NONE, Key::Tab),
                 input.consume_key(Modifiers::SHIFT, Key::Tab),
@@ -1062,9 +1072,26 @@ impl StudioApp {
                 input.consume_key(Modifiers::NONE, Key::ArrowDown),
                 input.consume_key(Modifiers::NONE, Key::Enter),
                 input.consume_key(Modifiers::NONE, Key::Escape),
+                input.consume_key(Modifiers::NONE, Key::F10),
             )
         });
-        if steer {
+        if f10 {
+            self.toggle_menu();
+        }
+        if self.show_menu {
+            if tab || back_tab {
+                self.menu_move(if back_tab && !tab { -1 } else { 1 });
+            }
+            if left || up {
+                self.menu_move(-1);
+            }
+            if right || down {
+                self.menu_move(1);
+            }
+            if enter {
+                self.menu_activate();
+            }
+        } else if steer {
             if tab || back_tab {
                 self.focus.tab_next(back_tab && !tab);
             }
@@ -1082,14 +1109,19 @@ impl StudioApp {
                 }
             }
         }
-        // The dock consumes Esc itself while open, so this arm only sees the
-        // presses below it: the Hold panel, then keyboard mode itself. It runs
-        // only in keyboard mode, so Esc in a text field just leaves the field.
-        if esc && active {
-            if self.buttons.adding_hold {
-                self.buttons.adding_hold = false;
-            } else {
-                self.focus.clear();
+        // The menu tops the Esc ladder, then the dock (which consumes Esc
+        // itself while open and no menu stands above it), the Hold panel,
+        // then keyboard mode. Below the menu the arm runs only in keyboard
+        // mode, so Esc in a text field just leaves the field.
+        if esc {
+            if self.show_menu {
+                self.show_menu = false;
+            } else if active {
+                if self.buttons.adding_hold {
+                    self.buttons.adding_hold = false;
+                } else {
+                    self.focus.clear();
+                }
             }
         }
         // A click that synced no registered item hands control to the pointer.
@@ -1181,6 +1213,7 @@ impl eframe::App for StudioApp {
             self.nav_strip(ctx);
         }
         self.content(ctx);
+        self.main_menu(ctx);
         self.focus.end();
         self.handle_nav_keys(ctx, native_before);
         if self.focus.is_active() {

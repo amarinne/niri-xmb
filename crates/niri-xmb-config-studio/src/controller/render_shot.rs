@@ -27,6 +27,7 @@
 //! the sidebar, `tabs:N` for the controller tab strip, `call:N` for the Nth
 //! button callout in draw order, `dock:N` for the Nth dock item with
 //! `SHOT_DOCK` open, or `grid:N` for the Nth grid slot on a set situation),
+//! `SHOT_MENU` (any value: open the F10 main menu),
 //! `SHOT_DOCK` (button code to open in the dock), `SHOT_COMBO` (open | toggle),
 //! `SHOT_DOCK_DESKTOP` (scroll an open dock to Desktop / Niri),
 //! `SHOT_XHB_SETTINGS` (expand shoulder settings), `SHOT_XHB_MS` (window text),
@@ -399,6 +400,12 @@ fn render_studio_png() {
             .state_mut()
             .collapsed
             .insert("xhb-settings".into(), false);
+        harness.step();
+    }
+    // Open the F10 main menu through the public key path.
+    if std::env::var_os("SHOT_MENU").is_some() {
+        harness.key_press(egui::Key::F10);
+        harness.step();
         harness.step();
     }
     // Drive keyboard mode through the public key path, then settle so the

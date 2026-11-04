@@ -252,6 +252,131 @@ impl StudioApp {
         }
     }
 
+    /// F10 main menu rows with their enablement. Labels and enablement mirror
+    /// the sidebar controls exactly, so the menu never offers what a button
+    /// would refuse.
+    fn menu_items(&self) -> Vec<(String, bool)> {
+        let busy = self.save_in_flight || self.restart_in_flight;
+        let running = self
+            .live
+            .lock()
+            .map(|live| live.daemon_running())
+            .unwrap_or(true);
+        let restart = if self.restart_in_flight {
+            "Restarting…".to_string()
+        } else {
+            restart_daemon_label(running).to_string()
+        };
+        vec![
+            (
+                "Save & Restart".to_string(),
+                self.dirty() && self.field_errors.is_empty(),
+            ),
+            ("Undo".to_string(), !self.history_undo.is_empty()),
+            ("Redo".to_string(), !self.history_redo.is_empty()),
+            (restart, !busy),
+            ("Changes…".to_string(), true),
+        ]
+    }
+
+    /// Toggle the menu. Opening selects the first enabled row.
+    pub(crate) fn toggle_menu(&mut self) {
+        self.show_menu = !self.show_menu;
+        if self.show_menu {
+            let items = self.menu_items();
+            self.menu_index = items.iter().position(|(_, enabled)| *enabled).unwrap_or(0);
+        }
+    }
+
+    /// Move the menu selection over enabled rows, wrapping at the ends.
+    pub(crate) fn menu_move(&mut self, delta: isize) {
+        let items = self.menu_items();
+        if items.iter().all(|(_, enabled)| !enabled) {
+            return;
+        }
+        let len = items.len() as isize;
+        let mut index = self.menu_index as isize;
+        for _ in 0..items.len() {
+            index = (index + delta).rem_euclid(len);
+            if items[index as usize].1 {
+                self.menu_index = index as usize;
+                return;
+            }
+        }
+    }
+
+    /// Run the selected menu row, then close the menu.
+    pub(crate) fn menu_activate(&mut self) {
+        match self.menu_index {
+            0 => self.save(true),
+            1 => self.undo(),
+            2 => self.redo(),
+            3 => self.restart_daemon(),
+            _ => self.show_changes = true,
+        }
+        self.show_menu = false;
+    }
+
+    /// The F10 main menu. It floats over the content; a click outside closes
+    /// it, using last frame's rect so the opening click never counts.
+    pub(crate) fn main_menu(&mut self, ctx: &egui::Context) {
+        if !self.show_menu {
+            return;
+        }
+        if ctx.input(|input| {
+            input.pointer.primary_clicked()
+                && input
+                    .pointer
+                    .interact_pos()
+                    .is_some_and(|pos| !self.menu_rect.contains(pos))
+        }) {
+            self.show_menu = false;
+            return;
+        }
+        // The model may have changed while the menu stood open; keep the
+        // selection on an enabled row.
+        let items = self.menu_items();
+        if items
+            .get(self.menu_index)
+            .is_none_or(|(_, enabled)| !enabled)
+            && let Some(first) = items.iter().position(|(_, enabled)| *enabled)
+        {
+            self.menu_index = first;
+        }
+        let response = egui::Window::new("main-menu")
+            .anchor(Align2::CENTER_TOP, [0.0, 8.0])
+            .resizable(false)
+            .collapsible(false)
+            .title_bar(false)
+            .frame(
+                egui::Frame::new()
+                    .fill(PANEL)
+                    .stroke(Stroke::new(1.0_f32, BORDER))
+                    .corner_radius(8.0)
+                    .inner_margin(egui::Margin::same(6)),
+            )
+            .show(ctx, |ui| {
+                ui.set_min_width(220.0);
+                for (index, (label, enabled)) in items.iter().enumerate() {
+                    let row = ui
+                        .add_enabled_ui(*enabled, |ui| {
+                            ui.selectable_label(self.menu_index == index, label.as_str())
+                        })
+                        .inner;
+                    if row.hovered() {
+                        self.menu_index = index;
+                    }
+                    if row.clicked() {
+                        self.menu_index = index;
+                        self.menu_activate();
+                    }
+                }
+            });
+        if let Some(response) = response {
+            self.menu_rect = response.response.rect;
+        }
+    }
+
     /// Pending changes as a popover beside the sidebar footer. It floats over
     /// the content instead of taking a dock, and it re-validates with the
     /// daemon whenever the edits change.

@@ -531,6 +531,87 @@ mod headless_layout_tests {
     }
 
     #[test]
+    fn f10_menu_navigates_and_activates_changes() {
+        let Some(mut harness) = harness() else {
+            return;
+        };
+        harness.step();
+        harness.key_press(egui::Key::F10);
+        harness.step();
+        assert!(harness.state().show_menu);
+        // Clean model: Save & Restart, Undo and Redo are disabled, so the
+        // menu opens on Restart daemon.
+        assert_eq!(harness.state().menu_index, 3);
+        harness.key_press(egui::Key::ArrowDown);
+        harness.step();
+        assert_eq!(harness.state().menu_index, 4);
+        harness.key_press(egui::Key::ArrowDown);
+        harness.step();
+        assert_eq!(
+            harness.state().menu_index,
+            3,
+            "arrows wrap over enabled items only"
+        );
+        harness.key_press(egui::Key::ArrowUp);
+        harness.step();
+        assert_eq!(harness.state().menu_index, 4);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        assert!(harness.state().show_changes);
+        assert!(!harness.state().show_menu);
+        // Esc closes the menu even with the engine idle: the menu is modal.
+        harness.key_press(egui::Key::F10);
+        harness.step();
+        assert!(harness.state().show_menu);
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+        assert!(!harness.state().show_menu);
+    }
+
+    #[test]
+    fn menu_opens_on_save_when_dirty() {
+        let Some(mut harness) = harness() else {
+            return;
+        };
+        harness.step();
+        harness.state_mut().model["popup"]["width"] = serde_json::json!("32%");
+        harness.step();
+        harness.key_press(egui::Key::F10);
+        harness.step();
+        assert_eq!(harness.state().menu_index, 0);
+    }
+
+    #[test]
+    fn esc_closes_menu_before_keyboard_mode() {
+        use crate::focus::{FocusPosition, FocusRegion};
+        let Some(mut harness) = harness() else {
+            return;
+        };
+        harness.step();
+        harness.state_mut().section = Section::Controller;
+        harness.step();
+        harness.key_press(egui::Key::Tab);
+        harness.step();
+        assert_eq!(
+            harness.state().focus.current(),
+            Some(FocusPosition(FocusRegion::NavRail, 0))
+        );
+        harness.key_press(egui::Key::F10);
+        harness.step();
+        assert!(harness.state().show_menu);
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+        assert!(!harness.state().show_menu);
+        assert!(
+            harness.state().focus.is_active(),
+            "Esc closes the menu first"
+        );
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+        assert!(!harness.state().focus.is_active());
+    }
+
+    #[test]
     fn tab_strip_keeps_the_same_rect_on_every_controller_tab() {
         let Some(mut harness) = harness() else {
             return;
