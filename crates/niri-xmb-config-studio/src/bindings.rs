@@ -1261,7 +1261,9 @@ impl StudioApp {
         ui.add_space(4.0);
         // Consumed, not just pressed: Esc backs out one level per press, so a
         // dock close must not also cancel the Hold panel or keyboard mode.
+        // The open menu stands above the dock in the ladder and keeps Esc.
         if self.buttons.dock.is_some()
+            && !self.show_menu
             && ui
                 .ctx()
                 .input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
