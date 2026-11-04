@@ -1204,6 +1204,7 @@ impl eframe::App for StudioApp {
         self.refresh_validation();
         self.ensure_textures(ctx);
         self.command_bar(ctx);
+        self.hint_bar(ctx);
         let wide = ctx.screen_rect().width() >= 700.0;
         self.action_bar(ctx, wide);
         self.changes_popover(ctx, wide);

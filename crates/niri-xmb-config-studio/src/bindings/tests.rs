@@ -2442,6 +2442,29 @@ fn cross_cells_join_the_callout_order() {
 }
 
 #[test]
+fn hint_bar_shows_native_focus_while_typing() {
+    let Some(mut harness) = studio_harness([1440.0, 1020.0], EXAMPLE_CONFIG) else {
+        return;
+    };
+    open_bindings(&mut harness);
+    harness.state_mut().buttons.dock = Some(DockTarget::Button {
+        code: "BTN_SOUTH".to_string(),
+        situation: Situation::Desktop,
+    });
+    harness.step();
+    let search = harness
+        .state()
+        .buttons
+        .search_rect
+        .expect("dock search box records its rect");
+    click(&mut harness, search.center());
+    let (mode, hints) = harness.state().hint_state();
+    assert_eq!(mode, "Focus");
+    assert!(hints.contains(&("Tab".to_string(), "next".to_string())));
+    assert!(hints.contains(&("Esc".to_string(), "release".to_string())));
+}
+
+#[test]
 fn dock_region_follows_the_search_filter() {
     let Some(mut harness) = studio_harness([1440.0, 1020.0], EXAMPLE_CONFIG) else {
         return;
