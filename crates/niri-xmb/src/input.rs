@@ -631,7 +631,7 @@ impl DaemonState {
                 }
             }
             GamepadEvent::PointerButton { button, pressed } => {
-                if self.gamepad_mode != GamepadMode::Navi {
+                if pressed && self.gamepad_mode != GamepadMode::Navi {
                     return Ok(());
                 }
                 if self.panel.mode() == PopupMode::Manual {
@@ -807,7 +807,7 @@ fn gamepad_open_allowed(mode: PopupMode) -> bool {
 /// Desktop press cannot also reach the focused app. Releases still pass, so a
 /// key that was held when the popup opened cannot stick.
 fn gamepad_keyboard_passes(mode: GamepadMode, panel: PopupMode, pressed: bool) -> bool {
-    mode == GamepadMode::Navi && !(panel == PopupMode::Manual && pressed)
+    !pressed || (mode == GamepadMode::Navi && panel != PopupMode::Manual)
 }
 
 /// Resolve wheel input against the last target requested by this bar, rather
@@ -1348,5 +1348,23 @@ mod tests {
             preview: None,
         };
         assert!(press.popup_move());
+    }
+}
+
+#[cfg(test)]
+mod context_release_tests {
+    use super::*;
+    #[test]
+    fn context_releases_pass_after_returning_to_game() {
+        assert!(gamepad_keyboard_passes(
+            GamepadMode::Game,
+            PopupMode::Hidden,
+            false
+        ));
+        assert!(!gamepad_keyboard_passes(
+            GamepadMode::Game,
+            PopupMode::Hidden,
+            true
+        ));
     }
 }

@@ -31,6 +31,11 @@ enum Command {
     Hide,
     Toggle,
     Status,
+    /// Runtime controller recovery controls.
+    Gamepad {
+        #[command(subcommand)]
+        action: GamepadCommand,
+    },
     Snapshot {
         #[arg(long)]
         output: Option<String>,
@@ -102,6 +107,22 @@ enum Command {
     },
 }
 
+#[derive(Subcommand)]
+enum GamepadCommand {
+    /// Use built-in controls until disabled or the daemon restarts.
+    DefaultControls {
+        #[arg(value_enum)]
+        state: DefaultControlsState,
+    },
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum DefaultControlsState {
+    On,
+    Off,
+    Status,
+}
+
 pub fn run() -> Result<()> {
     let cli = Cli::parse();
     let filter = match effective_rust_log(std::env::var("RUST_LOG").ok().as_deref()) {
@@ -118,6 +139,15 @@ pub fn run() -> Result<()> {
         Command::Hide => print_control(ControlCommand::Hide),
         Command::Toggle => print_control(ControlCommand::Toggle),
         Command::Status => print_control(ControlCommand::Status),
+        Command::Gamepad {
+            action: GamepadCommand::DefaultControls { state },
+        } => print_control(ControlCommand::GamepadDefaultControls {
+            enabled: match state {
+                DefaultControlsState::On => Some(true),
+                DefaultControlsState::Off => Some(false),
+                DefaultControlsState::Status => None,
+            },
+        }),
         Command::Snapshot { output } => print_control(ControlCommand::Snapshot { output }),
         Command::FocusWindow { window_id } => {
             print_control(ControlCommand::FocusWindow { window_id })
@@ -665,5 +695,24 @@ mod tests {
             daemon_spawn_args(path, 7),
             vec!["--config", "/tmp/niri-xmb.toml", "-v", "-v", "daemon"]
         );
+    }
+}
+
+#[cfg(test)]
+mod controller_studio_cli_tests {
+    use super::*;
+    #[test]
+    fn default_controls_cli_accepts_only_on_off_status() {
+        for value in ["on", "off", "status"] {
+            assert!(
+                Cli::try_parse_from(["niri-xmb", "gamepad", "default-controls", value]).is_ok()
+            );
+        }
+        for args in [
+            vec!["niri-xmb", "gamepad", "default-controls"],
+            vec!["niri-xmb", "gamepad", "default-controls", "yes"],
+        ] {
+            assert!(Cli::try_parse_from(args).is_err());
+        }
     }
 }

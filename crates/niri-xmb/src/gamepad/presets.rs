@@ -53,7 +53,8 @@ pub(super) fn normalize_event_for_preset(event: &InputEvent, preset: GamepadPres
 ///
 /// Presets no longer add bindings at runtime; migration M4 writes their
 /// entries into `gamepad.buttons`, so the config table is the one reference.
-/// `preset` still selects detection, the Xbox North/West swap, and the drawing.
+/// `preset` still selects mapping detection and the Xbox North/West swap.
+/// Presentation hints are detected independently.
 pub(super) fn binding_map_for(config: &GamepadConfig) -> Result<HashMap<u16, GamepadAction>> {
     let mut bindings = HashMap::new();
     for (name, action) in &config.buttons {
@@ -94,16 +95,39 @@ fn preset_from_identity(
     GamepadPreset::None
 }
 
-pub(super) fn detect_preset(path: &Path, device: &Device) -> GamepadPreset {
-    let has_face_buttons = device
-        .supported_keys()
-        .is_some_and(|keys| keys.contains(KeyCode::BTN_SOUTH) && keys.contains(KeyCode::BTN_EAST));
-    preset_from_identity(
-        &path.display().to_string(),
-        device.name().unwrap_or(""),
-        device.input_id().vendor(),
-        has_face_buttons,
-    )
+/// Presentation detection always runs, including preset none and explicit presets.
+pub(super) fn presentation_identity(
+    path: &str,
+    name: &str,
+    vendor: u16,
+) -> crate::config::GamepadHints {
+    use crate::config::GamepadHints;
+    if vendor == 0x057e {
+        GamepadHints::Nintendo
+    } else if vendor == 0x054c
+        || ["dualshock", "dualsense", "sony", "ds4"]
+            .iter()
+            .any(|part| format!("{path} {name}").to_ascii_lowercase().contains(part))
+    {
+        GamepadHints::Playstation
+    } else {
+        GamepadHints::Xbox
+    }
+}
+
+pub(super) fn resolve_identity(
+    requested: GamepadPreset,
+    path: &str,
+    name: &str,
+    vendor: u16,
+    has_face_buttons: bool,
+) -> (GamepadPreset, crate::config::GamepadHints) {
+    let mapping = if requested == GamepadPreset::Auto {
+        preset_from_identity(path, name, vendor, has_face_buttons)
+    } else {
+        requested
+    };
+    (mapping, presentation_identity(path, name, vendor))
 }
 
 fn history_path() -> Option<PathBuf> {
@@ -287,5 +311,45 @@ mod tests {
             preset_from_identity("", "Unknown hat-only device", 0, false),
             GamepadPreset::None
         );
+    }
+}
+
+#[cfg(test)]
+mod hints_tests {
+    use super::*;
+    use crate::config::GamepadHints::*;
+    #[test]
+    fn presentation_identity_is_independent_of_requested_mapping() {
+        for preset in [
+            GamepadPreset::None,
+            GamepadPreset::Auto,
+            GamepadPreset::Xbox,
+            GamepadPreset::Ds4,
+            GamepadPreset::Flydigi,
+        ] {
+            let (mapping, hints) =
+                resolve_identity(preset, "/dev/input/event1", "Controller", 0x057e, true);
+            assert_eq!(
+                mapping,
+                if preset == GamepadPreset::Auto {
+                    GamepadPreset::Xbox
+                } else {
+                    preset
+                }
+            );
+            assert_eq!(hints, Nintendo);
+            assert_eq!(
+                presentation_identity("/dev/input/event1", "Controller", 0x054c),
+                Playstation
+            );
+            assert_eq!(
+                presentation_identity("/dev/input/event1", "Unknown", 0xffff),
+                Xbox
+            );
+            assert_eq!(
+                presentation_identity("/dev/input/event1", "Flydigi VADER4", 0x37d7),
+                Xbox
+            );
+        }
     }
 }
