@@ -148,14 +148,14 @@ open_combo = ["BTN_SELECT", "BTN_START"]
 # ISO_Left_Tab is Shift+Tab. Button lists preserve optional aliases. auto is
 # South for confirm and East for close on Xbox, reversed on PlayStation.
 [gamepad.popup]
-up = { key = "Up", buttons = ["BTN_DPAD_UP"] }
-down = { key = "Down", buttons = ["BTN_DPAD_DOWN"] }
-left = { key = "Left", buttons = ["BTN_DPAD_LEFT"] }
-right = { key = "Right", buttons = ["BTN_DPAD_RIGHT"] }
-confirm = { key = "Return", buttons = ["auto", "BTN_NORTH"] }
-next = { key = "Tab", buttons = ["BTN_TR"] }
-previous = { key = "ISO_Left_Tab", buttons = ["BTN_TL"] }
-close = { key = "Escape", buttons = ["auto", "BTN_SELECT"] }
+up = { keys = ["Up"], buttons = ["BTN_DPAD_UP"] }
+down = { keys = ["Down"], buttons = ["BTN_DPAD_DOWN"] }
+left = { keys = ["Left"], buttons = ["BTN_DPAD_LEFT"] }
+right = { keys = ["Right"], buttons = ["BTN_DPAD_RIGHT"] }
+confirm = { keys = ["Return"], buttons = ["auto", "BTN_NORTH"] }
+next = { keys = ["Tab"], buttons = ["BTN_TR"] }
+previous = { keys = ["ISO_Left_Tab"], buttons = ["BTN_TL"] }
+close = { keys = ["Escape"], buttons = ["auto", "BTN_SELECT"] }
 
 # Game/navi mode. The popup always grabs the pad. Outside the popup, navi
 # grabs it and game releases it. Toggle requires two unique

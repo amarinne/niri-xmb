@@ -51,8 +51,8 @@ impl PopupVerb {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PopupBinding {
-    /// XKB keysym name, as sent by the compositor (ISO_Left_Tab is Shift+Tab).
-    pub key: String,
+    /// XKB keysym names (ISO_Left_Tab is Shift+Tab). ASCII letters ignore case.
+    pub keys: Vec<String>,
     /// Evdev names/codes; `auto` selects the identity's confirm/cancel face button.
     pub buttons: Vec<String>,
 }
@@ -75,14 +75,29 @@ pub fn popup_keysym(name: &str) -> Result<u32> {
     Ok(sym)
 }
 
+/// Maximum number of keyboard inputs for one popup verb.
+pub const POPUP_MAX_KEYS: usize = 8;
+
+fn matching_keysym(keysym: u32) -> u32 {
+    // The compositor sends W for Shift+w or Caps Lock+w. Keep navigation
+    // stable for ASCII letters, while Tab and ISO_Left_Tab stay distinct.
+    if (u32::from('A')..=u32::from('Z')).contains(&keysym) {
+        keysym + u32::from('a') - u32::from('A')
+    } else {
+        keysym
+    }
+}
+
 pub fn popup_verb_for_keysym(
     table: &BTreeMap<String, PopupBinding>,
     keysym: u32,
 ) -> Option<PopupVerb> {
     table.iter().find_map(|(name, binding)| {
-        (popup_keysym(&binding.key).ok() == Some(keysym))
-            .then(|| PopupVerb::parse(name))
-            .flatten()
+        (binding.keys.iter().any(|key| {
+            popup_keysym(key).ok().map(matching_keysym) == Some(matching_keysym(keysym))
+        }))
+        .then(|| PopupVerb::parse(name))
+        .flatten()
     })
 }
 
@@ -123,7 +138,7 @@ pub fn popup_button_map(
 
 pub(super) fn validate_popup(table: &BTreeMap<String, PopupBinding>) -> Vec<String> {
     let mut errors = Vec::new();
-    let mut keys = HashSet::new();
+    let mut keys = HashMap::new();
     for verb in PopupVerb::ALL {
         if !table.contains_key(verb.name()) {
             errors.push(format!("gamepad.popup.{}: missing popup verb", verb.name()));
@@ -135,12 +150,22 @@ pub(super) fn validate_popup(table: &BTreeMap<String, PopupBinding>) -> Vec<Stri
             continue;
         };
         let path = format!("gamepad.popup.{name}");
-        match popup_keysym(&binding.key) {
-            Ok(key) if !keys.insert(key) => {
-                errors.push(format!("{path}.key: duplicate popup key {:?}", binding.key))
+        if binding.keys.is_empty() || binding.keys.len() > POPUP_MAX_KEYS {
+            errors.push(format!(
+                "{path}.keys: must contain between 1 and {POPUP_MAX_KEYS} popup keys"
+            ));
+        }
+        for key in &binding.keys {
+            match popup_keysym(key) {
+                Ok(keysym) => {
+                    if let Some(first) = keys.insert(matching_keysym(keysym), name) {
+                        errors.push(format!(
+                            "{path}.keys: duplicate popup key {key:?}; already bound to gamepad.popup.{first}.keys (ASCII letters ignore case)"
+                        ));
+                    }
+                }
+                Err(error) => errors.push(format!("{path}.keys: {error:#}")),
             }
-            Err(error) => errors.push(format!("{path}.key: {error:#}")),
-            _ => {}
         }
         if binding.buttons.is_empty() {
             errors.push(format!(
@@ -193,7 +218,7 @@ pub fn default_popup_bindings() -> BTreeMap<String, PopupBinding> {
         (
             verb.into(),
             PopupBinding {
-                key: key.into(),
+                keys: vec![key.into()],
                 buttons: buttons.into_iter().map(str::to_string).collect(),
             },
         )
@@ -252,7 +277,7 @@ mod tests {
     #[test]
     fn popup_keys_and_buttons_are_independent_of_desktop_and_preset() {
         let mut config = Config::default();
-        config.gamepad.popup.get_mut("up").unwrap().key = "w".into();
+        config.gamepad.popup.get_mut("up").unwrap().keys = vec!["w".into()];
         config.gamepad.popup.get_mut("up").unwrap().buttons = vec!["0x2f0".into()];
         config.validate().unwrap();
         assert_eq!(
@@ -279,19 +304,89 @@ mod tests {
     }
 
     #[test]
+    fn popup_second_key_accepts_real_keyboard_case_without_changing_tab() {
+        let mut config = Config::default();
+        config
+            .gamepad
+            .popup
+            .get_mut("up")
+            .unwrap()
+            .keys
+            .push("w".into());
+        config.validate().unwrap();
+        for key in ["Up", "w", "W"] {
+            assert_eq!(
+                popup_verb_for_keysym(&config.gamepad.popup, popup_keysym(key).unwrap()),
+                Some(PopupVerb::Up)
+            );
+        }
+        assert_eq!(
+            popup_verb_for_keysym(&config.gamepad.popup, 0xff09),
+            Some(PopupVerb::Next)
+        );
+        assert_eq!(
+            popup_verb_for_keysym(&config.gamepad.popup, 0xfe20),
+            Some(PopupVerb::Previous)
+        );
+        config
+            .gamepad
+            .popup
+            .get_mut("down")
+            .unwrap()
+            .keys
+            .push("W".into());
+        let errors = config.validate_all().join("\n");
+        assert!(
+            errors.contains("gamepad.popup.up.keys: duplicate popup key"),
+            "{errors}"
+        );
+        assert!(errors.contains("gamepad.popup.down.keys"), "{errors}");
+    }
+
+    #[test]
+    fn popup_keys_reject_empty_excess_duplicate_and_alias_entries() {
+        for keys in [
+            vec![],
+            vec!["w"; POPUP_MAX_KEYS + 1],
+            vec!["w", "W"],
+            vec!["Enter", "Return"],
+        ] {
+            let mut config = Config::default();
+            config.gamepad.popup.get_mut("confirm").unwrap().keys =
+                keys.iter().map(|key| (*key).into()).collect();
+            let errors = config.validate_all().join("\n");
+            assert!(errors.contains("gamepad.popup.confirm.keys"), "{errors}");
+            if keys.is_empty() || keys.len() > POPUP_MAX_KEYS {
+                assert!(errors.contains("between 1 and 8"), "{errors}");
+            } else {
+                assert!(errors.contains("duplicate popup key"), "{errors}");
+            }
+        }
+        let mut config = Config::default();
+        config.gamepad.popup.get_mut("up").unwrap().keys = (b'a'..=b'h')
+            .map(|key| char::from(key).to_string())
+            .collect();
+        config.validate().unwrap();
+        assert!(
+            toml::from_str::<Config>("[gamepad.popup.up]\nkey = 'Up'\nbuttons = ['BTN_DPAD_UP']")
+                .is_err()
+        );
+    }
+
+    #[test]
     fn popup_validation_rejects_unknown_missing_duplicate_and_empty_fields() {
         for (verb, field, value, expected) in [
             (
                 "up",
-                "key",
-                serde_json::json!("not_a_keysym"),
-                "gamepad.popup.up.key: unknown popup key",
+                "keys",
+                serde_json::json!(["Up", "not_a_keysym"]),
+                "gamepad.popup.up.keys: unknown popup key \"not_a_keysym\"",
             ),
             (
                 "up",
-                "key",
-                serde_json::json!("Down"),
-                "gamepad.popup.up.key: duplicate popup key",
+                "keys",
+                serde_json::json!(["Down"]),
+                "gamepad.popup.up.keys: duplicate popup key",
             ),
             (
                 "up",

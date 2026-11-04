@@ -281,7 +281,7 @@ pub struct GamepadConfig {
     /// nodes under `/dev/input/event*` by their input capabilities; a device's
     /// `/dev/input/by-id` link is used as its display path when one exists.
     pub devices: Vec<String>,
-    /// Eight popup verbs, each with a keyboard key and gamepad button list.
+    /// Eight popup verbs, each with keyboard and gamepad input lists.
     pub popup: BTreeMap<String, PopupBinding>,
     /// At least two unique evdev button names or 16-bit codes held together to
     /// open the manual popup. Empty disables the combo.
