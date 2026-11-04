@@ -300,15 +300,7 @@ BTN_DPAD_RIGHT = "niri.move-window-workspace-next"
 BTN_DPAD_UP = "niri.move-column-left"
 BTN_DPAD_DOWN = "niri.move-column-right"
 
-[[gamepad.navi.modset]]
-name = "Combined" # The visible label joins the single-input modset names.
-activator = ["BTN_TL", "BTN_TR"]
-[gamepad.navi.modset.bindings]
-BTN_DPAD_LEFT = "niri.move-window-workspace-prev"
-BTN_DPAD_RIGHT = "niri.move-window-workspace-next"
-BTN_DPAD_UP = "niri.move-column-left"
-BTN_DPAD_DOWN = "niri.move-column-right"
-
+# Keep monitor actions first when both composed activators match.
 [[gamepad.navi.modset]]
 name = "Monitors"
 activator = ["ABS_Z", "ABS_RZ"]
@@ -318,6 +310,15 @@ BTN_DPAD_RIGHT = "niri.focus-monitor-next"
 BTN_DPAD_UP = "niri.move-window-monitor-prev"
 BTN_DPAD_DOWN = "niri.move-window-monitor-next"
 BTN_SOUTH = "niri.focus-monitor-next"
+
+[[gamepad.navi.modset]]
+name = "Combined" # The visible label joins the single-input modset names.
+activator = ["BTN_TL", "BTN_TR"]
+[gamepad.navi.modset.bindings]
+BTN_DPAD_LEFT = "niri.move-window-workspace-prev"
+BTN_DPAD_RIGHT = "niri.move-window-workspace-next"
+BTN_DPAD_UP = "niri.move-column-left"
+BTN_DPAD_DOWN = "niri.move-column-right"
 
 [animation]
 enabled = true      # false applies every visual change immediately

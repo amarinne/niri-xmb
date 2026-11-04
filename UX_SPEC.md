@@ -146,6 +146,7 @@ Defaults provide Mod set 1 on `BTN_TL`, Mod set 2 on `BTN_TR`, a composed
 entry on both buttons, and a monitor entry on both trigger axes. The first
 entry focuses workspaces and windows. The second and composed entries move
 windows and columns. The trigger entry focuses and moves between monitors.
+The monitor entry precedes the composed entry and wins when both match.
 These bindings include the old default Hold actions. The default buttons are
 the left and right shoulders; every activator is editable.
 

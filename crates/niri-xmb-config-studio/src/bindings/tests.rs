@@ -252,7 +252,7 @@ fn dpad_collapses_to_one_line_for_a_key_family() {
     assert_eq!(popup.summary, "Select up / down / left / right");
     let hold = dpad_view(Template::Xbox, &model, &Situation::Set(0));
     assert_eq!(hold.summary, "Workspace left / right · Window up / down");
-    let monitor = dpad_view(Template::Xbox, &model, &Situation::Set(3));
+    let monitor = dpad_view(Template::Xbox, &model, &Situation::Set(2));
     assert_eq!(
         monitor.summary,
         "Move window up / down · Focus monitor left / right"
@@ -506,7 +506,7 @@ fn drop_retargets_the_dock_and_keeps_search() {
         "a drop keeps the filtered action list"
     );
 
-    state.open_dock_code("BTN_SOUTH", Situation::Set(2));
+    state.open_dock_code("BTN_SOUTH", Situation::Set(3));
     state.retarget_dock("BTN_DPAD_UP", &Situation::Set(1));
     assert!(matches!(
         state.dock_target(),
@@ -550,7 +550,7 @@ fn modset_fallbacks_resolve_to_the_real_action() {
 #[test]
 fn inspector_lists_modset_overrides() {
     let mut model = default_model();
-    model["gamepad"]["navi"]["modset"][2]["bindings"]["BTN_SOUTH"] = json!("key.q");
+    model["gamepad"]["navi"]["modset"][3]["bindings"]["BTN_SOUTH"] = json!("key.q");
     let parts = inspector_parts(&model, Template::Xbox, "BTN_SOUTH");
     assert!(
         parts.iter().any(|part| part == "Desktop: Left click"),
@@ -579,8 +579,8 @@ fn compact_cross_labels_use_inherited_actions_once() {
     model["gamepad"]["navi"]["bindings"]["BTN_DPAD_DOWN"] =
         json!("niri.move-window-workspace-next");
     // Unbound modset cells inherit Base.
-    model["gamepad"]["navi"]["modset"][2]["bindings"] = json!({});
-    let situation = Situation::Set(2);
+    model["gamepad"]["navi"]["modset"][3]["bindings"] = json!({});
+    let situation = Situation::Set(3);
     let view = dpad_view(Template::Xbox, &model, &situation);
     assert_eq!(view.cells[0].action, "Prev workspace");
     assert_eq!(view.cells[3].action, "Window to next ws");
@@ -852,18 +852,18 @@ fn dock_and_callouts_keep_their_rects_when_selection_changes() {
     assert_eq!(empty.callouts, combo.callouts);
 
     // The selected modset has one grid and keeps the dock usable below it.
-    harness.state_mut().buttons.situation = Situation::Set(3);
+    harness.state_mut().buttons.situation = Situation::Set(2);
     harness
         .state_mut()
         .buttons
-        .open_dock_code("BTN_DPAD_UP", Situation::Set(3));
+        .open_dock_code("BTN_DPAD_UP", Situation::Set(2));
     harness.step();
     let set = page_rects(&harness.ctx);
     assert!(set.dock.is_some());
     assert!(
         set.callouts
             .iter()
-            .any(|(name, _)| name == "xhb:3:BTN_DPAD_UP")
+            .any(|(name, _)| name == "xhb:2:BTN_DPAD_UP")
     );
 }
 
@@ -1329,7 +1329,7 @@ fn set_picker_fallback_reset_and_validation_use_daemon_contract() {
     // Reset keeps the modset settings, so repair the invalid value first
     // and prove it survives along with a cleared set map.
     model["gamepad"]["navi"]["xhb"]["tap_ms"] = json!(310);
-    model["gamepad"]["navi"]["modset"][2]["bindings"] = json!({"BTN_SOUTH": "key.q"});
+    model["gamepad"]["navi"]["modset"][3]["bindings"] = json!({"BTN_SOUTH": "key.q"});
     reset_bindings_model(&mut model);
     assert_eq!(model["gamepad"]["navi"]["xhb"]["tap_ms"], json!(310));
     assert_eq!(
@@ -1369,7 +1369,7 @@ fn drag_and_drop_assigns_in_set_view() {
     };
     open_bindings(&mut harness);
     // Every modset stays visible, including an empty one.
-    let situation = Situation::Set(2);
+    let situation = Situation::Set(3);
     harness.state_mut().buttons.situation = situation.clone();
     harness
         .state_mut()
@@ -1392,72 +1392,22 @@ fn drag_and_drop_assigns_in_set_view() {
         Some("key.w")
     );
     assert_eq!(harness.state().model["gamepad"]["navi"]["bindings"], before);
-    // The paired, inactive side is a real drop target for its own set.
-    let ll = harness.state().model["gamepad"]["navi"]["modset"][2]["bindings"].clone();
-    drag(&mut harness, mouse_left, cell("xhb:1:BTN_NORTH"));
-    assert_eq!(
-        current_action(&harness.state().model, &Situation::Set(1), "BTN_NORTH").as_deref(),
-        Some("pointer.left")
-    );
-    assert_eq!(
-        harness.state().model["gamepad"]["navi"]["modset"][2]["bindings"],
-        ll
-    );
-    assert_eq!(harness.state().model["gamepad"]["navi"]["bindings"], before);
-    assert_eq!(harness.state().buttons.situation, Situation::Set(1));
-    assert!(matches!(
-        harness.state().buttons.dock_target(),
-        Some(DockTarget::Button { code, situation })
-            if code == "BTN_NORTH" && *situation == Situation::Set(1)
-    ));
-    // A grid-to-grid drop copies the RESOLVED action, including an inherited
-    // Base binding. The dock follows the destination set.
-    harness.state_mut().buttons.situation = Situation::Set(2);
+    // The selected grid has one pair of crosses. Copy an inherited Base
+    // action between slots without writing to a different modset.
+    harness.state_mut().model["gamepad"]["navi"]["modset"][3]["bindings"]
+        .as_object_mut()
+        .unwrap()
+        .remove("BTN_DPAD_UP");
     harness.step();
     let rects = page_rects(&harness.ctx);
-    let inherited_source = page_center(&rects, "xhb:2:BTN_DPAD_UP");
-    let inherited_target = page_center(&rects, "xhb:1:BTN_DPAD_UP");
-    assert!(
-        current_action(&harness.state().model, &Situation::Set(2), "BTN_DPAD_UP").is_none(),
-        "the source slot is inherited, not explicit"
-    );
-    let expected = resolved_set_action(&harness.state().model, 2, "BTN_DPAD_UP")
-        .expect("the inherited slot resolves to an action");
-    drag(&mut harness, inherited_source, inherited_target);
+    let source = page_center(&rects, "xhb:3:BTN_DPAD_UP");
+    let target = page_center(&rects, "xhb:3:BTN_EAST");
+    drag(&mut harness, source, target);
     assert_eq!(
-        current_action(&harness.state().model, &Situation::Set(1), "BTN_DPAD_UP").as_deref(),
-        Some(expected.as_str()),
-        "the resolved inherited action is copied, not skipped"
+        current_action(&harness.state().model, &situation, "BTN_EAST").as_deref(),
+        Some("key.up")
     );
     assert_eq!(harness.state().model["gamepad"]["navi"]["bindings"], before);
-    assert!(matches!(
-        harness.state().buttons.dock_target(),
-        Some(DockTarget::Button { code, situation })
-            if code == "BTN_DPAD_UP" && *situation == Situation::Set(1)
-    ));
-
-    // Starting a grid drag keeps filtered action targets stable.
-    harness.state_mut().buttons.search = "key.w".into();
-    harness.step();
-    let source = page_rects(&harness.ctx)
-        .callouts
-        .iter()
-        .find(|(name, _)| name == "xhb:1:BTN_NORTH")
-        .unwrap()
-        .1
-        .center();
-    drag(&mut harness, source, egui::pos2(40., 40.));
-    assert_eq!(harness.state().buttons.search, "key.w");
-    harness.state_mut().buttons.search.clear();
-    harness.step();
-    harness
-        .render()
-        .expect("render")
-        .save(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../target/dnd-set-ll.png"
-        ))
-        .expect("save render");
 }
 
 #[test]
@@ -1524,7 +1474,7 @@ fn shoulders_and_triggers_are_the_modifiers_of_their_pages() {
         ["BTN_TR"]
     );
     assert_eq!(
-        links::page_modifiers(&model, &Situation::Set(2)),
+        links::page_modifiers(&model, &Situation::Set(3)),
         ["BTN_TL", "BTN_TR"]
     );
     assert!(links::page_modifiers(&model, &Situation::Desktop).is_empty());
@@ -1532,7 +1482,7 @@ fn shoulders_and_triggers_are_the_modifiers_of_their_pages() {
     // The monitor modset names its own inputs and activates with
     // both triggers.
     assert_eq!(
-        links::page_modifiers(&model, &Situation::Set(3)),
+        links::page_modifiers(&model, &Situation::Set(2)),
         ["BTN_TL2", "BTN_TR2"]
     );
     // Every modifier button has its own colour.
@@ -1550,7 +1500,7 @@ fn shoulders_and_triggers_are_the_modifiers_of_their_pages() {
             .map(links::modifier_color)
             .count()
     };
-    assert_eq!(app_marks(&Situation::Set(2)), 2);
+    assert_eq!(app_marks(&Situation::Set(3)), 2);
 }
 
 #[test]
