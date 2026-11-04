@@ -195,6 +195,7 @@ mod tests {
                 default_controls: false,
                 hints: crate::config::GamepadHints::Auto,
                 hints_resolved: crate::config::GamepadHints::Xbox,
+                studio_effective: std::collections::BTreeMap::new(),
                 active_device: Some("/dev/input/event10".into()),
                 readers: Vec::new(),
                 preset: crate::config::GamepadPreset::Auto,

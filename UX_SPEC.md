@@ -287,7 +287,8 @@ mode and ends when disabled or when the daemon restarts.
 
 `gamepad.hints` stores `auto`, `xbox`, `playstation`, or `nintendo` independently
 of the mapping preset. Status reports `hints_resolved`, `active_device`,
-`default_controls`, and per-path `readers` with grab ownership and errors.
+`default_controls`, per-path `readers` with grab ownership and errors, and
+`studio_effective` (explicit studio entries over Base at rest).
 Automatic hints follow the last deliberately used pad. Startup and ties use
 path order. A failed navi grab retries every 250 ms for five seconds.
 

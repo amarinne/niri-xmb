@@ -1279,6 +1279,17 @@ impl GamepadNaviConfig {
     }
 }
 
+impl GamepadNaviConfig {
+    /// Effective studio controls at rest: explicit studio entries win, the
+    /// rest inherit Base. Mirrors the dispatcher's at-rest chain (no set
+    /// latched, no Hold held) so status readers show what the daemon acts.
+    pub fn studio_effective_bindings(&self) -> BTreeMap<String, String> {
+        let mut effective = self.bindings.clone();
+        effective.extend(self.studio.bindings.clone());
+        effective
+    }
+}
+
 fn validate_trigger_shape(
     deadzone: f32,
     full_pull: f32,

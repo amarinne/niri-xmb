@@ -1057,6 +1057,31 @@ fn studio_table_absence_empty_and_base_edits_are_independent_without_migration()
 }
 
 #[test]
+fn studio_effective_merges_studio_entries_over_base() {
+    // Absent table: serde fills the built-ins, so the merge is total.
+    let absent: Config = toml::from_str("[gamepad.navi.bindings]\nBTN_SOUTH = 'key.f8'").unwrap();
+    let effective = absent.gamepad.navi.studio_effective_bindings();
+    assert_eq!(effective["BTN_SOUTH"], "key.enter");
+    assert_eq!(effective["BTN_NORTH"], "key.f9");
+    // Explicit studio entries win; the rest inherit Base.
+    let mut sparse: Config = toml::from_str("[gamepad.navi.studio.bindings]").unwrap();
+    sparse
+        .gamepad
+        .navi
+        .studio
+        .bindings
+        .insert("BTN_SOUTH".into(), "key.space".into());
+    let effective = sparse.gamepad.navi.studio_effective_bindings();
+    assert_eq!(effective["BTN_SOUTH"], "key.space");
+    assert_eq!(
+        effective["BTN_EAST"],
+        sparse.gamepad.navi.bindings["BTN_EAST"]
+    );
+    // Codes bound in neither map stay out of the merge.
+    assert!(!effective.contains_key("BTN_TL2"));
+}
+
+#[test]
 fn studio_and_rescue_are_valid_standalone_input_sources() {
     for (rescue, studio) in [
         (true, ""),
