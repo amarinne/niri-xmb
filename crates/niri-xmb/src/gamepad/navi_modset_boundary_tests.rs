@@ -19,7 +19,9 @@ fn single_set_modes_keep_taps_fallback_and_release_identity() {
     ] {
         let mut config = GamepadConfig::default();
         config.navi.xhb.activation = mode;
-        config.navi.xhb.l.insert("BTN_SOUTH".into(), "key.a".into());
+        config.navi.modset[0]
+            .bindings
+            .insert("BTN_SOUTH".into(), "key.a".into());
         config.navi.bindings.insert("BTN_TL".into(), "key.b".into());
         let mut tracker = navi_tracker_from(config);
         let at = Duration::from_millis;
@@ -44,7 +46,7 @@ fn single_set_modes_keep_taps_fallback_and_release_identity() {
 }
 
 #[test]
-fn unbound_single_and_composed_sets_use_most_specific_hold_then_base() {
+fn unbound_modsets_use_base_without_less_specific_fallback() {
     for held in [
         vec![K::BTN_TL],
         vec![K::BTN_TR],
@@ -52,15 +54,12 @@ fn unbound_single_and_composed_sets_use_most_specific_hold_then_base() {
         vec![K::BTN_TR, K::BTN_TL],
     ] {
         let mut config = GamepadConfig::default();
-        config.navi.layers.clear();
-        config.navi.layers.insert(
-            "custom".into(),
-            crate::config::GamepadLayerConfig {
-                hold: vec!["BTN_TL".into()],
-                bindings: [("BTN_SOUTH".into(), "key.h".into())].into(),
-                ..Default::default()
-            },
-        );
+        for set in &mut config.navi.modset {
+            set.bindings.clear();
+        }
+        config.navi.modset[0]
+            .bindings
+            .insert("BTN_SOUTH".into(), "key.h".into());
         config
             .navi
             .bindings
@@ -69,7 +68,7 @@ fn unbound_single_and_composed_sets_use_most_specific_hold_then_base() {
         for button in &held {
             tracker.update(&key(*button, 1));
         }
-        if held.contains(&K::BTN_TL) {
+        if held == [K::BTN_TL] {
             assert_eq!(
                 tracker.update(&key(K::BTN_SOUTH, 1)),
                 keyboard(K::KEY_H, true)
@@ -92,7 +91,9 @@ fn return_after_action_clears_only_a_latch_not_base_fallback_or_a_hold() {
         let mut config = GamepadConfig::default();
         config.navi.xhb.activation = mode;
         config.navi.xhb.return_after_action = true;
-        config.navi.xhb.l.insert("BTN_SOUTH".into(), "key.a".into());
+        config.navi.modset[0]
+            .bindings
+            .insert("BTN_SOUTH".into(), "key.a".into());
         let mut tracker = navi_tracker_from(config);
         tracker.update(&key(K::BTN_TL, 1));
         if mode != XhbActivation::Hold {

@@ -114,7 +114,6 @@ pub mod slider_typical {
     pub const NAVI_DECEL_FLOOR: RangeInclusive<f64> = 0.0..=0.10;
     pub const NAVI_BOOST_CAP: RangeInclusive<f64> = 1.0..=5.0;
     pub const NAVI_SMOOTHING: RangeInclusive<f64> = 0.0..=200.0;
-    pub const NAVI_HOLD_AXIS_THRESHOLD: RangeInclusive<f64> = 0.0..=50.0;
 }
 
 pub(super) const MAX_LOGICAL_DIMENSION: f32 = MAX_LOGICAL_DIMENSION_PX as f32;

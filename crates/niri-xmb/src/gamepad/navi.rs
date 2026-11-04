@@ -1,12 +1,12 @@
-//! Navi mode: pointer/scroll sticks, triggers, layers, and keyboard actions.
+//! Navi mode: pointer/scroll sticks, triggers, modsets, and keyboard actions.
 
 use super::GamepadEvent;
 use super::hat::{HatAxis, HatMachine, NAVI, dpad_code, dpad_index, hat_axis, hat_direction};
-use super::xhb::{MODIFIERS, XhbState};
+use super::xhb::XhbState;
 use crate::config::{
-    GamepadConfig, GamepadHoldInput, GamepadMode, GamepadNaviConfig, GamepadPointerAccelConfig,
+    GamepadConfig, GamepadMode, GamepadModsetInput, GamepadNaviConfig, GamepadPointerAccelConfig,
     GamepadPointerStick, GamepadTriggerPoint, NaviAction, PedalInput, PointerButton, PointerSource,
-    SpeedSocd, XhbActivation, XhbSet, decel_factor, gamepad_button_code, gamepad_hold_input,
+    SpeedSocd, XhbActivation, decel_factor, gamepad_button_code, gamepad_modset_input,
     parse_navi_action, pedal_input,
 };
 use anyhow::Result;
@@ -84,34 +84,15 @@ pub(super) struct PointerRuntime {
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct LayerRuntime {
-    hold: Vec<GamepadHoldInput>,
-    bindings: HashMap<u16, NaviAction>,
-}
-
-impl LayerRuntime {
-    fn is_active(
-        &self,
-        pressed: &HashSet<u16>,
-        axes: &HashMap<u16, f32>,
-        trigger_threshold: f32,
-    ) -> bool {
-        self.hold.iter().all(|input| match input {
-            GamepadHoldInput::Button(code) => pressed.contains(code),
-            GamepadHoldInput::Axis(code) => axes
-                .get(code)
-                .is_some_and(|value| *value >= trigger_threshold),
-        })
-    }
-}
-
-#[derive(Debug, Clone)]
 pub(super) struct NaviRuntime {
     xhb_enabled: bool,
     xhb_activation: XhbActivation,
     xhb_return_after_action: bool,
-    double_tap_window: Duration,
+    tap_window: Duration,
     sets: Vec<HashMap<u16, NaviAction>>,
+    activators: Vec<Vec<GamepadModsetInput>>,
+    mod_buttons: HashSet<u16>,
+    set_labels: Vec<String>,
     pub(super) mode_toggle: HashSet<u16>,
     pub(super) open_combo: HashSet<u16>,
     pub(super) default_mode: GamepadMode,
@@ -121,7 +102,6 @@ pub(super) struct NaviRuntime {
     pub(super) pointer: PointerRuntime,
     pub(super) bindings: HashMap<u16, NaviAction>,
     studio: HashMap<u16, NaviAction>,
-    pub(super) layers: Vec<LayerRuntime>,
 }
 
 impl NaviRuntime {
@@ -130,7 +110,6 @@ impl NaviRuntime {
             || self.pointer.scroll_enabled
             || !self.studio.is_empty()
             || !self.bindings.is_empty()
-            || !self.layers.is_empty()
             || (self.xhb_enabled && self.sets.iter().any(|set| !set.is_empty()))
     }
 
@@ -141,11 +120,34 @@ impl NaviRuntime {
             xhb_enabled: navi.xhb.enabled,
             xhb_activation: navi.xhb.activation,
             xhb_return_after_action: navi.xhb.return_after_action,
-            double_tap_window: Duration::from_millis(navi.xhb.double_tap_ms),
-            sets: crate::config::XhbSet::ALL
-                .into_iter()
-                .map(|set| navi_action_map(navi.xhb.bindings(set)))
+            tap_window: Duration::from_millis(navi.xhb.tap_ms),
+            sets: navi
+                .modset
+                .iter()
+                .map(|set| navi_action_map(&set.bindings))
                 .collect::<Result<_>>()?,
+            activators: navi
+                .modset
+                .iter()
+                .map(|set| {
+                    set.activator
+                        .iter()
+                        .map(|button| gamepad_modset_input(button))
+                        .collect()
+                })
+                .collect::<Result<_>>()?,
+            mod_buttons: navi
+                .modset
+                .iter()
+                .flat_map(|set| &set.activator)
+                .filter_map(|button| match gamepad_modset_input(button) {
+                    Ok(GamepadModsetInput::Button(code)) => Some(code),
+                    _ => None,
+                })
+                .collect(),
+            set_labels: (0..navi.modset.len())
+                .map(|index| crate::config::modset_label(&navi.modset, index))
+                .collect(),
             mode_toggle: config.mode_toggle_codes()?,
             open_combo: config.open_combo_codes()?,
             default_mode: config.mode.default,
@@ -186,21 +188,6 @@ impl NaviRuntime {
             },
             bindings: navi_action_map(&navi.bindings)?,
             studio: navi_action_map(&navi.studio.bindings)?,
-            layers: navi
-                .layers
-                .values()
-                .map(|layer| {
-                    let hold = layer
-                        .hold
-                        .iter()
-                        .map(|input| gamepad_hold_input(input))
-                        .collect::<Result<Vec<_>>>()?;
-                    Ok(LayerRuntime {
-                        hold,
-                        bindings: navi_action_map(&layer.bindings)?,
-                    })
-                })
-                .collect::<Result<Vec<_>>>()?,
         })
     }
 }
@@ -314,14 +301,14 @@ pub(super) struct NaviTracker {
     navi: Arc<NaviRuntime>,
     ranges: HashMap<u16, (i32, i32)>,
     pressed: HashSet<u16>,
-    /// Buttons whose own action waits for release: hold inputs and combo
+    /// Buttons whose own action waits for release: activator inputs and combo
     /// members.
     deferred_buttons: HashSet<u16>,
     /// Own action of each deferred button, taken from the Desktop table.
     pending: HashMap<u16, NaviAction>,
     /// Set that supplied an action waiting for an unused release.
-    pending_sets: HashMap<u16, XhbSet>,
-    /// Deferred buttons whose hold or combo ran while they were held.
+    pending_sets: HashMap<u16, usize>,
+    /// Deferred buttons whose modset or combo ran while they were held.
     used: HashSet<u16>,
     /// Buttons of the open combo currently held.
     combo_down: HashSet<u16>,
@@ -350,20 +337,13 @@ impl NaviTracker {
             navi.pointer.scroll_trigger_points.clone(),
         );
         let mut deferred_buttons = HashSet::new();
-        for layer in &navi.layers {
-            for input in &layer.hold {
-                if let GamepadHoldInput::Button(code) = input {
-                    deferred_buttons.insert(*code);
-                }
-            }
-        }
         if navi.xhb_enabled {
-            deferred_buttons.extend(MODIFIERS);
+            deferred_buttons.extend(&navi.mod_buttons);
         }
         deferred_buttons.extend(navi.open_combo.iter().copied());
         deferred_buttons.extend(navi.mode_toggle.iter().copied());
         Self {
-            xhb: XhbState::new(navi.xhb_activation),
+            xhb: XhbState::new(navi.xhb_activation, navi.activators.clone()),
             studio: false,
             event_time: Duration::ZERO,
             held_actions: HashMap::new(),
@@ -413,7 +393,7 @@ impl NaviTracker {
                     pressed: false,
                 }),
         );
-        self.xhb = XhbState::new(self.navi.xhb_activation);
+        self.xhb = XhbState::new(self.navi.xhb_activation, self.navi.activators.clone());
         self.held_actions.clear();
         self.pressed.clear();
         self.pending.clear();
@@ -525,7 +505,7 @@ impl NaviTracker {
 
     /// Press path shared by key events and D-pad translation.
     ///
-    /// A hold input or combo member keeps its own action for release. That is
+    /// An activator input or combo member keeps its own action for release. That is
     /// what makes LB a mouse Back tap without sending Back during LB + D-pad.
     fn press_key(&mut self, code: u16, events: &mut Vec<GamepadEvent>) {
         events.extend(self.button_events(code, true));
@@ -535,19 +515,10 @@ impl NaviTracker {
         events.extend(self.button_events(code, false));
     }
 
-    /// Mark a deferred button as used by its hold or combo.
+    /// Mark a deferred button as used by its modset or combo.
     fn mark_used(&mut self, code: u16) {
         if self.deferred_buttons.contains(&code) {
             self.used.insert(code);
-        }
-    }
-
-    fn mark_layer_used(&mut self, index: usize) {
-        let inputs = self.navi.layers[index].hold.clone();
-        for input in inputs {
-            if let GamepadHoldInput::Button(code) = input {
-                self.mark_used(code);
-            }
         }
     }
 
@@ -635,13 +606,12 @@ impl NaviTracker {
                 return Vec::new();
             }
             if self.navi.xhb_enabled && !self.studio_bound(code) {
-                self.xhb
-                    .press(code, self.event_time, self.navi.double_tap_window);
-                // Any chord use suppresses shoulder taps, including Base fall-through.
-                for modifier in MODIFIERS {
+                self.xhb.press(code, self.event_time, self.navi.tap_window);
+                // Any chord use suppresses mod button taps, including Base fall-through.
+                for modifier in self.navi.mod_buttons.clone() {
                     if modifier != code && self.pressed.contains(&modifier) {
                         self.mark_used(modifier);
-                        if MODIFIERS.contains(&code) {
+                        if self.navi.mod_buttons.contains(&code) {
                             self.mark_used(code);
                         }
                     }
@@ -649,7 +619,7 @@ impl NaviTracker {
             }
             if self.deferred_buttons.contains(&code) && !self.studio_bound(code) {
                 self.combo_press(code);
-                let own = if MODIFIERS.contains(&code) {
+                let own = if self.navi.mod_buttons.contains(&code) {
                     None
                 } else {
                     self.set_action(code)
@@ -681,13 +651,10 @@ impl NaviTracker {
     }
 
     fn button_press(&mut self, code: u16) -> Option<GamepadEvent> {
-        let (action, layer, from_set) = self.action_and_layer(code);
+        let (action, from_set) = self.action_and_source(code);
         let action = action?;
         if from_set && self.navi.xhb_return_after_action {
             self.xhb.note_set_action();
-        }
-        if let Some(layer) = layer {
-            self.mark_layer_used(layer);
         }
         self.held_actions.insert(code, action);
         self.dispatch_action(code, action)
@@ -721,26 +688,20 @@ impl NaviTracker {
     }
 
     fn action_for(&self, code: u16) -> Option<NaviAction> {
-        self.action_and_layer(code).0
+        self.action_and_source(code).0
     }
 
-    /// Resolve an action, the layer that supplied it, and whether it came from
-    /// the active shoulder set rather than a Hold or Base fallback.
-    fn action_and_layer(&self, code: u16) -> (Option<NaviAction>, Option<usize>, bool) {
+    /// Resolve an action and whether the active modset supplied it.
+    fn action_and_source(&self, code: u16) -> (Option<NaviAction>, bool) {
         if self.studio
             && let Some(action) = self.navi.studio.get(&code).copied()
         {
-            return (Some(action), None, false);
+            return (Some(action), false);
         }
         if let Some(action) = self.set_action(code) {
-            return (Some(action), None, true);
+            return (Some(action), true);
         }
-        if let Some(index) = self.active_layer_index()
-            && let Some(action) = self.navi.layers[index].bindings.get(&code).copied()
-        {
-            return (Some(action), Some(index), false);
-        }
-        (self.navi.bindings.get(&code).copied(), None, false)
+        (self.navi.bindings.get(&code).copied(), false)
     }
 
     fn set_action(&self, code: u16) -> Option<NaviAction> {
@@ -748,57 +709,25 @@ impl NaviTracker {
             return None;
         }
         let set = self.xhb.active()?;
-        self.navi.sets[set as usize].get(&code).copied()
+        self.navi.sets[set].get(&code).copied()
     }
 
     /// Resolve the guide from the same parsed tables and held inputs as dispatch.
     pub(super) fn learning_state(&self) -> niri_xmb::xhb_grid::LearningState {
         use niri_xmb::xhb_grid::{CODES, LearningState};
         let active = self.navi.xhb_enabled.then(|| self.xhb.active()).flatten();
-        let mut state = LearningState {
+        let slots = CODES.map(|button| {
+            let code = gamepad_button_code(button).expect("grid button");
+            self.action_for(code)
+        });
+        LearningState {
             active,
-            sides: [[None; 8]; 2],
-        };
-        for side in 0..2 {
-            let set = state.side_set(side);
-            // The active half uses the real legacy Hold. The other half previews
-            // its single shoulder while retaining non-shoulder inputs and pedals.
-            let layer = if state.active_side() == Some(side) {
-                self.active_layer_index()
-            } else {
-                let mut held = self.pressed.clone();
-                held.remove(&evdev::KeyCode::BTN_TL.0);
-                held.remove(&evdev::KeyCode::BTN_TR.0);
-                held.insert(if side == 0 {
-                    evdev::KeyCode::BTN_TL.0
-                } else {
-                    evdev::KeyCode::BTN_TR.0
-                });
-                self.navi
-                    .layers
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, layer)| {
-                        layer.is_active(&held, &self.axes, self.navi.trigger_threshold)
-                    })
-                    .max_by_key(|(index, layer)| (layer.hold.len(), std::cmp::Reverse(*index)))
-                    .map(|(index, _)| index)
-            };
-            state.sides[side] = CODES.map(|code| {
-                let code = crate::config::gamepad_button_code(code).expect("grid button");
-                self.navi
-                    .studio
-                    .get(&code)
-                    .copied()
-                    .filter(|_| self.studio)
-                    .or_else(|| self.navi.sets[set as usize].get(&code).copied())
-                    .or_else(|| {
-                        layer.and_then(|i| self.navi.layers[i].bindings.get(&code).copied())
-                    })
-                    .or_else(|| self.navi.bindings.get(&code).copied())
-            });
+            label: active.map_or_else(
+                || "Base".into(),
+                |index| self.navi.set_labels[index].clone(),
+            ),
+            slots,
         }
-        state
     }
 
     /// One-step credit for a digital scroll press. A stick-source scroll
@@ -825,25 +754,6 @@ impl NaviTracker {
         })
     }
 
-    /// The most specific active hold wins: the one with the most held inputs.
-    /// Equal-size holds keep layer-name order; equal hold sets are rejected by
-    /// validation before the runtime is built.
-    fn active_layer_index(&self) -> Option<usize> {
-        let mut best: Option<usize> = None;
-        for (index, layer) in self.navi.layers.iter().enumerate() {
-            if layer.hold.iter().any(
-                |input| matches!(input, GamepadHoldInput::Button(code) if self.studio_bound(*code)),
-            ) || !layer.is_active(&self.pressed, &self.axes, self.navi.trigger_threshold)
-            {
-                continue;
-            }
-            if best.is_none_or(|current| layer.hold.len() > self.navi.layers[current].hold.len()) {
-                best = Some(index);
-            }
-        }
-        best
-    }
-
     fn absolute_event(&mut self, code: u16, value: i32, events: &mut Vec<GamepadEvent>) {
         if let Some(axis) = hat_axis(code) {
             self.hat_event(axis, value, events);
@@ -867,6 +777,10 @@ impl NaviTracker {
                 self.first_speed_side.get_or_insert(side);
             }
             self.axes.insert(code, normalized);
+            if self.navi.xhb_enabled {
+                self.xhb
+                    .axis(code, normalized >= self.navi.trigger_threshold);
+            }
         } else if code == AbsoluteAxisCode::ABS_X.0
             || code == AbsoluteAxisCode::ABS_Y.0
             || code == AbsoluteAxisCode::ABS_RX.0
@@ -1165,7 +1079,7 @@ fn clamp_step(value: f32, max_step: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{GamepadLayerConfig, PointerSource};
+    use crate::config::{GamepadModsetConfig, PointerSource};
     use crate::gamepad::test_support::{
         abs, key, navi_tracker, navi_tracker_from, navi_tracker_with_button_motion,
         navi_tracker_with_socd,
@@ -1237,7 +1151,7 @@ mod tests {
     }
 
     #[test]
-    fn navi_layers_resolve_dpad_and_trigger_holds() {
+    fn navi_modsets_resolve_dpad_and_triggers() {
         let mut tracker = navi_tracker();
         assert!(tracker.update(&key(KeyCode::BTN_TL, 1)).is_empty());
         assert_eq!(
@@ -1259,24 +1173,16 @@ mod tests {
         );
     }
 
-    fn layer(
-        name: &str,
-        hold: &[&str],
-        button: &str,
-        action: &str,
-    ) -> (String, GamepadLayerConfig) {
-        (
-            name.to_string(),
-            GamepadLayerConfig {
-                hold: hold.iter().map(|input| (*input).to_string()).collect(),
-                hold_axes: Vec::new(),
-                bindings: BTreeMap::from([(button.to_string(), action.to_string())]),
-            },
-        )
+    fn modset(name: &str, activator: &[&str], button: &str, action: &str) -> GamepadModsetConfig {
+        GamepadModsetConfig {
+            name: name.into(),
+            activator: activator.iter().map(|input| (*input).to_string()).collect(),
+            bindings: BTreeMap::from([(button.to_string(), action.to_string())]),
+        }
     }
 
     #[test]
-    fn hold_button_tap_runs_its_own_action_on_release() {
+    fn activator_button_tap_runs_its_own_action_on_release() {
         let mut tracker = navi_tracker();
         assert!(tracker.update(&key(KeyCode::BTN_TL, 1)).is_empty());
         assert_eq!(
@@ -1295,7 +1201,7 @@ mod tests {
     }
 
     #[test]
-    fn hold_button_used_by_its_layer_does_not_tap_on_release() {
+    fn activator_button_used_by_its_modset_does_not_tap_on_release() {
         let mut tracker = navi_tracker();
         assert!(tracker.update(&key(KeyCode::BTN_TL, 1)).is_empty());
         assert_eq!(
@@ -1311,7 +1217,7 @@ mod tests {
     #[test]
     fn dpad_hold_input_taps_on_release_like_any_other_button() {
         let mut config = GamepadConfig::default();
-        config.navi.layers = BTreeMap::from([layer(
+        config.navi.modset = Vec::from([modset(
             "dpad",
             &["BTN_DPAD_UP"],
             "BTN_DPAD_LEFT",
@@ -1335,16 +1241,16 @@ mod tests {
     }
 
     #[test]
-    fn most_specific_hold_wins_regardless_of_layer_name() {
+    fn most_specific_modset_wins_regardless_of_name() {
         let mut config = GamepadConfig::default();
-        config.navi.layers = BTreeMap::from([
-            layer(
+        config.navi.modset = Vec::from([
+            modset(
                 "aaa_one_trigger",
                 &["ABS_Z"],
                 "BTN_DPAD_LEFT",
                 "niri.focus-monitor-prev",
             ),
-            layer(
+            modset(
                 "zzz_two_triggers",
                 &["ABS_Z", "ABS_RZ"],
                 "BTN_DPAD_LEFT",
@@ -1363,9 +1269,9 @@ mod tests {
     }
 
     #[test]
-    fn trigger_holds_share_the_pointer_threshold() {
+    fn trigger_modsets_share_the_pointer_threshold() {
         let mut config = GamepadConfig::default();
-        config.navi.layers = BTreeMap::from([layer(
+        config.navi.modset = Vec::from([modset(
             "trigger",
             &["ABS_Z"],
             "BTN_DPAD_LEFT",
@@ -1431,7 +1337,7 @@ mod tests {
     }
 
     #[test]
-    fn navi_hat_dpad_uses_the_same_layers() {
+    fn navi_hat_dpad_uses_the_same_modsets() {
         let mut tracker = navi_tracker();
         tracker.update(&key(KeyCode::BTN_TL, 1));
         assert_eq!(

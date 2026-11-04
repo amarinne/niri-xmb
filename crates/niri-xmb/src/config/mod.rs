@@ -45,45 +45,31 @@ impl Config {
     }
 
     pub fn load(path: &Path) -> Result<Self> {
-        Self::load_with_notes(path).map(|(config, _)| config)
-    }
-
-    /// Load and validate the daemon configuration and return the migration
-    /// notes for `config-check`.
-    ///
-    /// Migration runs after parsing and before the final validation, so an old
-    /// config that still uses `hold_axes` loads with
-    /// the current meaning. Notes describe only changes made by this run.
-    pub fn load_with_notes(path: &Path) -> Result<(Self, Vec<String>)> {
         if !path.exists() {
-            let mut config = Self::default();
-            let notes = config.migrate();
+            let config = Self::default();
             config.validate()?;
-            return Ok((config, notes));
+            return Ok(config);
         }
         let source = std::fs::read_to_string(path)
             .with_context(|| format!("failed to read {}", path.display()))?;
         let value: toml::Value = toml::from_str(&source).context("failed to parse config")?;
         let config_dir = path.parent().unwrap_or_else(|| Path::new("."));
-        let mut config = Self::resolve_toml_value(value, config_dir, false)
+        let config = Self::resolve_toml_value(value, config_dir, false)
             .with_context(|| format!("while loading {}", path.display()))?;
-        let notes = config.migrate();
         config
             .validate()
             .context("invalid configuration")
             .with_context(|| format!("while loading {}", path.display()))?;
-        Ok((config, notes))
+        Ok(config)
     }
 
-    /// Resolve and validate configuration text without applying the bindings
-    /// migration. The directory is used for relative theme references.
+    /// Resolve and validate configuration text. The directory resolves theme references.
     pub fn from_toml_str(source: &str, config_dir: &Path) -> Result<Self> {
         let value: toml::Value = toml::from_str(source).context("failed to parse config")?;
         Self::resolve_toml_value(value, config_dir, true)
     }
 
-    /// Resolve and validate a JSON editor model without applying the bindings
-    /// migration. This is used by the config studio preview after edits that
+    /// Resolve and validate a JSON editor model for preview after edits that
     /// have not yet been written to a TOML file.
     pub fn from_json_value(value: &serde_json::Value, config_dir: &Path) -> Result<Self> {
         let mut config: Self =
@@ -155,15 +141,6 @@ impl Config {
             self.style.urgent_indicator = UrgentIndicator::None;
         }
         self.style.show_urgent_ring = None;
-    }
-
-    /// Apply the bindings migration to this config and return its notes.
-    ///
-    /// The daemon calls this on load; editors can call it on a deserialized
-    /// [`Config`] (TOML or JSON) before saving. Running it on an already
-    /// migrated config returns no notes.
-    pub fn migrate(&mut self) -> Vec<String> {
-        self.gamepad.migrate()
     }
 
     /// Validate values that TOML and Serde cannot constrain by type.

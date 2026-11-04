@@ -69,7 +69,7 @@ pub(super) struct HatPolicy {
     /// press-only.
     pub(super) emit_release: bool,
     /// Let a direction without an action own itself while it is held.
-    /// Navi treats every D-pad direction as a hold (layers, move bindings);
+    /// Navi treats every D-pad direction as a hold (modsets, move bindings);
     /// game mode only tracks directions it can dispatch.
     pub(super) claim_unbound: bool,
     /// Re-emit a press on repeated `value == 1` key reports while the key is

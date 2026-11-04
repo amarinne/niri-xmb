@@ -1,4 +1,4 @@
-# Owner-shaped hold migration fixture. Popup input uses the default verb table.
+# Owner-shaped modset fixture. Popup input uses the default verb table.
 [gamepad]
 enabled = true
 preset = "auto"
@@ -9,7 +9,7 @@ open_combo = ["BTN_SELECT", "BTN_START"]
 default = "navi"
 
 [gamepad.navi.pointer]
-trigger_threshold = 0.1
+trigger_threshold = 0.5
 speed = 3600.0
 curve = 1.8
 deadzone = 0.05
@@ -40,13 +40,10 @@ BTN_DPAD_RIGHT = "key.right"
 BTN_DPAD_DOWN = "key.down"
 BTN_DPAD_LEFT = "key.left"
 
-[gamepad.navi.layers.monitor]
-hold_axes = [
-  { axis = "ABS_Z", threshold = 0.5 },
-  { axis = "ABS_RZ", threshold = 0.5 },
-]
-
-[gamepad.navi.layers.monitor.bindings]
+[[gamepad.navi.modset]]
+name = "Monitors"
+activator = ["ABS_Z", "ABS_RZ"]
+[gamepad.navi.modset.bindings]
 BTN_DPAD_LEFT = "niri.focus-monitor-prev"
 BTN_DPAD_RIGHT = "niri.focus-monitor-next"
 BTN_DPAD_UP = "niri.move-window-monitor-prev"

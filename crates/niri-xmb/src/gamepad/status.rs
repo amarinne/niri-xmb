@@ -225,7 +225,7 @@ pub fn gamepad_status_json(status: Option<&GamepadStatus>) -> serde_json::Value 
         "live": status.map(|status| {
             status.live.iter().map(|device| serde_json::json!({
                 "path": device.path,
-                "active_set": device.learning.as_ref().map(|state| state.active.map_or("base", |set| set.key())),
+                "active_set": device.learning.as_ref().map(|state| state.label.as_str()),
                 "buttons": device.buttons.iter().map(|code| {
                     format!("{:?}", evdev::KeyCode(*code))
                 }).collect::<Vec<_>>(),
@@ -402,8 +402,9 @@ mod tests {
     fn live_clear_removes_learning_state() {
         let mut live = GamepadLive {
             learning: Some(niri_xmb::xhb_grid::LearningState {
-                active: Some(crate::config::XhbSet::Ll),
-                sides: [[None; 8]; 2],
+                active: Some(0),
+                label: "Custom".into(),
+                slots: [None; 8],
             }),
             ..Default::default()
         };
