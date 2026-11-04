@@ -16,6 +16,8 @@ mod curves;
 mod flydigi;
 mod focus;
 mod i18n;
+#[cfg(test)]
+mod journey;
 mod keymap;
 mod live;
 mod migration;
@@ -33,7 +35,7 @@ mod widgets;
 use anyhow::{Context, Result};
 use eframe::egui;
 use egui::{
-    Align2, Color32, FontId, Key, Modifiers, Pos2, Rect, RichText, Sense, Stroke, StrokeKind,
+    Align2, Color32, FontId, Id, Key, Modifiers, Pos2, Rect, RichText, Sense, Stroke, StrokeKind,
     TextureHandle, TextureOptions, Ui, Vec2,
 };
 use niri_xmb::preview::snapshot_from_json;
@@ -283,6 +285,15 @@ struct StudioApp {
     /// D9 fallback takeover: drives the focus engine from a self-opened pad
     /// while the daemon is unreachable.
     takeover: TakeoverController,
+    /// Native widget stops recorded this frame, in build order: shared
+    /// fields push their id and rect while drawing. Backs the Content
+    /// region; Enter hands native focus to the stop's id.
+    content_focus: Vec<(Id, Rect)>,
+    /// The content ScrollArea's id, visible height, and maximum vertical
+    /// offset last frame, for key scrolling and journey scroll assertions.
+    content_scroll_id: Option<Id>,
+    content_visible_height: f32,
+    content_scroll_max: f32,
 }
 
 impl StudioApp {
@@ -362,6 +373,10 @@ impl StudioApp {
             menu_index: 0,
             menu_rect: Rect::NOTHING,
             takeover: TakeoverController::default(),
+            content_focus: Vec::new(),
+            content_scroll_id: None,
+            content_visible_height: 0.0,
+            content_scroll_max: 0.0,
         };
         app.live_thread = Some(spawn_live(
             cc.egui_ctx.clone(),
@@ -1057,37 +1072,75 @@ fn model_theme(model: &Value) -> Option<String> {
 
 impl StudioApp {
     /// D6 keyboard mode. Tab enters and cycles regions, arrows move within
-    /// the region, Enter activates, Esc backs out one level. While a native
-    /// edit holds focus the engine stays out entirely, so Tab chains through
-    /// text fields exactly as before keyboard mode existed; Esc returns to
-    /// the void and the next Tab from there enters keyboard mode. F10 toggles
-    /// the modal main menu, which owns the nav keys while open.
-    /// Whether nav keys may steer the engine or menu this frame: keyboard
-    /// mode is active, or no native edit held focus before the build.
-    /// The gate reads pre-build focus: this frame's own Tab already moved
-    /// native focus during the build, so the post-build read would always
-    /// look owned.
-    fn steer_keys(&self, native_before: bool) -> bool {
-        self.focus.is_active() || !native_before
-    }
-
+    /// the region, Enter activates, Esc backs out one level. Enter on a
+    /// content stop hands native focus to that widget (editing): the engine
+    /// keeps its position but stops steering, Tab chains through fields, and
+    /// Esc resumes the engine at the remembered stop. Esc from Browse, and a
+    /// pointer click that syncs nothing, return to the void. F10 toggles the
+    /// modal main menu, which owns the nav keys while open.
     fn handle_nav_keys(&mut self, ctx: &egui::Context, native_before: bool) {
+        // begin_pass already cleared native focus when this frame carries
+        // Esc, so the Esc ladder reads last frame's state: that is the one
+        // that knows editing was underway.
+        let editing_last_frame = self.native_focused;
         self.native_focused = ctx.memory(|memory| memory.focused().is_some());
         let active = self.focus.is_active();
-        let steer = self.steer_keys(native_before);
-        let (tab, back_tab, left, right, up, down, enter, esc, f10) = ctx.input_mut(|input| {
-            (
-                input.consume_key(Modifiers::NONE, Key::Tab),
-                input.consume_key(Modifiers::SHIFT, Key::Tab),
-                input.consume_key(Modifiers::NONE, Key::ArrowLeft),
-                input.consume_key(Modifiers::NONE, Key::ArrowRight),
-                input.consume_key(Modifiers::NONE, Key::ArrowUp),
-                input.consume_key(Modifiers::NONE, Key::ArrowDown),
-                input.consume_key(Modifiers::NONE, Key::Enter),
-                input.consume_key(Modifiers::NONE, Key::Escape),
-                input.consume_key(Modifiers::NONE, Key::F10),
-            )
+        // Browse (engine steers) versus editing (native owns keys): the gate
+        // reads pre-build focus, because this frame's own Tab already moved
+        // native focus during the build. While editing the engine keeps its
+        // position but freezes, and keys stay unconsumed so Tab chains
+        // through fields, arrows move the cursor, Enter activates natively,
+        // and Esc leaves the field. F10 always toggles the menu.
+        let browse = !native_before;
+        let acting = self.show_menu || browse;
+        let mut acted = false;
+        let mut requested = false;
+        let (keys, f10) = ctx.input_mut(|input| {
+            // Tab reads come from the events themselves: `consume_key`
+            // matches current modifiers, so a Shift+Tab whose Shift was
+            // already released reads as a plain Tab. The event carries the
+            // modifiers held at press time.
+            let mut tab = false;
+            let mut back_tab = false;
+            for event in input.events.iter() {
+                if let egui::Event::Key {
+                    key: Key::Tab,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } = event
+                {
+                    if modifiers.shift {
+                        back_tab = true;
+                    } else {
+                        tab = true;
+                    }
+                }
+            }
+            let take = |input: &mut egui::InputState, modifiers: Modifiers, key: Key| {
+                if acting {
+                    input.consume_key(modifiers, key)
+                } else {
+                    !input.modifiers.shift && input.key_pressed(key)
+                }
+            };
+            if acting {
+                input.consume_key(Modifiers::SHIFT, Key::Tab);
+                input.consume_key(Modifiers::NONE, Key::Tab);
+            }
+            let keys = (
+                tab,
+                back_tab,
+                take(input, Modifiers::NONE, Key::ArrowLeft),
+                take(input, Modifiers::NONE, Key::ArrowRight),
+                take(input, Modifiers::NONE, Key::ArrowUp),
+                take(input, Modifiers::NONE, Key::ArrowDown),
+                take(input, Modifiers::NONE, Key::Enter),
+                take(input, Modifiers::NONE, Key::Escape),
+            );
+            (keys, input.consume_key(Modifiers::NONE, Key::F10))
         });
+        let (tab, back_tab, left, right, up, down, enter, esc) = keys;
         if f10 {
             self.toggle_menu();
         }
@@ -1104,26 +1157,45 @@ impl StudioApp {
             if enter {
                 self.menu_activate();
             }
-        } else if steer {
+        } else if browse {
             if tab || back_tab {
                 self.focus.tab_next(back_tab && !tab);
+                acted = true;
             }
             if left || up {
                 self.focus.move_within(-1);
+                acted = true;
             }
             if right || down {
                 self.focus.move_within(1);
+                acted = true;
             }
             if enter {
-                self.nav_confirm();
+                acted = true;
+                if let Some(id) = self.nav_confirm() {
+                    ctx.memory_mut(|memory| memory.request_focus(id));
+                    requested = true;
+                }
             }
         }
         // The menu tops the Esc ladder, then the dock (which consumes Esc
         // itself while open and no menu stands above it), the Hold panel,
-        // then keyboard mode. Below the menu the arm runs only in keyboard
-        // mode, so Esc in a text field just leaves the field.
+        // then keyboard mode. Esc while editing only resumes the engine at
+        // the remembered stop; Esc from Browse returns to the void.
         if esc {
-            self.nav_back(active);
+            self.nav_back(active, editing_last_frame);
+        }
+        // Native focus moves during the build, before this pass runs, so a
+        // post-build consume cannot stop it. On frames where the engine
+        // acted, surrender whatever native focus the same key grabbed: the
+        // engine owns the screen. Editing, menu and click frames never act,
+        // so their native focus stands, and a frame that just requested
+        // focus keeps its handoff.
+        if acted
+            && !requested
+            && let Some(id) = ctx.memory(|memory| memory.focused())
+        {
+            ctx.memory_mut(|memory| memory.surrender_focus(id));
         }
         // A click that synced no registered item hands control to the pointer.
         if ctx.input(|input| input.pointer.any_click()) && self.focus.position_unchanged() {
@@ -1131,32 +1203,42 @@ impl StudioApp {
         }
     }
 
-    /// Run the focused item. Later D6 slices add their regions here.
-    fn activate_focused(&mut self) {
+    /// Run the focused item. Content stops return their widget id so the
+    /// caller can hand native focus to it; every other region acts directly.
+    fn activate_focused(&mut self) -> Option<Id> {
         match self.focus.current() {
             Some(focus::FocusPosition(focus::FocusRegion::Situations, index)) => {
                 self.activate_situation_tab(index);
+                None
             }
             Some(focus::FocusPosition(focus::FocusRegion::NavRail, index)) => {
                 if let Some((section, _)) = Section::ALL.get(index) {
                     self.select_section(*section);
                 }
+                None
             }
             Some(focus::FocusPosition(focus::FocusRegion::ControllerTabs, index)) => {
                 if let Some(tab) = ControllerTab::ALL.get(index) {
                     self.select_controller_tab(*tab);
                 }
+                None
             }
             Some(focus::FocusPosition(focus::FocusRegion::Callouts, index)) => {
                 self.activate_callout(index);
+                None
             }
             Some(focus::FocusPosition(focus::FocusRegion::Dock, index)) => {
                 self.activate_dock_item(index);
+                None
             }
             Some(focus::FocusPosition(focus::FocusRegion::Grid, index)) => {
                 self.activate_grid_slot(index);
+                None
             }
-            None => {}
+            Some(focus::FocusPosition(focus::FocusRegion::Content, index)) => {
+                self.content_focus.get(index).map(|(id, _)| *id)
+            }
+            None => None,
         }
     }
 
@@ -1169,20 +1251,27 @@ impl StudioApp {
     }
 
     /// Enter: run the focused item, or enter keyboard mode from the void.
-    fn nav_confirm(&mut self) {
+    /// Returns a native focus request for content stops; the caller applies
+    /// it so the pad path shares the handoff.
+    fn nav_confirm(&mut self) -> Option<Id> {
         if self.focus.current().is_some() {
-            self.activate_focused();
+            self.activate_focused()
         } else {
             self.focus.ensure();
+            None
         }
     }
 
-    /// Esc ladder: close the menu, clear the Hold panel, or leave keyboard
-    /// mode. `active` is the frame's keyboard-mode snapshot so a key handled
-    /// earlier in the same pass cannot change what Esc sees.
-    fn nav_back(&mut self, active: bool) {
+    /// Esc ladder: close the menu, resume a suspended engine while editing,
+    /// clear the Hold panel, or leave keyboard mode. `active` is the frame's
+    /// keyboard-mode snapshot so a key handled earlier in the same pass
+    /// cannot change what Esc sees.
+    fn nav_back(&mut self, active: bool, editing: bool) {
         if self.show_menu {
             self.show_menu = false;
+        } else if editing {
+            // Native focus already left the field; the engine resumes where
+            // editing started.
         } else if active {
             if self.buttons.adding_hold {
                 self.buttons.adding_hold = false;
@@ -1194,24 +1283,46 @@ impl StudioApp {
 
     /// Apply one fallback-pad verb exactly as its keyboard twin behaves:
     /// arrows/Tab drive the open menu while one stands, otherwise the engine
-    /// when `keyboard` (the frame's steer gate) allows. Menu and Back stay
-    /// live while typing, like F10 and Esc.
-    fn apply_takeover_role(&mut self, role: TakeoverRole, keyboard: bool) {
+    /// when `keyboard` (no native widget owns keys) allows. Menu and Back
+    /// stay live while typing, like F10 and Esc. Returns a native focus
+    /// request for content Confirm; the caller applies it.
+    fn apply_takeover_role(&mut self, role: TakeoverRole, keyboard: bool) -> Option<Id> {
         use TakeoverRole as Role;
         match role {
-            Role::Menu => self.toggle_menu(),
-            Role::Back => self.nav_back(self.focus.is_active()),
-            _ if self.show_menu => match role {
-                Role::Next | Role::Right | Role::Down => self.menu_move(1),
-                Role::Prev | Role::Left | Role::Up => self.menu_move(-1),
-                Role::Confirm => self.menu_activate(),
-                Role::Menu | Role::Back => {}
-            },
-            _ if !keyboard => {}
-            Role::Next => self.focus.tab_next(false),
-            Role::Prev => self.focus.tab_next(true),
-            Role::Up | Role::Left => self.focus.move_within(-1),
-            Role::Down | Role::Right => self.focus.move_within(1),
+            Role::Menu => {
+                self.toggle_menu();
+                None
+            }
+            Role::Back => {
+                self.nav_back(self.focus.is_active(), !keyboard);
+                None
+            }
+            _ if self.show_menu => {
+                match role {
+                    Role::Next | Role::Right | Role::Down => self.menu_move(1),
+                    Role::Prev | Role::Left | Role::Up => self.menu_move(-1),
+                    Role::Confirm => self.menu_activate(),
+                    Role::Menu | Role::Back => {}
+                }
+                None
+            }
+            _ if !keyboard => None,
+            Role::Next => {
+                self.focus.tab_next(false);
+                None
+            }
+            Role::Prev => {
+                self.focus.tab_next(true);
+                None
+            }
+            Role::Up | Role::Left => {
+                self.focus.move_within(-1);
+                None
+            }
+            Role::Down | Role::Right => {
+                self.focus.move_within(1);
+                None
+            }
             Role::Confirm => self.nav_confirm(),
         }
     }
@@ -1243,12 +1354,14 @@ impl StudioApp {
         let preset = get_path(&self.model, "gamepad.preset")
             .and_then(|value| serde_json::from_value::<GamepadPreset>(value.clone()).ok())
             .unwrap_or_default();
-        let keyboard = self.steer_keys(native_before);
+        let keyboard = !native_before;
         let roles = self
             .takeover
             .tick(focused, daemon_live, &configured, preset);
         for role in roles {
-            self.apply_takeover_role(role, keyboard);
+            if let Some(id) = self.apply_takeover_role(role, keyboard) {
+                ctx.memory_mut(|memory| memory.request_focus(id));
+            }
         }
     }
 }
@@ -1303,15 +1416,6 @@ impl eframe::App for StudioApp {
         self.focus.end();
         self.handle_nav_keys(ctx, native_before);
         self.poll_takeover(ctx, native_before);
-        if self.focus.is_active() {
-            // Keyboard mode owns Tab/arrows/Enter/Esc, but egui moves its own
-            // spatial focus on Tab/arrows with no opt-out, so surrender
-            // whatever it grabbed this frame. Typing stays possible: a click
-            // outside the regions leaves keyboard mode first.
-            if let Some(id) = ctx.memory(|memory| memory.focused()) {
-                ctx.memory_mut(|memory| memory.surrender_focus(id));
-            }
-        }
         let collapsed = ctx
             .data(|data| data.get_temp::<BTreeMap<String, bool>>(widgets::collapse_state_id()))
             .unwrap_or_default();

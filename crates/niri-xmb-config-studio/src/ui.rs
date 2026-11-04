@@ -406,6 +406,17 @@ impl StudioApp {
                 ],
             );
         }
+        // Native focus wins over a suspended engine: while editing, Tab
+        // chains fields and Esc leaves the field, whatever the engine holds.
+        if self.native_focused {
+            return (
+                "Focus".to_string(),
+                vec![
+                    ("Tab".to_string(), "next".to_string()),
+                    ("Esc".to_string(), "release".to_string()),
+                ],
+            );
+        }
         if let Some(FocusPosition(region, _)) = self.focus.current() {
             let (mode, verb) = match region {
                 FocusRegion::NavRail => ("Sections", "switch"),
@@ -414,6 +425,7 @@ impl StudioApp {
                 FocusRegion::Callouts => ("Buttons", "edit"),
                 FocusRegion::Grid => ("Grid", "edit"),
                 FocusRegion::Dock => ("Dock", "assign"),
+                FocusRegion::Content => ("Content", "edit"),
             };
             let back = if self.buttons.dock_target().is_some() {
                 "close dock"
@@ -429,15 +441,6 @@ impl StudioApp {
                     ("Enter".to_string(), verb.to_string()),
                     ("Tab".to_string(), "next region".to_string()),
                     ("Esc".to_string(), back.to_string()),
-                ],
-            );
-        }
-        if self.native_focused {
-            return (
-                "Focus".to_string(),
-                vec![
-                    ("Tab".to_string(), "next".to_string()),
-                    ("Esc".to_string(), "release".to_string()),
                 ],
             );
         }
@@ -803,6 +806,7 @@ impl StudioApp {
     }
 
     pub(crate) fn content(&mut self, ctx: &egui::Context) {
+        self.content_focus.clear();
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
@@ -812,7 +816,21 @@ impl StudioApp {
             .show(ctx, |ui| {
                 self.error_banner(ui);
                 self.input_banner(ui);
-                ScrollArea::vertical()
+                // Page keys scroll the content: no text edit in the studio
+                // uses them, so they always mean scroll.
+                let page = (self.content_visible_height - 64.0).max(120.0);
+                // ScrollArea negates programmatic deltas at its sink, so
+                // PageDown (offset grows) passes a negative delta.
+                let scroll_delta = ui.input(|input| {
+                    if input.key_pressed(egui::Key::PageDown) {
+                        -page
+                    } else if input.key_pressed(egui::Key::PageUp) {
+                        page
+                    } else {
+                        0.0
+                    }
+                });
+                let output = ScrollArea::vertical()
                     .id_salt("section-scroll")
                     .scroll_source(egui::containers::scroll_area::ScrollSource {
                         drag: false,
@@ -821,6 +839,9 @@ impl StudioApp {
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
+                        if scroll_delta != 0.0 {
+                            ui.scroll_with_delta(egui::Vec2::new(0.0, scroll_delta));
+                        }
                         match self.section {
                             Section::Controller => self.controller_section(ui),
                             Section::FlyDigi => self.flydigi.show(ui, self.hot_save),
@@ -828,7 +849,26 @@ impl StudioApp {
                             Section::Keyboard => self.keyboard_section(ui),
                         }
                         ui.add_space(24.0);
+                        // The engine's content stop scrolls into view and
+                        // rings, unless native focus owns the screen (editing
+                        // shows the widget's own focus instead).
+                        if let Some(FocusPosition(FocusRegion::Content, index)) =
+                            self.focus.current()
+                            && let Some((_, rect)) = self.content_focus.get(index)
+                        {
+                            let rect = *rect;
+                            ui.scroll_to_rect(rect, None);
+                            if !self.native_focused {
+                                paint_focus_ring(ui, rect);
+                            }
+                        }
                     });
+                self.content_scroll_id = Some(output.id);
+                self.content_visible_height = output.inner_rect.height();
+                self.content_scroll_max =
+                    (output.content_size.y - output.inner_rect.height()).max(0.0);
+                self.focus
+                    .register(FocusRegion::Content, self.content_focus.len());
             });
     }
 
