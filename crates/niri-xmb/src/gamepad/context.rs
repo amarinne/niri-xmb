@@ -48,6 +48,17 @@ impl PadContext {
         }
     }
 
+    /// Whether the pad means the same thing under `next`. Only the focused
+    /// window and its id differ when focus moves between ordinary windows,
+    /// which is not a context switch: with focus-follows-mouse the pointer
+    /// crosses window and monitor edges all the time while a stick drives it.
+    pub fn means_same_as(&self, next: &PadContext) -> bool {
+        self.requested == next.requested
+            && self.default_controls == next.default_controls
+            && self.popup == next.popup
+            && self.studio() == next.studio()
+    }
+
     pub fn defaults(&mut self, enabled: bool) {
         if self.default_controls != enabled {
             self.default_controls = enabled;

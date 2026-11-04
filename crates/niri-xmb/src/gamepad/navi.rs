@@ -391,6 +391,11 @@ impl NaviTracker {
         }
     }
 
+    /// Drop toggle-set latches without touching held buttons or axes.
+    pub(super) fn clear_latches(&mut self) {
+        self.xhb.clear_latch();
+    }
+
     pub(super) fn reset(&mut self) -> Vec<GamepadEvent> {
         let mut released: Vec<_> = self
             .keyboard_hold
