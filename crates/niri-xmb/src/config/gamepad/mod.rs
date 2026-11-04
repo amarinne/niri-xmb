@@ -283,6 +283,8 @@ pub struct GamepadConfig {
     pub devices: Vec<String>,
     /// Eight popup verbs, each with keyboard and gamepad input lists.
     pub popup: BTreeMap<String, PopupBinding>,
+    /// Face button for automatic Confirm; explicit verb button lists take precedence.
+    pub popup_confirm_button: PopupConfirmButton,
     /// At least two unique evdev button names or 16-bit codes held together to
     /// open the manual popup. Empty disables the combo.
     pub open_combo: Vec<String>,
@@ -604,6 +606,7 @@ impl Default for GamepadConfig {
             preset: GamepadPreset::default(),
             devices: Vec::new(),
             popup: default_popup_bindings(),
+            popup_confirm_button: PopupConfirmButton::default(),
             open_combo: Vec::new(),
             mode: GamepadModeConfig::default(),
             navi: GamepadNaviConfig::default(),
@@ -624,7 +627,7 @@ impl GamepadConfig {
                 ));
             }
         }
-        errors.extend(validate_popup(&self.popup));
+        errors.extend(validate_popup(&self.popup, self.popup_confirm_button));
         let open_combo = match self.open_combo_codes() {
             Ok(codes) => codes,
             Err(error) => {
