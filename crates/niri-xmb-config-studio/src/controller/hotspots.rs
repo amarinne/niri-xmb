@@ -1,9 +1,10 @@
 //! Controller hotspots, template maps and control-name helpers.
 
 use crate::live::GamepadLiveView;
-use crate::model::binding_path;
+use crate::model::{binding_path, get_path};
 use eframe::egui;
 use egui::Color32;
+use serde_json::Value;
 use std::sync::LazyLock;
 
 const XBOX_IMAGE: &[u8] = include_bytes!("../../../../assets/controller-render.png");
@@ -455,11 +456,46 @@ const DS4_HOTSPOTS: &[Hotspot] = &[
     },
 ];
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Template {
     Xbox,
     Ds4,
     Switch,
+}
+
+/// Layout switch options as (`gamepad.hints` value, label).
+pub(crate) const HINT_OPTIONS: [(&str, &str); 4] = [
+    ("auto", "Auto"),
+    ("xbox", "Xbox"),
+    ("playstation", "PlayStation"),
+    ("nintendo", "Nintendo"),
+];
+
+/// Requested glyph family from the edited model. Missing or unknown reads
+/// as auto; daemon validation still rejects an unknown stored value.
+pub(crate) fn requested_hints(model: &Value) -> &'static str {
+    match get_path(model, "gamepad.hints").and_then(Value::as_str) {
+        Some("xbox") => "xbox",
+        Some("playstation") => "playstation",
+        Some("nintendo") => "nintendo",
+        _ => "auto",
+    }
+}
+
+/// Drawing template for a requested family: an explicit choice wins over
+/// whatever pad is connected, auto follows the daemon's `hints_resolved`,
+/// Xbox when the daemon resolved nothing.
+pub(crate) fn template_for_hints(requested: &str, resolved: Option<&str>) -> Template {
+    match requested {
+        "xbox" => Template::Xbox,
+        "playstation" => Template::Ds4,
+        "nintendo" => Template::Switch,
+        _ => match resolved {
+            Some("playstation") => Template::Ds4,
+            Some("nintendo") => Template::Switch,
+            _ => Template::Xbox,
+        },
+    }
 }
 
 impl Template {
@@ -979,5 +1015,46 @@ mod tests {
             control_name_for_code_and_template(Template::Ds4, "BTN_TL"),
             "L1"
         );
+    }
+
+    #[test]
+    fn requested_hints_defaults_to_auto() {
+        use serde_json::json;
+        assert_eq!(requested_hints(&json!({})), "auto");
+        assert_eq!(requested_hints(&json!({"gamepad": {}})), "auto");
+        for value in ["auto", "xbox", "playstation", "nintendo"] {
+            assert_eq!(
+                requested_hints(&json!({"gamepad": {"hints": value}})),
+                value
+            );
+        }
+        // A hand-edited unknown value reads as auto; daemon validation
+        // still rejects it at save.
+        assert_eq!(
+            requested_hints(&json!({"gamepad": {"hints": "ps"}})),
+            "auto"
+        );
+    }
+
+    #[test]
+    fn explicit_hints_win_and_auto_follows_the_live_pad() {
+        // Explicit choices ignore whatever pad is connected.
+        for resolved in [None, Some("xbox"), Some("playstation"), Some("nintendo")] {
+            assert_eq!(template_for_hints("xbox", resolved), Template::Xbox);
+            assert_eq!(template_for_hints("playstation", resolved), Template::Ds4);
+            assert_eq!(template_for_hints("nintendo", resolved), Template::Switch);
+        }
+        // Auto follows the daemon's resolved family, Xbox when unknown.
+        assert_eq!(template_for_hints("auto", None), Template::Xbox);
+        assert_eq!(template_for_hints("auto", Some("xbox")), Template::Xbox);
+        assert_eq!(
+            template_for_hints("auto", Some("playstation")),
+            Template::Ds4
+        );
+        assert_eq!(
+            template_for_hints("auto", Some("nintendo")),
+            Template::Switch
+        );
+        assert_eq!(template_for_hints("auto", Some("ps")), Template::Xbox);
     }
 }

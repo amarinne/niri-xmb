@@ -298,8 +298,9 @@ from the standard axes.
 `gamepad.preset` selects `none`, `auto`, `xbox`, `ds4`, or `flydigi`. At
 runtime only `gamepad.buttons` is used: on load, migration writes the preset
 table into that map for entries the config does not already set. `preset` still
-selects identity detection and the Xbox North/West swap; the studio drawing is
-chosen by its own Layout switch and is independent of the preset.
+selects identity detection and the Xbox North/West swap; the studio drawing
+follows `gamepad.hints` (Auto resolves from the connected pad) and is
+independent of the preset.
 `auto` maps Flydigi VADER4 devices in Xbox/xpad mode to `xbox`, other
 xpad-compatible pads with face buttons to `xbox`, and Sony/DualShock/DualSense
 devices to `ds4`; it falls back to explicit bindings for devices without a

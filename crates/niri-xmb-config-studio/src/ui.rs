@@ -663,4 +663,36 @@ mod tests {
         assert!(app.error.is_empty());
         assert!(!app.restart_failed);
     }
+
+    #[test]
+    fn layout_edits_gamepad_hints_and_resolves_the_drawing() {
+        use crate::controller::Template;
+        use crate::live::LiveState;
+        let Some(mut harness) = studio_harness([1280.0, 900.0], EXAMPLE_CONFIG) else {
+            return;
+        };
+        let app = harness.state_mut();
+        // The Layout switch writes the config model, not a view-local field.
+        app.set_hints("playstation");
+        assert_eq!(app.model["gamepad"]["hints"], json!("playstation"));
+        app.sync_history();
+        assert!(app.dirty(), "a Layout pick must be a pending edit");
+        // An explicit choice draws that family whatever pad is connected.
+        let live = LiveState {
+            status: json!({"gamepad": {"hints_resolved": "xbox"}}),
+            ..Default::default()
+        };
+        app.sync_template_from_hints(&live);
+        assert_eq!(app.template, Template::Ds4);
+        // Auto follows the live pad, Xbox when nothing resolved.
+        app.set_hints("auto");
+        let live = LiveState {
+            status: json!({"gamepad": {"hints_resolved": "nintendo"}}),
+            ..Default::default()
+        };
+        app.sync_template_from_hints(&live);
+        assert_eq!(app.template, Template::Switch);
+        app.sync_template_from_hints(&LiveState::default());
+        assert_eq!(app.template, Template::Xbox);
+    }
 }

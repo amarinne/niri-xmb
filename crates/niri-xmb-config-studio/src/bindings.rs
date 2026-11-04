@@ -2,7 +2,7 @@
 //! docked editor below the drawing. Clicking a callout or a painted control
 //! opens the dock, where the valid actions for that situation are listed.
 
-use crate::controller::Template;
+use crate::controller::{HINT_OPTIONS, Template, requested_hints};
 use crate::live::GamepadLiveView;
 use crate::model::{
     defaults, get_path, remove_map_key, set_json_path, set_map_value, template_model,
@@ -1446,23 +1446,22 @@ impl StudioApp {
                 crate::prefs::store_show_lines(self.buttons.show_lines);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let mut selected = self.template;
+                let current = requested_hints(&self.model);
+                let selected_label = HINT_OPTIONS
+                    .iter()
+                    .find(|(value, _)| *value == current)
+                    .map(|(_, label)| *label)
+                    .unwrap_or("Auto");
                 ComboBox::from_id_salt("buttons-layout")
                     .width(92.0)
-                    .selected_text(RichText::new(selected.label()).size(10.5))
+                    .selected_text(RichText::new(selected_label).size(10.5))
                     .show_ui(ui, |ui| {
-                        for template in [Template::Xbox, Template::Ds4, Template::Switch] {
-                            if ui
-                                .selectable_label(selected == template, template.label())
-                                .clicked()
-                            {
-                                selected = template;
+                        for (value, label) in HINT_OPTIONS {
+                            if ui.selectable_label(current == value, label).clicked() {
+                                self.set_hints(value);
                             }
                         }
                     });
-                if selected != self.template {
-                    self.switch_template(selected);
-                }
                 ui.label(
                     RichText::new(i18n::label_for_key("ui.buttons.layout", "Layout"))
                         .size(10.5)

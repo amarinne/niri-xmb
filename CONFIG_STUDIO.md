@@ -137,9 +137,9 @@ entry appears as **niri-xmb Config**.
   N changes** against the built-in defaults, **Show** lists each changed
   binding, hold, or combo with **Revert**, **Reset all** restores every
   binding, Hold, combo, and shoulder-set map in one undo step while keeping the
-  shoulder-set enable, timing, and overlay settings, and **Layout** switches
-  the drawing between Xbox, DualShock, and Switch labels without touching the
-  config.
+  shoulder-set enable, timing, and overlay settings, and **Layout** edits
+  `gamepad.hints`: Auto follows the connected pad, or pins Xbox, PlayStation,
+  or Nintendo glyphs.
 - The dock lists actions as plain-language buttons; open combo, mode toggle,
   and hold lists use the shared input picker, so button codes never need
   typing. The hover ring and selection highlight use the same control ids as
