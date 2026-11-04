@@ -14,6 +14,7 @@ mod changes;
 mod controller;
 mod curves;
 mod flydigi;
+mod focus;
 mod i18n;
 mod keymap;
 mod live;
@@ -265,6 +266,11 @@ struct StudioApp {
     ui_epoch: u64,
     /// FlyDigi device page; talks to the controller over USB on a worker thread.
     flydigi: flydigi::Page,
+    /// D6 keyboard-mode engine: Tab cycles regions, arrows move within one.
+    focus: focus::FocusEngine,
+    /// Whether an egui-native widget held focus after the content build, so
+    /// keyboard mode can tell a text edit that owns keys from pointer mode.
+    native_focused: bool,
 }
 
 impl StudioApp {
@@ -338,6 +344,8 @@ impl StudioApp {
             cached_theme_patch: Patch::default(),
             ui_epoch: 0,
             flydigi: flydigi::Page::new(),
+            focus: focus::FocusEngine::default(),
+            native_focused: false,
         };
         app.live_thread = Some(spawn_live(
             cc.egui_ctx.clone(),
@@ -1031,6 +1039,70 @@ fn model_theme(model: &Value) -> Option<String> {
         .map(str::to_string)
 }
 
+impl StudioApp {
+    /// D6 keyboard mode. Tab enters and cycles regions, arrows move within
+    /// the region, Enter activates, Esc backs out one level. Arrows and Enter
+    /// never activate from pointer mode while a native edit holds focus, so a
+    /// text field keeps its keys until Tab surrenders it.
+    fn handle_nav_keys(&mut self, ctx: &egui::Context) {
+        self.native_focused = ctx.memory(|memory| memory.focused().is_some());
+        let active = self.focus.is_active();
+        let (tab, back_tab, left, right, up, down, enter, esc) = ctx.input_mut(|input| {
+            (
+                input.consume_key(Modifiers::NONE, Key::Tab),
+                input.consume_key(Modifiers::SHIFT, Key::Tab),
+                input.consume_key(Modifiers::NONE, Key::ArrowLeft),
+                input.consume_key(Modifiers::NONE, Key::ArrowRight),
+                input.consume_key(Modifiers::NONE, Key::ArrowUp),
+                input.consume_key(Modifiers::NONE, Key::ArrowDown),
+                input.consume_key(Modifiers::NONE, Key::Enter),
+                input.consume_key(Modifiers::NONE, Key::Escape),
+            )
+        });
+        if tab || back_tab {
+            self.focus.tab_next(back_tab && !tab);
+        }
+        if active || !self.native_focused {
+            if left || up {
+                self.focus.move_within(-1);
+            }
+            if right || down {
+                self.focus.move_within(1);
+            }
+            if enter {
+                if self.focus.current().is_some() {
+                    self.activate_focused();
+                } else {
+                    self.focus.ensure();
+                }
+            }
+        }
+        // The dock consumes Esc itself while open, so this arm only sees the
+        // presses below it: the Hold panel, then keyboard mode itself.
+        if esc && (active || !self.native_focused) {
+            if self.buttons.adding_hold {
+                self.buttons.adding_hold = false;
+            } else if active {
+                self.focus.clear();
+            }
+        }
+        // A click that synced no registered item hands control to the pointer.
+        if ctx.input(|input| input.pointer.any_click()) && self.focus.position_unchanged() {
+            self.focus.clear();
+        }
+    }
+
+    /// Run the focused item. Only the situation tabs are focusable for now;
+    /// later D6 slices add their regions here.
+    fn activate_focused(&mut self) {
+        if let Some(focus::FocusPosition(focus::FocusRegion::Situations, index)) =
+            self.focus.current()
+        {
+            self.activate_situation_tab(index);
+        }
+    }
+}
+
 impl eframe::App for StudioApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Section headers read and write this temp map while drawing; the
@@ -1038,6 +1110,9 @@ impl eframe::App for StudioApp {
         ctx.data_mut(|data| {
             data.insert_temp(widgets::collapse_state_id(), self.collapsed.clone());
         });
+        // D6 regions register while the content builds; the nav pass runs
+        // after it so native edits consume the keys they own first.
+        self.focus.begin();
         self.poll_save();
         self.poll_restart();
         // Capture command-handler and harness edits before derived state is read.
@@ -1070,6 +1145,17 @@ impl eframe::App for StudioApp {
             self.nav_strip(ctx);
         }
         self.content(ctx);
+        self.focus.end();
+        self.handle_nav_keys(ctx);
+        if self.focus.is_active() {
+            // Keyboard mode owns Tab/arrows/Enter/Esc, but egui moves its own
+            // spatial focus on Tab/arrows with no opt-out, so surrender
+            // whatever it grabbed this frame. Typing stays possible: a click
+            // outside the regions leaves keyboard mode first.
+            if let Some(id) = ctx.memory(|memory| memory.focused()) {
+                ctx.memory_mut(|memory| memory.surrender_focus(id));
+            }
+        }
         let collapsed = ctx
             .data(|data| data.get_temp::<BTreeMap<String, bool>>(widgets::collapse_state_id()))
             .unwrap_or_default();

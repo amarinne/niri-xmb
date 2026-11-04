@@ -3,6 +3,7 @@
 //! opens the dock, where the valid actions for that situation are listed.
 
 use crate::controller::{HINT_OPTIONS, Template, requested_hints};
+use crate::focus::{FocusRegion, paint_focus_ring};
 use crate::live::GamepadLiveView;
 use crate::model::{
     defaults, get_path, remove_map_key, set_json_path, set_map_value, template_model,
@@ -329,7 +330,9 @@ pub(crate) struct PageState {
     changes_revision: u64,
     changes_template: Option<Template>,
     changes: Vec<DefaultChange>,
-    adding_hold: bool,
+    pub(crate) adding_hold: bool,
+    /// Rect of the dock search box in the last frame, for headless probes.
+    search_rect: Option<Rect>,
 }
 
 impl PageState {
@@ -1218,8 +1221,12 @@ impl StudioApp {
         ui.add_space(6.0);
         self.buttons_dock(ui);
         ui.add_space(4.0);
+        // Consumed, not just pressed: Esc backs out one level per press, so a
+        // dock close must not also cancel the Hold panel or keyboard mode.
         if self.buttons.dock.is_some()
-            && ui.ctx().input(|input| input.key_pressed(egui::Key::Escape))
+            && ui
+                .ctx()
+                .input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
         {
             let was_button = matches!(self.buttons.dock, Some(DockTarget::Button { .. }));
             self.buttons.close_dock();
@@ -1365,6 +1372,28 @@ impl StudioApp {
         }
     }
 
+    /// Select a situation tab by index, from a pointer click or Enter on a
+    /// focused tab. Out-of-range indices are ignored.
+    pub(crate) fn activate_situation_tab(&mut self, index: usize) {
+        let situations = visible_situations(&self.model, self.buttons.show_all_sets);
+        if let Some(situation) = situations.get(index) {
+            self.buttons.situation = situation.clone();
+            self.buttons.adding_hold = false;
+        }
+        self.follow_dock_to_situation();
+    }
+
+    /// The dock follows the visible situation instead of keeping the one
+    /// that was active when it opened.
+    fn follow_dock_to_situation(&mut self) {
+        if let Some(DockTarget::Button { code, .. }) = self.buttons.dock.clone() {
+            self.buttons.dock = Some(DockTarget::Button {
+                code,
+                situation: self.buttons.situation.clone(),
+            });
+        }
+    }
+
     fn situation_switch(&mut self, ui: &mut Ui) {
         self.xhb_controls(ui);
         let situations = visible_situations(&self.model, self.buttons.show_all_sets);
@@ -1436,20 +1465,27 @@ impl StudioApp {
             &marks,
         );
         self.buttons.tab_rects = situations.iter().cloned().zip(rects).collect();
+        self.focus
+            .register(FocusRegion::Situations, situations.len());
+        for (item, situation) in situations.iter().enumerate() {
+            if self.focus.focused(FocusRegion::Situations, item)
+                && let Some((_, rect)) = self
+                    .buttons
+                    .tab_rects
+                    .iter()
+                    .find(|(tab, _)| tab == situation)
+            {
+                paint_focus_ring(ui, *rect);
+                break;
+            }
+        }
         if let Some(index) = clicked {
             if index == labels.len() - 1 {
                 self.buttons.adding_hold = true;
-            } else if let Some(situation) = situations.get(index) {
-                self.buttons.situation = situation.clone();
-                self.buttons.adding_hold = false;
-            }
-            // The dock follows the visible situation instead of keeping the
-            // one that was active when it opened.
-            if let Some(DockTarget::Button { code, .. }) = self.buttons.dock.clone() {
-                self.buttons.dock = Some(DockTarget::Button {
-                    code,
-                    situation: self.buttons.situation.clone(),
-                });
+                self.follow_dock_to_situation();
+            } else {
+                self.focus.focus(FocusRegion::Situations, index);
+                self.activate_situation_tab(index);
             }
         }
         if self.buttons.adding_hold {
@@ -1973,11 +2009,12 @@ impl StudioApp {
                     .color(TEXT_MUTED),
             );
             if !selects_sets {
-                ui.add(
+                let search = ui.add(
                     egui::TextEdit::singleline(&mut self.buttons.search)
                         .hint_text(i18n::label_for_key("ui.buttons.search", "Search actions"))
                         .desired_width(180.0),
                 );
+                self.buttons.search_rect = Some(search.rect);
                 let nothing = ui.button(removal_label(situation));
                 record_pick_rect(ui.ctx(), "dock:nothing", nothing.rect);
                 if nothing.clicked() {

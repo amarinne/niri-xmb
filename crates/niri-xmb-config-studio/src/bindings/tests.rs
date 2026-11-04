@@ -1,6 +1,7 @@
 use super::diff::{ChangeKind, default_changes, reset_bindings_model, revert_change};
 use super::*;
 use crate::controller::ControllerTab;
+use crate::focus::{FocusPosition, FocusRegion};
 use crate::{Section, StudioApp};
 use egui_kittest::Harness;
 use niri_xmb::config::Config;
@@ -2035,4 +2036,101 @@ fn changed_dot_sits_on_the_function_box_and_is_explained() {
     );
     assert!(view.changed);
     assert!(crate::widgets::changed_note().contains("differs from the default"));
+}
+
+#[test]
+fn tab_arrows_enter_drive_situation_tabs() {
+    let Some(mut harness) = studio_harness([1440.0, 1020.0], EXAMPLE_CONFIG) else {
+        return;
+    };
+    open_bindings(&mut harness);
+    harness.key_press(egui::Key::Tab);
+    harness.step();
+    assert_eq!(
+        harness.state().focus.current(),
+        Some(FocusPosition(FocusRegion::Situations, 0))
+    );
+    harness.key_press(egui::Key::ArrowRight);
+    harness.step();
+    assert_eq!(
+        harness.state().focus.current(),
+        Some(FocusPosition(FocusRegion::Situations, 1))
+    );
+    harness.key_press(egui::Key::Enter);
+    harness.step();
+    let app = harness.state();
+    let tabs = visible_situations(&app.model, app.buttons.show_all_sets);
+    assert_eq!(app.buttons.situation, tabs[1]);
+    assert!(
+        !app.native_focused,
+        "keyboard mode surrenders egui-native focus"
+    );
+}
+
+#[test]
+fn esc_backs_out_one_level_at_a_time() {
+    let Some(mut harness) = studio_harness([1440.0, 1020.0], EXAMPLE_CONFIG) else {
+        return;
+    };
+    open_bindings(&mut harness);
+    harness.state_mut().buttons.dock = Some(DockTarget::Button {
+        code: "BTN_SOUTH".to_string(),
+        situation: Situation::Desktop,
+    });
+    harness.state_mut().buttons.adding_hold = true;
+    harness.step();
+    harness.key_press(egui::Key::Tab);
+    harness.step();
+    assert!(harness.state().focus.is_active());
+    // First Esc closes the dock; the engine stays active.
+    harness.key_press(egui::Key::Escape);
+    harness.step();
+    assert!(harness.state().buttons.dock.is_none());
+    assert!(harness.state().buttons.adding_hold);
+    assert!(harness.state().focus.is_active());
+    // Second Esc cancels the Hold panel; third Esc leaves keyboard mode.
+    harness.key_press(egui::Key::Escape);
+    harness.step();
+    assert!(!harness.state().buttons.adding_hold);
+    assert!(harness.state().focus.is_active());
+    harness.key_press(egui::Key::Escape);
+    harness.step();
+    assert!(!harness.state().focus.is_active());
+}
+
+#[test]
+fn typing_owns_arrows_until_tab_enters_keyboard_mode() {
+    let Some(mut harness) = studio_harness([1440.0, 1020.0], EXAMPLE_CONFIG) else {
+        return;
+    };
+    open_bindings(&mut harness);
+    harness.state_mut().buttons.dock = Some(DockTarget::Button {
+        code: "BTN_SOUTH".to_string(),
+        situation: Situation::Desktop,
+    });
+    harness.step();
+    let search = harness
+        .state()
+        .buttons
+        .search_rect
+        .expect("dock search box records its rect");
+    click(&mut harness, search.center());
+    assert!(
+        harness.state().native_focused,
+        "clicking the search box focuses it natively"
+    );
+    harness.key_press(egui::Key::ArrowRight);
+    harness.step();
+    assert!(
+        !harness.state().focus.is_active(),
+        "arrows never yank focus out of a text field"
+    );
+    harness.key_press(egui::Key::Tab);
+    harness.step();
+    harness.step();
+    assert!(harness.state().focus.is_active());
+    assert!(
+        !harness.state().native_focused,
+        "Tab surrenders the text field to keyboard mode"
+    );
 }
