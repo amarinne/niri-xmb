@@ -203,6 +203,14 @@ struct StudioApp {
     save_in_flight: bool,
     save_tx: Sender<SaveResult>,
     save_rx: Receiver<SaveResult>,
+    /// Standalone daemon restart (D9): same `niri-xmb restart` path as
+    /// Save & Restart, but without writing pending edits first.
+    restart_in_flight: bool,
+    /// Whether the visible error came from a restart, so a later success
+    /// clears only its own failure and never a validation error.
+    restart_failed: bool,
+    restart_tx: Sender<Value>,
+    restart_rx: Receiver<Value>,
     sha256: String,
     section: Section,
     show_changes: bool,
@@ -263,6 +271,7 @@ impl StudioApp {
     fn new(cc: &eframe::CreationContext<'_>, config: PathBuf, niri_xmb: PathBuf) -> Self {
         configure(&cc.egui_ctx);
         let (save_tx, save_rx) = mpsc::channel();
+        let (restart_tx, restart_rx) = mpsc::channel();
         let mut app = Self {
             niri_xmb: niri_xmb.clone(),
             config_path: config.display().to_string(),
@@ -281,6 +290,10 @@ impl StudioApp {
             save_in_flight: false,
             save_tx,
             save_rx,
+            restart_in_flight: false,
+            restart_failed: false,
+            restart_tx,
+            restart_rx,
             sha256: String::new(),
             section: Section::Controller,
             show_changes: false,
@@ -871,6 +884,44 @@ impl StudioApp {
             self.error.clear();
         }
     }
+
+    /// Restart the daemon from the config file on disk, without saving
+    /// pending edits. The CLI validates first and leaves a running daemon
+    /// alone when the file is invalid.
+    fn restart_daemon(&mut self) {
+        if self.restart_in_flight || self.save_in_flight {
+            return;
+        }
+        let niri_xmb = self.niri_xmb.clone();
+        let path = self.config_path.clone();
+        let tx = self.restart_tx.clone();
+        self.restart_in_flight = true;
+        std::thread::spawn(move || {
+            let result = restart(&niri_xmb, &json!({"path": path}));
+            let _ = tx.send(result);
+        });
+    }
+
+    fn poll_restart(&mut self) {
+        let mut latest = None;
+        while let Ok(result) = self.restart_rx.try_recv() {
+            latest = Some(result);
+        }
+        let Some(result) = latest else {
+            return;
+        };
+        self.restart_in_flight = false;
+        if result["ok"] != true {
+            self.restart_failed = true;
+            self.error = result["error"]
+                .as_str()
+                .unwrap_or("restart failed")
+                .to_string();
+        } else if self.restart_failed {
+            self.restart_failed = false;
+            self.error.clear();
+        }
+    }
 }
 
 fn metric_chip(ui: &mut Ui, label: &str, value: impl ToString) {
@@ -988,6 +1039,7 @@ impl eframe::App for StudioApp {
             data.insert_temp(widgets::collapse_state_id(), self.collapsed.clone());
         });
         self.poll_save();
+        self.poll_restart();
         // Capture command-handler and harness edits before derived state is read.
         self.sync_history();
         let (undo, redo, save) = ctx.input_mut(|input| {

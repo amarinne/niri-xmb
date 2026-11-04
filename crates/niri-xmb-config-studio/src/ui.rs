@@ -4,6 +4,16 @@ use crate::*;
 use eframe::egui;
 use egui::{Align, Align2, Color32, Layout, ScrollArea, Sense, Stroke, Ui, Vec2};
 
+/// Action-bar label for the standalone daemon restart (D9): a running
+/// daemon is restarted, a missing one is started by the same command.
+fn restart_daemon_label(running: bool) -> &'static str {
+    if running {
+        "Restart daemon"
+    } else {
+        "Start daemon"
+    }
+}
+
 impl StudioApp {
     pub(crate) fn command_bar(&mut self, ctx: &egui::Context) {
         egui::TopBottomPanel::top("command-bar")
@@ -69,6 +79,7 @@ impl StudioApp {
                     ui.separator();
                     self.apply_mode_switch(ui, 78.0);
                     self.save_control(ui, 70.0);
+                    self.restart_control(ui, 70.0);
                 });
             });
     }
@@ -95,6 +106,8 @@ impl StudioApp {
                     ui.add_space(4.0);
                     let width = ui.available_width();
                     self.save_control(ui, width);
+                    ui.add_space(4.0);
+                    self.restart_control(ui, width);
                 });
             });
     }
@@ -171,6 +184,33 @@ impl StudioApp {
             if self.hot_save && self.dirty() && self.field_errors.is_empty() {
                 self.save(true);
             }
+        }
+    }
+
+    /// Restart the daemon from the config file on disk, without saving.
+    /// Reads "Start daemon" while no daemon answers the control socket.
+    fn restart_control(&mut self, ui: &mut Ui, width: f32) {
+        let running = self
+            .live
+            .lock()
+            .map(|live| live.daemon_running())
+            .unwrap_or(true);
+        let label = if self.restart_in_flight {
+            "Restarting…"
+        } else {
+            restart_daemon_label(running)
+        };
+        let busy = self.save_in_flight || self.restart_in_flight;
+        if tt(
+            ui.add_enabled(
+                !busy,
+                egui::Button::new(label).min_size(Vec2::new(width, 28.0)),
+            ),
+            "ui.action.restart_daemon",
+        )
+        .clicked()
+        {
+            self.restart_daemon();
         }
     }
 
@@ -510,5 +550,117 @@ impl StudioApp {
             );
         });
         ui.add_space(10.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::StudioApp;
+    use egui_kittest::Harness;
+    use serde_json::json;
+
+    const EXAMPLE_CONFIG: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../config/niri-xmb.toml.example"
+    );
+
+    /// Headless studio over a config file. `None` when the daemon binary is
+    /// not built, so the caller skips instead of failing.
+    fn studio_harness(
+        size: [f32; 2],
+        config: impl AsRef<std::path::Path>,
+    ) -> Option<Harness<'static, StudioApp>> {
+        let niri = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/debug/niri-xmb");
+        if !niri.is_file() {
+            eprintln!("skipping headless studio test: build target/debug/niri-xmb first");
+            return None;
+        }
+        let mut harness = Harness::builder()
+            .with_size(size)
+            .wgpu()
+            .build_eframe(|cc| StudioApp::new(cc, config.as_ref().to_path_buf(), niri));
+        harness.step();
+        Some(harness)
+    }
+
+    #[test]
+    fn restart_label_names_start_when_no_daemon_answers() {
+        assert_eq!(restart_daemon_label(true), "Restart daemon");
+        assert_eq!(restart_daemon_label(false), "Start daemon");
+    }
+
+    #[test]
+    fn restart_with_an_invalid_config_surfaces_the_validation_error() {
+        let Some(mut harness) = studio_harness([1280.0, 900.0], EXAMPLE_CONFIG) else {
+            return;
+        };
+        // The CLI validates before stopping anything, so pointing the studio
+        // at a broken file exercises the failure path without touching the
+        // live daemon.
+        let dir =
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/test-restart");
+        std::fs::create_dir_all(&dir).expect("scratch dir under target/");
+        let broken = dir.join("invalid.toml");
+        std::fs::write(&broken, "not = [valid toml\n").expect("write broken config");
+        {
+            let app = harness.state_mut();
+            app.config_path = broken.display().to_string();
+            app.restart_daemon();
+            assert!(app.restart_in_flight);
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        loop {
+            {
+                let app = harness.state_mut();
+                app.poll_restart();
+                if !app.restart_in_flight {
+                    break;
+                }
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "restart worker never replied"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let app = harness.state_mut();
+        assert!(app.restart_failed);
+        assert!(
+            app.error.contains("config validation failed"),
+            "unexpected restart error: {}",
+            app.error
+        );
+    }
+
+    #[test]
+    fn restart_success_clears_only_a_restart_error() {
+        let Some(mut harness) = studio_harness([1280.0, 900.0], EXAMPLE_CONFIG) else {
+            return;
+        };
+        let app = harness.state_mut();
+        // A validation error from pending edits survives a successful restart.
+        app.error = "some field error".to_string();
+        app.restart_failed = false;
+        app.restart_tx
+            .send(json!({"ok": true}))
+            .expect("restart channel open");
+        app.poll_restart();
+        assert_eq!(app.error, "some field error");
+        assert!(!app.restart_failed);
+        // A failed restart records its error; the next success clears it.
+        app.restart_tx
+            .send(json!({"ok": false, "error": "daemon did not become ready within 5 seconds"}))
+            .expect("restart channel open");
+        app.poll_restart();
+        assert!(app.restart_failed);
+        assert!(!app.error.is_empty());
+        app.restart_tx
+            .send(json!({"ok": true}))
+            .expect("restart channel open");
+        app.poll_restart();
+        assert!(app.error.is_empty());
+        assert!(!app.restart_failed);
     }
 }
