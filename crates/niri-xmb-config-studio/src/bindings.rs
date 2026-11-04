@@ -1469,7 +1469,7 @@ impl StudioApp {
         }
         let mut marks = self.tab_marks(&situations);
         marks.push(Vec::new());
-        let (clicked, rects) = segmented_tabs_marked(
+        let (clicked, rects, _) = segmented_tabs_marked(
             ui,
             "buttons-situation",
             &labels,

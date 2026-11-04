@@ -1,6 +1,6 @@
 //! Slot profile card: stored name, version, and the legacy wheel bytes.
 
-use crate::flydigi::fields::{advanced, byte_row};
+use crate::flydigi::fields::{advanced, byte_row, note_stop};
 use crate::flydigi::labels::{name_needs_cleaning, sanitize_profile_name, slot_label};
 use crate::flydigi::{Page, SECTION_PROFILE, t};
 use crate::widgets::{input_width, section_card_keyed};
@@ -15,6 +15,7 @@ impl Page {
             return;
         };
         let selected = self.selected;
+        let stops = &mut self.content_stops;
         section_card_keyed(
             ui,
             SECTION_PROFILE,
@@ -35,14 +36,17 @@ impl Page {
                         // printable is clicked.
                         let mut preview = sanitize_profile_name(&config.name)
                             .unwrap_or_else(|| t("ui.flydigi.unnamed", "unnamed").to_string());
-                        ui.add(
+                        let preview_box = ui.add(
                             egui::TextEdit::singleline(&mut preview)
                                 .desired_width(width)
                                 .text_color(TEXT_MUTED)
                                 .interactive(false),
                         );
+                        note_stop(stops, &preview_box);
                     } else {
-                        ui.add(egui::TextEdit::singleline(&mut config.name).desired_width(width));
+                        let name_box = ui
+                            .add(egui::TextEdit::singleline(&mut config.name).desired_width(width));
+                        note_stop(stops, &name_box);
                     }
                     let units = config.name.encode_utf16().count();
                     ui.label(
@@ -85,7 +89,9 @@ impl Page {
                         } else {
                             t("ui.flydigi.clear_name", "Clear name")
                         };
-                        if ui.small_button(action).clicked() {
+                        let clean_button = ui.small_button(action);
+                        note_stop(stops, &clean_button);
+                        if clean_button.clicked() {
                             config.name = cleaned.unwrap_or_default();
                         }
                     });
@@ -106,16 +112,19 @@ impl Page {
                 ui.add_space(4.0);
                 advanced(ui, "flydigi.profile-advanced", |ui| {
                     byte_row(
+                        stops,
                         ui,
                         t("ui.flydigi.wheel_type", "Wheel (lunpan) type"),
                         &mut config.lunpan.type_,
                     );
                     byte_row(
+                        stops,
                         ui,
                         t("ui.flydigi.wheel_reverse", "Wheel (lunpan) reverse"),
                         &mut config.lunpan.rev,
                     );
                     byte_row(
+                        stops,
                         ui,
                         t("ui.flydigi.stored_byte", "Stored byte"),
                         &mut config.random,

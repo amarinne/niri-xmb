@@ -1,8 +1,9 @@
 //! FlyDigi status card, slot switcher, write confirmation and backups card.
 
+use crate::flydigi::fields::note_stop;
 use crate::flydigi::labels::{sanitize_profile_name, slot_label};
 use crate::flydigi::{Page, SECTION_BACKUPS, t};
-use crate::widgets::{chip_button, section_card_keyed, segmented_tabs};
+use crate::widgets::{chip_button, section_card_keyed, segmented_tabs_marked};
 use crate::{ACCENT, BORDER, ERROR, FIELD_BG, OK, TEXT, TEXT_DIM, TEXT_MUTED, WARN, card_frame};
 use eframe::egui;
 use egui::{Align, Color32, Layout, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
@@ -30,7 +31,16 @@ impl Page {
     }
 
     pub(super) fn status_card(&mut self, ui: &mut Ui, hot_save: bool) {
+        // Field borrows stay disjoint so the card body can record stops
+        // while it reads; the write jobs run after the borrow ends.
         let connected = self.summary.is_some();
+        let busy = self.busy();
+        let can_save = self.can_request_save();
+        let dirty = self.dirty();
+        let summary = self.summary.as_ref();
+        let summary_error = self.summary_error.as_ref();
+        let activity = self.activity.as_ref();
+        let stops = &mut self.content_stops;
         let mut refresh = false;
         let mut read = false;
         let mut save = false;
@@ -47,14 +57,12 @@ impl Page {
                         t("ui.flydigi.not_connected", "Not connected")
                     },
                 );
-                let device = self
-                    .summary
-                    .as_ref()
+                let device = summary
                     .map(|summary| summary.device.as_str())
                     .filter(|device| !device.is_empty())
                     .unwrap_or("Vader 4");
                 ui.label(RichText::new(device).size(13.0).strong());
-                if let Some(summary) = &self.summary {
+                if let Some(summary) = summary {
                     ui.label(
                         RichText::new(format!(
                             "{} {}",
@@ -80,16 +88,17 @@ impl Page {
                     battery_gauge(ui, summary.battery);
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if self.summary.is_none()
-                        && ui
-                            .add(egui::Button::new(t("ui.flydigi.retry", "Retry")))
-                            .clicked()
-                    {
-                        retry = true;
+                    if summary.is_none() {
+                        let retry_button =
+                            ui.add(egui::Button::new(t("ui.flydigi.retry", "Retry")));
+                        note_stop(stops, &retry_button);
+                        if retry_button.clicked() {
+                            retry = true;
+                        }
                     }
                 });
             });
-            if let Some(summary) = &self.summary {
+            if let Some(summary) = summary {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(
                         RichText::new(format!("{} {}", t("ui.flydigi.mac", "MAC"), summary.mac))
@@ -125,7 +134,7 @@ impl Page {
                         ));
                     }
                 });
-            } else if let Some(error) = &self.summary_error {
+            } else if let Some(error) = summary_error {
                 ui.add(
                     egui::Label::new(RichText::new(error).size(10.5).color(ERROR)).wrap(),
                 );
@@ -140,30 +149,29 @@ impl Page {
             }
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
-                if ui
-                    .add_enabled(!self.busy(), egui::Button::new(t("ui.flydigi.refresh", "Refresh")))
+                let refresh_button = ui
+                    .add_enabled(!busy, egui::Button::new(t("ui.flydigi.refresh", "Refresh")))
                     .on_hover_text(t(
                         "ui.flydigi.refresh_hover",
                         "Read the controller identity and the four stored slot names.",
-                    ))
-                    .clicked()
-                {
+                    ));
+                note_stop(stops, &refresh_button);
+                if refresh_button.clicked() {
                     refresh = true;
                 }
-                if ui
+                let read_button = ui
                     .add_enabled(
-                        !self.busy(),
+                        !busy,
                         egui::Button::new(t("ui.flydigi.read_slot", "Read slot")),
                     )
                     .on_hover_text(t(
                         "ui.flydigi.read_slot_hover",
                         "Read the selected slot's profile and lighting from the controller.",
-                    ))
-                    .clicked()
-                {
+                    ));
+                note_stop(stops, &read_button);
+                if read_button.clicked() {
                     read = true;
                 }
-                let can_save = self.can_request_save();
                 let save_button = egui::Button::new(
                     RichText::new(t("ui.flydigi.save_slot", "Save slot")).color(if can_save {
                         Color32::WHITE
@@ -176,7 +184,7 @@ impl Page {
                 } else {
                     FIELD_BG
                 });
-                if ui
+                let save_response = ui
                     .add_enabled(can_save, save_button)
                     .on_disabled_hover_text(t(
                         "ui.flydigi.save_disabled",
@@ -185,24 +193,25 @@ impl Page {
                     .on_hover_text(t(
                         "ui.flydigi.save_hover",
                         "Ask to write this profile back; a backup and readback check run first.",
-                    ))
-                    .clicked()
-                {
+                    ));
+                note_stop(stops, &save_response);
+                if save_response.clicked() {
                     save = true;
                 }
-                if self.dirty()
-                    && ui
+                if dirty {
+                    let discard_button = ui
                         .small_button(t("ui.flydigi.discard", "Discard edits"))
                         .on_hover_text(t(
                             "ui.flydigi.discard_hover",
                             "Read the slot again and drop the edits in this page.",
-                        ))
-                        .clicked()
-                {
-                    read = true;
+                        ));
+                    note_stop(stops, &discard_button);
+                    if discard_button.clicked() {
+                        read = true;
+                    }
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if let Some(activity) = &self.activity {
+                    if let Some(activity) = activity {
                         ui.add(egui::Spinner::new().size(13.0));
                         ui.label(
                             RichText::new(activity.label())
@@ -245,7 +254,15 @@ impl Page {
             .enumerate()
             .map(|(slot, name)| slot_label(slot, name))
             .collect::<Vec<_>>();
-        let clicked = segmented_tabs(ui, "flydigi-slots", &labels, self.selected);
+        let selected = self.selected;
+        let stops = &mut self.content_stops;
+        // Empty groups and marks render the plain strip; the marked form
+        // also hands back each tab's click response for Content stops.
+        let (clicked, _, tabs) =
+            segmented_tabs_marked(ui, "flydigi-slots", &labels, selected, &[], &[], &[]);
+        for tab in &tabs {
+            note_stop(stops, tab);
+        }
         if let Some(slot) = clicked
             && slot != self.selected
         {
@@ -340,6 +357,8 @@ impl Page {
             })
             .unwrap_or_else(|| "unnamed".to_string());
         let changes = self.key_changes();
+        let busy = self.busy();
+        let stops = &mut self.content_stops;
         let mut confirm = false;
         let mut cancel = false;
         egui::Frame::new()
@@ -393,16 +412,17 @@ impl Page {
                             .color(Color32::WHITE),
                     )
                     .fill(WARN.gamma_multiply(0.55));
-                    if ui.add_enabled(!self.busy(), button).clicked() {
+                    let confirm_button = ui.add_enabled(!busy, button);
+                    note_stop(stops, &confirm_button);
+                    if confirm_button.clicked() {
                         confirm = true;
                     }
-                    if ui
-                        .add_enabled(
-                            !self.busy(),
-                            egui::Button::new(t("ui.flydigi.cancel", "Cancel")),
-                        )
-                        .clicked()
-                    {
+                    let cancel_button = ui.add_enabled(
+                        !busy,
+                        egui::Button::new(t("ui.flydigi.cancel", "Cancel")),
+                    );
+                    note_stop(stops, &cancel_button);
+                    if cancel_button.clicked() {
                         cancel = true;
                     }
                 });
@@ -441,6 +461,9 @@ impl Page {
     }
 
     pub(super) fn backups_card(&mut self, ui: &mut Ui) {
+        let last_backup = self.last_backup.clone();
+        let stops = &mut self.content_stops;
+        let mut notice: Option<String> = None;
         section_card_keyed(
             ui,
             SECTION_BACKUPS,
@@ -467,15 +490,15 @@ impl Page {
                             .size(10.0)
                             .color(TEXT_MUTED),
                     );
-                    if ui
-                        .small_button(t("ui.flydigi.show_folder", "Show folder"))
-                        .clicked()
+                    let folder_button = ui.small_button(t("ui.flydigi.show_folder", "Show folder"));
+                    note_stop(stops, &folder_button);
+                    if folder_button.clicked()
                         && let Err(error) = crate::changes::open_external(&backup_root())
                     {
-                        self.notice = Some(crate::flydigi::Notice::error(error));
+                        notice = Some(error);
                     }
                 });
-                match &self.last_backup {
+                match &last_backup {
                     Some(path) => ui.label(
                         RichText::new(format!(
                             "{} {path}",
@@ -496,6 +519,9 @@ impl Page {
                 };
             },
         );
+        if let Some(error) = notice {
+            self.notice = Some(crate::flydigi::Notice::error(error));
+        }
     }
 }
 

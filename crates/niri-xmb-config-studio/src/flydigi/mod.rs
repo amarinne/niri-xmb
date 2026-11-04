@@ -245,7 +245,7 @@ pub(crate) struct Page {
     summary: Option<Summary>,
     summary_error: Option<String>,
     selected: usize,
-    config: Option<ControllerConfig>,
+    pub(crate) config: Option<ControllerConfig>,
     baseline_config: Option<ControllerConfig>,
     led: Option<LedConfigV2>,
     baseline_led: Option<LedConfigV2>,
@@ -256,7 +256,14 @@ pub(crate) struct Page {
     last_backup: Option<String>,
     show_identity: bool,
     collapse: Option<CollapsePlan>,
+    /// Content-region stops recorded during `show`, in build order. The
+    /// page cannot reach `StudioApp`, so `ui.rs` drains this into the
+    /// engine's stop list after the section builds.
+    pub(crate) content_stops: ContentStops,
 }
+
+/// Native stops one FlyDigi frame records: widget id plus rect.
+pub(super) type ContentStops = Vec<(egui::Id, egui::Rect)>;
 
 impl Default for Page {
     fn default() -> Self {
@@ -293,10 +300,12 @@ impl Page {
             last_backup: None,
             show_identity: false,
             collapse: None,
+            content_stops: Vec::new(),
         }
     }
 
     pub(crate) fn show(&mut self, ui: &mut egui::Ui, hot_save: bool) {
+        self.content_stops.clear();
         self.poll();
         if let Some(collapse) = &self.collapse {
             collapse.apply(ui.ctx());
@@ -352,7 +361,7 @@ impl Page {
         config_changed || led_changed
     }
 
-    pub(super) fn validation_error(&self) -> Option<String> {
+    pub(crate) fn validation_error(&self) -> Option<String> {
         if let Some(config) = &self.config
             && let Err(error) = config.to_bytes()
         {

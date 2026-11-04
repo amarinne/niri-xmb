@@ -1086,4 +1086,310 @@ mod tests {
             "PageUp scrolls back up"
         );
     }
+
+    // ---- FlyDigi journeys (slice 3d) ----
+
+    use crate::flydigi::fixture::{FixtureOptions, FixtureState};
+
+    fn open_flydigi(state: FixtureState) -> Harness<'static, StudioApp> {
+        let config = journey_config("flydigi");
+        let mut harness = require_harness([1440.0, 920.0], config);
+        let app = harness.state_mut();
+        app.section = Section::FlyDigi;
+        app.flydigi = crate::flydigi::Page::fixture(FixtureOptions {
+            state,
+            slot: 0,
+            focus: Some("all".to_string()),
+        });
+        harness.step();
+        harness.step();
+        harness
+    }
+
+    // Fixture shape, slot 0 Idle with every card expanded and every
+    // Advanced block collapsed: 267 Content stops. Status 0-2 (Refresh,
+    // Read, Save), slot tabs 3-6, profile name 7, mapping toggle 8,
+    // unchanged buttons 9-13, paddle rows 14-29, extra notables 30-33,
+    // extra unchanged 34, sticks 35-48, triggers 49-62, motion 63-67,
+    // vibration 68-99, Add macro 100, lighting levels 101-104, all-units
+    // colour 105, per-unit swatches 106-265, Show folder 266. A dirty page
+    // adds Discard at 3; changed keys also add Revert all in the mapping
+    // header. A pending write adds Confirm and Cancel after the slot tabs.
+
+    /// D7 FlyDigi status, keys only: the engine reaches every status stop,
+    /// Enter hands native focus to buttons and slot tabs, Esc resumes.
+    #[test]
+    fn flydigi_status_keys_only() {
+        let mut harness = open_flydigi(FixtureState::Idle);
+        assert_eq!(harness.state().content_focus.len(), 267);
+
+        engine_goto(&mut harness, FocusRegion::Content, 0, 300);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        assert_native_stop(&harness, 0);
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+        assert!(!native_focused(&harness));
+        assert_eq!(
+            harness.state().focus.current(),
+            Some(FocusPosition(FocusRegion::Content, 0))
+        );
+
+        engine_goto(&mut harness, FocusRegion::Content, 3, 300);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        assert_native_stop(&harness, 3);
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+
+        engine_goto(&mut harness, FocusRegion::Content, 266, 300);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        assert_native_stop(&harness, 266);
+    }
+
+    /// D7 FlyDigi mapping, keys only: arrows cycle a key target, Space
+    /// toggles turbo (its rate rows leave with it), typing renames.
+    #[test]
+    fn flydigi_mapping_keys_only() {
+        use niri_xmb::flydigi::config::KeyTarget;
+        let mut harness = open_flydigi(FixtureState::Idle);
+
+        // Key 18 target combo: Button(5) cycles one step down.
+        engine_goto(&mut harness, FocusRegion::Content, 14, 300);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        assert_native_stop(&harness, 14);
+        harness.step();
+        harness.key_press(egui::Key::ArrowDown);
+        harness.step();
+        assert_eq!(
+            harness.state().flydigi.config.as_ref().unwrap().keys[18].target,
+            KeyTarget::Button(6)
+        );
+        // The key edit adds Discard, the header Revert all, the row Revert;
+        // the cycle's popup close repaints, so the same step already shows
+        // all 270 and the combo sits at 16 with native focus still on it.
+        assert_eq!(harness.state().content_focus.len(), 270);
+        assert_native_stop(&harness, 16);
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+
+        // Key 18 turbo toggle moved to 17 behind the three added stops;
+        // Space turns turbo off and the rate rows leave with it.
+        engine_goto(&mut harness, FocusRegion::Content, 17, 300);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        assert_native_stop(&harness, 17);
+        harness.key_press(egui::Key::Space);
+        harness.step();
+        assert_eq!(
+            harness.state().flydigi.config.as_ref().unwrap().keys[18].turbo,
+            0
+        );
+        assert_eq!(harness.state().content_focus.len(), 268);
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+
+        // Profile name moved to 8 behind Discard: typing renames it.
+        engine_goto(&mut harness, FocusRegion::Content, 8, 300);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        assert_native_stop(&harness, 8);
+        type_text(&mut harness, "X");
+        assert_eq!(
+            harness.state().flydigi.config.as_ref().unwrap().name,
+            "ff14X"
+        );
+        harness.step();
+        assert_eq!(harness.state().content_focus.len(), 268);
+    }
+
+    /// D7 FlyDigi macros, keys only: Add macro seeds one editable step,
+    /// the trigger cycles, the delay retypes, Remove unwinds everything.
+    #[test]
+    fn flydigi_macros_keys_only() {
+        let mut harness = open_flydigi(FixtureState::Idle);
+
+        engine_goto(&mut harness, FocusRegion::Content, 100, 300);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        assert_native_stop(&harness, 100);
+        harness.key_press(egui::Key::Space);
+        harness.step();
+        {
+            let macros = &harness.state().flydigi.config.as_ref().unwrap().macros;
+            assert_eq!(macros.len(), 1);
+            assert_eq!(macros[0].steps.len(), 1);
+        }
+        // Header row (button, trigger, remove) plus one step row (remove,
+        // delay, key, press, release) plus Add step, plus Discard on the
+        // dirty page: 10 new stops, one frame after the push.
+        harness.step();
+        assert_eq!(harness.state().content_focus.len(), 277);
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+
+        // Trigger mode cycles 1 -> 2 without opening the popup.
+        engine_goto(&mut harness, FocusRegion::Content, 102, 300);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        assert_native_stop(&harness, 102);
+        harness.step();
+        harness.key_press(egui::Key::ArrowDown);
+        harness.step();
+        assert_eq!(
+            harness.state().flydigi.config.as_ref().unwrap().macros[0].trigger_type,
+            2
+        );
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+
+        // Delay is a horizontal slider stop: Right walks it from the
+        // 50 ms seed to 120 ms in 10 ms steps.
+        engine_goto(&mut harness, FocusRegion::Content, 105, 300);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        assert_native_stop(&harness, 105);
+        harness.step();
+        for _ in 0..7 {
+            harness.key_press(egui::Key::ArrowRight);
+            harness.step();
+        }
+        assert_eq!(
+            harness.state().flydigi.config.as_ref().unwrap().macros[0].steps[0].time_ms,
+            120
+        );
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+
+        // Remove step, then Remove macro: the card unwinds to one stop.
+        engine_goto(&mut harness, FocusRegion::Content, 104, 300);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        harness.key_press(egui::Key::Space);
+        harness.step();
+        assert_eq!(
+            harness.state().flydigi.config.as_ref().unwrap().macros[0]
+                .steps
+                .len(),
+            0
+        );
+        harness.step();
+        assert_eq!(harness.state().content_focus.len(), 272);
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+        engine_goto(&mut harness, FocusRegion::Content, 103, 300);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        harness.key_press(egui::Key::Space);
+        harness.step();
+        assert_eq!(
+            harness
+                .state()
+                .flydigi
+                .config
+                .as_ref()
+                .unwrap()
+                .macros
+                .len(),
+            0
+        );
+        harness.step();
+        assert_eq!(harness.state().content_focus.len(), 267);
+    }
+
+    /// D7 FlyDigi validation, keys only: an over-long name blocks Save
+    /// with the daemon's error; clearing it re-arms the write confirm.
+    #[test]
+    fn flydigi_validation_keys_only() {
+        let mut harness = open_flydigi(FixtureState::Idle);
+
+        engine_goto(&mut harness, FocusRegion::Content, 7, 300);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        assert_native_stop(&harness, 7);
+        type_text(&mut harness, "XXXXXXX");
+        assert_eq!(
+            harness.state().flydigi.config.as_ref().unwrap().name,
+            "ff14XXXXXXX"
+        );
+        assert!(
+            harness.state().flydigi.validation_error().is_some(),
+            "11 UTF-16 units exceed the 10-unit controller limit"
+        );
+        harness.step();
+        assert_eq!(harness.state().content_focus.len(), 268);
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+
+        // Save stays shut while the name is invalid: no confirm row.
+        engine_goto(&mut harness, FocusRegion::Content, 2, 300);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        harness.key_press(egui::Key::Space);
+        harness.step();
+        harness.step();
+        assert_eq!(
+            harness.state().content_focus.len(),
+            268,
+            "invalid edits never open the write confirm"
+        );
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+
+        // Clearing the name re-validates; Save opens the confirm row and
+        // Cancel closes it without sending a job. The dirty Discard sits
+        // at 3, so the name box is stop 8 now.
+        engine_goto(&mut harness, FocusRegion::Content, 8, 300);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        for _ in 0..11 {
+            harness.key_press(egui::Key::Backspace);
+            harness.step();
+        }
+        assert_eq!(harness.state().flydigi.config.as_ref().unwrap().name, "");
+        assert_eq!(harness.state().flydigi.validation_error(), None);
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+        engine_goto(&mut harness, FocusRegion::Content, 2, 300);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        harness.key_press(egui::Key::Space);
+        harness.step();
+        harness.step();
+        assert_eq!(harness.state().content_focus.len(), 270);
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+        // Dirty Discard sits at 3, slots at 4-7, Confirm 8, Cancel 9.
+        engine_goto(&mut harness, FocusRegion::Content, 9, 300);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        assert_native_stop(&harness, 9);
+        harness.key_press(egui::Key::Space);
+        harness.step();
+        harness.step();
+        assert_eq!(harness.state().content_focus.len(), 268);
+    }
+
+    /// D7 FlyDigi disconnected, keys only: Retry, Refresh, Read slot, a
+    /// disabled Save and the four slot tabs stay reachable. The editor —
+    /// backups included — needs a loaded slot, so it builds nothing.
+    #[test]
+    fn flydigi_disconnected_keys_only() {
+        let mut harness = open_flydigi(FixtureState::Disconnected);
+        assert_eq!(harness.state().content_focus.len(), 8);
+
+        engine_goto(&mut harness, FocusRegion::Content, 0, 30);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        assert_native_stop(&harness, 0);
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+
+        engine_goto(&mut harness, FocusRegion::Content, 7, 30);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        assert_native_stop(&harness, 7);
+    }
 }
