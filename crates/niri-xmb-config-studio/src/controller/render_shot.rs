@@ -26,7 +26,9 @@
 //! `SHOT_FOCUS` (keyboard-focus one item: a situation-tab index, `nav:N` for
 //! the sidebar, `tabs:N` for the controller tab strip, `call:N` for the Nth
 //! button callout in draw order, `dock:N` for the Nth dock item with
-//! `SHOT_DOCK` open, or `grid:N` for the Nth grid slot on a set situation),
+//! `SHOT_DOCK` open, `grid:N` for the Nth grid slot on a set situation, or
+//! `content:N` for the Nth native stop on tabs without Bindings regions,
+//! such as the Device tab),
 //! `SHOT_MENU` (any value: open the F10 main menu),
 //! `SHOT_TAKEOVER` (pad name to inject as the active fallback, or `error`
 //! for the failed-open banner; combine with `SHOT_INPUT_STATE=down`),
@@ -441,6 +443,8 @@ fn render_studio_png() {
             // The grid replaces the callouts on set situations, so it is
             // fourth like the callouts are.
             "grid" => 3,
+            // Native stops come third on tabs without Bindings regions.
+            "content" => 2,
             other => panic!("unknown SHOT_FOCUS region={other}"),
         };
         harness.key_press(egui::Key::Tab);
@@ -451,6 +455,7 @@ fn render_studio_png() {
         }
         let arrow = match region {
             "nav" | "call" | "dock" | "grid" => egui::Key::ArrowDown,
+            "content" => egui::Key::ArrowDown,
             _ => egui::Key::ArrowRight,
         };
         for _ in 0..index {

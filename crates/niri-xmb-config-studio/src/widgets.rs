@@ -13,7 +13,8 @@ use crate::{
 use eframe::egui;
 use egui::color_picker::Alpha;
 use egui::{
-    Align2, Color32, ComboBox, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2,
+    Align2, Color32, ComboBox, FontId, Key, Modifiers, Pos2, Rect, RichText, Sense, Stroke,
+    StrokeKind, Ui, Vec2,
 };
 use niri_xmb::config::{ConfigLength, ConfigLengthBounds, ConfigLengthKind};
 use niri_xmb::preview::snapshot_from_json;
@@ -1020,6 +1021,9 @@ impl StudioApp {
             ),
             _ => (true, ""),
         };
+        // Native stops for the Content region, in build order. Disabled
+        // widgets are skipped: they cannot take focus.
+        let slots = &mut self.content_focus;
         let changed = field_row_path(ui, Some(path), label, |ui| {
             let response = ui.add_enabled(enabled, egui::Checkbox::new(&mut value, ""));
             let response = if enabled {
@@ -1027,6 +1031,9 @@ impl StudioApp {
             } else {
                 response.on_disabled_hover_text(disabled_hint)
             };
+            if enabled {
+                slots.push((response.id, response.rect));
+            }
             response.changed()
         });
         if changed {
@@ -1070,9 +1077,55 @@ impl StudioApp {
             .unwrap_or("")
             .to_string();
         let old = value.clone();
+        let slots = &mut self.content_focus;
         let changed = field_row_path(ui, Some(path), label, |ui| {
             let mut changed = false;
-            ComboBox::from_id_salt(path)
+            // Keys path: Up/Down cycle the options while the button holds
+            // focus, so keyboard users never need the pointer popup. This
+            // runs before the combo builds: native focus moves during the
+            // build, so a later consume would not stop it from following
+            // the arrows. The button id repeats ComboBox::from_id_salt's
+            // derivation (`Id::new` then `ui.make_persistent_id`); the
+            // popup id repeats its `.with("popup")` suffix.
+            let button_id = ui.make_persistent_id(egui::Id::new(path));
+            if ui.memory(|memory| memory.has_focus(button_id)) && !options.is_empty() {
+                // Lock the arrows to the button: begin_pass moves native
+                // focus from raw events before this build runs, so only the
+                // focus filter (not a consume) keeps the arrows here. Tab
+                // and Esc stay unlocked to chain and leave. The lock needs
+                // one settled frame to take hold.
+                ui.memory_mut(|memory| {
+                    memory.set_focus_lock_filter(
+                        button_id,
+                        egui::EventFilter {
+                            horizontal_arrows: true,
+                            vertical_arrows: true,
+                            ..Default::default()
+                        },
+                    );
+                });
+                let step = ui.input_mut(|input| {
+                    if input.consume_key(Modifiers::NONE, Key::ArrowDown) {
+                        1
+                    } else if input.consume_key(Modifiers::NONE, Key::ArrowUp) {
+                        -1
+                    } else {
+                        0
+                    }
+                });
+                if step != 0 {
+                    let current = options.iter().position(|option| *option == value);
+                    let next = current.map_or(0, |index| {
+                        (index as isize + step).rem_euclid(options.len() as isize) as usize
+                    });
+                    if options[next] != value {
+                        value = options[next].to_string();
+                        changed = true;
+                    }
+                    egui::containers::Popup::close_id(ui.ctx(), button_id.with("popup"));
+                }
+            }
+            let output = ComboBox::from_id_salt(path)
                 .width(input_width(ui).clamp(90.0, 280.0))
                 .selected_text(&value)
                 .show_ui(ui, |ui| {
@@ -1082,6 +1135,7 @@ impl StudioApp {
                             .changed();
                     }
                 });
+            slots.push((output.response.id, output.response.rect));
             changed
         });
         if changed || value != old {
@@ -1135,9 +1189,12 @@ impl StudioApp {
             })
             .unwrap_or_default();
         let mut text = value;
+        let slots = &mut self.content_focus;
         let changed = field_row_path(ui, Some(path), label, |ui| {
-            ui.add(egui::TextEdit::singleline(&mut text).desired_width(input_width(ui)))
-                .changed()
+            let response =
+                ui.add(egui::TextEdit::singleline(&mut text).desired_width(input_width(ui)));
+            slots.push((response.id, response.rect));
+            response.changed()
         });
         if changed {
             let values = text

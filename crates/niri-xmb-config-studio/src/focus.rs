@@ -1,10 +1,10 @@
 //! D6 nav layer: semantic focus regions driven by Tab, arrows, Enter and Esc.
 //!
-//! egui 0.32 also moves its own spatial focus on Tab and arrows and this
-//! cannot be disabled, so the engine is modal: Tab enters keyboard mode and
-//! the studio surrenders native focus at the end of every active frame, Esc
-//! and pointer clicks leave it. While inactive the studio behaves exactly as
-//! before, so typing in a text field never gets yanked away.
+//! The engine owns Tab, arrows, Enter and Esc while it steers, and hands
+//! keys to native widgets while one holds focus: Enter on a content stop
+//! moves native focus there (editing), Tab then chains through fields, and
+//! Esc resumes the engine at the remembered stop. Pointer clicks and Esc
+//! from Browse leave keyboard mode, so typing never gets yanked away.
 
 use eframe::egui;
 use std::collections::HashMap;
@@ -27,6 +27,10 @@ pub(crate) enum FocusRegion {
     /// The shoulder-set grid slots in draw order: one panel's eight slots,
     /// then the other's, then the buttons outside the crosses.
     Grid,
+    /// Native widgets in build order: shared fields record their id and
+    /// rect while drawing. Enter moves native focus to the stop (editing);
+    /// Esc resumes the engine here.
+    Content,
 }
 
 /// A position inside the registered regions.
