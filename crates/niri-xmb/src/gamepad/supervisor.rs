@@ -488,7 +488,12 @@ fn start_reader(
     let thread_stop = Arc::clone(&reader_stop);
     let thread_path = path.to_path_buf();
     let tx = tx.clone();
-    let config_owned = config.clone();
+    let mut config_owned = config.clone();
+    config_owned.hints = if config.hints == GamepadHints::Auto {
+        hints
+    } else {
+        config.hints
+    };
     let handle = thread::Builder::new()
         .name("niri-xmb-gamepad".into())
         .spawn(move || {

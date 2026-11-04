@@ -33,13 +33,13 @@ pub use status::{
 };
 pub use supervisor::GamepadService;
 
-use crate::config::{GamepadAction, GamepadMode, NaviAction};
+use crate::config::{GamepadMode, NaviAction, PopupVerb};
 
 /// High-level input or output change emitted by a controller.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum GamepadEvent {
     /// An existing manual-XMB action (including Open).
-    Xmb(GamepadAction),
+    Popup(PopupVerb),
     /// An immediate desktop-navigation action.
     Navi(NaviAction),
     PointerMotion {

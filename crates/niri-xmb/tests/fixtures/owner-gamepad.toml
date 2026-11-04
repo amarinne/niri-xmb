@@ -1,8 +1,4 @@
-# Owner-shaped controller config used by the bindings migration tests.
-#
-# It has the live values from the approved redesign: preset auto, a select
-# start open combo, the old Popup `open` on Y with Enter on the desktop, and
-# one trigger layer that still uses `hold_axes` at 50%.
+# Owner-shaped hold migration fixture. Popup input uses the default verb table.
 [gamepad]
 enabled = true
 preset = "auto"
@@ -11,17 +7,6 @@ open_combo = ["BTN_SELECT", "BTN_START"]
 
 [gamepad.mode]
 default = "navi"
-
-[gamepad.buttons]
-BTN_DPAD_UP = "up"
-BTN_DPAD_DOWN = "down"
-BTN_DPAD_LEFT = "left"
-BTN_DPAD_RIGHT = "right"
-BTN_SOUTH = "confirm"
-BTN_EAST = "close"
-BTN_NORTH = "open"
-BTN_TL = "back"
-BTN_TR = "tab"
 
 [gamepad.navi.pointer]
 trigger_threshold = 0.1
@@ -42,7 +27,7 @@ scroll_trigger_full_pull = 0.98
 speed_socd = "multiply"
 
 [gamepad.navi.bindings]
-BTN_NORTH = "key.enter"
+BTN_NORTH = "xmb.open"
 BTN_EAST = "pointer.right"
 BTN_SOUTH = "pointer.left"
 BTN_SELECT = "key.esc"

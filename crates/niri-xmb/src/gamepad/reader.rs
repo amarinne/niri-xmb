@@ -7,7 +7,7 @@ use super::presets::binding_map_for;
 use super::shared::normalize_event_for_preset;
 use super::status::{GamepadReaderStatus, GamepadShared};
 use super::xmb::{ComboTracker, HatTracker};
-use crate::config::{GamepadAction, GamepadConfig, GamepadMode, GamepadPreset, NaviAction};
+use crate::config::{GamepadConfig, GamepadMode, GamepadPreset, NaviAction, PopupVerb};
 use crossbeam_channel::Sender;
 use evdev::{Device, EventType, InputEvent};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
@@ -28,8 +28,8 @@ pub(super) struct PadMapper {
     mode_combo: ComboTracker,
     gate: InputGate,
     ranges: HashMap<u16, (i32, i32)>,
-    bindings: HashMap<u16, GamepadAction>,
-    default_bindings: HashMap<u16, GamepadAction>,
+    bindings: HashMap<u16, PopupVerb>,
+    default_bindings: HashMap<u16, PopupVerb>,
     rescue: Option<RescueHold>,
 }
 
@@ -104,12 +104,13 @@ impl PadMapper {
     }
 
     pub fn wants_grab(&self) -> bool {
-        self.context.mode() == GamepadMode::Navi
-            && if self.context.default_controls {
-                self.defaults.grab_in_navi
-            } else {
-                self.configured.grab_in_navi
-            }
+        self.context.popup
+            || (self.context.mode() == GamepadMode::Navi
+                && if self.context.default_controls {
+                    self.defaults.grab_in_navi
+                } else {
+                    self.configured.grab_in_navi
+                })
     }
 
     pub fn feed(&mut self, event: &InputEvent, timestamp: Duration) -> (bool, Vec<GamepadEvent>) {
@@ -120,9 +121,6 @@ impl PadMapper {
         {
             return (true, Vec::new());
         }
-        if self.context.mode() != GamepadMode::Navi {
-            return (false, Vec::new());
-        }
         let bindings = if self.context.default_controls {
             &self.default_bindings
         } else {
@@ -130,27 +128,38 @@ impl PadMapper {
         };
         let studio_button =
             event.event_type() == EventType::KEY && self.tracker.studio_bound(event.code());
-        let popup_action = if studio_button {
-            None
-        } else {
-            self.popup.update(event, bindings)
-        };
         if self.context.popup {
-            return (
-                false,
-                popup_action.map(GamepadEvent::Xmb).into_iter().collect(),
-            );
+            // Keep only analog state in the desktop tracker. Popup buttons must
+            // never arm desktop sets, holds, clicks, or virtual keyboard keys.
+            if event.event_type() == EventType::ABSOLUTE
+                && super::hat::hat_axis(event.code()).is_none()
+            {
+                self.tracker.update_at(event, timestamp);
+            }
+            let events = self
+                .popup
+                .update(event, bindings)
+                .into_iter()
+                .filter(|event| matches!(event, GamepadEvent::Popup(_)))
+                .collect();
+            return (false, events);
+        }
+        if self.context.mode() != GamepadMode::Navi {
+            return (false, Vec::new());
         }
         let mut events = self.tracker.update_at(event, timestamp);
-        // Ordinary Popup-table actions never run outside the manual popup.
-        if popup_action == Some(GamepadAction::Open) {
+        // The desktop path consumes only the open combo, never popup bindings.
+        if !studio_button
+            && self.popup.update(event, &HashMap::new())
+                == Some(GamepadEvent::Navi(NaviAction::XmbOpen))
+        {
             events.push(GamepadEvent::Navi(NaviAction::XmbOpen));
         }
         (false, events)
     }
 
     pub fn tick(&mut self) -> Vec<GamepadEvent> {
-        if self.context.mode() == GamepadMode::Navi && !self.context.popup {
+        if self.context.mode() == GamepadMode::Navi || self.context.popup {
             self.tracker.tick()
         } else {
             Vec::new()

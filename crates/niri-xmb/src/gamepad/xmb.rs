@@ -1,7 +1,8 @@
 //! Game mode: button bindings, D-pad/hat deduplication, and the open combo.
 
+use super::GamepadEvent;
 use super::hat::{HatMachine, XMB, dpad_code, dpad_index, hat_axis, hat_direction};
-use crate::config::GamepadAction;
+use crate::config::{NaviAction, PopupVerb};
 use evdev::{EventType, InputEvent};
 use std::collections::{HashMap, HashSet};
 
@@ -17,7 +18,7 @@ pub(super) struct HatTracker {
     /// consumes their completion.
     deferred_codes: HashSet<u16>,
     /// Own Popup action waiting for the button's release.
-    pending: HashMap<u16, GamepadAction>,
+    pending: HashMap<u16, PopupVerb>,
     /// Deferred buttons whose combo ran while they were held.
     used: HashSet<u16>,
     /// Combo codes currently held down.
@@ -54,16 +55,19 @@ impl HatTracker {
     pub(super) fn update(
         &mut self,
         event: &InputEvent,
-        bindings: &HashMap<u16, GamepadAction>,
-    ) -> Option<GamepadAction> {
+        bindings: &HashMap<u16, PopupVerb>,
+    ) -> Option<GamepadEvent> {
         match event.event_type() {
             EventType::KEY => {
                 if self.combo_event(event.code(), event.value()) {
-                    return Some(GamepadAction::Open);
+                    return Some(GamepadEvent::Navi(NaviAction::XmbOpen));
                 }
                 self.key_event(event.code(), event.value(), bindings)
+                    .map(GamepadEvent::Popup)
             }
-            EventType::ABSOLUTE => self.absolute_event(event.code(), event.value(), bindings),
+            EventType::ABSOLUTE => self
+                .absolute_event(event.code(), event.value(), bindings)
+                .map(GamepadEvent::Popup),
             _ => None,
         }
     }
@@ -98,8 +102,8 @@ impl HatTracker {
         &mut self,
         code: u16,
         value: i32,
-        bindings: &HashMap<u16, GamepadAction>,
-    ) -> Option<GamepadAction> {
+        bindings: &HashMap<u16, PopupVerb>,
+    ) -> Option<PopupVerb> {
         if dpad_index(code).is_some() {
             let delta = self.dpad.key(code, value, bindings.contains_key(&code));
             return delta
@@ -130,8 +134,8 @@ impl HatTracker {
         &mut self,
         code: u16,
         value: i32,
-        bindings: &HashMap<u16, GamepadAction>,
-    ) -> Option<GamepadAction> {
+        bindings: &HashMap<u16, PopupVerb>,
+    ) -> Option<PopupVerb> {
         let axis = hat_axis(code)?;
         let bound = hat_direction(axis, value)
             .is_some_and(|index| bindings.contains_key(&dpad_code(index)));
@@ -202,7 +206,7 @@ mod tests {
         let mut tracker = HatTracker::default();
         assert_eq!(
             tracker.update(&key(KeyCode::BTN_SOUTH, 1), &map),
-            Some(GamepadAction::Confirm)
+            Some(GamepadEvent::Popup(PopupVerb::Confirm))
         );
         assert_eq!(tracker.update(&key(KeyCode::BTN_SOUTH, 0), &map), None);
         assert_eq!(tracker.update(&key(KeyCode::BTN_SOUTH, 2), &map), None);
@@ -222,14 +226,14 @@ mod tests {
         assert_eq!(tracker.update(&key(KeyCode::BTN_MODE, 0), &map), None);
         assert_eq!(
             tracker.update(&key(KeyCode::BTN_TR, 1), &map),
-            Some(GamepadAction::Tab)
+            Some(GamepadEvent::Popup(PopupVerb::Next))
         );
         assert_eq!(tracker.update(&key(KeyCode::BTN_START, 0), &map), None);
 
         assert_eq!(tracker.update(&key(KeyCode::BTN_MODE, 1), &map), None);
         assert_eq!(
             tracker.update(&key(KeyCode::BTN_START, 1), &map),
-            Some(GamepadAction::Open)
+            Some(GamepadEvent::Navi(NaviAction::XmbOpen))
         );
         assert_eq!(tracker.update(&key(KeyCode::BTN_START, 2), &map), None);
     }
@@ -242,17 +246,17 @@ mod tests {
         assert_eq!(tracker.update(&key(KeyCode::BTN_SELECT, 1), &map), None);
         assert_eq!(
             tracker.update(&key(KeyCode::BTN_START, 1), &map),
-            Some(GamepadAction::Open)
+            Some(GamepadEvent::Navi(NaviAction::XmbOpen))
         );
         assert_eq!(tracker.update(&key(KeyCode::BTN_START, 0), &map), None);
         assert_eq!(
             tracker.update(&key(KeyCode::BTN_START, 1), &map),
-            Some(GamepadAction::Open)
+            Some(GamepadEvent::Navi(NaviAction::XmbOpen))
         );
         assert_eq!(tracker.update(&key(KeyCode::BTN_SELECT, 0), &map), None);
         assert_eq!(
             tracker.update(&key(KeyCode::BTN_SELECT, 1), &map),
-            Some(GamepadAction::Open)
+            Some(GamepadEvent::Navi(NaviAction::XmbOpen))
         );
         assert_eq!(tracker.update(&key(KeyCode::BTN_SELECT, 1), &map), None);
     }
@@ -265,7 +269,7 @@ mod tests {
         assert_eq!(tracker.update(&key(KeyCode::BTN_SELECT, 1), &map), None);
         assert_eq!(
             tracker.update(&key(KeyCode::BTN_START, 1), &map),
-            Some(GamepadAction::Open),
+            Some(GamepadEvent::Navi(NaviAction::XmbOpen)),
             "the completing press must not also cycle outputs"
         );
     }
@@ -277,7 +281,7 @@ mod tests {
         assert_eq!(tracker.update(&key(KeyCode::BTN_SELECT, 1), &map), None);
         assert_eq!(
             tracker.update(&key(KeyCode::BTN_START, 1), &map),
-            Some(GamepadAction::Open)
+            Some(GamepadEvent::Navi(NaviAction::XmbOpen))
         );
         assert_eq!(tracker.update(&key(KeyCode::BTN_START, 0), &map), None);
         assert_eq!(tracker.update(&key(KeyCode::BTN_SELECT, 0), &map), None);
@@ -285,12 +289,12 @@ mod tests {
 
     #[test]
     fn toggle_member_tap_sends_its_popup_action_once() {
-        let map = HashMap::from([(KeyCode::BTN_MODE.0, GamepadAction::Close)]);
+        let map = HashMap::from([(KeyCode::BTN_MODE.0, PopupVerb::Close)]);
         let mut tracker = combo_tracker_with_toggle(&[], &[KeyCode::BTN_MODE, KeyCode::BTN_START]);
         assert_eq!(tracker.update(&key(KeyCode::BTN_MODE, 1), &map), None);
         assert_eq!(
             tracker.update(&key(KeyCode::BTN_MODE, 0), &map),
-            Some(GamepadAction::Close)
+            Some(GamepadEvent::Popup(PopupVerb::Close))
         );
         assert_eq!(tracker.update(&key(KeyCode::BTN_MODE, 0), &map), None);
     }
@@ -298,8 +302,8 @@ mod tests {
     #[test]
     fn completed_toggle_sends_no_popup_action_and_resets_taps() {
         let map = HashMap::from([
-            (KeyCode::BTN_MODE.0, GamepadAction::Close),
-            (KeyCode::BTN_START.0, GamepadAction::Tab),
+            (KeyCode::BTN_MODE.0, PopupVerb::Close),
+            (KeyCode::BTN_START.0, PopupVerb::Next),
         ]);
         let mut tracker = combo_tracker_with_toggle(&[], &[KeyCode::BTN_MODE, KeyCode::BTN_START]);
         assert_eq!(tracker.update(&key(KeyCode::BTN_MODE, 1), &map), None);
@@ -318,11 +322,11 @@ mod tests {
 
         assert_eq!(
             tracker.update(&key(KeyCode::BTN_EAST, 1), &map),
-            Some(GamepadAction::Close)
+            Some(GamepadEvent::Popup(PopupVerb::Close))
         );
         assert_eq!(
             tracker.update(&key(KeyCode::BTN_TR, 1), &map),
-            Some(GamepadAction::Tab)
+            Some(GamepadEvent::Popup(PopupVerb::Next))
         );
     }
 
@@ -333,7 +337,7 @@ mod tests {
 
         assert_eq!(
             tracker.update(&hat(AbsoluteAxisCode::ABS_HAT0X, -1), &map),
-            Some(GamepadAction::Left)
+            Some(GamepadEvent::Popup(PopupVerb::Left))
         );
         assert_eq!(
             tracker.update(&hat(AbsoluteAxisCode::ABS_HAT0X, -1), &map),
@@ -347,20 +351,20 @@ mod tests {
         );
         assert_eq!(
             tracker.update(&hat(AbsoluteAxisCode::ABS_HAT0X, -1), &map),
-            Some(GamepadAction::Left)
+            Some(GamepadEvent::Popup(PopupVerb::Left))
         );
         assert_eq!(
             tracker.update(&hat(AbsoluteAxisCode::ABS_HAT0X, 1), &map),
-            Some(GamepadAction::Right),
+            Some(GamepadEvent::Popup(PopupVerb::Right)),
             "a direct reversal dispatches the new direction"
         );
         assert_eq!(
             tracker.update(&hat(AbsoluteAxisCode::ABS_HAT0Y, -1), &map),
-            Some(GamepadAction::Up)
+            Some(GamepadEvent::Popup(PopupVerb::Up))
         );
         assert_eq!(
             tracker.update(&hat(AbsoluteAxisCode::ABS_HAT0Y, 1), &map),
-            Some(GamepadAction::Down)
+            Some(GamepadEvent::Popup(PopupVerb::Down))
         );
     }
 
@@ -370,11 +374,11 @@ mod tests {
         let mut tracker = HatTracker::default();
         assert_eq!(
             tracker.update(&hat(AbsoluteAxisCode::ABS_HAT0X, -1), &map),
-            Some(GamepadAction::Left)
+            Some(GamepadEvent::Popup(PopupVerb::Left))
         );
         assert_eq!(
             tracker.update(&hat(AbsoluteAxisCode::ABS_HAT0Y, -1), &map),
-            Some(GamepadAction::Up)
+            Some(GamepadEvent::Popup(PopupVerb::Up))
         );
     }
 
@@ -386,7 +390,7 @@ mod tests {
         let mut tracker = HatTracker::default();
         assert_eq!(
             tracker.update(&key(KeyCode::BTN_DPAD_UP, 1), &map),
-            Some(GamepadAction::Up)
+            Some(GamepadEvent::Popup(PopupVerb::Up))
         );
         assert_eq!(
             tracker.update(&hat(AbsoluteAxisCode::ABS_HAT0Y, -1), &map),
@@ -402,7 +406,7 @@ mod tests {
         let mut tracker = HatTracker::default();
         assert_eq!(
             tracker.update(&hat(AbsoluteAxisCode::ABS_HAT0Y, -1), &map),
-            Some(GamepadAction::Up)
+            Some(GamepadEvent::Popup(PopupVerb::Up))
         );
         assert_eq!(tracker.update(&key(KeyCode::BTN_DPAD_UP, 1), &map), None);
         assert_eq!(tracker.update(&key(KeyCode::BTN_DPAD_UP, 0), &map), None);

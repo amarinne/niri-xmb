@@ -1,0 +1,328 @@
+//! Popup input vocabulary shared by configuration, real keys, and pad readers.
+use super::{GamepadHints, gamepad_button_code};
+use anyhow::{Context, Result};
+use evdev::KeyCode;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PopupVerb {
+    Up,
+    Down,
+    Left,
+    Right,
+    Confirm,
+    Next,
+    Previous,
+    Close,
+}
+
+impl PopupVerb {
+    pub const ALL: [Self; 8] = [
+        Self::Up,
+        Self::Down,
+        Self::Left,
+        Self::Right,
+        Self::Confirm,
+        Self::Next,
+        Self::Previous,
+        Self::Close,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Up => "up",
+            Self::Down => "down",
+            Self::Left => "left",
+            Self::Right => "right",
+            Self::Confirm => "confirm",
+            Self::Next => "next",
+            Self::Previous => "previous",
+            Self::Close => "close",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|verb| verb.name() == name)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PopupBinding {
+    /// XKB keysym name, as sent by the compositor (ISO_Left_Tab is Shift+Tab).
+    pub key: String,
+    /// Evdev names/codes; `auto` selects the identity's confirm/cancel face button.
+    pub buttons: Vec<String>,
+}
+
+pub fn popup_keysym(name: &str) -> Result<u32> {
+    let name = match name {
+        "Enter" => "Return",
+        "Esc" => "Escape",
+        "Shift+Tab" => "ISO_Left_Tab",
+        name => name,
+    };
+    if name.is_empty() || name.contains('\0') {
+        anyhow::bail!("unknown popup key {name:?}; use an XKB keysym name");
+    }
+    let sym = xkbcommon::xkb::keysym_from_name(name, xkbcommon::xkb::KEYSYM_NO_FLAGS).raw();
+    anyhow::ensure!(
+        sym != 0,
+        "unknown popup key {name:?}; use an XKB keysym name"
+    );
+    Ok(sym)
+}
+
+pub fn popup_verb_for_keysym(
+    table: &BTreeMap<String, PopupBinding>,
+    keysym: u32,
+) -> Option<PopupVerb> {
+    table.iter().find_map(|(name, binding)| {
+        (popup_keysym(&binding.key).ok() == Some(keysym))
+            .then(|| PopupVerb::parse(name))
+            .flatten()
+    })
+}
+
+fn button_code(name: &str, verb: PopupVerb, hints: GamepadHints) -> Result<u16> {
+    if name != "auto" {
+        return gamepad_button_code(name);
+    }
+    let playstation = hints == GamepadHints::Playstation;
+    match verb {
+        PopupVerb::Confirm => Ok(if playstation {
+            KeyCode::BTN_EAST.0
+        } else {
+            KeyCode::BTN_SOUTH.0
+        }),
+        PopupVerb::Close => Ok(if playstation {
+            KeyCode::BTN_SOUTH.0
+        } else {
+            KeyCode::BTN_EAST.0
+        }),
+        _ => anyhow::bail!("auto is available only for confirm and close"),
+    }
+}
+
+pub fn popup_button_map(
+    table: &BTreeMap<String, PopupBinding>,
+    hints: GamepadHints,
+) -> Result<HashMap<u16, PopupVerb>> {
+    let mut map = HashMap::new();
+    for (name, binding) in table {
+        let verb = PopupVerb::parse(name)
+            .with_context(|| format!("gamepad.popup.{name}: unknown popup verb"))?;
+        for button in &binding.buttons {
+            map.insert(button_code(button, verb, hints)?, verb);
+        }
+    }
+    Ok(map)
+}
+
+pub(super) fn validate_popup(table: &BTreeMap<String, PopupBinding>) -> Vec<String> {
+    let mut errors = Vec::new();
+    let mut keys = HashSet::new();
+    for verb in PopupVerb::ALL {
+        if !table.contains_key(verb.name()) {
+            errors.push(format!("gamepad.popup.{}: missing popup verb", verb.name()));
+        }
+    }
+    for (name, binding) in table {
+        let Some(verb) = PopupVerb::parse(name) else {
+            errors.push(format!("gamepad.popup.{name}: unknown popup verb"));
+            continue;
+        };
+        let path = format!("gamepad.popup.{name}");
+        match popup_keysym(&binding.key) {
+            Ok(key) if !keys.insert(key) => {
+                errors.push(format!("{path}.key: duplicate popup key {:?}", binding.key))
+            }
+            Err(error) => errors.push(format!("{path}.key: {error:#}")),
+            _ => {}
+        }
+        if binding.buttons.is_empty() {
+            errors.push(format!(
+                "{path}.buttons: must contain at least one gamepad button"
+            ));
+        }
+        for button in &binding.buttons {
+            if let Err(error) = button_code(button, verb, GamepadHints::Xbox) {
+                errors.push(format!("{path}.buttons: {error:#}"));
+            }
+        }
+    }
+    // Reject collisions for both identity families, including numeric aliases.
+    for hints in [GamepadHints::Xbox, GamepadHints::Playstation] {
+        let mut buttons = HashSet::new();
+        for (name, binding) in table {
+            let Some(verb) = PopupVerb::parse(name) else {
+                continue;
+            };
+            for button in &binding.buttons {
+                if let Ok(code) = button_code(button, verb, hints)
+                    && !buttons.insert(code)
+                {
+                    let error = format!(
+                        "gamepad.popup.{name}.buttons: duplicate gamepad button {button:?} ({code:#06x}, {hints:?})"
+                    );
+                    if !errors.contains(&error) {
+                        errors.push(error);
+                    }
+                }
+            }
+        }
+    }
+    errors
+}
+
+pub fn default_popup_bindings() -> BTreeMap<String, PopupBinding> {
+    [
+        ("up", "Up", vec!["BTN_DPAD_UP"]),
+        ("down", "Down", vec!["BTN_DPAD_DOWN"]),
+        ("left", "Left", vec!["BTN_DPAD_LEFT"]),
+        ("right", "Right", vec!["BTN_DPAD_RIGHT"]),
+        ("confirm", "Return", vec!["auto", "BTN_NORTH"]),
+        ("next", "Tab", vec!["BTN_TR"]),
+        ("previous", "ISO_Left_Tab", vec!["BTN_TL"]),
+        ("close", "Escape", vec!["auto", "BTN_SELECT"]),
+    ]
+    .into_iter()
+    .map(|(verb, key, buttons)| {
+        (
+            verb.into(),
+            PopupBinding {
+                key: key.into(),
+                buttons: buttons.into_iter().map(str::to_string).collect(),
+            },
+        )
+    })
+    .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{Config, GamepadPreset};
+
+    #[test]
+    fn popup_defaults_preserve_keys_shoulders_and_identity() {
+        let table = default_popup_bindings();
+        assert!(validate_popup(&table).is_empty());
+        for (name, key) in [
+            ("up", 0xff52),
+            ("down", 0xff54),
+            ("left", 0xff51),
+            ("right", 0xff53),
+            ("confirm", 0xff0d),
+            ("next", 0xff09),
+            ("previous", 0xfe20),
+            ("close", 0xff1b),
+        ] {
+            assert_eq!(popup_verb_for_keysym(&table, key), PopupVerb::parse(name));
+        }
+        for (hints, confirm, close) in [
+            (GamepadHints::Xbox, KeyCode::BTN_SOUTH, KeyCode::BTN_EAST),
+            (
+                GamepadHints::Playstation,
+                KeyCode::BTN_EAST,
+                KeyCode::BTN_SOUTH,
+            ),
+        ] {
+            let map = popup_button_map(&table, hints).unwrap();
+            assert_eq!(map[&confirm.0], PopupVerb::Confirm);
+            assert_eq!(map[&close.0], PopupVerb::Close);
+            assert_eq!(map[&KeyCode::BTN_TL.0], PopupVerb::Previous);
+            assert_eq!(map[&KeyCode::BTN_TR.0], PopupVerb::Next);
+        }
+    }
+
+    #[test]
+    fn popup_keys_and_buttons_are_independent_of_desktop_and_preset() {
+        let mut config = Config::default();
+        config.gamepad.popup.get_mut("up").unwrap().key = "w".into();
+        config.gamepad.popup.get_mut("up").unwrap().buttons = vec!["0x2f0".into()];
+        config.validate().unwrap();
+        assert_eq!(
+            popup_verb_for_keysym(&config.gamepad.popup, u32::from('w')),
+            Some(PopupVerb::Up)
+        );
+        assert_eq!(popup_verb_for_keysym(&config.gamepad.popup, 0xff52), None);
+        let before = config.gamepad.navi.clone();
+        for preset in [
+            GamepadPreset::None,
+            GamepadPreset::Xbox,
+            GamepadPreset::Ds4,
+            GamepadPreset::Flydigi,
+        ] {
+            config.gamepad.preset = preset;
+            assert!(config.migrate().is_empty());
+            assert_eq!(
+                popup_button_map(&config.gamepad.popup, GamepadHints::Xbox).unwrap()[&0x2f0],
+                PopupVerb::Up
+            );
+            assert_eq!(config.gamepad.navi, before);
+        }
+        let roundtrip: Config = toml::from_str(&toml::to_string(&config).unwrap()).unwrap();
+        assert_eq!(roundtrip.gamepad.popup, config.gamepad.popup);
+    }
+
+    #[test]
+    fn popup_validation_rejects_unknown_missing_duplicate_and_empty_fields() {
+        for (verb, field, value, expected) in [
+            (
+                "up",
+                "key",
+                serde_json::json!("not_a_keysym"),
+                "gamepad.popup.up.key: unknown popup key",
+            ),
+            (
+                "up",
+                "key",
+                serde_json::json!("Down"),
+                "gamepad.popup.up.key: duplicate popup key",
+            ),
+            (
+                "up",
+                "buttons",
+                serde_json::json!([]),
+                "gamepad.popup.up.buttons: must contain",
+            ),
+            (
+                "up",
+                "buttons",
+                serde_json::json!(["NOT_A_BUTTON"]),
+                "gamepad.popup.up.buttons: unknown gamepad button",
+            ),
+            (
+                "up",
+                "buttons",
+                serde_json::json!(["0x131"]),
+                "duplicate gamepad button",
+            ),
+            (
+                "up",
+                "buttons",
+                serde_json::json!(["auto"]),
+                "auto is available only",
+            ),
+        ] {
+            let mut model = serde_json::to_value(Config::default()).unwrap();
+            model["gamepad"]["popup"][verb][field] = value;
+            let config: Config = serde_json::from_value(model).unwrap();
+            assert!(
+                config.validate_all().iter().any(|e| e.contains(expected)),
+                "{:?}",
+                config.validate_all()
+            );
+        }
+        let mut config = Config::default();
+        let up = config.gamepad.popup.remove("up").unwrap();
+        config.gamepad.popup.insert("jump".into(), up);
+        let errors = config.validate_all().join("\n");
+        assert!(errors.contains("gamepad.popup.up: missing popup verb"));
+        assert!(errors.contains("gamepad.popup.jump: unknown popup verb"));
+        assert!(toml::from_str::<Config>("[gamepad.buttons]\nBTN_SOUTH = 'confirm'").is_err());
+    }
+}

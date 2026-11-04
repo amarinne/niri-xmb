@@ -30,6 +30,7 @@ serde_json = { workspace = true }
 smithay-client-toolkit = { workspace = true }
 tiny-skia = { workspace = true }
 toml = "0.8"
+xkbcommon = "0.8"
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 wayland-client = { workspace = true }

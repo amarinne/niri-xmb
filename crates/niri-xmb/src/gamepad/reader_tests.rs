@@ -1,6 +1,6 @@
 //! Event-boundary fixtures: physical events enter the same mapper as evdev readers.
 use super::{GamepadEvent, context::PadContext, reader::PadMapper, test_support::*};
-use crate::config::{GamepadAction, GamepadConfig, GamepadLayerConfig, GamepadMode};
+use crate::config::{GamepadConfig, GamepadLayerConfig, GamepadMode, PopupVerb};
 use evdev::{AbsoluteAxisCode, InputEvent, KeyCode};
 use std::{collections::HashMap, time::Duration};
 
@@ -71,7 +71,7 @@ fn event_boundary_popup_is_exclusive_even_with_studio_focus() {
         let mut mapper = mapper(&GamepadConfig::default(), studio, true, GamepadMode::Navi);
         assert_eq!(
             feed(&mut mapper, key(KeyCode::BTN_SOUTH, 1)),
-            vec![GamepadEvent::Xmb(GamepadAction::Confirm)]
+            vec![GamepadEvent::Popup(PopupVerb::Confirm)]
         );
         assert!(feed(&mut mapper, key(KeyCode::BTN_SOUTH, 0)).is_empty());
         assert!(feed(&mut mapper, key(KeyCode::BTN_START, 1)).is_empty());
@@ -85,7 +85,7 @@ fn event_boundary_popup_directional_reports_redispatch_but_hat_does_not() {
     for _ in 0..3 {
         assert_eq!(
             feed(&mut mapper, key(KeyCode::BTN_DPAD_UP, 1)),
-            vec![GamepadEvent::Xmb(GamepadAction::Up)]
+            vec![GamepadEvent::Popup(PopupVerb::Up)]
         );
     }
     assert!(feed(&mut mapper, key(KeyCode::BTN_DPAD_UP, 2)).is_empty());
@@ -94,20 +94,39 @@ fn event_boundary_popup_directional_reports_redispatch_but_hat_does_not() {
     feed(&mut mapper, abs(AbsoluteAxisCode::ABS_HAT0Y, 0));
     assert_eq!(
         feed(&mut mapper, abs(AbsoluteAxisCode::ABS_HAT0Y, -1)),
-        vec![GamepadEvent::Xmb(GamepadAction::Up)]
+        vec![GamepadEvent::Popup(PopupVerb::Up)]
     );
     assert!(feed(&mut mapper, abs(AbsoluteAxisCode::ABS_HAT0Y, -1)).is_empty());
 }
 
 #[test]
-fn event_boundary_game_mode_ignores_popup_and_desktop() {
-    for popup in [false, true] {
-        let mut mapper = mapper(&GamepadConfig::default(), false, popup, GamepadMode::Game);
-        for code in [KeyCode::BTN_SOUTH, KeyCode::BTN_DPAD_UP, KeyCode::BTN_TL] {
-            assert!(feed(&mut mapper, key(code, 1)).is_empty());
-            assert!(feed(&mut mapper, key(code, 0)).is_empty());
-        }
+fn event_boundary_game_mode_routes_only_popup_and_grabs_without_changing_mode() {
+    for grab in [false, true] {
+        let mut config = GamepadConfig::default();
+        config.mode.grab_in_navi = grab;
+        let mut context = PadContext::new(GamepadMode::Game);
+        let mut mapper = PadMapper::new(&config, context.clone(), HashMap::new());
         assert!(!mapper.wants_grab());
+        assert!(feed(&mut mapper, key(KeyCode::BTN_SOUTH, 1)).is_empty());
+        feed(&mut mapper, key(KeyCode::BTN_SOUTH, 0));
+        context.focus(None, true);
+        mapper.sync(context.clone());
+        assert!(mapper.wants_grab());
+        assert_eq!(context.requested, GamepadMode::Game);
+        assert_eq!(context.mode(), GamepadMode::Game);
+        assert_eq!(
+            feed(&mut mapper, key(KeyCode::BTN_SOUTH, 1)),
+            vec![GamepadEvent::Popup(PopupVerb::Confirm)]
+        );
+        assert_eq!(
+            feed(&mut mapper, key(KeyCode::BTN_DPAD_UP, 1)),
+            vec![GamepadEvent::Popup(PopupVerb::Up)]
+        );
+        context.focus(None, false);
+        mapper.sync(context.clone());
+        assert!(!mapper.wants_grab());
+        assert_eq!(context.mode(), GamepadMode::Game);
+        assert!(feed(&mut mapper, key(KeyCode::BTN_SOUTH, 1)).is_empty());
     }
 }
 
@@ -132,7 +151,7 @@ fn event_boundary_context_and_disconnect_release_then_require_neutral() {
     feed(&mut mapper, abs(AbsoluteAxisCode::ABS_X, 0));
     assert_eq!(
         feed(&mut mapper, key(KeyCode::BTN_SOUTH, 1)),
-        vec![GamepadEvent::Xmb(GamepadAction::Confirm)]
+        vec![GamepadEvent::Popup(PopupVerb::Confirm)]
     );
     context.focus(None, false);
     mapper.sync(context);
@@ -140,4 +159,35 @@ fn event_boundary_context_and_disconnect_release_then_require_neutral() {
     feed(&mut mapper, key(KeyCode::BTN_DPAD_UP, 1));
     // reader_loop calls this exact cleanup on disconnect; pending taps never fire.
     assert_eq!(mapper.tracker.reset(), keyboard(KeyCode::KEY_UP, false));
+}
+
+#[test]
+fn event_boundary_popup_stick_keeps_pointer_motion_in_both_modes() {
+    for mode in [GamepadMode::Game, GamepadMode::Navi] {
+        let mut mapper = mapper(&GamepadConfig::default(), false, true, mode);
+        assert!(feed(&mut mapper, abs(AbsoluteAxisCode::ABS_X, 32767)).is_empty());
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(
+            mapper
+                .tick()
+                .iter()
+                .any(|e| matches!(e, GamepadEvent::PointerMotion { dx, .. } if *dx > 0.0))
+        );
+    }
+}
+
+#[test]
+fn event_boundary_popup_keeps_toggle_and_rescue_in_both_modes() {
+    use std::time::Instant;
+    for mode in [GamepadMode::Game, GamepadMode::Navi] {
+        let mut mapper = mapper(&GamepadConfig::default(), false, true, mode);
+        let now = Instant::now();
+        mapper.rescue_feed(&key(KeyCode::BTN_THUMBL, 1), now);
+        mapper.rescue_feed(&key(KeyCode::BTN_THUMBR, 1), now);
+        assert!(mapper.rescue_activate(now + Duration::from_secs(10)));
+        assert!(!mapper.feed(&key(KeyCode::BTN_MODE, 1), Duration::ZERO).0);
+        let (toggle, events) = mapper.feed(&key(KeyCode::BTN_START, 1), Duration::ZERO);
+        assert!(toggle);
+        assert!(events.is_empty());
+    }
 }

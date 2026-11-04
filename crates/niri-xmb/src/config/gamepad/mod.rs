@@ -11,6 +11,9 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 use std::str::FromStr;
 
+mod popup;
+pub use popup::*;
+
 mod xhb;
 pub use xhb::*;
 
@@ -262,33 +265,12 @@ pub fn pedal_input(name: &str) -> Result<PedalInput> {
     }
 }
 
-/// One action a gamepad input can trigger.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum GamepadAction {
-    Up,
-    Down,
-    Left,
-    Right,
-    /// Next output; matches Tab in the popup.
-    Tab,
-    /// Previous output; matches Shift+Tab in the popup.
-    Back,
-    /// Activate the selected window or workspace; matches Return.
-    Confirm,
-    /// Close the manual popup; matches Escape and follows `close_on_escape`.
-    Close,
-    /// Show the manual popup from hidden or peek. Also emitted by the
-    /// configured simultaneous open combo.
-    Open,
-}
-
 /// Optional evdev gamepad button map.
 ///
 /// Gamepads are read outside the Wayland seat. The daemon only grabs the
 /// device while navi mode is active.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct GamepadConfig {
     pub enabled: bool,
     pub hints: GamepadHints,
@@ -302,7 +284,7 @@ pub struct GamepadConfig {
     pub devices: Vec<String>,
     /// evdev button name such as `BTN_SOUTH`, or a 16-bit decimal/hex code,
     /// mapped to one manual-popup action. These override preset entries.
-    pub buttons: BTreeMap<String, GamepadAction>,
+    pub popup: BTreeMap<String, PopupBinding>,
     /// At least two unique evdev button names or 16-bit codes held together to
     /// open the manual popup. Empty disables the combo.
     pub open_combo: Vec<String>,
@@ -650,7 +632,7 @@ impl Default for GamepadConfig {
             rescue_combo: true,
             preset: GamepadPreset::default(),
             devices: Vec::new(),
-            buttons: default_xmb_bindings(),
+            popup: default_popup_bindings(),
             open_combo: Vec::new(),
             mode: GamepadModeConfig::default(),
             navi: GamepadNaviConfig::default(),
@@ -662,59 +644,6 @@ impl Default for GamepadConfig {
 /// South and North confirm, East and Select close, and the bumpers step to the
 /// previous and next output. Start and Guide stay unbound because the open
 /// combo and the mode toggle use them.
-pub(super) fn default_xmb_bindings() -> BTreeMap<String, GamepadAction> {
-    XBOX_XMB_PRESET
-        .iter()
-        .map(|(button, action)| ((*button).to_string(), *action))
-        .collect()
-}
-
-/// Xbox and DS4 Popup tables. Linux exposes both families through the same
-/// positional key codes, so the tables are intentionally identical.
-pub(crate) const XBOX_XMB_PRESET: &[(&str, GamepadAction)] = &[
-    ("BTN_DPAD_UP", GamepadAction::Up),
-    ("BTN_DPAD_DOWN", GamepadAction::Down),
-    ("BTN_DPAD_LEFT", GamepadAction::Left),
-    ("BTN_DPAD_RIGHT", GamepadAction::Right),
-    ("BTN_SOUTH", GamepadAction::Confirm),
-    ("BTN_NORTH", GamepadAction::Confirm),
-    ("BTN_EAST", GamepadAction::Close),
-    ("BTN_SELECT", GamepadAction::Close),
-    ("BTN_TL", GamepadAction::Back),
-    ("BTN_TR", GamepadAction::Tab),
-];
-
-pub(crate) const DS4_XMB_PRESET: &[(&str, GamepadAction)] = XBOX_XMB_PRESET;
-
-/// Flydigi table: the Xbox controls plus the native M1-M4 paddles.
-pub(crate) const FLYDIGI_XMB_PRESET: &[(&str, GamepadAction)] = &[
-    ("BTN_DPAD_UP", GamepadAction::Up),
-    ("BTN_DPAD_DOWN", GamepadAction::Down),
-    ("BTN_DPAD_LEFT", GamepadAction::Left),
-    ("BTN_DPAD_RIGHT", GamepadAction::Right),
-    ("BTN_SOUTH", GamepadAction::Confirm),
-    ("BTN_NORTH", GamepadAction::Confirm),
-    ("BTN_EAST", GamepadAction::Close),
-    ("BTN_SELECT", GamepadAction::Close),
-    ("BTN_TL", GamepadAction::Back),
-    ("BTN_TR", GamepadAction::Tab),
-    ("BTN_TRIGGER_HAPPY1", GamepadAction::Left),
-    ("BTN_TRIGGER_HAPPY2", GamepadAction::Right),
-    ("BTN_TRIGGER_HAPPY3", GamepadAction::Back),
-    ("BTN_TRIGGER_HAPPY4", GamepadAction::Confirm),
-];
-
-pub(crate) fn preset_xmb_entries(
-    preset: GamepadPreset,
-) -> &'static [(&'static str, GamepadAction)] {
-    match preset {
-        GamepadPreset::Xbox | GamepadPreset::Auto => XBOX_XMB_PRESET,
-        GamepadPreset::Ds4 => DS4_XMB_PRESET,
-        GamepadPreset::Flydigi => FLYDIGI_XMB_PRESET,
-        GamepadPreset::None => &[],
-    }
-}
-
 fn default_navi_layers() -> BTreeMap<String, GamepadLayerConfig> {
     let layer = |hold: &[&str], bindings: &[(&str, &str)]| GamepadLayerConfig {
         hold: hold.iter().map(|input| (*input).to_string()).collect(),
@@ -768,27 +697,6 @@ fn default_navi_layers() -> BTreeMap<String, GamepadLayerConfig> {
 impl GamepadConfig {
     pub(super) fn validate_all(&self) -> Vec<String> {
         let mut errors = Vec::new();
-        let navi_has_input = self.rescue_combo
-            || !self.navi.studio.bindings.is_empty()
-            || self.navi.pointer.enabled
-            || self.navi.pointer.scroll_enabled
-            || !self.navi.bindings.is_empty()
-            || !self.navi.layers.is_empty()
-            || (self.navi.xhb.enabled
-                && XhbSet::ALL
-                    .iter()
-                    .any(|set| !self.navi.xhb.bindings(*set).is_empty()));
-        if self.enabled
-            && self.preset == GamepadPreset::None
-            && self.buttons.is_empty()
-            && self.open_combo.is_empty()
-            && !navi_has_input
-        {
-            errors.push(
-                "gamepad must define XMB buttons, an open combo, or navi input when gamepad.enabled is true and gamepad.preset is \"none\""
-                    .to_string(),
-            );
-        }
         for (index, device) in self.devices.iter().enumerate() {
             let device = device.trim();
             if device.is_empty() {
@@ -799,24 +707,7 @@ impl GamepadConfig {
                 ));
             }
         }
-        let mut codes = HashSet::new();
-        for (name, action) in &self.buttons {
-            if *action == GamepadAction::Open {
-                errors.push(format!(
-                    "gamepad.buttons.{name}: \"open\" works only on the desktop; bind xmb.open in gamepad.navi.bindings"
-                ));
-            }
-            match gamepad_button_code(name).with_context(|| format!("gamepad.buttons.{name}")) {
-                Ok(code) => {
-                    if !codes.insert(code) {
-                        errors.push(format!(
-                            "gamepad.buttons contains duplicate code {code:#06x} via {name:?}"
-                        ));
-                    }
-                }
-                Err(error) => errors.push(format!("{error:#}")),
-            }
-        }
+        errors.extend(validate_popup(&self.popup));
         let open_combo = match self.open_combo_codes() {
             Ok(codes) => codes,
             Err(error) => {
@@ -838,7 +729,7 @@ impl GamepadConfig {
         errors
     }
 
-    /// Apply the bindings migration (M1-M5) and return notes for each change
+    /// Apply the hold migrations (M1 and M5) and return notes for each change
     /// that affects behaviour.
     ///
     /// The function works on the deserialized struct, so the daemon (TOML) and
@@ -846,62 +737,10 @@ impl GamepadConfig {
     /// idempotent: once a config has the current shape, a second call returns
     /// no notes and leaves the tables unchanged.
     pub fn migrate(&mut self) -> Vec<String> {
-        let mut changed = false;
-        changed |= self.migrate_preset_buttons();
-
-        let mut hold_notes = Vec::new();
-        changed |= self.migrate_hold_axes(&mut hold_notes);
-
-        // M3 must see the Popup `open` entry and the original Desktop keys.
-        let open_buttons: Vec<String> = self
-            .buttons
-            .iter()
-            .filter(|(_, action)| **action == GamepadAction::Open)
-            .map(|(button, _)| button.clone())
-            .collect();
-        let mut passthrough_notes = Vec::new();
-        changed |= self.migrate_key_passthrough(&mut passthrough_notes);
-        let mut open_notes = Vec::new();
-        changed |= self.migrate_open_buttons(&mut open_notes, &open_buttons);
-
-        let mut duplicate_notes = Vec::new();
-        changed |= self.migrate_duplicate_holds(&mut duplicate_notes);
-
-        // Notes about keys that used to reach the popup describe the run that
-        // removed passthrough. An already migrated config has no changes, so
-        // it reports nothing.
-        let mut notes = hold_notes;
-        if changed {
-            notes.append(&mut passthrough_notes);
-        }
-        notes.append(&mut open_notes);
-        notes.append(&mut duplicate_notes);
+        let mut notes = Vec::new();
+        self.migrate_hold_axes(&mut notes);
+        self.migrate_duplicate_holds(&mut notes);
         notes
-    }
-
-    /// M4: write the configured preset's Popup table into `buttons`.
-    ///
-    /// Names that are already bound stay untouched. A numeric alias for the
-    /// same evdev code also counts as bound, so migration never introduces a
-    /// duplicate code beside a user's explicit entry.
-    fn migrate_preset_buttons(&mut self) -> bool {
-        let mut existing_codes = self
-            .buttons
-            .keys()
-            .filter_map(|name| gamepad_button_code(name).ok())
-            .collect::<HashSet<_>>();
-        let mut changed = false;
-        for (name, action) in preset_xmb_entries(self.preset) {
-            let Ok(code) = gamepad_button_code(name) else {
-                continue;
-            };
-            if self.buttons.contains_key(*name) || !existing_codes.insert(code) {
-                continue;
-            }
-            self.buttons.insert((*name).to_string(), *action);
-            changed = true;
-        }
-        changed
     }
 
     /// M1: move `hold_axes` into `hold` and make the shared trigger threshold
@@ -955,82 +794,6 @@ impl GamepadConfig {
         }
         // Any parsed axis means this run rewrote the layer shape.
         true
-    }
-
-    /// M3: copy the effect of Desktop `key.*` bindings into the Popup table.
-    fn migrate_key_passthrough(&mut self, notes: &mut Vec<String>) -> bool {
-        let bindings: Vec<(String, String)> = self
-            .navi
-            .bindings
-            .iter()
-            .map(|(button, action)| (button.clone(), action.clone()))
-            .collect();
-        let mut popup_codes = self
-            .buttons
-            .iter()
-            .filter(|(_, action)| **action != GamepadAction::Open)
-            .filter_map(|(name, _)| gamepad_button_code(name).ok())
-            .collect::<HashSet<_>>();
-        let mut changed = false;
-        for (button, action) in bindings {
-            let Ok(NaviAction::Key(code)) = parse_navi_action(&action) else {
-                continue;
-            };
-            let Ok(button_code) = gamepad_button_code(&button) else {
-                continue;
-            };
-            // A real Popup action already covers this code, possibly under a
-            // numeric alias. `Open` does not: it never acts in the Popup
-            // situation.
-            if popup_codes.contains(&button_code) {
-                continue;
-            }
-            match popup_action_for_key(code) {
-                Some(popup) => {
-                    self.buttons.insert(button, popup);
-                    popup_codes.insert(button_code);
-                    changed = true;
-                }
-                None => notes.push(format!(
-                    "{}: {} no longer reaches the open popup",
-                    button_label(&button),
-                    key_label(code)
-                )),
-            }
-        }
-        changed
-    }
-
-    /// M2: move a Popup `open` action to Desktop `xmb.open`.
-    fn migrate_open_buttons(&mut self, notes: &mut Vec<String>, open_buttons: &[String]) -> bool {
-        let mut changed = false;
-        for button in open_buttons {
-            match self.navi.bindings.get(button).cloned() {
-                Some(desktop) if !desktop.trim().is_empty() => {
-                    if desktop != "xmb.open" {
-                        self.navi
-                            .bindings
-                            .insert(button.clone(), "xmb.open".to_string());
-                        notes.push(format!(
-                            "{}: desktop {desktop} was replaced by xmb.open; open is not a popup action",
-                            button_label(button)
-                        ));
-                        changed = true;
-                    }
-                }
-                _ => {
-                    self.navi
-                        .bindings
-                        .insert(button.clone(), "xmb.open".to_string());
-                    changed = true;
-                }
-            }
-            if self.buttons.get(button) == Some(&GamepadAction::Open) {
-                self.buttons.remove(button);
-                changed = true;
-            }
-        }
-        changed
     }
 
     /// M5: merge layers with the same hold set into the first by name.
@@ -1384,49 +1147,4 @@ pub fn gamepad_button_code(name: &str) -> Result<u16> {
 
 fn format_percent(value: f32) -> String {
     format!("{}%", (value * 100.0).round() as i32)
-}
-
-/// Popup action that matches the old key passthrough for a Desktop key.
-fn popup_action_for_key(code: u16) -> Option<GamepadAction> {
-    match code {
-        code if code == KeyCode::KEY_ESC.0 => Some(GamepadAction::Close),
-        code if code == KeyCode::KEY_ENTER.0 => Some(GamepadAction::Confirm),
-        code if code == KeyCode::KEY_UP.0 => Some(GamepadAction::Up),
-        code if code == KeyCode::KEY_DOWN.0 => Some(GamepadAction::Down),
-        code if code == KeyCode::KEY_LEFT.0 => Some(GamepadAction::Left),
-        code if code == KeyCode::KEY_RIGHT.0 => Some(GamepadAction::Right),
-        code if code == KeyCode::KEY_TAB.0 => Some(GamepadAction::Tab),
-        _ => None,
-    }
-}
-
-/// Printed controller label used in migration notes.
-fn button_label(button: &str) -> String {
-    match button {
-        "BTN_SOUTH" => "A".to_string(),
-        "BTN_EAST" => "B".to_string(),
-        "BTN_WEST" => "X".to_string(),
-        "BTN_NORTH" => "Y".to_string(),
-        "BTN_TL" => "LB".to_string(),
-        "BTN_TR" => "RB".to_string(),
-        "BTN_SELECT" => "Select".to_string(),
-        "BTN_START" => "Start".to_string(),
-        "BTN_MODE" => "Guide".to_string(),
-        other => other.to_string(),
-    }
-}
-
-/// Key name used in migration notes.
-fn key_label(code: u16) -> String {
-    match code {
-        code if code == KeyCode::KEY_ESC.0 => "Esc".to_string(),
-        code if code == KeyCode::KEY_ENTER.0 => "Enter".to_string(),
-        code if code == KeyCode::KEY_LEFTMETA.0 => "Super".to_string(),
-        code if code == KeyCode::KEY_LEFTCTRL.0 => "Ctrl".to_string(),
-        code if code == KeyCode::KEY_LEFTALT.0 => "Alt".to_string(),
-        code if code == KeyCode::KEY_LEFTSHIFT.0 => "Shift".to_string(),
-        code if code == KeyCode::KEY_TAB.0 => "Tab".to_string(),
-        code if code == KeyCode::KEY_SPACE.0 => "Space".to_string(),
-        other => format!("key {other:#06x}"),
-    }
 }

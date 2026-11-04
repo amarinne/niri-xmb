@@ -3,34 +3,16 @@
 use super::navi::{NaviRuntime, NaviTracker};
 use super::presets::binding_map_for;
 use super::xmb::HatTracker;
-use crate::config::{GamepadAction, GamepadConfig, GamepadPreset, SpeedSocd};
+use crate::config::{GamepadConfig, PopupVerb, SpeedSocd};
 use evdev::{AbsoluteAxisCode, EventType, InputEvent, KeyCode};
 use std::collections::HashMap;
 use std::sync::Arc;
 
-pub(super) fn config_with(buttons: &[(&str, GamepadAction)]) -> GamepadConfig {
-    GamepadConfig {
-        enabled: true,
-        preset: GamepadPreset::None,
-        devices: Vec::new(),
-        buttons: buttons
-            .iter()
-            .map(|(name, action)| ((*name).to_string(), *action))
-            .collect(),
-        open_combo: Vec::new(),
-        ..GamepadConfig::default()
-    }
+pub(super) fn explicit_bindings() -> HashMap<u16, PopupVerb> {
+    HashMap::from([(0x130, PopupVerb::Confirm), (0x221, PopupVerb::Down)])
 }
 
-pub(super) fn explicit_bindings() -> HashMap<u16, GamepadAction> {
-    binding_map_for(&config_with(&[
-        ("BTN_SOUTH", GamepadAction::Confirm),
-        ("0x221", GamepadAction::Down),
-    ]))
-    .unwrap()
-}
-
-pub(super) fn default_popup_map() -> HashMap<u16, GamepadAction> {
+pub(super) fn default_popup_map() -> HashMap<u16, PopupVerb> {
     binding_map_for(&GamepadConfig::default()).unwrap()
 }
 

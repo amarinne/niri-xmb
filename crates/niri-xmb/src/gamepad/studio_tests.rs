@@ -204,7 +204,7 @@ fn mapper_focus_popup_bypass_and_disconnect_cancel_deferred_input() {
     mapper.feed(&key(KeyCode::BTN_SOUTH, 0), Duration::ZERO);
     assert_eq!(
         mapper.feed(&key(KeyCode::BTN_SOUTH, 1), Duration::ZERO).1,
-        vec![GamepadEvent::Xmb(crate::config::GamepadAction::Confirm)]
+        vec![GamepadEvent::Popup(crate::config::PopupVerb::Confirm)]
     );
     context.focus(context.focus.clone(), false);
     mapper.sync(context.clone());
