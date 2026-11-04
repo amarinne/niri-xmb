@@ -1116,6 +1116,442 @@ mod tests {
     // adds Discard at 3; changed keys also add Revert all in the mapping
     // header. A pending write adds Confirm and Cancel after the slot tabs.
 
+    // ---- Popup journeys (slice 3e) ----
+    //
+    // Example-config stop maps. Every tab starts with the urgent button
+    // (0) and the four tab stops (1-4: Panel, Behavior, Theme, Bars).
+    // Panel (51): outputs 5-7, surface 8-10, position 11-14, width 15-16,
+    // height 17-18, follow delay 19, fixed 20-23, canvas 24-27, labels
+    // 28, titles 29, placement rows 30-39 and 40-49 (delete, output,
+    // x 3, y 3, margin, unit), Add placement 50.
+    // Behavior (32): navigation 5-6, move popup 7, grab 8, drag 9, close
+    // 10-16, drop 17-20, peek 21-26, animation 27-31.
+    // Theme (58): theme combo 5, new theme 6, fill mode 7, background
+    // 8-9, background end 10-11, panel colors 12-17, panel numbers
+    // 18-23, item colors 24-33, item numbers 34-35, item sizes 36-37,
+    // outlines 38-39, text colors 40-43, text numbers 44-45, layout
+    // 46-50, urgent color 51-52, indicator 53-56, badge radius 57.
+    // Bars (7): enabled 5, Add bar 6; a bar inserts delete 6, output
+    // 7, edge 8, align 9, width 10, height 11, margin 12, offset 13,
+    // column join 14, 7 display toggles 15-21 and wheel repeat 22
+    // (17 stops); enabled stays 5, Add bar moves 6 -> 23.
+
+    use crate::PopupTab;
+
+    fn open_popup(tab: PopupTab) -> Harness<'static, StudioApp> {
+        let config = journey_config("popup");
+        let mut harness = require_harness([1440.0, 920.0], config);
+        let app = harness.state_mut();
+        app.section = Section::Popup;
+        app.popup_tab = tab;
+        harness.step();
+        harness.step();
+        harness
+    }
+
+    /// D7 Popup panel, keys only: urgent toggle, tab switching, segmented
+    /// pick, length retype + unit switch, placement text/segmented/add.
+    #[test]
+    fn popup_panel_keys_only() {
+        let mut harness = open_popup(PopupTab::PanelPlacements);
+        assert_eq!(harness.state().content_focus.len(), 51);
+
+        // Urgent simulation toggles twice from the preview card button.
+        engine_goto(&mut harness, FocusRegion::Content, 0, 60);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        assert_native_stop(&harness, 0);
+        harness.key_press(egui::Key::Space);
+        harness.step();
+        assert!(harness.state().preview.urgent);
+        harness.key_press(egui::Key::Space);
+        harness.step();
+        assert!(!harness.state().preview.urgent);
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+
+        // Tabs switch without a pointer: Behavior shows 32 stops.
+        engine_goto(&mut harness, FocusRegion::Content, 2, 60);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        harness.key_press(egui::Key::Space);
+        harness.step();
+        assert_eq!(harness.state().popup_tab, PopupTab::BehaviorPeekAnimation);
+        assert_eq!(harness.state().content_focus.len(), 32);
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+        engine_goto(&mut harness, FocusRegion::Content, 1, 60);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        harness.key_press(egui::Key::Space);
+        harness.step();
+        assert_eq!(harness.state().popup_tab, PopupTab::PanelPlacements);
+        assert_eq!(harness.state().content_focus.len(), 51);
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+
+        // Outputs: combined -> focused via its own segment stop.
+        engine_goto(&mut harness, FocusRegion::Content, 5, 60);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        assert_native_stop(&harness, 5);
+        harness.key_press(egui::Key::Space);
+        harness.step();
+        assert_eq!(
+            journey_value(&harness, "popup.outputs"),
+            serde_json::json!("focused")
+        );
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+
+        // Width retypes to 40%, then the unit switch flips it to pixels.
+        engine_goto(&mut harness, FocusRegion::Content, 15, 60);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        assert_native_stop(&harness, 15);
+        retype_numeric_stop(&mut harness, 15, "40");
+        assert_eq!(
+            journey_value(&harness, "popup.width"),
+            serde_json::json!("40%")
+        );
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+        engine_goto(&mut harness, FocusRegion::Content, 16, 60);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        harness.key_press(egui::Key::Space);
+        harness.step();
+        assert_ne!(
+            journey_value(&harness, "popup.width"),
+            serde_json::json!("40%"),
+            "the unit switch converts the length to pixels"
+        );
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+
+        // Labels toggle, placement output retype, placement X pick.
+        engine_goto(&mut harness, FocusRegion::Content, 28, 60);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        harness.key_press(egui::Key::Space);
+        harness.step();
+        assert_eq!(
+            journey_value(&harness, "popup.show_labels"),
+            serde_json::json!(true)
+        );
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+        engine_goto(&mut harness, FocusRegion::Content, 31, 60);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        assert_native_stop(&harness, 31);
+        for _ in 0.."HDMI-A-1".len() {
+            harness.key_press(egui::Key::Backspace);
+            harness.step();
+        }
+        type_text(&mut harness, "HDMI-A-9");
+        assert_eq!(
+            journey_value(&harness, "popup.placements.0.output"),
+            serde_json::json!("HDMI-A-9")
+        );
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+        engine_goto(&mut harness, FocusRegion::Content, 32, 60);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        harness.key_press(egui::Key::Space);
+        harness.step();
+        assert_eq!(
+            journey_value(&harness, "popup.placements.0.x"),
+            serde_json::json!("left")
+        );
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+
+        // Add placement grows the card by one 10-stop row; Delete
+        // removes exactly that row.
+        engine_goto(&mut harness, FocusRegion::Content, 50, 60);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        harness.key_press(egui::Key::Space);
+        harness.step();
+        harness.step();
+        assert_eq!(
+            harness.state().model["popup"]["placements"]
+                .as_array()
+                .map_or(0, Vec::len),
+            3
+        );
+        assert_eq!(harness.state().content_focus.len(), 61);
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+        engine_goto(&mut harness, FocusRegion::Content, 50, 60);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        harness.key_press(egui::Key::Space);
+        harness.step();
+        harness.step();
+        assert_eq!(
+            harness.state().model["popup"]["placements"]
+                .as_array()
+                .map_or(0, Vec::len),
+            2
+        );
+        assert_eq!(harness.state().content_focus.len(), 51);
+    }
+
+    /// D7 Popup behavior, keys only: navigation pick, grab/deadline
+    /// retypes, close toggle, peek and animation numbers.
+    #[test]
+    fn popup_behavior_keys_only() {
+        let mut harness = open_popup(PopupTab::BehaviorPeekAnimation);
+        assert_eq!(harness.state().content_focus.len(), 32);
+
+        engine_goto(&mut harness, FocusRegion::Content, 5, 60);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        harness.key_press(egui::Key::Space);
+        harness.step();
+        assert_eq!(
+            journey_value(&harness, "behavior.navigation"),
+            serde_json::json!("deferred")
+        );
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+
+        engine_goto(&mut harness, FocusRegion::Content, 8, 60);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        assert_native_stop(&harness, 8);
+        retype_numeric_stop(&mut harness, 8, "120");
+        assert_eq!(
+            journey_value(&harness, "behavior.popup_grab_region"),
+            serde_json::json!(120.0)
+        );
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+
+        engine_goto(&mut harness, FocusRegion::Content, 10, 60);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        harness.key_press(egui::Key::Space);
+        harness.step();
+        // The example leaves the default on; Space turns it off.
+        assert_eq!(
+            journey_value(&harness, "behavior.close_on_outside_click"),
+            serde_json::json!(false)
+        );
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+
+        engine_goto(&mut harness, FocusRegion::Content, 22, 60);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        assert_native_stop(&harness, 22);
+        retype_numeric_stop(&mut harness, 22, "2500");
+        assert_eq!(
+            journey_value(&harness, "peek.duration_ms"),
+            serde_json::json!(2500)
+        );
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+
+        engine_goto(&mut harness, FocusRegion::Content, 31, 60);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        assert_native_stop(&harness, 31);
+        retype_numeric_stop(&mut harness, 31, "0.75");
+        assert_eq!(
+            journey_value(&harness, "animation.open_scale"),
+            serde_json::json!(0.75)
+        );
+    }
+
+    /// D7 Popup theme, keys only: fill-mode cycle hides/shows rows, hex
+    /// retype, indicator pick, new-theme create + cycle back to none.
+    #[test]
+    fn popup_theme_keys_only() {
+        // Theme files persist beside the journey config; clear them so
+        // the candidate list is deterministic on every run.
+        let journey_dir =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/journey/themes");
+        std::fs::remove_dir_all(&journey_dir).ok();
+        let mut harness = open_popup(PopupTab::Theme);
+        assert_eq!(harness.state().content_focus.len(), 58);
+
+        // Fill mode radial -> flat hides the end color; -> linear shows
+        // the end color and the angle row.
+        engine_goto(&mut harness, FocusRegion::Content, 7, 80);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        assert_native_stop(&harness, 7);
+        harness.step();
+        harness.key_press(egui::Key::ArrowDown);
+        harness.step();
+        assert_eq!(
+            journey_value(&harness, "style.background_mode"),
+            serde_json::json!("flat")
+        );
+        harness.step();
+        assert_eq!(harness.state().content_focus.len(), 56);
+        harness.key_press(egui::Key::ArrowDown);
+        harness.step();
+        assert_eq!(
+            journey_value(&harness, "style.background_mode"),
+            serde_json::json!("linear")
+        );
+        harness.step();
+        assert_eq!(harness.state().content_focus.len(), 59);
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+
+        // Background hex retypes; the swatch stop next door stays put.
+        engine_goto(&mut harness, FocusRegion::Content, 8, 80);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        assert_native_stop(&harness, 8);
+        for _ in 0.."#f21b2530".len() {
+            harness.key_press(egui::Key::Backspace);
+            harness.step();
+        }
+        type_text(&mut harness, "#11223344");
+        assert_eq!(
+            journey_value(&harness, "style.background"),
+            serde_json::json!("#11223344")
+        );
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+
+        // Urgent indicator badge -> none drops the badge radius row.
+        // Linear mode showed the angle row at 24, so the indicator sits
+        // one stop later than the radial map.
+        engine_goto(&mut harness, FocusRegion::Content, 54, 80);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        harness.key_press(egui::Key::Space);
+        harness.step();
+        assert_eq!(
+            journey_value(&harness, "style.urgent_indicator"),
+            serde_json::json!("none")
+        );
+        harness.step();
+        assert_eq!(harness.state().content_focus.len(), 58);
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+
+        // + New theme writes a valid file beside the journey config and
+        // selects it; one Down cycles back to (none).
+        engine_goto(&mut harness, FocusRegion::Content, 6, 80);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        harness.key_press(egui::Key::Space);
+        harness.step();
+        harness.step();
+        let theme = journey_value(&harness, "theme");
+        assert!(
+            theme
+                .as_str()
+                .is_some_and(|path| path.ends_with("custom-1.toml")),
+            "creating a theme selects it, got {theme}"
+        );
+        assert!(
+            journey_dir.join("custom-1.toml").is_file(),
+            "theme file written beside the journey config"
+        );
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+        engine_goto(&mut harness, FocusRegion::Content, 5, 80);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        assert_native_stop(&harness, 5);
+        harness.step();
+        harness.key_press(egui::Key::ArrowDown);
+        harness.step();
+        assert_eq!(
+            journey_value(&harness, "theme"),
+            serde_json::Value::Null,
+            "Down wraps the single candidate back to (none)"
+        );
+    }
+
+    /// D7 Popup bars, keys only: enable, add, edge cycle, output retype,
+    /// delete. An empty example starts at 7 stops.
+    #[test]
+    fn popup_bars_keys_only() {
+        let mut harness = open_popup(PopupTab::Bars);
+        assert_eq!(harness.state().content_focus.len(), 7);
+
+        let enabled_before = journey_value(&harness, "bars_enabled");
+        engine_goto(&mut harness, FocusRegion::Content, 5, 40);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        harness.key_press(egui::Key::Space);
+        harness.step();
+        assert_eq!(
+            journey_value(&harness, "bars_enabled"),
+            serde_json::json!(!enabled_before.as_bool().unwrap_or(false))
+        );
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+
+        engine_goto(&mut harness, FocusRegion::Content, 6, 40);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        harness.key_press(egui::Key::Space);
+        harness.step();
+        harness.step();
+        assert_eq!(
+            harness.state().model["bars"].as_array().map_or(0, Vec::len),
+            1
+        );
+        assert_eq!(harness.state().content_focus.len(), 24);
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+
+        // Edge top -> bottom; the width/height limits swap with it.
+        engine_goto(&mut harness, FocusRegion::Content, 8, 40);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        assert_native_stop(&harness, 8);
+        harness.step();
+        harness.key_press(egui::Key::ArrowDown);
+        harness.step();
+        assert_eq!(
+            journey_value(&harness, "bars.0.edge"),
+            serde_json::json!("bottom")
+        );
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+
+        engine_goto(&mut harness, FocusRegion::Content, 7, 40);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        assert_native_stop(&harness, 7);
+        for _ in 0..30 {
+            harness.key_press(egui::Key::Backspace);
+            harness.step();
+        }
+        type_text(&mut harness, "HDMI-A-9");
+        assert_eq!(
+            journey_value(&harness, "bars.0.output"),
+            serde_json::json!("HDMI-A-9")
+        );
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+
+        engine_goto(&mut harness, FocusRegion::Content, 6, 40);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        harness.key_press(egui::Key::Space);
+        harness.step();
+        harness.step();
+        assert_eq!(
+            harness.state().model["bars"].as_array().map_or(0, Vec::len),
+            0
+        );
+        assert_eq!(harness.state().content_focus.len(), 7);
+    }
+
     /// D7 FlyDigi status, keys only: the engine reaches every status stop,
     /// Enter hands native focus to buttons and slot tabs, Esc resumes.
     #[test]

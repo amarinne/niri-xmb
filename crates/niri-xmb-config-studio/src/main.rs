@@ -244,7 +244,7 @@ struct StudioApp {
     live_thread: Option<JoinHandle<()>>,
     xbox_texture: Option<TextureHandle>,
     ds4_texture: Option<TextureHandle>,
-    preview: PreviewState,
+    pub(crate) preview: PreviewState,
     /// Text buffers keep typed precision and invalid input visible between
     /// frames while the JSON model stores validated numeric values.
     numeric_text: HashMap<String, String>,

@@ -172,6 +172,7 @@ impl StudioApp {
             for tab in PopupTab::ALL {
                 let selected = self.popup_tab == tab;
                 let response = ui.selectable_label(selected, tab.label());
+                self.content_focus.push((response.id, response.rect));
                 if response.clicked() {
                     self.popup_tab = tab;
                 }
@@ -373,7 +374,9 @@ impl StudioApp {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(title).size(11.5).strong());
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.small_button("Delete").clicked() {
+                    let delete = ui.small_button("Delete");
+                    self.content_focus.push((delete.id, delete.rect));
+                    if delete.clicked() {
                         remove = Some(index);
                     }
                 });
@@ -398,7 +401,9 @@ impl StudioApp {
         {
             items.remove(index);
         }
-        if tt(ui.button("Add placement"), "ui.action.add_placement").clicked() {
+        let add = tt(ui.button("Add placement"), "ui.action.add_placement");
+        self.content_focus.push((add.id, add.rect));
+        if add.clicked() {
             let seed = self.output_seed("popup.placements");
             if let Some(items) = self.model["popup"]["placements"].as_array_mut() {
                 items.push(validation::default_placement(seed));
