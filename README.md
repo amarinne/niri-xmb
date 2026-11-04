@@ -67,7 +67,7 @@ real loader, and saves atomically. Restart is explicit. Install the desktop
 entry with `scripts/install-config-studio.sh`; see
 [CONFIG_STUDIO.md](CONFIG_STUDIO.md).
 
-The daemon watches `/dev/input/by-id` and attaches/detaches controllers live;
+The daemon watches `/dev/input/event*` and attaches/detaches controllers live;
 no restart is needed after plugging one in. Reading the event device still
 requires permission. To avoid the broad `input` group, install the project's
 per-gamepad uaccess rule:
