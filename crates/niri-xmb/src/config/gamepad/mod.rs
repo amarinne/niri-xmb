@@ -23,7 +23,7 @@ mod tests;
 /// Optional built-in controller layout.
 ///
 /// `Auto` detects the layout per device from its name, USB identity, and
-/// capabilities. `None` keeps the explicit `buttons` map only.
+/// capabilities. `None` leaves evdev codes unchanged.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum GamepadPreset {
@@ -268,22 +268,20 @@ pub fn pedal_input(name: &str) -> Result<PedalInput> {
 /// Optional evdev gamepad button map.
 ///
 /// Gamepads are read outside the Wayland seat. The daemon only grabs the
-/// device while navi mode is active.
+/// device while navi mode or the manual popup is active.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct GamepadConfig {
     pub enabled: bool,
     pub hints: GamepadHints,
     pub rescue_combo: bool,
-    /// Built-in layout, automatic detection, or no preset. Explicit
-    /// `buttons` entries override preset entries by evdev code.
+    /// Built-in device normalization, automatic detection, or no mapping.
     pub preset: GamepadPreset,
     /// Absolute evdev event device paths. Empty means discover gamepad event
     /// nodes under `/dev/input/event*` by their input capabilities; a device's
     /// `/dev/input/by-id` link is used as its display path when one exists.
     pub devices: Vec<String>,
-    /// evdev button name such as `BTN_SOUTH`, or a 16-bit decimal/hex code,
-    /// mapped to one manual-popup action. These override preset entries.
+    /// Eight popup verbs, each with a keyboard key and gamepad button list.
     pub popup: BTreeMap<String, PopupBinding>,
     /// At least two unique evdev button names or 16-bit codes held together to
     /// open the manual popup. Empty disables the combo.
@@ -640,10 +638,6 @@ impl Default for GamepadConfig {
     }
 }
 
-/// Default Popup table. Each button has one action: D-pad navigation, both
-/// South and North confirm, East and Select close, and the bumpers step to the
-/// previous and next output. Start and Guide stay unbound because the open
-/// combo and the mode toggle use them.
 fn default_navi_layers() -> BTreeMap<String, GamepadLayerConfig> {
     let layer = |hold: &[&str], bindings: &[(&str, &str)]| GamepadLayerConfig {
         hold: hold.iter().map(|input| (*input).to_string()).collect(),

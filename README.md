@@ -21,23 +21,26 @@ hold the configured border region, then move the pointer after the normal
 `behavior.drag_threshold`. The offset lasts for the current session only;
 `peek.move_popup` is a separate opt-in for an armed peek overlay.
 
-Gamepad input is off by default. The `[gamepad]` table selects a built-in
-`xbox`, `ds4`, or `flydigi` preset (or `auto` detection) and maps evdev button names or
-16-bit codes to manual-popup actions. Explicit bindings override the preset.
-Flydigi VADER4 devices in Xbox/xpad mode auto-detect as `xbox`; choose `flydigi`
-explicitly when you want native paddle bindings. Other xpad-compatible pads also use `xbox`, and
-D-pad hat axes work even when the kernel sends no `BTN_DPAD_*` events. Xbox/xpad face-button
-aliases are normalized so physical X/Y positions remain correct; DualShock devices keep their
-native evdev ordering.
+Gamepad input is enabled by default. The `[gamepad]` table selects a built-in
+`xbox`, `ds4`, or `flydigi` mapping preset (or `auto` detection). Flydigi
+VADER4 devices in Xbox/xpad mode resolve to `xbox`; Sony controllers resolve
+to `ds4`. The preset controls device normalization, independently of popup inputs.
 
-The controller starts in **game** mode: niri-xmb does not grab it, so games get
-normal input. `gamepad.mode.toggle` (default `BTN_MODE` + `BTN_START`) switches
-to **navi** mode, where niri-xmb grabs the controller and drives the desktop:
-left stick pointer, right stick scroll, face-button clicks, and hold layers for
-workspaces, window moves, and monitors. Toggle back to release the grab. The
-mode, configured preset, open-combo availability, and active reader count are
-exposed in `niri-xmb status`; the manual XMB keeps the existing
-`[gamepad.buttons]` context while it is open.
+Controllers start in **game** mode. Outside the popup, games receive normal
+input without a grab. The mode toggle (`BTN_MODE` + `BTN_START` by default)
+switches to **navi** mode, which grabs the controller for desktop navigation.
+The manual popup accepts pad input and grabs the controller in either mode.
+Closing it restores the current mode's grab policy without changing the mode.
+Sticks continue moving the pointer while the popup is open.
+
+`[gamepad.popup]` defines eight verbs: `up`, `down`, `left`, `right`, `confirm`,
+`next`, `previous`, and `close`. Each row configures both inputs, for example
+`previous = { key = "ISO_Left_Tab", buttons = ["BTN_TL"] }`. Keyboard keys use
+XKB names; `ISO_Left_Tab` is Shift+Tab. Button lists accept evdev names or
+16-bit codes. Confirm and Close can use `auto`, resolved from the existing
+controller identity and `gamepad.hints`. The [example config](config/niri-xmb.toml.example)
+contains the complete default table. Edit both inputs in the studio's Buttons
+page, **Popup open** situation. Invalid fields block Save.
 
 In navi mode, analog triggers also shape pointer and scroll speed around the
 configured baseline: LT is a precision/deceleration control and RT is a boost.
@@ -54,8 +57,9 @@ controller to open the manual popup from hidden or peek in navi mode; it is
 disabled by default, does nothing when the manual popup is already open, and
 suppresses repeats until a combo button is released.
 
-The Flydigi preset maps the standard controls and any native M1-M4 paddle
-events exposed as `BTN_TRIGGER_HAPPY1` through `BTN_TRIGGER_HAPPY4`. Gyro and
+Flydigi paddle events exposed as `BTN_TRIGGER_HAPPY1` through
+`BTN_TRIGGER_HAPPY4` can be assigned explicitly in popup or desktop bindings.
+Presets do not add popup bindings. Gyro and
 vendor-HID mode still require a separate virtual-gamepad path. Each unique
 controller identity is recorded in `$XDG_STATE_HOME/niri-xmb/controllers.json`
 (or `~/.local/state/niri-xmb/controllers.json`) with first/last seen times and

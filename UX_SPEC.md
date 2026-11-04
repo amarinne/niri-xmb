@@ -112,11 +112,12 @@ External Niri keybinds must not change manual mode into hidden or peek mode.
 
 Optional evdev gamepads start in **game** mode. The daemon reads configured
 device paths; an empty list discovers gamepad event nodes under `/dev/input` by
-their input capabilities. It does not grab the device in game mode, so games
-receive normal input. The mode toggle
+their input capabilities. Outside the manual popup, game mode leaves the pad
+ungrabbed so games receive normal input. The mode toggle
 (`gamepad.mode.toggle`, default `BTN_MODE`+`BTN_START`) switches to **navi**
 mode, which grabs the device and activates desktop navigation. The completing
-toggle press is consumed; a device that disconnects resets the mode to game.
+toggle press is consumed. With `reset_on_disconnect`, the requested mode resets
+to game only after no readers or candidate devices remain.
 
 Navi mode maps stick motion, clicks, and scroll through the Wayland virtual
 pointer. The default base bindings are left stick pointer, right stick scroll,
@@ -202,25 +203,31 @@ meaning. Popup actions, the open combo, and the Game/Desktop toggle keep their
 existing precedence. `xhb.enabled = false` disables set selection without
 removing the stored tables or changing legacy Holds.
 
-The Popup table (`gamepad.buttons`) applies only while the popup is open. Each
-button has one action, so no action appears twice in the default map.
+The popup has eight verbs under `gamepad.popup`: `up`, `down`, `left`,
+`right`, `confirm`, `next`, `previous`, and `close`. Each row has a keyboard
+`key` and a nonempty `buttons` list. Keys are XKB keysym names; defaults are
+Up, Down, Left, Right, Return, Tab, ISO_Left_Tab (Shift+Tab), and Escape.
+Unknown verbs, keys, buttons, missing verbs, and duplicate inputs are invalid.
+Keyboard repeat comes from Wayland. The pad keeps its existing D-pad repeat
+policy: repeated press reports redispatch, repeated held hat values do not.
 
-| Button | Default Popup action |
-| --- | --- |
-| D-pad | Up, down, left, right navigation |
-| South / Cross | Confirm |
-| North / Triangle | Confirm |
-| East / Circle | Close |
-| Select / Share | Close |
-| LB / L1 | Previous output (`back`) |
-| RB / R1 | Next output (`tab`) |
+Default pad inputs are the D-pad, North as a second Confirm input, Select as
+a second Close input, LB for Previous, and RB for Next. Confirm and Close also
+accept `auto`: Xbox-style Confirm is South and Close is East; PlayStation-style
+Confirm is East and Close is South. Existing controller identity resolution
+and `gamepad.hints` select this family independently of the mapping preset.
+Explicit evdev names or numeric codes replace automatic face buttons.
 
-Start and Guide stay unbound in the Popup table because the default mode
-toggle uses them. The table has no `open` action: opening belongs to the
-desktop `xmb.open` binding. An optional `gamepad.open_combo` can still open the
-popup from two buttons; it is empty by default.
+Popup input works in game and navi modes. Opening the popup grabs the pad;
+closing it restores the mode's grab policy. The requested and effective mode
+stay unchanged. Mode toggle and the ten-second rescue hold remain active.
+The popup owns buttons even while the studio is focused. Studio bindings have
+priority over sets, Holds, and Base only outside the popup.
 
-The studio's **Reset all** action replaces the XMB, Navi, layer, and
+Start and Guide have no default popup verb. `xmb.open` belongs to the desktop;
+`gamepad.open_combo` opens from navi mode and is empty by default.
+
+The studio's **Reset all** action replaces the popup verb, Navi, layer, and
 press-together maps with these defaults in one undoable edit.
 
 The studio's **Buttons** page is specified in
@@ -257,17 +264,19 @@ removes the direction and the next tick contributes zero. A remainder of 0.01
 or more emits one pending partial step, then clears. A D-pad source uses only
 the bound directions; missing directions stay inert.
 
-While the manual XMB is open, only the `gamepad.buttons` Popup table acts. Navi
-pointer motion remains available, but pointer clicks and Niri actions are
-suppressed. New desktop key presses from the pad are dropped, and keys still
+While the manual XMB is open, `gamepad.popup` owns button input in every
+mode. Stick state continues to feed pointer ticks, including in game mode.
+Virtual pointer motion returns through the Wayland seat and updates the
+popup's ordinary hover and drag handling. Desktop pointer clicks, scroll,
+and Niri actions are suppressed. New desktop key presses from the pad are dropped, and keys still
 held when the popup opens are released first, so nothing sticks in the focused
-app. When the XMB closes, navi base/layers resume.
+app. When the XMB closes, the current mode resumes its normal input path.
 `gamepad.open_combo` is active only in navi mode. Presses trigger one action;
 releases and repeats are ignored, except that a hold or combo member runs its
 own desktop action on release when its hold or combo was not used. A quick tap
 of LB/RB/Select/Start therefore still sends Back/Forward/Escape/Super on
 release, while LB + D-pad sends only the layer action. Gamepad input is
-enabled by default. Desktop startup stays in game mode without a grab.
+enabled by default. Desktop startup stays in game mode without a grab while the popup is hidden.
 Explicit `enabled = false`, startup mode, and grab settings are preserved.
 
 The focused `niri-xmb-config-studio` window forces navi mode. Its
@@ -296,12 +305,10 @@ The current xpad interface exposes standard Xbox controls only. Full Vader 4
 paddles and gyro are a follow-up DInput/vendor-HID source; they are not inferred
 from the standard axes.
 
-`gamepad.preset` selects `none`, `auto`, `xbox`, `ds4`, or `flydigi`. At
-runtime only `gamepad.buttons` is used: on load, migration writes the preset
-table into that map for entries the config does not already set. `preset` still
-selects identity detection and the Xbox North/West swap; the studio drawing
-follows `gamepad.hints` (Auto resolves from the connected pad) and is
-independent of the preset.
+`gamepad.preset` selects `none`, `auto`, `xbox`, `ds4`, or `flydigi` for device
+mapping and the Xbox North/West swap. It does not add or change popup bindings.
+The studio drawing follows `gamepad.hints` (Auto resolves from the connected
+pad) independently of the preset.
 `auto` maps Flydigi VADER4 devices in Xbox/xpad mode to `xbox`, other
 xpad-compatible pads with face buttons to `xbox`, and Sony/DualShock/DualSense
 devices to `ds4`; it falls back to explicit bindings for devices without a
