@@ -2103,7 +2103,7 @@ fn esc_backs_out_one_level_at_a_time() {
 }
 
 #[test]
-fn typing_owns_arrows_until_tab_enters_keyboard_mode() {
+fn typing_owns_arrows() {
     let Some(mut harness) = studio_harness([1440.0, 1020.0], EXAMPLE_CONFIG) else {
         return;
     };
@@ -2129,12 +2129,89 @@ fn typing_owns_arrows_until_tab_enters_keyboard_mode() {
         !harness.state().focus.is_active(),
         "arrows never yank focus out of a text field"
     );
+}
+
+#[test]
+fn arrows_walk_callouts_and_enter_toggles_the_dock() {
+    let Some(mut harness) = studio_harness([1440.0, 1020.0], EXAMPLE_CONFIG) else {
+        return;
+    };
+    open_bindings(&mut harness);
+    for _ in 0..4 {
+        harness.key_press(egui::Key::Tab);
+        harness.step();
+    }
+    assert_eq!(
+        harness.state().focus.current(),
+        Some(FocusPosition(FocusRegion::Callouts, 0))
+    );
+    let order: Vec<String> = harness
+        .state()
+        .buttons
+        .callout_rects
+        .iter()
+        .map(|(code, _)| code.clone())
+        .collect();
+    assert!(order.len() > 2, "the Buttons page lists callouts");
+    harness.key_press(egui::Key::ArrowDown);
+    harness.step();
+    assert_eq!(
+        harness.state().focus.current(),
+        Some(FocusPosition(FocusRegion::Callouts, 1))
+    );
+    harness.key_press(egui::Key::Enter);
+    harness.step();
+    assert_eq!(
+        harness.state().buttons.dock_target(),
+        Some(&DockTarget::Button {
+            code: order[1].clone(),
+            situation: Situation::Desktop,
+        }),
+        "Enter opens the dock for the focused callout, like a click"
+    );
+    harness.key_press(egui::Key::Enter);
+    harness.step();
+    assert!(
+        harness.state().buttons.dock_target().is_none(),
+        "Enter again closes it, like a second click"
+    );
+}
+
+#[test]
+fn native_tab_chains_while_typing_and_esc_returns_to_void() {
+    let Some(mut harness) = studio_harness([1440.0, 1020.0], EXAMPLE_CONFIG) else {
+        return;
+    };
+    open_bindings(&mut harness);
+    harness.state_mut().buttons.dock = Some(DockTarget::Button {
+        code: "BTN_SOUTH".to_string(),
+        situation: Situation::Desktop,
+    });
+    harness.step();
+    let search = harness
+        .state()
+        .buttons
+        .search_rect
+        .expect("dock search box records its rect");
+    click(&mut harness, search.center());
+    // Tab while a field holds focus stays native: the engine never activates.
     harness.key_press(egui::Key::Tab);
     harness.step();
-    harness.step();
-    assert!(harness.state().focus.is_active());
+    assert!(!harness.state().focus.is_active());
     assert!(
-        !harness.state().native_focused,
-        "Tab surrenders the text field to keyboard mode"
+        harness.state().native_focused,
+        "native focus moved to the next widget"
+    );
+    // Esc clears native focus without touching the engine; the next Tab from
+    // the void enters keyboard mode.
+    harness.key_press(egui::Key::Escape);
+    harness.step();
+    assert!(!harness.state().native_focused);
+    assert!(!harness.state().focus.is_active());
+    harness.key_press(egui::Key::Tab);
+    harness.step();
+    assert_eq!(
+        harness.state().focus.current(),
+        Some(FocusPosition(FocusRegion::NavRail, 0))
     );
 }
