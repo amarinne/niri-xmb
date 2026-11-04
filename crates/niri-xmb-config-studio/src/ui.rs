@@ -1,5 +1,6 @@
 //! Command bar, navigation, actions, and section layout.
 
+use crate::live::StudioInputState;
 use crate::*;
 use eframe::egui;
 use egui::{Align, Align2, Color32, Layout, ScrollArea, Sense, Stroke, Ui, Vec2};
@@ -510,6 +511,50 @@ impl StudioApp {
         ui.add_space(8.0);
     }
 
+    /// D9 banner: names why pad input cannot reach the studio. Skips the
+    /// dead-daemon note while the studio itself is restarting the daemon.
+    fn input_banner(&mut self, ui: &mut Ui) {
+        let state = self
+            .live
+            .lock()
+            .map(|live| live.studio_input_state())
+            .unwrap_or(StudioInputState::Ok);
+        if state == StudioInputState::Ok {
+            return;
+        }
+        if state == StudioInputState::DaemonDown && (self.save_in_flight || self.restart_in_flight)
+        {
+            return;
+        }
+        let body = match state {
+            StudioInputState::Ok => return,
+            StudioInputState::DaemonDown => {
+                "Daemon not running. Controller input is unavailable until it starts."
+            }
+            StudioInputState::GamepadOff => {
+                "Gamepad input is off in the daemon. Turn on Enabled on the Device tab, then save."
+            }
+            StudioInputState::NoReader => {
+                "A controller is connected, but the daemon opened no reader for it."
+            }
+        };
+        egui::Frame::new()
+            .fill(Color32::from_rgb(44, 36, 22))
+            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(94, 74, 40)))
+            .corner_radius(8.0)
+            .inner_margin(egui::Margin::same(10))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new("No controller input").strong().color(WARN));
+                ui.label(
+                    RichText::new(body)
+                        .size(11.5)
+                        .color(Color32::from_rgb(240, 214, 170)),
+                );
+            });
+        ui.add_space(8.0);
+    }
+
     pub(crate) fn content(&mut self, ctx: &egui::Context) {
         egui::CentralPanel::default()
             .frame(
@@ -519,6 +564,7 @@ impl StudioApp {
             )
             .show(ctx, |ui| {
                 self.error_banner(ui);
+                self.input_banner(ui);
                 ScrollArea::vertical()
                     .id_salt("section-scroll")
                     .scroll_source(egui::containers::scroll_area::ScrollSource {

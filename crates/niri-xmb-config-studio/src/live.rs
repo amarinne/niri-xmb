@@ -38,12 +38,45 @@ pub(super) struct LiveState {
     pub(super) reconnects: u64,
 }
 
+/// Why pad input cannot reach the studio, for the D9 banner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum StudioInputState {
+    Ok,
+    DaemonDown,
+    GamepadOff,
+    NoReader,
+}
+
 impl LiveState {
     /// Whether a daemon answers the control socket. Unknown — before the
     /// first connect attempt — counts as running, so the first frames offer
     /// "Restart daemon" instead of flashing "Start daemon" at cold start.
     pub(super) fn daemon_running(&self) -> bool {
         self.stream_alive || (self.reconnects == 0 && self.error.is_empty())
+    }
+
+    /// Whether pad input can arrive, and the first reason it cannot. A dead
+    /// stream makes status stale, so it only names the dead daemon after
+    /// ~1.5 s of failed reconnects (3 × 500 ms).
+    pub(super) fn studio_input_state(&self) -> StudioInputState {
+        if !self.stream_alive {
+            return if self.reconnects >= 3 {
+                StudioInputState::DaemonDown
+            } else {
+                StudioInputState::Ok
+            };
+        }
+        let gamepad = &self.status["gamepad"];
+        if gamepad["enabled"] == false {
+            return StudioInputState::GamepadOff;
+        }
+        let connected = gamepad["connected"].as_array().map_or(0, Vec::len);
+        let readers = gamepad["readers"].as_array().map_or(0, Vec::len);
+        if connected > 0 && readers == 0 {
+            StudioInputState::NoReader
+        } else {
+            StudioInputState::Ok
+        }
     }
 }
 
@@ -627,5 +660,77 @@ mod tests {
             ..Default::default()
         };
         assert!(!errored.daemon_running());
+    }
+
+    #[test]
+    fn input_state_names_why_pad_input_cannot_arrive() {
+        // Cold start, before the first frame: no banner flash.
+        assert_eq!(
+            LiveState::default().studio_input_state(),
+            StudioInputState::Ok
+        );
+        // Live daemon, healthy reader: nothing to report.
+        let healthy = LiveState {
+            stream_alive: true,
+            status: serde_json::json!({"gamepad": {
+                "enabled": true,
+                "connected": [{"path": "a"}],
+                "readers": [{"path": "a"}],
+            }}),
+            ..Default::default()
+        };
+        assert_eq!(healthy.studio_input_state(), StudioInputState::Ok);
+        // Gamepad switched off in the daemon: on, even with a stale pad list.
+        let off = LiveState {
+            stream_alive: true,
+            status: serde_json::json!({"gamepad": {
+                "enabled": false,
+                "connected": [{"path": "a"}],
+                "readers": [],
+            }}),
+            ..Default::default()
+        };
+        assert_eq!(off.studio_input_state(), StudioInputState::GamepadOff);
+        // Pad connected, daemon reports no reader for it.
+        let orphan = LiveState {
+            stream_alive: true,
+            status: serde_json::json!({"gamepad": {
+                "enabled": true,
+                "connected": [{"path": "a"}],
+                "readers": [],
+            }}),
+            ..Default::default()
+        };
+        assert_eq!(orphan.studio_input_state(), StudioInputState::NoReader);
+        // No pad at all: nothing missing, no banner.
+        let idle = LiveState {
+            stream_alive: true,
+            status: serde_json::json!({"gamepad": {
+                "enabled": true,
+                "connected": [],
+                "readers": [],
+            }}),
+            ..Default::default()
+        };
+        assert_eq!(idle.studio_input_state(), StudioInputState::Ok);
+        // Dead stream: status is stale and ignored until ~1.5 s of
+        // failed reconnects names the dead daemon.
+        let stale = serde_json::json!({"gamepad": {
+            "enabled": true,
+            "connected": [{"path": "a"}],
+            "readers": [],
+        }});
+        let dying = LiveState {
+            reconnects: 2,
+            status: stale.clone(),
+            ..Default::default()
+        };
+        assert_eq!(dying.studio_input_state(), StudioInputState::Ok);
+        let dead = LiveState {
+            reconnects: 3,
+            status: stale,
+            ..Default::default()
+        };
+        assert_eq!(dead.studio_input_state(), StudioInputState::DaemonDown);
     }
 }
