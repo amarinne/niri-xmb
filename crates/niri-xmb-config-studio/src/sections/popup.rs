@@ -412,7 +412,7 @@ impl StudioApp {
     }
 
     fn placement_position(&mut self, ui: &mut Ui, base: &str) {
-        self.text_field(ui, &format!("{base}.output"), "Output");
+        self.output_field(ui, &format!("{base}.output"), "Output");
         self.segmented_field(ui, &format!("{base}.x"), "X", &["left", "center", "right"]);
         self.segmented_field(ui, &format!("{base}.y"), "Y", &["top", "center", "bottom"]);
     }

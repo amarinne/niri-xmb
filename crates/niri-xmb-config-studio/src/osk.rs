@@ -17,6 +17,10 @@ pub(crate) enum OskTarget {
     Model(String),
     /// The config path box in the command bar.
     ConfigPath,
+    /// The Keyboard page filter box.
+    KeymapSearch,
+    /// The Buttons dock search box.
+    DockSearch,
 }
 
 /// One key of the grid.
@@ -108,6 +112,8 @@ impl StudioApp {
                 .unwrap_or("")
                 .to_string(),
             OskTarget::ConfigPath => self.config_path.clone(),
+            OskTarget::KeymapSearch => self.keymap_search.clone(),
+            OskTarget::DockSearch => self.buttons.search.clone(),
         }
     }
 
@@ -115,6 +121,8 @@ impl StudioApp {
         match target {
             OskTarget::Model(path) => self.set_text_path(path, value),
             OskTarget::ConfigPath => self.config_path = value,
+            OskTarget::KeymapSearch => self.keymap_search = value,
+            OskTarget::DockSearch => self.buttons.search = value,
         }
     }
 

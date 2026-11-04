@@ -86,7 +86,7 @@ impl StudioApp {
     }
 
     fn bar_identity(&mut self, ui: &mut Ui, base: &str, max_width: u64, max_height: u64) {
-        self.text_field(ui, &format!("{base}.output"), "Output");
+        self.output_field(ui, &format!("{base}.output"), "Output");
         self.combo_field(
             ui,
             &format!("{base}.edge"),
