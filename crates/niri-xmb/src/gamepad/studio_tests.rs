@@ -442,3 +442,40 @@ fn context_change_releases_old_pad_before_another_pad_can_repress_the_same_key()
     assert!(ledger.accept(event("a", 0, false), 1).is_none());
     assert!(ledger.accept(event("b", 1, false), 1).is_some());
 }
+
+#[test]
+fn focus_moving_between_ordinary_windows_keeps_a_held_stick_moving() {
+    use super::context::PadContext;
+    use crate::config::{GamepadConfig, GamepadMode};
+    use evdev::AbsoluteAxisCode;
+    use std::time::Duration;
+    let config = GamepadConfig::default();
+    let mut context = PadContext::new(GamepadMode::Navi);
+    let mut mapper = mapper(&config, context.clone());
+    mapper.feed(&abs(AbsoluteAxisCode::ABS_X, 32767), Duration::ZERO);
+    // Focus-follows-mouse: the pointer crosses into another window.
+    context.focus(Some((1, "kitty".into())), false);
+    mapper.sync(context.clone());
+    // The held stick is neither blocked nor forgotten.
+    mapper.feed(&abs(AbsoluteAxisCode::ABS_X, 32767), Duration::ZERO);
+    std::thread::sleep(Duration::from_millis(30));
+    let events = mapper.tick();
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, GamepadEvent::PointerMotion { dx, .. } if *dx > 0.0)),
+        "the stick keeps moving the pointer after a focus change: {events:?}"
+    );
+    // Entering the studio is a real context switch and still blocks it.
+    context.focus(Some((2, "niri-xmb-config-studio".into())), false);
+    mapper.sync(context);
+    mapper.feed(&abs(AbsoluteAxisCode::ABS_X, 32767), Duration::ZERO);
+    std::thread::sleep(Duration::from_millis(30));
+    assert!(
+        !mapper
+            .tick()
+            .iter()
+            .any(|event| matches!(event, GamepadEvent::PointerMotion { .. })),
+        "a held stick waits for neutral after a real context switch"
+    );
+}

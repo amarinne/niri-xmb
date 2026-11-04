@@ -28,6 +28,10 @@ impl XhbState {
         }
     }
 
+    pub(super) fn clear_latch(&mut self) {
+        self.latch = None;
+    }
+
     pub(super) fn press(&mut self, code: u16, now: Duration, window: Duration) {
         let side = MODIFIERS.iter().position(|modifier| *modifier == code);
         for index in 0..2 {
