@@ -23,6 +23,7 @@
 //! `SHOT_INPUT_STATE` (down | off | noreader: force one D9 banner state),
 //! `SHOT_SHOW_ALL_SETS` (show every shoulder-set tab), `SHOT_LINES` (draw
 //! the link lines),
+//! `SHOT_FOCUS` (situation-tab index to keyboard-focus with Tab+arrows),
 //! `SHOT_DOCK` (button code to open in the dock), `SHOT_COMBO` (open | toggle),
 //! `SHOT_DOCK_DESKTOP` (scroll an open dock to Desktop / Niri),
 //! `SHOT_XHB_SETTINGS` (expand shoulder settings), `SHOT_XHB_MS` (window text),
@@ -395,6 +396,18 @@ fn render_studio_png() {
             .state_mut()
             .collapsed
             .insert("xhb-settings".into(), false);
+        harness.step();
+    }
+    // Drive keyboard mode through the public key path, then settle so the
+    // ring paints before the capture.
+    if let Ok(focus) = std::env::var("SHOT_FOCUS") {
+        let index: usize = focus.parse().expect("SHOT_FOCUS");
+        harness.key_press(egui::Key::Tab);
+        harness.step();
+        for _ in 0..index {
+            harness.key_press(egui::Key::ArrowRight);
+            harness.step();
+        }
         harness.step();
     }
     // The production preview renders off-thread; give the headless capture
