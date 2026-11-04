@@ -658,6 +658,10 @@
       "description": "No shoulder-set default exists; removing the binding falls back to a legacy Hold, then Base.",
       "label": "Default: Hold / Base"
     },
+    "ui.buttons.default_studio_fallback": {
+      "description": "No built-in studio key exists for this button; removing the binding falls back to Base.",
+      "label": "Default: Base"
+    },
     "ui.buttons.falls_back_to": {
       "description": "Shows the resolved action when this Hold or shoulder set has no binding.",
       "label": "Falls back to: {action} ({source})"
@@ -679,12 +683,16 @@
       "label": "Use Base"
     },
     "ui.buttons.layout": {
-      "description": "Face labels and controller drawing used by the page. It does not change stored bindings.",
+      "description": "Button glyph family used by the page: auto follows the connected pad, or pin a family. Stored in gamepad.hints.",
       "label": "Layout"
     },
     "ui.buttons.reset_all": {
       "description": "Replace all bindings, Holds, press-together combos, and shoulder-set bindings with the daemon defaults. Keep shoulder-set enable, timing, and overlay settings.",
       "label": "Reset all"
+    },
+    "ui.buttons.reset_studio": {
+      "description": "Remove the studio table so every button uses the built-in studio keys.",
+      "label": "Reset to defaults"
     },
     "ui.buttons.search": {
       "description": "Filter the action list by name.",
@@ -713,6 +721,10 @@
     "ui.buttons.stick_scroll_inactive": {
       "description": "Scroll does not act while the popup is open.",
       "label": "Scroll inactive"
+    },
+    "ui.buttons.studio_fallback": {
+      "description": "Remove this studio binding so the Base action acts again.",
+      "label": "Use Base"
     },
     "ui.card.animation": {
       "description": "Popup animation durations and opening scale.",
