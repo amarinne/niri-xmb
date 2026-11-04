@@ -270,7 +270,7 @@ fn run_daemon(config_path: PathBuf) -> Result<()> {
 
     let mut state = DaemonState::new(wait_for_snapshot(&snapshot_rx).unwrap_or_default());
     if let Some(service) = &gamepad {
-        state.sync_gamepad_context(service);
+        state.sync_gamepad_context(service, &surfaces);
     }
     publish_snapshot(&state.snapshot, &subscriptions, mirror.as_ref());
 
@@ -304,7 +304,7 @@ fn run_daemon(config_path: PathBuf) -> Result<()> {
                 mirror.as_ref(),
             )?;
             if let Some(service) = &gamepad {
-                state.sync_gamepad_context(service);
+                state.sync_gamepad_context(service, &surfaces);
             }
         }
 
@@ -344,7 +344,7 @@ fn run_daemon(config_path: PathBuf) -> Result<()> {
         }
 
         if let Some(gamepad) = &gamepad {
-            state.sync_gamepad_context(gamepad);
+            state.sync_gamepad_context(gamepad, &surfaces);
             state.gamepad_mode = gamepad.mode();
             while let Some(event) = gamepad.try_recv() {
                 state.handle_gamepad_event(
@@ -355,7 +355,7 @@ fn run_daemon(config_path: PathBuf) -> Result<()> {
                     &niri_command_tx,
                     &mut keyboard_emitter,
                 )?;
-                state.sync_gamepad_context(gamepad);
+                state.sync_gamepad_context(gamepad, &surfaces);
             }
         }
 
@@ -733,13 +733,16 @@ impl DaemonState {
         Ok(())
     }
 
-    fn sync_gamepad_context(&self, service: &gamepad::GamepadService) {
+    fn sync_gamepad_context(&self, service: &gamepad::GamepadService, surfaces: &SurfaceManager) {
         let focus = self.snapshot.focused_window.and_then(|id| {
             self.snapshot
                 .window(id)
                 .map(|window| (id, window.app_id.clone()))
         });
-        service.set_context(focus, self.panel.mode() == PopupMode::Manual);
+        service.set_context(
+            focus,
+            input::gamepad_popup_owns_input(self.panel.mode(), surfaces.popup_has_keyboard_focus()),
+        );
     }
 
     fn handle_default_controls(

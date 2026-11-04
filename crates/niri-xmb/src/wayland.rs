@@ -577,6 +577,16 @@ impl SurfaceManager {
             .collect()
     }
 
+    /// A manual popup may be visible while another client owns the keyboard.
+    pub fn popup_has_keyboard_focus(&self) -> bool {
+        self.state.surfaces.iter().any(|surface| {
+            self.state.keyboard_surface == Some(surface.id)
+                && surface.kind == SurfaceKind::Popup
+                && surface.visible
+                && surface.input.keyboard
+        })
+    }
+
     pub fn needs_redraw(&self) -> bool {
         self.state
             .surfaces
