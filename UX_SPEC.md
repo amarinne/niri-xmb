@@ -176,7 +176,7 @@ The studio lists all modsets with Add, Delete, name, activator, and binding
 editors. New entries start valid. Daemon validation appears beside each input
 and blocks Save. The selected modset uses the existing D-pad and face-button
 cross grid. Extra buttons remain below it. Dim labels show Base fallback.
-Base and In the studio retain the controller drawing. Popup open edits verbs.
+Base and In the studio retain the controller drawing. Popup → Inputs edits verbs.
 
 The passive learning overlay uses the same cross grid and shows the current
 modset's effective bindings. Composed labels join the names of single-input
@@ -194,21 +194,26 @@ verbs, the open combo, and the Game/Desktop toggle retain their precedence.
 
 The popup has eight verbs under `gamepad.popup`: `up`, `down`, `left`,
 `right`, `confirm`, `next`, `previous`, and `close`. Each row has a keyboard
-`key` and a nonempty `buttons` list. Keys are XKB keysym names; defaults are
-Up, Down, Left, Right, Return, Tab, ISO_Left_Tab (Shift+Tab), and Escape.
-Unknown verbs, keys, buttons, missing verbs, and duplicate inputs are invalid.
+`keys` list with one to eight entries and a nonempty `buttons` list.
+Keys are XKB keysym names. Defaults are Up, Down, Left, Right, Return, Tab, ISO_Left_Tab (Shift+Tab), and Escape.
+ASCII letters ignore case: `w` and `W` resolve to the same verb, including
+Shift+w and Caps Lock+w. Tab and ISO_Left_Tab remain distinct. Unknown verbs,
+keys, buttons, missing verbs, and duplicate inputs are invalid. Duplicate key
+errors name both verbs, including aliases and letter-case variants.
+The Popup section's Inputs tab edits both lists as comma-separated text.
+Validation names each invalid entry beside its field and blocks Save.
 Keyboard repeat comes from Wayland. The pad keeps its existing D-pad repeat
 policy: repeated press reports redispatch, repeated held hat values do not.
 
 Default pad inputs are the D-pad, North as a second Confirm input, Select as
 a second Close input, LB for Previous, and RB for Next. Confirm and Close also
-accept `auto`: Xbox-style Confirm is South and Close is East; PlayStation-style
-Confirm is East and Close is South. Existing controller identity resolution
-and `gamepad.hints` select this family independently of the mapping preset.
-Explicit evdev names or numeric codes replace automatic face buttons.
-PlayStation Close changes from the old popup table's East to South, retaining
-Select as an alias. This follows the circle-confirm and cross-cancel convention
-and prevents East from serving both Confirm and Close.
+accept `auto`, which follows `gamepad.popup_confirm_button`: `"cross"` (default)
+or `"circle"`. Cross is South (Xbox A); Circle is East (Xbox B). Every layout
+uses the same rule. Close uses the other face button, plus Select by default.
+Controller identity and `gamepad.hints` do not change these assignments. Explicit per-verb button lists
+or numeric codes override the setting and remain as written. Popup → Inputs
+provides a keys-only Confirm button control, with inline validation, Changes,
+undo, default revert, and Reset all support.
 
 Popup input works in game and navi modes. Opening the popup grabs the pad;
 closing it restores the mode's grab policy. The requested and effective mode
