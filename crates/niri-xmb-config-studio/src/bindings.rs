@@ -3,7 +3,7 @@
 //! opens the dock, where the valid actions for that situation are listed.
 
 use crate::controller::{HINT_OPTIONS, Template, requested_hints};
-use crate::focus::{FocusRegion, paint_focus_ring};
+use crate::focus::{FocusPosition, FocusRegion, paint_focus_ring};
 use crate::live::GamepadLiveView;
 use crate::model::{
     defaults, get_path, remove_map_key, set_json_path, set_map_value, template_model,
@@ -339,6 +339,12 @@ pub(crate) struct PageState {
     /// Callout code clicked this frame, resolved to a focus index once the
     /// order above is complete.
     callout_clicked: Option<String>,
+    /// Dock items in draw order with their rects, rebuilt every focus pass;
+    /// Enter assigns by index without needing the draw context.
+    dock_items: Vec<(String, Rect)>,
+    /// Explored action already synced to the engine, so arrows never fight a
+    /// click that happened frames ago.
+    explored_synced: Option<String>,
 }
 
 impl PageState {
@@ -420,6 +426,22 @@ const PAGE_RECTS_KEY: &str = "niri-xmb-studio-buttons-page-rects";
 #[cfg(test)]
 const DOCK_DESKTOP_SCROLL_KEY: &str = "niri-xmb-studio-dock-desktop-scroll";
 
+/// Rect the dock scroll area brings into view for keyboard mode. The focus
+/// pass sets it when the position moves; the scroll closure consumes it, so a
+/// settled focus never fights a manual scroll.
+const DOCK_FOCUS_SCROLL_KEY: &str = "niri-xmb-studio-dock-focus-scroll";
+
+/// Focusable dock items in draw order: the header's Nothing and Default plus
+/// every pickable action. Container rects such as the keyboard board are not
+/// pickable and stay out.
+fn dock_focus_items(rects: &PageRects) -> Vec<(&str, Rect)> {
+    rects
+        .picks
+        .iter()
+        .filter_map(|(name, rect)| name.strip_prefix("dock:").map(|key| (key, *rect)))
+        .collect()
+}
+
 #[cfg(test)]
 pub(crate) fn request_dock_desktop_scroll(ctx: &egui::Context) {
     ctx.data_mut(|data| {
@@ -485,7 +507,8 @@ fn record_dock_rect(ctx: &egui::Context, rect: Rect) {
     });
 }
 
-#[cfg(test)]
+/// Recorded page rects. The D6 dock focus pass reads the pick order from
+/// here every frame; headless probes read it for assertions and scrolling.
 pub(crate) fn page_rects(ctx: &egui::Context) -> PageRects {
     ctx.data(|data| data.get_temp::<PageRects>(egui::Id::new(PAGE_RECTS_KEY)))
         .unwrap_or_default()
@@ -1229,6 +1252,7 @@ impl StudioApp {
         }
         ui.add_space(6.0);
         self.buttons_dock(ui);
+        self.dock_focus_pass(ui);
         ui.add_space(4.0);
         // Consumed, not just pressed: Esc backs out one level per press, so a
         // dock close must not also cancel the Hold panel or keyboard mode.
@@ -1769,6 +1793,61 @@ impl StudioApp {
         }
     }
 
+    /// Register the dock items drawn this frame, sync a fresh explore to its
+    /// index, and ring the focused one. Runs after the dock so the recorded
+    /// order is complete.
+    fn dock_focus_pass(&mut self, ui: &mut Ui) {
+        let rects = page_rects(ui.ctx());
+        let items = dock_focus_items(&rects);
+        self.focus.register(FocusRegion::Dock, items.len());
+        self.buttons.dock_items = items
+            .iter()
+            .map(|(key, rect)| (key.to_string(), *rect))
+            .collect();
+        if self.buttons.explored != self.buttons.explored_synced {
+            self.buttons.explored_synced = self.buttons.explored.clone();
+            if let Some(explored) = &self.buttons.explored
+                && let Some(index) = items.iter().position(|(key, _)| key == explored)
+            {
+                self.focus.focus(FocusRegion::Dock, index);
+            }
+        }
+        if let Some(FocusPosition(FocusRegion::Dock, index)) = self.focus.current()
+            && let Some((_, rect)) = items.get(index)
+        {
+            // The ring paints outside the dock's scroll area, so skip it while
+            // the item is scrolled out of the dock box.
+            let visible = rects.dock.is_some_and(|dock| dock.intersects(*rect));
+            if visible {
+                paint_focus_ring(ui, *rect);
+                if !self.focus.position_unchanged() {
+                    ui.ctx().data_mut(|data| {
+                        data.insert_temp(egui::Id::new(DOCK_FOCUS_SCROLL_KEY), Some(*rect));
+                    });
+                }
+            }
+        }
+    }
+
+    /// Assign the dock item at `index`, like a right-click: Nothing and
+    /// Default run their header choice, an action assigns it. The dock stays
+    /// open, like a pick. Button docks only; anything else has no items.
+    pub(crate) fn activate_dock_item(&mut self, index: usize) {
+        let Some(DockTarget::Button { code, situation }) = self.buttons.dock.clone() else {
+            return;
+        };
+        let Some((key, _)) = self.buttons.dock_items.get(index) else {
+            return;
+        };
+        let choice = match key.as_str() {
+            "nothing" => PickerChoice::Nothing,
+            "default" => PickerChoice::Default,
+            action => PickerChoice::Action(action.to_string()),
+        };
+        apply_picker_choice(&mut self.model, &situation, &code, choice);
+        select_code_for(self, &code);
+    }
+
     /// Two-click edit: a click opens the dock for that control, and a second
     /// click on the same control closes it. Esc does the same.
     fn handle_code_click(&mut self, code: &str) {
@@ -2009,6 +2088,12 @@ impl StudioApp {
                         .find(|(name, _)| name == "dock:niri.focus-workspace-prev")
                 {
                     child.scroll_to_rect(*rect, None);
+                }
+                if let Some(rect) = child.ctx().data_mut(|data| {
+                    data.remove_temp::<Option<Rect>>(egui::Id::new(DOCK_FOCUS_SCROLL_KEY))
+                        .flatten()
+                }) {
+                    child.scroll_to_rect(rect, None);
                 }
             });
         record_dock_scroll(ui.ctx(), scroll.content_size.y, scroll.inner_rect.height());

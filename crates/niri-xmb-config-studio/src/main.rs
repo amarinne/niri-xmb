@@ -1117,6 +1117,9 @@ impl StudioApp {
             Some(focus::FocusPosition(focus::FocusRegion::Callouts, index)) => {
                 self.activate_callout(index);
             }
+            Some(focus::FocusPosition(focus::FocusRegion::Dock, index)) => {
+                self.activate_dock_item(index);
+            }
             None => {}
         }
     }

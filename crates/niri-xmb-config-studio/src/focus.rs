@@ -21,6 +21,9 @@ pub(crate) enum FocusRegion {
     /// The clickable button callouts, in draw order. Shoulder-set grids use
     /// their own UI and stay out until they get a region.
     Callouts,
+    /// The open dock's pickable items in draw order: Nothing, Default, then
+    /// every action the mouse, keyboard and desktop visuals offer.
+    Dock,
 }
 
 /// A position inside the registered regions.
