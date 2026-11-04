@@ -49,8 +49,7 @@ pub fn default_modsets() -> Vec<GamepadModsetConfig> {
     vec![
         entry("Mod set 1", &["BTN_TL"], &navigation),
         entry("Mod set 2", &["BTN_TR"], &movement),
-        // The old equal-size fallback selected the window map.
-        entry("Combined", &["BTN_TL", "BTN_TR"], &movement),
+        // Keep monitor actions ahead of the composed button entry on a tie.
         entry(
             "Monitors",
             &["ABS_Z", "ABS_RZ"],
@@ -62,6 +61,8 @@ pub fn default_modsets() -> Vec<GamepadModsetConfig> {
                 ("BTN_SOUTH", "niri.focus-monitor-next"),
             ],
         ),
+        // The old equal-size fallback selected the window map.
+        entry("Combined", &["BTN_TL", "BTN_TR"], &movement),
     ]
 }
 
@@ -211,12 +212,12 @@ mod tests {
     fn modset_shape_defaults_labels_and_roundtrip() {
         let sets = default_modsets();
         assert!(validate_modsets(&sets).is_empty());
-        assert_eq!(modset_label(&sets, 2), "Mod set 1 + Mod set 2");
+        assert_eq!(modset_label(&sets, 3), "Mod set 1 + Mod set 2");
         let mut custom = sets.clone();
         custom[0].name = "Navigation".into();
-        assert_eq!(modset_label(&custom, 2), "Navigation + Mod set 2");
+        assert_eq!(modset_label(&custom, 3), "Navigation + Mod set 2");
         custom.remove(0);
-        assert_eq!(modset_label(&custom, 1), "BTN_TL + BTN_TR");
+        assert_eq!(modset_label(&custom, 2), "BTN_TL + BTN_TR");
         let config = super::super::GamepadNaviConfig::default();
         let restored =
             toml::from_str::<super::super::GamepadNaviConfig>(&toml::to_string(&config).unwrap())

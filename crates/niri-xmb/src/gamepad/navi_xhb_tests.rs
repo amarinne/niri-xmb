@@ -9,7 +9,7 @@ fn configured() -> GamepadConfig {
         .navi
         .modset
         .iter_mut()
-        .zip(["key.a", "key.b", "key.e", "key.g"])
+        .zip(["key.a", "key.b", "key.g", "key.e"])
     {
         set.bindings.insert("BTN_SOUTH".into(), action.into());
     }
@@ -54,7 +54,7 @@ fn composed_modset_is_order_independent_in_every_mode_and_releases_to_remaining(
             );
             tracker.update(&key(KeyCode::BTN_SOUTH, 0));
             tracker.update(&key(other, 1));
-            assert_eq!(tracker.xhb.active(), Some(2));
+            assert_eq!(tracker.xhb.active(), Some(3));
             assert_eq!(
                 tracker.update(&key(KeyCode::BTN_SOUTH, 1)),
                 keyboard(KeyCode::KEY_E, true)
@@ -124,7 +124,7 @@ fn modset_base_tap_reset_and_deferred_combo_member() {
 
 #[test]
 fn pedals_stay_active_and_specificity_selects_monitor_modset() {
-    for set in 0..3 {
+    for set in [0, 1, 3] {
         let mut config = configured();
         config.navi.pointer.accel.smoothing_ms = 0.0;
         config.navi.pointer.scroll_accel.smoothing_ms = 0.0;
@@ -138,7 +138,7 @@ fn pedals_stay_active_and_specificity_selects_monitor_modset() {
             1 => {
                 tracker.update(&key(KeyCode::BTN_TR, 1));
             }
-            2 => {
+            3 => {
                 tracker.update(&key(KeyCode::BTN_TL, 1));
                 tracker.update(&key(KeyCode::BTN_TR, 1));
             }
@@ -174,12 +174,15 @@ fn pedals_stay_active_and_specificity_selects_monitor_modset() {
         assert!(tick(&mut tracker).is_empty(), "brake stops both consumers");
         tracker.update(&abs(AbsoluteAxisCode::ABS_RZ, 255));
         assert_eq!(
+            tracker.xhb.active(),
+            Some(2),
+            "monitor actions keep their default priority even with both button activators held"
+        );
+        assert_eq!(
             tracker.update(&key(KeyCode::BTN_DPAD_LEFT, 1)),
-            vec![GamepadEvent::Navi(NaviAction::Niri(if set == 2 {
-                NaviNiriAction::MoveWindowWorkspacePrev
-            } else {
+            vec![GamepadEvent::Navi(NaviAction::Niri(
                 NaviNiriAction::FocusMonitorPrev
-            }))]
+            ))]
         );
     }
 }
