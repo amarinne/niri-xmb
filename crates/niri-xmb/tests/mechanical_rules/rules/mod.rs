@@ -6,6 +6,7 @@
 pub mod core_ambient_clock;
 pub mod studio_glyph;
 pub mod studio_numeric_widget;
+pub mod studio_pointer_only;
 
 use std::path::Path;
 
