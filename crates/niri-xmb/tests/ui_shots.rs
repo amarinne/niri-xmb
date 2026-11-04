@@ -1,0 +1,280 @@
+//! Headless popup matrix for UI review, driven by `scripts/ui-shots.sh`.
+//! Ignored by default; run it explicitly:
+//!
+//! ```sh
+//! SHOT_OUT_DIR=$PWD/target/ui-climb/popup \
+//!   cargo test -p niri-xmb --test ui_shots -- --ignored
+//! ```
+//!
+//! It renders the daemon's own `Renderer` (no Wayland) for every style in
+//! the matrix and every popup state below, cropped to the panel plus shadow.
+//! Variables: `SHOT_OUT_DIR` (required), `SHOT_CONFIG` (base config, default:
+//! the example config), `SHOT_THEMES` (directory of theme files, default:
+//! `themes/`), `SHOT_LIVE_CONFIG` (an extra config rendered as the `live`
+//! style; read only, skipped when unset or invalid).
+
+use niri_xmb::config::Config;
+use niri_xmb::model::Snapshot;
+use niri_xmb::preview::snapshot_from_json;
+use niri_xmb::render::{DragVisual, HitTarget, Renderer, SelectionVisual};
+use niri_xmb::surface::{SurfaceInfo, SurfaceKind};
+use serde_json::json;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+const HOST: &str = "DP-1";
+const SURFACE: usize = 1;
+
+/// Two outputs. Workspace 1 is focused and holds one window per column; with
+/// `stacked`, window 3 sits below window 2 in a vertical column instead.
+/// Window 12 and workspace 2 are urgent only in the urgent state.
+fn snapshot(urgent: bool, stacked: bool) -> Snapshot {
+    let (files_column, files_row, code_column) = if stacked { (1, 1, 2) } else { (2, 0, 3) };
+    let window = |id: u64, ws: u64, app: &str, title: &str, column: usize, row: usize| {
+        json!({"id": id, "workspace_id": ws, "app_id": app, "title": title,
+               "focused": id == 1, "urgent": urgent && id == 12,
+               "column": column, "row": row})
+    };
+    let value = json!({
+        "generation": 1,
+        "focused_window": 1,
+        "outputs": [
+            {"name": HOST, "x": 0, "y": 0, "width": 2560, "height": 1440, "workspaces": [
+                {"id": 1, "index": 1, "active": true, "focused": true, "active_window": 1,
+                 "windows": [
+                    window(1, 1, "kitty", "Terminal", 0, 0),
+                    window(2, 1, "firefox", "Firefox Web Browser", 1, 0),
+                    window(3, 1, "org.gnome.Nautilus", "Files", files_column, files_row),
+                    window(4, 1, "code", "Visual Studio Code", code_column, 0)]},
+                {"id": 2, "index": 2, "active": false, "focused": false, "active_window": 11,
+                 "urgent": urgent,
+                 "windows": [
+                    window(11, 2, "org.gnome.TextEditor", "Text Editor", 0, 0),
+                    window(12, 2, "thunderbird", "Mail", 1, 0)]},
+                {"id": 3, "index": 3, "active": false, "focused": false, "windows": []}
+            ]},
+            {"name": "eDP-1", "x": 2560, "y": 0, "width": 1920, "height": 1200, "workspaces": [
+                {"id": 4, "index": 1, "active": true, "focused": false, "active_window": 21,
+                 "windows": [window(21, 4, "org.gnome.Settings", "Settings", 0, 0)]}
+            ]}
+        ]
+    });
+    snapshot_from_json(&value).expect("matrix snapshot parses")
+}
+
+#[derive(Clone, Copy)]
+enum State {
+    /// Manual open: input border, selection moved to another workspace.
+    Manual,
+    /// Armed peek: input border, selection on the focused window.
+    PeekArmed,
+    /// Passive peek: no input border.
+    Peek,
+    HoverWorkspace,
+    HoverWindow,
+    Urgent,
+    Drag,
+    /// Selection on the lower window of a vertically stacked column.
+    TitlesStacked,
+    TitlesOff,
+    Scale2,
+}
+
+const STATES: [(&str, State); 10] = [
+    ("manual", State::Manual),
+    ("peek-armed", State::PeekArmed),
+    ("peek", State::Peek),
+    ("hover-workspace", State::HoverWorkspace),
+    ("hover-window", State::HoverWindow),
+    ("urgent", State::Urgent),
+    ("drag", State::Drag),
+    ("titles-stacked", State::TitlesStacked),
+    ("titles-off", State::TitlesOff),
+    ("scale2", State::Scale2),
+];
+
+fn selection(workspace_id: u64, window_id: u64) -> SelectionVisual {
+    SelectionVisual {
+        output: HOST.into(),
+        workspace_id,
+        window_id: Some(window_id),
+        anchors: HashMap::new(),
+    }
+}
+
+fn zone_center(renderer: &Renderer, pick: impl Fn(&HitTarget) -> bool) -> Option<(f64, f64)> {
+    renderer
+        .hit_zones(SURFACE)
+        .iter()
+        .find(|zone| pick(&zone.target))
+        .map(|zone| {
+            (
+                f64::from(zone.rect.x + zone.rect.width * 0.5),
+                f64::from(zone.rect.y + zone.rect.height * 0.5),
+            )
+        })
+}
+
+fn render_state(config: &Config, state: State, out: &Path) {
+    let mut config = config.clone();
+    config.animation.enabled = false;
+    if matches!(state, State::TitlesOff) {
+        config.popup.show_titles = false;
+    }
+    let snapshot = snapshot(
+        matches!(state, State::Urgent),
+        matches!(state, State::TitlesStacked),
+    );
+    let visual = match state {
+        State::Manual => selection(2, 12),
+        State::TitlesStacked => selection(1, 3),
+        _ => selection(1, 1),
+    };
+    let scale: u32 = if matches!(state, State::Scale2) { 2 } else { 1 };
+    let host = &snapshot.outputs[HOST];
+    let (width, height) = (host.width as u32, host.height as u32);
+    let surface = SurfaceInfo {
+        id: SURFACE,
+        kind: SurfaceKind::Popup,
+        output: HOST.into(),
+        global_x: 0.0,
+        global_y: 0.0,
+        width,
+        height,
+        configured: true,
+        frame_ready: true,
+        needs_full_redraw: true,
+        scale_factor: scale as i32,
+    };
+
+    let mut renderer = Renderer::new();
+    renderer.set_panel_input_active(matches!(
+        state,
+        State::Manual | State::PeekArmed | State::Drag | State::TitlesStacked | State::Scale2
+    ));
+    let open: HashSet<String> = snapshot.outputs.keys().cloned().collect();
+    for _ in 0..3 {
+        renderer.update_animations(&snapshot, &config, Some(&visual), &open);
+    }
+    // A first frame lays out the hit zones that hover and drag aim at.
+    renderer
+        .render(&surface, &snapshot, &config, None, Some(&visual))
+        .expect("popup renders");
+    let other_workspace = |target: &HitTarget| matches!(target, HitTarget::Workspace { workspace_id } if *workspace_id == 2);
+    let drag = match state {
+        State::HoverWorkspace => {
+            let (x, y) = zone_center(&renderer, other_workspace).expect("workspace 2 row");
+            renderer.update_hover(SURFACE, x, y);
+            None
+        }
+        State::HoverWindow => {
+            let (x, y) = zone_center(
+                &renderer,
+                |target| matches!(target, HitTarget::Window { window_id, .. } if *window_id == 4),
+            )
+            .expect("window 4 icon");
+            renderer.update_hover(SURFACE, x, y);
+            None
+        }
+        State::Drag => {
+            let (x, y) = zone_center(&renderer, other_workspace).expect("workspace 2 row");
+            Some(DragVisual {
+                window_id: 2,
+                app_id: "firefox".into(),
+                global_x: x,
+                global_y: y,
+                target_workspace: Some(2),
+                insert: None,
+                invalid: false,
+            })
+        }
+        _ => None,
+    };
+    for _ in 0..3 {
+        renderer.update_animations(&snapshot, &config, Some(&visual), &open);
+    }
+    let pixels = renderer
+        .render(&surface, &snapshot, &config, drag.as_ref(), Some(&visual))
+        .expect("popup renders")
+        .pixels
+        .to_vec();
+
+    let panel = renderer
+        .hit_zones(SURFACE)
+        .iter()
+        .find(|zone| matches!(zone.target, HitTarget::Panel))
+        .expect("panel hit zone")
+        .rect;
+    let pad =
+        (config.style.shadow_spread + config.style.shadow_offset.abs() + 4.0).clamp(0.0, 64.0);
+    let s = scale as f32;
+    let clamp = |value: f32, max: u32| (value * s).clamp(0.0, (max * scale) as f32) as u32;
+    let x0 = clamp((panel.x - pad).floor(), width);
+    let y0 = clamp((panel.y - pad).floor(), height);
+    let x1 = clamp((panel.x + panel.width + pad).ceil(), width);
+    let y1 = clamp((panel.y + panel.height + pad).ceil(), height);
+    let stride = (width * scale) as usize * 4;
+    let mut rgba = Vec::new();
+    for row in y0..y1 {
+        let start = row as usize * stride + x0 as usize * 4;
+        rgba.extend_from_slice(&pixels[start..start + (x1 - x0) as usize * 4]);
+    }
+    tiny_skia::Pixmap::from_vec(
+        rgba,
+        tiny_skia::IntSize::from_wh(x1 - x0, y1 - y0).expect("non-empty crop"),
+    )
+    .expect("crop pixmap")
+    .save_png(out)
+    .expect("save png");
+}
+
+/// Base config plus one variant per theme file, with the theme referenced the
+/// way a user config does, so the daemon's own merge applies.
+fn styles(base: &Path, themes: &Path) -> Vec<(String, Config)> {
+    let source = std::fs::read_to_string(base).expect("read base config");
+    let dir = base.parent().unwrap_or(Path::new("."));
+    let mut styles = vec![(
+        "example".to_string(),
+        Config::from_toml_str(&source, dir).expect("base config"),
+    )];
+    let mut entries: Vec<PathBuf> = std::fs::read_dir(themes)
+        .expect("read themes dir")
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| path.extension().is_some_and(|ext| ext == "toml"))
+        .collect();
+    entries.sort();
+    for theme in entries {
+        let name = theme.file_stem().unwrap().to_string_lossy().into_owned();
+        let themed = format!("theme = {:?}\n{source}", theme.display().to_string());
+        let config = Config::from_toml_str(&themed, dir)
+            .unwrap_or_else(|error| panic!("theme {name}: {error:#}"));
+        styles.push((name, config));
+    }
+    if let Some(live) = std::env::var_os("SHOT_LIVE_CONFIG") {
+        match Config::load(Path::new(&live)) {
+            Ok(config) => styles.push(("live".to_string(), config)),
+            Err(error) => eprintln!("skipping live style: {error:#}"),
+        }
+    }
+    styles
+}
+
+#[test]
+#[ignore = "renders the popup review matrix; run through scripts/ui-shots.sh"]
+fn render_popup_matrix_png() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let out = PathBuf::from(std::env::var("SHOT_OUT_DIR").expect("SHOT_OUT_DIR"));
+    std::fs::create_dir_all(&out).expect("create shot dir");
+    let base = std::env::var_os("SHOT_CONFIG")
+        .map_or_else(|| root.join("config/niri-xmb.toml.example"), PathBuf::from);
+    let themes = std::env::var_os("SHOT_THEMES").map_or_else(|| root.join("themes"), PathBuf::from);
+    for (style, config) in styles(&base, &themes) {
+        for (state_name, state) in STATES {
+            render_state(
+                &config,
+                state,
+                &out.join(format!("{style}-{state_name}.png")),
+            );
+        }
+    }
+}
