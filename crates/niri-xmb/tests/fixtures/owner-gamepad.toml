@@ -1,4 +1,4 @@
-# Owner-shaped modset fixture. Popup input uses the default verb table.
+# Owner-shaped modset fixture with the default popup inputs.
 [gamepad]
 enabled = true
 preset = "auto"
@@ -49,3 +49,13 @@ BTN_DPAD_RIGHT = "niri.focus-monitor-next"
 BTN_DPAD_UP = "niri.move-window-monitor-prev"
 BTN_DPAD_DOWN = "niri.move-window-monitor-next"
 BTN_SOUTH = "niri.focus-monitor-next"
+
+[gamepad.popup]
+up = { keys = ["Up"], buttons = ["BTN_DPAD_UP"] }
+down = { keys = ["Down"], buttons = ["BTN_DPAD_DOWN"] }
+left = { keys = ["Left"], buttons = ["BTN_DPAD_LEFT"] }
+right = { keys = ["Right"], buttons = ["BTN_DPAD_RIGHT"] }
+confirm = { keys = ["Return"], buttons = ["auto", "BTN_NORTH"] }
+next = { keys = ["Tab"], buttons = ["BTN_TR"] }
+previous = { keys = ["ISO_Left_Tab"], buttons = ["BTN_TL"] }
+close = { keys = ["Escape"], buttons = ["auto", "BTN_SELECT"] }
