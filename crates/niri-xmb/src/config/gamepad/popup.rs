@@ -328,6 +328,33 @@ mod tests {
             popup_verb_for_keysym(&config.gamepad.popup, 0xfe20),
             Some(PopupVerb::Previous)
         );
+        let context = xkbcommon::xkb::Context::new(xkbcommon::xkb::CONTEXT_NO_FLAGS);
+        let keymap = xkbcommon::xkb::Keymap::new_from_names(
+            &context,
+            "evdev",
+            "pc105",
+            "us",
+            "",
+            None,
+            xkbcommon::xkb::KEYMAP_COMPILE_NO_FLAGS,
+        )
+        .unwrap();
+        let mut state = xkbcommon::xkb::State::new(&keymap);
+        let w = xkbcommon::xkb::Keycode::new(25); // evdev KEY_W + 8, as in Wayland.
+        assert_eq!(state.key_get_one_sym(w).raw(), u32::from('w'));
+        assert_eq!(
+            popup_verb_for_keysym(&config.gamepad.popup, state.key_get_one_sym(w).raw()),
+            Some(PopupVerb::Up)
+        );
+        state.update_key(
+            xkbcommon::xkb::Keycode::new(50),
+            xkbcommon::xkb::KeyDirection::Down,
+        );
+        assert_eq!(state.key_get_one_sym(w).raw(), u32::from('W'));
+        assert_eq!(
+            popup_verb_for_keysym(&config.gamepad.popup, state.key_get_one_sym(w).raw()),
+            Some(PopupVerb::Up)
+        );
         config
             .gamepad
             .popup
