@@ -14,7 +14,6 @@ use niri_xmb::config::{
 };
 use niri_xmb::draw::StyleColor;
 use serde_json::{Value, json};
-use std::collections::HashSet;
 use std::path::Path;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -314,75 +313,14 @@ pub fn field_errors_with_dir(model: &Value, config_dir: &Path) -> Vec<FieldError
         }
     }
 
-    // Hold inputs: free-text buttons and trigger axes. The daemon accepts at
-    // most two distinct inputs per hold and rejects equal hold sets.
-    if let Some(layers) = get(model, "gamepad.navi.layers").and_then(Value::as_object) {
-        let mut holds: Vec<(String, HashSet<niri_xmb::config::GamepadHoldInput>)> = Vec::new();
-        for (name, layer) in layers {
-            let label = format!("gamepad.navi.layers.{name}");
-            let entries = layer.get("hold").and_then(Value::as_array);
-            if entries.is_none_or(Vec::is_empty) {
-                push_unique(
-                    &mut errors,
-                    FieldError::new(
-                        format!("{label}.hold"),
-                        format!("{label}.hold must name at least one button or trigger"),
-                    ),
-                );
-            } else if entries.is_some_and(|entries| entries.len() > 2) {
-                push_unique(
-                    &mut errors,
-                    FieldError::new(
-                        format!("{label}.hold"),
-                        format!("{label}.hold supports at most two inputs"),
-                    ),
-                );
-            }
-            let mut inputs = HashSet::new();
-            for input in entries.into_iter().flatten() {
-                let text = input.as_str().unwrap_or("");
-                match niri_xmb::config::gamepad_hold_input(text) {
-                    Ok(code) => {
-                        if !inputs.insert(code) {
-                            push_unique(
-                                &mut errors,
-                                FieldError::new(
-                                    format!("{label}.hold"),
-                                    format!("{label}.hold contains duplicate input {text:?}"),
-                                ),
-                            );
-                        }
-                    }
-                    Err(error) => push_unique(
-                        &mut errors,
-                        FieldError::new(
-                            format!("{label}.hold.{text}"),
-                            format!("{label}.hold.{text}: {error:#}"),
-                        ),
-                    ),
-                }
-            }
-            if !inputs.is_empty() {
-                holds.push((name.clone(), inputs));
-            }
-        }
-        for (index, (name, hold)) in holds.iter().enumerate() {
-            for (other, other_hold) in &holds[index + 1..] {
-                if hold == other_hold {
-                    let message = format!(
-                        "gamepad.navi.layers.{name} and gamepad.navi.layers.{other} hold the same inputs"
-                    );
-                    for layer in [name, other] {
-                        push_unique(
-                            &mut errors,
-                            FieldError::new(
-                                format!("gamepad.navi.layers.{layer}"),
-                                message.clone(),
-                            ),
-                        );
-                    }
-                }
-            }
+    // Validate this independently so malformed numeric text elsewhere cannot
+    // hide an activator or name error while the user edits it.
+    if let Some(value) = get(model, "gamepad.navi.modset")
+        && let Ok(sets) =
+            serde_json::from_value::<Vec<niri_xmb::config::GamepadModsetConfig>>(value.clone())
+    {
+        for message in niri_xmb::config::validate_modsets(&sets) {
+            push_unique(&mut errors, FieldError::new(error_path(&message), message));
         }
     }
 
@@ -428,10 +366,10 @@ const MAX_DURATION_MS_F64: f64 = MAX_DURATION_MS as f64;
 
 const NUMERIC_RANGES: &[(&str, NumericKind, f64, f64)] = &[
     (
-        "gamepad.navi.xhb.double_tap_ms",
+        "gamepad.navi.xhb.tap_ms",
         NumericKind::Unsigned,
-        niri_xmb::config::XHB_DOUBLE_TAP_MIN_MS as f64,
-        niri_xmb::config::XHB_DOUBLE_TAP_MAX_MS as f64,
+        niri_xmb::config::XHB_TAP_MIN_MS as f64,
+        niri_xmb::config::XHB_TAP_MAX_MS as f64,
     ),
     (
         "popup.follow_delay_ms",
@@ -748,11 +686,11 @@ mod tests {
     }
 
     #[test]
-    fn relative_device_and_bad_hold_are_flagged() {
+    fn relative_device_and_bad_modset_are_flagged() {
         let model = json!({
             "gamepad": {
                 "devices": ["relative/path"],
-                "navi": {"layers": {"x": {"hold": ["ABS_Y"], "bindings": {}}}}
+                "navi": {"modset": [{"name": "Custom", "activator": ["ABS_Y"], "bindings": {}}]}
             }
         });
         let errors = errors_for(model);
@@ -760,29 +698,52 @@ mod tests {
         assert!(
             errors
                 .iter()
-                .any(|error| error.path == "gamepad.navi.layers.x.hold.ABS_Y"
+                .any(|error| error.path == "gamepad.navi.modset.0.activator"
                     && error.message.contains("only ABS_Z and ABS_RZ can be held")),
             "{errors:?}"
         );
     }
 
     #[test]
-    fn equal_holds_are_flagged_once() {
-        let model = json!({
-            "gamepad": {"navi": {"layers": {
-                "one": {"hold": ["BTN_TL"], "bindings": {}},
-                "two": {"hold": ["BTN_TL"], "bindings": {}}
-            }}}
-        });
+    fn equal_modset_activators_are_flagged_at_the_input() {
+        let model = json!({"gamepad": {"navi": {"modset": [
+            {"name": "One", "activator": ["BTN_TL", "BTN_TR"], "bindings": {}},
+            {"name": "Two", "activator": ["BTN_TR", "310"], "bindings": {}}
+        ]}}});
         let errors = errors_for(model);
-        for layer in ["one", "two"] {
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.path == "gamepad.navi.modset.1.activator"
+                    && error.message.contains("regardless of button order")),
+            "{errors:?}"
+        );
+    }
+
+    #[test]
+    fn invalid_numeric_text_does_not_hide_modset_errors_or_change_daemon_wording() {
+        let mut config = Config::default();
+        config.gamepad.navi.modset[0].name.clear();
+        config.gamepad.navi.modset[1].activator = vec!["ABS_X".into()];
+        let messages = config.validate_all();
+        let mut model = serde_json::to_value(config).unwrap();
+        model["gamepad"]["navi"]["xhb"]["tap_ms"] = json!("invalid");
+        let errors = field_errors(&model);
+        for path in [
+            "gamepad.navi.modset.0.name",
+            "gamepad.navi.modset.1.activator",
+        ] {
             assert!(
                 errors
                     .iter()
-                    .any(|error| error.path == format!("gamepad.navi.layers.{layer}")
-                        && error.message.contains("hold the same inputs")),
+                    .any(|error| error.path == path && messages.contains(&error.message)),
                 "{errors:?}"
             );
         }
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.path == "gamepad.navi.xhb.tap_ms")
+        );
     }
 }

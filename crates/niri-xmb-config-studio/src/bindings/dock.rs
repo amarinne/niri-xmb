@@ -772,7 +772,7 @@ pub(super) fn dock_picker(
                 }
             });
         }
-        Situation::Desktop | Situation::Hold(_) | Situation::Set(_) | Situation::Studio => {
+        Situation::Desktop | Situation::Set(_) | Situation::Studio => {
             let width = ui.available_width();
             let board_min = keyboard_min_width(ui, &keyboard_rows());
             if width < MOUSE_WIDTH + 6.0 + board_min {

@@ -11,29 +11,6 @@ const BADGE_SIZE: f32 = 15.0;
 
 const _: () = assert!(SLOT_UNIT_MAX <= 60.0);
 
-/// Set-panel geometry. The two panels sit side by side when both fit at the
-/// full slot unit; below that they stack so the unit and compact labels stay
-/// readable.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct GridLayout {
-    unit: f32,
-    stacked: bool,
-}
-
-fn grid_layout(available: f32) -> GridLayout {
-    let side = WIDTH * SLOT_UNIT_MAX;
-    let stacked = available < side * 2.0 + SET_GAP;
-    let unit = if stacked {
-        (available / WIDTH).min(SLOT_UNIT_MAX)
-    } else {
-        ((available - SET_GAP) / (WIDTH * 2.0)).min(SLOT_UNIT_MAX)
-    };
-    GridLayout { unit, stacked }
-}
-
-const SET_GAP: f32 = 22.0;
-const STACK_GAP: f32 = 16.0;
-
 /// The small icon badge overlaps the slot's top-left corner.
 fn slot_badge_rect(slot: Rect) -> Rect {
     Rect::from_min_size(
@@ -43,55 +20,22 @@ fn slot_badge_rect(slot: Rect) -> Rect {
 }
 
 impl StudioApp {
-    pub(super) fn set_grid(&mut self, ui: &mut Ui, selected: XhbSet) {
-        let active_side = match selected {
-            XhbSet::L | XhbSet::Ll | XhbSet::RThenL => 0,
-            _ => 1,
-        };
-        let sets = if active_side == 0 {
-            [selected, XhbSet::R]
-        } else {
-            [XhbSet::L, selected]
-        };
-        let gap = SET_GAP;
-        let layout = grid_layout(ui.available_width());
-        let unit = layout.unit;
-        let panel_height = unit * 3. + 32.;
-        let height = if layout.stacked {
-            10. + panel_height * 2. + STACK_GAP
-        } else {
-            unit * 3. + 42.
-        };
-        let width = WIDTH * unit;
-        let (area, _) =
-            ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
-        let origin_x = area.left();
+    pub(super) fn set_grid(&mut self, ui: &mut Ui, selected: usize) {
+        let unit = (ui.available_width() / WIDTH).min(SLOT_UNIT_MAX);
+        let (area, _) = ui.allocate_exact_size(
+            Vec2::new(ui.available_width(), unit * 3. + 42.),
+            Sense::hover(),
+        );
         let mut picked = None;
         let mut dropped = None;
-        for (side, set) in sets.into_iter().enumerate() {
-            let top = if layout.stacked {
-                area.top() + 5. + side as f32 * (panel_height + STACK_GAP)
-            } else {
-                area.top() + 5.
-            };
-            let left = if layout.stacked {
-                origin_x
-            } else {
-                origin_x + side as f32 * (width + gap)
-            };
-            let accent = if side == active_side {
-                ACCENT
-            } else {
-                TEXT_MUTED
-            };
+        for set in [selected] {
+            let top = area.top() + 5.;
+            let left = area.left();
+            let accent = ACCENT;
             ui.painter().text(
                 egui::pos2(left, top),
                 egui::Align2::LEFT_TOP,
-                format!(
-                    "{}  ·  {}",
-                    if side == 0 { "L1" } else { "R1" },
-                    set.label()
-                ),
+                xhb::set_label(&self.model, set),
                 egui::FontId::proportional(13.),
                 accent,
             );
@@ -113,7 +57,7 @@ impl StudioApp {
                     .map_or_else(|| view.main.clone(), action_cell_label);
                 let response = ui.interact(
                     rect,
-                    ui.id().with(("xhb-slot", set.key(), code)),
+                    ui.id().with(("xhb-slot", set, code)),
                     Sense::click_and_drag(),
                 );
                 response.dnd_set_drag_payload(DragButton(code.into()));
@@ -123,7 +67,7 @@ impl StudioApp {
                         .ctx()
                         .pointer_interact_pos()
                         .is_some_and(|pos| rect.contains(pos));
-                let chosen = side == active_side && self.selected_code() == Some(code);
+                let chosen = self.selected_code() == Some(code);
                 let stroke = if chosen || response.hovered() || drop_hover {
                     ACCENT
                 } else {
@@ -183,10 +127,8 @@ impl StudioApp {
                     galley,
                     TEXT,
                 );
-                record_callout_rect(ui.ctx(), &format!("xhb:{}:{code}", set.key()), rect);
-                if side == active_side {
-                    record_callout_rect(ui.ctx(), code, rect);
-                }
+                record_callout_rect(ui.ctx(), &format!("xhb:{}:{code}", set), rect);
+                record_callout_rect(ui.ctx(), code, rect);
                 let slot = self.buttons.grid_items.len();
                 self.buttons
                     .grid_items
@@ -246,7 +188,7 @@ impl StudioApp {
         ui.label(
             RichText::new(i18n::label_for_key(
                 "ui.buttons.grid_help",
-                "Drag actions from the dock into a slot. Dim labels inherit Hold / Base bindings.",
+                "Drag actions from the dock into a slot. Dim labels inherit Base bindings.",
             ))
             .size(10.5)
             .color(TEXT_MUTED),
@@ -292,7 +234,7 @@ impl StudioApp {
         }
     }
 
-    pub(super) fn select_grid_slot(&mut self, set: XhbSet, code: &str) {
+    pub(super) fn select_grid_slot(&mut self, set: usize, code: &str) {
         self.buttons.situation = Situation::Set(set);
         self.buttons.open_dock_code(code, Situation::Set(set));
         select_code_for(self, code);
@@ -317,20 +259,10 @@ mod tests {
     }
 
     #[test]
-    fn narrow_grid_stacks_both_sets_at_the_full_slot_unit() {
-        let wide = grid_layout(1440.0);
-        assert!(!wide.stacked);
-        assert_eq!(wide.unit, SLOT_UNIT_MAX);
-
-        let narrow = grid_layout(700.0);
-        assert!(narrow.stacked, "two panels no longer fit side by side");
-        assert_eq!(narrow.unit, SLOT_UNIT_MAX, "stacking keeps the 60 pt unit");
-
-        // One panel still fits at 60 pt; below that the unit shrinks instead
-        // of letting the slots overflow the page.
-        let tiny = grid_layout(350.0);
-        assert!(tiny.stacked);
-        assert!(tiny.unit < SLOT_UNIT_MAX);
-        assert!(tiny.unit > 0.0);
+    fn one_grid_fits_narrow_windows() {
+        for available in [350.0_f32, 700.0, 1440.0] {
+            let unit = (available / WIDTH).min(SLOT_UNIT_MAX);
+            assert!(unit * WIDTH <= available);
+        }
     }
 }

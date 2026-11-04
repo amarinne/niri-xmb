@@ -6,7 +6,7 @@
 //! shared discovery scan accepts, grabs it while the studio window is
 //! focused, and translates its buttons into [`TakeoverRole`] verbs for the
 //! focus engine. No keys are emitted, no uinput device is created, and
-//! sticks, triggers, XHB sets, Holds, and combos stay daemon-only: the
+//! sticks, triggers, modsets, and combos stay daemon-only: the
 //! fallback map is fixed (D-pad, faces, Start/Select, bumpers) and posted
 //! only while the daemon is gone. The pad is released as soon as the daemon
 //! returns.

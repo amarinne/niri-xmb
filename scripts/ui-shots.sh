@@ -7,7 +7,7 @@
 # Output:
 #   studio/*.png     config studio, through render_studio_png
 #   popup/*.png      popup panel per style and state, through tests/ui_shots.rs
-#   learning/*.png   shoulder-set learning overlay, through render_learning_png
+#   learning/*.png   modset learning overlay, through render_learning_png
 #   contact-*.png    one contact sheet per group (needs ImageMagick `montage`)
 #   manifest.json    every shot with its group, variables, size, and sha256
 #   logs/*.log       one log per render job
@@ -68,10 +68,10 @@ STUDIO_SHOTS=(
     "controller-bindings|SHOT_HOVER=seed"
     "controller-bindings-ds4|SHOT_TEMPLATE=ds4"
     "controller-bindings-switch|SHOT_TEMPLATE=switch"
-    "controller-set-l|SHOT_SITUATION=l"
-    "controller-set-l_r|SHOT_SITUATION=l_r"
+    "controller-modset-single|SHOT_SITUATION=0"
+    "controller-modset-composed|SHOT_SITUATION=2"
     "controller-popup-situation|SHOT_SITUATION=popup"
-    "controller-all-sets-lines|SHOT_SHOW_ALL_SETS=1|SHOT_LINES=1"
+    "controller-modsets-lines|SHOT_LINES=1"
     "controller-dock-south|SHOT_DOCK=BTN_SOUTH"
     "controller-dock-combo|SHOT_COMBO=open"
     "controller-xhb-settings|SHOT_XHB_SETTINGS=1"

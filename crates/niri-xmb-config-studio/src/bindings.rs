@@ -35,8 +35,7 @@ use dock::{keyboard_rows, layout_key_actions};
 use eframe::egui;
 use egui::{Align, ComboBox, Layout, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
 use labels::*;
-use niri_xmb::config::XhbSet;
-use niri_xmb::config::{TRIGGER_THRESHOLD_MAX, gamepad_hold_input, slider_typical};
+use niri_xmb::config::{TRIGGER_THRESHOLD_MAX, slider_typical};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
@@ -67,8 +66,8 @@ pub(crate) const BUTTONS: &[(&str, &str)] = &[
     ("BTN_TRIGGER_HAPPY4", "Paddle 4"),
 ];
 
-/// Trigger axes a hold may use. The daemon accepts only these two.
-const HOLD_AXES: &[&str] = &["ABS_Z", "ABS_RZ"];
+/// Trigger axes a modset may use. The daemon accepts only these two.
+const MODSET_AXES: &[&str] = &["ABS_Z", "ABS_RZ"];
 
 const MOUSE_ACTIONS: &[&str] = &[
     "pointer.left",
@@ -219,18 +218,16 @@ pub(crate) enum Situation {
     #[default]
     Desktop,
     Popup,
-    Hold(String),
-    Set(XhbSet),
+    Set(usize),
     Studio,
 }
 
 impl Situation {
-    fn label(&self, template: Template, model: &Value) -> String {
+    fn label(&self, _template: Template, model: &Value) -> String {
         match self {
             Self::Desktop => "Base".to_string(),
-            Self::Set(set) => set.label().to_string(),
+            Self::Set(set) => xhb::set_label(model, *set),
             Self::Popup => "Popup open".to_string(),
-            Self::Hold(name) => hold_label(template, &model["gamepad"]["navi"]["layers"][name]),
             Self::Studio => "In the studio".to_string(),
         }
     }
@@ -239,8 +236,7 @@ impl Situation {
         match self {
             Self::Desktop => format!("gamepad.navi.bindings.{code}"),
             Self::Popup => format!("gamepad.popup.{code}"),
-            Self::Hold(name) => format!("gamepad.navi.layers.{name}.bindings.{code}"),
-            Self::Set(set) => format!("gamepad.navi.xhb.{}.{code}", set.key()),
+            Self::Set(set) => format!("gamepad.navi.modset.{set}.bindings.{code}"),
             Self::Studio => format!("gamepad.navi.studio.bindings.{code}"),
         }
     }
@@ -250,8 +246,7 @@ impl Situation {
         match self {
             Self::Desktop => format!("navi.bindings.{code}"),
             Self::Popup => format!("popup.{code}"),
-            Self::Hold(name) => format!("navi.layers.{name}.bindings.{code}"),
-            Self::Set(set) => format!("navi.xhb.{}.{code}", set.key()),
+            Self::Set(set) => format!("navi.modset.{set}.bindings.{code}"),
             Self::Studio => format!("navi.studio.bindings.{code}"),
         }
     }
@@ -302,8 +297,6 @@ pub(crate) struct PageState {
     pub(crate) search: String,
     scroll_to_dock: bool,
     pub(crate) show_defaults: bool,
-    /// Show empty LL/RR/L>R/R<L tabs instead of only sets with bindings.
-    pub(crate) show_all_sets: bool,
     /// Draw the link lines. Loaded from the studio preferences on the first
     /// frame; `lines_loaded` keeps a headless render from being overwritten.
     pub(crate) show_lines: bool,
@@ -319,7 +312,6 @@ pub(crate) struct PageState {
     changes_revision: u64,
     changes_template: Option<Template>,
     changes: Vec<DefaultChange>,
-    pub(crate) adding_hold: bool,
     /// Rect of the dock search box in the last frame, for headless probes.
     search_rect: Option<Rect>,
     /// Clickable callouts in draw order with their rects, rebuilt every
@@ -336,8 +328,8 @@ pub(crate) struct PageState {
     /// click that happened frames ago.
     explored_synced: Option<String>,
     /// Grid slots in draw order with their set and rect, rebuilt every frame
-    /// a shoulder set shows; `None` sets are the buttons outside the crosses.
-    grid_items: Vec<(Option<XhbSet>, String, Rect)>,
+    /// a modset shows; `None` sets are the buttons outside the crosses.
+    grid_items: Vec<(Option<usize>, String, Rect)>,
     /// The combo dock's First/Second draft. Frame-locals would rebuild it
     /// from the model every frame and eat picks before Apply runs.
     combo_draft: Option<ComboDraft>,
@@ -686,7 +678,17 @@ fn current_action(model: &Value, situation: &Situation, code: &str) -> Option<St
         .map(str::to_string)
 }
 
+fn default_action_for(model: &Value, situation: &Situation, code: &str) -> Option<String> {
+    if let Situation::Set(index) = situation {
+        return xhb::default_set_action(model, *index, code);
+    }
+    default_action(situation, code)
+}
+
 fn default_action(situation: &Situation, code: &str) -> Option<String> {
+    if matches!(situation, Situation::Set(_)) {
+        return None;
+    }
     if *situation == Situation::Popup {
         return popup::action_for_button(&template_model()["gamepad"]["popup"], code);
     }
@@ -695,30 +697,15 @@ fn default_action(situation: &Situation, code: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-fn hold_names(model: &Value) -> Vec<String> {
-    model["gamepad"]["navi"]["layers"]
-        .as_object()
-        .map(|layers| layers.keys().cloned().collect())
-        .unwrap_or_default()
+fn modset_count(model: &Value) -> usize {
+    model["gamepad"]["navi"]["modset"]
+        .as_array()
+        .map_or(0, Vec::len)
 }
 
-fn set_has_bindings(model: &Value, set: XhbSet) -> bool {
-    model["gamepad"]["navi"]["xhb"][set.key()]
-        .as_object()
-        .is_some_and(|bindings| !bindings.is_empty())
-}
-
-/// Tabs offered by the situation switch. L and R always show; the double-tap
-/// and ordered sets show when they have a binding or the studio preference
-/// asks for every set. Legacy Holds always show.
-fn visible_situations(model: &Value, show_all_sets: bool) -> Vec<Situation> {
+fn visible_situations(model: &Value) -> Vec<Situation> {
     let mut situations = vec![Situation::Desktop, Situation::Popup];
-    for set in XhbSet::ALL {
-        if matches!(set, XhbSet::L | XhbSet::R) || show_all_sets || set_has_bindings(model, set) {
-            situations.push(Situation::Set(set));
-        }
-    }
-    situations.extend(hold_names(model).into_iter().map(Situation::Hold));
+    situations.extend((0..modset_count(model)).map(Situation::Set));
     situations.push(Situation::Studio);
     situations
 }
@@ -727,9 +714,9 @@ fn member_of(model: &Value, path: &str, code: &str) -> bool {
     codes(get_path(&model["gamepad"], path).unwrap_or(&Value::Null)).contains(code)
 }
 
-/// Trigger buttons and their axis share one physical control: a Hold may name
+/// Trigger buttons and their axis share one physical control: a modset may name
 /// either the button code or `ABS_Z`/`ABS_RZ`, and both callouts must agree.
-fn hold_aliases(code: &str) -> (&str, Option<&str>) {
+fn input_aliases(code: &str) -> (&str, Option<&str>) {
     match code {
         "BTN_TL2" => ("BTN_TL2", Some("ABS_Z")),
         "BTN_TR2" => ("BTN_TR2", Some("ABS_RZ")),
@@ -739,34 +726,12 @@ fn hold_aliases(code: &str) -> (&str, Option<&str>) {
     }
 }
 
-fn layer_holds_code(layer: &Value, code: &str) -> bool {
-    let held = codes(&layer["hold"]);
-    let (first, second) = hold_aliases(code);
-    held.contains(first) || second.is_some_and(|alias| held.contains(alias))
-}
-
-fn layer_binding<'a>(layer: &'a Value, code: &str) -> Option<&'a str> {
-    layer["bindings"].get(code).and_then(Value::as_str)
-}
-
 /// Everything that differs from `Config::default()`: each situation cell, each
-/// hold, and each press-together combo.
+/// modset, and each press-together combo.
 /// The combo array inside a `[gamepad]` value.
 fn combo_value(gamepad: &Value, kind: ComboKind) -> &Value {
     let path = kind.path().trim_start_matches("gamepad.");
     get_path(gamepad, path).unwrap_or(&Value::Null)
-}
-
-fn hold_summary(template: Template, layer: &Value) -> String {
-    let actions = layer["bindings"]
-        .as_object()
-        .map_or(0, serde_json::Map::len);
-    let actions = match actions {
-        0 => "no actions".to_string(),
-        1 => "1 action".to_string(),
-        count => format!("{count} actions"),
-    };
-    format!("{} · {actions}", hold_inputs_label(template, layer))
 }
 
 fn combo_names(template: Template, codes: &BTreeSet<String>) -> String {
@@ -805,7 +770,7 @@ pub(crate) fn callout_view(
 ) -> CalloutView {
     let face = button_face_label(template, code).to_string();
     let now = current_action(model, situation, code);
-    let was = default_action(situation, code);
+    let was = default_action_for(model, situation, code);
     let mut view = CalloutView {
         code: code.to_string(),
         face: face.clone(),
@@ -848,55 +813,6 @@ pub(crate) fn callout_view(
             view.tooltip = format!("{face}  ({code})\nPopup open action");
         }
         Situation::Studio => studio::studio_callout(&mut view, model, code),
-        Situation::Hold(name) => {
-            let layer = &model["gamepad"]["navi"]["layers"][name];
-            let default_layer = &template_model()["gamepad"]["navi"]["layers"][name];
-            let desktop = current_action(model, &Situation::Desktop, code);
-            let desktop_label = || {
-                desktop
-                    .as_deref()
-                    .map_or_else(|| "—".to_string(), action_label)
-            };
-            let held = layer_holds_code(layer, code);
-            let membership_changed = codes(&layer["hold"]) != codes(&default_layer["hold"]);
-            let raw_binding = layer_binding(layer, code);
-            let binding = raw_binding.map(action_label);
-            let default_binding = layer_binding(default_layer, code).map(action_label);
-            if held {
-                view.badge = Some("Held".to_string());
-                view.detail = hold_label(template, layer);
-                if let Some(action) = &binding {
-                    view.main = action.clone();
-                    view.raw = raw_binding.map(str::to_string);
-                    view.accent = true;
-                } else {
-                    view.main = desktop_label();
-                    view.raw = desktop.clone();
-                    if now.is_none()
-                        && let Some(role) = pedal_role(model, code)
-                    {
-                        view.main = role.to_string();
-                        view.raw = None;
-                    }
-                }
-                view.dimmed = binding.is_none() && view.main == "—";
-                view.changed = membership_changed || binding != default_binding;
-            } else if let Some(action) = &binding {
-                view.main = action.clone();
-                view.raw = raw_binding.map(str::to_string);
-                view.dimmed = false;
-                view.accent = true;
-                view.detail = hold_label(template, layer);
-                view.changed = binding != default_binding;
-            } else {
-                view.main = desktop_label();
-                view.raw = desktop;
-                view.detail = "(Desktop)".to_string();
-                view.dimmed = true;
-                view.changed = membership_changed || default_binding.is_some();
-            }
-            view.tooltip = format!("{face}  ({code})\n{}", situation.label(template, model));
-        }
     }
     if let Some(role) = pedal_role(model, code)
         && matches!(situation, Situation::Popup)
@@ -1049,9 +965,7 @@ pub(crate) fn picker_groups(
 ) -> &'static [(&'static str, &'static [&'static str])] {
     match situation {
         Situation::Popup => &[],
-        Situation::Desktop | Situation::Hold(_) | Situation::Set(_) | Situation::Studio => {
-            DESKTOP_GROUPS
-        }
+        Situation::Desktop | Situation::Set(_) | Situation::Studio => DESKTOP_GROUPS,
     }
 }
 
@@ -1089,48 +1003,6 @@ pub(crate) fn combo_draft_error(
     None
 }
 
-/// A hold seeded from one input, or `None` when that single-input hold already
-/// exists (the daemon rejects equal hold sets).
-pub(crate) fn new_hold_seed(model: &Value, code: &str) -> Option<(String, Value)> {
-    if hold_names(model).iter().any(|name| {
-        codes(&model["gamepad"]["navi"]["layers"][name]["hold"])
-            == BTreeSet::from([code.to_string()])
-    }) {
-        return None;
-    }
-    if gamepad_hold_input(code).is_err() {
-        return None;
-    }
-    let mut name = "hold".to_string();
-    let mut suffix = 1;
-    while model["gamepad"]["navi"]["layers"]
-        .as_object()
-        .is_some_and(|layers| layers.contains_key(&name))
-    {
-        name = format!("hold{suffix}");
-        suffix += 1;
-    }
-    Some((
-        name,
-        json!({ "hold": [code], "hold_axes": [], "bindings": {} }),
-    ))
-}
-
-fn hold_input_options(model: &Value) -> Vec<(&'static str, String)> {
-    let mut options = Vec::new();
-    for (code, label) in BUTTONS {
-        if new_hold_seed(model, code).is_some() {
-            options.push((*code, (*label).to_string()));
-        }
-    }
-    for axis in HOLD_AXES {
-        if new_hold_seed(model, axis).is_some() {
-            options.push((*axis, axis_label(Template::Xbox, axis)));
-        }
-    }
-    options
-}
-
 /// Two-button seed for a press-together combo that differs from the other one.
 fn seed_combo(kind: ComboKind, model: &Value) -> Option<Vec<String>> {
     let other = codes(combo_value(&model["gamepad"], kind.other()));
@@ -1164,7 +1036,9 @@ fn apply_picker_choice(model: &mut Value, situation: &Situation, code: &str, cho
     if *situation == Situation::Popup {
         return;
     }
-    if matches!(situation, Situation::Set(_)) && matches!(code, "BTN_TL" | "BTN_TR") {
+    if let Situation::Set(index) = situation
+        && set_modifier(model, *index, code)
+    {
         return;
     }
     let path = situation.binding_path(code);
@@ -1173,7 +1047,7 @@ fn apply_picker_choice(model: &mut Value, situation: &Situation, code: &str, cho
         PickerChoice::Nothing => remove_map_key(model, table, code),
         PickerChoice::Action(action) => set_map_value(model, table, code, &action),
         PickerChoice::Default => {
-            let action = default_action(situation, code);
+            let action = default_action_for(model, situation, code);
             set_or_remove(model, table, code, action.as_deref());
         }
     }
@@ -1239,7 +1113,7 @@ impl StudioApp {
         self.dock_focus_pass(ui);
         ui.add_space(4.0);
         // Consumed, not just pressed: Esc backs out one level per press, so a
-        // dock close must not also cancel the Hold panel or keyboard mode.
+        // dock close must not also leave keyboard mode.
         // The open menu stands above the dock in the ladder and keeps Esc.
         if self.buttons.dock.is_some()
             && !self.show_menu
@@ -1382,7 +1256,7 @@ impl StudioApp {
             ui.set_width(ui.available_width());
             if changes.is_empty() {
                 ui.label(
-                    RichText::new("All bindings, holds, and combos match the defaults.")
+                    RichText::new("All bindings, modsets, and combos match the defaults.")
                         .size(10.5)
                         .color(TEXT_MUTED),
                 );
@@ -1414,10 +1288,9 @@ impl StudioApp {
 
     fn situation_switch(&mut self, ui: &mut Ui) {
         self.xhb_controls(ui);
-        let situations = visible_situations(&self.model, self.buttons.show_all_sets);
+        let situations = visible_situations(&self.model);
         if !situations.contains(&self.buttons.situation) {
-            // A set tab disappears when its last binding is removed or
-            // "Show all sets" turns off. Return the page to Base.
+            // A deleted entry returns the page to Base.
             self.buttons.situation = Situation::Desktop;
             if let Some(DockTarget::Button { code, .. }) = self.buttons.dock.clone() {
                 self.buttons.dock = Some(DockTarget::Button {
@@ -1434,43 +1307,24 @@ impl StudioApp {
             .iter()
             .map(|situation| match situation {
                 Situation::Desktop => {
-                    "Desktop bindings used when no popup or shoulder set is active.".to_string()
+                    "Desktop bindings used when no popup or modset is active.".to_string()
                 }
                 Situation::Popup => "Actions used while the popup is open.".to_string(),
                 Situation::Studio => {
                     "Bindings used while the config studio window is focused.".to_string()
                 }
-                Situation::Set(set) => match set {
-                    XhbSet::L => "Hold L1.",
-                    XhbSet::R => "Hold R1.",
-                    XhbSet::Ll => "Tap L1, release, then hold L1.",
-                    XhbSet::Rr => "Tap R1, release, then hold R1.",
-                    XhbSet::LThenR => "Hold L1, then R1.",
-                    XhbSet::RThenL => "Hold R1, then L1.",
-                }
-                .to_string(),
-                Situation::Hold(name) => {
-                    let layer = &self.model["gamepad"]["navi"]["layers"][name];
-                    format!(
-                        "Legacy Hold: {}. A shoulder set overrides it.",
-                        hold_label(self.template, layer)
-                    )
+                Situation::Set(set) => {
+                    format!("Activator: {}", xhb::activator_label(&self.model, *set))
                 }
             })
             .collect::<Vec<_>>();
-        labels.push("+ Hold".to_string());
-        tooltips.push("Create a Hold from one input.".to_string());
+        labels.push(i18n::label_for_key("ui.modset.add", "+ Modset").to_string());
+        tooltips.push("Add a modset with an unused activator.".to_string());
         let selected = situations
             .iter()
             .position(|situation| *situation == self.buttons.situation)
             .unwrap_or(0);
-        let mut group_starts = vec![2];
-        if let Some(index) = situations
-            .iter()
-            .position(|situation| matches!(situation, Situation::Hold(_)))
-        {
-            group_starts.push(index);
-        }
+        let group_starts = vec![2];
         let mut marks = self.tab_marks(&situations);
         marks.push(Vec::new());
         let (clicked, rects, _) = segmented_tabs_marked(
@@ -1484,8 +1338,7 @@ impl StudioApp {
         );
         let plus_rect = rects.get(situations.len()).copied();
         self.buttons.tab_rects = situations.iter().cloned().zip(rects).collect();
-        // The trailing "+ Hold" tab is the last situation stop: Enter on it
-        // opens the Hold panel instead of selecting a situation.
+        // Enter on the trailing tab creates a valid modset.
         self.focus
             .register(FocusRegion::Situations, situations.len() + 1);
         for (item, situation) in situations.iter().enumerate() {
@@ -1509,88 +1362,28 @@ impl StudioApp {
         }
         if let Some(index) = clicked {
             if index == labels.len() - 1 {
-                self.buttons.adding_hold = true;
+                self.add_modset();
                 self.follow_dock_to_situation();
             } else {
                 self.focus.focus(FocusRegion::Situations, index);
                 self.activate_situation_tab(index);
             }
         }
-        if self.buttons.adding_hold {
-            let options = hold_input_options(&self.model);
-            let mut seeded = None;
-            ui.horizontal_wrapped(|ui| {
-                ui.label(
-                    RichText::new("First hold input")
-                        .size(10.5)
-                        .color(TEXT_MUTED),
-                );
-                let choose = ui.menu_button("Choose input", |ui| {
-                    if options.is_empty() {
-                        ui.label(
-                            RichText::new("Every input already holds a single-input Hold")
-                                .size(10.5)
-                                .color(TEXT_MUTED),
-                        );
-                    }
-                    for (code, label) in &options {
-                        if ui
-                            .button(
-                                RichText::new(format!("{label}   {code}"))
-                                    .size(10.5)
-                                    .monospace(),
-                            )
-                            .clicked()
-                        {
-                            seeded = Some(*code);
-                            ui.close();
-                        }
-                    }
-                });
-                self.note_content(&choose.response);
-                let cancel = ui.small_button("Cancel");
-                self.note_content(&cancel);
-                if cancel.clicked() {
-                    self.buttons.adding_hold = false;
-                }
-            });
-            if let Some(code) = seeded
-                && let Some((name, layer)) = new_hold_seed(&self.model, code)
-            {
-                set_json_path(
-                    &mut self.model,
-                    &format!("gamepad.navi.layers.{name}"),
-                    layer,
-                );
-                self.buttons.situation = Situation::Hold(name);
-                self.buttons.adding_hold = false;
-            }
+        if modset_count(&self.model) >= niri_xmb::config::MODSET_MAX_COUNT {
+            ui.label(
+                RichText::new(format!(
+                    "At most {} modsets. Delete an entry to add another.",
+                    niri_xmb::config::MODSET_MAX_COUNT
+                ))
+                .size(10.)
+                .color(TEXT_DIM),
+            );
         }
-        if let Situation::Hold(name) = &self.buttons.situation {
-            let name = name.clone();
-            self.show_errors_for_prefix(ui, &format!("gamepad.navi.layers.{name}"));
-            // A Hold is otherwise removable only through Defaults revert;
-            // this button keeps create/remove keys-only reachable.
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(hold_label(
-                        self.template,
-                        &self.model["gamepad"]["navi"]["layers"][&name],
-                    ))
-                    .size(10.5)
-                    .color(TEXT_MUTED),
-                );
-                let delete = ui.small_button("Delete Hold");
-                self.note_content(&delete);
-                if delete.clicked() {
-                    remove_map_key(&mut self.model, "gamepad.navi.layers", &name);
-                    self.buttons.situation = Situation::Desktop;
-                    self.buttons.close_dock();
-                }
-            });
-        } else if matches!(self.buttons.situation, Situation::Studio) {
+        if let Situation::Set(index) = self.buttons.situation {
+            self.modset_fields(ui, index);
+        } else if self.buttons.situation == Situation::Studio {
             self.show_errors_for_prefix(ui, "gamepad.navi.studio");
-        } else {
+        } else if self.buttons.situation == Situation::Popup {
             self.show_errors_for_prefix(ui, "gamepad.popup");
         }
         self.studio_header(ui);
@@ -2046,13 +1839,10 @@ impl StudioApp {
         let mut close = false;
         let mut reset = false;
         let selects_sets =
-            matches!(situation, Situation::Set(_)) && matches!(code, "BTN_TL" | "BTN_TR");
+            matches!(situation, Situation::Set(index) if set_modifier(&self.model, *index, code));
         let current = current_action(&self.model, situation, code);
-        let default = default_action(situation, code);
+        let default = default_action_for(&self.model, situation, code);
         let mut choice = None;
-        let mut make_hold = false;
-        let can_hold =
-            matches!(situation, Situation::Desktop) && new_hold_seed(&self.model, code).is_some();
         // One header row: the control, the search box and the three standing
         // choices on the left, Reset and Close on the right.
         ui.horizontal(|ui| {
@@ -2099,20 +1889,6 @@ impl StudioApp {
                 if default_button.clicked() {
                     choice = Some(PickerChoice::Default);
                 }
-                let hold_seed = if can_hold {
-                    Some(
-                        ui.button("Use as Hold…")
-                            .on_hover_text("Creates a Hold with this button as its input"),
-                    )
-                } else {
-                    None
-                };
-                if let Some(hold_seed) = hold_seed {
-                    self.note_content(&hold_seed);
-                    if hold_seed.clicked() {
-                        make_hold = true;
-                    }
-                }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let close_button = ui.small_button("Close");
@@ -2137,10 +1913,7 @@ impl StudioApp {
             }
             return;
         }
-        if matches!(
-            situation,
-            Situation::Set(_) | Situation::Hold(_) | Situation::Studio
-        ) {
+        if matches!(situation, Situation::Set(_) | Situation::Studio) {
             let (action, source) = fallback_text(&self.model, self.template, situation, code)
                 .unwrap_or_else(|| ("nothing".to_string(), "Base".to_string()));
             let text = i18n::label_for_key(
@@ -2176,9 +1949,6 @@ impl StudioApp {
         ui.add_space(4.0);
         let situation_path = situation.binding_path(code);
         self.show_field_error(ui, &situation_path);
-        if let Situation::Hold(name) = situation {
-            self.show_errors_for_prefix(ui, &format!("gamepad.navi.layers.{name}"));
-        }
         self.dock_inspector(ui, code, situation);
         if reset {
             self.reset_code_to_defaults(code);
@@ -2199,16 +1969,6 @@ impl StudioApp {
             // open on the same button so a misclick can be corrected at once.
             apply_picker_choice(&mut self.model, situation, code, choice);
             select_code_for(self, code);
-        } else if make_hold && let Some((name, layer)) = new_hold_seed(&self.model, code) {
-            set_json_path(
-                &mut self.model,
-                &format!("gamepad.navi.layers.{name}"),
-                layer,
-            );
-            self.buttons.situation = Situation::Hold(name.clone());
-            let situation = self.buttons.situation.clone();
-            self.buttons.open_dock_code(code, situation);
-            self.buttons.reveal_dock();
         } else if close {
             self.buttons.close_dock();
             self.deselect_control();
@@ -2224,7 +1984,7 @@ impl StudioApp {
             default.as_deref(),
         );
         popup::reset_button(&mut self.model, code);
-        for set in XhbSet::ALL {
+        for set in 0..modset_count(&self.model) {
             apply_picker_choice(
                 &mut self.model,
                 &Situation::Set(set),
@@ -2238,17 +1998,6 @@ impl StudioApp {
             code,
             PickerChoice::Default,
         );
-        let names = hold_names(&self.model);
-        for name in names {
-            let default = get_path(
-                &template_model()["gamepad"]["navi"]["layers"][&name]["bindings"],
-                code,
-            )
-            .and_then(Value::as_str)
-            .map(str::to_string);
-            let path = format!("gamepad.navi.layers.{name}.bindings");
-            set_or_remove(&mut self.model, &path, code, default.as_deref());
-        }
     }
 
     fn press_together_row(&mut self, ui: &mut Ui) {

@@ -21,7 +21,6 @@ mod i18n;
 mod journey;
 mod keymap;
 mod live;
-mod migration;
 mod model;
 mod osk;
 mod prefs;
@@ -174,7 +173,7 @@ struct SourcePrompt {
     map_path: String,
     /// Codes in the active map that would be overwritten and their actions.
     replacements: Vec<DirectionBind>,
-    /// Direction binds in other Navi maps (base + layers).
+    /// Direction binds in other Navi maps (Base + modsets).
     cross: Vec<DirectionBind>,
 }
 
@@ -229,11 +228,7 @@ struct StudioApp {
     /// Page-local state for the Buttons tab: situation, open popover, cached
     /// defaults diff.
     buttons: bindings::PageState,
-    /// Notes from the daemon's bindings migration, shown in Changes until the
-    /// next save or until the user reverts the migration.
-    migration_notes: Vec<String>,
-    /// The `[gamepad]` value as it was on disk before migration.
-    migration_base: Option<Value>,
+
     popup_tab: PopupTab,
     source_prompt: Option<SourcePrompt>,
     error: String,
@@ -348,13 +343,7 @@ impl StudioApp {
             template: Template::Xbox,
             selected: Template::Xbox.default_control(),
             controller_tab: ControllerTab::Bindings,
-            buttons: {
-                let mut buttons = bindings::PageState::default();
-                buttons.show_all_sets = prefs::load_show_all_sets();
-                buttons
-            },
-            migration_notes: Vec::new(),
-            migration_base: None,
+            buttons: bindings::PageState::default(),
             popup_tab: PopupTab::PanelPlacements,
             source_prompt: None,
             error: String::new(),
@@ -488,8 +477,6 @@ impl StudioApp {
         self.history_undo.clear();
         self.history_redo.clear();
         self.history_cursor = self.model.clone();
-        self.migration_notes.clear();
-        self.migration_base = None;
         self.model_revision = self.model_revision.wrapping_add(1);
         self.cached_patch_revision = u64::MAX;
         self.is_dirty = false;
@@ -518,23 +505,6 @@ impl StudioApp {
         self.show_changes = false;
         self.validated_model = Value::Null;
         self.validated_path.clear();
-        // The daemon migrated the bindings before returning config-json. Rebuild
-        // the pre-migration gamepad from the raw TOML so the editor can list the
-        // notes and undo the whole migration as one step.
-        if let Some((before, notes)) = migration::migrated_gamepad(
-            result["text"].as_str().unwrap_or(""),
-            &self.model["gamepad"],
-        ) && !notes.is_empty()
-        {
-            let mut original = self.model.clone();
-            original["gamepad"] = before;
-            self.loaded = original.clone();
-            self.history_undo.push(original);
-            self.history_cursor = self.model.clone();
-            self.migration_notes = notes;
-            self.migration_base = Some(self.loaded["gamepad"].clone());
-            self.is_dirty = true;
-        }
     }
 
     fn dirty(&self) -> bool {
@@ -755,17 +725,6 @@ impl StudioApp {
         }
     }
 
-    /// Put the on-disk `[gamepad]` table back and drop the migration notes. The
-    /// caller sees one regular history step, so the revert is undoable.
-    fn revert_migration(&mut self) {
-        let Some(base) = self.migration_base.take() else {
-            return;
-        };
-        self.model["gamepad"] = base;
-        self.migration_notes.clear();
-        self.invalidate_validation_cache();
-    }
-
     /// Config-file edits: style keys the selected theme sets are moved to the
     /// theme patch, so they are written where the daemon actually reads them.
     fn patch(&mut self) -> &Patch {
@@ -927,8 +886,6 @@ impl StudioApp {
                 self.last_edit_at = None;
                 self.show_changes = false;
                 self.checked_patch.clear();
-                self.migration_notes.clear();
-                self.migration_base = None;
                 self.theme_style = get_path(&self.model, "style")
                     .cloned()
                     .unwrap_or(Value::Null);
@@ -1253,7 +1210,7 @@ impl StudioApp {
             }
         }
         // The menu tops the Esc ladder, then the dock (which consumes Esc
-        // itself while open and no menu stands above it), the Hold panel,
+        // itself while open and no menu stands above it),
         // then keyboard mode. Esc while editing only resumes the engine at
         // the remembered stop; Esc from Browse returns to the void.
         if esc {
@@ -1344,7 +1301,7 @@ impl StudioApp {
     }
 
     /// Esc ladder: close the menu, resume a suspended engine while editing,
-    /// clear the Hold panel, or leave keyboard mode. `active` is the frame's
+    /// leave keyboard mode. `active` is the frame's
     /// keyboard-mode snapshot so a key handled earlier in the same pass
     /// cannot change what Esc sees.
     fn nav_back(&mut self, active: bool, editing: bool) {
@@ -1358,11 +1315,7 @@ impl StudioApp {
             // Native focus already left the field; the engine resumes where
             // editing started.
         } else if active {
-            if self.buttons.adding_hold {
-                self.buttons.adding_hold = false;
-            } else {
-                self.focus.clear();
-            }
+            self.focus.clear();
         }
     }
 

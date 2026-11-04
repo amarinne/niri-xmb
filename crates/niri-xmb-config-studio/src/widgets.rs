@@ -1014,7 +1014,7 @@ impl StudioApp {
         self.text_field_row(ui, path, label, Some(outputs));
     }
 
-    fn text_field_row(
+    pub(super) fn text_field_row(
         &mut self,
         ui: &mut Ui,
         path: &str,
@@ -1033,7 +1033,11 @@ impl StudioApp {
             } else {
                 input_width(ui)
             };
-            let editor = ui.add(egui::TextEdit::singleline(&mut value).desired_width(width));
+            let editor = ui.add(
+                egui::TextEdit::singleline(&mut value)
+                    .id(egui::Id::new(("studio-text", path)))
+                    .desired_width(width),
+            );
             slots.push((editor.id, editor.rect));
             let mut changed = editor.changed();
             if let Some(choices) = &choices {
@@ -1095,7 +1099,7 @@ impl StudioApp {
         let overlay = get_path(&self.model, "gamepad.navi.xhb.overlay")
             .and_then(Value::as_bool)
             .unwrap_or(true);
-        // The overlay depends on shoulder sets, and the between-holds view
+        // The overlay depends on modsets, and the between-activations view
         // depends on the overlay. Keeping the rule here means every caller
         // gets the same disabled state and explanation.
         let (enabled, disabled_hint) = match path {
@@ -1103,7 +1107,7 @@ impl StudioApp {
                 xhb_enabled,
                 i18n::label_for_key(
                     "ui.xhb.overlay_disabled_hint",
-                    "Turn on Enable shoulder sets first.",
+                    "Turn on Enable modsets first.",
                 ),
             ),
             "gamepad.navi.xhb.overlay_always" => (
@@ -1116,7 +1120,7 @@ impl StudioApp {
                 } else {
                     i18n::label_for_key(
                         "ui.xhb.overlay_disabled_hint",
-                        "Turn on Enable shoulder sets first.",
+                        "Turn on Enable modsets first.",
                     )
                 },
             ),

@@ -438,7 +438,7 @@ pub(super) fn seed_missing_template_siblings(
         .filter(|path| get_path(before, path).is_none())
         .filter(|path| !is_binding_map(path))
         .filter_map(|path| path.rsplit_once('.').map(|(parent, _)| parent.to_string()))
-        .filter(|parent| !is_binding_map(parent) && parent != "gamepad.navi.layers")
+        .filter(|parent| !is_binding_map(parent))
         .collect::<BTreeSet<_>>();
     for parent in parents {
         let Some(template_table) = get_path(template, &parent).and_then(Value::as_object) else {
@@ -446,7 +446,7 @@ pub(super) fn seed_missing_template_siblings(
         };
         let table = ensure_object_path(model, &parent);
         for (key, value) in template_table {
-            if table.contains_key(key) || key == "layers" {
+            if table.contains_key(key) {
                 continue;
             }
             table.insert(key.clone(), value.clone());
@@ -484,10 +484,7 @@ fn diff(before: &Value, after: &Value, path: &str, patch: &mut Patch) {
             };
             let old = before.get(&key);
             let new = after.get(&key);
-            if path == "gamepad.navi.layers"
-                || path == "gamepad.navi.bindings"
-                || path.ends_with(".bindings")
-            {
+            if path == "gamepad.navi.bindings" || path.ends_with(".bindings") {
                 if new.is_none() {
                     patch.remove.push(child);
                 } else if old != new {
@@ -545,7 +542,7 @@ pub(crate) mod defaults {
         GamepadPointerConfig::default().accel_axis
     }
 
-    /// Analog axis threshold used when a layer or new hold axis is seeded.
+    /// Shared trigger threshold used by modset activators.
     pub(crate) fn trigger_threshold() -> f64 {
         f64::from(GamepadPointerConfig::default().trigger_threshold)
     }
@@ -577,7 +574,11 @@ pub(super) fn default_niri_xmb() -> String {
 pub(super) fn get_path_mut<'a>(value: &'a mut Value, path: &str) -> Option<&'a mut Value> {
     let mut current = value;
     for part in path.split('.') {
-        current = current.as_object_mut()?.get_mut(part)?;
+        current = if let Ok(index) = part.parse::<usize>() {
+            current.as_array_mut()?.get_mut(index)?
+        } else {
+            current.as_object_mut()?.get_mut(part)?
+        };
     }
     Some(current)
 }
@@ -596,7 +597,7 @@ pub(super) fn binding_path(context: &str) -> String {
     match context {
         "base" => "gamepad.navi.bindings".to_string(),
         "xmb" => "gamepad.popup".to_string(),
-        layer => format!("gamepad.navi.layers.{layer}.bindings"),
+        index => format!("gamepad.navi.modset.{index}.bindings"),
     }
 }
 
@@ -767,14 +768,14 @@ pub(super) fn direction_binds(
 }
 
 /// Navi maps that can hold pointer/scroll direction actions: the base map and
-/// every named layer. The XMB map is deliberately excluded.
+/// every modset. The XMB map is deliberately excluded.
 pub(super) fn navi_maps(model: &Value) -> Vec<(String, String)> {
     let mut maps = vec![("Navi base".to_string(), "gamepad.navi.bindings".to_string())];
-    if let Some(layers) = get_path(model, "gamepad.navi.layers").and_then(Value::as_object) {
-        for name in layers.keys() {
+    if let Some(sets) = get_path(model, "gamepad.navi.modset").and_then(Value::as_array) {
+        for (index, set) in sets.iter().enumerate() {
             maps.push((
-                format!("Layer {name}"),
-                format!("gamepad.navi.layers.{name}.bindings"),
+                set["name"].as_str().unwrap_or("Modset").into(),
+                format!("gamepad.navi.modset.{index}.bindings"),
             ));
         }
     }
@@ -1115,6 +1116,10 @@ pub(super) fn ensure_object_path<'a>(
 ) -> &'a mut Map<String, Value> {
     let mut current = value;
     for part in path.split('.') {
+        if let Ok(index) = part.parse::<usize>() {
+            current = &mut current.as_array_mut().expect("array path")[index];
+            continue;
+        }
         if current.as_object().is_none() {
             *current = Value::Object(Map::new());
         }
@@ -1494,7 +1499,7 @@ pub(super) fn apply_patch(source: &str, patch: &Value) -> Result<String> {
 
 fn set_path(document: &mut toml_edit::DocumentMut, path: &str, value: &Value) -> Result<()> {
     let (parent, key) = split_path(path)?;
-    if path == "bars" || path == "popup.placements" {
+    if path == "bars" || path == "popup.placements" || path == "gamepad.navi.modset" {
         let item = array_of_tables(value)?;
         set_table_item(document.as_table_mut(), &parent, key, item)?;
         return Ok(());
@@ -1621,6 +1626,9 @@ fn json_inline_table(value: &Value) -> Result<toml_edit::InlineTable> {
 
 fn array_of_tables(value: &Value) -> Result<toml_edit::Item> {
     let values = value.as_array().context("expected array")?;
+    if values.is_empty() {
+        return json_item(value);
+    }
     let mut tables = toml_edit::ArrayOfTables::new();
     for value in values {
         tables.push(json_table(value)?);
@@ -1653,12 +1661,7 @@ mod source_tests {
                         "scroll_accel": {"enabled": true, "decel_floor": 0.35, "boost_cap": 3.0, "smoothing_ms": 120}
                     },
                     "bindings": {"BTN_SOUTH": "pointer.left"},
-                    "layers": {
-                        "workspace": {
-                            "hold": ["BTN_TL"],
-                            "bindings": {"BTN_DPAD_LEFT": "niri.focus-workspace-prev"}
-                        }
-                    }
+                    "modset": [{"name": "Custom", "activator": ["BTN_TL"], "bindings": {"BTN_DPAD_LEFT": "niri.focus-workspace-prev"}}]
                 }
             }
         })
@@ -1760,7 +1763,7 @@ mod source_tests {
         populate_direction_binds(&mut model, "gamepad.navi.bindings", Consumer::Pointer);
         populate_direction_binds(
             &mut model,
-            "gamepad.navi.layers.workspace.bindings",
+            "gamepad.navi.modset.0.bindings",
             Consumer::Pointer,
         );
         let conflicts =
@@ -1768,7 +1771,7 @@ mod source_tests {
         assert!(
             conflicts
                 .iter()
-                .any(|bind| bind.map_path == "gamepad.navi.layers.workspace.bindings")
+                .any(|bind| bind.map_path == "gamepad.navi.modset.0.bindings")
         );
         assert!(
             conflicts
@@ -1776,7 +1779,7 @@ mod source_tests {
                 .all(|bind| bind.map_path != "gamepad.navi.bindings")
         );
 
-        // Declining the cross-map action keeps the layer binds untouched.
+        // Declining the cross-map action keeps the modset binds untouched.
         apply_consumer_source(
             &mut model,
             Consumer::Pointer,
@@ -1786,18 +1789,13 @@ mod source_tests {
             false,
         );
         assert_eq!(
-            direction_binds(
-                &model,
-                "gamepad.navi.layers.workspace.bindings",
-                Consumer::Pointer
-            )
-            .len(),
+            direction_binds(&model, "gamepad.navi.modset.0.bindings", Consumer::Pointer).len(),
             4
         );
         assert_eq!(
             conflicts.len(),
             4,
-            "every layer bind is listed for confirmation"
+            "every modset bind is listed for confirmation"
         );
     }
 
@@ -2069,20 +2067,32 @@ mod persistence_tests {
         assert!(!patch.set.contains_key("popup.height"));
     }
     #[test]
-    fn patch_sets_arrays_and_layers_as_whole_values() {
-        let before =
-            json!({"bars": [], "popup": {"placements": []}, "gamepad": {"navi": {"layers": {}}}});
+    fn patch_sets_modsets_as_whole_values_and_preserves_toml_comments() {
+        let before = template_model().clone();
         let mut after = before.clone();
-        after["bars"] = json!([{"output": "eDP-1", "width": 420}]);
-        after["popup"]["placements"] =
-            json!([{"output": "DP-1", "x": "center", "y": "top", "margin": "4%"}]);
-        after["gamepad"]["navi"]["layers"]["workspace"] = json!({"hold": ["BTN_TL"], "hold_axes": [], "bindings": {"BTN_DPAD_LEFT": "niri.focus-workspace-prev"}});
+        after["gamepad"]["navi"]["modset"][0]["name"] = json!("Navigation");
+        after["gamepad"]["navi"]["modset"][2]["bindings"]["BTN_SOUTH"] = json!("key.q");
         let patch = compute_patch(&before, &after);
-        assert_eq!(patch.set["bars"], after["bars"]);
-        assert_eq!(patch.set["popup.placements"], after["popup"]["placements"]);
         assert_eq!(
-            patch.set["gamepad.navi.layers.workspace"],
-            after["gamepad"]["navi"]["layers"]["workspace"]
+            patch.set["gamepad.navi.modset"],
+            after["gamepad"]["navi"]["modset"]
+        );
+        assert_eq!(patch.set.len(), 1);
+        let saved = apply_patch("# keep comment\n", &patch.to_json()).unwrap();
+        assert!(saved.contains("# keep comment"));
+        let restored = niri_xmb::config::Config::from_toml_str(&saved, Path::new(".")).unwrap();
+        assert_eq!(
+            serde_json::to_value(restored.gamepad.navi.modset).unwrap(),
+            after["gamepad"]["navi"]["modset"]
+        );
+        after["gamepad"]["navi"]["modset"] = json!([]);
+        let patch = compute_patch(&before, &after);
+        let source = toml::to_string(&niri_xmb::config::Config::default()).unwrap();
+        let saved = apply_patch(&source, &patch.to_json()).unwrap();
+        let restored = niri_xmb::config::Config::from_toml_str(&saved, Path::new(".")).unwrap();
+        assert!(
+            restored.gamepad.navi.modset.is_empty(),
+            "deleting all entries must not restore defaults on reload"
         );
     }
     #[test]

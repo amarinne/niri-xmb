@@ -177,80 +177,44 @@ fn callout_labels_describe_each_situation() {
     assert_eq!(popup.main, "Activate");
     assert!(!popup.dimmed);
 
-    // LB is a hold input in the default config: the callout keeps the tap
+    // LB is a activator input in the default config: the callout keeps the tap
     // action visible, and the modifier tag names the pages it opens.
     let lb = callout_view(Template::Xbox, &model, &Situation::Desktop, "BTN_TL");
     assert_eq!(lb.main, "Back mouse button");
     assert_eq!(
-        links::modifier_page_names(&model, Template::Xbox, false, "BTN_TL"),
-        ["L", "Hold LB"]
+        links::modifier_page_names(&model, Template::Xbox, "BTN_TL"),
+        ["Mod set 1", "Mod set 1 + Mod set 2"]
     );
 
-    // Trigger buttons share their axis with the Hold, so the pedal is a
+    // Trigger buttons share their axis with the modset, so the pedal is a
     // modifier too and the mode-toggle detail reaches Guide.
     let lt = callout_view(Template::Xbox, &model, &Situation::Desktop, "BTN_TL2");
     assert_eq!(lt.main, "Brake");
     assert_eq!(
-        links::modifier_page_names(&model, Template::Xbox, false, "BTN_TL2"),
-        ["Hold LT + RT"]
+        links::modifier_page_names(&model, Template::Xbox, "BTN_TL2"),
+        ["ABS_Z + ABS_RZ"]
     );
     assert!(
-        links::modifier_page_names(&model, Template::Xbox, false, "BTN_SOUTH").is_empty(),
+        links::modifier_page_names(&model, Template::Xbox, "BTN_SOUTH").is_empty(),
         "a face button opens no page"
     );
     let guide = callout_view(Template::Xbox, &model, &Situation::Desktop, "BTN_MODE");
     assert!(guide.detail.contains("mode toggle"), "{}", guide.detail);
 
-    // In the hold view a bound button shows the hold action in accent and
+    // In the modset view a bound button shows its action in accent and
     // an unchanged button says it still runs its Desktop action.
-    let hold = Situation::Hold("workspace".to_string());
+    let hold = Situation::Set(0);
     let up = callout_view(Template::Xbox, &model, &hold, "BTN_DPAD_UP");
     assert_eq!(up.main, "Previous window");
     assert!(up.accent);
     assert!(!up.dimmed);
     let a = callout_view(Template::Xbox, &model, &hold, "BTN_SOUTH");
     assert_eq!(a.main, "Left click");
-    assert_eq!(a.detail, "(Desktop)");
+    assert_eq!(a.detail, "(Base)");
     assert!(a.dimmed);
     let lb = callout_view(Template::Xbox, &model, &hold, "BTN_TL");
-    assert_eq!(lb.badge.as_deref(), Some("Held"));
-    assert!(lb.detail.contains("Hold LB"));
-}
-
-#[test]
-fn shoulder_set_tabs_default_to_sets_with_bindings() {
-    let mut model = default_model();
-    let sets = |model: &Value, show_all: bool| {
-        visible_situations(model, show_all)
-            .into_iter()
-            .filter_map(|situation| match situation {
-                Situation::Set(set) => Some(set),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-    };
-    // L and R always show; the double-tap and ordered sets start hidden while
-    // their maps are empty.
-    assert_eq!(sets(&model, false), vec![XhbSet::L, XhbSet::R]);
-    assert_eq!(sets(&model, true), XhbSet::ALL.to_vec());
-
-    // A binding makes its set tab visible without the preference.
-    model["gamepad"]["navi"]["xhb"]["ll"] = json!({"BTN_SOUTH": "key.q"});
-    assert_eq!(sets(&model, false), vec![XhbSet::L, XhbSet::R, XhbSet::Ll]);
-
-    // Legacy Hold tabs keep their unconditional place after the sets.
-    model["gamepad"]["navi"]["layers"]["custom"] = json!({"hold": ["BTN_START"], "bindings": {}});
-    let visible = visible_situations(&model, false);
-    assert!(visible.contains(&Situation::Hold("custom".into())));
-    assert_eq!(&visible[..2], &[Situation::Desktop, Situation::Popup]);
-    let first_hold = visible
-        .iter()
-        .position(|situation| matches!(situation, Situation::Hold(_)))
-        .unwrap();
-    assert!(visible[..first_hold].iter().all(|situation| matches!(
-        situation,
-        Situation::Desktop | Situation::Popup | Situation::Set(_)
-    )));
+    assert_eq!(lb.badge.as_deref(), Some("Activator"));
+    assert_eq!(lb.detail, "Base tap when unused");
 }
 
 #[test]
@@ -286,17 +250,9 @@ fn dpad_collapses_to_one_line_for_a_key_family() {
     assert_eq!(desktop.summary, "Arrow keys");
     let popup = dpad_view(Template::Xbox, &model, &Situation::Popup);
     assert_eq!(popup.summary, "Select up / down / left / right");
-    let hold = dpad_view(
-        Template::Xbox,
-        &model,
-        &Situation::Hold("workspace".to_string()),
-    );
+    let hold = dpad_view(Template::Xbox, &model, &Situation::Set(0));
     assert_eq!(hold.summary, "Workspace left / right · Window up / down");
-    let monitor = dpad_view(
-        Template::Xbox,
-        &model,
-        &Situation::Hold("monitor".to_string()),
-    );
+    let monitor = dpad_view(Template::Xbox, &model, &Situation::Set(3));
     assert_eq!(
         monitor.summary,
         "Move window up / down · Focus monitor left / right"
@@ -304,7 +260,7 @@ fn dpad_collapses_to_one_line_for_a_key_family() {
 }
 
 #[test]
-fn defaults_diff_counts_cells_holds_and_combos() {
+fn defaults_diff_counts_cells_modsets_and_combos() {
     let default = default_model();
     let changes = default_changes(Template::Xbox, &default);
     assert!(changes.is_empty(), "{changes:#?}");
@@ -375,40 +331,6 @@ fn two_click_edit_writes_and_clears_the_model() {
 }
 
 #[test]
-fn owner_fixture_keeps_only_the_hold_migration() {
-    let source = std::fs::read_to_string(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../niri-xmb/tests/fixtures/owner-gamepad.toml"
-    ))
-    .unwrap();
-    let mut config: Config = toml::from_str(&source).unwrap();
-    let notes = config.migrate();
-    assert_eq!(notes.len(), 1, "{notes:#?}");
-    assert!(
-        notes
-            .iter()
-            .any(|note| note.contains("Trigger hold threshold"))
-    );
-    let model = serde_json::to_value(config).unwrap();
-    let changes = default_changes(Template::Xbox, &model);
-    // The fixture has no window/workspace holds, so the page reports the two
-    // removed defaults beside the open combo.
-    assert_eq!(changes.len(), 3, "{changes:#?}");
-    assert!(
-        changes.iter().any(|change| change.label == "Hold LB"),
-        "{changes:#?}"
-    );
-    assert!(
-        changes.iter().any(|change| change.label == "Hold RB"),
-        "{changes:#?}"
-    );
-    assert!(
-        changes.iter().any(|change| change.label == "Open popup"),
-        "{changes:#?}"
-    );
-}
-
-#[test]
 fn picker_lists_only_actions_valid_in_that_situation() {
     let desktop = picker_groups(&Situation::Desktop);
     let flat = desktop
@@ -441,7 +363,7 @@ fn picker_lists_only_actions_valid_in_that_situation() {
 #[test]
 fn studio_tab_comes_last_and_edits_its_own_table() {
     let model = default_model();
-    let visible = visible_situations(&model, false);
+    let visible = visible_situations(&model);
     assert_eq!(visible.last(), Some(&Situation::Studio));
     assert_eq!(
         Situation::Studio.binding_path("BTN_SOUTH"),
@@ -521,20 +443,17 @@ fn reset_all_drops_the_studio_table_back_to_builtins() {
 #[test]
 fn add_seeds_are_valid_and_never_placeholders() {
     let model = default_model();
-    // Every offered hold input seeds a valid Hold.
-    for (code, _) in hold_input_options(&model) {
-        let (name, layer) = new_hold_seed(&model, code).unwrap();
-        assert!(!name.is_empty());
-        let mut seeded = model.clone();
-        seeded["gamepad"]["navi"]["layers"][&name] = layer;
-        let config = Config::from_json_value(&seeded, std::path::Path::new("."))
-            .expect("hold seed is valid");
+    let mut seeded = model.clone();
+    while let Some(seed) = xhb::new_modset_seed(&seeded) {
+        seeded["gamepad"]["navi"]["modset"]
+            .as_array_mut()
+            .unwrap()
+            .push(seed);
+        let config =
+            Config::from_json_value(&seeded, std::path::Path::new(".")).expect("valid modset seed");
         assert!(config.validate_all().is_empty());
-        for value in config.gamepad.navi.layers[&name].hold.iter() {
-            assert!(!value.trim().is_empty());
-            assert_ne!(value, "Choose action");
-        }
     }
+    assert_eq!(modset_count(&seeded), niri_xmb::config::MODSET_MAX_COUNT);
 
     // Both combo seeds are valid and differ from the other combo.
     for kind in [ComboKind::Open, ComboKind::Toggle] {
@@ -554,131 +473,6 @@ fn add_seeds_are_valid_and_never_placeholders() {
     let seed = seed_combo(ComboKind::Open, &model).unwrap();
     let set = BTreeSet::from_iter(seed.iter().cloned());
     assert_ne!(set, codes(&model["gamepad"]["mode"]["toggle"]));
-}
-
-#[test]
-fn new_hold_rejects_an_identical_single_input_hold() {
-    let mut model = default_model();
-    model["gamepad"]["navi"]["layers"]["one"] =
-        json!({"hold": ["BTN_TL"], "hold_axes": [], "bindings": {}});
-    assert!(new_hold_seed(&model, "BTN_TL").is_none());
-    assert!(new_hold_seed(&model, "BTN_START").is_some());
-}
-
-#[test]
-fn reset_replaces_all_binding_maps_holds_and_combos() {
-    let mut model = json!({
-        "gamepad": {
-            "buttons": {"BTN_NORTH": "confirm"},
-            "open_combo": ["BTN_SELECT", "BTN_START"],
-            "mode": {"toggle": ["BTN_SELECT", "BTN_MODE"]},
-            "navi": {
-                "bindings": {"BTN_NORTH": "pointer.middle"},
-                "layers": {"custom": {"hold": ["BTN_MODE"], "bindings": {}}},
-                "xhb": {
-                    "enabled": false,
-                    "double_tap_ms": 310,
-                    "overlay": false,
-                    "overlay_always": true,
-                    "ll": {"BTN_SOUTH": "key.q"}
-                }
-            }
-        }
-    });
-    reset_bindings_model(&mut model);
-    let defaults = niri_xmb::config::GamepadConfig::default();
-    assert_eq!(
-        get_path(&model, "gamepad.popup"),
-        serde_json::to_value(defaults.popup).ok().as_ref()
-    );
-    assert_eq!(
-        get_path(&model, "gamepad.navi.bindings"),
-        serde_json::to_value(defaults.navi.bindings).ok().as_ref()
-    );
-    assert_eq!(
-        get_path(&model, "gamepad.navi.layers"),
-        serde_json::to_value(defaults.navi.layers).ok().as_ref()
-    );
-    assert_eq!(
-        get_path(&model, "gamepad.open_combo"),
-        Some(&json!(defaults.open_combo))
-    );
-    assert_eq!(
-        get_path(&model, "gamepad.mode.toggle"),
-        Some(&json!(defaults.mode.toggle))
-    );
-    assert_eq!(
-        get_path(&model, "gamepad.navi.bindings.BTN_NORTH"),
-        Some(&json!("xmb.open"))
-    );
-    // Reset clears the six set maps but keeps the shoulder-set settings.
-    for set in XhbSet::ALL {
-        assert_eq!(
-            get_path(&model, &format!("gamepad.navi.xhb.{}", set.key())),
-            Some(&json!({})),
-            "{} set map",
-            set.label()
-        );
-    }
-    assert_eq!(model["gamepad"]["navi"]["xhb"]["enabled"], json!(false));
-    assert_eq!(model["gamepad"]["navi"]["xhb"]["double_tap_ms"], json!(310));
-    assert_eq!(model["gamepad"]["navi"]["xhb"]["overlay"], json!(false));
-    assert_eq!(
-        model["gamepad"]["navi"]["xhb"]["overlay_always"],
-        json!(true)
-    );
-    assert!(
-        default_changes(Template::Xbox, &model).is_empty(),
-        "resetting must land exactly on the default bindings"
-    );
-}
-
-#[test]
-fn migration_on_load_is_one_undo_step() {
-    let fixture = std::path::PathBuf::from(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../niri-xmb/tests/fixtures/owner-gamepad.toml"
-    ));
-    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
-        "../../target/niri-xmb-studio-migration-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    let config_path = dir.join("config.toml");
-    std::fs::copy(&fixture, &config_path).unwrap();
-    let Some(mut harness) = studio_harness([1200.0, 800.0], &config_path) else {
-        let _ = std::fs::remove_dir_all(&dir);
-        return;
-    };
-    {
-        let app = harness.state_mut();
-        app.section = Section::Controller;
-        assert_eq!(app.migration_notes.len(), 1, "{:#?}", app.migration_notes);
-        assert_eq!(app.history_undo.len(), 1);
-        assert_eq!(
-            app.model["gamepad"]["popup"],
-            app.loaded["gamepad"]["popup"]
-        );
-        assert_eq!(
-            app.model["gamepad"]["navi"]["layers"]["monitor"]["hold"],
-            json!(["ABS_Z", "ABS_RZ"])
-        );
-        assert_eq!(
-            app.loaded["gamepad"]["navi"]["layers"]["monitor"]["hold_axes"]
-                .as_array()
-                .map(Vec::len),
-            Some(2)
-        );
-        // Undo returns to the exact on-disk model in one step.
-        app.undo();
-        assert_eq!(app.model["gamepad"], app.loaded["gamepad"]);
-        assert!(app.patch().is_empty());
-    }
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
@@ -712,12 +506,12 @@ fn drop_retargets_the_dock_and_keeps_search() {
         "a drop keeps the filtered action list"
     );
 
-    state.open_dock_code("BTN_SOUTH", Situation::Set(XhbSet::Ll));
-    state.retarget_dock("BTN_DPAD_UP", &Situation::Set(XhbSet::R));
+    state.open_dock_code("BTN_SOUTH", Situation::Set(2));
+    state.retarget_dock("BTN_DPAD_UP", &Situation::Set(1));
     assert!(matches!(
         state.dock_target(),
         Some(DockTarget::Button { code, situation })
-            if code == "BTN_DPAD_UP" && *situation == Situation::Set(XhbSet::R)
+            if code == "BTN_DPAD_UP" && *situation == Situation::Set(1)
     ));
 }
 
@@ -725,52 +519,38 @@ fn drop_retargets_the_dock_and_keeps_search() {
 fn removal_choices_name_the_actual_fallback() {
     assert_eq!(removal_label(&Situation::Desktop), "Nothing");
     assert_eq!(removal_label(&Situation::Popup), "Nothing");
-    assert_eq!(removal_label(&Situation::Set(XhbSet::L)), "Use Hold / Base");
-    assert_eq!(
-        removal_label(&Situation::Hold("workspace".into())),
-        "Use Base"
-    );
+    assert_eq!(removal_label(&Situation::Set(0)), "Use Base");
+    assert_eq!(removal_label(&Situation::Set(0)), "Use Base");
     assert_eq!(
         default_removal_label(&Situation::Desktop),
         "Default: nothing"
     );
-    assert_eq!(
-        default_removal_label(&Situation::Set(XhbSet::L)),
-        "Default: Hold / Base"
-    );
-    assert_eq!(
-        default_removal_label(&Situation::Hold("workspace".into())),
-        "Default: Base"
-    );
+    assert_eq!(default_removal_label(&Situation::Set(0)), "Default: Base");
+    assert_eq!(default_removal_label(&Situation::Set(0)), "Default: Base");
 }
 
 #[test]
-fn set_and_hold_fallbacks_resolve_to_the_real_action() {
+fn modset_fallbacks_resolve_to_the_real_action() {
     let model = default_model();
-    let set = Situation::Set(XhbSet::L);
+    let set = Situation::Set(0);
     assert_eq!(
         fallback_text(&model, Template::Xbox, &set, "BTN_DPAD_UP"),
-        Some(("Previous window".to_string(), "Hold LB".to_string()))
+        Some(("Up".to_string(), "Base".to_string()))
     );
     assert_eq!(
         fallback_text(&model, Template::Xbox, &set, "BTN_NORTH"),
         Some(("Open popup".to_string(), "Base".to_string()))
     );
     assert_eq!(
-        fallback_text(
-            &model,
-            Template::Xbox,
-            &Situation::Hold("workspace".into()),
-            "BTN_SOUTH"
-        ),
+        fallback_text(&model, Template::Xbox, &Situation::Set(0), "BTN_SOUTH"),
         Some(("Left click".to_string(), "Base".to_string()))
     );
 }
 
 #[test]
-fn inspector_lists_set_overrides_beside_holds() {
+fn inspector_lists_modset_overrides() {
     let mut model = default_model();
-    model["gamepad"]["navi"]["xhb"]["ll"]["BTN_SOUTH"] = json!("key.q");
+    model["gamepad"]["navi"]["modset"][2]["bindings"]["BTN_SOUTH"] = json!("key.q");
     let parts = inspector_parts(&model, Template::Xbox, "BTN_SOUTH");
     assert!(
         parts.iter().any(|part| part == "Desktop: Left click"),
@@ -780,11 +560,14 @@ fn inspector_lists_set_overrides_beside_holds() {
         parts.iter().any(|part| part == "Popup open: Activate"),
         "{parts:?}"
     );
-    assert!(parts.iter().any(|part| part == "LL: Q"), "{parts:?}");
+    assert!(
+        parts.iter().any(|part| part == "Mod set 1 + Mod set 2: Q"),
+        "{parts:?}"
+    );
     assert!(
         parts
             .iter()
-            .any(|part| part == "Hold LB: Left click (Desktop)"),
+            .any(|part| part == "ABS_Z + ABS_RZ: Next monitor"),
         "{parts:?}"
     );
 }
@@ -795,9 +578,9 @@ fn compact_cross_labels_use_inherited_actions_once() {
     model["gamepad"]["navi"]["bindings"]["BTN_DPAD_UP"] = json!("niri.focus-workspace-prev");
     model["gamepad"]["navi"]["bindings"]["BTN_DPAD_DOWN"] =
         json!("niri.move-window-workspace-next");
-    // Without a legacy Hold the set cells inherit Base.
-    model["gamepad"]["navi"]["layers"] = json!({});
-    let situation = Situation::Set(XhbSet::Ll);
+    // Unbound modset cells inherit Base.
+    model["gamepad"]["navi"]["modset"][2]["bindings"] = json!({});
+    let situation = Situation::Set(2);
     let view = dpad_view(Template::Xbox, &model, &situation);
     assert_eq!(view.cells[0].action, "Prev workspace");
     assert_eq!(view.cells[3].action, "Window to next ws");
@@ -1016,7 +799,7 @@ fn dock_columns_group_every_valid_action_by_situation() {
     assert!(dock_columns(&Situation::Popup).is_empty());
 
     assert_eq!(
-        dock_columns(&Situation::Hold("x".into()))
+        dock_columns(&Situation::Set(0))
             .iter()
             .map(|(title, _)| *title)
             .collect::<Vec<_>>(),
@@ -1068,24 +851,20 @@ fn dock_and_callouts_keep_their_rects_when_selection_changes() {
     assert_eq!(empty.dock, combo.dock);
     assert_eq!(empty.callouts, combo.callouts);
 
-    // Hold editor for a D-pad cell: the Hold header row (label + Delete
-    // Hold) shifts the page down, so the box and rows keep their size but
-    // not their position.
-    harness.state_mut().buttons.situation = Situation::Hold("monitor".into());
+    // The selected modset has one grid and keeps the dock usable below it.
+    harness.state_mut().buttons.situation = Situation::Set(3);
     harness
         .state_mut()
         .buttons
-        .open_dock_code("BTN_DPAD_UP", Situation::Hold("monitor".into()));
+        .open_dock_code("BTN_DPAD_UP", Situation::Set(3));
     harness.step();
-    let hold = page_rects(&harness.ctx);
-    assert_eq!(
-        empty.dock.map(|rect| rect.size()),
-        hold.dock.map(|rect| rect.size())
+    let set = page_rects(&harness.ctx);
+    assert!(set.dock.is_some());
+    assert!(
+        set.callouts
+            .iter()
+            .any(|(name, _)| name == "xhb:3:BTN_DPAD_UP")
     );
-    assert_eq!(empty.callouts.len(), hold.callouts.len());
-    for ((_, before), (_, after)) in empty.callouts.iter().zip(hold.callouts.iter()) {
-        assert_eq!(before.size(), after.size());
-    }
 }
 
 #[test]
@@ -1511,8 +1290,8 @@ fn mirrored_columns_share_row_lines_and_cross_geometry() {
 fn set_picker_fallback_reset_and_validation_use_daemon_contract() {
     let mut model = default_model();
     let base = model["gamepad"]["navi"]["bindings"].clone();
-    let legacy = model["gamepad"]["navi"]["layers"].clone();
-    for set in XhbSet::ALL {
+
+    for set in 0..4 {
         let situation = Situation::Set(set);
         assert_eq!(
             picker_groups(&situation),
@@ -1528,32 +1307,58 @@ fn set_picker_fallback_reset_and_validation_use_daemon_contract() {
         assert!(view.accent && view.changed);
         let change = default_changes(Template::Xbox, &model)
             .into_iter()
-            .find(|change| change.kind == ChangeKind::Set(set))
+            .find(|change| change.kind == ChangeKind::Modsets)
             .unwrap();
         revert_change(&mut model, &change);
-        assert!(current_action(&model, &situation, "BTN_SOUTH").is_none());
-        assert!(callout_view(Template::Xbox, &model, &situation, "BTN_SOUTH").dimmed);
+        assert_eq!(
+            current_action(&model, &situation, "BTN_SOUTH"),
+            current_action(&default_model(), &situation, "BTN_SOUTH")
+        );
     }
     assert_eq!(model["gamepad"]["navi"]["bindings"], base);
-    assert_eq!(model["gamepad"]["navi"]["layers"], legacy);
     for bad in [json!(149), json!(501), json!("oops"), json!("501")] {
-        model["gamepad"]["navi"]["xhb"]["double_tap_ms"] = bad;
+        model["gamepad"]["navi"]["xhb"]["tap_ms"] = bad;
         let errors = crate::validation::field_errors(&model);
         assert!(
             errors
                 .iter()
-                .any(|error| error.path == "gamepad.navi.xhb.double_tap_ms"),
+                .any(|error| error.path == "gamepad.navi.xhb.tap_ms"),
             "{errors:?}"
         );
     }
-    // Reset keeps the shoulder-set settings, so repair the invalid value first
+    // Reset keeps the modset settings, so repair the invalid value first
     // and prove it survives along with a cleared set map.
-    model["gamepad"]["navi"]["xhb"]["double_tap_ms"] = json!(310);
-    model["gamepad"]["navi"]["xhb"]["ll"] = json!({"BTN_SOUTH": "key.q"});
+    model["gamepad"]["navi"]["xhb"]["tap_ms"] = json!(310);
+    model["gamepad"]["navi"]["modset"][2]["bindings"] = json!({"BTN_SOUTH": "key.q"});
     reset_bindings_model(&mut model);
-    assert_eq!(model["gamepad"]["navi"]["xhb"]["double_tap_ms"], json!(310));
-    assert_eq!(model["gamepad"]["navi"]["xhb"]["ll"], json!({}));
+    assert_eq!(model["gamepad"]["navi"]["xhb"]["tap_ms"], json!(310));
+    assert_eq!(
+        model["gamepad"]["navi"]["modset"],
+        default_model()["gamepad"]["navi"]["modset"]
+    );
     assert!(crate::validation::field_errors(&model).is_empty());
+}
+
+#[test]
+fn binding_defaults_follow_the_activator_after_rename_and_reorder() {
+    let mut model = default_model();
+    model["gamepad"]["navi"]["modset"]
+        .as_array_mut()
+        .unwrap()
+        .swap(0, 1);
+    model["gamepad"]["navi"]["modset"][0]["name"] = json!("Move");
+    model["gamepad"]["navi"]["modset"][0]["bindings"]["BTN_DPAD_LEFT"] = json!("key.q");
+    apply_picker_choice(
+        &mut model,
+        &Situation::Set(0),
+        "BTN_DPAD_LEFT",
+        PickerChoice::Default,
+    );
+    assert_eq!(
+        current_action(&model, &Situation::Set(0), "BTN_DPAD_LEFT").as_deref(),
+        Some("niri.move-window-workspace-prev")
+    );
+    assert!(!callout_view(Template::Xbox, &model, &Situation::Set(0), "BTN_DPAD_LEFT").changed);
 }
 
 #[test]
@@ -1563,11 +1368,8 @@ fn drag_and_drop_assigns_in_set_view() {
         return;
     };
     open_bindings(&mut harness);
-    // LL is empty at first, so its tab is hidden by default. The probe edits
-    // an empty set directly and turns on Show all sets to keep that tab
-    // reachable, matching the real UI path.
-    harness.state_mut().buttons.show_all_sets = true;
-    let situation = Situation::Set(XhbSet::Ll);
+    // Every modset stays visible, including an empty one.
+    let situation = Situation::Set(2);
     harness.state_mut().buttons.situation = situation.clone();
     harness
         .state_mut()
@@ -1591,51 +1393,39 @@ fn drag_and_drop_assigns_in_set_view() {
     );
     assert_eq!(harness.state().model["gamepad"]["navi"]["bindings"], before);
     // The paired, inactive side is a real drop target for its own set.
-    let ll = harness.state().model["gamepad"]["navi"]["xhb"]["ll"].clone();
-    drag(&mut harness, mouse_left, cell("xhb:r:BTN_NORTH"));
+    let ll = harness.state().model["gamepad"]["navi"]["modset"][2]["bindings"].clone();
+    drag(&mut harness, mouse_left, cell("xhb:1:BTN_NORTH"));
     assert_eq!(
-        current_action(
-            &harness.state().model,
-            &Situation::Set(XhbSet::R),
-            "BTN_NORTH"
-        )
-        .as_deref(),
+        current_action(&harness.state().model, &Situation::Set(1), "BTN_NORTH").as_deref(),
         Some("pointer.left")
     );
-    assert_eq!(harness.state().model["gamepad"]["navi"]["xhb"]["ll"], ll);
+    assert_eq!(
+        harness.state().model["gamepad"]["navi"]["modset"][2]["bindings"],
+        ll
+    );
     assert_eq!(harness.state().model["gamepad"]["navi"]["bindings"], before);
-    assert_eq!(harness.state().buttons.situation, Situation::Set(XhbSet::R));
+    assert_eq!(harness.state().buttons.situation, Situation::Set(1));
     assert!(matches!(
         harness.state().buttons.dock_target(),
         Some(DockTarget::Button { code, situation })
-            if code == "BTN_NORTH" && *situation == Situation::Set(XhbSet::R)
+            if code == "BTN_NORTH" && *situation == Situation::Set(1)
     ));
     // A grid-to-grid drop copies the RESOLVED action, including an inherited
     // Base binding. The dock follows the destination set.
-    harness.state_mut().buttons.situation = Situation::Set(XhbSet::Ll);
+    harness.state_mut().buttons.situation = Situation::Set(2);
     harness.step();
     let rects = page_rects(&harness.ctx);
-    let inherited_source = page_center(&rects, "xhb:ll:BTN_DPAD_UP");
-    let inherited_target = page_center(&rects, "xhb:r:BTN_DPAD_UP");
+    let inherited_source = page_center(&rects, "xhb:2:BTN_DPAD_UP");
+    let inherited_target = page_center(&rects, "xhb:1:BTN_DPAD_UP");
     assert!(
-        current_action(
-            &harness.state().model,
-            &Situation::Set(XhbSet::Ll),
-            "BTN_DPAD_UP"
-        )
-        .is_none(),
+        current_action(&harness.state().model, &Situation::Set(2), "BTN_DPAD_UP").is_none(),
         "the source slot is inherited, not explicit"
     );
-    let expected = resolved_set_action(&harness.state().model, XhbSet::Ll, "BTN_DPAD_UP")
+    let expected = resolved_set_action(&harness.state().model, 2, "BTN_DPAD_UP")
         .expect("the inherited slot resolves to an action");
     drag(&mut harness, inherited_source, inherited_target);
     assert_eq!(
-        current_action(
-            &harness.state().model,
-            &Situation::Set(XhbSet::R),
-            "BTN_DPAD_UP"
-        )
-        .as_deref(),
+        current_action(&harness.state().model, &Situation::Set(1), "BTN_DPAD_UP").as_deref(),
         Some(expected.as_str()),
         "the resolved inherited action is copied, not skipped"
     );
@@ -1643,7 +1433,7 @@ fn drag_and_drop_assigns_in_set_view() {
     assert!(matches!(
         harness.state().buttons.dock_target(),
         Some(DockTarget::Button { code, situation })
-            if code == "BTN_DPAD_UP" && *situation == Situation::Set(XhbSet::R)
+            if code == "BTN_DPAD_UP" && *situation == Situation::Set(1)
     ));
 
     // Starting a grid drag keeps filtered action targets stable.
@@ -1652,7 +1442,7 @@ fn drag_and_drop_assigns_in_set_view() {
     let source = page_rects(&harness.ctx)
         .callouts
         .iter()
-        .find(|(name, _)| name == "xhb:r:BTN_NORTH")
+        .find(|(name, _)| name == "xhb:1:BTN_NORTH")
         .unwrap()
         .1
         .center();
@@ -1670,63 +1460,6 @@ fn drag_and_drop_assigns_in_set_view() {
         .expect("save render");
 }
 
-#[test]
-fn set_edits_save_reload_and_remove_without_changing_legacy_tables() {
-    use crate::model::{apply_patch, compute_patch};
-    let source = "# keep comment\n[gamepad.navi.layers.custom]\nhold = [\"BTN_TL\"]\n[gamepad.navi.layers.custom.bindings]\nBTN_SOUTH = \"key.q\"\n";
-    let config = Config::from_toml_str(source, std::path::Path::new(".")).unwrap();
-    let before = serde_json::to_value(&config).unwrap();
-    let mut edited = before.clone();
-    for set in XhbSet::ALL {
-        apply_picker_choice(
-            &mut edited,
-            &Situation::Set(set),
-            "BTN_SOUTH",
-            PickerChoice::Action("key.w".into()),
-        );
-    }
-    edited["gamepad"]["navi"]["xhb"]["double_tap_ms"] = json!(310);
-    let saved = apply_patch(source, &compute_patch(&before, &edited).to_json()).unwrap();
-    assert!(saved.starts_with("# keep comment"));
-    let reloaded = Config::from_toml_str(&saved, std::path::Path::new(".")).unwrap();
-    assert_eq!(reloaded.gamepad.navi.layers, config.gamepad.navi.layers);
-    assert_eq!(reloaded.gamepad.navi.bindings, config.gamepad.navi.bindings);
-    assert_eq!(reloaded.gamepad.navi.xhb.double_tap_ms, 310);
-    for set in XhbSet::ALL {
-        assert_eq!(
-            reloaded
-                .gamepad
-                .navi
-                .xhb
-                .bindings(set)
-                .get("BTN_SOUTH")
-                .map(String::as_str),
-            Some("key.w")
-        );
-        apply_picker_choice(
-            &mut edited,
-            &Situation::Set(set),
-            "BTN_SOUTH",
-            PickerChoice::Nothing,
-        );
-    }
-    let cleared = apply_patch(
-        &saved,
-        &compute_patch(&serde_json::to_value(&reloaded).unwrap(), &edited).to_json(),
-    )
-    .unwrap();
-    let reloaded = Config::from_toml_str(&cleared, std::path::Path::new(".")).unwrap();
-    assert!(
-        XhbSet::ALL
-            .into_iter()
-            .all(|set| reloaded.gamepad.navi.xhb.bindings(set).is_empty())
-    );
-}
-
-/// The Base page must not scroll in a window with room for it. A window of
-/// 1440pt by 1100pt stands for a large display; the dock then takes its full
-/// height. The page above the dock plus the smallest dock must also fit the
-/// height of a 1080p display, so a window that size does not scroll either.
 #[test]
 fn base_page_fits_without_scrolling() {
     const PAGE_ABOVE_DOCK_BUDGET: f32 = 800.0 - DOCK_MIN_HEIGHT - PAGE_TAIL;
@@ -1783,29 +1516,25 @@ fn open_dock_shows_all_its_content_without_scrolling() {
 fn shoulders_and_triggers_are_the_modifiers_of_their_pages() {
     let model = default_model();
     assert_eq!(
-        links::page_modifiers(&model, &Situation::Set(XhbSet::L)),
+        links::page_modifiers(&model, &Situation::Set(0)),
         ["BTN_TL"]
     );
     assert_eq!(
-        links::page_modifiers(&model, &Situation::Set(XhbSet::Rr)),
+        links::page_modifiers(&model, &Situation::Set(1)),
         ["BTN_TR"]
     );
     assert_eq!(
-        links::page_modifiers(&model, &Situation::Set(XhbSet::LThenR)),
+        links::page_modifiers(&model, &Situation::Set(2)),
         ["BTN_TL", "BTN_TR"]
     );
     assert!(links::page_modifiers(&model, &Situation::Desktop).is_empty());
     assert!(links::page_modifiers(&model, &Situation::Popup).is_empty());
-    // A legacy Hold names its own inputs; the default pedal Hold is held by
+    // The monitor modset names its own inputs and activates with
     // both triggers.
-    let pedals = hold_names(&model)
-        .into_iter()
-        .map(Situation::Hold)
-        .find(|situation| {
-            let modifiers = links::page_modifiers(&model, situation);
-            modifiers.contains(&"BTN_TL2") && modifiers.contains(&"BTN_TR2")
-        });
-    assert!(pedals.is_some(), "the trigger Hold lists both triggers");
+    assert_eq!(
+        links::page_modifiers(&model, &Situation::Set(3)),
+        ["BTN_TL2", "BTN_TR2"]
+    );
     // Every modifier button has its own colour.
     let colors = ["BTN_TL", "BTN_TR", "BTN_TL2", "BTN_TR2"].map(links::modifier_color);
     for (index, color) in colors.iter().enumerate() {
@@ -1821,7 +1550,7 @@ fn shoulders_and_triggers_are_the_modifiers_of_their_pages() {
             .map(links::modifier_color)
             .count()
     };
-    assert_eq!(app_marks(&Situation::Set(XhbSet::RThenL)), 2);
+    assert_eq!(app_marks(&Situation::Set(2)), 2);
 }
 
 #[test]
@@ -1912,7 +1641,7 @@ fn clicking_a_modifier_tag_shows_its_first_page() {
     assert_eq!(harness.state().buttons.situation, Situation::Desktop);
     click(&mut harness, tag.center());
     harness.step();
-    assert_eq!(harness.state().buttons.situation, Situation::Set(XhbSet::L));
+    assert_eq!(harness.state().buttons.situation, Situation::Set(0));
 }
 
 /// The page starts at the left edge of its card, and the keyboard keeps its
@@ -2013,7 +1742,7 @@ fn tab_arrows_enter_drive_situation_tabs() {
     harness.key_press(egui::Key::Enter);
     harness.step();
     let app = harness.state();
-    let tabs = visible_situations(&app.model, app.buttons.show_all_sets);
+    let tabs = visible_situations(&app.model);
     assert_eq!(app.buttons.situation, tabs[1]);
     assert!(
         !app.native_focused,
@@ -2031,7 +1760,6 @@ fn esc_backs_out_one_level_at_a_time() {
         code: "BTN_SOUTH".to_string(),
         situation: Situation::Desktop,
     });
-    harness.state_mut().buttons.adding_hold = true;
     harness.step();
     harness.key_press(egui::Key::Tab);
     harness.step();
@@ -2040,13 +1768,8 @@ fn esc_backs_out_one_level_at_a_time() {
     harness.key_press(egui::Key::Escape);
     harness.step();
     assert!(harness.state().buttons.dock.is_none());
-    assert!(harness.state().buttons.adding_hold);
     assert!(harness.state().focus.is_active());
-    // Second Esc cancels the Hold panel; third Esc leaves keyboard mode.
-    harness.key_press(egui::Key::Escape);
-    harness.step();
-    assert!(!harness.state().buttons.adding_hold);
-    assert!(harness.state().focus.is_active());
+    // The next Esc leaves keyboard mode.
     harness.key_press(egui::Key::Escape);
     harness.step();
     assert!(!harness.state().focus.is_active());
@@ -2257,7 +1980,7 @@ fn enter_on_nothing_clears_the_binding() {
 }
 
 /// Tab from the void into the grid region, then arrow down to `index`.
-/// Shoulder sets show the grid instead of callout rows, so it is fourth.
+/// Modsets show the grid instead of callout rows, so it is fourth.
 fn focus_grid_slot(harness: &mut Harness<StudioApp>, index: usize) {
     for _ in 0..4 {
         harness.key_press(egui::Key::Tab);
@@ -2283,7 +2006,7 @@ fn enter_on_grid_slot_opens_its_dock() {
         return;
     };
     open_bindings(&mut harness);
-    harness.state_mut().buttons.situation = Situation::Set(XhbSet::L);
+    harness.state_mut().buttons.situation = Situation::Set(0);
     harness.step();
     let (set, code) = harness
         .state()
@@ -2295,7 +2018,7 @@ fn enter_on_grid_slot_opens_its_dock() {
             || panic!("the L set shows grid slots"),
             |(set, code, _)| (set, code),
         );
-    assert_eq!(set, Some(XhbSet::L));
+    assert_eq!(set, Some(0));
     focus_grid_slot(&mut harness, 0);
     harness.key_press(egui::Key::Enter);
     harness.step();
@@ -2303,36 +2026,10 @@ fn enter_on_grid_slot_opens_its_dock() {
         harness.state().buttons.dock_target(),
         Some(&DockTarget::Button {
             code,
-            situation: Situation::Set(XhbSet::L),
+            situation: Situation::Set(0),
         }),
         "Enter edits the focused slot, like a click"
     );
-}
-
-#[test]
-fn enter_on_other_side_slot_switches_situation() {
-    let Some(mut harness) = studio_harness([1440.0, 1020.0], EXAMPLE_CONFIG) else {
-        return;
-    };
-    open_bindings(&mut harness);
-    harness.state_mut().buttons.situation = Situation::Set(XhbSet::L);
-    harness.step();
-    let second_panel = harness
-        .state()
-        .buttons
-        .grid_items
-        .iter()
-        .position(|(set, _, _)| *set == Some(XhbSet::R))
-        .expect("the R panel follows the L panel");
-    focus_grid_slot(&mut harness, second_panel);
-    harness.key_press(egui::Key::Enter);
-    harness.step();
-    assert_eq!(
-        harness.state().buttons.situation,
-        Situation::Set(XhbSet::R),
-        "Enter on the other side selects it, like a click"
-    );
-    assert!(harness.state().buttons.dock_target().is_some());
 }
 
 #[test]

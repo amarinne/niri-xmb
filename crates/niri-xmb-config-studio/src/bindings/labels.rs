@@ -27,24 +27,6 @@ pub(super) fn action_cell_label(action: &str) -> String {
     }
 }
 
-/// Trigger or layby axis in the selected layout's terms.
-pub(super) fn axis_label(template: Template, axis: &str) -> String {
-    match axis {
-        "ABS_Z" => match template {
-            Template::Ds4 => "L2",
-            Template::Switch => "ZL",
-            Template::Xbox => "LT",
-        },
-        "ABS_RZ" => match template {
-            Template::Ds4 => "R2",
-            Template::Switch => "ZR",
-            Template::Xbox => "RT",
-        },
-        other => other,
-    }
-    .to_string()
-}
-
 /// What a bound action does, in plain words. Custom or unknown ids stay raw so
 /// a hand-written value is never hidden.
 pub(super) fn action_label(action: &str) -> String {
@@ -121,29 +103,6 @@ pub(super) fn combo_face_label(template: Template, code: &str) -> &'static str {
     }
 }
 
-/// The input names a hold layer lists. An empty list still names the segment.
-pub(super) fn hold_inputs_label(template: Template, layer: &Value) -> String {
-    let mut parts = Vec::new();
-    if let Some(holds) = layer["hold"].as_array() {
-        for hold in holds.iter().filter_map(Value::as_str) {
-            parts.push(match hold {
-                "ABS_Z" | "ABS_RZ" => axis_label(template, hold),
-                other => combo_face_label(template, other).to_string(),
-            });
-        }
-    }
-    if parts.is_empty() {
-        "(no input)".to_string()
-    } else {
-        parts.join(" + ")
-    }
-}
-
-/// "Hold LB" / "Hold LT + RT" / "Hold (no input)".
-pub(super) fn hold_label(template: Template, layer: &Value) -> String {
-    format!("Hold {}", hold_inputs_label(template, layer))
-}
-
 pub(super) fn combo_label(template: Template, combo: &Value) -> String {
     let names = combo
         .as_array()
@@ -162,59 +121,24 @@ pub(super) fn combo_label(template: Template, combo: &Value) -> String {
     }
 }
 
-/// True for the shoulder buttons that act as set modifiers rather than
-/// binding targets inside a set.
-pub(super) fn set_modifier(set: XhbSet, code: &str) -> bool {
-    matches!(
-        (set, code),
-        (
-            XhbSet::L | XhbSet::Ll | XhbSet::LThenR | XhbSet::RThenL,
-            "BTN_TL"
-        ) | (
-            XhbSet::R | XhbSet::Rr | XhbSet::LThenR | XhbSet::RThenL,
-            "BTN_TR"
-        )
-    )
-}
-
-fn evdev_code(button: &str) -> Option<u16> {
-    niri_xmb::config::gamepad_button_code(button).ok()
-}
-
-/// The longest matching legacy Hold for a set's shoulder inputs, if any.
-fn active_legacy_hold(model: &Value, set: XhbSet) -> Option<(String, &Value)> {
-    let held = match set {
-        XhbSet::L | XhbSet::Ll => vec![evdev_code("BTN_TL")],
-        XhbSet::R | XhbSet::Rr => vec![evdev_code("BTN_TR")],
-        _ => vec![evdev_code("BTN_TL"), evdev_code("BTN_TR")],
+/// Activator buttons keep their Base action when released unused.
+pub(super) fn set_modifier(model: &Value, _set: usize, code: &str) -> bool {
+    let Ok(code) = niri_xmb::config::gamepad_modset_input(code) else {
+        return false;
     };
-    let mut active: Option<(usize, String, &Value)> = None;
-    for name in hold_names(model) {
-        let layer = &model["gamepad"]["navi"]["layers"][&name];
-        let inputs = codes(&layer["hold"]);
-        if !inputs.is_empty()
-            && inputs.iter().all(|input| held.contains(&evdev_code(input)))
-            && active
-                .as_ref()
-                .is_none_or(|(count, _, _)| inputs.len() > *count)
-        {
-            active = Some((inputs.len(), name, layer));
-        }
-    }
-    active.map(|(_, name, layer)| (name, layer))
+    model["gamepad"]["navi"]["modset"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|set| codes(&set["activator"]))
+        .any(|input| niri_xmb::config::gamepad_modset_input(&input).ok() == Some(code))
 }
 
-/// The action a set slot resolves to: its own binding, then the matching
-/// legacy Hold, then Base. Modifier buttons always keep their Base tap.
-pub(super) fn resolved_set_action(model: &Value, set: XhbSet, code: &str) -> Option<String> {
-    if set_modifier(set, code) {
+pub(super) fn resolved_set_action(model: &Value, set: usize, code: &str) -> Option<String> {
+    if set_modifier(model, set, code) {
         return current_action(model, &Situation::Desktop, code);
     }
     current_action(model, &Situation::Set(set), code)
-        .or_else(|| {
-            active_legacy_hold(model, set)
-                .and_then(|(_, layer)| layer_binding(layer, code).map(str::to_string))
-        })
         .or_else(|| current_action(model, &Situation::Desktop, code))
 }
 
@@ -222,8 +146,7 @@ pub(super) fn resolved_set_action(model: &Value, set: XhbSet, code: &str) -> Opt
 /// disables the input, so only those keep "Nothing".
 pub(super) fn removal_label(situation: &Situation) -> &'static str {
     match situation {
-        Situation::Set(_) => i18n::label_for_key("ui.buttons.set_fallback", "Use Hold / Base"),
-        Situation::Hold(_) => i18n::label_for_key("ui.buttons.hold_fallback", "Use Base"),
+        Situation::Set(_) => i18n::label_for_key("ui.buttons.set_fallback", "Use Base"),
         Situation::Studio => i18n::label_for_key("ui.buttons.studio_fallback", "Use Base"),
         Situation::Desktop | Situation::Popup => "Nothing",
     }
@@ -233,10 +156,7 @@ pub(super) fn removal_label(situation: &Situation) -> &'static str {
 pub(super) fn default_removal_label(situation: &Situation) -> &'static str {
     match situation {
         Situation::Set(_) => {
-            i18n::label_for_key("ui.buttons.default_set_fallback", "Default: Hold / Base")
-        }
-        Situation::Hold(_) => {
-            i18n::label_for_key("ui.buttons.default_hold_fallback", "Default: Base")
+            i18n::label_for_key("ui.buttons.default_set_fallback", "Default: Base")
         }
         Situation::Studio => {
             i18n::label_for_key("ui.buttons.default_studio_fallback", "Default: Base")
@@ -246,23 +166,15 @@ pub(super) fn default_removal_label(situation: &Situation) -> &'static str {
 }
 
 /// What acts when the edited situation has no binding: the display action and
-/// its source, for example `("Left click", "Base")` or `("Scroll up", "Hold LB")`.
+/// its source, for example `("Left click", "Base")` or `("Scroll up", "Mod set 1")`.
 pub(super) fn fallback_text(
     model: &Value,
-    template: Template,
+    _template: Template,
     situation: &Situation,
     code: &str,
 ) -> Option<(String, String)> {
     match situation {
-        Situation::Set(set) if !set_modifier(*set, code) => {
-            if let Some((_, layer)) = active_legacy_hold(model, *set)
-                && let Some(action) = layer_binding(layer, code)
-            {
-                return Some((action_label(action), hold_label(template, layer)));
-            }
-            base_fallback(model, code)
-        }
-        Situation::Hold(_) => base_fallback(model, code),
+        Situation::Set(set) if !set_modifier(model, *set, code) => base_fallback(model, code),
         Situation::Studio => studio_fallback_text(model, code),
         Situation::Desktop | Situation::Popup | Situation::Set(_) => None,
     }
@@ -346,8 +258,8 @@ pub(super) fn stick_roles(model: &Value, situation: &Situation, left: bool) -> S
 }
 
 /// The inspector line's parts: this control's Desktop and Popup actions, each
-/// set override, and each Hold.
-pub(super) fn inspector_parts(model: &Value, template: Template, code: &str) -> Vec<String> {
+/// modset override.
+pub(super) fn inspector_parts(model: &Value, _template: Template, code: &str) -> Vec<String> {
     let desktop = current_action(model, &Situation::Desktop, code);
     let popup = current_action(model, &Situation::Popup, code);
     let mut parts = vec![
@@ -364,27 +276,14 @@ pub(super) fn inspector_parts(model: &Value, template: Template, code: &str) -> 
                 .map_or_else(|| "—".to_string(), action_label)
         ),
     ];
-    for set in XhbSet::ALL {
+    for set in 0..modset_count(model) {
         if let Some(action) = current_action(model, &Situation::Set(set), code) {
-            parts.push(format!("{}: {}", set.label(), action_label(&action)));
+            parts.push(format!(
+                "{}: {}",
+                xhb::set_label(model, set),
+                action_label(&action)
+            ));
         }
-    }
-    for name in hold_names(model) {
-        let layer = &model["gamepad"]["navi"]["layers"][name];
-        let label = hold_label(template, layer);
-        let text = if let Some(action) = layer_binding(layer, code) {
-            action_label(action)
-        } else if codes(&layer["hold"]).contains(code) {
-            "Held".to_string()
-        } else {
-            format!(
-                "{} (Desktop)",
-                desktop
-                    .as_deref()
-                    .map_or_else(|| "—".to_string(), action_label)
-            )
-        };
-        parts.push(format!("{label}: {text}"));
     }
     if let Some(action) = current_action(model, &Situation::Studio, code) {
         parts.push(format!("In the studio: {}", action_label(&action)));

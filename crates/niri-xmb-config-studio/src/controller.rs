@@ -643,8 +643,8 @@ mod headless_layout_tests {
                 "{region} offers Enter to {verb}"
             );
         }
-        // Shoulder sets swap the callout rows for the grid.
-        harness.state_mut().buttons.situation = Situation::Set(niri_xmb::config::XhbSet::L);
+        // Modsets swap the callout rows for the grid.
+        harness.state_mut().buttons.situation = Situation::Set(0);
         for _ in 0..4 {
             harness.key_press(egui::Key::Tab);
             harness.step();
@@ -680,12 +680,6 @@ mod headless_layout_tests {
             "Esc names the top of the ladder"
         );
         harness.state_mut().buttons.close_dock();
-        harness.state_mut().buttons.adding_hold = true;
-        harness.key_press(egui::Key::Tab);
-        harness.step();
-        let (mode, hints) = harness.state().hint_state();
-        assert_eq!(mode, "Sections");
-        assert!(hints.contains(&("Esc".to_string(), "cancel hold".to_string())));
     }
 
     #[test]
