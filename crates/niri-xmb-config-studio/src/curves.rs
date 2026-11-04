@@ -2,7 +2,9 @@
 
 use crate::live::GamepadLiveView;
 use crate::model::{Consumer, defaults, get_path, set_json_path};
-use crate::widgets::{NumericSpec, Unit, field_row_path, numeric_slider};
+use crate::widgets::{
+    NumericSpec, Unit, combo_arrow_step, field_row_tracked, numeric_slider_tracked,
+};
 use crate::{
     ACCENT, BORDER, ERROR, FIELD_BG, OK, StudioApp, TEXT_DIM, TEXT_MUTED, WARN, paint_handle, tt,
 };
@@ -199,19 +201,21 @@ impl StudioApp {
         let mut value = get_path(&self.model, &shape_path(consumer, "deadzone"))
             .and_then(Value::as_f64)
             .unwrap_or_else(defaults::trigger_deadzone);
-        let changed = field_row_path(ui, Some(&deadzone_path), "Pull deadzone", |ui| {
-            numeric_slider(
-                ui,
-                &mut value,
-                NumericSpec::new(
-                    0.0,
-                    max as f64 * 100.0,
-                    slider_typical::NAVI_DEADZONE,
-                    1.0,
-                    Unit::Percent,
-                ),
-            )
-        });
+        let (changed, slider) =
+            field_row_tracked(ui, Some(&deadzone_path), "Pull deadzone", |ui| {
+                numeric_slider_tracked(
+                    ui,
+                    &mut value,
+                    NumericSpec::new(
+                        0.0,
+                        max as f64 * 100.0,
+                        slider_typical::NAVI_DEADZONE,
+                        1.0,
+                        Unit::Percent,
+                    ),
+                )
+            });
+        self.note_content(&slider);
         if changed {
             set_json_path(
                 &mut self.model,
@@ -240,8 +244,8 @@ impl StudioApp {
         let mut value = get_path(&self.model, &path)
             .and_then(Value::as_f64)
             .unwrap_or_else(defaults::trigger_full_pull);
-        let changed = field_row_path(ui, Some(&path), "Pull cap", |ui| {
-            numeric_slider(
+        let (changed, slider) = field_row_tracked(ui, Some(&path), "Pull cap", |ui| {
+            numeric_slider_tracked(
                 ui,
                 &mut value,
                 // The default is 100%: triggers that reach full travel need no
@@ -250,6 +254,7 @@ impl StudioApp {
                 NumericSpec::new(min * 100.0, 100.0, min * 100.0..=100.0, 1.0, Unit::Percent),
             )
         });
+        self.note_content(&slider);
         if changed {
             set_json_path(&mut self.model, &path, json!(value));
         }
@@ -266,8 +271,30 @@ impl StudioApp {
                 .and_then(Value::as_f64)
                 .unwrap_or_else(defaults::trigger_curve) as f32;
             let current = trigger_preset_index(curve, &self.trigger_points(consumer));
+            // Arrow cycle over the presets that fit, like the popup rows.
+            let step = combo_arrow_step(ui, ("trigger-shape-preset", consumer.label()));
+            if step != 0 {
+                let fitting = TRIGGER_PRESETS
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, (_, _, points))| {
+                        points
+                            .first()
+                            .is_none_or(|(pull, _)| pull - deadzone >= 0.10 && full - pull >= 0.05)
+                    })
+                    .map(|(index, _)| index)
+                    .collect::<Vec<_>>();
+                if !fitting.is_empty() {
+                    let position = current
+                        .and_then(|at| fitting.iter().position(|fit| *fit == at))
+                        .map_or(if step > 0 { -1 } else { 0 }, |index| index as isize);
+                    let next = fitting
+                        [(position + step as isize).rem_euclid(fitting.len() as isize) as usize];
+                    self.apply_trigger_preset(consumer, next);
+                }
+            }
             let mut chosen = None;
-            egui::ComboBox::from_id_salt(("trigger-shape-preset", consumer.label()))
+            let preset = egui::ComboBox::from_id_salt(("trigger-shape-preset", consumer.label()))
                 .width(110.0)
                 .selected_text(current.map_or("Custom", |index| TRIGGER_PRESETS[index].0))
                 .show_ui(ui, |ui| {
@@ -289,21 +316,18 @@ impl StudioApp {
                         }
                     }
                 });
+            self.note_content(&preset.response);
             if let Some(index) = chosen {
-                let points = TRIGGER_PRESETS[index]
-                    .2
-                    .iter()
-                    .map(|&(pull, output)| CurvePoint { pull, output })
-                    .collect::<Vec<_>>();
-                if points.is_empty() {
-                    set_json_path(&mut self.model, &shape_path(consumer, "curve"), json!(1.0));
-                }
-                self.set_trigger_points(consumer, &points);
+                self.apply_trigger_preset(consumer, index);
             }
-            if ui.small_button("+ Point").clicked() {
+            let add_point = ui.small_button("+ Point");
+            self.note_content(&add_point);
+            if add_point.clicked() {
                 self.add_trigger_point(consumer);
             }
-            if tt(ui.small_button("Edit as points"), "ui.action.convert_curve").clicked() {
+            let convert = tt(ui.small_button("Edit as points"), "ui.action.convert_curve");
+            self.note_content(&convert);
+            if convert.clicked() {
                 let deadzone = get_path(&self.model, &shape_path(consumer, "deadzone"))
                     .and_then(Value::as_f64)
                     .unwrap_or_else(defaults::trigger_deadzone)
@@ -320,10 +344,26 @@ impl StudioApp {
                     .collect::<Vec<_>>();
                 self.set_trigger_points(consumer, &points);
             }
-            if ui.small_button("Clear").clicked() {
+            let clear = ui.small_button("Clear");
+            self.note_content(&clear);
+            if clear.clicked() {
                 self.set_trigger_points(consumer, &[]);
             }
         });
+    }
+
+    /// Apply one trigger-shape preset: empty presets reset the power curve,
+    /// the rest write their points. Shared by the popup pick and arrow cycle.
+    fn apply_trigger_preset(&mut self, consumer: Consumer, index: usize) {
+        let points = TRIGGER_PRESETS[index]
+            .2
+            .iter()
+            .map(|&(pull, output)| CurvePoint { pull, output })
+            .collect::<Vec<_>>();
+        if points.is_empty() {
+            set_json_path(&mut self.model, &shape_path(consumer, "curve"), json!(1.0));
+        }
+        self.set_trigger_points(consumer, &points);
     }
 
     pub(crate) fn point_inspector(&mut self, ui: &mut Ui, consumer: Consumer) {
@@ -368,7 +408,9 @@ impl StudioApp {
         let mut delete = false;
         ui.horizontal(|ui| {
             ui.label(RichText::new(format!("Point {}", index + 1)).strong());
-            delete = ui.small_button("Delete point").clicked();
+            let delete_button = ui.small_button("Delete point");
+            self.note_content(&delete_button);
+            delete = delete_button.clicked();
         });
         if delete {
             let mut next = points.clone();
@@ -379,11 +421,11 @@ impl StudioApp {
         }
         let mut pull = point.pull as f64;
         let mut output = point.output as f64;
-        let pull_changed = field_row_path(ui, None, "Pull", |ui| {
+        let (pull_changed, pull_slider) = field_row_tracked(ui, None, "Pull", |ui| {
             // A shape point may sit anywhere between the deadzone and the pull
             // cap, so its bar is the whole valid envelope (documented edge
             // case); a narrower bar would hide where the point can go.
-            numeric_slider(
+            numeric_slider_tracked(
                 ui,
                 &mut pull,
                 NumericSpec::new(
@@ -395,8 +437,9 @@ impl StudioApp {
                 ),
             )
         });
-        let output_changed = field_row_path(ui, None, "Shape", |ui| {
-            numeric_slider(
+        self.note_content(&pull_slider);
+        let (output_changed, output_slider) = field_row_tracked(ui, None, "Shape", |ui| {
+            numeric_slider_tracked(
                 ui,
                 &mut output,
                 // Output spans 0-100% of the shaped pull, which is its full
@@ -404,6 +447,7 @@ impl StudioApp {
                 NumericSpec::new(0.0, 100.0, 0.0..=100.0, 0.5, Unit::Percent),
             )
         });
+        self.note_content(&output_slider);
         if pull_changed || output_changed {
             let mut next = points.clone();
             let previous_pull = index

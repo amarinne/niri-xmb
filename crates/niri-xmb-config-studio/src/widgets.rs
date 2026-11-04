@@ -348,23 +348,39 @@ pub(super) fn source_selector(
     options: &[&str],
     selected: usize,
     enabled: bool,
-) -> Option<usize> {
+) -> (Option<usize>, egui::Response) {
     let mut chosen = None;
+    let mut response = None;
     ui.add_enabled_ui(enabled, |ui| {
-        ComboBox::from_id_salt(id_salt)
-            .width(170.0)
-            .selected_text(display)
-            .show_ui(ui, |ui| {
-                for (index, option) in options.iter().enumerate() {
-                    if ui.selectable_label(index == selected, *option).clicked() {
-                        chosen = Some(index);
+        // Arrow cycle runs inside the wrapper: the combo button's id lives
+        // on this child scope, so a step check outside would derive a
+        // different id and never see focus.
+        if enabled && !options.is_empty() {
+            let step = combo_arrow_step(ui, id_salt);
+            if step != 0 {
+                chosen = Some(
+                    (selected as isize + step as isize).rem_euclid(options.len() as isize) as usize,
+                );
+            }
+        }
+        response = Some(
+            ComboBox::from_id_salt(id_salt)
+                .width(170.0)
+                .selected_text(display)
+                .show_ui(ui, |ui| {
+                    for (index, option) in options.iter().enumerate() {
+                        if ui.selectable_label(index == selected, *option).clicked() {
+                            chosen = Some(index);
+                        }
                     }
-                }
-            })
-            .response
-            .on_disabled_hover_text("Desktop map only");
+                })
+                .response
+                .on_disabled_hover_text("Desktop map only"),
+        );
     });
-    chosen
+    // The frame always builds the combo; the fallback never runs.
+    let response = response.unwrap_or_else(|| ui.allocate_response(Vec2::ZERO, Sense::hover()));
+    (chosen, response)
 }
 
 /// Inline conflict banner: cause, the concrete keys a fix touches, and at
@@ -375,9 +391,10 @@ pub(super) fn conflict_banner(
     details: &str,
     keys: &[String],
     actions: &[&str],
-) -> Option<usize> {
+) -> (Option<usize>, Vec<egui::Response>) {
     let color = WARN;
     let mut clicked = None;
+    let mut responses = Vec::new();
     egui::Frame::new()
         .fill(egui::Color32::from_rgba_unmultiplied(
             color.r(),
@@ -404,14 +421,16 @@ pub(super) fn conflict_banner(
             }
             ui.horizontal_wrapped(|ui| {
                 for (index, action) in actions.iter().enumerate() {
-                    if ui.small_button(*action).clicked() {
+                    let button = ui.small_button(*action);
+                    responses.push(button.clone());
+                    if button.clicked() {
                         clicked = Some(index);
                     }
                 }
             });
         });
     ui.add_space(6.0);
-    clicked
+    (clicked, responses)
 }
 
 pub(super) fn field_row_path(
@@ -420,6 +439,17 @@ pub(super) fn field_row_path(
     label: &str,
     add: impl FnOnce(&mut Ui) -> bool,
 ) -> bool {
+    field_row_tracked(ui, path, label, |ui| (add(ui), ())).0
+}
+
+/// `field_row_path` that also returns the editor's second value, for Content
+/// focus recording of inline sliders.
+pub(super) fn field_row_tracked<R>(
+    ui: &mut Ui,
+    path: Option<&str>,
+    label: &str,
+    add: impl FnOnce(&mut Ui) -> (bool, R),
+) -> (bool, R) {
     let label = path.map_or(label, |path| i18n::label_for_path(path, label));
     let label_width = stable_label_width(ui);
     let spacing = ui.spacing().item_spacing.x;
@@ -726,11 +756,14 @@ fn assert_slider_typical_where<T: NumericValue>(
 /// A compact slider paired with an editable value box. The slider spans the
 /// typical range for normal use; the box accepts every value in the daemon's
 /// validated range, so a tuned value outside the bar can still be typed.
-pub(super) fn numeric_editor<T: NumericValue>(
+/// Numeric slider plus text box and unit label. Returns the text box
+/// `Response` for Content focus recording: Enter on the stop types into
+/// the box, and the slider sits just before it in the native chain.
+pub(super) fn numeric_editor_tracked<T: NumericValue>(
     ui: &mut Ui,
     text: &mut String,
     spec: NumericSpec<T>,
-) -> bool {
+) -> (bool, egui::Response) {
     numeric_editor_with_suffix(ui, text, spec, |ui| static_unit_label(ui, spec.unit))
 }
 
@@ -741,9 +774,10 @@ fn numeric_editor_with_suffix<T: NumericValue>(
     text: &mut String,
     spec: NumericSpec<T>,
     suffix: impl FnOnce(&mut Ui),
-) -> bool {
+) -> (bool, egui::Response) {
     let before = text.clone();
     let parsed = spec.parse_display(text);
+    let mut text_response = None;
     ui.horizontal(|ui| {
         let (width, value_width) = numeric_widths(ui, spec.unit);
         let daemon = spec.display_range();
@@ -771,9 +805,13 @@ fn numeric_editor_with_suffix<T: NumericValue>(
             response.rect,
             !is_intermediate_numeric(text) && parsed.is_none(),
         );
+        text_response = Some(response);
         suffix(ui);
     });
-    *text != before
+    // The row always builds its text box.
+    let text_response =
+        text_response.unwrap_or_else(|| ui.allocate_response(Vec2::ZERO, Sense::hover()));
+    (*text != before, text_response)
 }
 
 /// The one numeric text box: right-aligned so digits and decimal points line
@@ -1074,9 +1112,10 @@ impl StudioApp {
         let raw = get_path(&self.model, path).map_or_else(|| "0".to_string(), numeric_value_text);
         let initial = T::parse(&raw).map_or(raw, |value| spec.display(value));
         let mut text = self.numeric_text.get(path).cloned().unwrap_or(initial);
-        let changed = field_row_path(ui, Some(path), label, |ui| {
-            numeric_editor(ui, &mut text, spec)
+        let (changed, editor) = field_row_tracked(ui, Some(path), label, |ui| {
+            numeric_editor_tracked(ui, &mut text, spec)
         });
+        self.content_focus.push((editor.id, editor.rect));
         if changed {
             self.numeric_text.insert(path.to_string(), text.clone());
             set_json_path(&mut self.model, path, spec.to_json(&text));
@@ -1257,7 +1296,7 @@ impl StudioApp {
         let (mut unit, initial_text, _parsed) = parse_length_value(source);
         let mut text = self.numeric_text.get(path).cloned().unwrap_or(initial_text);
         let reference_extent = self.length_reference_extent(path);
-        let changed = field_row_path(ui, Some(path), label, |ui| {
+        let (changed, editor) = field_row_tracked(ui, Some(path), label, |ui| {
             let (min, max) = length_slider_bounds(bounds, unit);
             let typical = default_length(path).map_or(min..=max, |default| {
                 length_typical(default, unit, reference_extent, bounds)
@@ -1273,7 +1312,7 @@ impl StudioApp {
                 },
             );
             let mut switched = false;
-            let changed = numeric_editor_with_suffix(ui, &mut text, spec, |ui| {
+            let (changed, editor) = numeric_editor_with_suffix(ui, &mut text, spec, |ui| {
                 let next = match unit {
                     LengthUnit::Pixels => LengthUnit::Percent,
                     LengthUnit::Percent => LengthUnit::Pixels,
@@ -1297,8 +1336,9 @@ impl StudioApp {
                     unit = next;
                 }
             }
-            changed || switched
+            (changed || switched, editor)
         });
+        self.content_focus.push((editor.id, editor.rect));
         if changed {
             self.numeric_text.insert(path.to_string(), text.clone());
             set_json_path(&mut self.model, path, format_length_value(unit, &text));
