@@ -31,6 +31,7 @@ mod style;
 mod takeover;
 mod ui;
 mod validation;
+mod verbs;
 mod widgets;
 
 use anyhow::{Context, Result};
@@ -310,6 +311,13 @@ struct StudioApp {
     content_scroll_id: Option<Id>,
     content_visible_height: f32,
     content_scroll_max: f32,
+    /// Keyboard keys per popup verb, read from the saved config only.
+    verb_keys: verbs::VerbKeys,
+    /// Snapshot of the nav pass that verbs of this frame read.
+    nav_frame: verbs::NavFrame,
+    /// Pad verbs that act as their default key on the focused native
+    /// widget; queued into the next frame before the content builds.
+    native_replay: Vec<egui::Event>,
 }
 
 impl StudioApp {
@@ -394,6 +402,9 @@ impl StudioApp {
             content_scroll_id: None,
             content_visible_height: 0.0,
             content_scroll_max: 0.0,
+            verb_keys: verbs::VerbKeys::default(),
+            nav_frame: verbs::NavFrame::default(),
+            native_replay: Vec::new(),
         };
         app.live_thread = Some(spawn_live(
             cc.egui_ctx.clone(),
@@ -453,6 +464,7 @@ impl StudioApp {
         if result["ok"] != true {
             self.model = Value::Null;
             self.loaded = Value::Null;
+            self.verb_keys = verbs::VerbKeys::default();
             self.history_undo.clear();
             self.history_redo.clear();
             self.history_cursor = Value::Null;
@@ -477,6 +489,7 @@ impl StudioApp {
         }
         self.model = result["config"].clone();
         self.loaded = self.model.clone();
+        self.verb_keys = verbs::VerbKeys::from_saved(&self.loaded);
         self.history_undo.clear();
         self.history_redo.clear();
         self.history_cursor = self.model.clone();
@@ -877,6 +890,9 @@ impl StudioApp {
                 .and_then(|theme| model::ThemeFile::load(&theme, &config_dir));
         }
         if saved {
+            // Navigation follows the file on disk, even when edits made
+            // during the save keep the model dirty.
+            self.verb_keys = verbs::VerbKeys::from_saved(&result.model);
             self.sha256 = result.result["sha256"]
                 .as_str()
                 .unwrap_or(&self.sha256)
@@ -1059,20 +1075,28 @@ fn model_theme(model: &Value) -> Option<String> {
 }
 
 impl StudioApp {
-    /// D6 keyboard mode. Tab enters and cycles regions, arrows move within
-    /// the region, Enter activates, Esc backs out one level. Enter on a
-    /// content stop hands native focus to that widget (editing): the engine
-    /// keeps its position but stops steering, Tab chains through fields, and
-    /// Esc resumes the engine at the remembered stop. Esc from Browse, and a
-    /// pointer click that syncs nothing, return to the void. F10 toggles the
-    /// modal main menu, which owns the nav keys while open.
-    fn handle_nav_keys(&mut self, ctx: &egui::Context, native_before: bool) {
+    /// D6 keyboard mode, driven by the popup's eight verbs. Keyboard verbs
+    /// come from the keys the saved `[gamepad.popup]` table binds (defaults:
+    /// arrows, Enter, Tab, Shift+Tab, Esc); pad verbs come from the daemon's
+    /// `verb` frames and the D9 fallback. Next/previous cycle regions,
+    /// directions move within the region, confirm activates, close backs
+    /// out one level and opens the main menu from the void. Confirm from the
+    /// keyboard on a content stop hands native focus to that widget
+    /// (editing): the engine keeps its position but stops steering, and
+    /// keys stay native so typing never loses characters. F10 toggles the
+    /// modal main menu, which owns the verbs while open.
+    fn handle_nav_keys(
+        &mut self,
+        ctx: &egui::Context,
+        native_before: bool,
+        popup_before: bool,
+        pad: Vec<verbs::PadInput>,
+    ) {
         // begin_pass already cleared native focus when this frame carries
-        // Esc, so the Esc ladder reads last frame's state: that is the one
-        // that knows editing was underway.
+        // Esc, so the close ladder reads last frame's state: that is the
+        // one that knows editing was underway.
         let editing_last_frame = self.native_focused;
         self.native_focused = ctx.memory(|memory| memory.focused().is_some());
-        let active = self.focus.is_active();
         // Browse (engine steers) versus editing (native owns keys): the gate
         // reads pre-build focus, because this frame's own Tab already moved
         // native focus during the build. While editing the engine keeps its
@@ -1080,144 +1104,67 @@ impl StudioApp {
         // through fields, arrows move the cursor, Enter activates natively,
         // and Esc leaves the field. F10 always toggles the menu.
         let browse = !native_before;
+        self.nav_frame = verbs::NavFrame {
+            browse,
+            active: self.focus.is_active(),
+            editing: editing_last_frame,
+            popup_before,
+            acted: false,
+            requested: false,
+        };
         let acting = self.show_menu || self.osk.is_some() || self.colour_edit.is_some() || browse;
-        let mut acted = false;
-        let mut requested = false;
-        let (keys, f10, f9) = ctx.input_mut(|input| {
-            // Tab reads come from the events themselves: `consume_key`
-            // matches current modifiers, so a Shift+Tab whose Shift was
-            // already released reads as a plain Tab. The event carries the
-            // modifiers held at press time.
-            let mut tab = false;
-            let mut back_tab = false;
-            for event in input.events.iter() {
-                if let egui::Event::Key {
-                    key: Key::Tab,
+        let keys = &self.verb_keys;
+        let (pressed, f10, f9) = ctx.input_mut(|input| {
+            // Each event carries the modifiers held at press time, so a
+            // Shift+Tab whose Shift was already released still reads as
+            // previous. Acting frames consume the verb keys; while typing
+            // only close acts, and only from a key that never edits text.
+            let mut pressed = Vec::new();
+            input.events.retain(|event| {
+                let egui::Event::Key {
+                    key,
                     pressed: true,
                     modifiers,
                     ..
                 } = event
-                {
-                    if modifiers.shift {
-                        back_tab = true;
-                    } else {
-                        tab = true;
-                    }
-                }
-            }
-            let take = |input: &mut egui::InputState, modifiers: Modifiers, key: Key| {
+                else {
+                    return true;
+                };
+                let Some((verb, chord)) = keys.lookup(*key, *modifiers) else {
+                    return true;
+                };
                 if acting {
-                    input.consume_key(modifiers, key)
-                } else {
-                    !input.modifiers.shift && input.key_pressed(key)
+                    pressed.push(verb);
+                    return false;
                 }
-            };
-            if acting {
-                input.consume_key(Modifiers::SHIFT, Key::Tab);
-                input.consume_key(Modifiers::NONE, Key::Tab);
-            }
-            let keys = (
-                tab,
-                back_tab,
-                take(input, Modifiers::NONE, Key::ArrowLeft),
-                take(input, Modifiers::NONE, Key::ArrowRight),
-                take(input, Modifiers::NONE, Key::ArrowUp),
-                take(input, Modifiers::NONE, Key::ArrowDown),
-                take(input, Modifiers::NONE, Key::Enter),
-                take(input, Modifiers::NONE, Key::Escape),
-            );
+                if verb == verbs::Verb::Close && chord.passes_text_editing() && !modifiers.shift {
+                    pressed.push(verb);
+                }
+                true
+            });
             let f10 = input.consume_key(Modifiers::NONE, Key::F10);
             // F9 belongs to the keyboard only while the engine or the
             // keyboard itself owns keys; a native text edit keeps its own.
             let f9 = acting && input.consume_key(Modifiers::NONE, Key::F9);
-            (keys, f10, f9)
+            (pressed, f10, f9)
         });
-        let (tab, back_tab, left, right, up, down, enter, esc) = keys;
         if f10 {
             self.toggle_menu();
         }
         if f9 && !self.show_menu {
             self.toggle_editor();
-            acted = true;
+            self.nav_frame.acted = true;
         }
-        if self.show_menu {
-            if tab || back_tab {
-                self.menu_move(if back_tab && !tab { -1 } else { 1 });
-            }
-            if left || up {
-                self.menu_move(-1);
-            }
-            if right || down {
-                self.menu_move(1);
-            }
-            if enter {
-                self.menu_activate();
-            }
-        } else if self.colour_edit.is_some() {
-            if tab || back_tab {
-                self.colour_move_row(if back_tab && !tab { -1 } else { 1 });
-            }
-            if left {
-                self.colour_adjust(-1);
-            }
-            if right {
-                self.colour_adjust(1);
-            }
-            if up {
-                self.colour_move_row(-1);
-            }
-            if down {
-                self.colour_move_row(1);
-            }
-            if enter {
-                self.colour_activate();
-            }
-        } else if self.osk.is_some() {
-            if tab || back_tab {
-                self.osk_move(if back_tab && !tab { -1 } else { 1 }, 0);
-            }
-            if left {
-                self.osk_move(-1, 0);
-            }
-            if right {
-                self.osk_move(1, 0);
-            }
-            if up {
-                self.osk_move(0, -1);
-            }
-            if down {
-                self.osk_move(0, 1);
-            }
-            if enter {
-                self.osk_activate();
-            }
-        } else if browse {
-            if tab || back_tab {
-                self.focus.tab_next(back_tab && !tab);
-                acted = true;
-            }
-            if left || up {
-                self.focus.move_within(-1);
-                acted = true;
-            }
-            if right || down {
-                self.focus.move_within(1);
-                acted = true;
-            }
-            if enter {
-                acted = true;
-                if let Some(id) = self.nav_confirm() {
-                    ctx.memory_mut(|memory| memory.request_focus(id));
-                    requested = true;
-                }
-            }
+        for verb in pressed {
+            self.apply_verb(ctx, verb, verbs::VerbSource::Keyboard);
         }
-        // The menu tops the Esc ladder, then the dock (which consumes Esc
-        // itself while open and no menu stands above it),
-        // then keyboard mode. Esc while editing only resumes the engine at
-        // the remembered stop; Esc from Browse returns to the void.
-        if esc {
-            self.nav_back(active, editing_last_frame);
+        for input in pad {
+            match input {
+                verbs::PadInput::Verb(verb) => self.apply_verb(ctx, verb, verbs::VerbSource::Pad),
+                verbs::PadInput::Menu => self.toggle_menu(),
+                verbs::PadInput::Keyboard if browse && !self.show_menu => self.toggle_editor(),
+                verbs::PadInput::Keyboard => {}
+            }
         }
         // Native focus moves during the build, before this pass runs, so a
         // post-build consume cannot stop it. On frames where the engine
@@ -1225,8 +1172,8 @@ impl StudioApp {
         // engine owns the screen. Editing, menu and click frames never act,
         // so their native focus stands, and a frame that just requested
         // focus keeps its handoff.
-        if acted
-            && !requested
+        if self.nav_frame.acted
+            && !self.nav_frame.requested
             && let Some(id) = ctx.memory(|memory| memory.focused())
         {
             ctx.memory_mut(|memory| memory.surrender_focus(id));
@@ -1303,106 +1250,11 @@ impl StudioApp {
         }
     }
 
-    /// Esc ladder: close the menu, resume a suspended engine while editing,
-    /// leave keyboard mode. `active` is the frame's
-    /// keyboard-mode snapshot so a key handled earlier in the same pass
-    /// cannot change what Esc sees.
-    fn nav_back(&mut self, active: bool, editing: bool) {
-        if self.show_menu {
-            self.show_menu = false;
-        } else if self.osk.is_some() {
-            self.osk = None;
-        } else if self.colour_edit.is_some() {
-            self.colour_edit = None;
-        } else if editing {
-            // Native focus already left the field; the engine resumes where
-            // editing started.
-        } else if active {
-            self.focus.clear();
-        }
-    }
-
-    /// Apply one fallback-pad verb exactly as its keyboard twin behaves:
-    /// arrows/Tab drive the open menu while one stands, otherwise the engine
-    /// when `keyboard` (no native widget owns keys) allows. Menu and Back
-    /// stay live while typing, like F10 and Esc. Returns a native focus
-    /// request for content Confirm; the caller applies it.
-    fn apply_takeover_role(&mut self, role: TakeoverRole, keyboard: bool) -> Option<Id> {
-        use TakeoverRole as Role;
-        match role {
-            Role::Menu => {
-                self.toggle_menu();
-                None
-            }
-            Role::Keyboard => {
-                if keyboard && !self.show_menu {
-                    self.toggle_editor();
-                }
-                None
-            }
-            Role::Back => {
-                self.nav_back(self.focus.is_active(), !keyboard);
-                None
-            }
-            _ if self.show_menu => {
-                match role {
-                    Role::Next | Role::Right | Role::Down => self.menu_move(1),
-                    Role::Prev | Role::Left | Role::Up => self.menu_move(-1),
-                    Role::Confirm => self.menu_activate(),
-                    Role::Menu | Role::Back | Role::Keyboard => {}
-                }
-                None
-            }
-            _ if self.colour_edit.is_some() => {
-                match role {
-                    Role::Next | Role::Down => self.colour_move_row(1),
-                    Role::Prev | Role::Up => self.colour_move_row(-1),
-                    Role::Left => self.colour_adjust(-1),
-                    Role::Right => self.colour_adjust(1),
-                    Role::Confirm => self.colour_activate(),
-                    Role::Menu | Role::Back | Role::Keyboard => {}
-                }
-                None
-            }
-            _ if self.osk.is_some() => {
-                match role {
-                    Role::Next => self.osk_move(1, 0),
-                    Role::Prev => self.osk_move(-1, 0),
-                    Role::Left => self.osk_move(-1, 0),
-                    Role::Right => self.osk_move(1, 0),
-                    Role::Up => self.osk_move(0, -1),
-                    Role::Down => self.osk_move(0, 1),
-                    Role::Confirm => self.osk_activate(),
-                    Role::Menu | Role::Back | Role::Keyboard => {}
-                }
-                None
-            }
-            _ if !keyboard => None,
-            Role::Next => {
-                self.focus.tab_next(false);
-                None
-            }
-            Role::Prev => {
-                self.focus.tab_next(true);
-                None
-            }
-            Role::Up | Role::Left => {
-                self.focus.move_within(-1);
-                None
-            }
-            Role::Down | Role::Right => {
-                self.focus.move_within(1);
-                None
-            }
-            Role::Confirm => self.nav_confirm(),
-        }
-    }
-
     /// Drive the D9 fallback pad once per frame. The daemon owns pads while
     /// it answers; the controller below only opens one once the input state
     /// names the daemon down past the reconnect grace (~1.5 s), the same
     /// signal the banner shows.
-    fn poll_takeover(&mut self, ctx: &egui::Context, native_before: bool) {
+    fn poll_takeover(&mut self, ctx: &egui::Context) -> Vec<TakeoverRole> {
         let focused = ctx.input(|input| input.viewport().focused).unwrap_or(true);
         let daemon_live = self
             .live
@@ -1410,7 +1262,7 @@ impl StudioApp {
             .map(|live| live.studio_input_state() != StudioInputState::DaemonDown)
             .unwrap_or(true);
         if daemon_live && !self.takeover.is_active() {
-            return;
+            return Vec::new();
         }
         let configured: Vec<String> = get_path(&self.model, "gamepad.devices")
             .and_then(Value::as_array)
@@ -1425,15 +1277,8 @@ impl StudioApp {
         let preset = get_path(&self.model, "gamepad.preset")
             .and_then(|value| serde_json::from_value::<GamepadPreset>(value.clone()).ok())
             .unwrap_or_default();
-        let keyboard = !native_before;
-        let roles = self
-            .takeover
-            .tick(focused, daemon_live, &configured, preset);
-        for role in roles {
-            if let Some(id) = self.apply_takeover_role(role, keyboard) {
-                ctx.memory_mut(|memory| memory.request_focus(id));
-            }
-        }
+        self.takeover
+            .tick(focused, daemon_live, &configured, preset)
     }
 }
 
@@ -1449,6 +1294,14 @@ impl eframe::App for StudioApp {
         // Snapshot native focus first: this frame's own Tab moves it during
         // the build, which would make the nav gate always see it as owned.
         let native_before = ctx.memory(|memory| memory.focused().is_some());
+        // An egui popup that Esc closes during the build must not also make
+        // close open the main menu.
+        let popup_before = egui::Popup::is_any_open(ctx);
+        // Pad verbs replayed as keys reach the focused widget as it builds.
+        if !self.native_replay.is_empty() {
+            let replay = std::mem::take(&mut self.native_replay);
+            ctx.input_mut(|input| input.events.extend(replay));
+        }
         self.focus.begin();
         self.poll_save();
         self.poll_restart();
@@ -1494,8 +1347,13 @@ impl eframe::App for StudioApp {
         self.osk_window(ctx);
         self.colour_window(ctx);
         self.focus.end();
-        self.handle_nav_keys(ctx, native_before);
-        self.poll_takeover(ctx, native_before);
+        let mut pad = self.take_pad_verbs(ctx);
+        pad.extend(
+            self.poll_takeover(ctx)
+                .into_iter()
+                .map(verbs::PadInput::from),
+        );
+        self.handle_nav_keys(ctx, native_before, popup_before, pad);
         let collapsed = ctx
             .data(|data| data.get_temp::<BTreeMap<String, bool>>(widgets::collapse_state_id()))
             .unwrap_or_default();

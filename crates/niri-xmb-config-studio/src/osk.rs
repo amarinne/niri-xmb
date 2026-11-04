@@ -1,8 +1,8 @@
 //! D8 on-screen keyboard for free text.
 //!
-//! A pad has no physical keyboard, so a free-text stop opens this modal from
-//! F9 (the pad's Y button). It owns the arrows, Enter and Esc while open, like
-//! the F10 menu. Each key edits the field at once, the same way a native
+//! A pad has no physical keyboard, so pad confirm on a free-text stop opens
+//! this modal (F9 opens it from the keyboard). It owns the verbs while open,
+//! like the F10 menu. Each key edits the field at once, the same way a native
 //! text box does, so validation shows under the field while typing.
 
 use crate::focus::{FocusPosition, FocusRegion};
@@ -91,29 +91,37 @@ impl StudioApp {
             .map(|(_, target)| target.clone())
     }
 
-    /// F9 / pad Y: open the keyboard on the focused text stop, the colour
-    /// editor on a colour stop, or close whichever is open.
+    /// F9: open the keyboard on the focused text stop, the colour editor on
+    /// a colour stop, or close whichever is open.
     pub(crate) fn toggle_editor(&mut self) {
         if self.osk.take().is_some() || self.colour_edit.take().is_some() {
             return;
         }
+        self.open_editor_at_focus();
+    }
+
+    /// Open the colour editor on a focused colour stop or the keyboard on a
+    /// focused free-text stop. Returns whether one opened.
+    pub(crate) fn open_editor_at_focus(&mut self) -> bool {
         if let Some(path) = self.colour_target_at_focus() {
             self.colour_edit = Some(crate::colour_editor::ColourEditState {
                 path,
                 row: 0,
                 swatch: 0,
             });
-            return;
+            return true;
         }
-        if let Some(target) = self.osk_target_at_focus() {
-            // Start on a letter row so the first move lands somewhere useful.
-            self.osk = Some(OskState {
-                target,
-                row: 1,
-                col: 0,
-                shift: false,
-            });
-        }
+        let Some(target) = self.osk_target_at_focus() else {
+            return false;
+        };
+        // Start on a letter row so the first move lands somewhere useful.
+        self.osk = Some(OskState {
+            target,
+            row: 1,
+            col: 0,
+            shift: false,
+        });
+        true
     }
 
     fn osk_value(&self, target: &OskTarget) -> String {

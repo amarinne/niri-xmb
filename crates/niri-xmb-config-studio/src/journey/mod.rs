@@ -13,7 +13,8 @@ fn daemon_binary() -> PathBuf {
 }
 
 /// Example config copy under `target/` so journeys that reach Save never
-/// rewrite the checked-in example.
+/// rewrite the checked-in example. The Theme journey lists every `*.toml`
+/// here as a theme candidate, so names must sort before `themes/`.
 fn journey_config(name: &str) -> PathBuf {
     let source =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../config/niri-xmb.toml.example");
@@ -39,6 +40,27 @@ fn require_harness(size: [f32; 2], config: PathBuf) -> Harness<'static, StudioAp
         .build_eframe(|cc| StudioApp::new(cc, config, niri));
     harness.step();
     harness
+}
+
+/// Deliver one pad verb the way the daemon will: a `verb` frame on the live
+/// stream, applied on the next frame. A second step lets a verb that acts
+/// on a native widget reach it.
+pub(crate) fn press_verb(harness: &mut Harness<StudioApp>, verb: crate::verbs::Verb) {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    harness
+        .state()
+        .live
+        .lock()
+        .expect("live")
+        .push_verb_frame(&serde_json::json!({
+            "type": "verb",
+            "verb": verb.name(),
+            "seq": seq,
+            "window": 1,
+        }));
+    harness.step();
+    harness.step();
 }
 
 fn open_controller_tab(harness: &mut Harness<StudioApp>, tab: ControllerTab) {
@@ -636,10 +658,13 @@ mod tests {
         harness.state().content_focus.len() - trailing + index
     }
 
-    /// Leave editing; safe in Browse too (the void re-enters below).
+    /// Leave editing; safe in Browse too (the void re-enters below). Esc
+    /// from the void would open the main menu, so the void presses nothing.
     fn leave_editing(harness: &mut Harness<StudioApp>) {
-        harness.key_press(egui::Key::Escape);
-        harness.step();
+        if native_focused(harness) || harness.state().focus.is_active() {
+            harness.key_press(egui::Key::Escape);
+            harness.step();
+        }
     }
 
     /// Operate a chrome button keys-only from any state: arrows to the
@@ -1193,6 +1218,7 @@ mod tests {
     mod modsets;
     mod osk;
     mod popup_verbs;
+    mod verbs;
 
     // ---- Keyboard journeys (slice 3f) ----
     //
