@@ -656,10 +656,13 @@ pub(crate) fn cross_group(ui: &mut Ui, group: &CrossGroup<'_>) -> CrossOutcome {
     const ROW: f32 = 25.0;
     const GAP: f32 = 5.0;
     const PAD: f32 = 6.0;
-    const CENTRE: f32 = 22.0;
+    const CENTRE: f32 = 10.0;
     // The group is content-sized and sits against the controller side of its
     // column, like the callout rows, instead of stretching across it.
-    const CELL_W: f32 = 104.0;
+    const CELL_W: f32 = 112.0;
+    /// Width of the mark button and the gap before the function button.
+    const MARK_W: f32 = 24.0;
+    const MARK_GAP: f32 = 4.0;
     let available = ui.available_width();
     let width = (CELL_W * 2.0 + CENTRE + PAD * 2.0).min(available);
     let height = HEADER + ROW * 3.0 + GAP * 2.0;
@@ -739,25 +742,65 @@ pub(crate) fn cross_group(ui: &mut Ui, group: &CrossGroup<'_>) -> CrossOutcome {
                 .pointer_interact_pos()
                 .is_some_and(|pos| cell_rect.contains(pos));
         let selected = cell.selected;
-        let fill = if selected || drop_hover {
-            Color32::from_rgba_unmultiplied(116, 162, 255, 60)
-        } else if response.hovered() {
-            Color32::from_rgba_unmultiplied(116, 162, 255, 18)
-        } else {
-            Color32::from_rgb(30, 35, 44)
-        };
-        let stroke = if selected || drop_hover {
-            Stroke::new(2.0_f32, ACCENT)
-        } else if response.hovered() {
+        // Two separate buttons, as in the callout rows: the mark of the
+        // physical button on the controller side, a gap, then the function
+        // assigned to it. One hit rect covers both.
+        let lit = selected || drop_hover;
+        let hovered = response.hovered();
+        let stroke = if lit {
+            Stroke::new(1.2_f32, ACCENT)
+        } else if hovered {
             Stroke::new(1.0_f32, Color32::from_rgb(220, 230, 245))
         } else {
             Stroke::new(1.0_f32, BORDER)
         };
+        let box_fill = |base: Color32| {
+            if lit {
+                Color32::from_rgba_unmultiplied(116, 162, 255, 34)
+            } else if hovered {
+                Color32::from_rgba_unmultiplied(116, 162, 255, 18)
+            } else {
+                base
+            }
+        };
+        let (mark_rect, action_rect) = if group.mirrored {
+            (
+                Rect::from_min_size(cell_rect.min, Vec2::new(MARK_W, ROW)),
+                Rect::from_min_max(
+                    Pos2::new(cell_rect.left() + MARK_W + MARK_GAP, cell_rect.top()),
+                    cell_rect.max,
+                ),
+            )
+        } else {
+            (
+                Rect::from_min_size(
+                    Pos2::new(cell_rect.right() - MARK_W, cell_rect.top()),
+                    Vec2::new(MARK_W, ROW),
+                ),
+                Rect::from_min_max(
+                    cell_rect.min,
+                    Pos2::new(cell_rect.right() - MARK_W - MARK_GAP, cell_rect.bottom()),
+                ),
+            )
+        };
         let cell_painter = ui.painter_at(*cell_rect);
-        cell_painter.rect(*cell_rect, 5.0, fill, stroke, StrokeKind::Inside);
+        cell_painter.rect(
+            mark_rect,
+            4.0,
+            box_fill(Color32::from_rgb(37, 43, 54)),
+            stroke,
+            StrokeKind::Inside,
+        );
+        cell_painter.rect(
+            action_rect,
+            4.0,
+            box_fill(Color32::from_rgb(30, 35, 44)),
+            stroke,
+            StrokeKind::Inside,
+        );
         if cell.changed {
             cell_painter.circle_filled(
-                Pos2::new(cell_rect.right() - 5.0, cell_rect.top() + 5.0),
+                Pos2::new(action_rect.right() - 5.0, action_rect.top() + 5.0),
                 2.5,
                 ACCENT,
             );
@@ -769,47 +812,23 @@ pub(crate) fn cross_group(ui: &mut Ui, group: &CrossGroup<'_>) -> CrossOutcome {
         } else {
             TEXT
         };
-        // The mark sits on the side nearest the controller, the action on
-        // the far side, mirroring the callout rows.
-        if group.mirrored {
-            let mark_center = Pos2::new(cell_rect.left() + 12.0, cell_rect.center().y);
-            cell.mark
-                .paint(&cell_painter, mark_center, 13.0, text_color);
-            let galley = elided_galley(
-                &cell_painter,
-                cell.action,
-                FontId::proportional(9.5),
-                text_color,
-                cell_w - 23.0 - 5.0,
-            );
-            cell_painter.galley(
-                Pos2::new(
-                    cell_rect.left() + 23.0,
-                    cell_rect.center().y - galley.size().y * 0.5,
-                ),
-                galley,
-                text_color,
-            );
-        } else {
-            let mark_center = Pos2::new(cell_rect.right() - 12.0, cell_rect.center().y);
-            cell.mark
-                .paint(&cell_painter, mark_center, 13.0, text_color);
-            let galley = elided_galley(
-                &cell_painter,
-                cell.action,
-                FontId::proportional(9.5),
-                text_color,
-                cell_w - 23.0 - 5.0,
-            );
-            cell_painter.galley(
-                Pos2::new(
-                    cell_rect.right() - 23.0 - galley.size().x,
-                    cell_rect.center().y - galley.size().y * 0.5,
-                ),
-                galley,
-                text_color,
-            );
-        }
+        cell.mark
+            .paint(&cell_painter, mark_rect.center(), 13.0, text_color);
+        let galley = elided_galley(
+            &cell_painter,
+            cell.action,
+            FontId::proportional(9.5),
+            text_color,
+            action_rect.width() - 12.0,
+        );
+        cell_painter.galley(
+            Pos2::new(
+                action_rect.left() + 6.0,
+                action_rect.center().y - galley.size().y * 0.5,
+            ),
+            galley,
+            text_color,
+        );
         let response = if cell.tooltip.is_empty() {
             response
         } else {
