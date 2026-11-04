@@ -32,9 +32,9 @@ pub(super) fn has_gamepad_input(
     !bindings.is_empty() || !combo_codes.is_empty()
 }
 
-/// Build the popup map after device identity resolution.
+/// Build the popup map from explicit inputs and the confirm-button setting.
 pub(super) fn binding_map_for(config: &GamepadConfig) -> Result<HashMap<u16, PopupVerb>> {
-    crate::config::popup_button_map(&config.popup, config.hints)
+    crate::config::popup_button_map(&config.popup, config.popup_confirm_button)
 }
 
 fn history_path() -> Option<PathBuf> {

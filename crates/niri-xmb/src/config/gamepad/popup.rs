@@ -1,5 +1,5 @@
 //! Popup input vocabulary shared by configuration, real keys, and pad readers.
-use super::{GamepadHints, gamepad_button_code};
+use super::gamepad_button_code;
 use anyhow::{Context, Result};
 use evdev::KeyCode;
 use serde::{Deserialize, Serialize};
@@ -48,12 +48,21 @@ impl PopupVerb {
     }
 }
 
+/// Which face button `auto` uses for Confirm, independent of controller layout.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PopupConfirmButton {
+    #[default]
+    Cross,
+    Circle,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PopupBinding {
     /// XKB keysym names (ISO_Left_Tab is Shift+Tab). ASCII letters ignore case.
     pub keys: Vec<String>,
-    /// Evdev names/codes; `auto` selects the identity's confirm/cancel face button.
+    /// Evdev names/codes; `auto` follows `gamepad.popup_confirm_button`.
     pub buttons: Vec<String>,
 }
 
@@ -101,18 +110,18 @@ pub fn popup_verb_for_keysym(
     })
 }
 
-fn button_code(name: &str, verb: PopupVerb, hints: GamepadHints) -> Result<u16> {
+fn button_code(name: &str, verb: PopupVerb, confirm_button: PopupConfirmButton) -> Result<u16> {
     if name != "auto" {
         return gamepad_button_code(name);
     }
-    let playstation = hints == GamepadHints::Playstation;
+    let circle = confirm_button == PopupConfirmButton::Circle;
     match verb {
-        PopupVerb::Confirm => Ok(if playstation {
+        PopupVerb::Confirm => Ok(if circle {
             KeyCode::BTN_EAST.0
         } else {
             KeyCode::BTN_SOUTH.0
         }),
-        PopupVerb::Close => Ok(if playstation {
+        PopupVerb::Close => Ok(if circle {
             KeyCode::BTN_SOUTH.0
         } else {
             KeyCode::BTN_EAST.0
@@ -123,20 +132,23 @@ fn button_code(name: &str, verb: PopupVerb, hints: GamepadHints) -> Result<u16> 
 
 pub fn popup_button_map(
     table: &BTreeMap<String, PopupBinding>,
-    hints: GamepadHints,
+    confirm_button: PopupConfirmButton,
 ) -> Result<HashMap<u16, PopupVerb>> {
     let mut map = HashMap::new();
     for (name, binding) in table {
         let verb = PopupVerb::parse(name)
             .with_context(|| format!("gamepad.popup.{name}: unknown popup verb"))?;
         for button in &binding.buttons {
-            map.insert(button_code(button, verb, hints)?, verb);
+            map.insert(button_code(button, verb, confirm_button)?, verb);
         }
     }
     Ok(map)
 }
 
-pub(super) fn validate_popup(table: &BTreeMap<String, PopupBinding>) -> Vec<String> {
+pub(super) fn validate_popup(
+    table: &BTreeMap<String, PopupBinding>,
+    confirm_button: PopupConfirmButton,
+) -> Vec<String> {
     let mut errors = Vec::new();
     let mut keys = HashMap::new();
     for verb in PopupVerb::ALL {
@@ -173,24 +185,24 @@ pub(super) fn validate_popup(table: &BTreeMap<String, PopupBinding>) -> Vec<Stri
             ));
         }
         for button in &binding.buttons {
-            if let Err(error) = button_code(button, verb, GamepadHints::Xbox) {
+            if let Err(error) = button_code(button, verb, confirm_button) {
                 errors.push(format!("{path}.buttons: {error:#}"));
             }
         }
     }
-    // Reject collisions for both identity families, including numeric aliases.
-    for hints in [GamepadHints::Xbox, GamepadHints::Playstation] {
+    // Reject collisions for the selected button, including numeric aliases.
+    {
         let mut buttons = HashSet::new();
         for (name, binding) in table {
             let Some(verb) = PopupVerb::parse(name) else {
                 continue;
             };
             for button in &binding.buttons {
-                if let Ok(code) = button_code(button, verb, hints)
+                if let Ok(code) = button_code(button, verb, confirm_button)
                     && !buttons.insert(code)
                 {
                     let error = format!(
-                        "gamepad.popup.{name}.buttons: duplicate gamepad button {button:?} ({code:#06x}, {hints:?})"
+                        "gamepad.popup.{name}.buttons: duplicate gamepad button {button:?} ({code:#06x}, {confirm_button:?})"
                     );
                     if !errors.contains(&error) {
                         errors.push(error);
@@ -229,12 +241,12 @@ pub fn default_popup_bindings() -> BTreeMap<String, PopupBinding> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{Config, GamepadPreset};
+    use crate::config::{Config, GamepadHints, GamepadPreset};
 
     #[test]
     fn popup_defaults_preserve_keys_and_shoulders() {
         let table = default_popup_bindings();
-        assert!(validate_popup(&table).is_empty());
+        assert!(validate_popup(&table, PopupConfirmButton::Cross).is_empty());
         for (name, key) in [
             ("up", 0xff52),
             ("down", 0xff54),
@@ -247,31 +259,63 @@ mod tests {
         ] {
             assert_eq!(popup_verb_for_keysym(&table, key), PopupVerb::parse(name));
         }
-        for hints in [GamepadHints::Xbox, GamepadHints::Playstation] {
-            let map = popup_button_map(&table, hints).unwrap();
+        for confirm_button in [PopupConfirmButton::Cross, PopupConfirmButton::Circle] {
+            let map = popup_button_map(&table, confirm_button).unwrap();
             assert_eq!(map[&KeyCode::BTN_TL.0], PopupVerb::Previous);
             assert_eq!(map[&KeyCode::BTN_TR.0], PopupVerb::Next);
         }
     }
 
     #[test]
-    fn popup_defaults_pin_xbox_and_playstation_confirm_close_layouts() {
-        let table = default_popup_bindings();
-        for (hints, confirm, close) in [
-            (GamepadHints::Xbox, KeyCode::BTN_SOUTH, KeyCode::BTN_EAST),
-            (
-                GamepadHints::Playstation,
-                KeyCode::BTN_EAST,
-                KeyCode::BTN_SOUTH,
-            ),
+    fn popup_defaults_pin_cross_and_circle_on_every_layout() {
+        for hints in [
+            GamepadHints::Auto,
+            GamepadHints::Xbox,
+            GamepadHints::Playstation,
+            GamepadHints::Nintendo,
         ] {
-            let map = popup_button_map(&table, hints).unwrap();
-            assert_eq!(map[&confirm.0], PopupVerb::Confirm);
-            assert_eq!(map[&close.0], PopupVerb::Close);
-            assert_eq!(map[&KeyCode::BTN_NORTH.0], PopupVerb::Confirm);
-            assert_eq!(map[&KeyCode::BTN_SELECT.0], PopupVerb::Close);
-            assert!(!map.contains_key(&KeyCode::BTN_WEST.0));
+            for (setting, confirm, close) in [
+                (
+                    PopupConfirmButton::Cross,
+                    KeyCode::BTN_SOUTH,
+                    KeyCode::BTN_EAST,
+                ),
+                (
+                    PopupConfirmButton::Circle,
+                    KeyCode::BTN_EAST,
+                    KeyCode::BTN_SOUTH,
+                ),
+            ] {
+                let mut config = Config::default();
+                assert_eq!(
+                    config.gamepad.popup_confirm_button,
+                    PopupConfirmButton::Cross
+                );
+                config.gamepad.hints = hints;
+                config.gamepad.popup_confirm_button = setting;
+                config.validate().unwrap();
+                let map =
+                    popup_button_map(&config.gamepad.popup, config.gamepad.popup_confirm_button)
+                        .unwrap();
+                assert_eq!(map[&confirm.0], PopupVerb::Confirm);
+                assert_eq!(map[&close.0], PopupVerb::Close);
+                assert_eq!(map[&KeyCode::BTN_NORTH.0], PopupVerb::Confirm);
+                assert_eq!(map[&KeyCode::BTN_SELECT.0], PopupVerb::Close);
+                assert!(!map.contains_key(&KeyCode::BTN_WEST.0));
+                // The owner's explicit lists override either setting.
+                config.gamepad.popup.get_mut("confirm").unwrap().buttons =
+                    vec!["BTN_NORTH".into(), "BTN_SOUTH".into()];
+                config.gamepad.popup.get_mut("close").unwrap().buttons =
+                    vec!["BTN_EAST".into(), "BTN_SELECT".into()];
+                config.validate().unwrap();
+                let map =
+                    popup_button_map(&config.gamepad.popup, config.gamepad.popup_confirm_button)
+                        .unwrap();
+                assert_eq!(map[&KeyCode::BTN_SOUTH.0], PopupVerb::Confirm);
+                assert_eq!(map[&KeyCode::BTN_EAST.0], PopupVerb::Close);
+            }
         }
+        assert!(toml::from_str::<Config>("[gamepad]\npopup_confirm_button = 'triangle'").is_err());
     }
 
     #[test]
@@ -294,7 +338,8 @@ mod tests {
         ] {
             config.gamepad.preset = preset;
             assert_eq!(
-                popup_button_map(&config.gamepad.popup, GamepadHints::Xbox).unwrap()[&0x2f0],
+                popup_button_map(&config.gamepad.popup, config.gamepad.popup_confirm_button)
+                    .unwrap()[&0x2f0],
                 PopupVerb::Up
             );
             assert_eq!(config.gamepad.navi, before);

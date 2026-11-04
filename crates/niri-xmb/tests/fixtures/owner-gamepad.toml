@@ -4,6 +4,7 @@ enabled = true
 preset = "auto"
 devices = ["/dev/input/by-id/usb-test-event-joystick"]
 open_combo = ["BTN_SELECT", "BTN_START"]
+popup_confirm_button = "cross"
 
 [gamepad.mode]
 default = "navi"

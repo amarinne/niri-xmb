@@ -201,6 +201,52 @@ mod tests {
     use evdev::{AbsoluteAxisCode, KeyCode};
 
     #[test]
+    fn game_mode_face_buttons_follow_setting_on_every_layout() {
+        use crate::config::{GamepadConfig, GamepadHints, GamepadMode, PopupConfirmButton};
+        for hints in [
+            GamepadHints::Auto,
+            GamepadHints::Playstation,
+            GamepadHints::Xbox,
+            GamepadHints::Nintendo,
+        ] {
+            for (setting, confirm, close) in [
+                (
+                    PopupConfirmButton::Cross,
+                    KeyCode::BTN_SOUTH,
+                    KeyCode::BTN_EAST,
+                ),
+                (
+                    PopupConfirmButton::Circle,
+                    KeyCode::BTN_EAST,
+                    KeyCode::BTN_SOUTH,
+                ),
+            ] {
+                let config = GamepadConfig {
+                    hints,
+                    popup_confirm_button: setting,
+                    ..GamepadConfig::default()
+                };
+                assert_eq!(config.mode.default, GamepadMode::Game);
+                let map = crate::gamepad::presets::binding_map_for(&config).unwrap();
+                let mut tracker = HatTracker::default();
+                assert_eq!(
+                    tracker.update(&key(confirm, 1), &map),
+                    Some(GamepadEvent::Popup(PopupVerb::Confirm))
+                );
+                assert_eq!(tracker.update(&key(confirm, 0), &map), None);
+                assert_eq!(
+                    tracker.update(&key(close, 1), &map),
+                    Some(GamepadEvent::Popup(PopupVerb::Close))
+                );
+                assert_eq!(
+                    tracker.update(&key(KeyCode::BTN_SELECT, 1), &map),
+                    Some(GamepadEvent::Popup(PopupVerb::Close))
+                );
+            }
+        }
+    }
+
+    #[test]
     fn only_key_presses_become_actions() {
         let map = explicit_bindings();
         let mut tracker = HatTracker::default();

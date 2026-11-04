@@ -131,7 +131,7 @@ close_on_escape = true       # Escape closes the popup
 # (udev/60-niri-xmb-gamepad.rules) or use the "input" group.
 #
 # preset selects device mapping and event normalization only. hints selects
-# controller labels and the auto confirm/close buttons. Popup inputs do not
+# controller labels. Popup inputs do not
 # depend on the preset. D-pad hat axes use the BTN_DPAD_* bindings.
 # open_combo holds at least two unique button names/codes together; empty
 # disables it. The completing press opens the popup instead of running that
@@ -143,10 +143,16 @@ rescue_combo = true # Hold L3 + R3 for 10 seconds to restore default controls.
 preset = "auto"
 devices = []
 open_combo = ["BTN_SELECT", "BTN_START"]
+# Cross (South / Xbox A) confirms on every layout. Circle (East / Xbox B)
+# reverses Confirm and Close. Only auto entries follow this setting.
+popup_confirm_button = "cross"
 
 # The fixed popup verbs apply in every mode. Keys are XKB keysym names;
-# ISO_Left_Tab is Shift+Tab. Button lists preserve optional aliases. auto is
-# South for confirm and East for close on Xbox, reversed on PlayStation.
+# ISO_Left_Tab is Shift+Tab. Button lists preserve optional aliases.
+# auto follows popup_confirm_button. Explicit button lists override the setting.
+# Each keys list accepts 1-8 XKB names, for example ["Up", "w"].
+# ASCII letters ignore case, including Shift and Caps Lock. Keys must be unique
+# across all verbs. ISO_Left_Tab remains separate from Tab.
 [gamepad.popup]
 up = { keys = ["Up"], buttons = ["BTN_DPAD_UP"] }
 down = { keys = ["Down"], buttons = ["BTN_DPAD_DOWN"] }
