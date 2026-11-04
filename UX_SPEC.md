@@ -110,10 +110,10 @@ External Niri keybinds must not change manual mode into hidden or peek mode.
 
 ## Gamepad input
 
-Optional evdev gamepads start in **game** mode. The daemon reads only configured
-absolute device paths; an empty list discovers
-`/dev/input/by-id/*-event-joystick` and `*-event-gamepad`. It does not grab the
-device in game mode, so games receive normal input. The mode toggle
+Optional evdev gamepads start in **game** mode. The daemon reads configured
+device paths; an empty list discovers gamepad event nodes under `/dev/input` by
+their input capabilities. It does not grab the device in game mode, so games
+receive normal input. The mode toggle
 (`gamepad.mode.toggle`, default `BTN_MODE`+`BTN_START`) switches to **navi**
 mode, which grabs the device and activates desktop navigation. The completing
 toggle press is consumed; a device that disconnects resets the mode to game.
@@ -276,7 +276,8 @@ from the standard axes.
 `gamepad.preset` selects `none`, `auto`, `xbox`, `ds4`, or `flydigi`. At
 runtime only `gamepad.buttons` is used: on load, migration writes the preset
 table into that map for entries the config does not already set. `preset` still
-selects identity detection, the Xbox North/West swap, and the studio drawing.
+selects identity detection and the Xbox North/West swap; the studio drawing is
+chosen by its own Layout switch and is independent of the preset.
 `auto` maps Flydigi VADER4 devices in Xbox/xpad mode to `xbox`, other
 xpad-compatible pads with face buttons to `xbox`, and Sony/DualShock/DualSense
 devices to `ds4`; it falls back to explicit bindings for devices without a
@@ -293,8 +294,10 @@ completes the combo does not run that button's own action, and its members do
 not tap their own actions on release. Further repeats are suppressed until one
 combo button is released. An empty list disables the combo.
 
-The daemon rescans `/dev/input/by-id` every 500 ms, starts a reader when a
-controller appears, and stops/joins readers when it disappears. Configured
+The daemon rescans `/dev/input/event*` every 500 ms, filters nodes by their
+input capabilities, and starts a reader when a controller appears; it
+stops/joins readers when the controller disappears. A device's
+`/dev/input/by-id` link is used as its display path when one exists. Configured
 paths that are temporarily absent retry with a two-second backoff, so no
 daemon restart is needed after connecting a controller. Reading the event
 node still requires permission. The project-owned

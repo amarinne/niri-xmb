@@ -160,31 +160,28 @@ entry appears as **niri-xmb Config**.
   with `+ New theme`), colors, geometry, and bar configuration. The selected
   theme supplies the displayed style values, and a field the theme sets is
   edited in the theme file.
-- **Live dock:** persistent bottom panel with three tabs. Drag the grip on its
-  top edge to resize (the height survives tab switches), double-click the grip
-  or press Hide to collapse it to the header. Follow switches tabs with the
-  editor section.
-  - **Popup:** the daemon's own renderer with the edited config and the live
-    status/snapshot, so icons, layout, emphasis, and hit zones match the real
-    panel. Hovering highlights the same target; clicking a window or workspace
-    sends the existing `focus-window` / `focus-workspace` command.
-  - **Controller:** the current layout with live pressed-button highlights,
-    trigger bars, and each control's Desktop and Popup binding plus the hold
-    layers that hold or rebind it. Live state comes from `gamepad.live` in
-    `niri-xmb status`.
-  - **Keyboard:** the full Niri keybind map read from `~/.config/niri/config.kdl`
-    and its includes. The full-size ANSI board (104 keys: main block,
-    navigation cluster, and numpad, square caps) scales to the available
-    width and sits beside an aligned Hotkey / Action / Source table; it stacks
-    below 1080 points and scrolls sideways below its minimum size. Bound keys are tinted, keys held in
-    the studio light up, clicking a key filters the list, and overridden or
-    duplicate binds are flagged. The search box filters by hotkey, action, or
-    overlay title.
-- The top command bar holds the config path, Load, and live daemon status. A
-  persistent bottom action bar holds change count/SHA, Changes, Preview,
-  Validate, Save, Save & Restart, and Revert. Preview opens the dock's Popup
-  tab. Changes opens the patch list grouped by target file and the validated
-  TOML view.
+- **Popup preview:** on the Popup page, a Live preview card holds the daemon's
+  own renderer with the edited config and the live status/snapshot, so icons,
+  layout, emphasis, and hit zones match the real panel. Hovering highlights the
+  same target; clicking a window or workspace sends the existing `focus-window`
+  / `focus-workspace` command. Below 960 px the card stacks above the editor.
+- **Controller:** the current layout with live pressed-button highlights,
+  trigger bars, and each control's Desktop and Popup binding plus the hold
+  layers that hold or rebind it. Live state comes from `gamepad.live` in
+  `niri-xmb status` and the pushed gamepad frames.
+- **Keyboard:** the full Niri keybind map read from `~/.config/niri/config.kdl`
+  and its includes. The full-size ANSI board (104 keys: main block,
+  navigation cluster, and numpad, square caps) scales to the available
+  width and sits beside an aligned Hotkey / Action / Source table; it stacks
+  below 1080 points and scrolls sideways below its minimum size. Bound keys are tinted, keys held in
+  the studio light up, clicking a key filters the list, and overridden or
+  duplicate binds are flagged. The search box filters by hotkey, action, or
+  overlay title.
+- The top command bar holds the config path and Load. The sidebar footer (a
+  bottom bar in narrow windows) holds save status, Undo/Redo, Changes, the
+  Manual/Hot save switch, and the Save & Restart button in Manual mode.
+  Changes opens a floating patch list grouped by target file, with
+  `Open preview`, `Open config`, and `Show folder` actions.
 - Controller hotspots select a control and highlight its callout on the
   Buttons page. Both layouts use the same display box.
 - Callouts show the selected layout's printed button and a plain-language
