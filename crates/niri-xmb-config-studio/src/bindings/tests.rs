@@ -473,6 +473,91 @@ fn picker_lists_only_actions_valid_in_that_situation() {
         picker_groups(&Situation::Hold("x".into())),
         picker_groups(&Situation::Desktop)
     );
+    // The studio table parses with the same action map as Base.
+    assert_eq!(
+        picker_groups(&Situation::Studio),
+        picker_groups(&Situation::Desktop)
+    );
+}
+
+#[test]
+fn studio_tab_comes_last_and_edits_its_own_table() {
+    let model = default_model();
+    let visible = visible_situations(&model, false);
+    assert_eq!(visible.last(), Some(&Situation::Studio));
+    assert_eq!(
+        Situation::Studio.binding_path("BTN_SOUTH"),
+        "gamepad.navi.studio.bindings.BTN_SOUTH"
+    );
+    assert_eq!(removal_label(&Situation::Studio), "Use Base");
+    assert_eq!(default_removal_label(&Situation::Studio), "Default: Base");
+}
+
+#[test]
+fn studio_default_choice_writes_the_builtin_key_or_removes() {
+    let mut model = default_model();
+    // A code with a built-in key gets that key written explicitly, so the
+    // surrounding sparse table keeps inheriting Base.
+    apply_picker_choice(
+        &mut model,
+        &Situation::Studio,
+        "BTN_SOUTH",
+        PickerChoice::Default,
+    );
+    assert_eq!(
+        model["gamepad"]["navi"]["studio"]["bindings"]["BTN_SOUTH"],
+        json!("key.enter")
+    );
+    // A code without one is removed and inherits Base.
+    model["gamepad"]["navi"]["studio"]["bindings"]["BTN_TL2"] = json!("key.q");
+    apply_picker_choice(
+        &mut model,
+        &Situation::Studio,
+        "BTN_TL2",
+        PickerChoice::Default,
+    );
+    assert!(
+        model["gamepad"]["navi"]["studio"]["bindings"]
+            .get("BTN_TL2")
+            .is_none()
+    );
+}
+
+#[test]
+fn studio_changes_diff_and_revert_through_the_defaults_panel() {
+    let mut model = default_model();
+    model["gamepad"]["navi"]["studio"]["bindings"]["BTN_SOUTH"] = json!("key.space");
+    let changes = default_changes(Template::Xbox, &model);
+    let change = changes
+        .iter()
+        .find(|change| change.kind == ChangeKind::Studio)
+        .expect("studio edit lists as a change");
+    assert_eq!(change.label, "A · In the studio");
+    assert_eq!(change.current, "Space");
+    assert_eq!(change.default, "Enter");
+    revert_change(&mut model, change);
+    assert_eq!(
+        model["gamepad"]["navi"]["studio"]["bindings"]["BTN_SOUTH"],
+        json!("key.enter")
+    );
+    assert!(
+        default_changes(Template::Xbox, &model)
+            .iter()
+            .all(|change| change.kind != ChangeKind::Studio)
+    );
+}
+
+#[test]
+fn reset_all_drops_the_studio_table_back_to_builtins() {
+    let mut model = default_model();
+    model["gamepad"]["navi"]["studio"]["bindings"]["BTN_SOUTH"] = json!("key.space");
+    reset_bindings_model(&mut model);
+    assert!(model["gamepad"]["navi"]["studio"].is_null());
+    assert!(
+        default_changes(Template::Xbox, &model)
+            .iter()
+            .all(|change| change.kind != ChangeKind::Studio)
+    );
 }
 
 #[test]

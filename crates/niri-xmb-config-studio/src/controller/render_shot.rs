@@ -18,7 +18,8 @@
 //! mapping | sticks | triggers | motion | vibration | macros | lighting |
 //! backups; `all` expands every card and `none` collapses every card), `SHOT_SYNC` (0 | 1), `SHOT_HOT` (any value: Hot save mode), `SHOT_CHANGES` (any value: edit a few
 //! keys and open the Changes popover), and
-//! `SHOT_SITUATION` (desktop | popup | l | r | ll | rr | l_r | r_l | Hold name),
+//! `SHOT_SITUATION` (desktop | popup | studio | l | r | ll | rr | l_r | r_l | Hold name),
+//! `SHOT_NO_STUDIO_TABLE` (any value: drop the studio table, as right after its Reset),
 //! `SHOT_SHOW_ALL_SETS` (show every shoulder-set tab), `SHOT_LINES` (draw
 //! the link lines),
 //! `SHOT_DOCK` (button code to open in the dock), `SHOT_COMBO` (open | toggle),
@@ -252,6 +253,7 @@ fn render_studio_png() {
         let situation = env_or("SHOT_SITUATION", "desktop");
         app.buttons.situation = match situation.as_str() {
             "popup" => Situation::Popup,
+            "studio" => Situation::Studio,
             "desktop" | "" => Situation::Desktop,
             name => niri_xmb::config::XhbSet::ALL
                 .into_iter()
@@ -260,6 +262,13 @@ fn render_studio_png() {
         };
         if std::env::var_os("SHOT_DEFAULTS").is_some() {
             app.buttons.show_defaults = true;
+        }
+        // Depict the studio tab right after its Reset, before save+reload
+        // refills the table with the built-in keys.
+        if std::env::var_os("SHOT_NO_STUDIO_TABLE").is_some()
+            && let Some(navi) = app.model["gamepad"]["navi"].as_object_mut()
+        {
+            navi.remove("studio");
         }
         if let Ok(code) = std::env::var("SHOT_DOCK") {
             app.buttons

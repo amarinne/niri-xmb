@@ -127,9 +127,13 @@ entry appears as **niri-xmb Config**.
   slot to open the dock, drag an action into it, or drag the slot onto an action
   in the dock. The left and right headings identify their set; below the width
   of both panels at the 60 pt slot unit they stack in separate rows. Extra
-  buttons remain below the grid. Base, Popup, and Hold keep the controller drawing. The passive
+  buttons remain below the grid. Base, Popup, Hold, and In the studio keep the
+  controller drawing. The passive
   daemon overlay uses these slot positions and enlarges the held side.
   Unassigned actions fall through to legacy Holds and Base. L1/R1 tap actions are edited only in Base.
+  **In the studio** edits the bindings used while the studio window is focused:
+  unbound buttons use Base, and its Reset removes the table to restore the
+  built-in keys.
 - **Press together** sits above the situation switch. It edits the open-popup combo and the game/desktop toggle as
   two-input pairs, seeded with valid inputs and guarded against the same pair;
   the shared **Trigger counts as held at** slider writes

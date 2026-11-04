@@ -39,7 +39,7 @@ pub(super) fn page_modifiers(model: &Value, situation: &Situation) -> Vec<&'stat
                 .filter(|code| layer_holds_code(layer, code))
                 .collect()
         }
-        Situation::Desktop | Situation::Popup => Vec::new(),
+        Situation::Desktop | Situation::Popup | Situation::Studio => Vec::new(),
     }
 }
 

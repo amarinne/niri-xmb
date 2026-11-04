@@ -818,7 +818,7 @@ pub static CATALOG: &[Entry] = &[
     e!(
         "ui.buttons.layout",
         "Layout",
-        "Face labels and controller drawing used by the page. It does not change stored bindings."
+        "Button glyph family used by the page: auto follows the connected pad, or pin a family. Stored in gamepad.hints."
     ),
     e!(
         "ui.buttons.game_mode_off",
@@ -859,6 +859,21 @@ pub static CATALOG: &[Entry] = &[
         "ui.buttons.default_hold_fallback",
         "Default: Base",
         "No Hold default exists; removing the binding falls back to Base."
+    ),
+    e!(
+        "ui.buttons.studio_fallback",
+        "Use Base",
+        "Remove this studio binding so the Base action acts again."
+    ),
+    e!(
+        "ui.buttons.default_studio_fallback",
+        "Default: Base",
+        "No built-in studio key exists for this button; removing the binding falls back to Base."
+    ),
+    e!(
+        "ui.buttons.reset_studio",
+        "Reset to defaults",
+        "Remove the studio table so every button uses the built-in studio keys."
     ),
     e!(
         "ui.buttons.falls_back_to",
@@ -2071,6 +2086,7 @@ mod tests {
             "gamepad.navi.xhb",
             "gamepad.navi.layers",
             "gamepad.navi.layers.",
+            "gamepad.navi.studio",
             "gamepad.navi.layers.workspace.bindings",
             "gamepad.navi.pointer",
             "gamepad.navi.pointer.trigger_points",

@@ -2,6 +2,7 @@
 //! an action id raw until the caller chooses a compact or long form, so the
 //! same resolved action is formatted exactly once.
 
+use super::studio::studio_fallback_text;
 use super::*;
 
 /// Short action text for a cross cell. The cell is narrower than a callout row,
@@ -223,6 +224,7 @@ pub(super) fn removal_label(situation: &Situation) -> &'static str {
     match situation {
         Situation::Set(_) => i18n::label_for_key("ui.buttons.set_fallback", "Use Hold / Base"),
         Situation::Hold(_) => i18n::label_for_key("ui.buttons.hold_fallback", "Use Base"),
+        Situation::Studio => i18n::label_for_key("ui.buttons.studio_fallback", "Use Base"),
         Situation::Desktop | Situation::Popup => "Nothing",
     }
 }
@@ -235,6 +237,9 @@ pub(super) fn default_removal_label(situation: &Situation) -> &'static str {
         }
         Situation::Hold(_) => {
             i18n::label_for_key("ui.buttons.default_hold_fallback", "Default: Base")
+        }
+        Situation::Studio => {
+            i18n::label_for_key("ui.buttons.default_studio_fallback", "Default: Base")
         }
         Situation::Desktop | Situation::Popup => "Default: nothing",
     }
@@ -258,11 +263,12 @@ pub(super) fn fallback_text(
             base_fallback(model, code)
         }
         Situation::Hold(_) => base_fallback(model, code),
+        Situation::Studio => studio_fallback_text(model, code),
         Situation::Desktop | Situation::Popup | Situation::Set(_) => None,
     }
 }
 
-fn base_fallback(model: &Value, code: &str) -> Option<(String, String)> {
+pub(super) fn base_fallback(model: &Value, code: &str) -> Option<(String, String)> {
     if let Some(action) = current_action(model, &Situation::Desktop, code) {
         return Some((action_label(&action), "Base".to_string()));
     }
@@ -379,6 +385,9 @@ pub(super) fn inspector_parts(model: &Value, template: Template, code: &str) -> 
             )
         };
         parts.push(format!("{label}: {text}"));
+    }
+    if let Some(action) = current_action(model, &Situation::Studio, code) {
+        parts.push(format!("In the studio: {}", action_label(&action)));
     }
     parts
 }

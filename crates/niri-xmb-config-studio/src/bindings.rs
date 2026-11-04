@@ -22,6 +22,7 @@ mod grid;
 mod icons;
 mod labels;
 mod links;
+mod studio;
 mod xhb;
 use diff::{DefaultChange, default_changes, reset_bindings_model, revert_change};
 use dock::{DockPick, dock_picker};
@@ -230,6 +231,7 @@ pub(crate) enum Situation {
     Popup,
     Hold(String),
     Set(XhbSet),
+    Studio,
 }
 
 impl Situation {
@@ -239,6 +241,7 @@ impl Situation {
             Self::Set(set) => set.label().to_string(),
             Self::Popup => "Popup open".to_string(),
             Self::Hold(name) => hold_label(template, &model["gamepad"]["navi"]["layers"][name]),
+            Self::Studio => "In the studio".to_string(),
         }
     }
 
@@ -248,6 +251,7 @@ impl Situation {
             Self::Popup => format!("gamepad.buttons.{code}"),
             Self::Hold(name) => format!("gamepad.navi.layers.{name}.bindings.{code}"),
             Self::Set(set) => format!("gamepad.navi.xhb.{}.{code}", set.key()),
+            Self::Studio => format!("gamepad.navi.studio.bindings.{code}"),
         }
     }
 
@@ -258,6 +262,7 @@ impl Situation {
             Self::Popup => format!("buttons.{code}"),
             Self::Hold(name) => format!("navi.layers.{name}.bindings.{code}"),
             Self::Set(set) => format!("navi.xhb.{}.{code}", set.key()),
+            Self::Studio => format!("navi.studio.bindings.{code}"),
         }
     }
 }
@@ -710,6 +715,7 @@ fn visible_situations(model: &Value, show_all_sets: bool) -> Vec<Situation> {
         }
     }
     situations.extend(hold_names(model).into_iter().map(Situation::Hold));
+    situations.push(Situation::Studio);
     situations
 }
 
@@ -837,6 +843,7 @@ pub(crate) fn callout_view(
         Situation::Popup => {
             view.tooltip = format!("{face}  ({code})\nPopup open action");
         }
+        Situation::Studio => studio::studio_callout(&mut view, model, code),
         Situation::Hold(name) => {
             let layer = &model["gamepad"]["navi"]["layers"][name];
             let default_layer = &template_model()["gamepad"]["navi"]["layers"][name];
@@ -1038,7 +1045,9 @@ pub(crate) fn picker_groups(
 ) -> &'static [(&'static str, &'static [&'static str])] {
     match situation {
         Situation::Popup => POPUP_GROUPS,
-        Situation::Desktop | Situation::Hold(_) | Situation::Set(_) => DESKTOP_GROUPS,
+        Situation::Desktop | Situation::Hold(_) | Situation::Set(_) | Situation::Studio => {
+            DESKTOP_GROUPS
+        }
     }
 }
 
@@ -1381,6 +1390,9 @@ impl StudioApp {
                     "Desktop bindings used when no popup or shoulder set is active.".to_string()
                 }
                 Situation::Popup => "Actions used while the popup is open.".to_string(),
+                Situation::Studio => {
+                    "Bindings used while the config studio window is focused.".to_string()
+                }
                 Situation::Set(set) => match set {
                     XhbSet::L => "Hold L1.",
                     XhbSet::R => "Hold R1.",
@@ -1489,9 +1501,12 @@ impl StudioApp {
         }
         if let Situation::Hold(name) = &self.buttons.situation {
             self.show_errors_for_prefix(ui, &format!("gamepad.navi.layers.{name}"));
+        } else if matches!(self.buttons.situation, Situation::Studio) {
+            self.show_errors_for_prefix(ui, "gamepad.navi.studio");
         } else {
             self.show_errors_for_prefix(ui, "gamepad.buttons");
         }
+        self.studio_header(ui);
         ui.add_space(self.lane_space());
     }
 
@@ -2007,7 +2022,10 @@ impl StudioApp {
             }
             return;
         }
-        if matches!(situation, Situation::Set(_) | Situation::Hold(_)) {
+        if matches!(
+            situation,
+            Situation::Set(_) | Situation::Hold(_) | Situation::Studio
+        ) {
             let (action, source) = fallback_text(&self.model, self.template, situation, code)
                 .unwrap_or_else(|| ("nothing".to_string(), "Base".to_string()));
             let text = i18n::label_for_key(
@@ -2176,7 +2194,7 @@ impl StudioApp {
                 match &situation {
                     Situation::Desktop => "gamepad.navi.bindings",
                     Situation::Popup => "gamepad.buttons",
-                    Situation::Hold(_) | Situation::Set(_) => unreachable!(),
+                    Situation::Hold(_) | Situation::Set(_) | Situation::Studio => unreachable!(),
                 },
                 code,
                 default.as_deref(),
@@ -2190,6 +2208,12 @@ impl StudioApp {
                 PickerChoice::Default,
             );
         }
+        apply_picker_choice(
+            &mut self.model,
+            &Situation::Studio,
+            code,
+            PickerChoice::Default,
+        );
         let names = hold_names(&self.model);
         for name in names {
             let default = get_path(
