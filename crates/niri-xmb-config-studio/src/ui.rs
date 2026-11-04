@@ -49,12 +49,15 @@ impl StudioApp {
                         ui.label(RichText::new("Config").size(10.5).color(TEXT_DIM));
                         ui.add_space(8.0);
                         let path_width = (ui.available_width() - 390.0).clamp(140.0, 620.0);
-                        ui.add(
+                        let path = ui.add(
                             egui::TextEdit::singleline(&mut self.config_path)
                                 .desired_width(path_width)
                                 .hint_text("~/.config/niri-xmb/config.toml"),
                         );
-                        if tt(ui.button("Load"), "ui.action.load").clicked() {
+                        self.chrome_stops.push((path.id, path.rect));
+                        let load = tt(ui.button("Load"), "ui.action.load");
+                        self.chrome_stops.push((load.id, load.rect));
+                        if load.clicked() {
                             self.load();
                         }
                     });
@@ -64,12 +67,15 @@ impl StudioApp {
                     });
                     ui.horizontal(|ui| {
                         let path_width = (ui.available_width() - 58.0).max(80.0);
-                        ui.add(
+                        let path = ui.add(
                             egui::TextEdit::singleline(&mut self.config_path)
                                 .desired_width(path_width)
                                 .hint_text("~/.config/niri-xmb/config.toml"),
                         );
-                        if tt(ui.button("Load"), "ui.action.load").clicked() {
+                        self.chrome_stops.push((path.id, path.rect));
+                        let load = tt(ui.button("Load"), "ui.action.load");
+                        self.chrome_stops.push((load.id, load.rect));
+                        if load.clicked() {
                             self.load();
                         }
                     });
@@ -155,18 +161,22 @@ impl StudioApp {
             ui.spacing_mut().item_spacing.x = 4.0;
             let can_undo = !self.history_undo.is_empty();
             let can_redo = !self.history_redo.is_empty();
-            if history_icon_button(ui, can_undo, false, "ui.action.undo").clicked() {
+            let undo = history_icon_button(ui, can_undo, false, "ui.action.undo");
+            self.chrome_stops.push((undo.id, undo.rect));
+            if undo.clicked() {
                 self.undo();
             }
-            if history_icon_button(ui, can_redo, true, "ui.action.redo").clicked() {
+            let redo = history_icon_button(ui, can_redo, true, "ui.action.redo");
+            self.chrome_stops.push((redo.id, redo.rect));
+            if redo.clicked() {
                 self.redo();
             }
-            if tt(
+            let changes = tt(
                 ui.selectable_label(self.show_changes, "Changes"),
                 "ui.action.changes",
-            )
-            .clicked()
-            {
+            );
+            self.chrome_stops.push((changes.id, changes.rect));
+            if changes.clicked() {
                 self.show_changes = !self.show_changes;
             }
         });
@@ -188,11 +198,9 @@ impl StudioApp {
                 ),
             ] {
                 let button = egui::Button::selectable(self.hot_save == hot, label);
-                if ui
-                    .add_sized([width, 22.0], button)
-                    .on_hover_text(hover)
-                    .clicked()
-                {
+                let mode = ui.add_sized([width, 22.0], button).on_hover_text(hover);
+                self.chrome_stops.push((mode.id, mode.rect));
+                if mode.clicked() {
                     self.hot_save = hot;
                 }
             }
@@ -219,15 +227,15 @@ impl StudioApp {
             restart_daemon_label(running)
         };
         let busy = self.save_in_flight || self.restart_in_flight;
-        if tt(
+        let restart = tt(
             ui.add_enabled(
                 !busy,
                 egui::Button::new(label).min_size(Vec2::new(width, 28.0)),
             ),
             "ui.action.restart_daemon",
-        )
-        .clicked()
-        {
+        );
+        self.chrome_stops.push((restart.id, restart.rect));
+        if restart.clicked() {
             self.restart_daemon();
         }
     }
@@ -258,12 +266,12 @@ impl StudioApp {
         } else {
             FIELD_BG
         });
-        if tt(
+        let save_button = tt(
             ui.add_enabled(dirty, save.min_size(Vec2::new(width, 28.0))),
             "ui.action.save_restart",
-        )
-        .clicked()
-        {
+        );
+        self.chrome_stops.push((save_button.id, save_button.rect));
+        if save_button.clicked() {
             self.save(true);
         }
     }
@@ -520,7 +528,9 @@ impl StudioApp {
                             .color(TEXT_MUTED),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.small_button("Close").clicked() {
+                        let close = ui.small_button("Close");
+                        self.chrome_stops.push((close.id, close.rect));
+                        if close.clicked() {
                             open = false;
                         }
                     });
@@ -544,7 +554,10 @@ impl StudioApp {
                                     .size(10.5)
                                     .strong(),
                                 );
-                                if ui.small_button("Revert").clicked() {
+                                let revert_button = ui.small_button("Revert");
+                                self.chrome_stops
+                                    .push((revert_button.id, revert_button.rect));
+                                if revert_button.clicked() {
                                     revert = true;
                                 }
                             });
@@ -608,11 +621,11 @@ impl StudioApp {
     fn open_actions(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            if ui
+            let open_preview = ui
                 .small_button("Open preview")
-                .on_hover_text("Open the TOML as it will be saved in your default text editor.")
-                .clicked()
-            {
+                .on_hover_text("Open the TOML as it will be saved in your default text editor.");
+            self.chrome_stops.push((open_preview.id, open_preview.rect));
+            if open_preview.clicked() {
                 if self.candidate.is_empty() {
                     self.validate();
                 }
@@ -624,18 +637,20 @@ impl StudioApp {
                     self.error = error;
                 }
             }
-            if ui
+            let open_config = ui
                 .small_button("Open config")
-                .on_hover_text("Open the saved config file in your default text editor.")
-                .clicked()
+                .on_hover_text("Open the saved config file in your default text editor.");
+            self.chrome_stops.push((open_config.id, open_config.rect));
+            if open_config.clicked()
                 && let Err(error) = changes::open_external(&expand_home(&self.config_path))
             {
                 self.error = error;
             }
-            if ui
+            let show_folder = ui
                 .small_button("Show folder")
-                .on_hover_text("Open the config folder in your file manager.")
-                .clicked()
+                .on_hover_text("Open the config folder in your file manager.");
+            self.chrome_stops.push((show_folder.id, show_folder.rect));
+            if show_folder.clicked()
                 && let Some(folder) = expand_home(&self.config_path).parent()
                 && let Err(error) = changes::open_external(folder)
             {
@@ -730,7 +745,11 @@ impl StudioApp {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Error").strong().color(ERROR));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if tt(ui.small_button("Dismiss"), "ui.action.dismiss").clicked() {
+                        let dismiss = tt(ui.small_button("Dismiss"), "ui.action.dismiss");
+                        // Chrome, not page: a banner stop at index 0 would
+                        // shift every page stop while an error is showing.
+                        self.chrome_stops.push((dismiss.id, dismiss.rect));
+                        if dismiss.clicked() {
                             self.error.clear();
                         }
                     });
@@ -855,15 +874,34 @@ impl StudioApp {
                         ui.add_space(24.0);
                         // The engine's content stop scrolls into view and
                         // rings, unless native focus owns the screen (editing
-                        // shows the widget's own focus instead).
+                        // shows the widget's own focus instead). Chrome stops
+                        // are already collected (their panels build first) but
+                        // join `content_focus` after this panel; they ring
+                        // from `chrome_stops` and never scroll, living
+                        // outside the scroll area.
                         if let Some(FocusPosition(FocusRegion::Content, index)) =
                             self.focus.current()
-                            && let Some((_, rect)) = self.content_focus.get(index)
                         {
-                            let rect = *rect;
-                            ui.scroll_to_rect(rect, None);
-                            if !self.native_focused {
-                                paint_focus_ring(ui, rect);
+                            // Chrome stops trail the page stops; they ring
+                            // from `chrome_stops` and never scroll, living
+                            // outside the scroll area.
+                            let page_len = self.content_focus.len();
+                            let stop = self
+                                .content_focus
+                                .get(index)
+                                .map(|(_, rect)| (true, *rect))
+                                .or_else(|| {
+                                    self.chrome_stops
+                                        .get(index.wrapping_sub(page_len))
+                                        .map(|(_, rect)| (false, *rect))
+                                });
+                            if let Some((in_page, rect)) = stop {
+                                if in_page {
+                                    ui.scroll_to_rect(rect, None);
+                                }
+                                if !self.native_focused {
+                                    paint_focus_ring(ui, rect);
+                                }
                             }
                         }
                     });
@@ -871,8 +909,10 @@ impl StudioApp {
                 self.content_visible_height = output.inner_rect.height();
                 self.content_scroll_max =
                     (output.content_size.y - output.inner_rect.height()).max(0.0);
-                self.focus
-                    .register(FocusRegion::Content, self.content_focus.len());
+                // Chrome stops join `content_focus` after this panel; the
+                // engine counts them now so Tab and arrows can reach them.
+                let content_total = self.content_focus.len() + self.chrome_stops.len();
+                self.focus.register(FocusRegion::Content, content_total);
             });
     }
 
