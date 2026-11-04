@@ -70,6 +70,15 @@ impl PadMapper {
         if context.generation == self.context.generation {
             return Vec::new();
         }
+        // Focus moving between ordinary windows keeps held buttons, a held
+        // stick, and the input gate: only toggle-set latches clear, so a
+        // stick that pushes the pointer across a window or monitor edge keeps
+        // moving it. Popup, studio, bypass, and mode changes reset fully.
+        if self.context.means_same_as(&context) {
+            self.tracker.clear_latches();
+            self.context = context;
+            return Vec::new();
+        }
         let released = self.tracker.reset();
         self.gate.transition();
         self.context = context;
