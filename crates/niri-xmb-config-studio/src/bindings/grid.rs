@@ -65,11 +65,7 @@ impl StudioApp {
         let width = WIDTH * unit;
         let (area, _) =
             ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
-        let origin_x = if layout.stacked {
-            area.center().x - width * 0.5
-        } else {
-            area.center().x - (width * 2. + gap) * 0.5
-        };
+        let origin_x = area.left();
         let mut picked = None;
         let mut dropped = None;
         for (side, set) in sets.into_iter().enumerate() {
