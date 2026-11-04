@@ -38,6 +38,15 @@ pub(super) struct LiveState {
     pub(super) reconnects: u64,
 }
 
+impl LiveState {
+    /// Whether a daemon answers the control socket. Unknown — before the
+    /// first connect attempt — counts as running, so the first frames offer
+    /// "Restart daemon" instead of flashing "Start daemon" at cold start.
+    pub(super) fn daemon_running(&self) -> bool {
+        self.stream_alive || (self.reconnects == 0 && self.error.is_empty())
+    }
+}
+
 /// One request/response round-trip on the control socket (no subprocess).
 fn socket_request(socket: &Path, request: &str) -> Option<Value> {
     let mut stream = UnixStream::connect(socket).ok()?;
@@ -598,5 +607,25 @@ mod tests {
         live.axes.insert("ABS_HAT0Y".to_string(), 1.0); // down
         assert!(!up_hs.is_pressed(&live));
         assert!(down_hs.is_pressed(&live));
+    }
+
+    #[test]
+    fn daemon_running_trusts_the_open_stream() {
+        let mut state = LiveState::default();
+        // Cold start, before the first connect attempt: unknown counts as
+        // running so the action bar offers "Restart daemon", not "Start".
+        assert!(state.daemon_running());
+        state.stream_alive = true;
+        assert!(state.daemon_running());
+        // A dead stream after attempts means no daemon answers the socket.
+        state.stream_alive = false;
+        state.reconnects = 1;
+        assert!(!state.daemon_running());
+        // A stream error without a live socket means the same.
+        let errored = LiveState {
+            error: "daemon status unavailable".to_string(),
+            ..Default::default()
+        };
+        assert!(!errored.daemon_running());
     }
 }

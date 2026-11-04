@@ -638,6 +638,10 @@
       "description": "Restore this consumer's deadzone, curve, speed, invert, and trigger speed fields to their defaults, keeping the chosen source and the trigger speed switch.",
       "label": "Reset"
     },
+    "ui.action.restart_daemon": {
+      "description": "Restart the daemon from the config file on disk, or start it when none is running. Pending edits are not saved first.",
+      "label": "Restart daemon"
+    },
     "ui.action.save_restart": {
       "description": "Validate and write the config file, then restart the daemon so it takes effect.",
       "label": "Save & Restart"

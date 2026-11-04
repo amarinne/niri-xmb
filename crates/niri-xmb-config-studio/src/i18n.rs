@@ -1008,6 +1008,11 @@ pub static CATALOG: &[Entry] = &[
         "Validate and write the config file, then restart the daemon so it takes effect."
     ),
     e!(
+        "ui.action.restart_daemon",
+        "Restart daemon",
+        "Restart the daemon from the config file on disk, or start it when none is running. Pending edits are not saved first."
+    ),
+    e!(
         "ui.action.dismiss",
         "Dismiss",
         "Hide this error message. The error itself is not fixed by dismissing it."
