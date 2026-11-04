@@ -66,4 +66,6 @@ pub enum GamepadEvent {
 mod xhb;
 
 #[cfg(test)]
+mod reader_tests;
+#[cfg(test)]
 mod studio_tests;
