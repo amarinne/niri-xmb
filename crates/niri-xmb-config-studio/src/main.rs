@@ -1250,6 +1250,13 @@ impl StudioApp {
         }
     }
 
+    /// Record one native widget stop for the Content region, in build
+    /// order. Shared fields record themselves; page-inline widgets call
+    /// this with their response.
+    fn note_content(&mut self, response: &egui::Response) {
+        self.content_focus.push((response.id, response.rect));
+    }
+
     /// Enter: run the focused item, or enter keyboard mode from the void.
     /// Returns a native focus request for content stops; the caller applies
     /// it so the pad path shares the handoff.

@@ -804,23 +804,35 @@ pub(super) fn numeric_slider<T: NumericValue>(
     value: &mut T,
     spec: NumericSpec<T>,
 ) -> bool {
+    numeric_slider_tracked(ui, value, spec).0
+}
+
+/// `numeric_slider` plus the slider `Response`, for Content focus
+/// recording. The row response is inert; the slider holds native focus,
+/// so Enter on the stop operates the slider and Tab reaches the value.
+pub(super) fn numeric_slider_tracked<T: NumericValue>(
+    ui: &mut Ui,
+    value: &mut T,
+    spec: NumericSpec<T>,
+) -> (bool, egui::Response) {
     let before = *value;
     let mut shown = value.to_f64() * spec.unit.scale();
     let daemon = spec.display_range();
+    let mut slider_response = None;
     ui.horizontal(|ui| {
         let (width, value_width) = numeric_widths(ui, spec.unit);
         let mut slider_value = spec.slider_position(shown);
         let typical = spec.typical();
         ui.spacing_mut().slider_width = width;
-        let slider_changed = ui
-            .add_sized(
-                [width, 20.0],
-                egui::Slider::new(&mut slider_value, typical)
-                    .clamping(egui::SliderClamping::Edits)
-                    .step_by(spec.step)
-                    .show_value(false),
-            )
-            .changed();
+        let slider = ui.add_sized(
+            [width, 20.0],
+            egui::Slider::new(&mut slider_value, typical)
+                .clamping(egui::SliderClamping::Edits)
+                .step_by(spec.step)
+                .show_value(false),
+        );
+        let slider_changed = slider.changed();
+        slider_response = Some(slider);
         if slider_changed {
             shown = slider_value;
         }
@@ -843,7 +855,8 @@ pub(super) fn numeric_slider<T: NumericValue>(
     if shown != before.to_f64() * spec.unit.scale() {
         *value = spec.to_stored(snap_to_step(T::from_f64(shown), spec).to_f64());
     }
-    *value != before
+    let slider = slider_response.expect("slider builds exactly once");
+    (*value != before, slider)
 }
 
 pub(super) fn static_unit_label(ui: &mut Ui, unit: Unit) {
@@ -1070,7 +1083,50 @@ impl StudioApp {
         }
         self.show_field_error(ui, path);
     }
+}
 
+/// Arrow keys for a combo button: locks the arrows to the focused button
+/// and consumes a press into a -1/+1 step, closing a stale popup. No-op
+/// unless the button holds native focus. Call before the combo builds:
+/// native focus moves during the build, so a later consume would not stop
+/// it from following the arrows. The button id repeats
+/// ComboBox::from_id_salt's derivation (`Id::new` then
+/// `ui.make_persistent_id`).
+pub(super) fn combo_arrow_step(ui: &mut Ui, id_salt: impl std::hash::Hash) -> i32 {
+    let button_id = ui.make_persistent_id(egui::Id::new(id_salt));
+    if !ui.memory(|memory| memory.has_focus(button_id)) {
+        return 0;
+    }
+    // begin_pass moves native focus from raw events before this build runs,
+    // so only the focus filter (not a consume) keeps the arrows here. Tab
+    // and Esc stay unlocked to chain and leave. The lock needs one settled
+    // frame to take hold.
+    ui.memory_mut(|memory| {
+        memory.set_focus_lock_filter(
+            button_id,
+            egui::EventFilter {
+                horizontal_arrows: true,
+                vertical_arrows: true,
+                ..Default::default()
+            },
+        );
+    });
+    let step = ui.input_mut(|input| {
+        if input.consume_key(Modifiers::NONE, Key::ArrowDown) {
+            1
+        } else if input.consume_key(Modifiers::NONE, Key::ArrowUp) {
+            -1
+        } else {
+            0
+        }
+    });
+    if step != 0 {
+        egui::containers::Popup::close_id(ui.ctx(), button_id.with("popup"));
+    }
+    step
+}
+
+impl StudioApp {
     pub(super) fn combo_field(&mut self, ui: &mut Ui, path: &str, label: &str, options: &[&str]) {
         let mut value = get_path(&self.model, path)
             .and_then(Value::as_str)
@@ -1081,48 +1137,16 @@ impl StudioApp {
         let changed = field_row_path(ui, Some(path), label, |ui| {
             let mut changed = false;
             // Keys path: Up/Down cycle the options while the button holds
-            // focus, so keyboard users never need the pointer popup. This
-            // runs before the combo builds: native focus moves during the
-            // build, so a later consume would not stop it from following
-            // the arrows. The button id repeats ComboBox::from_id_salt's
-            // derivation (`Id::new` then `ui.make_persistent_id`); the
-            // popup id repeats its `.with("popup")` suffix.
-            let button_id = ui.make_persistent_id(egui::Id::new(path));
-            if ui.memory(|memory| memory.has_focus(button_id)) && !options.is_empty() {
-                // Lock the arrows to the button: begin_pass moves native
-                // focus from raw events before this build runs, so only the
-                // focus filter (not a consume) keeps the arrows here. Tab
-                // and Esc stay unlocked to chain and leave. The lock needs
-                // one settled frame to take hold.
-                ui.memory_mut(|memory| {
-                    memory.set_focus_lock_filter(
-                        button_id,
-                        egui::EventFilter {
-                            horizontal_arrows: true,
-                            vertical_arrows: true,
-                            ..Default::default()
-                        },
-                    );
+            // focus, so keyboard users never need the pointer popup.
+            let step = combo_arrow_step(ui, path);
+            if step != 0 && !options.is_empty() {
+                let current = options.iter().position(|option| *option == value);
+                let next = current.map_or(0, |index| {
+                    (index as isize + step as isize).rem_euclid(options.len() as isize) as usize
                 });
-                let step = ui.input_mut(|input| {
-                    if input.consume_key(Modifiers::NONE, Key::ArrowDown) {
-                        1
-                    } else if input.consume_key(Modifiers::NONE, Key::ArrowUp) {
-                        -1
-                    } else {
-                        0
-                    }
-                });
-                if step != 0 {
-                    let current = options.iter().position(|option| *option == value);
-                    let next = current.map_or(0, |index| {
-                        (index as isize + step).rem_euclid(options.len() as isize) as usize
-                    });
-                    if options[next] != value {
-                        value = options[next].to_string();
-                        changed = true;
-                    }
-                    egui::containers::Popup::close_id(ui.ctx(), button_id.with("popup"));
+                if options[next] != value {
+                    value = options[next].to_string();
+                    changed = true;
                 }
             }
             let output = ComboBox::from_id_salt(path)
