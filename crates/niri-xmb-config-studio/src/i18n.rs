@@ -801,6 +801,11 @@ pub static CATALOG: &[Entry] = &[
         "List every binding, Hold, and combo that differs from the daemon defaults."
     ),
     e!(
+        "ui.buttons.show_lines",
+        "Lines",
+        "Draw a line from each button row to its button on the controller, and from each modifier button to the pages it opens."
+    ),
+    e!(
         "ui.buttons.reset_all",
         "Reset all",
         "Replace all bindings, Holds, press-together combos, and shoulder-set bindings with the daemon defaults. Keep shoulder-set enable, timing, and overlay settings."
