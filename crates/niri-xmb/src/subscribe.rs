@@ -698,6 +698,91 @@ mod tests {
         );
     }
 
+    // Delay writer startup until the burst is queued. This makes overflow
+    // deterministic without depending on socket buffer sizes or thread timing.
+    fn start_input_reader(hub: &Arc<SubscriptionHub>, subscriber: u64) -> BufReader<UnixStream> {
+        let (client, server) = UnixStream::pair().unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let hub = Arc::clone(hub);
+        thread::spawn(move || hub.run_writer(server, Arc::new(AtomicBool::new(false)), subscriber));
+        BufReader::new(client)
+    }
+
+    fn read_json(reader: &mut BufReader<UnixStream>) -> serde_json::Value {
+        let mut line = String::new();
+        assert!(reader.read_line(&mut line).unwrap() > 0);
+        serde_json::from_str(&line).unwrap()
+    }
+
+    #[test]
+    fn input_fifo_keeps_order_repeated_verbs_and_independent_subscribers() {
+        use crate::config::PopupVerb;
+        let hub = hub();
+        let first = hub.register().unwrap();
+        hub.publish_input(PopupVerb::Confirm, 42);
+        let second = hub.register().unwrap();
+        hub.publish_input(PopupVerb::Confirm, 42);
+        hub.publish_input(PopupVerb::Close, 43);
+        hub.publish(7, "{}");
+        hub.publish_gamepad("{}");
+        for (subscriber, expected) in [(first, vec![1, 2, 3]), (second, vec![2, 3])] {
+            let mut reader = start_input_reader(&hub, subscriber);
+            let mut inputs = Vec::new();
+            let mut kinds = Vec::new();
+            for _ in 0..expected.len() + 2 {
+                let frame = read_json(&mut reader);
+                if frame["type"] == "verb" {
+                    inputs.push(frame);
+                } else {
+                    kinds.push(frame["type"].clone());
+                }
+            }
+            assert!(kinds.contains(&serde_json::json!("snapshot")));
+            assert!(kinds.contains(&serde_json::json!("gamepad")));
+            assert_eq!(
+                inputs
+                    .iter()
+                    .map(|frame| frame["seq"].as_u64().unwrap())
+                    .collect::<Vec<_>>(),
+                expected
+            );
+            for frame in inputs {
+                let seq = frame["seq"].as_u64().unwrap();
+                assert_eq!(
+                    frame,
+                    serde_json::json!({"type": "verb", "verb": if seq == 3 { "close" } else { "confirm" }, "seq": seq, "window": if seq == 3 { 43 } else { 42 }})
+                );
+            }
+            hub.release(subscriber);
+            hub.signal.notify_all();
+        }
+    }
+
+    #[test]
+    fn input_fifo_drops_only_the_oldest_at_33_per_subscriber() {
+        use crate::config::PopupVerb;
+        let hub = hub();
+        let first = hub.register().unwrap();
+        for _ in 0..32 {
+            hub.publish_input(PopupVerb::Confirm, 42);
+        }
+        let second = hub.register().unwrap();
+        hub.publish_input(PopupVerb::Close, 42);
+        let mut reader = start_input_reader(&hub, first);
+        for seq in 2..=33 {
+            let frame = read_json(&mut reader);
+            assert_eq!(frame["seq"], seq);
+            assert_eq!(frame["verb"], if seq == 33 { "close" } else { "confirm" });
+        }
+        let mut other = start_input_reader(&hub, second);
+        assert_eq!(read_json(&mut other)["seq"], 33);
+        hub.release(first);
+        hub.release(second);
+        hub.signal.notify_all();
+    }
+
     /// Threads in this process, read from /proc.
     fn thread_count() -> usize {
         std::fs::read_dir("/proc/self/task")
