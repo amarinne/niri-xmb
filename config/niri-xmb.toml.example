@@ -123,8 +123,8 @@ close_on_external_focus_change = false # close after another surface changes Nir
 replay_outside_click = false # replay the captured click when virtual pointer support exists
 close_on_escape = true       # Escape closes the popup
 
-# Optional evdev gamepad input. Disabled by default. Gamepads are read outside
-# the Wayland seat; actions apply only while the manual popup is open. Prefer
+# Evdev gamepad input is enabled by default. Desktop starts in game mode
+# without grabbing the pad. Navigation applies in navi mode. Prefer
 # stable /dev/input/by-id paths; leave devices empty to discover gamepad event
 # nodes by their input capabilities. Hotplug is automatic. Reading
 # /dev/input needs access: install the project udev uaccess rule
@@ -144,7 +144,9 @@ close_on_escape = true       # Escape closes the popup
 # disables it. The completing press opens the popup instead of running that
 # button's action, and repeats are suppressed until a combo button is released.
 [gamepad]
-enabled = false
+enabled = true
+hints = "auto" # auto, xbox, playstation, nintendo
+rescue_combo = true # Hold L3 + R3 for 10 seconds to restore default controls.
 preset = "auto"
 devices = []
 open_combo = ["BTN_SELECT", "BTN_START"]
@@ -265,6 +267,21 @@ BTN_DPAD_RIGHT = "key.right"
 
 # L1/R1 shoulder sets. Triggers remain speed pedals. Empty sets use the
 # existing Hold layers, then Base; only put overrides in these tables.
+# The focused niri-xmb-config-studio window forces navi mode. These buttons
+# override Base and Holds there. An empty bindings table inherits all of Base.
+[gamepad.navi.studio.bindings]
+BTN_DPAD_UP = "key.up"
+BTN_DPAD_DOWN = "key.down"
+BTN_DPAD_LEFT = "key.left"
+BTN_DPAD_RIGHT = "key.right"
+BTN_SOUTH = "key.enter"
+BTN_EAST = "key.esc"
+BTN_WEST = "key.backspace"
+BTN_NORTH = "key.f9"
+BTN_TL = "key.pageup"
+BTN_TR = "key.pagedown"
+BTN_START = "key.f10"
+
 [gamepad.navi.xhb]
 enabled = true
 activation = "hold" # hold, toggle, or mixed.

@@ -18,18 +18,7 @@ pub struct KeyboardEmitter {
 
 impl KeyboardEmitter {
     pub fn new(config: &GamepadConfig) -> Result<Option<Self>> {
-        let mut codes = BTreeSet::new();
-        for action in config.navi.bindings.values().chain(
-            config
-                .navi
-                .layers
-                .values()
-                .flat_map(|layer| layer.bindings.values()),
-        ) {
-            if let NaviAction::Key(code) = parse_navi_action(action)? {
-                codes.insert(code);
-            }
-        }
+        let codes = keyboard_codes(config)?;
         if codes.is_empty() {
             return Ok(None);
         }
@@ -78,5 +67,63 @@ impl KeyboardEmitter {
                 .context("release gamepad keyboard key")?;
         }
         Ok(())
+    }
+}
+
+/// Union of all resolver tables, including runtime recovery controls.
+fn keyboard_codes(config: &GamepadConfig) -> Result<BTreeSet<u16>> {
+    let defaults = GamepadConfig::default();
+    let mut codes = BTreeSet::new();
+    for config in [config, &defaults] {
+        for action in config
+            .navi
+            .bindings
+            .values()
+            .chain(config.navi.studio.bindings.values())
+            .chain(
+                config
+                    .navi
+                    .layers
+                    .values()
+                    .flat_map(|layer| layer.bindings.values()),
+            )
+            .chain(
+                crate::config::XhbSet::ALL
+                    .into_iter()
+                    .flat_map(|set| config.navi.xhb.bindings(set).values()),
+            )
+        {
+            if let NaviAction::Key(code) = parse_navi_action(action)? {
+                codes.insert(code);
+            }
+        }
+    }
+    Ok(codes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn virtual_keyboard_covers_sets_studio_and_recovery() {
+        let mut config = GamepadConfig::default();
+        config.navi.bindings.clear();
+        config.navi.studio.bindings.clear();
+        config
+            .navi
+            .xhb
+            .ll
+            .insert("BTN_SOUTH".into(), "key.f8".into());
+        let codes = keyboard_codes(&config).unwrap();
+        for code in [
+            KeyCode::KEY_F8,
+            KeyCode::KEY_F9,
+            KeyCode::KEY_F10,
+            KeyCode::KEY_PAGEUP,
+            KeyCode::KEY_PAGEDOWN,
+            KeyCode::KEY_ENTER,
+        ] {
+            assert!(codes.contains(&code.0), "{code:?}");
+        }
     }
 }

@@ -267,7 +267,29 @@ releases and repeats are ignored, except that a hold or combo member runs its
 own desktop action on release when its hold or combo was not used. A quick tap
 of LB/RB/Select/Start therefore still sends Back/Forward/Escape/Super on
 release, while LB + D-pad sends only the layer action. Gamepad input is
-disabled by default.
+enabled by default. Desktop startup stays in game mode without a grab.
+Explicit `enabled = false`, startup mode, and grab settings are preserved.
+
+The focused `niri-xmb-config-studio` window forces navi mode. Its
+`gamepad.navi.studio.bindings` table overrides shoulder sets, Holds, and Base.
+Unbound buttons inherit their desktop roles. A missing studio table uses the
+built-in navigation keys; an empty bindings table inherits all of Base. The
+manual popup has priority while it owns keyboard focus. Focus, mode, popup,
+and default-controls changes cancel deferred input, release emitted holds,
+and require held inputs to return to release or neutral.
+
+`niri-xmb gamepad default-controls on|off|status` controls a runtime recovery
+map. It uses built-in bindings, combos, mode toggle, and analog tuning without
+rewriting the config. Holding L3 + R3 for ten seconds toggles recovery, with a
+countdown on the learning surface after three seconds. Set
+`gamepad.rescue_combo = false` to disable the gesture. Recovery forces navi
+mode and ends when disabled or when the daemon restarts.
+
+`gamepad.hints` stores `auto`, `xbox`, `playstation`, or `nintendo` independently
+of the mapping preset. Status reports `hints_resolved`, `active_device`,
+`default_controls`, and per-path `readers` with grab ownership and errors.
+Automatic hints follow the last deliberately used pad. Startup and ties use
+path order. A failed navi grab retries every 250 ms for five seconds.
 
 The current xpad interface exposes standard Xbox controls only. Full Vader 4
 paddles and gyro are a follow-up DInput/vendor-HID source; they are not inferred

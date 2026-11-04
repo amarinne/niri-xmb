@@ -269,6 +269,9 @@ fn run_daemon(config_path: PathBuf) -> Result<()> {
         ipc::serve_with_subscriptions(control_tx, wake.handle(), Arc::clone(&subscriptions))?;
 
     let mut state = DaemonState::new(wait_for_snapshot(&snapshot_rx).unwrap_or_default());
+    if let Some(service) = &gamepad {
+        state.sync_gamepad_context(service, &surfaces);
+    }
     publish_snapshot(&state.snapshot, &subscriptions, mirror.as_ref());
 
     let mut wait_timeout = Duration::ZERO;
@@ -300,6 +303,9 @@ fn run_daemon(config_path: PathBuf) -> Result<()> {
                 &subscriptions,
                 mirror.as_ref(),
             )?;
+            if let Some(service) = &gamepad {
+                state.sync_gamepad_context(service, &surfaces);
+            }
         }
 
         let now = Instant::now();
@@ -338,6 +344,7 @@ fn run_daemon(config_path: PathBuf) -> Result<()> {
         }
 
         if let Some(gamepad) = &gamepad {
+            state.sync_gamepad_context(gamepad, &surfaces);
             state.gamepad_mode = gamepad.mode();
             while let Some(event) = gamepad.try_recv() {
                 state.handle_gamepad_event(
@@ -348,9 +355,13 @@ fn run_daemon(config_path: PathBuf) -> Result<()> {
                     &niri_command_tx,
                     &mut keyboard_emitter,
                 )?;
+                state.sync_gamepad_context(gamepad, &surfaces);
             }
         }
 
+        state.rescue_progress = gamepad
+            .as_ref()
+            .and_then(|service| service.rescue_progress());
         state.sync_learning(
             gamepad
                 .as_ref()
@@ -389,6 +400,8 @@ struct DaemonState {
     gamepad_mode: GamepadMode,
     popup_was_open: bool,
     learning: Option<niri_xmb::xhb_grid::LearningState>,
+    rescue_progress: Option<u8>,
+    rendered_rescue_progress: Option<u8>,
     learning_output: Option<String>,
     learning_renderer: niri_xmb::learning::LearningRenderer,
     /// Focus changes we caused ourselves must not bounce back as a peek.
@@ -416,6 +429,8 @@ impl DaemonState {
             popup_was_open: false,
             learning: None,
             learning_output: None,
+            rescue_progress: None,
+            rendered_rescue_progress: None,
             learning_renderer: niri_xmb::learning::LearningRenderer::default(),
             peek_suppressed_until: Instant::now(),
             now: Instant::now(),
@@ -718,21 +733,51 @@ impl DaemonState {
         Ok(())
     }
 
+    fn sync_gamepad_context(&self, service: &gamepad::GamepadService, surfaces: &SurfaceManager) {
+        let focus = self.snapshot.focused_window.and_then(|id| {
+            self.snapshot
+                .window(id)
+                .map(|window| (id, window.app_id.clone()))
+        });
+        service.set_context(
+            focus,
+            input::gamepad_popup_owns_input(self.panel.mode(), surfaces.popup_has_keyboard_focus()),
+        );
+    }
+
+    fn handle_default_controls(
+        &mut self,
+        service: Option<&gamepad::GamepadService>,
+        enabled: Option<bool>,
+    ) -> String {
+        let Some(service) = service else {
+            return "error: controller input is off\n".into();
+        };
+        let active = service.default_controls(enabled);
+        self.gamepad_mode = service.mode();
+        if enabled.is_some() {
+            self.suppress_peek();
+        }
+        serde_json::json!({ "gamepad": { "default_controls": active } }).to_string() + "\n"
+    }
+
     fn sync_learning(
         &mut self,
         state: Option<niri_xmb::xhb_grid::LearningState>,
         surfaces: &mut SurfaceManager,
         config: &Config,
     ) -> Result<()> {
-        let output = niri_xmb::learning::visible(
-            &config.gamepad.navi.xhb,
-            self.gamepad_mode,
-            self.panel.is_open(),
-            state.as_ref(),
-        )
+        let output = (self.rescue_progress.is_some()
+            || niri_xmb::learning::visible(
+                &config.gamepad.navi.xhb,
+                self.gamepad_mode,
+                self.panel.is_open(),
+                state.as_ref(),
+            ))
         .then(|| self.snapshot.focused_output().map(str::to_string))
         .flatten();
         if self.learning != state
+            || self.rendered_rescue_progress != self.rescue_progress
             || self.learning_output != output
             || output
                 .as_ref()
@@ -740,6 +785,7 @@ impl DaemonState {
         {
             surfaces.show_learning(&output.iter().cloned().collect::<Vec<_>>())?;
             self.learning = state;
+            self.rendered_rescue_progress = self.rescue_progress;
             self.learning_output = output;
             self.dirty = true;
         }
@@ -832,14 +878,13 @@ impl DaemonState {
                     });
                 for surface in &surface_infos {
                     if surface.kind == SurfaceKind::Learning {
-                        if let Some(state) = &self.learning
-                            && let Some(canvas) = self.learning_renderer.render(
-                                surface.width,
-                                surface.height,
-                                surface.scale_factor.max(1) as u32,
-                                state,
-                            )
-                        {
+                        if let Some(canvas) = self.learning_renderer.render_status(
+                            surface.width,
+                            surface.height,
+                            surface.scale_factor.max(1) as u32,
+                            self.learning.as_ref(),
+                            self.rescue_progress,
+                        ) {
                             surfaces.present(
                                 surface.id,
                                 canvas.data(),
