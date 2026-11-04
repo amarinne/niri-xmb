@@ -2215,3 +2215,118 @@ fn native_tab_chains_while_typing_and_esc_returns_to_void() {
         Some(FocusPosition(FocusRegion::NavRail, 0))
     );
 }
+
+/// Open the dock for a button without clicking, like the render harness.
+fn open_dock(harness: &mut Harness<StudioApp>, code: &str) {
+    let situation = harness.state().buttons.situation.clone();
+    harness.state_mut().buttons.open_dock_code(code, situation);
+    harness.step();
+}
+
+/// Focusable dock items in draw order: `nothing`, `default`, then actions.
+fn dock_items(harness: &Harness<StudioApp>) -> Vec<(String, egui::Rect)> {
+    dock_focus_items(&page_rects(&harness.ctx))
+        .into_iter()
+        .map(|(key, rect)| (key.to_string(), rect))
+        .collect()
+}
+
+/// Tab from the void into the dock region, then arrow down to `index`.
+fn focus_dock_item(harness: &mut Harness<StudioApp>, index: usize) {
+    for _ in 0..5 {
+        harness.key_press(egui::Key::Tab);
+        harness.step();
+    }
+    assert_eq!(
+        harness.state().focus.current(),
+        Some(FocusPosition(FocusRegion::Dock, 0))
+    );
+    for _ in 0..index {
+        harness.key_press(egui::Key::ArrowDown);
+        harness.step();
+    }
+    assert_eq!(
+        harness.state().focus.current(),
+        Some(FocusPosition(FocusRegion::Dock, index))
+    );
+}
+
+#[test]
+fn enter_on_dock_item_assigns_its_action() {
+    let Some(mut harness) = studio_harness([1440.0, 1020.0], EXAMPLE_CONFIG) else {
+        return;
+    };
+    open_bindings(&mut harness);
+    open_dock(&mut harness, "BTN_SOUTH");
+    let items = dock_items(&harness);
+    let index = items
+        .iter()
+        .position(|(key, _)| key == "pointer.left")
+        .expect("the dock offers Left click");
+    focus_dock_item(&mut harness, index);
+    harness.key_press(egui::Key::Enter);
+    harness.step();
+    assert_eq!(
+        harness.state().model["gamepad"]["navi"]["bindings"]["BTN_SOUTH"],
+        serde_json::json!("pointer.left")
+    );
+    assert!(
+        harness.state().buttons.dock_target().is_some(),
+        "assigning keeps the dock open"
+    );
+}
+
+#[test]
+fn enter_on_nothing_clears_the_binding() {
+    let Some(mut harness) = studio_harness([1440.0, 1020.0], EXAMPLE_CONFIG) else {
+        return;
+    };
+    open_bindings(&mut harness);
+    open_dock(&mut harness, "BTN_SOUTH");
+    apply_picker_choice(
+        &mut harness.state_mut().model,
+        &Situation::Desktop,
+        "BTN_SOUTH",
+        PickerChoice::Action("pointer.left".to_string()),
+    );
+    harness.step();
+    let items = dock_items(&harness);
+    let index = items
+        .iter()
+        .position(|(key, _)| key == "nothing")
+        .expect("the dock header offers Nothing");
+    focus_dock_item(&mut harness, index);
+    harness.key_press(egui::Key::Enter);
+    harness.step();
+    assert!(
+        harness.state().model["gamepad"]["navi"]["bindings"]
+            .get("BTN_SOUTH")
+            .is_none(),
+        "Nothing removes the binding"
+    );
+}
+
+#[test]
+fn dock_region_follows_the_search_filter() {
+    let Some(mut harness) = studio_harness([1440.0, 1020.0], EXAMPLE_CONFIG) else {
+        return;
+    };
+    open_bindings(&mut harness);
+    open_dock(&mut harness, "BTN_SOUTH");
+    harness.state_mut().buttons.search = "scroll".to_string();
+    harness.step();
+    let items = dock_items(&harness);
+    let (index, action) = items
+        .iter()
+        .enumerate()
+        .find(|(_, (key, _))| key != "nothing" && key != "default")
+        .map(|(index, (key, _))| (index, key.clone()))
+        .expect("the filter leaves a scroll action");
+    focus_dock_item(&mut harness, index);
+    harness.key_press(egui::Key::Enter);
+    harness.step();
+    assert_eq!(
+        harness.state().model["gamepad"]["navi"]["bindings"]["BTN_SOUTH"],
+        serde_json::json!(action)
+    );
+}

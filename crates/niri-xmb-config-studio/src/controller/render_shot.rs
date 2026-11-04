@@ -24,8 +24,9 @@
 //! `SHOT_SHOW_ALL_SETS` (show every shoulder-set tab), `SHOT_LINES` (draw
 //! the link lines),
 //! `SHOT_FOCUS` (keyboard-focus one item: a situation-tab index, `nav:N` for
-//! the sidebar, `tabs:N` for the controller tab strip, or `call:N` for the
-//! Nth button callout in draw order),
+//! the sidebar, `tabs:N` for the controller tab strip, `call:N` for the Nth
+//! button callout in draw order, or `dock:N` for the Nth dock item with
+//! `SHOT_DOCK` open),
 //! `SHOT_DOCK` (button code to open in the dock), `SHOT_COMBO` (open | toggle),
 //! `SHOT_DOCK_DESKTOP` (scroll an open dock to Desktop / Niri),
 //! `SHOT_XHB_SETTINGS` (expand shoulder settings), `SHOT_XHB_MS` (window text),
@@ -412,6 +413,7 @@ fn render_studio_png() {
             "tabs" => 1,
             "situations" => 2,
             "call" => 3,
+            "dock" => 4,
             other => panic!("unknown SHOT_FOCUS region={other}"),
         };
         harness.key_press(egui::Key::Tab);
@@ -421,7 +423,7 @@ fn render_studio_png() {
             harness.step();
         }
         let arrow = match region {
-            "nav" | "call" => egui::Key::ArrowDown,
+            "nav" | "call" | "dock" => egui::Key::ArrowDown,
             _ => egui::Key::ArrowRight,
         };
         for _ in 0..index {
