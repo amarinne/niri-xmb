@@ -49,6 +49,21 @@ macro_rules! e {
 /// config path (dynamic segments written `*`), then `ui.*` entries.
 pub static CATALOG: &[Entry] = &[
     e!(
+        "gamepad.popup.*",
+        "Popup verb",
+        "Inputs used by this verb while the manual popup is open."
+    ),
+    e!(
+        "gamepad.popup.*.key",
+        "Keyboard key",
+        "XKB keysym sent by the keyboard. ISO_Left_Tab is Shift+Tab."
+    ),
+    e!(
+        "gamepad.popup.*.buttons",
+        "Gamepad buttons",
+        "Evdev names or codes separated by commas. Confirm and Close also accept auto."
+    ),
+    e!(
         "gamepad.navi.xhb.overlay",
         "Show learning overlay",
         "Show the binding grid while a shoulder set is active. The active side is enlarged."
@@ -87,7 +102,7 @@ pub static CATALOG: &[Entry] = &[
     e!(
         "gamepad.preset",
         "Preset",
-        "Built-in button layout: none (only your explicit bindings), auto (detect Xbox/DS4/Flydigi per device), xbox, or ds4."
+        "Device normalization: none, auto, xbox, ds4, or flydigi. Does not change popup bindings."
     ),
     e!(
         "gamepad.hints",
@@ -1913,8 +1928,9 @@ pub static CATALOG: &[Entry] = &[
 pub fn normalize_path(path: &str) -> String {
     let mut out: Vec<String> = Vec::new();
     for part in path.split('.') {
-        let dynamic =
-            part.parse::<usize>().is_ok() || out.last().map(String::as_str) == Some("layers");
+        let dynamic = part.parse::<usize>().is_ok()
+            || out.last().map(String::as_str) == Some("layers")
+            || out.iter().map(String::as_str).eq(["gamepad", "popup"]);
         out.push(if dynamic {
             "*".into()
         } else {
@@ -2081,7 +2097,8 @@ mod tests {
             .join("\n");
         // Non-field paths that share a config prefix (maps, model indexing).
         const NON_FIELD: &[&str] = &[
-            "gamepad.buttons",
+            "gamepad.popup",
+            "gamepad.navi",
             "gamepad.navi.bindings",
             "gamepad.navi.xhb",
             "gamepad.navi.layers",

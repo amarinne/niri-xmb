@@ -272,10 +272,7 @@ fn changed_buttons_carry_a_dot_only_against_the_defaults() {
 #[test]
 fn unpressed_buttons_show_a_dim_dash() {
     let mut model = default_model();
-    model["gamepad"]["buttons"]
-        .as_object_mut()
-        .unwrap()
-        .remove("BTN_SOUTH");
+    model["gamepad"]["popup"]["confirm"]["buttons"] = json!(["BTN_NORTH"]);
     let popup = callout_view(Template::Xbox, &model, &Situation::Popup, "BTN_SOUTH");
     assert_eq!(popup.main, "—");
     assert!(popup.dimmed);
@@ -336,7 +333,7 @@ fn defaults_diff_counts_cells_holds_and_combos() {
 fn reverting_one_change_restores_only_that_cell() {
     let mut model = default_model();
     model["gamepad"]["navi"]["bindings"]["BTN_NORTH"] = json!("key.enter");
-    model["gamepad"]["buttons"]["BTN_SOUTH"] = json!("close");
+    model["gamepad"]["popup"]["confirm"]["key"] = json!("space");
     let changes = default_changes(Template::Xbox, &model);
     let y = changes
         .iter()
@@ -347,7 +344,7 @@ fn reverting_one_change_restores_only_that_cell() {
         model["gamepad"]["navi"]["bindings"]["BTN_NORTH"],
         json!("xmb.open")
     );
-    assert_eq!(model["gamepad"]["buttons"]["BTN_SOUTH"], json!("close"));
+    assert_eq!(model["gamepad"]["popup"]["confirm"]["key"], json!("space"));
 }
 
 #[test]
@@ -375,19 +372,10 @@ fn two_click_edit_writes_and_clears_the_model() {
         model["gamepad"]["navi"]["bindings"]["BTN_SOUTH"],
         json!("pointer.left")
     );
-
-    let popup = Situation::Popup;
-    apply_picker_choice(
-        &mut model,
-        &popup,
-        "BTN_SOUTH",
-        PickerChoice::Action("close".to_string()),
-    );
-    assert_eq!(model["gamepad"]["buttons"]["BTN_SOUTH"], json!("close"));
 }
 
 #[test]
-fn owner_fixture_migrates_to_three_changes_and_three_notes() {
+fn owner_fixture_keeps_only_the_hold_migration() {
     let source = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../niri-xmb/tests/fixtures/owner-gamepad.toml"
@@ -395,14 +383,12 @@ fn owner_fixture_migrates_to_three_changes_and_three_notes() {
     .unwrap();
     let mut config: Config = toml::from_str(&source).unwrap();
     let notes = config.migrate();
-    assert_eq!(notes.len(), 3, "{notes:#?}");
+    assert_eq!(notes.len(), 1, "{notes:#?}");
     assert!(
         notes
             .iter()
             .any(|note| note.contains("Trigger hold threshold"))
     );
-    assert!(notes.iter().any(|note| note.contains("xmb.open")));
-    assert!(notes.iter().any(|note| note.contains("Super")));
     let model = serde_json::to_value(config).unwrap();
     let changes = default_changes(Template::Xbox, &model);
     // The fixture has no window/workspace holds, so the page reports the two
@@ -449,36 +435,7 @@ fn picker_lists_only_actions_valid_in_that_situation() {
     }
     assert!(flat.contains(&"xmb.open"));
 
-    let popup = picker_groups(&Situation::Popup);
-    let flat = popup
-        .iter()
-        .flat_map(|(_, items)| items.iter().copied())
-        .collect::<Vec<_>>();
-    assert_eq!(flat, XMB_ACTIONS);
-    assert!(!flat.contains(&"open"));
-    for action in &flat {
-        let mut config = Config::default();
-        let value: niri_xmb::config::GamepadAction = serde_json::from_value(json!(action)).unwrap();
-        config
-            .gamepad
-            .buttons
-            .insert("BTN_SOUTH".to_string(), value);
-        assert!(
-            config.validate_all().is_empty(),
-            "{action} is not a valid Popup action: {:?}",
-            config.validate_all()
-        );
-    }
-    // A Hold uses the Desktop list, because holds only act on the Desktop.
-    assert_eq!(
-        picker_groups(&Situation::Hold("x".into())),
-        picker_groups(&Situation::Desktop)
-    );
-    // The studio table parses with the same action map as Base.
-    assert_eq!(
-        picker_groups(&Situation::Studio),
-        picker_groups(&Situation::Desktop)
-    );
+    assert!(picker_groups(&Situation::Popup).is_empty());
 }
 
 #[test]
@@ -631,8 +588,8 @@ fn reset_replaces_all_binding_maps_holds_and_combos() {
     reset_bindings_model(&mut model);
     let defaults = niri_xmb::config::GamepadConfig::default();
     assert_eq!(
-        get_path(&model, "gamepad.buttons"),
-        serde_json::to_value(defaults.buttons).ok().as_ref()
+        get_path(&model, "gamepad.popup"),
+        serde_json::to_value(defaults.popup).ok().as_ref()
     );
     assert_eq!(
         get_path(&model, "gamepad.navi.bindings"),
@@ -700,13 +657,16 @@ fn migration_on_load_is_one_undo_step() {
     {
         let app = harness.state_mut();
         app.section = Section::Controller;
-        assert_eq!(app.migration_notes.len(), 3, "{:#?}", app.migration_notes);
+        assert_eq!(app.migration_notes.len(), 1, "{:#?}", app.migration_notes);
         assert_eq!(app.history_undo.len(), 1);
         assert_eq!(
-            app.model["gamepad"]["buttons"]["BTN_NORTH"],
-            json!("confirm")
+            app.model["gamepad"]["popup"],
+            app.loaded["gamepad"]["popup"]
         );
-        assert_eq!(app.loaded["gamepad"]["buttons"]["BTN_NORTH"], json!("open"));
+        assert_eq!(
+            app.model["gamepad"]["navi"]["layers"]["monitor"]["hold"],
+            json!(["ABS_Z", "ABS_RZ"])
+        );
         assert_eq!(
             app.loaded["gamepad"]["navi"]["layers"]["monitor"]["hold_axes"]
                 .as_array()
@@ -1053,17 +1013,7 @@ fn dock_columns_group_every_valid_action_by_situation() {
         }
     }
 
-    let popup = dock_columns(&Situation::Popup);
-    assert_eq!(
-        popup.iter().map(|(title, _)| *title).collect::<Vec<_>>(),
-        ["Move selection", "Output", "Activate", "Close"]
-    );
-    let flat = popup
-        .iter()
-        .flat_map(|(_, items)| items.iter().map(|(action, _)| *action))
-        .collect::<Vec<_>>();
-    assert_eq!(flat, XMB_ACTIONS);
-    assert!(!flat.contains(&"open"));
+    assert!(dock_columns(&Situation::Popup).is_empty());
 
     assert_eq!(
         dock_columns(&Situation::Hold("x".into()))
@@ -1240,29 +1190,21 @@ fn dock_and_picker_chips_stay_compact() {
         mouse_left.width() <= 40.0 && mouse_left.height() >= 28.0,
         "the mouse segment is a compact shape, not a stretched chip: {mouse_left:?}"
     );
-    // Popup actions are chips too, not full-column bars.
+    // Popup inputs use verb rows, with no button-action dock.
     harness.state_mut().buttons.situation = Situation::Popup;
-    harness
-        .state_mut()
-        .buttons
-        .open_dock_code("BTN_SOUTH", Situation::Popup);
     harness.step();
-    let rects = page_rects(&harness.ctx);
-    for action in [
-        "up", "down", "left", "right", "back", "tab", "confirm", "close",
-    ] {
-        let rect = rects
+    assert!(
+        page_rects(&harness.ctx)
             .picks
             .iter()
-            .find(|(name, _)| name == &format!("dock:{action}"))
-            .map(|(_, rect)| *rect)
-            .unwrap_or_else(|| panic!("{action} has no popup rect"));
-        assert!(
-            rect.width() <= 130.0,
-            "{action} popup chip stretched to {rect:?}"
-        );
-        assert_eq!(rect.height(), 22.0, "{action} popup chip height");
-    }
+            .any(|(name, _)| name == "popup:confirm:key")
+    );
+    assert!(
+        !page_rects(&harness.ctx)
+            .picks
+            .iter()
+            .any(|(name, _)| name.starts_with("dock:"))
+    );
 }
 
 /// Drive one right click through the public egui input path.
@@ -2495,4 +2437,49 @@ fn dock_region_follows_the_search_filter() {
         harness.state().model["gamepad"]["navi"]["bindings"]["BTN_SOUTH"],
         serde_json::json!(action)
     );
+}
+
+#[test]
+fn popup_verb_changes_revert_each_input_and_keep_desktop_independent() {
+    let mut model = default_model();
+    let desktop = model["gamepad"]["navi"].clone();
+    model["gamepad"]["popup"]["up"]["key"] = json!("w");
+    model["gamepad"]["popup"]["up"]["buttons"] = json!(["0x2f0"]);
+    let changes = default_changes(Template::Xbox, &model);
+    assert_eq!(changes.len(), 2);
+    let keyboard = changes
+        .iter()
+        .find(|change| change.kind == ChangeKind::Popup("key".into()))
+        .unwrap();
+    revert_change(&mut model, keyboard);
+    assert_eq!(model["gamepad"]["popup"]["up"]["key"], "Up");
+    assert_eq!(model["gamepad"]["popup"]["up"]["buttons"], json!(["0x2f0"]));
+    let button = changes
+        .iter()
+        .find(|change| change.kind == ChangeKind::Popup("buttons".into()))
+        .unwrap();
+    revert_change(&mut model, button);
+    assert!(default_changes(Template::Xbox, &model).is_empty());
+    assert_eq!(model["gamepad"]["navi"], desktop);
+}
+
+#[test]
+fn popup_field_errors_use_daemon_wording_for_each_input() {
+    let mut model = default_model();
+    model["gamepad"]["popup"]["up"]["key"] = json!("not_a_keysym");
+    model["gamepad"]["popup"]["down"]["buttons"] = json!(["NOT_A_BUTTON"]);
+    let config: Config = serde_json::from_value(model.clone()).unwrap();
+    let errors = crate::validation::field_errors(&model);
+    for field in ["gamepad.popup.up.key", "gamepad.popup.down.buttons"] {
+        let daemon = config
+            .validate_all()
+            .into_iter()
+            .find(|message| message.starts_with(field))
+            .unwrap();
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.path == field && error.message == daemon)
+        );
+    }
 }

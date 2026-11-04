@@ -19,7 +19,7 @@ pub(super) struct DefaultChange {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum ChangeKind {
     Desktop,
-    Popup,
+    Popup(String),
     Hold(String),
     Set(XhbSet),
     Studio,
@@ -31,7 +31,8 @@ pub(super) fn default_changes(template: Template, model: &Value) -> Vec<DefaultC
     let defaults = &template_model()["gamepad"];
     let mut changes = set_changes(model, template);
     changes.extend(studio_changes(model, template));
-    for (kind, path) in [("Desktop", "navi.bindings"), ("Popup", "buttons")] {
+    changes.extend(super::popup::popup_changes(model));
+    for (kind, path) in [("Desktop", "navi.bindings")] {
         let current = get_path(model, &format!("gamepad.{path}"))
             .and_then(Value::as_object)
             .cloned()
@@ -52,11 +53,7 @@ pub(super) fn default_changes(template: Template, model: &Value) -> Vec<DefaultC
                 continue;
             }
             changes.push(DefaultChange {
-                kind: if kind == "Desktop" {
-                    ChangeKind::Desktop
-                } else {
-                    ChangeKind::Popup
-                },
+                kind: ChangeKind::Desktop,
                 code: code.clone(),
                 label: format!("{} · {kind}", button_face_label(template, &code)),
                 current: now.map_or_else(|| "nothing".to_string(), action_label),
@@ -145,9 +142,10 @@ pub(super) fn revert_change(model: &mut Value, change: &DefaultChange) {
                 action.as_deref(),
             );
         }
-        ChangeKind::Popup => {
-            let action = default_action(&Situation::Popup, &change.code);
-            set_or_remove(model, "gamepad.buttons", &change.code, action.as_deref());
+        ChangeKind::Popup(field) => {
+            let path = format!("gamepad.popup.{}.{field}", change.code);
+            let default = get_path(template_model(), &path).unwrap().clone();
+            set_json_path(model, &path, default);
         }
         ChangeKind::Hold(name) => {
             let defaults = &template_model()["gamepad"]["navi"]["layers"][name];
@@ -180,12 +178,12 @@ pub(super) fn reset_bindings_model(model: &mut Value) {
         navi.remove("studio");
     }
     let defaults = niri_xmb::config::GamepadConfig::default();
-    let buttons = serde_json::to_value(defaults.buttons).unwrap_or(Value::Null);
+    let popup = serde_json::to_value(defaults.popup).unwrap_or(Value::Null);
     let bindings = serde_json::to_value(defaults.navi.bindings).unwrap_or(Value::Null);
     let layers = serde_json::to_value(defaults.navi.layers).unwrap_or(Value::Null);
     let open_combo = serde_json::to_value(defaults.open_combo).unwrap_or(Value::Null);
     let toggle = serde_json::to_value(defaults.mode.toggle).unwrap_or(Value::Null);
-    set_json_path(model, "gamepad.buttons", buttons);
+    set_json_path(model, "gamepad.popup", popup);
     set_json_path(model, "gamepad.navi.bindings", bindings);
     set_json_path(model, "gamepad.navi.layers", layers);
     for set in XhbSet::ALL {

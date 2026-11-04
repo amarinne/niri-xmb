@@ -430,9 +430,8 @@ pub(super) fn seed_missing_template_siblings(
 ) -> Vec<String> {
     let template = template_model();
     let mut seeded = Vec::new();
-    let is_binding_map = |path: &str| {
-        path == "gamepad.buttons" || path == "gamepad.navi.bindings" || path.ends_with(".bindings")
-    };
+    let is_binding_map =
+        |path: &str| path == "gamepad.navi.bindings" || path.ends_with(".bindings");
     let parents = patch
         .set
         .keys()
@@ -486,7 +485,6 @@ fn diff(before: &Value, after: &Value, path: &str, patch: &mut Patch) {
             let old = before.get(&key);
             let new = after.get(&key);
             if path == "gamepad.navi.layers"
-                || path == "gamepad.buttons"
                 || path == "gamepad.navi.bindings"
                 || path.ends_with(".bindings")
             {
@@ -597,7 +595,7 @@ pub(super) fn set_map_value(model: &mut Value, path: &str, code: &str, action: &
 pub(super) fn binding_path(context: &str) -> String {
     match context {
         "base" => "gamepad.navi.bindings".to_string(),
-        "xmb" => "gamepad.buttons".to_string(),
+        "xmb" => "gamepad.popup".to_string(),
         layer => format!("gamepad.navi.layers.{layer}.bindings"),
     }
 }
@@ -1982,15 +1980,19 @@ mod source_tests {
 
     #[test]
     fn seeding_does_not_add_bindings_the_user_did_not_choose() {
-        let before = json!({"gamepad": {}});
+        let before = json!({"gamepad": {"navi": {"bindings": {}}}});
         let mut after = before.clone();
-        set_json_path(&mut after, "gamepad.buttons.BTN_SOUTH", json!("confirm"));
+        set_json_path(
+            &mut after,
+            "gamepad.navi.bindings.BTN_SOUTH",
+            json!("key.enter"),
+        );
         let patch = compute_patch(&before, &after);
         let seeded = seed_missing_template_siblings(&mut after, &before, &patch);
         assert!(seeded.is_empty(), "{seeded:?}");
         assert_eq!(
-            get_path(&after, "gamepad.buttons"),
-            Some(&json!({"BTN_SOUTH": "confirm"}))
+            get_path(&after, "gamepad.navi.bindings"),
+            Some(&json!({"BTN_SOUTH": "key.enter"}))
         );
     }
 

@@ -86,7 +86,9 @@ mod tests {
     #[test]
     fn migrated_baseline_keeps_the_daemon_float_spelling() {
         let source = "[gamepad.navi.pointer]\ndecel_floor = 0.05\n";
-        let mut gamepad: niri_xmb::config::GamepadConfig = toml::from_str(source).unwrap();
+        let mut gamepad = toml::from_str::<niri_xmb::config::Config>(source)
+            .unwrap()
+            .gamepad;
         assert!(gamepad.migrate().is_empty());
         let migrated: Value =
             serde_json::from_str(&serde_json::to_string(&gamepad).unwrap()).unwrap();

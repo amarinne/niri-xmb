@@ -236,7 +236,7 @@ impl StudioApp {
                     "navi binds",
                     map_len(&self.model["gamepad"]["navi"]["bindings"]),
                 );
-                metric_chip(ui, "xmb binds", map_len(&self.model["gamepad"]["buttons"]));
+                metric_chip(ui, "popup verbs", map_len(&self.model["gamepad"]["popup"]));
             });
         });
     }

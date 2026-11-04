@@ -1445,7 +1445,7 @@ mod tests {
             navi_map_for_context("workspace").as_deref(),
             Some("gamepad.navi.layers.workspace.bindings")
         );
-        assert_eq!(binding_path("xmb"), "gamepad.buttons");
+        assert_eq!(binding_path("xmb"), "gamepad.popup");
     }
 
     #[test]

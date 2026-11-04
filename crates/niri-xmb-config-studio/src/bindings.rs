@@ -25,6 +25,7 @@ mod icons;
 mod labels;
 mod links;
 mod nav;
+mod popup;
 mod studio;
 mod xhb;
 use diff::{DefaultChange, default_changes, reset_bindings_model, revert_change};
@@ -157,25 +158,11 @@ const DESKTOP_ACTIONS: &[&str] = &[
     "niri.close-window",
 ];
 
-/// Popup actions. `open` stays out: the daemon rejects it in this table and
-/// opening belongs to Desktop `xmb.open`.
-#[cfg(test)]
-pub(crate) const XMB_ACTIONS: &[&str] = &[
-    "up", "down", "left", "right", "back", "tab", "confirm", "close",
-];
-
 const DESKTOP_GROUPS: &[(&str, &[&str])] = &[
     ("Mouse", MOUSE_ACTIONS),
     ("Keys", KEY_ACTIONS),
     ("Desktop / Niri", DESKTOP_ACTIONS),
     ("Popup", &["xmb.open"]),
-];
-
-const POPUP_GROUPS: &[(&str, &[&str])] = &[
-    ("Move selection", &["up", "down", "left", "right"]),
-    ("Output", &["back", "tab"]),
-    ("Activate", &["confirm"]),
-    ("Close", &["close"]),
 ];
 
 /// The trigger pull at which a held trigger counts as held. The daemon range
@@ -251,7 +238,7 @@ impl Situation {
     fn binding_path(&self, code: &str) -> String {
         match self {
             Self::Desktop => format!("gamepad.navi.bindings.{code}"),
-            Self::Popup => format!("gamepad.buttons.{code}"),
+            Self::Popup => format!("gamepad.popup.{code}"),
             Self::Hold(name) => format!("gamepad.navi.layers.{name}.bindings.{code}"),
             Self::Set(set) => format!("gamepad.navi.xhb.{}.{code}", set.key()),
             Self::Studio => format!("gamepad.navi.studio.bindings.{code}"),
@@ -262,7 +249,7 @@ impl Situation {
     fn gamepad_path(&self, code: &str) -> String {
         match self {
             Self::Desktop => format!("navi.bindings.{code}"),
-            Self::Popup => format!("buttons.{code}"),
+            Self::Popup => format!("popup.{code}"),
             Self::Hold(name) => format!("navi.layers.{name}.bindings.{code}"),
             Self::Set(set) => format!("navi.xhb.{}.{code}", set.key()),
             Self::Studio => format!("navi.studio.bindings.{code}"),
@@ -691,12 +678,18 @@ fn pedal_role(model: &Value, code: &str) -> Option<&'static str> {
 }
 
 fn current_action(model: &Value, situation: &Situation, code: &str) -> Option<String> {
+    if *situation == Situation::Popup {
+        return popup::action_for_button(&model["gamepad"]["popup"], code);
+    }
     get_path(&model["gamepad"], &situation.gamepad_path(code))
         .and_then(Value::as_str)
         .map(str::to_string)
 }
 
 fn default_action(situation: &Situation, code: &str) -> Option<String> {
+    if *situation == Situation::Popup {
+        return popup::action_for_button(&template_model()["gamepad"]["popup"], code);
+    }
     get_path(&template_model()["gamepad"], &situation.gamepad_path(code))
         .and_then(Value::as_str)
         .map(str::to_string)
@@ -1055,7 +1048,7 @@ pub(crate) fn picker_groups(
     situation: &Situation,
 ) -> &'static [(&'static str, &'static [&'static str])] {
     match situation {
-        Situation::Popup => POPUP_GROUPS,
+        Situation::Popup => &[],
         Situation::Desktop | Situation::Hold(_) | Situation::Set(_) | Situation::Studio => {
             DESKTOP_GROUPS
         }
@@ -1168,6 +1161,9 @@ fn set_or_remove(model: &mut Value, path: &str, code: &str, action: Option<&str>
 /// click is the complete edit, so this is the only place that resolves a
 /// situation to its TOML table.
 fn apply_picker_choice(model: &mut Value, situation: &Situation, code: &str, choice: PickerChoice) {
+    if *situation == Situation::Popup {
+        return;
+    }
     if matches!(situation, Situation::Set(_)) && matches!(code, "BTN_TL" | "BTN_TR") {
         return;
     }
@@ -1225,13 +1221,21 @@ impl StudioApp {
         self.buttons_header(ui);
         self.press_together_row(ui);
         self.situation_switch(ui);
-        self.buttons_stage(ui, live);
+        if self.buttons.situation == Situation::Popup {
+            self.popup_verbs_editor(ui);
+        } else {
+            self.buttons_stage(ui, live);
+        }
         self.callouts_focus_pass(ui);
         if let Some(code) = crate::widgets::take_tag_click(ui.ctx()) {
             self.open_modifier_page(&code);
         }
         ui.add_space(6.0);
-        self.buttons_dock(ui);
+        if self.buttons.situation != Situation::Popup
+            || matches!(self.buttons.dock, Some(DockTarget::Combo(_)))
+        {
+            self.buttons_dock(ui);
+        }
         self.dock_focus_pass(ui);
         ui.add_space(4.0);
         // Consumed, not just pressed: Esc backs out one level per press, so a
@@ -1587,7 +1591,7 @@ impl StudioApp {
         } else if matches!(self.buttons.situation, Situation::Studio) {
             self.show_errors_for_prefix(ui, "gamepad.navi.studio");
         } else {
-            self.show_errors_for_prefix(ui, "gamepad.buttons");
+            self.show_errors_for_prefix(ui, "gamepad.popup");
         }
         self.studio_header(ui);
         ui.add_space(self.lane_space());
@@ -2212,19 +2216,14 @@ impl StudioApp {
     }
 
     fn reset_code_to_defaults(&mut self, code: &str) {
-        for situation in [Situation::Desktop, Situation::Popup] {
-            let default = default_action(&situation, code);
-            set_or_remove(
-                &mut self.model,
-                match &situation {
-                    Situation::Desktop => "gamepad.navi.bindings",
-                    Situation::Popup => "gamepad.buttons",
-                    Situation::Hold(_) | Situation::Set(_) | Situation::Studio => unreachable!(),
-                },
-                code,
-                default.as_deref(),
-            );
-        }
+        let default = default_action(&Situation::Desktop, code);
+        set_or_remove(
+            &mut self.model,
+            "gamepad.navi.bindings",
+            code,
+            default.as_deref(),
+        );
+        popup::reset_button(&mut self.model, code);
         for set in XhbSet::ALL {
             apply_picker_choice(
                 &mut self.model,

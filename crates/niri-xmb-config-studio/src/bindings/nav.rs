@@ -22,6 +22,11 @@ impl StudioApp {
     /// The dock follows the visible situation instead of keeping the one
     /// that was active when it opened.
     pub(super) fn follow_dock_to_situation(&mut self) {
+        if self.buttons.situation == Situation::Popup
+            && matches!(self.buttons.dock, Some(DockTarget::Button { .. }))
+        {
+            self.buttons.close_dock();
+        }
         if let Some(DockTarget::Button { code, .. }) = self.buttons.dock.clone() {
             self.buttons.dock = Some(DockTarget::Button {
                 code,
