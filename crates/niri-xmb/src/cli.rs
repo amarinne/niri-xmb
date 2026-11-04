@@ -179,10 +179,7 @@ pub fn run() -> Result<()> {
         Command::Quit => print_control(ControlCommand::Quit),
         Command::ConfigCheck => {
             let path = cli.config.unwrap_or_else(Config::default_path);
-            let (_config, notes) = Config::load_with_notes(&path)?;
-            for note in notes {
-                println!("note: {note}");
-            }
+            Config::load(&path)?;
             println!("config valid: {}", path.display());
             Ok(())
         }

@@ -1,6 +1,6 @@
 //! Event-boundary fixtures: physical events enter the same mapper as evdev readers.
 use super::{GamepadEvent, context::PadContext, reader::PadMapper, test_support::*};
-use crate::config::{GamepadConfig, GamepadLayerConfig, GamepadMode, PopupVerb};
+use crate::config::{GamepadConfig, GamepadMode, GamepadModsetConfig, PopupVerb};
 use evdev::{AbsoluteAxisCode, InputEvent, KeyCode};
 use std::{collections::HashMap, time::Duration};
 
@@ -24,31 +24,30 @@ fn keyboard(code: KeyCode, pressed: bool) -> Vec<GamepadEvent> {
 }
 
 #[test]
-fn event_boundary_studio_then_set_then_hold_then_base() {
+fn event_boundary_studio_then_most_specific_modset_then_base() {
     let mut config = GamepadConfig::default();
     config
         .navi
         .bindings
         .insert("BTN_SOUTH".into(), "key.a".into());
-    config.navi.xhb.l.insert("BTN_SOUTH".into(), "key.b".into());
+    config.navi.modset[0]
+        .bindings
+        .insert("BTN_SOUTH".into(), "key.b".into());
     config
         .navi
         .studio
         .bindings
         .insert("BTN_SOUTH".into(), "key.d".into());
-    config.navi.layers.clear();
-    config.navi.layers.insert(
-        "test".into(),
-        GamepadLayerConfig {
-            hold: vec!["BTN_THUMBL".into()],
-            bindings: [("BTN_SOUTH".into(), "key.c".into())].into(),
-            ..Default::default()
-        },
-    );
+    config.navi.modset.push(GamepadModsetConfig {
+        name: "Custom".into(),
+        activator: vec!["BTN_THUMBL".into(), "BTN_TL".into()],
+        bindings: [("BTN_SOUTH".into(), "key.c".into())].into(),
+    });
     for (studio, set, hold, expected) in [
         (false, false, false, KeyCode::KEY_A),
-        (false, false, true, KeyCode::KEY_C),
-        (false, true, true, KeyCode::KEY_B),
+        (false, false, true, KeyCode::KEY_A),
+        (false, true, true, KeyCode::KEY_C),
+        (false, true, false, KeyCode::KEY_B),
         (true, true, true, KeyCode::KEY_D),
     ] {
         let mut mapper = mapper(&config, studio, false, GamepadMode::Navi);

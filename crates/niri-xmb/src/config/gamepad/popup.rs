@@ -268,7 +268,6 @@ mod tests {
             GamepadPreset::Flydigi,
         ] {
             config.gamepad.preset = preset;
-            assert!(config.migrate().is_empty());
             assert_eq!(
                 popup_button_map(&config.gamepad.popup, GamepadHints::Xbox).unwrap()[&0x2f0],
                 PopupVerb::Up

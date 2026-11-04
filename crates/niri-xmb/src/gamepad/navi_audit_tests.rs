@@ -8,18 +8,22 @@ fn tick(tracker: &mut NaviTracker) -> Vec<GamepadEvent> {
 }
 
 #[test]
-fn reader_starts_for_scroll_only_and_enabled_shoulder_set_only() {
+fn reader_starts_for_scroll_only_and_enabled_modset_only() {
     let mut config = GamepadConfig::default();
     config.navi.pointer.enabled = false;
     config.navi.pointer.scroll_enabled = false;
     config.navi.bindings.clear();
-    config.navi.layers.clear();
+    for set in &mut config.navi.modset {
+        set.bindings.clear();
+    }
     config.navi.studio.bindings.clear();
     assert!(!NaviRuntime::from_config(&config).unwrap().has_input());
     config.navi.pointer.scroll_enabled = true;
     assert!(NaviRuntime::from_config(&config).unwrap().has_input());
     config.navi.pointer.scroll_enabled = false;
-    config.navi.xhb.l.insert("BTN_SOUTH".into(), "key.a".into());
+    config.navi.modset[0]
+        .bindings
+        .insert("BTN_SOUTH".into(), "key.a".into());
     assert!(NaviRuntime::from_config(&config).unwrap().has_input());
     config.navi.xhb.enabled = false;
     assert!(!NaviRuntime::from_config(&config).unwrap().has_input());

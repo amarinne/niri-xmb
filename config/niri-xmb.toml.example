@@ -192,7 +192,7 @@ scroll_speed = 250.0
 # The scroll stick's X axis scrolls horizontally; Y scrolls vertically.
 scroll_invert_x = false
 scroll_invert_y = false
-trigger_threshold = 0.5   # shared pull point for ABS_Z/ABS_RZ hold layers
+trigger_threshold = 0.5   # shared pull point for ABS_Z/ABS_RZ modset activators
 trigger_deadzone = 0.10   # analog trigger speed curve
 trigger_full_pull = 1.0   # pull treated as fully pressed by the speed curve
 trigger_curve = 4.0       # fallback when trigger_points is empty
@@ -251,13 +251,11 @@ BTN_DPAD_LEFT = "key.left"
 BTN_DPAD_RIGHT = "key.right"
 # Keyboard output uses Linux evdev names through the daemon's virtual keyboard.
 # Examples: key.esc, key.leftctrl, key.enter, key.space, key.a, key.f12.
-# A hold or combo member also runs its own action on release when its layer
+# An activator or combo member runs its own action on release when its modset
 # action was not used, so a plain tap of LB/RB still sends back/forward.
 
-# L1/R1 shoulder sets. Triggers remain speed pedals. Empty sets use the
-# existing Hold layers, then Base; only put overrides in these tables.
 # The focused niri-xmb-config-studio window forces navi mode. These buttons
-# override Base and Holds there. An empty bindings table inherits all of Base.
+# override Base and modsets there. An empty bindings table inherits all of Base.
 [gamepad.navi.studio.bindings]
 BTN_DPAD_UP = "key.up"
 BTN_DPAD_DOWN = "key.down"
@@ -271,54 +269,50 @@ BTN_TL = "key.pageup"
 BTN_TR = "key.pagedown"
 BTN_START = "key.f10"
 
+# Shared modset settings. Trigger axes use pointer.trigger_threshold.
 [gamepad.navi.xhb]
 enabled = true
-activation = "hold" # hold, toggle, or mixed.
-double_tap_ms = 280 # Valid range: 150-500 ms after an unused release.
-return_after_action = false # Return to Base after a set action: LL/RR -> L/R, or clear a latch.
-overlay = true # Passive binding guide; the held side is enlarged.
-overlay_always = false # Keep both sides visible between holds in Desktop mode.
-[gamepad.navi.xhb.l]
-[gamepad.navi.xhb.r]
-[gamepad.navi.xhb.ll]
-[gamepad.navi.xhb.rr]
-[gamepad.navi.xhb.l_r] # L1 held first, then R1.
-[gamepad.navi.xhb.r_l] # R1 held first, then L1.
+activation = "hold" # Single-button entries: hold, toggle, or mixed.
+tap_ms = 280 # Clean tap window in Mixed mode; valid range: 150-500 ms.
+return_after_action = false # Clear a latch after a modset binding. Held activators stay active.
+overlay = true # Show the currently active modset's effective bindings.
+overlay_always = false # Show Base between activations in Desktop mode.
 
-# Hold layers. Each layer has one `hold` list of buttons and/or ABS_Z/ABS_RZ
-# (one or two inputs). The layer with the most matching inputs wins; layers
-# with equal hold sets are rejected. All trigger inputs share
-# gamepad.navi.pointer.trigger_threshold.
-[gamepad.navi.layers.workspace]
-hold = ["BTN_TL"]
-[gamepad.navi.layers.workspace.bindings]
+# At most 8 entries; each activator has 1-4 distinct buttons or trigger axes.
+# The largest matching activator wins. List order breaks equal-size ties.
+# An unbound button uses Base, without trying another modset.
+# Composed and trigger activators are hold-only. Order does not matter.
+[[gamepad.navi.modset]]
+name = "Mod set 1"
+activator = ["BTN_TL"] # The default is the left shoulder button.
+[gamepad.navi.modset.bindings]
 BTN_DPAD_LEFT = "niri.focus-workspace-prev"
 BTN_DPAD_RIGHT = "niri.focus-workspace-next"
 BTN_DPAD_UP = "niri.focus-window-prev"
 BTN_DPAD_DOWN = "niri.focus-window-next"
 
-# Button chords are hold layers: hold Start, then press another button.
-# [gamepad.navi.layers.start_workspace]
-# hold = ["BTN_START"]
-# [gamepad.navi.layers.start_workspace.bindings]
-# BTN_DPAD_UP = "niri.focus-workspace-next"
-# BTN_DPAD_RIGHT = "niri.move-column-right"
-# BTN_TR = "niri.focus-monitor-next"
-
-[gamepad.navi.layers.window]
-hold = ["BTN_TR"]
-[gamepad.navi.layers.window.bindings]
+[[gamepad.navi.modset]]
+name = "Mod set 2"
+activator = ["BTN_TR"] # The default is the right shoulder button.
+[gamepad.navi.modset.bindings]
 BTN_DPAD_LEFT = "niri.move-window-workspace-prev"
 BTN_DPAD_RIGHT = "niri.move-window-workspace-next"
 BTN_DPAD_UP = "niri.move-column-left"
 BTN_DPAD_DOWN = "niri.move-column-right"
 
-# Analog triggers normalize to 0.0..1.0; pulling both past the shared
-# trigger_threshold activates the monitor layer. D-pad left/right focuses
-# outputs, up/down moves the focused window.
-[gamepad.navi.layers.monitor]
-hold = ["ABS_Z", "ABS_RZ"]
-[gamepad.navi.layers.monitor.bindings]
+[[gamepad.navi.modset]]
+name = "Combined" # The visible label joins the single-input modset names.
+activator = ["BTN_TL", "BTN_TR"]
+[gamepad.navi.modset.bindings]
+BTN_DPAD_LEFT = "niri.move-window-workspace-prev"
+BTN_DPAD_RIGHT = "niri.move-window-workspace-next"
+BTN_DPAD_UP = "niri.move-column-left"
+BTN_DPAD_DOWN = "niri.move-column-right"
+
+[[gamepad.navi.modset]]
+name = "Monitors"
+activator = ["ABS_Z", "ABS_RZ"]
+[gamepad.navi.modset.bindings]
 BTN_DPAD_LEFT = "niri.focus-monitor-prev"
 BTN_DPAD_RIGHT = "niri.focus-monitor-next"
 BTN_DPAD_UP = "niri.move-window-monitor-prev"

@@ -1,4 +1,3 @@
-use super::gamepad::default_trigger_threshold;
 use super::limits::{MAX_LOGICAL_DIMENSION, MAX_OFFSET};
 use super::validate::{validate_length, validate_range};
 use super::*;
@@ -276,13 +275,6 @@ fn shipped_example_config_matches_defaults_except_documented_fields() {
 }
 
 pub(super) fn load_source(config_source: &str, theme_source: Option<&str>) -> Result<Config> {
-    load_source_with_notes(config_source, theme_source).map(|(config, _)| config)
-}
-
-pub(super) fn load_source_with_notes(
-    config_source: &str,
-    theme_source: Option<&str>,
-) -> Result<(Config, Vec<String>)> {
     static TEMP_DIR_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let sequence = TEMP_DIR_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!(
@@ -299,7 +291,7 @@ pub(super) fn load_source_with_notes(
     if let Some(theme_source) = theme_source {
         std::fs::write(dir.join("theme.toml"), theme_source).unwrap();
     }
-    let result = Config::load_with_notes(&config_path);
+    let result = Config::load(&config_path);
     std::fs::remove_dir_all(&dir).ok();
     result
 }
@@ -362,15 +354,6 @@ fn shipped_example_config_parses() {
     );
 }
 
-#[test]
-fn shipped_example_config_migrates_to_itself() {
-    let source = include_str!("../../../../config/niri-xmb.toml.example");
-    let mut config = toml::from_str::<Config>(source).unwrap();
-    let before = toml::to_string_pretty(&config).unwrap();
-    let notes = config.migrate();
-    assert!(notes.is_empty(), "{notes:?}");
-    assert_eq!(before, toml::to_string_pretty(&config).unwrap());
-}
 #[test]
 fn popup_lengths_accept_pixels_and_percentages() {
     let config = toml::from_str::<Config>(
@@ -1090,11 +1073,6 @@ fn slider_typical_ranges_centre_their_daemon_defaults() {
             "gamepad.navi.pointer.accel.smoothing_ms",
             typical::NAVI_SMOOTHING,
             f64::from(accel.smoothing_ms),
-        ),
-        (
-            "hold axis threshold",
-            typical::NAVI_HOLD_AXIS_THRESHOLD,
-            f64::from(default_trigger_threshold()) * 100.0,
         ),
     ];
     for (name, typical, default) in cases {

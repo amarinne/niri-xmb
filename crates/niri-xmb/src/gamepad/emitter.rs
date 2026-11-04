@@ -83,14 +83,9 @@ fn keyboard_codes(config: &GamepadConfig) -> Result<BTreeSet<u16>> {
             .chain(
                 config
                     .navi
-                    .layers
-                    .values()
-                    .flat_map(|layer| layer.bindings.values()),
-            )
-            .chain(
-                crate::config::XhbSet::ALL
-                    .into_iter()
-                    .flat_map(|set| config.navi.xhb.bindings(set).values()),
+                    .modset
+                    .iter()
+                    .flat_map(|set| set.bindings.values()),
             )
         {
             if let NaviAction::Key(code) = parse_navi_action(action)? {
@@ -109,10 +104,8 @@ mod tests {
         let mut config = GamepadConfig::default();
         config.navi.bindings.clear();
         config.navi.studio.bindings.clear();
-        config
-            .navi
-            .xhb
-            .ll
+        config.navi.modset[2]
+            .bindings
             .insert("BTN_SOUTH".into(), "key.f8".into());
         let codes = keyboard_codes(&config).unwrap();
         for code in [

@@ -288,7 +288,7 @@ pub struct GamepadConfig {
     pub open_combo: Vec<String>,
     /// Game/navi mode and capture behavior.
     pub mode: GamepadModeConfig,
-    /// Desktop-navigation pointer, bindings, and modifier layers.
+    /// Desktop-navigation pointer, bindings, and modsets.
     pub navi: GamepadNaviConfig,
 }
 
@@ -445,7 +445,7 @@ pub struct GamepadPointerConfig {
     pub accel_axis: String,
     /// Simultaneous speed-control resolution: `last`, `first`, `cancel`,
     /// `multiply`, `prio_decel`, or `prio_accel`. Only affects pointer/scroll
-    /// speed, not trigger bindings or layers.
+    /// speed, not trigger bindings or modsets.
     #[serde(alias = "trigger_socd")]
     pub speed_socd: SpeedSocd,
     pub accel: GamepadPointerAccelConfig,
@@ -490,42 +490,30 @@ impl Default for GamepadPointerConfig {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct GamepadAxisHold {
-    pub axis: String,
-    #[serde(default = "default_trigger_threshold")]
-    pub threshold: f32,
-}
-
-/// One input in a layer `hold` list: an evdev button or a trigger axis.
+/// One input in a modset activator: an evdev button or a trigger axis.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum GamepadHoldInput {
+pub enum GamepadModsetInput {
     Button(u16),
     Axis(u16),
 }
 
-/// Parse one `gamepad.navi.layers.*.hold` entry.
+/// Parse one `gamepad.navi.modset[].activator` entry.
 ///
 /// Button names and codes are accepted as buttons. Only `ABS_Z` and `ABS_RZ`
 /// can be held as axes; another `ABS_*` name is rejected.
-pub fn gamepad_hold_input(name: &str) -> Result<GamepadHoldInput> {
+pub fn gamepad_modset_input(name: &str) -> Result<GamepadModsetInput> {
     let name = name.trim();
     if name.is_empty() {
-        anyhow::bail!("gamepad hold input name must not be empty");
+        anyhow::bail!("modset activator input name must not be empty");
     }
     if name.starts_with("ABS_") {
         let code = gamepad_axis_code(name)?;
         if code != AbsoluteAxisCode::ABS_Z.0 && code != AbsoluteAxisCode::ABS_RZ.0 {
             anyhow::bail!("only ABS_Z and ABS_RZ can be held");
         }
-        return Ok(GamepadHoldInput::Axis(code));
+        return Ok(GamepadModsetInput::Axis(code));
     }
-    gamepad_button_code(name).map(GamepadHoldInput::Button)
-}
-
-/// Default threshold for the legacy `hold_axes[].threshold` field.
-pub(super) fn default_trigger_threshold() -> f32 {
-    0.25
+    gamepad_button_code(name).map(GamepadModsetInput::Button)
 }
 
 fn default_decel_axis() -> String {
@@ -536,21 +524,6 @@ fn default_accel_axis() -> String {
     "ABS_RZ".to_string()
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct GamepadLayerConfig {
-    /// Inputs that activate this hold layer: evdev buttons and/or `ABS_Z` /
-    /// `ABS_RZ`, one or two entries. When several layers match, the one with
-    /// the most inputs wins.
-    pub hold: Vec<String>,
-    /// Legacy per-axis holds. Readable for old configs; migration moves each
-    /// axis into `hold`. The daemon never writes this field.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub hold_axes: Vec<GamepadAxisHold>,
-    pub bindings: BTreeMap<String, String>,
-}
-
-/// A missing table uses defaults; an explicitly empty bindings map inherits Base.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GamepadStudioConfig {
@@ -581,13 +554,13 @@ impl Default for GamepadStudioConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct GamepadNaviConfig {
     pub studio: GamepadStudioConfig,
     pub xhb: GamepadXhbConfig,
+    pub modset: Vec<GamepadModsetConfig>,
     pub pointer: GamepadPointerConfig,
     pub bindings: BTreeMap<String, String>,
-    pub layers: BTreeMap<String, GamepadLayerConfig>,
 }
 
 impl Default for GamepadNaviConfig {
@@ -596,8 +569,8 @@ impl Default for GamepadNaviConfig {
             studio: GamepadStudioConfig::default(),
             pointer: GamepadPointerConfig::default(),
             xhb: GamepadXhbConfig::default(),
+            modset: default_modsets(),
             bindings: default_navi_bindings(),
-            layers: default_navi_layers(),
         }
     }
 }
@@ -638,56 +611,6 @@ impl Default for GamepadConfig {
     }
 }
 
-fn default_navi_layers() -> BTreeMap<String, GamepadLayerConfig> {
-    let layer = |hold: &[&str], bindings: &[(&str, &str)]| GamepadLayerConfig {
-        hold: hold.iter().map(|input| (*input).to_string()).collect(),
-        hold_axes: Vec::new(),
-        bindings: bindings
-            .iter()
-            .map(|(button, action)| (button.to_string(), action.to_string()))
-            .collect(),
-    };
-    BTreeMap::from([
-        (
-            "monitor".into(),
-            layer(
-                &["ABS_Z", "ABS_RZ"],
-                &[
-                    ("BTN_DPAD_LEFT", "niri.focus-monitor-prev"),
-                    ("BTN_DPAD_RIGHT", "niri.focus-monitor-next"),
-                    ("BTN_DPAD_UP", "niri.move-window-monitor-prev"),
-                    ("BTN_DPAD_DOWN", "niri.move-window-monitor-next"),
-                    ("BTN_SOUTH", "niri.focus-monitor-next"),
-                ],
-            ),
-        ),
-        (
-            "window".into(),
-            layer(
-                &["BTN_TR"],
-                &[
-                    ("BTN_DPAD_LEFT", "niri.move-window-workspace-prev"),
-                    ("BTN_DPAD_RIGHT", "niri.move-window-workspace-next"),
-                    ("BTN_DPAD_UP", "niri.move-column-left"),
-                    ("BTN_DPAD_DOWN", "niri.move-column-right"),
-                ],
-            ),
-        ),
-        (
-            "workspace".into(),
-            layer(
-                &["BTN_TL"],
-                &[
-                    ("BTN_DPAD_LEFT", "niri.focus-workspace-prev"),
-                    ("BTN_DPAD_RIGHT", "niri.focus-workspace-next"),
-                    ("BTN_DPAD_UP", "niri.focus-window-prev"),
-                    ("BTN_DPAD_DOWN", "niri.focus-window-next"),
-                ],
-            ),
-        ),
-    ])
-}
-
 impl GamepadConfig {
     pub(super) fn validate_all(&self) -> Vec<String> {
         let mut errors = Vec::new();
@@ -721,129 +644,6 @@ impl GamepadConfig {
         }
         errors.extend(self.navi.validate_all());
         errors
-    }
-
-    /// Apply the hold migrations (M1 and M5) and return notes for each change
-    /// that affects behaviour.
-    ///
-    /// The function works on the deserialized struct, so the daemon (TOML) and
-    /// the config studio (JSON model) share one implementation. It is
-    /// idempotent: once a config has the current shape, a second call returns
-    /// no notes and leaves the tables unchanged.
-    pub fn migrate(&mut self) -> Vec<String> {
-        let mut notes = Vec::new();
-        self.migrate_hold_axes(&mut notes);
-        self.migrate_duplicate_holds(&mut notes);
-        notes
-    }
-
-    /// M1: move `hold_axes` into `hold` and make the shared trigger threshold
-    /// the value those axes used.
-    fn migrate_hold_axes(&mut self, notes: &mut Vec<String>) -> bool {
-        let mut thresholds = Vec::new();
-        for (name, layer) in &self.navi.layers {
-            for axis in &layer.hold_axes {
-                thresholds.push((name.clone(), axis.threshold));
-            }
-        }
-        if thresholds.is_empty() {
-            return false;
-        }
-        let target = thresholds
-            .iter()
-            .fold(f32::NEG_INFINITY, |max, (_, value)| max.max(*value));
-        let first_value = thresholds[0].1;
-        let all_equal = thresholds.iter().all(|(_, value)| *value == first_value);
-        let old = self.navi.pointer.trigger_threshold;
-        if all_equal {
-            if old != target {
-                self.navi.pointer.trigger_threshold = target;
-                notes.push(format!(
-                    "Trigger hold threshold set to {} (the {} layer's value; the old {} had no effect).",
-                    format_percent(target),
-                    thresholds[0].0,
-                    format_percent(old)
-                ));
-            }
-        } else {
-            self.navi.pointer.trigger_threshold = target;
-            let mut noted = HashSet::new();
-            for (name, value) in &thresholds {
-                if *value != target && noted.insert(name.clone()) {
-                    notes.push(format!(
-                        "gamepad.navi.layers.{name}.hold_axes threshold {} was dropped; the shared hold threshold is {}",
-                        format_percent(*value),
-                        format_percent(target)
-                    ));
-                }
-            }
-        }
-        for layer in self.navi.layers.values_mut() {
-            let axes = std::mem::take(&mut layer.hold_axes);
-            for axis in axes {
-                if !layer.hold.contains(&axis.axis) {
-                    layer.hold.push(axis.axis);
-                }
-            }
-        }
-        // Any parsed axis means this run rewrote the layer shape.
-        true
-    }
-
-    /// M5: merge layers with the same hold set into the first by name.
-    fn migrate_duplicate_holds(&mut self, notes: &mut Vec<String>) -> bool {
-        let mut groups: BTreeMap<Vec<GamepadHoldInput>, Vec<String>> = BTreeMap::new();
-        for (name, layer) in &self.navi.layers {
-            let mut hold = Vec::new();
-            let mut valid = true;
-            for input in &layer.hold {
-                match gamepad_hold_input(input) {
-                    Ok(value) => hold.push(value),
-                    Err(_) => {
-                        valid = false;
-                        break;
-                    }
-                }
-            }
-            if !valid || hold.is_empty() {
-                continue;
-            }
-            hold.sort_unstable();
-            hold.dedup();
-            groups.entry(hold).or_default().push(name.clone());
-        }
-
-        let mut changed = false;
-        for group in groups.into_values().filter(|group| group.len() > 1) {
-            let keep = &group[0];
-            for duplicate in &group[1..] {
-                let Some(layer) = self.navi.layers.get(duplicate) else {
-                    continue;
-                };
-                let bindings: Vec<(String, String)> = layer
-                    .bindings
-                    .iter()
-                    .map(|(button, action)| (button.clone(), action.clone()))
-                    .collect();
-                for (button, action) in bindings {
-                    let keep_has_button = self
-                        .navi
-                        .layers
-                        .get(keep)
-                        .is_some_and(|layer| layer.bindings.contains_key(&button));
-                    if keep_has_button {
-                        notes.push(format!(
-                            "gamepad.navi.layers.{duplicate}.bindings.{button} dropped: {keep} holds the same inputs and already binds it"
-                        ));
-                    } else if let Some(layer) = self.navi.layers.get_mut(keep) {
-                        layer.bindings.insert(button, action);
-                    }
-                }
-                self.navi.layers.remove(duplicate);
-                changed = true;
-            }
-        }
-        changed
     }
 
     /// Recovery replaces all control behavior and preserves source eligibility.
@@ -888,6 +688,7 @@ impl GamepadNaviConfig {
         let mut errors = Vec::new();
         let pointer = &self.pointer;
         errors.extend(self.xhb.validate_all());
+        errors.extend(xhb::validate_modsets(&self.modset));
         for (name, value) in [
             ("deadzone", pointer.deadzone),
             ("scroll_deadzone", pointer.scroll_deadzone),
@@ -993,45 +794,6 @@ impl GamepadNaviConfig {
             &mut errors,
             validate_navi_bindings(&self.studio.bindings, "gamepad.navi.studio.bindings"),
         );
-        let mut holds: Vec<(String, HashSet<GamepadHoldInput>)> = Vec::new();
-        for (name, layer) in &self.layers {
-            let label = format!("gamepad.navi.layers.{name}");
-            if layer.hold.is_empty() {
-                errors.push(format!(
-                    "{label}.hold must name at least one button or trigger"
-                ));
-            }
-            if layer.hold.len() > 2 {
-                errors.push(format!("{label}.hold supports at most two inputs"));
-            }
-            let mut hold_inputs = HashSet::new();
-            for input in &layer.hold {
-                match gamepad_hold_input(input).with_context(|| format!("{label}.hold.{input}")) {
-                    Ok(code) => {
-                        if !hold_inputs.insert(code) {
-                            errors.push(format!("{label}.hold contains duplicate input {input:?}"));
-                        }
-                    }
-                    Err(error) => errors.push(format!("{error:#}")),
-                }
-            }
-            if !hold_inputs.is_empty() {
-                holds.push((name.clone(), hold_inputs));
-            }
-            collect(
-                &mut errors,
-                validate_navi_bindings(&layer.bindings, &format!("{label}.bindings")),
-            );
-        }
-        for (index, (name, hold)) in holds.iter().enumerate() {
-            for (other_name, other_hold) in &holds[index + 1..] {
-                if hold == other_hold {
-                    errors.push(format!(
-                        "gamepad.navi.layers.{name} and gamepad.navi.layers.{other_name} hold the same inputs"
-                    ));
-                }
-            }
-        }
         errors
     }
 }
@@ -1039,7 +801,7 @@ impl GamepadNaviConfig {
 impl GamepadNaviConfig {
     /// Effective studio controls at rest: explicit studio entries win, the
     /// rest inherit Base. Mirrors the dispatcher's at-rest chain (no set
-    /// latched, no Hold held) so status readers show what the daemon acts.
+    /// latched, no activator held) so status readers show what the daemon acts.
     pub fn studio_effective_bindings(&self) -> BTreeMap<String, String> {
         let mut effective = self.bindings.clone();
         effective.extend(self.studio.bindings.clone());
@@ -1137,8 +899,4 @@ pub fn gamepad_button_code(name: &str) -> Result<u16> {
     number.with_context(|| {
         format!("unknown gamepad button {name:?}; use an evdev name or a 16-bit code")
     })
-}
-
-fn format_percent(value: f32) -> String {
-    format!("{}%", (value * 100.0).round() as i32)
 }

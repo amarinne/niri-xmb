@@ -313,7 +313,7 @@ fn empty_studio_table_inherits_base_and_trigger_hold_still_works() {
     tracker.set_studio(true);
     tracker.update(&abs(AbsoluteAxisCode::ABS_Z, 255));
     tracker.update(&abs(AbsoluteAxisCode::ABS_RZ, 255));
-    // Studio D-pad wins even over the both-trigger monitor Hold.
+    // Studio D-pad wins even over the both-trigger monitor modset.
     assert_eq!(
         tracker.update(&key(KeyCode::BTN_DPAD_LEFT, 1)),
         vec![GamepadEvent::Keyboard {
@@ -321,7 +321,7 @@ fn empty_studio_table_inherits_base_and_trigger_hold_still_works() {
             pressed: true
         }]
     );
-    // Removing a studio role lets that button inherit the both-trigger Hold.
+    // Removing a studio role lets that button inherit the both-trigger modset.
     let mut config = GamepadConfig::default();
     config.navi.studio.bindings.remove("BTN_DPAD_LEFT");
     let mut tracker = navi_tracker_from(config);

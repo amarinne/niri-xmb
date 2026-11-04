@@ -37,13 +37,14 @@ impl LearningRenderer {
     ) -> Option<&Pixmap> {
         let fallback = LearningState {
             active: None,
-            sides: [[None; 8]; 2],
+            label: "Base".into(),
+            slots: [None; 8],
         };
         let state = state.or_else(|| rescue.map(|_| &fallback))?;
         self.render(width, height, scale, state)?;
         if let Some(seconds) = rescue {
             let scale = scale.max(1) as f32;
-            let unit = (width as f32 / 16.8).min(62.0);
+            let unit = (width as f32 / 9.).min(62.0);
             // Add a countdown above the existing guide without changing its layout.
             let top = height as f32 - 24.0 - unit * 3.0 * 1.18 - 72.0;
             self.text.draw(
@@ -76,17 +77,8 @@ impl LearningRenderer {
         }
         let canvas = self.canvas.as_mut()?;
         canvas.fill(Color::TRANSPARENT);
-        let zooms = [0, 1].map(|side| {
-            if state.active_side() == Some(side) {
-                1.18
-            } else {
-                1.0
-            }
-        });
-        let unit = (width as f32 / 16.8).min(62.0);
-        let widths = zooms.map(|zoom| xhb_grid::WIDTH * unit * zoom);
-        let gap = unit * 0.65;
-        let total = widths[0] + widths[1] + gap;
+        let unit = (width as f32 / 9.).min(62.0);
+        let total = xhb_grid::WIDTH * unit * 1.18;
         let x = (width as f32 - total) * 0.5;
         let bottom = height as f32 - 24.0;
         let panel_top = bottom - unit * 3.0 * 1.18 - 48.0;
@@ -101,22 +93,13 @@ impl LearningRenderer {
             Color::from_rgba8(17, 23, 32, 235),
             scale,
         );
-        for (side, zoom) in zooms.into_iter().enumerate() {
-            let active = state.active_side() == Some(side);
-            let accent = if active {
-                Color::from_rgba8(123, 214, 255, 255)
-            } else {
-                Color::from_rgba8(163, 176, 193, 220)
-            };
-            let cell = unit * zoom;
-            let left = if side == 0 { x } else { x + widths[0] + gap };
+        {
+            let active = state.active.is_some();
+            let accent = Color::from_rgba8(123, 214, 255, 255);
+            let cell = unit * 1.18;
+            let left = x;
             let top = bottom - cell * 3.;
-            let label = format!(
-                "{}  ·  {}{}",
-                if side == 0 { "L1" } else { "R1" },
-                state.side_set(side).label(),
-                if active { "  ACTIVE" } else { "" }
-            );
+            let label = format!("{}{}", state.label, if active { "  ACTIVE" } else { "" });
             self.text.draw(
                 canvas,
                 &label,
@@ -147,7 +130,7 @@ impl LearningRenderer {
                     10. * scale,
                     accent,
                 );
-                let label = xhb_grid::action_label(state.sides[side][index]);
+                let label = xhb_grid::action_label(state.slots[index]);
                 // Short words wrap at spaces. Key names with no spaces shrink to fit.
                 let words: Vec<_> = label.split_whitespace().collect();
                 let lines = if words.len() > 1 {
@@ -164,16 +147,7 @@ impl LearningRenderer {
                         (cx + 5.) * scale,
                         (cy + 21. + line as f32 * 13.) * scale,
                         size * scale,
-                        Color::from_rgba8(
-                            235,
-                            241,
-                            249,
-                            if active || state.active.is_none() {
-                                255
-                            } else {
-                                175
-                            },
-                        ),
+                        Color::from_rgba8(235, 241, 249, 255),
                     );
                 }
             }
@@ -185,12 +159,12 @@ impl LearningRenderer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::XhbSet;
     #[test]
     fn rescue_countdown_reuses_the_existing_guide_and_preserves_normal_rendering() {
         let state = LearningState {
             active: None,
-            sides: [[None; 8]; 2],
+            label: "Base".into(),
+            slots: [None; 8],
         };
         let mut renderer = LearningRenderer::default();
         let normal = renderer
@@ -218,13 +192,14 @@ mod tests {
         let mut config = GamepadXhbConfig::default();
         let mut state = LearningState {
             active: None,
-            sides: [[None; 8]; 2],
+            label: "Base".into(),
+            slots: [None; 8],
         };
         assert!(!visible(&config, GamepadMode::Navi, false, Some(&state)));
         config.overlay_always = true;
         assert!(visible(&config, GamepadMode::Navi, false, Some(&state)));
         config.overlay_always = false;
-        state.active = Some(XhbSet::L);
+        state.active = Some(0);
         assert!(visible(&config, GamepadMode::Navi, false, Some(&state)));
         for (mode, popup, live) in [
             (GamepadMode::Game, false, Some(&state)),

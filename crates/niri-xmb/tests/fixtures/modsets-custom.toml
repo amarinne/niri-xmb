@@ -1,0 +1,21 @@
+# Three editable entries on custom buttons. No physical side defines a role.
+[[gamepad.navi.modset]]
+name = "Navigate"
+activator = ["BTN_WEST"]
+[gamepad.navi.modset.bindings]
+BTN_DPAD_LEFT = "niri.focus-workspace-prev"
+BTN_DPAD_RIGHT = "niri.focus-workspace-next"
+
+[[gamepad.navi.modset]]
+name = "Edit"
+activator = ["BTN_NORTH"]
+[gamepad.navi.modset.bindings]
+BTN_DPAD_UP = "key.leftctrl"
+BTN_DPAD_DOWN = "key.leftshift"
+
+[[gamepad.navi.modset]]
+name = "Together"
+activator = ["BTN_NORTH", "BTN_WEST"]
+[gamepad.navi.modset.bindings]
+BTN_DPAD_UP = "niri.move-window-monitor-prev"
+BTN_DPAD_DOWN = "niri.move-window-monitor-next"

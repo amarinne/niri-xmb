@@ -1,5 +1,5 @@
 //! Shared cross-hotbar geometry and resolved learning-overlay data.
-use crate::config::{NaviAction, XhbSet};
+use crate::config::NaviAction;
 
 /// Positions: top, left, right, bottom; D-pad then face buttons.
 pub const CODES: [&str; 8] = [
@@ -26,26 +26,9 @@ pub const WIDTH: f32 = 6.5;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct LearningState {
-    pub active: Option<XhbSet>,
-    pub sides: [[Option<NaviAction>; 8]; 2],
-}
-
-impl LearningState {
-    pub fn active_side(&self) -> Option<usize> {
-        self.active.map(|set| match set {
-            XhbSet::L | XhbSet::Ll | XhbSet::RThenL => 0,
-            XhbSet::R | XhbSet::Rr | XhbSet::LThenR => 1,
-        })
-    }
-    pub fn side_set(&self, side: usize) -> XhbSet {
-        if self.active_side() == Some(side) {
-            self.active.unwrap()
-        } else if side == 0 {
-            XhbSet::L
-        } else {
-            XhbSet::R
-        }
-    }
+    pub active: Option<usize>,
+    pub label: String,
+    pub slots: [Option<NaviAction>; 8],
 }
 
 /// Compact two-line labels remain readable inside square slots.

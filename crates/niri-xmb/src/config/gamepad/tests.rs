@@ -1,22 +1,26 @@
 use super::*;
 use crate::config::Config;
-use crate::config::tests::{load_source, load_source_with_notes};
+use crate::config::tests::load_source;
 use evdev::{AbsoluteAxisCode, KeyCode};
 use std::collections::HashSet;
 
 #[test]
-fn scroll_only_and_shoulder_set_only_configs_are_valid_navi_input() {
+fn scroll_only_and_modset_only_configs_are_valid_navi_input() {
     for scroll in [false, true] {
         let mut config = GamepadConfig {
             enabled: true,
             ..Default::default()
         };
         config.navi.bindings.clear();
-        config.navi.layers.clear();
+        for set in &mut config.navi.modset {
+            set.bindings.clear();
+        }
         config.navi.pointer.enabled = false;
         config.navi.pointer.scroll_enabled = scroll;
         if !scroll {
-            config.navi.xhb.l.insert("BTN_SOUTH".into(), "key.a".into());
+            config.navi.modset[0]
+                .bindings
+                .insert("BTN_SOUTH".into(), "key.a".into());
         }
         assert!(
             config.validate_all().is_empty(),
@@ -24,72 +28,6 @@ fn scroll_only_and_shoulder_set_only_configs_are_valid_navi_input() {
             config.validate_all()
         );
     }
-}
-
-#[test]
-fn migration_uses_the_largest_hold_axis_threshold_and_notes_dropped_ones() {
-    let (config, notes) = load_source_with_notes(
-        r#"
-            [gamepad]
-            enabled = true
-            preset = "none"
-            [gamepad.navi.bindings]
-            [gamepad.navi.layers.left]
-            hold_axes = [{ axis = "ABS_Z", threshold = 0.2 }]
-            [gamepad.navi.layers.right]
-            hold_axes = [{ axis = "ABS_RZ", threshold = 0.6 }]
-            "#,
-        None,
-    )
-    .unwrap();
-    assert_eq!(config.gamepad.navi.pointer.trigger_threshold, 0.6);
-    assert_eq!(config.gamepad.navi.layers["left"].hold, ["ABS_Z"]);
-    assert_eq!(config.gamepad.navi.layers["right"].hold, ["ABS_RZ"]);
-    assert_eq!(
-        notes,
-        [
-            "gamepad.navi.layers.left.hold_axes threshold 20% was dropped; the shared hold threshold is 60%"
-        ]
-    );
-}
-
-#[test]
-fn migration_merges_layers_with_equal_holds() {
-    let (config, notes) = load_source_with_notes(
-        r#"
-            [gamepad]
-            enabled = true
-            preset = "none"
-            [gamepad.navi.bindings]
-            [gamepad.navi.layers.alpha]
-            hold = ["BTN_TL"]
-            [gamepad.navi.layers.alpha.bindings]
-            BTN_DPAD_LEFT = "niri.focus-window-prev"
-            [gamepad.navi.layers.beta]
-            hold = ["BTN_TL"]
-            [gamepad.navi.layers.beta.bindings]
-            BTN_DPAD_LEFT = "niri.focus-workspace-prev"
-            BTN_DPAD_UP = "niri.focus-window-next"
-            "#,
-        None,
-    )
-    .unwrap();
-    assert!(!config.gamepad.navi.layers.contains_key("beta"));
-    let alpha = &config.gamepad.navi.layers["alpha"];
-    assert_eq!(
-        alpha.bindings.get("BTN_DPAD_LEFT"),
-        Some(&"niri.focus-window-prev".to_string())
-    );
-    assert_eq!(
-        alpha.bindings.get("BTN_DPAD_UP"),
-        Some(&"niri.focus-window-next".to_string())
-    );
-    assert_eq!(
-        notes,
-        [
-            "gamepad.navi.layers.beta.bindings.BTN_DPAD_LEFT dropped: alpha holds the same inputs and already binds it"
-        ]
-    );
 }
 
 #[test]
@@ -111,7 +49,7 @@ fn gamepad_is_enabled_by_default() {
         config.gamepad.navi.bindings.get("BTN_SELECT"),
         Some(&"key.esc".to_string())
     );
-    assert!(config.gamepad.navi.layers.contains_key("workspace"));
+    assert!(!config.gamepad.navi.modset.is_empty());
     config.validate().unwrap();
 }
 
@@ -179,7 +117,7 @@ fn gamepad_navi_defaults_allow_enabled_without_xmb_bindings() {
     )
     .unwrap();
     assert!(config.gamepad.navi.pointer.enabled);
-    assert!(config.gamepad.navi.layers.contains_key("workspace"));
+    assert!(!config.gamepad.navi.modset.is_empty());
 }
 
 #[test]
@@ -245,9 +183,10 @@ fn gamepad_navi_config_parses_and_validates() {
             deadzone = 0.2
             [gamepad.navi.bindings]
             BTN_SOUTH = "pointer.left"
-            [gamepad.navi.layers.workspace]
-            hold = ["BTN_TL"]
-            [gamepad.navi.layers.workspace.bindings]
+            [[gamepad.navi.modset]]
+            name = "Custom"
+            activator = ["BTN_TL"]
+            [gamepad.navi.modset.bindings]
             BTN_DPAD_LEFT = "niri.focus-workspace-prev"
             "#,
         None,
@@ -286,7 +225,7 @@ fn gamepad_navi_keyboard_actions_parse() {
 }
 
 #[test]
-fn gamepad_navi_rejects_unknown_actions_and_layers() {
+fn gamepad_navi_rejects_unknown_actions_and_modsets() {
     let error = load_source(
         r#"
             [gamepad.navi.bindings]
@@ -299,13 +238,16 @@ fn gamepad_navi_rejects_unknown_actions_and_layers() {
 
     let error = load_source(
         r#"
-            [gamepad.navi.layers.workspace.bindings]
+            [[gamepad.navi.modset]]
+            name = "Invalid"
+            activator = []
+            [gamepad.navi.modset.bindings]
             BTN_DPAD_LEFT = "niri.focus-workspace-prev"
             "#,
         None,
     )
     .unwrap_err();
-    assert!(format!("{error:#}").contains("hold"), "{error:#}");
+    assert!(format!("{error:#}").contains("activator"), "{error:#}");
 }
 
 #[test]
@@ -752,54 +694,6 @@ fn gamepad_navi_accepts_zero_floor_and_large_gas() {
 }
 
 #[test]
-fn gamepad_hold_layers_use_one_bounded_list() {
-    let cases = [
-        (
-            r#"
-                [gamepad.navi.layers.empty]
-                hold = []
-                "#,
-            "gamepad.navi.layers.empty.hold must name at least one button or trigger",
-        ),
-        (
-            r#"
-                [gamepad.navi.layers.three]
-                hold = ["BTN_TL", "BTN_TR", "ABS_Z"]
-                "#,
-            "gamepad.navi.layers.three.hold supports at most two inputs",
-        ),
-        (
-            r#"
-                [gamepad.navi.layers.dupe]
-                hold = ["BTN_TL", "BTN_TL"]
-                "#,
-            "gamepad.navi.layers.dupe.hold contains duplicate input",
-        ),
-        (
-            r#"
-                [gamepad.navi.layers.badaxis]
-                hold = ["ABS_Y"]
-                "#,
-            "gamepad.navi.layers.badaxis.hold.ABS_Y: only ABS_Z and ABS_RZ can be held",
-        ),
-        (
-            r#"
-                [gamepad.navi.layers.one]
-                hold = ["BTN_TL"]
-                [gamepad.navi.layers.two]
-                hold = ["BTN_TL"]
-                "#,
-            "gamepad.navi.layers.one and gamepad.navi.layers.two hold the same inputs",
-        ),
-    ];
-    for (layers, expected) in cases {
-        let config: Config = toml::from_str(&format!("[gamepad]\n{layers}")).unwrap();
-        let errors = config.validate_all().join("\n");
-        assert!(errors.contains(expected), "{errors}");
-    }
-}
-
-#[test]
 fn gamepad_rejects_unknown_presets() {
     let error = toml::from_str::<Config>(
         r#"
@@ -857,7 +751,6 @@ fn studio_table_absence_empty_and_base_edits_are_independent_without_migration()
         .studio
         .bindings
         .insert("BTN_SOUTH".into(), "key.f8".into());
-    empty.migrate();
     assert_eq!(empty.gamepad.navi.bindings, before);
     assert_eq!(empty.gamepad.navi.studio.bindings["BTN_SOUTH"], "key.f8");
     let roundtrip: Config = toml::from_str(&toml::to_string(&empty).unwrap()).unwrap();
@@ -896,7 +789,7 @@ fn studio_and_rescue_are_valid_standalone_input_sources() {
         (false, ""),
         (true, "[gamepad.navi.studio.bindings]"),
     ] {
-        load_source(&format!("[gamepad]\nrescue_combo = {rescue}\n[gamepad.navi]\nbindings = {{}}\nlayers = {{}}\npointer = {{ enabled = false, scroll_enabled = false }}\n{studio}"), None).unwrap();
+        load_source(&format!("[gamepad]\nrescue_combo = {rescue}\n[gamepad.navi]\nbindings = {{}}\nmodset = []\npointer = {{ enabled = false, scroll_enabled = false }}\n{studio}"), None).unwrap();
     }
 }
 
