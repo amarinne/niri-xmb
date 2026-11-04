@@ -20,6 +20,7 @@
 //! keys and open the Changes popover), and
 //! `SHOT_SITUATION` (desktop | popup | studio | l | r | ll | rr | l_r | r_l | Hold name),
 //! `SHOT_NO_STUDIO_TABLE` (any value: drop the studio table, as right after its Reset),
+//! `SHOT_INPUT_STATE` (down | off | noreader: force one D9 banner state),
 //! `SHOT_SHOW_ALL_SETS` (show every shoulder-set tab), `SHOT_LINES` (draw
 //! the link lines),
 //! `SHOT_DOCK` (button code to open in the dock), `SHOT_COMBO` (open | toggle),
@@ -323,6 +324,30 @@ fn render_studio_png() {
     }
     if let Ok(selected) = std::env::var("SHOT_SEL") {
         app.selected = Box::leak(selected.into_boxed_str());
+    }
+    // Force one D9 banner state: down (dead stream past the grace),
+    // off (gamepad disabled), noreader (pad connected, no reader).
+    if let Ok(forced) = std::env::var("SHOT_INPUT_STATE") {
+        let mut live = app.live.lock().unwrap();
+        match forced.as_str() {
+            "down" => {
+                live.stream_alive = false;
+                live.reconnects = 3;
+            }
+            "off" => {
+                live.stream_alive = true;
+                live.reconnects = 0;
+                live.status["gamepad"]["enabled"] = serde_json::json!(false);
+            }
+            "noreader" => {
+                live.stream_alive = true;
+                live.reconnects = 0;
+                live.status["gamepad"]["enabled"] = serde_json::json!(true);
+                live.status["gamepad"]["connected"] = serde_json::json!([{"path": "shot-pad"}]);
+                live.status["gamepad"]["readers"] = serde_json::json!([]);
+            }
+            other => panic!("unknown SHOT_INPUT_STATE={other}"),
+        }
     }
     if let Ok(sync) = std::env::var("SHOT_SYNC") {
         let synced = sync == "1";
