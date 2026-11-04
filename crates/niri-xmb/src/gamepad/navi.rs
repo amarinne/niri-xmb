@@ -2082,5 +2082,9 @@ mod tests {
 mod xhb_tests;
 
 #[cfg(test)]
+#[path = "navi_modset_boundary_tests.rs"]
+mod modset_boundary_tests;
+
+#[cfg(test)]
 #[path = "navi_audit_tests.rs"]
 mod audit_tests;
