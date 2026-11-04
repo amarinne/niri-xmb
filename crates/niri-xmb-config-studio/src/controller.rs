@@ -8,6 +8,7 @@ mod pods;
 mod render_shot;
 
 pub(crate) use hotspots::Template;
+pub(crate) use hotspots::{HINT_OPTIONS, requested_hints};
 
 use self::hotspots::{is_left_stick, is_right_stick, stick_control_for_template};
 use crate::live::{GamepadLiveView, LiveState};
@@ -80,6 +81,7 @@ impl StudioApp {
             .map(|live| live.clone())
             .unwrap_or_default();
         let view = GamepadLiveView::from_status(&live.status);
+        self.sync_template_from_hints(&live);
         if self.controller_tab == ControllerTab::Bindings {
             // The Buttons page owns the whole width: one drawing, one
             // situation switch, and the callouts share a single card. The
@@ -217,12 +219,10 @@ impl StudioApp {
                 .color(dot),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                for template in [Template::Switch, Template::Ds4, Template::Xbox] {
-                    if ui
-                        .selectable_label(self.template == template, template.label())
-                        .clicked()
-                    {
-                        self.switch_template(template);
+                let current = hotspots::requested_hints(&self.model);
+                for (value, label) in hotspots::HINT_OPTIONS.into_iter().rev() {
+                    if ui.selectable_label(current == value, label).clicked() {
+                        self.set_hints(value);
                     }
                 }
                 ui.label(RichText::new("Layout").size(10.0).color(TEXT_MUTED));

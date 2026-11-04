@@ -31,8 +31,8 @@
 //! hovered workspace in the popup preview.
 //! It never starts a window, so a running studio is left alone.
 
+use super::ControllerTab;
 use super::pods::copy_pointer_response_to_scroll;
-use super::{ControllerTab, Template};
 use crate::bindings::Situation;
 use crate::model::default_niri_xmb;
 use crate::{PopupTab, Section, StudioApp};
@@ -44,6 +44,20 @@ use std::time::Instant;
 
 fn env_or(key: &str, default: &str) -> String {
     std::env::var(key).unwrap_or_else(|_| default.to_string())
+}
+
+/// Force a Layout for a shot as if the loaded file contained it: the model,
+/// the saved baseline, and the drawing agree, with no pending edit.
+fn force_hints_for_shot(app: &mut StudioApp, hints: &str) {
+    app.set_hints(hints);
+    app.loaded = app.model.clone();
+    app.history_cursor = app.model.clone();
+    app.history_undo.clear();
+    app.history_redo.clear();
+    app.model_revision = app.model_revision.wrapping_add(1);
+    app.cached_patch_revision = u64::MAX;
+    let live = app.live.lock().map(|live| live.clone()).unwrap_or_default();
+    app.sync_template_from_hints(&live);
 }
 
 #[test]
@@ -135,7 +149,7 @@ fn render_controller_tabs_png() {
     {
         let app = harness.state_mut();
         app.section = Section::Controller;
-        app.template = super::Template::Ds4;
+        force_hints_for_shot(app, "playstation");
         app.selected = "";
         app.buttons.close_dock();
     }
@@ -274,11 +288,14 @@ fn render_studio_png() {
             app.collapsed.insert(id.to_string(), true);
         }
     }
-    app.template = match env_or("SHOT_TEMPLATE", "xbox").as_str() {
-        "ds4" => Template::Ds4,
-        "switch" => Template::Switch,
-        _ => Template::Xbox,
-    };
+    force_hints_for_shot(
+        app,
+        match env_or("SHOT_TEMPLATE", "xbox").as_str() {
+            "ds4" => "playstation",
+            "switch" => "nintendo",
+            _ => "xbox",
+        },
+    );
     if std::env::var_os("SHOT_SEL").is_none() {
         app.selected = app.template.default_control();
     }

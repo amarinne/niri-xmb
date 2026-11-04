@@ -158,6 +158,10 @@
       "description": "Master switch for gamepad input. Off: the daemon ignores controllers entirely.",
       "label": "Enabled"
     },
+    "gamepad.hints": {
+      "description": "Button glyph family shown in the studio: auto follows the connected pad, or pin xbox, playstation, or nintendo.",
+      "label": "Layout"
+    },
     "gamepad.mode.default": {
       "description": "Mode at startup: game (input passes through to games) or navi (controller drives the desktop).",
       "label": "Default mode"

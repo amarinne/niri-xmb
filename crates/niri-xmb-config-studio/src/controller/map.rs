@@ -1,9 +1,10 @@
 //! Controller map body, stage header, paddle strip and diagnostics.
 
 use super::artwork::DpadVectorArtwork;
-use super::hotspots::{Hotspot, HotspotShape, Template};
+use super::hotspots::{Hotspot, HotspotShape, Template, requested_hints, template_for_hints};
 use crate::bindings::BUTTONS;
 use crate::live::{GamepadLiveView, LiveState, axes_list};
+use crate::model::set_json_path;
 use crate::widgets::{DragAction, DragButton, responsive_group_columns};
 use crate::{ACCENT, BORDER, FIELD_BG, StudioApp, TEXT, TEXT_DIM, TEXT_MUTED, metric_chip};
 use eframe::egui;
@@ -549,6 +550,26 @@ impl StudioApp {
 
     pub(super) fn hotspot_pressed(&self, hotspot: &Hotspot, live: &GamepadLiveView) -> bool {
         hotspot.is_pressed(live)
+    }
+
+    /// Write the Layout choice to the config model. History, dirty state,
+    /// and hot save follow from `sync_history` like any other field edit.
+    pub(crate) fn set_hints(&mut self, hints: &str) {
+        set_json_path(
+            &mut self.model,
+            "gamepad.hints",
+            serde_json::Value::String(hints.to_string()),
+        );
+    }
+
+    /// Resolve the drawing template from the edited `gamepad.hints` plus the
+    /// daemon's live `hints_resolved`. Runs every frame before the controller
+    /// page draws, so an auto Layout tracks pad swaps without moving the
+    /// selection's button code.
+    pub(crate) fn sync_template_from_hints(&mut self, live: &LiveState) {
+        let requested = requested_hints(&self.model);
+        let resolved = live.status["gamepad"]["hints_resolved"].as_str();
+        self.switch_template(template_for_hints(requested, resolved));
     }
 
     pub(crate) fn switch_template(&mut self, template: Template) {

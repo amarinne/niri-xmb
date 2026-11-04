@@ -90,6 +90,11 @@ pub static CATALOG: &[Entry] = &[
         "Built-in button layout: none (only your explicit bindings), auto (detect Xbox/DS4/Flydigi per device), xbox, or ds4."
     ),
     e!(
+        "gamepad.hints",
+        "Layout",
+        "Button glyph family shown in the studio: auto follows the connected pad, or pin xbox, playstation, or nintendo."
+    ),
+    e!(
         "gamepad.devices",
         "Devices",
         "evdev device paths to read, comma-separated. Empty: auto-discover gamepad event nodes under /dev/input by their capabilities."
