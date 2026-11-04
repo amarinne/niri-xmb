@@ -213,8 +213,8 @@ const DOCK_MIN_HEIGHT: f32 = 300.0;
 /// and the section's bottom space.
 const PAGE_TAIL: f32 = 50.0;
 /// The picker groups size to their chips, so the dock never needs the full
-/// page width; cap it and centre it under the drawing.
-const DOCK_MAX_WIDTH: f32 = 960.0;
+/// page width; cap it and align it to the left edge of the page.
+const DOCK_MAX_WIDTH: f32 = 1360.0;
 /// Height of the visual mouse/keyboard row inside the dock. The desktop
 /// groups, one error line, and the inspector fill the rest, so the dock
 /// never needs to grow.
@@ -337,6 +337,9 @@ pub(crate) struct PageState {
     /// Top of the scrolling page content, so the dock can take exactly the
     /// height the window has left and the page never scrolls.
     pub(crate) page_origin: f32,
+    /// Action picked with a plain click in the dock: it is only highlighted,
+    /// and its users are listed. Nothing is bound by a plain click.
+    explored: Option<String>,
     changes_revision: u64,
     changes_template: Option<Template>,
     changes: Vec<DefaultChange>,
@@ -352,6 +355,7 @@ impl PageState {
             situation: target,
         });
         self.search.clear();
+        self.explored = None;
     }
 
     /// Move an open dock to the button a drop just edited. The situation and
@@ -376,6 +380,7 @@ impl PageState {
     pub(crate) fn close_dock(&mut self) {
         self.dock = None;
         self.search.clear();
+        self.explored = None;
     }
 
     pub(crate) fn dock_target(&self) -> Option<&DockTarget> {
@@ -1676,12 +1681,9 @@ impl StudioApp {
         if width >= 820.0 {
             let gap = 10.0;
             let center = (width * 0.3).clamp(280.0, 340.0);
-            let side = ((width - center - gap * 2.0) * 0.5).clamp(240.0, 360.0);
-            let total = side * 2.0 + center + gap * 2.0;
-            let lead = ((width - total) * 0.5).max(0.0);
+            let side = ((width - center - gap * 2.0) * 0.5).clamp(240.0, 300.0);
             let mut drawn = None;
             ui.horizontal_top(|ui| {
-                ui.add_space(lead);
                 ui.allocate_ui_with_layout(
                     Vec2::new(side, 0.0),
                     Layout::top_down(Align::Min),
@@ -2035,10 +2037,8 @@ impl StudioApp {
             ui.clip_rect().height(),
         );
         let (slot, _) = ui.allocate_exact_size(Vec2::new(available, height), Sense::hover());
-        let rect = Rect::from_min_size(
-            Pos2::new(slot.center().x - width * 0.5, slot.top()),
-            Vec2::new(width, height),
-        );
+        let rect =
+            Rect::from_min_size(Pos2::new(slot.left(), slot.top()), Vec2::new(width, height));
         record_dock_rect(ui.ctx(), rect);
         let open = self.buttons.dock.is_some();
         ui.painter().rect(
@@ -2198,7 +2198,21 @@ impl StudioApp {
         ui.add_space(2.0);
         let needle = self.buttons.search.trim().to_lowercase();
         let mut assign_to = None;
+        ui.ctx().data_mut(|data| {
+            data.insert_temp(
+                dock::explored_id(),
+                self.buttons.explored.clone().unwrap_or_default(),
+            );
+        });
         match dock_picker(ui, situation, current.as_deref().unwrap_or(""), &needle) {
+            Some(DockPick::Explore(action)) => {
+                // A plain click only shows where the action is used.
+                self.buttons.explored = if self.buttons.explored.as_deref() == Some(&action) {
+                    None
+                } else {
+                    Some(action)
+                };
+            }
             Some(DockPick::Assign(action)) => choice = Some(PickerChoice::Action(action)),
             Some(DockPick::AssignTo { code, action }) => assign_to = Some((code, action)),
             None => {}
@@ -2209,7 +2223,7 @@ impl StudioApp {
         if let Situation::Hold(name) = situation {
             self.show_errors_for_prefix(ui, &format!("gamepad.navi.layers.{name}"));
         }
-        self.dock_inspector(ui, code);
+        self.dock_inspector(ui, code, situation);
         if reset {
             self.reset_code_to_defaults(code);
         }
@@ -2243,23 +2257,6 @@ impl StudioApp {
             self.buttons.close_dock();
             self.deselect_control();
         }
-    }
-
-    /// The inspector line inside the dock: this control's action in every
-    /// situation, then a reset for the control.
-    fn dock_inspector(&mut self, ui: &mut Ui, code: &str) {
-        let face = button_face_label(self.template, code);
-        let parts = inspector_parts(&self.model, self.template, code);
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(face).size(10.5).strong().color(ACCENT))
-                .on_hover_text(format!(
-                    "{}  ({code})",
-                    button_full_name(self.template, code)
-                ));
-            for part in &parts {
-                ui.label(RichText::new(part).size(9.5).color(TEXT_MUTED));
-            }
-        });
     }
 
     fn dock_combo(&mut self, ui: &mut Ui, kind: ComboKind) {

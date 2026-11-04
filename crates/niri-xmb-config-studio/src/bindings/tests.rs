@@ -1067,12 +1067,26 @@ fn picking_a_dock_item_keeps_the_dock_open() {
             .map(str::to_string)
     };
 
+    // A plain click only explores: it highlights the action and binds nothing.
+    let before = binding(&harness);
     click(&mut harness, page_center(&rects, "dock:pointer.right"));
+    assert_eq!(binding(&harness), before, "a plain click must not bind");
+    assert_eq!(
+        harness.state().buttons.explored.as_deref(),
+        Some("pointer.right")
+    );
+    click(&mut harness, page_center(&rects, "dock:pointer.right"));
+    assert!(
+        harness.state().buttons.explored.is_none(),
+        "a second plain click clears the exploration"
+    );
+    // A right click sets the action on the button the dock edits.
+    right_click(&mut harness, page_center(&rects, "dock:pointer.right"));
     assert_eq!(binding(&harness).as_deref(), Some("pointer.right"));
     assert!(target(&harness), "the dock must stay on the same button");
     // The inspector and the current chip read the new model next frame.
     let rects = page_rects(&harness.ctx);
-    click(&mut harness, page_center(&rects, "dock:pointer.middle"));
+    right_click(&mut harness, page_center(&rects, "dock:pointer.middle"));
     assert_eq!(binding(&harness).as_deref(), Some("pointer.middle"));
     assert!(target(&harness));
     click(&mut harness, page_center(&rects, "dock:nothing"));
@@ -1101,7 +1115,7 @@ fn dock_and_picker_chips_stay_compact() {
     let rects = page_rects(&harness.ctx);
     let dock = rects.dock.expect("dock rect");
     assert!(
-        dock.width() <= 960.0,
+        dock.width() <= DOCK_MAX_WIDTH,
         "the dock must not span the page: {dock:?}"
     );
     for action in ["xmb.open", "niri.focus-workspace-prev"] {
@@ -1154,6 +1168,23 @@ fn dock_and_picker_chips_stay_compact() {
         );
         assert_eq!(rect.height(), 22.0, "{action} popup chip height");
     }
+}
+
+/// Drive one right click through the public egui input path.
+fn right_click(harness: &mut Harness<StudioApp>, pos: egui::Pos2) {
+    use egui::{Event, PointerButton};
+    harness.input_mut().events.push(Event::PointerMoved(pos));
+    harness.step();
+    for pressed in [true, false] {
+        harness.input_mut().events.push(Event::PointerButton {
+            pos,
+            button: PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.step();
+    }
+    harness.step();
 }
 
 /// Drive one pointer click through the public egui input path.
@@ -1845,4 +1876,77 @@ fn clicking_a_modifier_tag_shows_its_first_page() {
     click(&mut harness, tag.center());
     harness.step();
     assert_eq!(harness.state().buttons.situation, Situation::Set(XhbSet::L));
+}
+
+/// The page starts at the left edge of its card, and the keyboard keeps its
+/// shape inside the dock without a horizontal scrollbar of its own.
+#[test]
+fn page_is_left_aligned_and_the_keyboard_needs_no_scroll() {
+    // A large display and the default 1440 px window at 1.2 zoom (1200pt).
+    for size in [[1440.0, 1100.0], [1200.0, 900.0]] {
+        keyboard_fits_at(size);
+    }
+}
+
+fn keyboard_fits_at(size: [f32; 2]) {
+    let Some(mut harness) = studio_harness(size, EXAMPLE_CONFIG) else {
+        return;
+    };
+    open_bindings(&mut harness);
+    harness
+        .state_mut()
+        .buttons
+        .open_dock_code("BTN_SOUTH", Situation::Desktop);
+    harness.step();
+    harness.step();
+    let rects = page_rects(&harness.ctx);
+    let dock = rects.dock.expect("dock");
+    let row = rects
+        .callouts
+        .iter()
+        .find(|(name, _)| name == "BTN_TL")
+        .map(|(_, rect)| *rect)
+        .expect("LB row");
+    assert!(
+        (row.left() - dock.left()).abs() <= 1.0,
+        "stage starts at {} but the dock at {}",
+        row.left(),
+        dock.left()
+    );
+    let board = rects
+        .picks
+        .iter()
+        .find(|(name, _)| name == "keyboard-board")
+        .map(|(_, rect)| *rect)
+        .expect("keyboard board");
+    assert!(
+        board.right() <= dock.right() + 0.5,
+        "the keyboard leaves the dock: {board:?} vs {dock:?}"
+    );
+    assert!(
+        board.width() <= 900.0,
+        "the keyboard is stretched to {}pt",
+        board.width()
+    );
+}
+
+#[test]
+fn changed_dot_sits_on_the_function_box_and_is_explained() {
+    let Some(mut harness) = studio_harness([1440.0, 1100.0], EXAMPLE_CONFIG) else {
+        return;
+    };
+    open_bindings(&mut harness);
+    // Make LB differ from its default so its row carries the dot.
+    harness.state_mut().model["gamepad"]["navi"]["bindings"]["BTN_TL"] =
+        serde_json::json!("pointer.right");
+    harness.step();
+    harness.step();
+    let view = callout_view(
+        Template::Xbox,
+        &harness.state().model,
+        &Situation::Desktop,
+        "BTN_TL",
+    );
+    assert!(view.changed);
+    assert!(crate::widgets::changed_note().contains("differs from the default"));
 }

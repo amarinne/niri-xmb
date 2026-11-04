@@ -95,6 +95,13 @@ entry appears as **niri-xmb Config**.
   (windows are tiles of unequal width), and monitor pairs are two screens over
   a base. Move chips add an arrowhead in the filled frame. Icon parts are
   snapped to whole physical pixels, so they stay crisp at any scale. The Popup group offers only `open`. Base
+  A plain click on an action only explores: it rings the action and the
+  inspector line lists the buttons that use it. Right-click sets the action on
+  the button the dock edits, and dragging it onto a button sets it there. The
+  page and the dock are left-aligned. The keyboard has no numeric keypad, keeps
+  its key shape, and is shown without a scrollbar when the dock is wide enough
+  for it; otherwise it stacks under the mouse. A blue dot on a row, cell, or
+  tag means the binding differs from the default; its hover text says so.
   and Popup removal reads
   **Nothing** because it disables the input; a Hold reads **Use Base**, and a
   set reads **Use Hold / Base** because removal falls back. A
