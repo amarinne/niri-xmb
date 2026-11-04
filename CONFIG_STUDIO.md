@@ -51,9 +51,9 @@ entry appears as **niri-xmb Config**.
   choice writes `gamepad.navi.pointer.source` / `scroll_source` so the daemon
   never mixes the stick with stale D-pad binds. Choosing D-pad writes the four
   move binds (scroll: up/down only); choosing a stick removes them. Overwriting
-  an unrelated action or removing binds from a layer asks for Replace/Remove
+  an unrelated action or removing bindings from a modset asks for Replace/Remove
   confirmation and the whole switch stays one undo step. Conflict banners
-  explain legacy `auto` mixes, leftover layer binds, shared sticks, and
+  explain legacy `auto` mixes, remaining modset bindings, shared sticks, and
   partial D-pad maps without ever mutating the file on load. Disabling a card
   collapses it to its header (icon, title, enable switch); enabling it expands
   its source, stick, and tuning options.
@@ -61,11 +61,12 @@ entry appears as **niri-xmb Config**.
   selects **Buttons**, **Analog**, **Diagnostics**, or **Device Settings** and
   stays in the same place on every tab. A segmented switch always shows
   **Base** (`gamepad.navi.bindings`), **Popup open** (`gamepad.popup`),
-  **L**, and **R** (`gamepad.navi.xhb`). **LL**, **RR**, **L>R**, and **R<L**
-  appear when that set has at least one binding; **Show all sets** in the
-  L1 / R1 sets panel keeps all six set tabs visible. Each **Hold …** layer and
-  **+ Hold** follows them, which seeds a layer from a chosen first input (a
-  single-input hold unless that exact hold already exists).
+  each configured modset (`gamepad.navi.modset`), and **In the studio**.
+  **+ Modset** adds a unique name and an unused single-input activator.
+  Every entry can be renamed or deleted. Activator inputs accept comma-separated
+  buttons and `ABS_Z` / `ABS_RZ`. Each entry allows one to four distinct inputs;
+  the list allows eight entries. Names and activator sets must be unique.
+  Errors appear beside the input in daemon wording and block Save.
   **Popup open** shows eight fixed verb rows: Up, Down, Left, Right, Confirm,
   Next, Previous, and Close. Each row edits an XKB keyboard key and a
   comma-separated list of gamepad buttons. Confirm and Close accept `auto`
@@ -73,7 +74,7 @@ entry appears as **niri-xmb Config**.
   and Default buttons are Content focus stops. Daemon validation errors appear
   beside the input and block Save. Defaults, Changes, undo, and per-field
   revert include both inputs. This situation has no popup-action picker.
-  Other situations keep the controller drawing and dock. Above 820 px the
+  Base and In the studio keep the controller drawing and dock. Above 820 px the
   controller drawing sits between mirrored callout columns: trigger, bumper,
   D-pad cross group, L stick, and L3 on the left; trigger, bumper, face cross
   group, R stick, and R3 on the right. Share, PS/Home, and Options sit in one
@@ -94,7 +95,7 @@ entry appears as **niri-xmb Config**.
   with room for the page does not scroll, and the page does not shift when the
   selection changes. Its content scrolls only in a smaller window. The header
   row shows one painted face mark and the situation, a search field, the
-  removal choice, **Default: …**, **Use as Hold…**, **Reset <control> to
+  removal choice, **Default: …**, **Reset <control> to
   defaults**, and **Close**. Below it are the valid actions: a mouse picture
   with the buttons M1 to M5 and two arrow clusters for scrolling and for
   moving the pointer, a keyboard, and the Desktop / Niri and Popup actions.
@@ -111,34 +112,24 @@ entry appears as **niri-xmb Config**.
   for it; otherwise it stacks under the mouse. A blue dot on a row, cell, or
   tag means the binding differs from the default; its hover text says so.
   Base removal reads
-  **Nothing** because it disables the input; a Hold reads **Use Base**, and a
-  set reads **Use Hold / Base** because removal falls back. A
-  **Falls back to:** line names the resolved action beneath a Hold or set. The
-  combo editor uses the same dock. A second click on the control, **Close**, or
-  Esc closes it. An inspector inside the dock lists the Desktop, Popup, set
-  overrides, and per-Hold actions.
-- **L1 / R1 sets** edits the enable switch, the activation mode, the
-  return-to-Base switch, the double-tap window with the shared numeric editor,
-  and the learning-overlay visibility toggles. **Activation** writes
-  `gamepad.navi.xhb.activation` as **Hold**, **Toggle**, or **Mixed**, and shows
-  **Hold** while the key is absent. **Return to Base after a set action** writes
-  `gamepad.navi.xhb.return_after_action`. The help line describes the gestures
-  for the selected mode; in Toggle mode a note states that double-tap sets
-  (LL, RR) apply in Hold mode. **Show all sets** is a studio preference, not a
-  config key. The overlay
-  and **Show between holds** switches are disabled while shoulder sets are off;
-  **Show between holds** also needs the overlay. Its factual note says
-  **Desktop mode only. Hidden while the popup is open.** The daemon validates
-  150-500 ms; invalid text stays beside the field and blocks Save. Each set uses
-  the same dock and bidirectional drag-and-drop as Base. Shoulder views use a
-  four-cross grid with square slots: D-pad and face buttons per side. Click a
-  slot to open the dock, drag an action into it, or drag the slot onto an action
-  in the dock. The left and right headings identify their set; below the width
-  of both panels at the 60 pt slot unit they stack in separate rows. Extra
-  buttons remain below the grid. Base, Popup, Hold, and In the studio keep the
-  controller drawing. The passive
-  daemon overlay uses these slot positions and enlarges the held side.
-  Unassigned actions fall through to legacy Holds and Base. L1/R1 tap actions are edited only in Base.
+  **Nothing** because it disables the input. A modset reads **Use Base**.
+  **Falls back to:** names the Base action. The combo editor uses the same dock.
+  A second click on the control, **Close**, or Esc closes the dock.
+  Its inspector lists Desktop, Popup, and modset bindings.
+- **Modset settings** edits enablement, activation, clear-latch behavior,
+  the tap window, and overlay visibility under `gamepad.navi.xhb`.
+  Hold selects while held. Toggle latches an unused single-button tap.
+  Mixed latches only a clean tap within `tap_ms` (150–500 ms, default 280).
+  Composed and trigger activators are hold-only. **Clear latch after action**
+  affects only latches; physical activation continues until release.
+  A modset unbound input uses Base without trying a less-specific entry.
+  Activator button taps are edited in Base.
+  Each selected modset uses the existing D-pad and face-button cross grid.
+  Click a slot to open the dock, or drag actions between slots and the dock.
+  Extra buttons remain below the grid. Dim labels show Base fallback.
+  The daemon learning overlay shows the current modset with the same grid.
+  Composed labels join single-input entry names, or use activator names when
+  no complete set of component entries exists.
   **In the studio** edits the bindings used while the studio window is focused:
   unbound buttons use Base, and its Reset removes the table to restore the
   built-in keys.
@@ -147,15 +138,14 @@ entry appears as **niri-xmb Config**.
   the shared **Trigger counts as held at** slider writes
   `gamepad.navi.pointer.trigger_threshold`. The header chip reads **Defaults ·
   N changes** against the built-in defaults, **Show** lists each changed
-  binding, hold, or combo with **Revert**, **Reset all** restores every
-  binding, Hold, combo, and shoulder-set map in one undo step while keeping the
-  shoulder-set enable, timing, and overlay settings, and **Layout** edits
+  binding, modset list, or combo with **Revert**, **Reset all** restores every
+  binding, modset, and combo in one undo step while keeping the
+  modset enable, timing, and overlay settings, and **Layout** edits
   `gamepad.hints`: Auto follows the connected pad, or pins Xbox, PlayStation,
   or Nintendo glyphs.
-- The dock lists actions as plain-language buttons; open combo, mode toggle,
-  and hold lists use the shared input picker, so button codes never need
-  typing. The hover ring and selection highlight use the same control ids as
-  the drawing.
+- The dock lists actions as plain-language buttons. Open combo and mode toggle
+  use the shared input picker. Modset activators use a comma-separated text field.
+  The hover ring and selection highlight use the drawing control ids.
 - **Trigger Lab:** the graphs and point inspector live in the left Analog
   Response panel; the **Acceleration** group (cursor + wheel icons) holds the
   shared brake/boost axis pickers, presets, pull deadzone, shape curve, speed
@@ -178,8 +168,7 @@ entry appears as **niri-xmb Config**.
   same target; clicking a window or workspace sends the existing `focus-window`
   / `focus-workspace` command. Below 960 px the card stacks above the editor.
 - **Controller:** the current layout with live pressed-button highlights,
-  trigger bars, and each control's Desktop and Popup binding plus the hold
-  layers that hold or rebind it. Live state comes from `gamepad.live` in
+  trigger bars, and each control's Desktop and Popup binding plus the modsets that activate or rebind it. Live state comes from `gamepad.live` in
   `niri-xmb status` and the pushed gamepad frames.
 - **Keyboard:** the full Niri keybind map read from `~/.config/niri/config.kdl`
   and its includes. The full-size ANSI board (104 keys: main block,
@@ -197,12 +186,12 @@ entry appears as **niri-xmb Config**.
 - Controller hotspots select a control and highlight its callout on the
   Buttons page. Both layouts use the same display box.
 - Callouts show the selected layout's printed button and a plain-language
-  action; open combo, mode toggle, and hold lists share the picker.
+  action; open combo, mode toggle, lists share the picker.
 - Acceleration Lab's compact pedals use the same points and speed-SOCD policy;
   they are simulation, not live controller input. `speed_socd` selects `last`,
   `first`, `cancel`, `multiply`, `prio_decel`, or `prio_accel` for simultaneous
-  speed inputs. This does not alter trigger bindings or hold layers; every
-  trigger hold shares `gamepad.navi.pointer.trigger_threshold`.
+  speed inputs. This does not alter trigger bindings or modsets; every
+  trigger activator shares `gamepad.navi.pointer.trigger_threshold`.
 - Below 820 px the Buttons drawing stacks above two callout columns; below
   700 px the rail becomes a top strip, and below 900/1000 px the controller,
   trigger, and appearance grids stack.
@@ -223,8 +212,8 @@ entry appears as **niri-xmb Config**.
   `niri_xmb::config::slider_typical` or the editor's own spec; curve-point
   sliders span their whole valid envelope because a point may sit anywhere.
 - `Add bar` / `Add placement` seed an unused live output name (falling
-  back to `eDP-1`, `HDMI-A-1`, …) and `+ Hold` seeds a valid single-input
-  hold, so new items are valid on creation instead of failing at save time.
+  back to `eDP-1`, `HDMI-A-1`, …) and `+ Modset` seeds a valid single-input
+  modset, so new items are valid on creation instead of failing at save time.
 - While any field is invalid, Save and Save & Restart are disabled and
   the action bar counts the invalid fields. Choosing `(none)` in the
   `Theme file` dropdown removes the theme reference instead of writing an
@@ -234,15 +223,9 @@ entry appears as **niri-xmb Config**.
 
 - `Load` reads the TOML and gets the real model from
   `niri-xmb --config PATH config-json`.
-- Daemon startup and `config-check` retain only the hold migrations: move
-  `hold_axes` into `hold` and merge duplicate hold sets. Popup presets,
-  desktop-key passthrough, and Popup `open` migrations are removed.
-  Old `gamepad.buttons` tables are rejected; convert them to the eight verbs
-  explicitly before loading. `config-check` prints hold migration notes, and
-  `config-json` returns the migrated model. Migration remains in memory until Save.
-- The studio runs the same migration on load. The Changes popover lists each
-  note with **Revert**, which restores the pre-migration controller map, and
-  that original map is a single undo step.
+- Old Hold tables, fixed set keys, and their migrations are removed.
+  Convert these configurations explicitly before loading. `config-check` validates
+  the new schema, and `config-json` returns the same effective model.
 - Edits build a patch of changed paths only. Unknown fields and unrelated
   tables remain in the source document.
 - The selected theme file is part of the edited document. The style fields

@@ -123,85 +123,73 @@ Navi mode maps stick motion, clicks, and scroll through the Wayland virtual
 pointer. The default base bindings are left stick pointer, right stick scroll,
 South/Cross left click, East/Circle right click, West/Square middle click,
 North/Triangle open the manual popup, Select/Share send Escape, Start send
-Super, LB/RB send pointer back/forward, and the D-pad sends arrow keys. Hold
-layers are configured under `gamepad.navi.layers`: by default TL focuses
-workspaces and windows, TR moves windows/columns, and holding both analog
-triggers focuses or moves between monitors. D-pad hats and `BTN_DPAD_*` events
-both resolve these layers. Navi actions call Niri directly, so workspace/output
-changes are immediate rather than deferred.
+Super, the shoulder buttons send pointer back/forward, and the D-pad sends arrow keys.
+Modsets under `gamepad.navi.modset` replace Base bindings while their activators
+are held. D-pad hats and `BTN_DPAD_*` events resolve the same bindings.
+Navi actions call Niri directly.
 
-Shoulder sets under `gamepad.navi.xhb` add six fixed override tables: `l`,
-`r`, `ll`, `rr`, `l_r`, and `r_l`. Base remains `gamepad.navi.bindings`.
-The feature is enabled by default. Empty set tables preserve legacy bindings.
+Each modset has a unique nonempty `name`, an `activator` list, and a `bindings`
+table. Configure up to eight modsets with one to four distinct inputs each.
+Inputs accept evdev button names, 16-bit button codes, and trigger axes
+`ABS_Z` or `ABS_RZ`. Other axes are invalid. No two entries can have the same
+activator set, regardless of order or button aliases. Trigger inputs count as
+held at `gamepad.navi.pointer.trigger_threshold`.
 
-L1 (`BTN_TL`) and R1 (`BTN_TR`) are digital set modifiers. A press activates
-L or R immediately. An unused release followed by the same button's second
-press within `double_tap_ms` activates LL or RR for that hold. The default is
-280 ms; valid values are 150 through 500 ms. The window starts at release,
-so it adds no latency to the first hold. Another button press cancels the tap
-candidate. A double hold does not arm a third tap as another double hold.
+All inputs in an activator must be held. Press order does not matter. The
+largest matching activator wins; list order breaks equal-size ties. A button
+unbound in the winning modset uses Base directly. It never tries another
+modset. Releasing an activator input selects the largest remaining match,
+or Base when none matches. The old separate Hold tables and their migrations
+are removed. Old configurations require an explicit conversion before loading.
 
-`xhb.activation` selects the control type. `hold` is the default and matches
-the behaviour above. `toggle` latches L or R on a clean L1/R1 tap released
-without another button press; tapping the latched side again unlatches, and
-tapping the other side switches. It has no LL, RR, or ordered pair sets, and a
-physically held side stays active regardless of the latch. `mixed` keeps the
-single and ordered hold behaviour but has no LL/RR double sets; a clean press
-released within `double_tap_ms` latches, with the same tap-to-clear and
-other-side switching as toggle.
+Defaults provide Mod set 1 on `BTN_TL`, Mod set 2 on `BTN_TR`, a composed
+entry on both buttons, and a monitor entry on both trigger axes. The first
+entry focuses workspaces and windows. The second and composed entries move
+windows and columns. The trigger entry focuses and moves between monitors.
+These bindings include the old default Hold actions. The default buttons are
+the left and right shoulders; every activator is editable.
 
-Holding L1 then pressing R1 selects L>R (`l_r`). Holding R1 then pressing L1
-selects R<L (`r_l`). Event arrival order selects the first modifier when
-both presses arrive in one batch. Releasing either modifier immediately
-selects the remaining modifier's single or double set. Releasing both selects
-Base. By default, actions do not clear or latch a set.
+Settings stay under `gamepad.navi.xhb`. `enabled` defaults to true.
+`activation = "hold"` selects while held. `toggle` latches an unused single-button
+tap and clears it on the next tap of that button. Another single-button tap
+switches the latch. `mixed` latches only a clean tap within `tap_ms`.
+The default tap window is 280 ms; the valid range is 150 through 500 ms.
+Composed activators and activators containing axes are hold-only in every mode.
+A physical match takes precedence over a latch. Mode switches, recovery,
+and disconnects clear the state.
 
-`xhb.return_after_action` defaults to false. When true, a button action taken
-from the active set's own table returns to Base: an LL/RR hold falls back to
-L/R for the rest of that hold, and a toggle or mixed latch clears. A Hold or
-Base fall-through does not return. Mode switches and disconnects clear all tap,
-order, and latch state.
+`return_after_action` defaults to false. When true, an action from the active
+modset's own table clears only a latch. A physically held activator remains
+active. A Base fallback does not clear a latch.
 
-An explicit active-set binding wins. An unassigned button uses the existing
-most-specific legacy Hold, then Base. This compatibility fall-through is a
-deliberate extension of direct-to-Base fallback: it preserves every custom
-button or trigger Hold and gives L/R their default workspace/window actions
-without copying tables. No set migration rewrites or deletes legacy bindings.
-The Buttons page keeps the existing Hold editors alongside the seven set views.
-The shoulder views use four square crosses: D-pad and face buttons for L1,
-then the same pair for R1. Each slot accepts action drops from the existing
-dock. Clicking a slot selects its set and opens the dock. Extra buttons stay
-available below the grid. Base, Popup, and legacy Hold editors keep their
-controller views.
+An activator button keeps its Base action on an unused release. Another button
+pressed during activation suppresses that tap, including an unbound button.
+Activator buttons cannot have modset-table actions; edit their taps in Base.
+Ordinary keyboard bindings send key down on press and key up on release.
+The compositor repeats held keys; the daemon does not repeat them. Activator
+and combo members defer their unused Base action until release and emit a tap.
+Keys, pointer buttons, and digital motion keep their press-time action across
+modset changes. Deferred combo members can use a modset action on unused release.
 
-A passive learning overlay uses the same slot positions on the focused output.
-It shows the effective bindings, including legacy Hold and Base fall-through.
-The held side is enlarged by 18 percent and marked active. LL and RR use the
-same side as their single holds. Ordered holds emphasize the second shoulder
-and display the ordered set name. The other side previews its single set.
+The studio lists all modsets with Add, Delete, name, activator, and binding
+editors. New entries start valid. Daemon validation appears beside each input
+and blocks Save. The selected modset uses the existing D-pad and face-button
+cross grid. Extra buttons remain below it. Dim labels show Base fallback.
+Base and In the studio retain the controller drawing. Popup open edits verbs.
 
-`xhb.overlay` defaults to true. `xhb.overlay_always` defaults to false, so the
-guide appears during shoulder holds. Enabling the second setting keeps both
-sides visible between holds in Desktop mode. Turning off the first setting
-hides the guide after learning. No timer disables it automatically. The guide
-never accepts pointer or keyboard input. Game mode, an open popup, and the
-last controller disconnect hide it. Per-device status exposes `active_set`
-for diagnostics. With multiple controllers, an active set wins; device path
-order breaks ties.
+The passive learning overlay uses the same cross grid and shows the current
+modset's effective bindings. Composed labels join the names of single-input
+component entries. If any component has no such entry, the label uses the
+activator input names. No composed entry has a special config key.
+`overlay` defaults to true and `overlay_always` defaults to false. The latter
+shows Base between activations in Desktop mode. The guide never accepts input.
+Game mode, an open popup, and the last controller disconnect hide it.
+Per-device status exposes `active_set`. An active modset wins across devices;
+device path order breaks ties.
 
-A modifier always keeps its Base tap when unused. Any other button pressed
-during its hold suppresses that tap, including a button using fall-through.
-Holding both modifiers suppresses both taps. The first unused tap is sent
-immediately on release even when a later press becomes a double hold. Modifier
-buttons cannot have set-table actions; edit their tap in Base. Keys, pointer
-buttons, and digital motion keep their press-time action until release across
-set changes. Deferred combo members can use a set action on an unused release.
-
-Analog triggers remain speed pedals in every set. The monitor Hold and all
-custom trigger Holds remain active, and `trigger_threshold` retains its existing
-meaning. Popup actions, the open combo, and the Game/Desktop toggle keep their
-existing precedence. `xhb.enabled = false` disables set selection without
-removing the stored tables or changing legacy Holds.
+Trigger speed pedals remain active independently of modset selection. Popup
+verbs, the open combo, and the Game/Desktop toggle retain their precedence.
+`enabled = false` disables all modset selection and preserves the stored list.
 
 The popup has eight verbs under `gamepad.popup`: `up`, `down`, `left`,
 `right`, `confirm`, `next`, `previous`, and `close`. Each row has a keyboard
@@ -225,12 +213,12 @@ Popup input works in game and navi modes. Opening the popup grabs the pad;
 closing it restores the mode's grab policy. The requested and effective mode
 stay unchanged. Mode toggle and the ten-second rescue hold remain active.
 The popup owns buttons even while the studio is focused. Studio bindings have
-priority over sets, Holds, and Base only outside the popup.
+priority over modsets and Base only outside the popup.
 
 Start and Guide have no default popup verb. `xmb.open` belongs to the desktop;
 `gamepad.open_combo` opens from navi mode and is empty by default.
 
-The studio's **Reset all** action replaces the popup verb, Navi, layer, and
+The studio's **Reset all** action replaces the popup verb, Navi, modset, and
 press-together maps with these defaults in one undoable edit.
 
 The studio's **Buttons** page is specified in
@@ -275,15 +263,15 @@ and Niri actions are suppressed. New desktop key presses from the pad are droppe
 held when the popup opens are released first, so nothing sticks in the focused
 app. When the XMB closes, the current mode resumes its normal input path.
 `gamepad.open_combo` is active only in navi mode. Presses trigger one action;
-releases and repeats are ignored, except that a hold or combo member runs its
-own desktop action on release when its hold or combo was not used. A quick tap
+releases and repeats are ignored, except that an activator or combo member runs its
+own desktop action on release when its modset or combo was not used. A quick tap
 of LB/RB/Select/Start therefore still sends Back/Forward/Escape/Super on
-release, while LB + D-pad sends only the layer action. Gamepad input is
+release, while LB + D-pad sends only the modset action. Gamepad input is
 enabled by default. Desktop startup stays in game mode without a grab while the popup is hidden.
 Explicit `enabled = false`, startup mode, and grab settings are preserved.
 
 The focused `niri-xmb-config-studio` window forces navi mode. Its
-`gamepad.navi.studio.bindings` table overrides shoulder sets, Holds, and Base.
+`gamepad.navi.studio.bindings` table overrides modsets and Base.
 Unbound buttons inherit their desktop roles. A missing studio table uses the
 built-in navigation keys; an empty bindings table inherits all of Base. The
 manual popup has priority while it owns keyboard focus. Focus, mode, popup,
