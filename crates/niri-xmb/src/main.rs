@@ -260,7 +260,10 @@ fn run_daemon(config_path: PathBuf) -> Result<()> {
     let _control_server =
         ipc::serve_with_subscriptions(control_tx, wake.handle(), Arc::clone(&subscriptions))?;
 
-    let mut state = DaemonState::new(wait_for_snapshot(&snapshot_rx).unwrap_or_default());
+    let mut state = DaemonState::with_subscriptions(
+        wait_for_snapshot(&snapshot_rx).unwrap_or_default(),
+        Arc::clone(&subscriptions),
+    );
     if let Some(service) = &gamepad {
         state.sync_gamepad_context(service, &surfaces);
     }
@@ -379,6 +382,7 @@ fn run_daemon(config_path: PathBuf) -> Result<()> {
 /// the same order at every call site. Surfaces, the renderer, the config and
 /// the Niri command sender stay separate: they are collaborators, not state.
 struct DaemonState {
+    subscriptions: Arc<subscribe::SubscriptionHub>,
     snapshot: Snapshot,
     niri_health: NiriHealth,
     drop_transactions: DropTransactionState,
@@ -407,8 +411,17 @@ struct DaemonState {
 }
 
 impl DaemonState {
+    #[cfg(test)]
     fn new(snapshot: Snapshot) -> Self {
+        Self::with_subscriptions(snapshot, Arc::new(subscribe::SubscriptionHub::new()))
+    }
+
+    fn with_subscriptions(
+        snapshot: Snapshot,
+        subscriptions: Arc<subscribe::SubscriptionHub>,
+    ) -> Self {
         Self {
+            subscriptions,
             snapshot,
             niri_health: NiriHealth::default(),
             drop_transactions: DropTransactionState::default(),

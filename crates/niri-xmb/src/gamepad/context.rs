@@ -6,6 +6,12 @@ use evdev::{EventType, InputEvent, KeyCode};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum VerbTarget {
+    Popup,
+    Studio(u64),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct PadContext {
     pub generation: u64,
@@ -33,10 +39,20 @@ impl PadContext {
     }
 
     pub fn mode(&self) -> GamepadMode {
-        if self.studio() || self.default_controls {
+        if self.default_controls {
             GamepadMode::Navi
         } else {
             self.requested
+        }
+    }
+
+    pub fn verb_target(&self) -> Option<VerbTarget> {
+        if self.popup {
+            Some(VerbTarget::Popup)
+        } else if self.mode() == GamepadMode::Game && self.studio() {
+            self.focus.as_ref().map(|(id, _)| VerbTarget::Studio(*id))
+        } else {
+            None
         }
     }
 
@@ -55,8 +71,7 @@ impl PadContext {
     pub fn means_same_as(&self, next: &PadContext) -> bool {
         self.requested == next.requested
             && self.default_controls == next.default_controls
-            && self.popup == next.popup
-            && self.studio() == next.studio()
+            && self.verb_target() == next.verb_target()
     }
 
     pub fn defaults(&mut self, enabled: bool) {

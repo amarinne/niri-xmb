@@ -19,48 +19,26 @@ fn context_reset_releases_pointer_and_keyboard() {
 }
 
 #[test]
-fn studio_buttons_override_sets_without_latching_and_inherit_other_buttons() {
-    let mut tracker = navi_tracker();
-    tracker.set_studio(true);
-    assert_eq!(
-        tracker.update(&key(KeyCode::BTN_TL, 1)),
-        vec![GamepadEvent::Keyboard {
-            code: KeyCode::KEY_PAGEUP.0,
-            pressed: true
-        }]
-    );
-    assert!(tracker.learning_state().active.is_none());
-    assert_eq!(
-        tracker.update(&key(KeyCode::BTN_SOUTH, 1)),
-        vec![GamepadEvent::Keyboard {
-            code: KeyCode::KEY_ENTER.0,
-            pressed: true
-        }]
-    );
-    assert_eq!(
-        tracker.update(&key(KeyCode::BTN_SELECT, 1)),
-        vec![GamepadEvent::Keyboard {
-            code: KeyCode::KEY_ESC.0,
-            pressed: true
-        }]
-    );
-}
-
-#[test]
-fn focus_restores_requested_game_and_default_controls_force_navi() {
-    use super::context::PadContext;
+fn studio_never_forces_mode_and_only_game_mode_has_a_verb_target() {
+    use super::context::{PadContext, VerbTarget};
     use crate::config::GamepadMode::*;
     let mut context = PadContext::new(Game);
     context.focus(Some((1, "niri-xmb-config-studio".into())), false);
-    assert_eq!(context.mode(), Navi);
-    context.toggle();
-    context.toggle();
-    context.focus(Some((2, "game".into())), false);
     assert_eq!(context.mode(), Game);
+    assert_eq!(context.verb_target(), Some(VerbTarget::Studio(1)));
+    context.toggle();
+    assert_eq!(context.mode(), Navi);
+    assert_eq!(context.verb_target(), None);
+    context.toggle();
     context.defaults(true);
     assert_eq!(context.mode(), Navi);
+    assert_eq!(context.verb_target(), None);
     context.defaults(false);
     assert_eq!(context.mode(), Game);
+    context.focus(context.focus.clone(), true);
+    assert_eq!(context.verb_target(), Some(VerbTarget::Popup));
+    context.focus(Some((2, "game".into())), false);
+    assert_eq!(context.verb_target(), None);
 }
 
 #[test]
@@ -132,9 +110,9 @@ fn mapper(
 }
 
 #[test]
-fn studio_plain_button_does_not_complete_desktop_open_combo() {
+fn navi_studio_keeps_desktop_open_combo_precedence() {
     use super::context::PadContext;
-    use crate::config::{GamepadConfig, GamepadMode};
+    use crate::config::{GamepadConfig, GamepadMode, NaviAction};
     use std::time::Duration;
     let config = GamepadConfig {
         open_combo: vec!["BTN_SELECT".into(), "BTN_START".into()],
@@ -143,14 +121,27 @@ fn studio_plain_button_does_not_complete_desktop_open_combo() {
     let mut context = PadContext::new(GamepadMode::Navi);
     context.focus(Some((1, "niri-xmb-config-studio".into())), false);
     let mut mapper = mapper(&config, context);
-    mapper.feed(&key(KeyCode::BTN_SELECT, 1), Duration::ZERO);
-    let (_, events) = mapper.feed(&key(KeyCode::BTN_START, 1), Duration::ZERO);
+    assert!(
+        mapper
+            .feed(&key(KeyCode::BTN_SELECT, 1), Duration::ZERO)
+            .1
+            .is_empty()
+    );
     assert_eq!(
-        events,
-        vec![GamepadEvent::Keyboard {
-            code: KeyCode::KEY_F10.0,
-            pressed: true
-        }]
+        mapper.feed(&key(KeyCode::BTN_START, 1), Duration::ZERO).1,
+        vec![GamepadEvent::Navi(NaviAction::XmbOpen)]
+    );
+    assert!(
+        mapper
+            .feed(&key(KeyCode::BTN_SELECT, 0), Duration::ZERO)
+            .1
+            .is_empty()
+    );
+    assert!(
+        mapper
+            .feed(&key(KeyCode::BTN_START, 0), Duration::ZERO)
+            .1
+            .is_empty()
     );
 }
 
@@ -165,6 +156,7 @@ fn mapper_focus_popup_bypass_and_disconnect_cancel_deferred_input() {
     mapper.feed(&key(KeyCode::BTN_SOUTH, 1), Duration::ZERO);
     mapper.feed(&key(KeyCode::BTN_TL, 1), Duration::ZERO);
     context.focus(Some((1, "niri-xmb-config-studio".into())), false);
+    context.toggle();
     assert!(
         mapper
             .sync(context.clone())
@@ -188,19 +180,13 @@ fn mapper_focus_popup_bypass_and_disconnect_cancel_deferred_input() {
     mapper.feed(&key(KeyCode::BTN_SOUTH, 0), Duration::ZERO);
     assert_eq!(
         mapper.feed(&key(KeyCode::BTN_SOUTH, 1), Duration::ZERO).1,
-        vec![GamepadEvent::Keyboard {
-            code: KeyCode::KEY_ENTER.0,
-            pressed: true
+        vec![GamepadEvent::Studio {
+            verb: crate::config::PopupVerb::Confirm,
+            window: 1
         }]
     );
     context.focus(context.focus.clone(), true);
-    assert_eq!(
-        mapper.sync(context.clone()),
-        vec![GamepadEvent::Keyboard {
-            code: KeyCode::KEY_ENTER.0,
-            pressed: false
-        }]
-    );
+    assert!(mapper.sync(context.clone()).is_empty());
     mapper.feed(&key(KeyCode::BTN_SOUTH, 0), Duration::ZERO);
     assert_eq!(
         mapper.feed(&key(KeyCode::BTN_SOUTH, 1), Duration::ZERO).1,
@@ -248,9 +234,9 @@ fn bypass_uses_default_bindings_and_tuning_then_restores_custom_controls() {
     let mut mapper = mapper(&config, context.clone());
     assert_eq!(
         mapper.feed(&key(KeyCode::BTN_SOUTH, 1), Duration::ZERO).1,
-        vec![GamepadEvent::Keyboard {
-            code: KeyCode::KEY_F7.0,
-            pressed: true
+        vec![GamepadEvent::Studio {
+            verb: crate::config::PopupVerb::Confirm,
+            window: 1
         }]
     );
     context.defaults(true);
@@ -258,8 +244,8 @@ fn bypass_uses_default_bindings_and_tuning_then_restores_custom_controls() {
     mapper.feed(&key(KeyCode::BTN_SOUTH, 0), Duration::ZERO);
     assert_eq!(
         mapper.feed(&key(KeyCode::BTN_SOUTH, 1), Duration::ZERO).1,
-        vec![GamepadEvent::Keyboard {
-            code: KeyCode::KEY_ENTER.0,
+        vec![GamepadEvent::PointerButton {
+            button: KeyCode::BTN_LEFT.0,
             pressed: true
         }]
     );
@@ -268,9 +254,9 @@ fn bypass_uses_default_bindings_and_tuning_then_restores_custom_controls() {
     mapper.feed(&key(KeyCode::BTN_SOUTH, 0), Duration::ZERO);
     assert_eq!(
         mapper.feed(&key(KeyCode::BTN_SOUTH, 1), Duration::ZERO).1,
-        vec![GamepadEvent::Keyboard {
-            code: KeyCode::KEY_F7.0,
-            pressed: true
+        vec![GamepadEvent::Studio {
+            verb: crate::config::PopupVerb::Confirm,
+            window: 1
         }]
     );
 }
@@ -295,45 +281,39 @@ fn failed_grab_retries_every_250ms_for_five_seconds() {
 }
 
 #[test]
-fn empty_studio_table_inherits_base_and_trigger_hold_still_works() {
-    use crate::config::GamepadConfig;
+fn navi_studio_ignores_studio_table_and_keeps_trigger_modsets() {
+    use super::context::PadContext;
+    use crate::config::{GamepadConfig, GamepadMode, NaviAction, NaviNiriAction};
     use evdev::AbsoluteAxisCode;
-    let mut config = GamepadConfig::default();
-    config.navi.studio.bindings.clear();
-    let mut tracker = navi_tracker_from(config);
-    tracker.set_studio(true);
+    use std::time::Duration;
+    let config = GamepadConfig::default();
+    let mut context = PadContext::new(GamepadMode::Navi);
+    context.focus(Some((1, "niri-xmb-config-studio".into())), false);
+    let mut mapper = mapper(&config, context);
     assert_eq!(
-        tracker.update(&key(KeyCode::BTN_SOUTH, 1)),
+        mapper.feed(&key(KeyCode::BTN_SOUTH, 1), Duration::ZERO).1,
         vec![GamepadEvent::PointerButton {
             button: KeyCode::BTN_LEFT.0,
             pressed: true
         }]
     );
-    let mut tracker = navi_tracker();
-    tracker.set_studio(true);
-    tracker.update(&abs(AbsoluteAxisCode::ABS_Z, 255));
-    tracker.update(&abs(AbsoluteAxisCode::ABS_RZ, 255));
-    // Studio D-pad wins even over the both-trigger monitor modset.
     assert_eq!(
-        tracker.update(&key(KeyCode::BTN_DPAD_LEFT, 1)),
+        mapper.feed(&key(KeyCode::BTN_DPAD_UP, 1), Duration::ZERO).1,
         vec![GamepadEvent::Keyboard {
-            code: KeyCode::KEY_LEFT.0,
+            code: KeyCode::KEY_UP.0,
             pressed: true
         }]
     );
-    // Removing a studio role lets that button inherit the both-trigger modset.
-    let mut config = GamepadConfig::default();
-    config.navi.studio.bindings.remove("BTN_DPAD_LEFT");
-    let mut tracker = navi_tracker_from(config);
-    tracker.set_studio(true);
-    tracker.update(&abs(AbsoluteAxisCode::ABS_Z, 255));
-    tracker.update(&abs(AbsoluteAxisCode::ABS_RZ, 255));
-    assert!(matches!(
-        tracker.update(&key(KeyCode::BTN_DPAD_LEFT, 1)).as_slice(),
-        [GamepadEvent::Navi(crate::config::NaviAction::Niri(
-            crate::config::NaviNiriAction::FocusMonitorPrev
+    mapper.feed(&abs(AbsoluteAxisCode::ABS_Z, 255), Duration::ZERO);
+    mapper.feed(&abs(AbsoluteAxisCode::ABS_RZ, 255), Duration::ZERO);
+    assert_eq!(
+        mapper
+            .feed(&key(KeyCode::BTN_DPAD_LEFT, 1), Duration::ZERO)
+            .1,
+        vec![GamepadEvent::Navi(NaviAction::Niri(
+            NaviNiriAction::FocusMonitorPrev
         ))]
-    ));
+    );
 }
 
 #[test]
@@ -380,7 +360,10 @@ fn compatibility_matrix_modes_grab_policy_hotplug_and_return_to_game() {
             );
             context.focus(Some((1, "niri-xmb-config-studio".into())), false);
             // Startup/hotplug evaluates existing focus without requiring a new focus event.
-            assert_eq!(mapper(&config, context.clone()).wants_grab(), grab);
+            assert_eq!(
+                mapper(&config, context.clone()).wants_grab(),
+                requested == GamepadMode::Game || grab
+            );
             context.focus(Some((2, "steam_app_123".into())), false);
             assert_eq!(context.mode(), requested);
             assert_eq!(
@@ -466,16 +449,35 @@ fn focus_moving_between_ordinary_windows_keeps_a_held_stick_moving() {
             .any(|event| matches!(event, GamepadEvent::PointerMotion { dx, .. } if *dx > 0.0)),
         "the stick keeps moving the pointer after a focus change: {events:?}"
     );
-    // Entering the studio is a real context switch and still blocks it.
+    // Entering the studio in Navi is also an ordinary focus change.
     context.focus(Some((2, "niri-xmb-config-studio".into())), false);
     mapper.sync(context);
     mapper.feed(&abs(AbsoluteAxisCode::ABS_X, 32767), Duration::ZERO);
     std::thread::sleep(Duration::from_millis(30));
     assert!(
-        !mapper
+        mapper
             .tick()
             .iter()
             .any(|event| matches!(event, GamepadEvent::PointerMotion { .. })),
-        "a held stick waits for neutral after a real context switch"
+        "a held stick keeps moving on studio focus in Navi"
     );
+}
+
+#[test]
+fn context_meaning_depends_on_verb_recipient_not_navi_studio_focus() {
+    use super::context::PadContext;
+    use crate::config::GamepadMode;
+    for mode in [GamepadMode::Navi, GamepadMode::Game] {
+        let ordinary = PadContext::new(mode);
+        let mut studio = ordinary.clone();
+        studio.focus(Some((1, "niri-xmb-config-studio".into())), false);
+        assert_eq!(ordinary.means_same_as(&studio), mode == GamepadMode::Navi);
+        assert_eq!(studio.means_same_as(&ordinary), mode == GamepadMode::Navi);
+        let mut second = studio.clone();
+        second.focus(Some((2, "niri-xmb-config-studio".into())), false);
+        assert_eq!(studio.means_same_as(&second), mode == GamepadMode::Navi);
+        studio.focus(studio.focus.clone(), true);
+        second.focus(second.focus.clone(), true);
+        assert!(studio.means_same_as(&second)); // Popup owns both contexts.
+    }
 }

@@ -1,4 +1,5 @@
-use crate::ipc;
+use crate::{config::PopupVerb, ipc};
+use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
@@ -14,12 +15,13 @@ pub const SNAPSHOT_SCHEMA: u32 = 1;
 
 const MAX_FRAME_BYTES: usize = 256 * 1024;
 const MAX_SUBSCRIBERS: usize = 8;
+const INPUT_QUEUE_CAPACITY: usize = 32;
 const WRITE_TIMEOUT: Duration = Duration::from_millis(500);
 /// Backoff sequence start for the generic client.
 const RECONNECT_MIN: Duration = Duration::from_millis(100);
 const RECONNECT_MAX: Duration = Duration::from_secs(2);
 
-/// One shared newest frame plus the live subscriber count.
+/// Coalesced state frames and a bounded input FIFO for each live subscriber.
 #[derive(Default)]
 struct HubState {
     latest: Option<Arc<Published>>,
@@ -33,7 +35,9 @@ struct HubState {
     /// Increments on every gamepad publish; independent of `sequence` so a
     /// snapshot publish never hides a pending gamepad frame (or vice versa).
     gamepad_sequence: u64,
-    active: usize,
+    input_sequence: u64,
+    next_subscriber: u64,
+    inputs: HashMap<u64, VecDeque<Arc<Published>>>,
 }
 
 enum Published {
@@ -43,12 +47,13 @@ enum Published {
     Oversize,
 }
 
-/// Fanout point for versioned snapshot frames.
+/// Fanout point for versioned state frames and ordered input events.
 ///
 /// The daemon serializes one frame per generation; every writer sends that
 /// shared frame. A slow subscriber skips older generations because each frame
 /// is complete on its own. Subscribers free their slots when a write fails,
 /// which is the only signal a half-closed local socket reliably provides.
+/// Input verbs never coalesce: each subscriber keeps its own last 32 events.
 pub struct SubscriptionHub {
     instance: String,
     state: Mutex<HubState>,
@@ -117,6 +122,39 @@ impl SubscriptionHub {
         self.signal.notify_all();
     }
 
+    /// Queue one verb per subscriber. Overflow drops the oldest unsent verb.
+    /// New subscribers receive only input published after they attached.
+    pub fn publish_input(&self, verb: PopupVerb, window: u64) {
+        let mut state = self.state.lock().unwrap();
+        state.input_sequence += 1;
+        let seq = state.input_sequence;
+        let frame = Arc::new(Published::Snapshot {
+            line: Arc::new(format!(
+                "{{\"type\":\"verb\",\"verb\":\"{}\",\"seq\":{seq},\"window\":{window}}}\n",
+                verb.name()
+            )),
+        });
+        for queue in state.inputs.values_mut() {
+            if queue.len() == INPUT_QUEUE_CAPACITY {
+                queue.pop_front();
+            }
+            queue.push_back(Arc::clone(&frame));
+        }
+        drop(state);
+        self.signal.notify_all();
+    }
+
+    fn register(&self) -> Option<u64> {
+        let mut state = self.state.lock().unwrap();
+        if state.inputs.len() >= MAX_SUBSCRIBERS {
+            return None;
+        }
+        state.next_subscriber += 1;
+        let subscriber = state.next_subscriber;
+        state.inputs.insert(subscriber, VecDeque::new());
+        Some(subscriber)
+    }
+
     /// Take ownership of an accepted control connection and stream frames.
     ///
     /// The connection must already have sent `subscribe <version>`. Every
@@ -146,21 +184,16 @@ impl SubscriptionHub {
             Ok(writer) => writer,
             Err(_) => return,
         };
-        {
-            let mut state = self.state.lock().unwrap();
-            if state.active >= MAX_SUBSCRIBERS {
-                drop(state);
-                write_error(
-                    &stream,
-                    "subscriber_limit",
-                    "no free subscriber slot",
-                    true,
-                    &self.instance,
-                );
-                return;
-            }
-            state.active += 1;
-        }
+        let Some(subscriber) = self.register() else {
+            write_error(
+                &stream,
+                "subscriber_limit",
+                "no free subscriber slot",
+                true,
+                &self.instance,
+            );
+            return;
+        };
         // One release per connection, whichever side notices the client left
         // first: the reader seeing EOF, or a failed write.
         let closed = Arc::new(AtomicBool::new(false));
@@ -201,7 +234,7 @@ impl SubscriptionHub {
                         }
                     }
                     if !closed.swap(true, Ordering::SeqCst) {
-                        hub.release();
+                        hub.release(subscriber);
                     }
                     // Wake the writer so it sees `closed` and exits; it is
                     // parked waiting for a frame that may never be published.
@@ -215,37 +248,46 @@ impl SubscriptionHub {
         thread::Builder::new()
             .name("niri-xmb-subscribe".into())
             .spawn(move || {
-                hub.run_writer(writer, closed);
+                hub.run_writer(writer, closed, subscriber);
             })
             .expect("failed to spawn subscription writer");
     }
 
-    fn run_writer(&self, mut writer: UnixStream, closed: Arc<AtomicBool>) {
+    fn run_writer(&self, mut writer: UnixStream, closed: Arc<AtomicBool>, subscriber: u64) {
         let _ = writer.set_write_timeout(Some(WRITE_TIMEOUT));
         let mut last_sent: u64 = 0;
         let mut last_gamepad_sent: u64 = 0;
         loop {
             // Collect every pending frame kind; snapshot and gamepad have
             // independent sequences, so neither can starve the other.
-            let pending: Vec<(bool, u64, Arc<Published>)> = {
+            let pending: Vec<Arc<Published>> = {
                 let mut guard = self.state.lock().unwrap();
                 loop {
                     // The client hanging up wakes this too, so a writer
                     // whose connection is gone exits instead of parking
                     // here for a publish that may never come.
-                    if closed.load(Ordering::SeqCst) {
+                    if closed.load(Ordering::SeqCst) || !guard.inputs.contains_key(&subscriber) {
                         return;
                     }
                     let mut pending = Vec::new();
                     if guard.sequence > last_sent
                         && let Some(latest) = guard.latest.as_ref()
                     {
-                        pending.push((false, guard.sequence, Arc::clone(latest)));
+                        pending.push(Arc::clone(latest));
+                        last_sent = guard.sequence;
                     }
                     if guard.gamepad_sequence > last_gamepad_sent
                         && let Some(latest) = guard.latest_gamepad.as_ref()
                     {
-                        pending.push((true, guard.gamepad_sequence, Arc::clone(latest)));
+                        pending.push(Arc::clone(latest));
+                        last_gamepad_sent = guard.gamepad_sequence;
+                    }
+                    if let Some(input) = guard
+                        .inputs
+                        .get_mut(&subscriber)
+                        .and_then(VecDeque::pop_front)
+                    {
+                        pending.push(input);
                     }
                     if !pending.is_empty() {
                         break pending;
@@ -256,19 +298,14 @@ impl SubscriptionHub {
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
                 }
             };
-            for (is_gamepad, sequence, next) in pending {
+            for next in pending {
                 match next.as_ref() {
                     Published::Snapshot { line } => {
                         if writer.write_all(line.as_bytes()).is_err() {
                             if !closed.swap(true, Ordering::SeqCst) {
-                                self.release();
+                                self.release(subscriber);
                             }
                             return;
-                        }
-                        if is_gamepad {
-                            last_gamepad_sent = sequence;
-                        } else {
-                            last_sent = sequence;
                         }
                     }
                     Published::Oversize => {
@@ -280,7 +317,7 @@ impl SubscriptionHub {
                             &self.instance,
                         );
                         if !closed.swap(true, Ordering::SeqCst) {
-                            self.release();
+                            self.release(subscriber);
                         }
                         return;
                     }
@@ -289,13 +326,12 @@ impl SubscriptionHub {
         }
     }
 
-    fn release(&self) {
-        let mut state = self.state.lock().unwrap();
-        state.active = state.active.saturating_sub(1);
+    fn release(&self, subscriber: u64) {
+        self.state.lock().unwrap().inputs.remove(&subscriber);
     }
 
     pub fn subscriber_count(&self) -> usize {
-        self.state.lock().unwrap().active
+        self.state.lock().unwrap().inputs.len()
     }
 }
 
@@ -696,6 +732,91 @@ mod tests {
             second.contains("\"content_revision\":2"),
             "expected the newer revision, got: {second}"
         );
+    }
+
+    // Delay writer startup until the burst is queued. This makes overflow
+    // deterministic without depending on socket buffer sizes or thread timing.
+    fn start_input_reader(hub: &Arc<SubscriptionHub>, subscriber: u64) -> BufReader<UnixStream> {
+        let (client, server) = UnixStream::pair().unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let hub = Arc::clone(hub);
+        thread::spawn(move || hub.run_writer(server, Arc::new(AtomicBool::new(false)), subscriber));
+        BufReader::new(client)
+    }
+
+    fn read_json(reader: &mut BufReader<UnixStream>) -> serde_json::Value {
+        let mut line = String::new();
+        assert!(reader.read_line(&mut line).unwrap() > 0);
+        serde_json::from_str(&line).unwrap()
+    }
+
+    #[test]
+    fn input_fifo_keeps_order_repeated_verbs_and_independent_subscribers() {
+        use crate::config::PopupVerb;
+        let hub = hub();
+        let first = hub.register().unwrap();
+        hub.publish_input(PopupVerb::Confirm, 42);
+        let second = hub.register().unwrap();
+        hub.publish_input(PopupVerb::Confirm, 42);
+        hub.publish_input(PopupVerb::Close, 43);
+        hub.publish(7, "{}");
+        hub.publish_gamepad("{}");
+        for (subscriber, expected) in [(first, vec![1, 2, 3]), (second, vec![2, 3])] {
+            let mut reader = start_input_reader(&hub, subscriber);
+            let mut inputs = Vec::new();
+            let mut kinds = Vec::new();
+            for _ in 0..expected.len() + 2 {
+                let frame = read_json(&mut reader);
+                if frame["type"] == "verb" {
+                    inputs.push(frame);
+                } else {
+                    kinds.push(frame["type"].clone());
+                }
+            }
+            assert!(kinds.contains(&serde_json::json!("snapshot")));
+            assert!(kinds.contains(&serde_json::json!("gamepad")));
+            assert_eq!(
+                inputs
+                    .iter()
+                    .map(|frame| frame["seq"].as_u64().unwrap())
+                    .collect::<Vec<_>>(),
+                expected
+            );
+            for frame in inputs {
+                let seq = frame["seq"].as_u64().unwrap();
+                assert_eq!(
+                    frame,
+                    serde_json::json!({"type": "verb", "verb": if seq == 3 { "close" } else { "confirm" }, "seq": seq, "window": if seq == 3 { 43 } else { 42 }})
+                );
+            }
+            hub.release(subscriber);
+            hub.signal.notify_all();
+        }
+    }
+
+    #[test]
+    fn input_fifo_drops_only_the_oldest_at_33_per_subscriber() {
+        use crate::config::PopupVerb;
+        let hub = hub();
+        let first = hub.register().unwrap();
+        for _ in 0..32 {
+            hub.publish_input(PopupVerb::Confirm, 42);
+        }
+        let second = hub.register().unwrap();
+        hub.publish_input(PopupVerb::Close, 42);
+        let mut reader = start_input_reader(&hub, first);
+        for seq in 2..=33 {
+            let frame = read_json(&mut reader);
+            assert_eq!(frame["seq"], seq);
+            assert_eq!(frame["verb"], if seq == 33 { "close" } else { "confirm" });
+        }
+        let mut other = start_input_reader(&hub, second);
+        assert_eq!(read_json(&mut other)["seq"], 33);
+        hub.release(first);
+        hub.release(second);
+        hub.signal.notify_all();
     }
 
     /// Threads in this process, read from /proc.
