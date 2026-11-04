@@ -23,7 +23,8 @@
 //! `SHOT_INPUT_STATE` (down | off | noreader: force one D9 banner state),
 //! `SHOT_SHOW_ALL_SETS` (show every shoulder-set tab), `SHOT_LINES` (draw
 //! the link lines),
-//! `SHOT_FOCUS` (situation-tab index to keyboard-focus with Tab+arrows),
+//! `SHOT_FOCUS` (keyboard-focus one item: a situation-tab index, `nav:N` for
+//! the sidebar, or `tabs:N` for the controller tab strip),
 //! `SHOT_DOCK` (button code to open in the dock), `SHOT_COMBO` (open | toggle),
 //! `SHOT_DOCK_DESKTOP` (scroll an open dock to Desktop / Niri),
 //! `SHOT_XHB_SETTINGS` (expand shoulder settings), `SHOT_XHB_MS` (window text),
@@ -401,11 +402,28 @@ fn render_studio_png() {
     // Drive keyboard mode through the public key path, then settle so the
     // ring paints before the capture.
     if let Ok(focus) = std::env::var("SHOT_FOCUS") {
-        let index: usize = focus.parse().expect("SHOT_FOCUS");
+        let (region, index) = match focus.split_once(':') {
+            Some((region, index)) => (region, index.parse().expect("SHOT_FOCUS")),
+            None => ("situations", focus.parse().expect("SHOT_FOCUS")),
+        };
+        let tabs: usize = match region {
+            "nav" => 0,
+            "tabs" => 1,
+            "situations" => 2,
+            other => panic!("unknown SHOT_FOCUS region={other}"),
+        };
         harness.key_press(egui::Key::Tab);
         harness.step();
+        for _ in 0..tabs {
+            harness.key_press(egui::Key::Tab);
+            harness.step();
+        }
+        let arrow = match region {
+            "nav" => egui::Key::ArrowDown,
+            _ => egui::Key::ArrowRight,
+        };
         for _ in 0..index {
-            harness.key_press(egui::Key::ArrowRight);
+            harness.key_press(arrow);
             harness.step();
         }
         harness.step();

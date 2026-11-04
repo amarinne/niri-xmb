@@ -11,6 +11,7 @@ pub(crate) use hotspots::Template;
 pub(crate) use hotspots::{HINT_OPTIONS, requested_hints};
 
 use self::hotspots::{is_left_stick, is_right_stick, stick_control_for_template};
+use crate::focus::{FocusRegion, paint_focus_ring};
 use crate::live::{GamepadLiveView, LiveState};
 use crate::widgets::{SectionId, icons, section_card_keyed};
 use crate::{
@@ -157,6 +158,8 @@ impl StudioApp {
     /// never moves and adds no vertical space of its own.
     fn controller_page_header(&mut self, ui: &mut Ui) {
         let mut tabs = [Rect::NOTHING; 4];
+        self.focus
+            .register(FocusRegion::ControllerTabs, ControllerTab::ALL.len());
         ui.horizontal(|ui| {
             ui.label(RichText::new(self.section.title()).size(20.0).strong());
             ui.add_space(2.0);
@@ -172,6 +175,11 @@ impl StudioApp {
                 }
             });
         });
+        for (index, rect) in tabs.iter().enumerate() {
+            if self.focus.focused(FocusRegion::ControllerTabs, index) {
+                paint_focus_ring(ui, *rect);
+            }
+        }
         let strip = tabs
             .iter()
             .fold(Rect::NOTHING, |acc, rect| acc.union(*rect));
@@ -347,14 +355,25 @@ impl StudioApp {
             color,
         );
         if response.clicked() {
-            if self.controller_tab != tab {
-                self.selected_point = None;
-                self.buttons.close_dock();
-                self.deselect_control();
+            if let Some(index) = ControllerTab::ALL
+                .iter()
+                .position(|candidate| *candidate == tab)
+            {
+                self.focus.focus(FocusRegion::ControllerTabs, index);
             }
-            self.controller_tab = tab;
+            self.select_controller_tab(tab);
         }
         rect
+    }
+
+    /// Switch controller tabs from a click or Enter, closing the dock.
+    pub(crate) fn select_controller_tab(&mut self, tab: ControllerTab) {
+        if self.controller_tab != tab {
+            self.selected_point = None;
+            self.buttons.close_dock();
+            self.deselect_control();
+        }
+        self.controller_tab = tab;
     }
 }
 
@@ -437,6 +456,77 @@ mod headless_layout_tests {
                 .wgpu()
                 .build_eframe(|cc| StudioApp::new(cc, config, niri)),
         )
+    }
+
+    #[test]
+    fn tab_cycles_nav_rail_tab_strip_and_situations() {
+        use crate::focus::{FocusPosition, FocusRegion};
+        let Some(mut harness) = harness() else {
+            return;
+        };
+        harness.step();
+        harness.state_mut().section = Section::Controller;
+        harness.state_mut().controller_tab = ControllerTab::Bindings;
+        harness.step();
+        for expected in [
+            FocusRegion::NavRail,
+            FocusRegion::ControllerTabs,
+            FocusRegion::Situations,
+            FocusRegion::NavRail,
+        ] {
+            harness.key_press(egui::Key::Tab);
+            harness.step();
+            assert_eq!(
+                harness.state().focus.current(),
+                Some(FocusPosition(expected, 0))
+            );
+        }
+    }
+
+    #[test]
+    fn enter_activates_tab_strip_and_nav_rail() {
+        use crate::bindings::Situation;
+        use crate::focus::{FocusPosition, FocusRegion};
+        let Some(mut harness) = harness() else {
+            return;
+        };
+        harness.step();
+        {
+            let app = harness.state_mut();
+            app.section = Section::Controller;
+            app.controller_tab = ControllerTab::Bindings;
+            app.buttons.open_dock_code("BTN_SOUTH", Situation::Desktop);
+        }
+        harness.step();
+        assert!(harness.state().buttons.dock_target().is_some());
+        harness.key_press(egui::Key::Tab);
+        harness.step();
+        harness.key_press(egui::Key::Tab);
+        harness.step();
+        assert_eq!(
+            harness.state().focus.current(),
+            Some(FocusPosition(FocusRegion::ControllerTabs, 0))
+        );
+        harness.key_press(egui::Key::ArrowRight);
+        harness.step();
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        assert_eq!(harness.state().controller_tab, ControllerTab::Analog);
+        assert!(
+            harness.state().buttons.dock_target().is_none(),
+            "switching tabs closes the dock, like a click"
+        );
+        harness.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Tab);
+        harness.step();
+        assert_eq!(
+            harness.state().focus.current(),
+            Some(FocusPosition(FocusRegion::NavRail, 0))
+        );
+        harness.key_press(egui::Key::ArrowDown);
+        harness.step();
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        assert_eq!(harness.state().section, Section::FlyDigi);
     }
 
     #[test]
