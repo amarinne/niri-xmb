@@ -25,6 +25,7 @@ mod preview;
 mod sections;
 mod single_instance;
 mod style;
+mod takeover;
 mod ui;
 mod validation;
 mod widgets;
@@ -88,12 +89,14 @@ fn hot_save_ready(
 }
 
 use controller::{ControllerTab, Template};
-use live::{LiveState, spawn_live};
+use live::{LiveState, StudioInputState, spawn_live};
 use model::{
     Consumer, ConsumerSource, DirectionBind, Patch, compute_patch, default_niri_xmb, expand_home,
     get_path, load_config, restart, seed_missing_template_siblings, set_json_path, validate_patch,
 };
+use niri_xmb::config::GamepadPreset;
 use preview::PreviewState;
+use takeover::{TakeoverController, TakeoverRole};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Section {
@@ -277,6 +280,9 @@ struct StudioApp {
     menu_index: usize,
     /// Menu window rect last frame, so a click outside it closes the menu.
     menu_rect: Rect,
+    /// D9 fallback takeover: drives the focus engine from a self-opened pad
+    /// while the daemon is unreachable.
+    takeover: TakeoverController,
 }
 
 impl StudioApp {
@@ -355,6 +361,7 @@ impl StudioApp {
             show_menu: false,
             menu_index: 0,
             menu_rect: Rect::NOTHING,
+            takeover: TakeoverController::default(),
         };
         app.live_thread = Some(spawn_live(
             cc.egui_ctx.clone(),
@@ -1055,13 +1062,19 @@ impl StudioApp {
     /// text fields exactly as before keyboard mode existed; Esc returns to
     /// the void and the next Tab from there enters keyboard mode. F10 toggles
     /// the modal main menu, which owns the nav keys while open.
+    /// Whether nav keys may steer the engine or menu this frame: keyboard
+    /// mode is active, or no native edit held focus before the build.
+    /// The gate reads pre-build focus: this frame's own Tab already moved
+    /// native focus during the build, so the post-build read would always
+    /// look owned.
+    fn steer_keys(&self, native_before: bool) -> bool {
+        self.focus.is_active() || !native_before
+    }
+
     fn handle_nav_keys(&mut self, ctx: &egui::Context, native_before: bool) {
         self.native_focused = ctx.memory(|memory| memory.focused().is_some());
         let active = self.focus.is_active();
-        // The gate reads pre-build focus: this frame's own Tab already moved
-        // native focus during the build, so the post-build read would always
-        // look owned.
-        let steer = active || !native_before;
+        let steer = self.steer_keys(native_before);
         let (tab, back_tab, left, right, up, down, enter, esc, f10) = ctx.input_mut(|input| {
             (
                 input.consume_key(Modifiers::NONE, Key::Tab),
@@ -1102,11 +1115,7 @@ impl StudioApp {
                 self.focus.move_within(1);
             }
             if enter {
-                if self.focus.current().is_some() {
-                    self.activate_focused();
-                } else {
-                    self.focus.ensure();
-                }
+                self.nav_confirm();
             }
         }
         // The menu tops the Esc ladder, then the dock (which consumes Esc
@@ -1114,15 +1123,7 @@ impl StudioApp {
         // then keyboard mode. Below the menu the arm runs only in keyboard
         // mode, so Esc in a text field just leaves the field.
         if esc {
-            if self.show_menu {
-                self.show_menu = false;
-            } else if active {
-                if self.buttons.adding_hold {
-                    self.buttons.adding_hold = false;
-                } else {
-                    self.focus.clear();
-                }
-            }
+            self.nav_back(active);
         }
         // A click that synced no registered item hands control to the pointer.
         if ctx.input(|input| input.pointer.any_click()) && self.focus.position_unchanged() {
@@ -1164,6 +1165,90 @@ impl StudioApp {
         if self.section != section {
             self.section = section;
             self.invalidate_transient_ui();
+        }
+    }
+
+    /// Enter: run the focused item, or enter keyboard mode from the void.
+    fn nav_confirm(&mut self) {
+        if self.focus.current().is_some() {
+            self.activate_focused();
+        } else {
+            self.focus.ensure();
+        }
+    }
+
+    /// Esc ladder: close the menu, clear the Hold panel, or leave keyboard
+    /// mode. `active` is the frame's keyboard-mode snapshot so a key handled
+    /// earlier in the same pass cannot change what Esc sees.
+    fn nav_back(&mut self, active: bool) {
+        if self.show_menu {
+            self.show_menu = false;
+        } else if active {
+            if self.buttons.adding_hold {
+                self.buttons.adding_hold = false;
+            } else {
+                self.focus.clear();
+            }
+        }
+    }
+
+    /// Apply one fallback-pad verb exactly as its keyboard twin behaves:
+    /// arrows/Tab drive the open menu while one stands, otherwise the engine
+    /// when `keyboard` (the frame's steer gate) allows. Menu and Back stay
+    /// live while typing, like F10 and Esc.
+    fn apply_takeover_role(&mut self, role: TakeoverRole, keyboard: bool) {
+        use TakeoverRole as Role;
+        match role {
+            Role::Menu => self.toggle_menu(),
+            Role::Back => self.nav_back(self.focus.is_active()),
+            _ if self.show_menu => match role {
+                Role::Next | Role::Right | Role::Down => self.menu_move(1),
+                Role::Prev | Role::Left | Role::Up => self.menu_move(-1),
+                Role::Confirm => self.menu_activate(),
+                Role::Menu | Role::Back => {}
+            },
+            _ if !keyboard => {}
+            Role::Next => self.focus.tab_next(false),
+            Role::Prev => self.focus.tab_next(true),
+            Role::Up | Role::Left => self.focus.move_within(-1),
+            Role::Down | Role::Right => self.focus.move_within(1),
+            Role::Confirm => self.nav_confirm(),
+        }
+    }
+
+    /// Drive the D9 fallback pad once per frame. The daemon owns pads while
+    /// it answers; the controller below only opens one once the input state
+    /// names the daemon down past the reconnect grace (~1.5 s), the same
+    /// signal the banner shows.
+    fn poll_takeover(&mut self, ctx: &egui::Context, native_before: bool) {
+        let focused = ctx.input(|input| input.viewport().focused).unwrap_or(true);
+        let daemon_live = self
+            .live
+            .lock()
+            .map(|live| live.studio_input_state() != StudioInputState::DaemonDown)
+            .unwrap_or(true);
+        if daemon_live && !self.takeover.is_active() {
+            return;
+        }
+        let configured: Vec<String> = get_path(&self.model, "gamepad.devices")
+            .and_then(Value::as_array)
+            .map(|devices| {
+                devices
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let preset = get_path(&self.model, "gamepad.preset")
+            .and_then(|value| serde_json::from_value::<GamepadPreset>(value.clone()).ok())
+            .unwrap_or_default();
+        let keyboard = self.steer_keys(native_before);
+        let roles = self
+            .takeover
+            .tick(focused, daemon_live, &configured, preset);
+        for role in roles {
+            self.apply_takeover_role(role, keyboard);
         }
     }
 }
@@ -1217,6 +1302,7 @@ impl eframe::App for StudioApp {
         self.main_menu(ctx);
         self.focus.end();
         self.handle_nav_keys(ctx, native_before);
+        self.poll_takeover(ctx, native_before);
         if self.focus.is_active() {
             // Keyboard mode owns Tab/arrows/Enter/Esc, but egui moves its own
             // spatial focus on Tab/arrows with no opt-out, so surrender

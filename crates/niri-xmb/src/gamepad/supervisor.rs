@@ -2,10 +2,11 @@
 
 use super::GamepadEvent;
 use super::context::{OutputLedger, PadContext, QueuedEvent};
-use super::discovery::{DeviceCandidate, NodeId, discover_snapshot, hotplug_diff};
+use super::discovery::hotplug_diff;
 use super::navi::NaviRuntime;
-use super::presets::{binding_map_for, has_gamepad_input, record_controller, resolve_identity};
+use super::presets::{binding_map_for, has_gamepad_input, record_controller};
 use super::reader::reader_loop;
+use super::shared::{DeviceCandidate, NodeId, discover_snapshot, resolve_identity};
 use super::status::{
     GamepadDeviceStatus, GamepadDiscoveryError, GamepadDiscoveryStatus, GamepadLive, GamepadShared,
     GamepadStatus, build_status, gamepad_publisher_loop, live_session_is_active,

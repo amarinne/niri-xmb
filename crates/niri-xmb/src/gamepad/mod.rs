@@ -14,20 +14,22 @@ mod hat;
 mod navi;
 mod presets;
 mod reader;
+pub(crate) mod shared;
 mod status;
 mod supervisor;
 #[cfg(test)]
 mod test_support;
 mod xmb;
 
-pub use discovery::{
-    DeviceCandidate, DiscoverySnapshot, NodeId, SysfsMetadata, discover_automatic,
-    discover_snapshot, is_accepted_capability,
-};
 pub use emitter::KeyboardEmitter;
+pub use shared::{
+    DeviceCandidate, DiscoverySnapshot, GamepadDiscoveryError, NodeId, SysfsMetadata,
+    discover_automatic, discover_snapshot, is_accepted_capability, normalize_event_for_preset,
+    resolve_identity,
+};
 pub use status::{
-    GamepadDeviceLive, GamepadDeviceStatus, GamepadDiscoveryError, GamepadDiscoveryStatus,
-    GamepadReaderStatus, GamepadStatus, gamepad_status_json,
+    GamepadDeviceLive, GamepadDeviceStatus, GamepadDiscoveryStatus, GamepadReaderStatus,
+    GamepadStatus, gamepad_status_json,
 };
 pub use supervisor::GamepadService;
 

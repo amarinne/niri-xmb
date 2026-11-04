@@ -12,10 +12,12 @@ path = "src/main.rs"
 [dependencies]
 anyhow = { workspace = true }
 eframe = { version = "0.32.3", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+evdev = "0.13.2"
 image = { version = "0.25", default-features = false, features = ["png"] }
 kdl = { version = "6.7", default-features = false, features = ["v1-fallback"] }
 libc = "0.2"
 niri-xmb = { path = "../niri-xmb" }
+rustix = { workspace = true }
 serde_json = { workspace = true }
 sha2 = "0.10"
 toml = "0.8"
@@ -24,4 +26,3 @@ toml_edit = "0.22"
 [dev-dependencies]
 egui_kittest = { version = "=0.32.3", features = ["wgpu", "eframe"] }
 toml = "0.8"
-evdev = "0.13.2"

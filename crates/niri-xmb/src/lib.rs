@@ -18,3 +18,8 @@ pub mod wire;
 
 pub mod learning;
 pub mod xhb_grid;
+
+/// Pad discovery and preset identity shared with the daemon binary.
+/// See `gamepad/shared.rs`; keep that file free of binary-only modules.
+#[path = "gamepad/shared.rs"]
+pub mod pad_probe;

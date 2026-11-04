@@ -28,6 +28,8 @@
 //! button callout in draw order, `dock:N` for the Nth dock item with
 //! `SHOT_DOCK` open, or `grid:N` for the Nth grid slot on a set situation),
 //! `SHOT_MENU` (any value: open the F10 main menu),
+//! `SHOT_TAKEOVER` (pad name to inject as the active fallback, or `error`
+//! for the failed-open banner; combine with `SHOT_INPUT_STATE=down`),
 //! `SHOT_DOCK` (button code to open in the dock), `SHOT_COMBO` (open | toggle),
 //! `SHOT_DOCK_DESKTOP` (scroll an open dock to Desktop / Niri),
 //! `SHOT_XHB_SETTINGS` (expand shoulder settings), `SHOT_XHB_MS` (window text),
@@ -42,6 +44,7 @@ use super::ControllerTab;
 use super::pods::copy_pointer_response_to_scroll;
 use crate::bindings::Situation;
 use crate::model::default_niri_xmb;
+use crate::takeover::PadCandidate;
 use crate::{PopupTab, Section, StudioApp};
 use eframe::egui;
 use egui_kittest::Harness;
@@ -352,6 +355,20 @@ fn render_studio_png() {
                 live.status["gamepad"]["readers"] = serde_json::json!([]);
             }
             other => panic!("unknown SHOT_INPUT_STATE={other}"),
+        }
+    }
+    if let Ok(forced) = std::env::var("SHOT_TAKEOVER") {
+        if forced == "error" {
+            // A bogus configured path fails the open deterministically,
+            // whether or not a real pad is plugged in.
+            app.model["gamepad"]["devices"] =
+                serde_json::json!(["/dev/input/event-takeover-nonexistent"]);
+        } else {
+            app.takeover.inject_active(PadCandidate {
+                display: "/dev/input/event9".to_string(),
+                name: forced,
+                preset: niri_xmb::config::GamepadPreset::Xbox,
+            });
         }
     }
     if let Ok(sync) = std::env::var("SHOT_SYNC") {

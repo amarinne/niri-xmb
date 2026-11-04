@@ -686,6 +686,54 @@ mod headless_layout_tests {
     }
 
     #[test]
+    fn takeover_roles_drive_engine_menu_and_back() {
+        use crate::focus::{FocusPosition, FocusRegion};
+        use crate::takeover::TakeoverRole;
+        let Some(mut harness) = harness() else {
+            return;
+        };
+        harness.step();
+        harness.state_mut().section = Section::Controller;
+        harness.state_mut().controller_tab = ControllerTab::Bindings;
+        harness.step();
+        harness.key_press(egui::Key::Tab);
+        harness.step();
+        let app = harness.state_mut();
+        app.apply_takeover_role(TakeoverRole::Next, true);
+        assert_eq!(
+            app.focus.current(),
+            Some(FocusPosition(FocusRegion::ControllerTabs, 0))
+        );
+        app.apply_takeover_role(TakeoverRole::Prev, true);
+        assert_eq!(
+            app.focus.current(),
+            Some(FocusPosition(FocusRegion::NavRail, 0))
+        );
+        app.apply_takeover_role(TakeoverRole::Down, true);
+        assert_eq!(
+            app.focus.current(),
+            Some(FocusPosition(FocusRegion::NavRail, 1))
+        );
+        app.apply_takeover_role(TakeoverRole::Menu, true);
+        assert!(app.show_menu);
+        app.apply_takeover_role(TakeoverRole::Down, true);
+        assert_eq!(app.menu_index, 4, "roles steer the open menu");
+        app.apply_takeover_role(TakeoverRole::Back, true);
+        assert!(!app.show_menu);
+        assert!(app.focus.is_active(), "Back closes the menu first");
+        app.apply_takeover_role(TakeoverRole::Confirm, true);
+        assert_eq!(app.section, Section::FlyDigi, "Confirm switches section");
+        app.apply_takeover_role(TakeoverRole::Back, true);
+        assert!(!app.focus.is_active(), "Back at rest leaves keyboard mode");
+        // Gated roles do nothing while typing; Back and Menu stay live.
+        app.focus.clear();
+        app.apply_takeover_role(TakeoverRole::Next, false);
+        assert!(!app.focus.is_active());
+        app.apply_takeover_role(TakeoverRole::Menu, false);
+        assert!(app.show_menu);
+    }
+
+    #[test]
     fn tab_strip_keeps_the_same_rect_on_every_controller_tab() {
         let Some(mut harness) = harness() else {
             return;
