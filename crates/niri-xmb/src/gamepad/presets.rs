@@ -3,7 +3,7 @@
 //! Identity detection and event normalization live in `shared.rs` so the
 //! config studio's fallback takeover maps the same pads the daemon would.
 
-use crate::config::{GamepadAction, GamepadConfig, GamepadPreset, gamepad_button_code};
+use crate::config::{GamepadConfig, GamepadPreset, PopupVerb};
 use anyhow::Result;
 use evdev::Device;
 use serde::{Deserialize, Serialize};
@@ -26,24 +26,15 @@ struct ControllerProfile {
 }
 
 pub(super) fn has_gamepad_input(
-    bindings: &HashMap<u16, GamepadAction>,
+    bindings: &HashMap<u16, PopupVerb>,
     combo_codes: &HashSet<u16>,
 ) -> bool {
     !bindings.is_empty() || !combo_codes.is_empty()
 }
 
-/// Build the runtime Popup table from explicit `buttons` entries only.
-///
-/// Presets no longer add bindings at runtime; migration M4 writes their
-/// entries into `gamepad.buttons`, so the config table is the one reference.
-/// `preset` still selects mapping detection and the Xbox North/West swap.
-/// Presentation hints are detected independently.
-pub(super) fn binding_map_for(config: &GamepadConfig) -> Result<HashMap<u16, GamepadAction>> {
-    let mut bindings = HashMap::new();
-    for (name, action) in &config.buttons {
-        bindings.insert(gamepad_button_code(name)?, *action);
-    }
-    Ok(bindings)
+/// Build the popup map after device identity resolution.
+pub(super) fn binding_map_for(config: &GamepadConfig) -> Result<HashMap<u16, PopupVerb>> {
+    crate::config::popup_button_map(&config.popup, config.hints)
 }
 
 fn history_path() -> Option<PathBuf> {
@@ -105,13 +96,12 @@ mod tests {
     use super::*;
     use crate::gamepad::test_support::{default_popup_map, explicit_bindings};
     use evdev::KeyCode;
-    use std::collections::BTreeMap;
 
     #[test]
     fn explicit_bindings_accept_names_and_numeric_codes() {
         let map = explicit_bindings();
-        assert_eq!(map.get(&0x130), Some(&GamepadAction::Confirm));
-        assert_eq!(map.get(&0x221), Some(&GamepadAction::Down));
+        assert_eq!(map.get(&0x130), Some(&PopupVerb::Confirm));
+        assert_eq!(map.get(&0x221), Some(&PopupVerb::Down));
     }
 
     #[test]
@@ -127,49 +117,15 @@ mod tests {
     #[test]
     fn default_popup_table_covers_dpad_face_and_system_buttons() {
         let map = default_popup_map();
-        assert_eq!(map.get(&KeyCode::BTN_DPAD_UP.0), Some(&GamepadAction::Up));
-        assert_eq!(
-            map.get(&KeyCode::BTN_DPAD_DOWN.0),
-            Some(&GamepadAction::Down)
-        );
-        assert_eq!(
-            map.get(&KeyCode::BTN_DPAD_LEFT.0),
-            Some(&GamepadAction::Left)
-        );
-        assert_eq!(
-            map.get(&KeyCode::BTN_DPAD_RIGHT.0),
-            Some(&GamepadAction::Right)
-        );
-        assert_eq!(
-            map.get(&KeyCode::BTN_SOUTH.0),
-            Some(&GamepadAction::Confirm)
-        );
-        assert_eq!(map.get(&KeyCode::BTN_EAST.0), Some(&GamepadAction::Close));
-        assert_eq!(
-            map.get(&KeyCode::BTN_NORTH.0),
-            Some(&GamepadAction::Confirm)
-        );
-        assert_eq!(map.get(&KeyCode::BTN_SELECT.0), Some(&GamepadAction::Close));
-        assert_eq!(map.get(&KeyCode::BTN_TL.0), Some(&GamepadAction::Back));
-        assert_eq!(map.get(&KeyCode::BTN_TR.0), Some(&GamepadAction::Tab));
-        assert_eq!(map.len(), GamepadConfig::default().buttons.len());
-    }
-
-    #[test]
-    fn explicit_bindings_replace_the_default_table() {
-        let config = GamepadConfig {
-            enabled: true,
-            preset: GamepadPreset::Xbox,
-            devices: Vec::new(),
-            buttons: BTreeMap::from([
-                ("0x130".into(), GamepadAction::Close),
-                ("BTN_EAST".into(), GamepadAction::Tab),
-            ]),
-            open_combo: Vec::new(),
-            ..GamepadConfig::default()
-        };
-        let map = binding_map_for(&config).unwrap();
-        assert_eq!(map.get(&KeyCode::BTN_SOUTH.0), Some(&GamepadAction::Close));
-        assert_eq!(map.get(&KeyCode::BTN_EAST.0), Some(&GamepadAction::Tab));
+        assert_eq!(map.get(&KeyCode::BTN_DPAD_UP.0), Some(&PopupVerb::Up));
+        assert_eq!(map.get(&KeyCode::BTN_DPAD_DOWN.0), Some(&PopupVerb::Down));
+        assert_eq!(map.get(&KeyCode::BTN_DPAD_LEFT.0), Some(&PopupVerb::Left));
+        assert_eq!(map.get(&KeyCode::BTN_DPAD_RIGHT.0), Some(&PopupVerb::Right));
+        assert_eq!(map.get(&KeyCode::BTN_SOUTH.0), Some(&PopupVerb::Confirm));
+        assert_eq!(map.get(&KeyCode::BTN_EAST.0), Some(&PopupVerb::Close));
+        assert_eq!(map.get(&KeyCode::BTN_NORTH.0), Some(&PopupVerb::Confirm));
+        assert_eq!(map.get(&KeyCode::BTN_SELECT.0), Some(&PopupVerb::Close));
+        assert_eq!(map.get(&KeyCode::BTN_TL.0), Some(&PopupVerb::Previous));
+        assert_eq!(map.get(&KeyCode::BTN_TR.0), Some(&PopupVerb::Next));
     }
 }

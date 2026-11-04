@@ -458,38 +458,51 @@ impl DaemonState {
         config: &Config,
         niri_tx: &crossbeam_channel::Sender<NiriRequest>,
     ) -> Result<bool> {
-        match keysym {
-            KEY_ESCAPE => {
+        let Some(verb) = crate::config::popup_verb_for_keysym(&config.gamepad.popup, keysym) else {
+            return Ok(false);
+        };
+        self.handle_popup_verb(verb, surfaces, config, niri_tx)
+    }
+
+    fn handle_popup_verb(
+        &mut self,
+        verb: PopupVerb,
+        surfaces: &mut SurfaceManager,
+        config: &Config,
+        niri_tx: &crossbeam_channel::Sender<NiriRequest>,
+    ) -> Result<bool> {
+        match verb {
+            PopupVerb::Close => {
                 if config.behavior.close_on_escape {
                     surfaces.hide_all_popups()?;
                     self.panel.outputs_mut().clear();
                 }
             }
-            KEY_LEFT => {
+            PopupVerb::Left => {
                 move_selection(&mut self.selection, &self.snapshot, 0, -1);
                 self.follow_selection(config, niri_tx);
             }
-            KEY_RIGHT => {
+            PopupVerb::Right => {
                 move_selection(&mut self.selection, &self.snapshot, 0, 1);
                 self.follow_selection(config, niri_tx);
             }
-            KEY_UP => {
+            PopupVerb::Up => {
                 move_selection(&mut self.selection, &self.snapshot, -1, 0);
                 self.follow_selection(config, niri_tx);
             }
-            KEY_DOWN => {
+            PopupVerb::Down => {
                 move_selection(&mut self.selection, &self.snapshot, 1, 0);
                 self.follow_selection(config, niri_tx);
             }
-            KEY_TAB => {
+            PopupVerb::Next => {
                 move_output_selection(&mut self.selection, &self.snapshot, 1);
                 self.follow_selection(config, niri_tx);
             }
-            KEY_SHIFT_TAB => {
+            PopupVerb::Previous => {
                 move_output_selection(&mut self.selection, &self.snapshot, -1);
                 self.follow_selection(config, niri_tx);
             }
-            KEY_RETURN => {
+            PopupVerb::Confirm => {
                 let (submitted, close) =
                     if let Some(window_id) = selected_window(&self.selection, &self.snapshot) {
                         (
@@ -518,27 +531,8 @@ impl DaemonState {
                     self.panel.outputs_mut().clear();
                 }
             }
-            _ => {}
         }
         Ok(true)
-    }
-
-    /// Map a gamepad action onto the popup keyboard controls.
-    fn handle_gamepad_action(
-        &mut self,
-        action: GamepadAction,
-        surfaces: &mut SurfaceManager,
-        config: &Config,
-        niri_tx: &crossbeam_channel::Sender<NiriRequest>,
-    ) -> Result<bool> {
-        if self.panel.mode() != PopupMode::Manual {
-            return Ok(false);
-        }
-        let Some(keysym) = gamepad_keysym(action) else {
-            return Ok(false);
-        };
-        let handled = self.handle_popup_keysym(keysym, surfaces, config, niri_tx)?;
-        Ok(handled)
     }
 
     /// Opening the popup drops keys that are still held: only Popup actions
@@ -590,12 +584,10 @@ impl DaemonState {
                 self.gamepad_mode = next;
                 self.dirty = true;
             }
-            GamepadEvent::Xmb(action) => {
-                if self.gamepad_mode != GamepadMode::Navi {
-                    return Ok(());
+            GamepadEvent::Popup(verb) => {
+                if self.panel.mode() == PopupMode::Manual {
+                    self.dirty |= self.handle_popup_verb(verb, surfaces, config, niri_tx)?;
                 }
-                let dirty = self.handle_gamepad_action(action, surfaces, config, niri_tx)?;
-                self.dirty |= dirty;
             }
             GamepadEvent::Navi(action) => {
                 if self.gamepad_mode != GamepadMode::Navi {
@@ -628,7 +620,7 @@ impl DaemonState {
                 }
             }
             GamepadEvent::PointerMotion { dx, dy } => {
-                if self.gamepad_mode == GamepadMode::Navi {
+                if self.gamepad_mode == GamepadMode::Navi || popup_owns_input {
                     surfaces.pointer_motion(f64::from(dx), f64::from(dy));
                 }
             }
@@ -793,19 +785,6 @@ fn scroll_deltas(axis: ScrollAxis, steps: i32) -> (i32, i32) {
 /// follows `close_on_escape`. The mapping is applied only while a manual
 /// popup is open, matching keyboard focus. `Open` has no keysym; it is
 /// handled before this mapping.
-fn gamepad_keysym(action: GamepadAction) -> Option<u32> {
-    match action {
-        GamepadAction::Up => Some(KEY_UP),
-        GamepadAction::Down => Some(KEY_DOWN),
-        GamepadAction::Left => Some(KEY_LEFT),
-        GamepadAction::Right => Some(KEY_RIGHT),
-        GamepadAction::Tab => Some(KEY_TAB),
-        GamepadAction::Back => Some(KEY_SHIFT_TAB),
-        GamepadAction::Confirm => Some(KEY_RETURN),
-        GamepadAction::Close => Some(KEY_ESCAPE),
-        GamepadAction::Open => None,
-    }
-}
 
 fn gamepad_open_allowed(mode: PopupMode) -> bool {
     mode != PopupMode::Manual
@@ -1171,19 +1150,6 @@ mod tests {
     fn wheel_axes_keep_their_existing_deltas() {
         assert_eq!(scroll_deltas(ScrollAxis::Vertical, 3), (3, 0));
         assert_eq!(scroll_deltas(ScrollAxis::Horizontal, -2), (0, -2));
-    }
-
-    #[test]
-    fn gamepad_actions_map_to_popup_keyboard_controls() {
-        assert_eq!(gamepad_keysym(GamepadAction::Up), Some(KEY_UP));
-        assert_eq!(gamepad_keysym(GamepadAction::Down), Some(KEY_DOWN));
-        assert_eq!(gamepad_keysym(GamepadAction::Left), Some(KEY_LEFT));
-        assert_eq!(gamepad_keysym(GamepadAction::Right), Some(KEY_RIGHT));
-        assert_eq!(gamepad_keysym(GamepadAction::Tab), Some(KEY_TAB));
-        assert_eq!(gamepad_keysym(GamepadAction::Back), Some(KEY_SHIFT_TAB));
-        assert_eq!(gamepad_keysym(GamepadAction::Confirm), Some(KEY_RETURN));
-        assert_eq!(gamepad_keysym(GamepadAction::Close), Some(KEY_ESCAPE));
-        assert_eq!(gamepad_keysym(GamepadAction::Open), None);
     }
 
     #[test]

@@ -130,16 +130,9 @@ close_on_escape = true       # Escape closes the popup
 # /dev/input needs access: install the project udev uaccess rule
 # (udev/60-niri-xmb-gamepad.rules) or use the "input" group.
 #
-# preset: "none" uses only the buttons map; "auto" detects each device from its
-# name, USB identity, and capabilities (Flydigi VADER4 and xpad-compatible pads
-# use "xbox"; Sony/DualShock/DualSense use "ds4"); "xbox", "ds4", and "flydigi"
-# force a layout. At runtime only [gamepad.buttons] is used. On load, migration
-# writes the preset table into that map for entries the config does not already
-# set, so the file below is the complete Popup table.
-# D-pad hat axes (ABS_HAT0X/Y) are translated to the configured BTN_DPAD_*
-# actions, so controllers without BTN_DPAD_* key events work.
-# Actions: up, down, left, right, tab, back (previous output), confirm, and
-# close. "open" is desktop-only: bind xmb.open in [gamepad.navi.bindings].
+# preset selects device mapping and event normalization only. hints selects
+# controller labels and the auto confirm/close buttons. Popup inputs do not
+# depend on the preset. D-pad hat axes use the BTN_DPAD_* bindings.
 # open_combo holds at least two unique button names/codes together; empty
 # disables it. The completing press opens the popup instead of running that
 # button's action, and repeats are suppressed until a combo button is released.
@@ -151,25 +144,21 @@ preset = "auto"
 devices = []
 open_combo = ["BTN_SELECT", "BTN_START"]
 
-[gamepad.buttons]
-# Popup actions. While the popup is open, only this table acts: desktop keys do
-# not pass through, and new key presses are dropped. D-pad navigates, South and
-# North confirm, East and Select close, and the bumpers step to the previous
-# and next output. Start and Guide stay unbound because the open combo and the
-# mode toggle use them.
-BTN_DPAD_UP = "up"
-BTN_DPAD_DOWN = "down"
-BTN_DPAD_LEFT = "left"
-BTN_DPAD_RIGHT = "right"
-BTN_SOUTH = "confirm"     # A / Cross
-BTN_NORTH = "confirm"     # Y / Triangle
-BTN_EAST = "close"        # B / Circle
-BTN_SELECT = "close"      # Back / Share
-BTN_TL = "back"           # LB / L1: previous output
-BTN_TR = "tab"            # RB / R1: next output
+# The fixed popup verbs apply in every mode. Keys are XKB keysym names;
+# ISO_Left_Tab is Shift+Tab. Button lists preserve optional aliases. auto is
+# South for confirm and East for close on Xbox, reversed on PlayStation.
+[gamepad.popup]
+up = { key = "Up", buttons = ["BTN_DPAD_UP"] }
+down = { key = "Down", buttons = ["BTN_DPAD_DOWN"] }
+left = { key = "Left", buttons = ["BTN_DPAD_LEFT"] }
+right = { key = "Right", buttons = ["BTN_DPAD_RIGHT"] }
+confirm = { key = "Return", buttons = ["auto", "BTN_NORTH"] }
+next = { key = "Tab", buttons = ["BTN_TR"] }
+previous = { key = "ISO_Left_Tab", buttons = ["BTN_TL"] }
+close = { key = "Escape", buttons = ["auto", "BTN_SELECT"] }
 
-# Game/navi mode. The controller is not grabbed in game mode; navi mode grabs
-# it so games do not also receive navigation input. Toggle requires two unique
+# Game/navi mode. The popup always grabs the pad. Outside the popup, navi
+# grabs it and game releases it. Toggle requires two unique
 # codes; the press that completes it is consumed.
 [gamepad.mode]
 default = "game"
@@ -178,7 +167,7 @@ grab_in_navi = true
 reset_on_disconnect = true
 
 # Desktop pointer and scroll. Navi bindings act only outside the manual popup;
-# while the popup is open, only [gamepad.buttons] acts and desktop keys do not
+# while the popup is open, only [gamepad.popup] acts, with stick pointer motion and desktop keys do not
 # pass through.
 [gamepad.navi.pointer]
 enabled = true

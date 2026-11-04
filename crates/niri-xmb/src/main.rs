@@ -18,8 +18,8 @@ mod wayland;
 
 use anyhow::{Context, Result};
 use config::{
-    BarConfig, Config, GamepadAction, GamepadMode, NaviAction, NavigationMode, PopupOutputs,
-    PopupPosition, PopupSurfaceMode,
+    BarConfig, Config, GamepadMode, NaviAction, NavigationMode, PopupOutputs, PopupPosition,
+    PopupSurfaceMode, PopupVerb,
 };
 use control::ControlSources;
 use crossbeam_channel::unbounded;
@@ -68,14 +68,6 @@ const POPUP_MOVE_PRESS: u64 = u64::MAX;
 const FREE_SPIN_IDLE: Duration = Duration::from_millis(140);
 
 const BTN_LEFT: u32 = 272;
-const KEY_ESCAPE: u32 = 0xff1b;
-const KEY_RETURN: u32 = 0xff0d;
-const KEY_LEFT: u32 = 0xff51;
-const KEY_UP: u32 = 0xff52;
-const KEY_RIGHT: u32 = 0xff53;
-const KEY_DOWN: u32 = 0xff54;
-const KEY_TAB: u32 = 0xff09;
-const KEY_SHIFT_TAB: u32 = 0xfe20;
 
 fn main() -> Result<()> {
     cli::run()

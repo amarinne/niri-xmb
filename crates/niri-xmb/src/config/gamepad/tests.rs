@@ -11,7 +11,6 @@ fn scroll_only_and_shoulder_set_only_configs_are_valid_navi_input() {
             enabled: true,
             ..Default::default()
         };
-        config.buttons.clear();
         config.navi.bindings.clear();
         config.navi.layers.clear();
         config.navi.pointer.enabled = false;
@@ -94,50 +93,13 @@ fn migration_merges_layers_with_equal_holds() {
 }
 
 #[test]
-fn owner_gamepad_fixture_migrates_to_popup_only_actions() {
-    let source = include_str!("../../../tests/fixtures/owner-gamepad.toml");
-    let (mut config, notes) = load_source_with_notes(source, None).unwrap();
-    assert_eq!(
-        notes,
-        [
-            "Trigger hold threshold set to 50% (the monitor layer's value; the old 10% had no effect).",
-            "Start: Super no longer reaches the open popup",
-            "Y: desktop key.enter was replaced by xmb.open; open is not a popup action",
-        ]
-    );
-
-    assert_eq!(config.gamepad.buttons, default_xmb_bindings());
-    assert_eq!(
-        config.gamepad.buttons.get("BTN_NORTH"),
-        Some(&GamepadAction::Confirm)
-    );
-    assert_eq!(
-        config.gamepad.buttons.get("BTN_SELECT"),
-        Some(&GamepadAction::Close)
-    );
-    assert_eq!(config.gamepad.navi.bindings, default_navi_bindings());
-    assert_eq!(
-        config.gamepad.navi.bindings.get("BTN_NORTH"),
-        Some(&"xmb.open".to_string())
-    );
-
-    let monitor = &config.gamepad.navi.layers["monitor"];
-    assert_eq!(monitor.hold, ["ABS_Z", "ABS_RZ"]);
-    assert!(monitor.hold_axes.is_empty());
-    assert_eq!(config.gamepad.navi.pointer.trigger_threshold, 0.5);
-
-    let before = toml::to_string_pretty(&config).unwrap();
-    assert!(config.migrate().is_empty());
-    assert_eq!(before, toml::to_string_pretty(&config).unwrap());
-}
-#[test]
 fn gamepad_is_enabled_by_default() {
     let config = Config::default();
     assert!(config.gamepad.enabled);
     assert_eq!(config.gamepad.preset, GamepadPreset::None);
     assert!(config.gamepad.devices.is_empty());
-    assert_eq!(config.gamepad.buttons, default_xmb_bindings());
-    assert!(!config.gamepad.buttons.is_empty());
+    assert_eq!(config.gamepad.popup, default_popup_bindings());
+    assert!(!config.gamepad.popup.is_empty());
     assert!(config.gamepad.open_combo.is_empty());
     assert_eq!(config.gamepad.mode.default, GamepadMode::Game);
     assert!(config.gamepad.navi.pointer.enabled);
@@ -205,62 +167,6 @@ fn scroll_curve_range_is_validated() {
 }
 
 #[test]
-fn gamepad_bindings_validate_and_parse() {
-    let config = load_source(
-        r#"
-            [gamepad]
-            enabled = true
-            preset = "auto"
-            devices = ["/dev/input/by-id/usb-test-event-joystick"]
-            [gamepad.buttons]
-            BTN_SOUTH = "confirm"
-            "0x221" = "down"
-            "0x131" = "close"
-            "#,
-        None,
-    )
-    .unwrap();
-
-    assert!(config.gamepad.enabled);
-    assert_eq!(config.gamepad.preset, GamepadPreset::Auto);
-    assert_eq!(
-        config.gamepad.buttons.get("BTN_SOUTH"),
-        Some(&GamepadAction::Confirm)
-    );
-    assert_eq!(
-        config.gamepad.buttons.get("0x221"),
-        Some(&GamepadAction::Down)
-    );
-    assert_eq!(
-        config.gamepad.buttons.get("0x131"),
-        Some(&GamepadAction::Close)
-    );
-    assert_eq!(gamepad_button_code("BTN_SOUTH").unwrap(), 0x130);
-    assert_eq!(gamepad_button_code("0x221").unwrap(), 0x221);
-}
-
-#[test]
-fn gamepad_rejects_empty_bindings_when_enabled_without_any_input() {
-    let error = load_source(
-        r#"
-            [gamepad]
-            enabled = true
-            rescue_combo = false
-            devices = ["/dev/input/event0"]
-            [gamepad.buttons]
-            [gamepad.navi]
-            pointer = { enabled = false, scroll_enabled = false }
-            bindings = {}
-            layers = {}
-            [gamepad.navi.studio.bindings]
-            "#,
-        None,
-    )
-    .unwrap_err();
-    assert!(format!("{error:#}").contains("navi input"), "{error:#}");
-}
-
-#[test]
 fn gamepad_navi_defaults_allow_enabled_without_xmb_bindings() {
     let config = load_source(
         r#"
@@ -274,36 +180,6 @@ fn gamepad_navi_defaults_allow_enabled_without_xmb_bindings() {
     .unwrap();
     assert!(config.gamepad.navi.pointer.enabled);
     assert!(config.gamepad.navi.layers.contains_key("workspace"));
-}
-
-#[test]
-fn gamepad_presets_fill_empty_tables_during_migration() {
-    for (name, preset) in [
-        ("auto", GamepadPreset::Auto),
-        ("xbox", GamepadPreset::Xbox),
-        ("ds4", GamepadPreset::Ds4),
-        ("flydigi", GamepadPreset::Flydigi),
-    ] {
-        let config = load_source(
-            &format!(
-                r#"
-                    [gamepad]
-                    enabled = true
-                    preset = "{name}"
-                    devices = ["/dev/input/event0"]
-                    [gamepad.buttons]
-                    "#
-            ),
-            None,
-        )
-        .unwrap();
-        assert_eq!(config.gamepad.preset, preset);
-        assert_eq!(
-            config.gamepad.buttons.len(),
-            preset_xmb_entries(preset).len(),
-            "{name}"
-        );
-    }
 }
 
 #[test]
@@ -924,27 +800,6 @@ fn gamepad_hold_layers_use_one_bounded_list() {
 }
 
 #[test]
-fn gamepad_rejects_open_in_the_popup_table() {
-    let config: Config = toml::from_str(
-        r#"
-            [gamepad]
-            enabled = true
-            preset = "auto"
-            [gamepad.buttons]
-            BTN_NORTH = "open"
-            "#,
-    )
-    .unwrap();
-    let errors = config.validate_all().join("\n");
-    assert!(
-            errors.contains(
-                "gamepad.buttons.BTN_NORTH: \"open\" works only on the desktop; bind xmb.open in gamepad.navi.bindings"
-            ),
-            "{errors}"
-        );
-}
-
-#[test]
 fn gamepad_rejects_unknown_presets() {
     let error = toml::from_str::<Config>(
         r#"
@@ -963,58 +818,11 @@ fn gamepad_rejects_relative_device_paths() {
             [gamepad]
             enabled = true
             devices = ["event0"]
-            [gamepad.buttons]
-            BTN_SOUTH = "confirm"
             "#,
         None,
     )
     .unwrap_err();
     assert!(format!("{error:#}").contains("absolute"), "{error:#}");
-}
-
-#[test]
-fn gamepad_rejects_unknown_buttons() {
-    let error = load_source(
-        r#"
-            [gamepad]
-            enabled = true
-            devices = ["/dev/input/event0"]
-            [gamepad.buttons]
-            NOT_A_BUTTON = "confirm"
-            "#,
-        None,
-    )
-    .unwrap_err();
-    assert!(format!("{error:#}").contains("NOT_A_BUTTON"), "{error:#}");
-}
-
-#[test]
-fn gamepad_rejects_unknown_actions() {
-    let error = toml::from_str::<Config>(
-        r#"
-            [gamepad.buttons]
-            BTN_SOUTH = "jump"
-            "#,
-    )
-    .unwrap_err();
-    assert!(format!("{error}").contains("jump"), "{error}");
-}
-
-#[test]
-fn gamepad_rejects_duplicate_button_codes() {
-    let error = load_source(
-        r#"
-            [gamepad]
-            enabled = true
-            devices = ["/dev/input/event0"]
-            [gamepad.buttons]
-            BTN_SOUTH = "confirm"
-            "0x130" = "close"
-            "#,
-        None,
-    )
-    .unwrap_err();
-    assert!(format!("{error:#}").contains("duplicate code"), "{error:#}");
 }
 
 #[test]
@@ -1088,7 +896,7 @@ fn studio_and_rescue_are_valid_standalone_input_sources() {
         (false, ""),
         (true, "[gamepad.navi.studio.bindings]"),
     ] {
-        load_source(&format!("[gamepad]\nrescue_combo = {rescue}\nbuttons = {{}}\n[gamepad.navi]\nbindings = {{}}\nlayers = {{}}\npointer = {{ enabled = false, scroll_enabled = false }}\n{studio}"), None).unwrap();
+        load_source(&format!("[gamepad]\nrescue_combo = {rescue}\n[gamepad.navi]\nbindings = {{}}\nlayers = {{}}\npointer = {{ enabled = false, scroll_enabled = false }}\n{studio}"), None).unwrap();
     }
 }
 
