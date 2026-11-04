@@ -1,5 +1,6 @@
 //! Command bar, navigation, actions, and section layout.
 
+use crate::focus::{FocusRegion, paint_focus_ring};
 use crate::live::StudioInputState;
 use crate::*;
 use eframe::egui;
@@ -435,12 +436,16 @@ impl StudioApp {
                 });
                 ui.label(RichText::new("Config studio").size(10.5).color(TEXT_DIM));
                 ui.add_space(14.0);
-                for (section, label) in Section::ALL {
-                    if nav_item(ui, self.section == section, label).clicked()
-                        && self.section != section
-                    {
-                        self.section = section;
-                        self.invalidate_transient_ui();
+                self.focus
+                    .register(FocusRegion::NavRail, Section::ALL.len());
+                for (index, (section, label)) in Section::ALL.into_iter().enumerate() {
+                    let response = nav_item(ui, self.section == section, label);
+                    if self.focus.focused(FocusRegion::NavRail, index) {
+                        paint_focus_ring(ui, response.rect);
+                    }
+                    if response.clicked() {
+                        self.focus.focus(FocusRegion::NavRail, index);
+                        self.select_section(section);
                     }
                     ui.add_space(2.0);
                 }
@@ -469,14 +474,16 @@ impl StudioApp {
             )
             .show(ctx, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    for (section, label) in Section::ALL {
-                        if ui
-                            .selectable_label(self.section == section, label)
-                            .clicked()
-                            && self.section != section
-                        {
-                            self.section = section;
-                            self.invalidate_transient_ui();
+                    self.focus
+                        .register(FocusRegion::NavRail, Section::ALL.len());
+                    for (index, (section, label)) in Section::ALL.into_iter().enumerate() {
+                        let response = ui.selectable_label(self.section == section, label);
+                        if self.focus.focused(FocusRegion::NavRail, index) {
+                            paint_focus_ring(ui, response.rect);
+                        }
+                        if response.clicked() {
+                            self.focus.focus(FocusRegion::NavRail, index);
+                            self.select_section(section);
                         }
                     }
                 });

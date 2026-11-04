@@ -12,6 +12,10 @@ use std::collections::HashMap;
 /// A keyboard-navigable region. Tab cycles regions; arrows move within one.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum FocusRegion {
+    /// The sidebar section list (Controller, FlyDigi, Popup, Keyboard).
+    NavRail,
+    /// The Controller page tab strip (Buttons, Analog, Diagnostics, Device).
+    ControllerTabs,
     /// The Buttons page situation tabs (Desktop, Popup, sets, Holds).
     Situations,
 }
@@ -294,6 +298,79 @@ mod tests {
         assert_eq!(
             engine.current(),
             Some(FocusPosition(FocusRegion::Situations, 2))
+        );
+    }
+
+    fn engine_with_three_regions() -> FocusEngine {
+        let mut engine = FocusEngine::default();
+        engine.begin();
+        engine.register(FocusRegion::NavRail, 4);
+        engine.register(FocusRegion::ControllerTabs, 4);
+        engine.register(FocusRegion::Situations, 3);
+        engine.end();
+        engine
+    }
+
+    #[test]
+    fn tab_cycles_regions_in_registration_order() {
+        let mut engine = engine_with_three_regions();
+        engine.tab_next(false);
+        assert_eq!(
+            engine.current(),
+            Some(FocusPosition(FocusRegion::NavRail, 0))
+        );
+        engine.tab_next(false);
+        assert_eq!(
+            engine.current(),
+            Some(FocusPosition(FocusRegion::ControllerTabs, 0))
+        );
+        engine.tab_next(false);
+        assert_eq!(
+            engine.current(),
+            Some(FocusPosition(FocusRegion::Situations, 0))
+        );
+        engine.tab_next(false);
+        assert_eq!(
+            engine.current(),
+            Some(FocusPosition(FocusRegion::NavRail, 0))
+        );
+    }
+
+    #[test]
+    fn back_tab_restores_each_regions_kept_place() {
+        let mut engine = engine_with_three_regions();
+        engine.tab_next(false);
+        engine.tab_next(false);
+        engine.move_within(1);
+        engine.move_within(1);
+        engine.tab_next(false);
+        assert_eq!(
+            engine.current(),
+            Some(FocusPosition(FocusRegion::Situations, 0))
+        );
+        engine.tab_next(true);
+        assert_eq!(
+            engine.current(),
+            Some(FocusPosition(FocusRegion::ControllerTabs, 2))
+        );
+        engine.tab_next(true);
+        assert_eq!(
+            engine.current(),
+            Some(FocusPosition(FocusRegion::NavRail, 0))
+        );
+    }
+
+    #[test]
+    fn tab_skips_empty_regions() {
+        let mut engine = FocusEngine::default();
+        engine.begin();
+        engine.register(FocusRegion::NavRail, 0);
+        engine.register(FocusRegion::ControllerTabs, 4);
+        engine.end();
+        engine.tab_next(false);
+        assert_eq!(
+            engine.current(),
+            Some(FocusPosition(FocusRegion::ControllerTabs, 0))
         );
     }
 

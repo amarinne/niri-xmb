@@ -2044,8 +2044,12 @@ fn tab_arrows_enter_drive_situation_tabs() {
         return;
     };
     open_bindings(&mut harness);
-    harness.key_press(egui::Key::Tab);
-    harness.step();
+    // Tab order is the nav rail, the controller tab strip, then the
+    // situations; two Tabs pass through the first two regions.
+    for _ in 0..3 {
+        harness.key_press(egui::Key::Tab);
+        harness.step();
+    }
     assert_eq!(
         harness.state().focus.current(),
         Some(FocusPosition(FocusRegion::Situations, 0))

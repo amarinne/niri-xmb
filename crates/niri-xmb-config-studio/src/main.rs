@@ -95,7 +95,7 @@ use model::{
 };
 use preview::PreviewState;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Section {
     Controller,
     FlyDigi,
@@ -1092,13 +1092,31 @@ impl StudioApp {
         }
     }
 
-    /// Run the focused item. Only the situation tabs are focusable for now;
-    /// later D6 slices add their regions here.
+    /// Run the focused item. Later D6 slices add their regions here.
     fn activate_focused(&mut self) {
-        if let Some(focus::FocusPosition(focus::FocusRegion::Situations, index)) =
-            self.focus.current()
-        {
-            self.activate_situation_tab(index);
+        match self.focus.current() {
+            Some(focus::FocusPosition(focus::FocusRegion::Situations, index)) => {
+                self.activate_situation_tab(index);
+            }
+            Some(focus::FocusPosition(focus::FocusRegion::NavRail, index)) => {
+                if let Some((section, _)) = Section::ALL.get(index) {
+                    self.select_section(*section);
+                }
+            }
+            Some(focus::FocusPosition(focus::FocusRegion::ControllerTabs, index)) => {
+                if let Some(tab) = ControllerTab::ALL.get(index) {
+                    self.select_controller_tab(*tab);
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// Switch sidebar sections from a click or Enter, clearing transient UI.
+    fn select_section(&mut self, section: Section) {
+        if self.section != section {
+            self.section = section;
+            self.invalidate_transient_ui();
         }
     }
 }
