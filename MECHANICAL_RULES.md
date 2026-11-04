@@ -19,6 +19,7 @@ cargo test -p niri-xmb --bin niri-xmb drop_transaction::ordering
 | --- | --- |
 | `studio-numeric-widget` | Studio code outside `widgets.rs` does not build a bespoke `DragValue`. Numeric boxes use the shared widgets so every box shows its unit with the same alignment. |
 | `studio-glyph` | String literals in the studio do not contain glyphs the studio font lacks (`☷ ✓ ✕ →`). |
+| `studio-pointer-only` | Studio code uses right-click, middle-click, double-click and drag gestures only in the files listed in `KEYBOARD_TWINS` (`rules/studio_pointer_only.rs`). Each entry names the keyboard path that does the same action. A new gesture elsewhere fails the run. |
 | `core-ambient-clock` | Core state and planning code does not read `Instant::now` or `SystemTime::now`; the event loop passes `now` in. |
 
 The file-size limit is not a rule. `scripts/check.sh` step 7/7 fails if any

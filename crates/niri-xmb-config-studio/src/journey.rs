@@ -759,6 +759,11 @@ mod tests {
                     .as_object_mut()
                     .map(|map| map.remove("last_scan_ms"));
             }
+            // Parallel studio tests subscribe to the live daemon, so the
+            // subscriber count moves without any restart.
+            if let Some(map) = value.as_object_mut() {
+                map.remove("subscribers");
+            }
             return serde_json::to_string(&value).unwrap_or(raw);
         }
         raw

@@ -31,6 +31,7 @@ pub struct Rule {
 fn all() -> &'static [Rule] {
     &[
         rules::studio_numeric_widget::RULE,
+        rules::studio_pointer_only::RULE,
         rules::studio_glyph::RULE,
         rules::core_ambient_clock::RULE,
     ]
