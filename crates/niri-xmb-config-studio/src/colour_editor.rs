@@ -1,7 +1,7 @@
 //! D8 colour editor: swatches plus hue, saturation, value and alpha sliders.
 //!
-//! F9 (the pad's Y button) opens it on a focused colour stop. It owns the
-//! arrows, Enter and Esc while open, like the on-screen keyboard. Up and Down
+//! Pad confirm (or F9) opens it on a focused colour stop. It owns the verbs
+//! while open, like the on-screen keyboard. Up and Down
 //! pick a row, Left and Right change it, and every change writes the model
 //! at once. The pointer works too: each row is a slider and each swatch a
 //! button.

@@ -401,16 +401,23 @@ impl StudioApp {
         }
     }
 
-    /// Hint bar state: the input mode plus key/verb pairs. Pure over app
-    /// state so headless probes assert it without rendering.
+    /// Hint bar state: the input mode plus key/verb pairs. Keys are the
+    /// first saved keyboard key of each verb. Pure over app state so
+    /// headless probes assert it without rendering.
     pub(crate) fn hint_state(&self) -> (String, Vec<(String, String)>) {
+        use crate::verbs::Verb;
+        let keys = &self.verb_keys;
+        let hint = |key: String, verb: &str| (key, verb.to_string());
+        let moves = keys.directions_label();
+        let confirm = keys.label(Verb::Confirm);
+        let close = keys.label(Verb::Close);
         if self.show_menu {
             return (
                 "Menu".to_string(),
                 vec![
-                    ("Arrows".to_string(), "move".to_string()),
-                    ("Enter".to_string(), "run".to_string()),
-                    ("Esc".to_string(), "close".to_string()),
+                    hint(moves, "move"),
+                    hint(confirm, "run"),
+                    hint(close, "close"),
                 ],
             );
         }
@@ -418,10 +425,16 @@ impl StudioApp {
             return (
                 "Colour".to_string(),
                 vec![
-                    ("Up/Down".to_string(), "row".to_string()),
-                    ("Left/Right".to_string(), "change".to_string()),
-                    ("Enter".to_string(), "pick swatch".to_string()),
-                    ("F9".to_string(), "done".to_string()),
+                    hint(
+                        format!("{}/{}", keys.label(Verb::Up), keys.label(Verb::Down)),
+                        "row",
+                    ),
+                    hint(
+                        format!("{}/{}", keys.label(Verb::Left), keys.label(Verb::Right)),
+                        "change",
+                    ),
+                    hint(confirm, "pick swatch"),
+                    hint(close, "done"),
                 ],
             );
         }
@@ -429,22 +442,19 @@ impl StudioApp {
             return (
                 "Keyboard".to_string(),
                 vec![
-                    ("Arrows".to_string(), "move".to_string()),
-                    ("Enter".to_string(), "type".to_string()),
-                    ("F9".to_string(), "done".to_string()),
-                    ("Esc".to_string(), "close".to_string()),
+                    hint(moves, "move"),
+                    hint(confirm, "type"),
+                    hint(close, "close"),
                 ],
             );
         }
         // Native focus wins over a suspended engine: while editing, Tab
         // chains fields and Esc leaves the field, whatever the engine holds.
+        // Both are egui's own keys, not verb keys.
         if self.native_focused {
             return (
                 "Focus".to_string(),
-                vec![
-                    ("Tab".to_string(), "next".to_string()),
-                    ("Esc".to_string(), "release".to_string()),
-                ],
+                vec![hint("Tab".into(), "next"), hint("Esc".into(), "release")],
             );
         }
         if let Some(FocusPosition(region, _)) = self.focus.current() {
@@ -465,18 +475,19 @@ impl StudioApp {
             return (
                 mode.to_string(),
                 vec![
-                    ("Arrows".to_string(), "move".to_string()),
-                    ("Enter".to_string(), verb.to_string()),
-                    ("Tab".to_string(), "next region".to_string()),
-                    ("Esc".to_string(), back.to_string()),
+                    hint(moves, "move"),
+                    hint(confirm, verb),
+                    hint(keys.label(Verb::Next), "next region"),
+                    hint(close, back),
                 ],
             );
         }
         (
             "Pointer".to_string(),
             vec![
-                ("Tab".to_string(), "keyboard".to_string()),
-                ("F10".to_string(), "menu".to_string()),
+                hint(keys.label(Verb::Next), "keyboard"),
+                hint(close, "menu"),
+                hint("F10".into(), "menu"),
             ],
         )
     }

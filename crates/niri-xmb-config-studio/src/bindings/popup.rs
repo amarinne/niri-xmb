@@ -135,7 +135,11 @@ impl StudioApp {
                             Layout::top_down(Align::Min),
                             |ui| {
                                 self.popup_input(ui, name, field, width);
-                                self.show_field_error(ui, &format!("gamepad.popup.{name}.{field}"));
+                                let path = format!("gamepad.popup.{name}.{field}");
+                                self.show_field_error(ui, &path);
+                                if field == "keys" {
+                                    self.studio_key_warning(ui, &path);
+                                }
                             },
                         );
                     }
@@ -152,6 +156,23 @@ impl StudioApp {
                     }
                 });
             });
+        }
+    }
+
+    /// Non-blocking note for keys the popup reads but the studio cannot:
+    /// the studio only sees what egui reports, which has no keypad keys.
+    fn studio_key_warning(&self, ui: &mut Ui, path: &str) {
+        let unreadable =
+            crate::verbs::unreadable_keys(get_path(&self.model, path).unwrap_or(&Value::Null));
+        if !unreadable.is_empty() {
+            ui.label(
+                RichText::new(format!(
+                    "The studio cannot read {}; the popup still uses it.",
+                    unreadable.join(", ")
+                ))
+                .size(11.0)
+                .color(WARN),
+            );
         }
     }
 

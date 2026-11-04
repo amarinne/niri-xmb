@@ -4,11 +4,12 @@
 //! daemon's subscribe socket, so the UI wakes only when a frame arrives.
 
 use crate::model::run_niri;
+use crate::verbs::Verb;
 use crate::{ACCENT, BORDER, FIELD_BG, TEXT, TEXT_DIM};
 use eframe::egui;
 use egui::{Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::env;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write as _};
@@ -36,7 +37,14 @@ pub(super) struct LiveState {
     pub(super) stream_alive: bool,
     /// How many times the stream thread has re-entered its connect loop.
     pub(super) reconnects: u64,
+    /// Daemon `verb` frames not yet applied, oldest first.
+    pub(super) verbs: VecDeque<Verb>,
+    /// Highest `seq` queued on this connection; a repeat or older one drops.
+    pub(super) last_verb_seq: Option<u64>,
 }
+
+/// Verb frames kept while the UI is busy; the oldest drops first.
+pub(super) const VERB_QUEUE_LEN: usize = 32;
 
 /// Why pad input cannot reach the studio, for the D9 banner.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,6 +56,32 @@ pub(super) enum StudioInputState {
 }
 
 impl LiveState {
+    /// Queue one `{"type":"verb","verb":…,"seq":N,"window":…}` frame. The
+    /// studio does not know its own Niri window id, so `window` is not
+    /// matched: single-instance plus the focus check in the UI pick the
+    /// studio that applies it.
+    pub(super) fn push_verb_frame(&mut self, frame: &Value) {
+        let Some(verb) = frame["verb"].as_str().and_then(Verb::parse) else {
+            return;
+        };
+        let Some(seq) = frame["seq"].as_u64() else {
+            return;
+        };
+        if self.last_verb_seq.is_some_and(|last| seq <= last) {
+            return;
+        }
+        self.last_verb_seq = Some(seq);
+        if self.verbs.len() == VERB_QUEUE_LEN {
+            self.verbs.pop_front();
+        }
+        self.verbs.push_back(verb);
+    }
+
+    /// Drain the queued verbs in frame order.
+    pub(super) fn take_verbs(&mut self) -> Vec<Verb> {
+        self.verbs.drain(..).collect()
+    }
+
     /// Whether a daemon answers the control socket. Unknown — before the
     /// first connect attempt — counts as running, so the first frames offer
     /// "Restart daemon" instead of flashing "Start daemon" at cold start.
@@ -195,6 +229,8 @@ fn stream_live(
     if let Ok(mut state) = live.lock() {
         state.stream_alive = true;
         state.error.clear();
+        // A new connection, maybe to a restarted daemon, counts `seq` anew.
+        state.last_verb_seq = None;
     }
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
@@ -255,6 +291,7 @@ fn stream_live(
                     state.error.clear();
                     state.updated_at = Some(now);
                 }
+                Some("verb") => state.push_verb_frame(&frame),
                 Some("error") => {
                     state.error = frame["message"]
                         .as_str()
@@ -732,5 +769,39 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(dead.studio_input_state(), StudioInputState::DaemonDown);
+    }
+
+    #[test]
+    fn verb_frames_queue_in_order_and_drop_repeats() {
+        let mut state = LiveState::default();
+        for (verb, seq) in [
+            ("down", 1),
+            ("confirm", 2),
+            ("confirm", 2),
+            ("up", 1),
+            ("close", 4),
+        ] {
+            state.push_verb_frame(&json!({"type": "verb", "verb": verb, "seq": seq, "window": 7}));
+        }
+        // Malformed frames never queue.
+        state.push_verb_frame(&json!({"type": "verb", "verb": "jump", "seq": 9}));
+        state.push_verb_frame(&json!({"type": "verb", "verb": "up"}));
+        assert_eq!(
+            state.take_verbs(),
+            vec![Verb::Down, Verb::Confirm, Verb::Close]
+        );
+        assert!(state.take_verbs().is_empty());
+    }
+
+    #[test]
+    fn verb_queue_is_bounded_and_drops_the_oldest() {
+        let mut state = LiveState::default();
+        for seq in 0..(VERB_QUEUE_LEN as u64 + 3) {
+            let verb = if seq < 3 { "up" } else { "down" };
+            state.push_verb_frame(&json!({"type": "verb", "verb": verb, "seq": seq}));
+        }
+        let verbs = state.take_verbs();
+        assert_eq!(verbs.len(), VERB_QUEUE_LEN);
+        assert!(verbs.iter().all(|verb| *verb == Verb::Down));
     }
 }
