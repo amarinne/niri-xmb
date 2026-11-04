@@ -165,6 +165,10 @@ impl StudioApp {
                     .hint_text("Filter action, hotkey, or title")
                     .desired_width(230.0),
             );
+            self.text_stops.push((
+                self.content_focus.len(),
+                crate::osk::OskTarget::KeymapSearch,
+            ));
             self.content_focus.push((filter.id, filter.rect));
             if !self.keymap_search.is_empty() {
                 let clear = ui.small_button("Clear");

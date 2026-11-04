@@ -679,14 +679,17 @@ impl StudioApp {
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
-        let live_outputs = self
-            .live
+        validation::output_seed(&used, &self.live_output_names())
+    }
+
+    /// Output names the running daemon reports, for pickers and seeds.
+    pub(crate) fn live_output_names(&self) -> Vec<String> {
+        self.live
             .lock()
             .ok()
             .and_then(|live| snapshot_from_json(&live.snapshot))
             .map(|snapshot| snapshot.outputs.keys().cloned().collect::<Vec<_>>())
-            .unwrap_or_default();
-        validation::output_seed(&used, &live_outputs)
+            .unwrap_or_default()
     }
 
     /// Capture one completed UI edit. Field editors mutate `model` directly;

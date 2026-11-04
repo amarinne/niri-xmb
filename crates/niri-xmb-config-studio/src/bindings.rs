@@ -2076,6 +2076,8 @@ impl StudioApp {
                         .desired_width(180.0),
                 );
                 self.buttons.search_rect = Some(search.rect);
+                self.text_stops
+                    .push((self.content_focus.len(), crate::osk::OskTarget::DockSearch));
                 self.note_content(&search);
                 let nothing = ui.button(removal_label(situation));
                 record_pick_rect(ui.ctx(), "dock:nothing", nothing.rect);

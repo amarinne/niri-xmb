@@ -1006,7 +1006,21 @@ fn length_typical(
 }
 
 impl StudioApp {
-    pub(super) fn text_field(&mut self, ui: &mut Ui, path: &str, label: &str) {
+    /// An output name box with a picker of the live outputs. The text box
+    /// stays for outputs that are not connected; the on-screen keyboard
+    /// types into it.
+    pub(super) fn output_field(&mut self, ui: &mut Ui, path: &str, label: &str) {
+        let outputs = self.live_output_names();
+        self.text_field_row(ui, path, label, Some(outputs));
+    }
+
+    fn text_field_row(
+        &mut self,
+        ui: &mut Ui,
+        path: &str,
+        label: &str,
+        choices: Option<Vec<String>>,
+    ) {
         let mut value = get_path(&self.model, path)
             .and_then(Value::as_str)
             .unwrap_or("")
@@ -1014,10 +1028,44 @@ impl StudioApp {
         let slots = &mut self.content_focus;
         let stop = slots.len();
         let changed = field_row_path(ui, Some(path), label, |ui| {
-            let editor =
-                ui.add(egui::TextEdit::singleline(&mut value).desired_width(input_width(ui)));
+            let width = if choices.is_some() {
+                (input_width(ui) - 120.0).max(80.0)
+            } else {
+                input_width(ui)
+            };
+            let editor = ui.add(egui::TextEdit::singleline(&mut value).desired_width(width));
             slots.push((editor.id, editor.rect));
-            editor.changed()
+            let mut changed = editor.changed();
+            if let Some(choices) = &choices {
+                let salt = format!("{path}#live");
+                // Up/Down cycle the live outputs while the picker holds focus.
+                let step = combo_arrow_step(ui, &salt);
+                if step != 0 && !choices.is_empty() {
+                    let current = choices.iter().position(|choice| *choice == value);
+                    let next = current.map_or(0, |index| {
+                        (index as isize + step as isize).rem_euclid(choices.len() as isize) as usize
+                    });
+                    if choices[next] != value {
+                        value = choices[next].clone();
+                        changed = true;
+                    }
+                }
+                let picker = ComboBox::from_id_salt(&salt)
+                    .width(110.0)
+                    .selected_text("Live outputs")
+                    .show_ui(ui, |ui| {
+                        if choices.is_empty() {
+                            ui.label(RichText::new("No live outputs").color(TEXT_DIM));
+                        }
+                        for choice in choices {
+                            changed |= ui
+                                .selectable_value(&mut value, choice.clone(), choice)
+                                .changed();
+                        }
+                    });
+                slots.push((picker.response.id, picker.response.rect));
+            }
+            changed
         });
         self.text_stops
             .push((stop, crate::osk::OskTarget::Model(path.to_string())));
@@ -1243,26 +1291,84 @@ impl StudioApp {
         self.show_field_error(ui, path);
     }
 
+    /// Pads the running daemon reports as connected, as (label, path).
+    pub(crate) fn detected_devices(&self) -> Vec<(String, String)> {
+        let Ok(live) = self.live.lock() else {
+            return Vec::new();
+        };
+        live.status["gamepad"]["connected"]
+            .as_array()
+            .map(|devices| {
+                devices
+                    .iter()
+                    .filter_map(|device| {
+                        let path = device["path"].as_str()?;
+                        let name = device["name"].as_str().unwrap_or("Gamepad");
+                        Some((format!("{name} · {path}"), path.to_string()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// A comma-separated list box with a picker of detected pads. The
+    /// picker is a radio: Automatic clears the list, a pad sets it to that
+    /// one path. The text box still takes any custom list.
     pub(super) fn list_field(&mut self, ui: &mut Ui, path: &str, label: &str) {
+        let detected = self.detected_devices();
         let value = get_path(&self.model, path)
             .and_then(Value::as_array)
             .map(|items| {
                 items
                     .iter()
                     .filter_map(Value::as_str)
+                    .map(str::to_string)
                     .collect::<Vec<_>>()
-                    .join(", ")
             })
             .unwrap_or_default();
-        let mut text = value;
+        let mut text = value.join(", ");
+        let mut picked: Option<Vec<String>> = None;
         let slots = &mut self.content_focus;
         let changed = field_row_path(ui, Some(path), label, |ui| {
-            let response =
-                ui.add(egui::TextEdit::singleline(&mut text).desired_width(input_width(ui)));
+            let response = ui.add(
+                egui::TextEdit::singleline(&mut text)
+                    .desired_width((input_width(ui) - 150.0).max(80.0)),
+            );
             slots.push((response.id, response.rect));
+            // Automatic first, then every detected pad.
+            let mut options: Vec<(String, Vec<String>)> = vec![("Automatic".to_string(), vec![])];
+            options.extend(
+                detected
+                    .iter()
+                    .map(|(label, device)| (label.clone(), vec![device.clone()])),
+            );
+            let current = options.iter().position(|(_, list)| *list == value);
+            let salt = format!("{path}#detected");
+            let step = combo_arrow_step(ui, &salt);
+            if step != 0 {
+                let next = current.map_or(0, |index| {
+                    (index as isize + step as isize).rem_euclid(options.len() as isize) as usize
+                });
+                picked = Some(options[next].1.clone());
+            }
+            let shown = current.map_or("Custom list", |index| options[index].0.as_str());
+            let picker = ComboBox::from_id_salt(&salt)
+                .width(140.0)
+                .selected_text(shown)
+                .show_ui(ui, |ui| {
+                    for (index, (name, list)) in options.iter().enumerate() {
+                        if ui.selectable_label(current == Some(index), name).clicked() {
+                            picked = Some(list.clone());
+                        }
+                    }
+                });
+            slots.push((picker.response.id, picker.response.rect));
             response.changed()
         });
-        if changed {
+        if let Some(list) = picked {
+            let values = list.into_iter().map(Value::String).collect::<Vec<_>>();
+            set_json_path(&mut self.model, path, Value::Array(values));
+        } else if changed {
             let values = text
                 .split(',')
                 .map(str::trim)
