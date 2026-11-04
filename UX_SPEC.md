@@ -176,7 +176,9 @@ The studio lists all modsets with Add, Delete, name, activator, and binding
 editors. New entries start valid. Daemon validation appears beside each input
 and blocks Save. The selected modset uses the existing D-pad and face-button
 cross grid. Extra buttons remain below it. Dim labels show Base fallback.
-Base and In the studio retain the controller drawing. Popup → Inputs edits verbs.
+Base and In the studio retain the controller drawing. The In the studio card
+still edits the legacy studio table, which no longer affects daemon input.
+Slice S4 removes that table, card, and `Situation::Studio`. Popup → Inputs edits verbs.
 
 The passive learning overlay uses the same cross grid and shows the current
 modset's effective bindings. Composed labels join the names of single-input
@@ -218,8 +220,9 @@ undo, default revert, and Reset all support.
 Popup input works in game and navi modes. Opening the popup grabs the pad;
 closing it restores the mode's grab policy. The requested and effective mode
 stay unchanged. Mode toggle and the ten-second rescue hold remain active.
-The popup owns buttons even while the studio is focused. Studio bindings have
-priority over modsets and Base only outside the popup.
+The popup owns buttons even while the studio is focused. Outside the popup,
+the studio receives verbs only in game mode. In navi mode, Base and modsets
+apply as they do in every desktop window.
 
 Start and Guide have no default popup verb. `xmb.open` belongs to the desktop;
 `gamepad.open_combo` opens from navi mode and is empty by default.
@@ -276,13 +279,32 @@ release, while LB + D-pad sends only the modset action. Gamepad input is
 enabled by default. Desktop startup stays in game mode without a grab while the popup is hidden.
 Explicit `enabled = false`, startup mode, and grab settings are preserved.
 
-The focused `niri-xmb-config-studio` window forces navi mode. Its
-`gamepad.navi.studio.bindings` table overrides modsets and Base.
-Unbound buttons inherit their desktop roles. A missing studio table uses the
-built-in navigation keys; an empty bindings table inherits all of Base. The
-manual popup has priority while it owns keyboard focus. Focus, mode, popup,
-and default-controls changes cancel deferred input, release emitted holds,
-and require held inputs to return to release or neutral.
+The focused `niri-xmb-config-studio` window does not change the effective mode.
+In navi mode, it is an ordinary desktop window. Base bindings and modsets apply.
+A button bound to a click clicks, D-pad bindings send their keys, and the stick
+moves the pointer. The legacy `gamepad.navi.studio.bindings` table is unused.
+
+In game mode, the focused studio is a verb target and the daemon grabs the pad,
+even when `grab_in_navi` is false. The daemon resolves all eight verbs from the
+buttons in `[gamepad.popup]`, including `auto` and `popup_confirm_button`.
+Other buttons are inert, except the mode toggle and rescue gesture. Sticks and
+triggers produce no desktop output. Leaving the studio removes its target and
+releases the game-mode grab. The effective mode stays Game.
+
+The manual popup has priority while it owns keyboard focus, in either mode.
+Its existing analog behavior stays active. Entering or leaving a verb target,
+changing mode, or changing default controls cancels deferred input, releases
+emitted holds, and requires held inputs to return to release or neutral.
+Ordinary navi focus changes, including studio focus, clear toggle latches
+without resetting held input or blocking a held stick.
+
+Studio verbs use the existing subscribe stream. Each frame has exactly
+`{"type":"verb","verb":"confirm","seq":N,"window":42}`. The window value is
+the focused studio window ID. The sequence increases for each published verb
+within one daemon instance. Each subscriber has an independent FIFO of 32 verb
+frames. The queue never coalesces verbs and drops the oldest on overflow.
+New subscribers receive only new input. Snapshot and gamepad frames keep their
+existing coalescing rules.
 
 `niri-xmb gamepad default-controls on|off|status` controls a runtime recovery
 map. It uses built-in bindings, combos, mode toggle, and analog tuning without
@@ -294,7 +316,11 @@ mode and ends when disabled or when the daemon restarts.
 `gamepad.hints` stores `auto`, `xbox`, `playstation`, or `nintendo` independently
 of the mapping preset. Status reports `hints_resolved`, `active_device`,
 `default_controls`, per-path `readers` with grab ownership and errors, and
-`studio_effective` (explicit studio entries over Base at rest).
+`studio_effective` (legacy studio entries over Base at rest). That status field
+no longer describes active studio controls. Slice S4 removes it, the config
+studio table, the inactive tracker studio resolver, and the Studio controls
+card and `Situation::Studio`. Until then, the table still loads and validates,
+and the status field and card still expose its data.
 Automatic hints follow the last deliberately used pad. Startup and ties use
 path order. A failed navi grab retries every 250 ms for five seconds.
 
