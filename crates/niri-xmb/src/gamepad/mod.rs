@@ -4,7 +4,7 @@
 //! reader thread that maps configured key codes to manual-popup actions and
 //! forwards them to the daemon loop through a channel that preserves releases. The threads
 //! never block the Wayland or Niri event paths. The device is not grabbed in
-//! game mode, so other clients keep receiving its input; navi mode grabs it so
+//! game mode outside the popup; navi mode and the manual popup grab it so
 //! desktop navigation does not also reach the game.
 
 mod context;
@@ -38,7 +38,7 @@ use crate::config::{GamepadMode, NaviAction, PopupVerb};
 /// High-level input or output change emitted by a controller.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum GamepadEvent {
-    /// An existing manual-XMB action (including Open).
+    /// A verb owned exclusively by the manual popup.
     Popup(PopupVerb),
     /// An immediate desktop-navigation action.
     Navi(NaviAction),

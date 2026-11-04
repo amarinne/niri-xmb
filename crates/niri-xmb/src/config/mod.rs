@@ -52,7 +52,7 @@ impl Config {
     /// notes for `config-check`.
     ///
     /// Migration runs after parsing and before the final validation, so an old
-    /// config that still uses `hold_axes` or a Popup `open` action loads with
+    /// config that still uses `hold_axes` loads with
     /// the current meaning. Notes describe only changes made by this run.
     pub fn load_with_notes(path: &Path) -> Result<(Self, Vec<String>)> {
         if !path.exists() {

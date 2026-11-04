@@ -779,13 +779,6 @@ fn scroll_deltas(axis: ScrollAxis, steps: i32) -> (i32, i32) {
     }
 }
 
-/// Map a gamepad action onto the popup keyboard controls.
-///
-/// `Back` is previous output (Shift+Tab); `Close` is Escape and therefore
-/// follows `close_on_escape`. The mapping is applied only while a manual
-/// popup is open, matching keyboard focus. `Open` has no keysym; it is
-/// handled before this mapping.
-
 fn gamepad_open_allowed(mode: PopupMode) -> bool {
     mode != PopupMode::Manual
 }

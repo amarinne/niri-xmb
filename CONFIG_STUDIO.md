@@ -60,12 +60,20 @@ entry appears as **niri-xmb Config**.
 - **Buttons** is one full-width card. A fixed tab strip in the page header
   selects **Buttons**, **Analog**, **Diagnostics**, or **Device Settings** and
   stays in the same place on every tab. A segmented switch always shows
-  **Base** (`gamepad.navi.bindings`), **Popup open** (`gamepad.buttons`),
+  **Base** (`gamepad.navi.bindings`), **Popup open** (`gamepad.popup`),
   **L**, and **R** (`gamepad.navi.xhb`). **LL**, **RR**, **L>R**, and **R<L**
   appear when that set has at least one binding; **Show all sets** in the
   L1 / R1 sets panel keeps all six set tabs visible. Each **Hold …** layer and
   **+ Hold** follows them, which seeds a layer from a chosen first input (a
-  single-input hold unless that exact hold already exists). Above 820 px the
+  single-input hold unless that exact hold already exists).
+  **Popup open** shows eight fixed verb rows: Up, Down, Left, Right, Confirm,
+  Next, Previous, and Close. Each row edits an XKB keyboard key and a
+  comma-separated list of gamepad buttons. Confirm and Close accept `auto`
+  for identity-based face buttons. Each row has a Default button. All inputs
+  and Default buttons are Content focus stops. Daemon validation errors appear
+  beside the input and block Save. Defaults, Changes, undo, and per-field
+  revert include both inputs. This situation has no popup-action picker.
+  Other situations keep the controller drawing and dock. Above 820 px the
   controller drawing sits between mirrored callout columns: trigger, bumper,
   D-pad cross group, L stick, and L3 on the left; trigger, bumper, face cross
   group, R stick, and R3 on the right. Share, PS/Home, and Options sit in one
@@ -102,7 +110,7 @@ entry appears as **niri-xmb Config**.
   its key shape, and is shown without a scrollbar when the dock is wide enough
   for it; otherwise it stacks under the mouse. A blue dot on a row, cell, or
   tag means the binding differs from the default; its hover text says so.
-  and Popup removal reads
+  Base removal reads
   **Nothing** because it disables the input; a Hold reads **Use Base**, and a
   set reads **Use Hold / Base** because removal falls back. A
   **Falls back to:** line names the resolved action beneath a Hold or set. The
@@ -226,13 +234,12 @@ entry appears as **niri-xmb Config**.
 
 - `Load` reads the TOML and gets the real model from
   `niri-xmb --config PATH config-json`.
-- Daemon startup and `config-check` run the controller bindings migration
-  after parsing and before validation. It fills preset Popup tables (`xbox`,
-  `ds4`, and `flydigi`), moves `hold_axes` into `hold`, moves Popup `open` to
-  desktop `xmb.open`, and copies old desktop keys into Popup actions.
-  `config-check` prints one note for each behaviour change, and `config-json`
-  returns the migrated model. Migration is in memory: the file keeps its old
-  tables until a save writes them.
+- Daemon startup and `config-check` retain only the hold migrations: move
+  `hold_axes` into `hold` and merge duplicate hold sets. Popup presets,
+  desktop-key passthrough, and Popup `open` migrations are removed.
+  Old `gamepad.buttons` tables are rejected; convert them to the eight verbs
+  explicitly before loading. `config-check` prints hold migration notes, and
+  `config-json` returns the migrated model. Migration remains in memory until Save.
 - The studio runs the same migration on load. The Changes popover lists each
   note with **Revert**, which restores the pre-migration controller map, and
   that original map is a single undo step.
