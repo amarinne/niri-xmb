@@ -2386,6 +2386,62 @@ fn enter_on_other_side_slot_switches_situation() {
 }
 
 #[test]
+fn cross_cells_join_the_callout_order() {
+    let Some(mut harness) = studio_harness([1440.0, 1020.0], EXAMPLE_CONFIG) else {
+        return;
+    };
+    open_bindings(&mut harness);
+    let order: Vec<String> = harness
+        .state()
+        .buttons
+        .callout_rects
+        .iter()
+        .map(|(code, _)| code.clone())
+        .collect();
+    for code in [
+        "BTN_DPAD_UP",
+        "BTN_DPAD_DOWN",
+        "BTN_DPAD_LEFT",
+        "BTN_DPAD_RIGHT",
+        "BTN_NORTH",
+        "BTN_EAST",
+        "BTN_SOUTH",
+        "BTN_WEST",
+    ] {
+        assert!(
+            order.contains(&code.to_string()),
+            "cross cell {code} is keyboard-reachable"
+        );
+    }
+    let index = order
+        .iter()
+        .position(|code| code == "BTN_DPAD_UP")
+        .expect("D-pad up is listed");
+    for _ in 0..4 {
+        harness.key_press(egui::Key::Tab);
+        harness.step();
+    }
+    for _ in 0..index {
+        harness.key_press(egui::Key::ArrowDown);
+        harness.step();
+    }
+    assert_eq!(
+        harness.state().focus.current(),
+        Some(FocusPosition(FocusRegion::Callouts, index))
+    );
+    harness.key_press(egui::Key::Enter);
+    harness.step();
+    assert_eq!(
+        harness.state().buttons.dock_target(),
+        Some(&DockTarget::Button {
+            code: "BTN_DPAD_UP".to_string(),
+            situation: Situation::Desktop,
+        }),
+        "Enter edits the focused cross cell, like a click"
+    );
+}
+
+#[test]
 fn dock_region_follows_the_search_filter() {
     let Some(mut harness) = studio_harness([1440.0, 1020.0], EXAMPLE_CONFIG) else {
         return;

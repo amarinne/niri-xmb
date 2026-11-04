@@ -1848,6 +1848,9 @@ impl StudioApp {
         record_callout_rect(ui.ctx(), title, outcome.response.rect);
         for (index, rect) in outcome.cell_rects.iter().enumerate() {
             record_callout_rect(ui.ctx(), view.cells[index].code, *rect);
+            self.buttons
+                .callout_rects
+                .push((codes[index].to_string(), *rect));
         }
         if let Some((index, action)) = outcome.dropped {
             let situation = self.buttons.situation.clone();
@@ -1860,6 +1863,7 @@ impl StudioApp {
             select_code_for(self, codes[index]);
             self.buttons.retarget_dock(codes[index], &situation);
         } else if let Some(index) = outcome.clicked {
+            self.buttons.callout_clicked = Some(codes[index].to_string());
             self.handle_code_click(codes[index]);
         }
     }
