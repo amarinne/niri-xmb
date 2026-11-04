@@ -9,11 +9,11 @@
 //! Pack layout (`assets/icons/<pack>/desktop.json`) supports stacked,
 //! side, screens, grid and close icons. A pair icon draws two frames and
 //! fills the `target` frame, the one the action goes to. Move actions reuse
-//! the focus spec and add a chevron in the target frame. `titled` frames
-//! carry a title bar, which marks a window.
+//! the focus spec and add an arrowhead in the target frame. `unequal` side
+//! frames have different widths, which marks windows as tiles.
 
-use crate::widgets::icons::{dim, paint_chevron, paint_frame, stroke, tint};
-use eframe::egui::{Color32, Painter, Pos2, Rect, StrokeKind, Vec2};
+use crate::widgets::icons::{Grid, dim};
+use eframe::egui::{Color32, Painter, Rect, Vec2};
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
@@ -54,7 +54,7 @@ impl Target {
 pub(super) struct IconSpec {
     layout: String,
     target: Option<Target>,
-    titled: bool,
+    unequal: bool,
 }
 
 struct Pack {
@@ -77,13 +77,13 @@ fn parse_pack(json: &str) -> Pack {
             "right" => Some(Target::Right),
             _ => None,
         };
-        let titled = spec["titled"].as_bool().unwrap_or(false);
+        let unequal = spec["unequal"].as_bool().unwrap_or(false);
         specs.insert(
             id.clone(),
             IconSpec {
                 layout,
                 target,
-                titled,
+                unequal,
             },
         );
     }
@@ -143,163 +143,121 @@ pub(super) fn big_direction(spec_id: &str) -> Option<Vec2> {
     spec(spec_id)?.target.map(Target::direction)
 }
 
-/// Frame colour for the frame an action does not go to.
-const QUIET: u8 = 150;
+/// Opacity of the frame an action does not go to.
+const QUIET: u8 = 160;
+/// Dark ink for marks drawn on a solid frame.
+const INK: Color32 = Color32::from_rgb(22, 26, 34);
 
-/// Two frames laid out on an axis; the target frame is the larger one and is
-/// filled. Returns the target frame's rect.
-fn paint_pair(painter: &Painter, area: Rect, spec: &IconSpec, color: Color32) -> Rect {
+/// A frame in grid coordinates: left, top, right, bottom.
+type Bounds = (f32, f32, f32, f32);
+
+fn mirror((x0, y0, x1, y1): Bounds) -> Bounds {
+    (16.0 - x1, y0, 16.0 - x0, y1)
+}
+
+fn center((x0, y0, x1, y1): Bounds) -> (f32, f32) {
+    ((x0 + x1) * 0.5, (y0 + y1) * 0.5)
+}
+
+/// Two frames on an axis. The target frame is solid and the other one is an
+/// outline, so the direction reads without any detail. Returns the target.
+fn paint_pair(painter: &Painter, grid: Grid, spec: &IconSpec, color: Color32) -> Bounds {
     let target = spec.target.expect("pair specs need a target");
     let quiet = dim(color, QUIET);
     match spec.layout.as_str() {
         "stacked" => {
             // Workspaces: two wide bars, one above the other.
-            let height = 5.6;
-            let top = Rect::from_min_size(
-                Pos2::new(area.left(), area.top() + 1.2),
-                Vec2::new(area.width(), height),
-            );
-            let bottom = Rect::from_min_size(
-                Pos2::new(area.left(), area.bottom() - 1.2 - height),
-                Vec2::new(area.width(), height),
-            );
+            let top = (1.0, 2.0, 15.0, 7.0);
+            let bottom = (1.0, 9.0, 15.0, 14.0);
             let (big, small) = if target == Target::Top {
                 (top, bottom)
             } else {
                 (bottom, top)
             };
-            paint_frame(painter, small, 1.8, quiet, false, false);
-            paint_frame(painter, big, 1.8, color, true, false);
+            grid.frame(painter, small, quiet);
+            grid.fill(painter, big, color);
             big
         }
         "side" => {
-            // Windows and columns: two tall frames side by side.
-            let height = area.height() - 2.0;
-            let big_width = 7.6;
-            let small_width = 4.6;
-            let gap = 2.0;
-            let width = big_width + small_width + gap;
-            let left = area.center().x - width * 0.5;
-            let top = area.top() + 1.0;
-            let (big, small) = if target == Target::Left {
-                (
-                    Rect::from_min_size(Pos2::new(left, top), Vec2::new(big_width, height)),
-                    Rect::from_min_size(
-                        Pos2::new(left + big_width + gap, top),
-                        Vec2::new(small_width, height),
-                    ),
-                )
+            // Windows are tiles of unequal width, columns are equal.
+            let (big, small) = if spec.unequal {
+                ((2.0, 1.5, 9.0, 14.5), (11.0, 1.5, 14.5, 14.5))
             } else {
-                (
-                    Rect::from_min_size(
-                        Pos2::new(left + small_width + gap, top),
-                        Vec2::new(big_width, height),
-                    ),
-                    Rect::from_min_size(Pos2::new(left, top), Vec2::new(small_width, height)),
-                )
+                ((1.5, 1.5, 7.0, 14.5), (9.0, 1.5, 14.5, 14.5))
             };
-            paint_frame(painter, small, 1.8, quiet, false, spec.titled);
-            paint_frame(painter, big, 1.8, color, true, spec.titled);
+            let (big, small) = if target == Target::Left {
+                (big, small)
+            } else {
+                (mirror(big), mirror(small))
+            };
+            grid.frame(painter, small, quiet);
+            grid.fill(painter, big, color);
             big
         }
         "screens" => {
-            // Monitors: two screens with a stand each.
-            let big_size = Vec2::new(8.6, 6.4);
-            let small_size = Vec2::new(5.4, 4.4);
-            let gap = 1.8;
-            let left = area.center().x - (big_size.x + small_size.x + gap) * 0.5;
-            let top = area.top() + 2.0;
+            // Monitors: a screen over a short base, twice.
+            let (big, small) = ((1.0, 2.5, 9.0, 9.5), (10.5, 4.5, 15.0, 9.5));
             let (big, small) = if target == Target::Left {
-                (
-                    Rect::from_min_size(Pos2::new(left, top), big_size),
-                    Rect::from_min_size(Pos2::new(left + big_size.x + gap, top + 1.0), small_size),
-                )
+                (big, small)
             } else {
-                (
-                    Rect::from_min_size(Pos2::new(left + small_size.x + gap, top), big_size),
-                    Rect::from_min_size(Pos2::new(left, top + 1.0), small_size),
-                )
+                (mirror(big), mirror(small))
             };
-            for (screen, tone, filled) in [(small, quiet, false), (big, color, true)] {
-                paint_frame(painter, screen, 1.6, tone, filled, false);
-                let base = screen.bottom() + 2.6;
-                painter.line_segment(
-                    [
-                        Pos2::new(screen.center().x, screen.bottom()),
-                        Pos2::new(screen.center().x, base),
-                    ],
-                    stroke(tone),
-                );
-                let half = (screen.width() * 0.3).max(1.6);
-                painter.line_segment(
-                    [
-                        Pos2::new(screen.center().x - half, base),
-                        Pos2::new(screen.center().x + half, base),
-                    ],
-                    stroke(tone),
-                );
+            for (screen, tone, solid) in [(small, quiet, false), (big, color, true)] {
+                if solid {
+                    grid.fill(painter, screen, tone);
+                } else {
+                    grid.frame(painter, screen, tone);
+                }
+                let (x0, _, x1, y1) = screen;
+                let inset = ((x1 - x0) * 0.25).max(1.0);
+                grid.fill(painter, (x0 + inset, y1 + 1.5, x1 - inset, y1 + 3.0), tone);
             }
             big
         }
-        _ => Rect::NOTHING,
+        _ => (0.0, 0.0, 0.0, 0.0),
     }
 }
 
-/// 2x2 grid of rounded squares: every window at once.
-fn paint_grid(painter: &Painter, area: Rect, color: Color32) {
-    let gap = 2.0;
-    let side = (area.width().min(area.height()) - gap - 2.0) * 0.5;
-    let origin = area.center() - Vec2::splat(side + gap * 0.5);
-    for row in 0..2 {
-        for column in 0..2 {
-            let min = origin + Vec2::new(column as f32, row as f32) * (side + gap);
-            let cell = Rect::from_min_size(min, Vec2::splat(side));
-            painter.rect_stroke(cell, 1.6, stroke(color), StrokeKind::Inside);
-        }
+/// Four solid tiles: every window at once.
+fn paint_grid(painter: &Painter, grid: Grid, color: Color32) {
+    for bounds in [
+        (1.5, 1.5, 7.0, 7.0),
+        (9.0, 1.5, 14.5, 7.0),
+        (1.5, 9.0, 7.0, 14.5),
+        (9.0, 9.0, 14.5, 14.5),
+    ] {
+        grid.fill(painter, bounds, color);
     }
 }
 
 /// A window frame with a cross: close the window.
-fn paint_close(painter: &Painter, area: Rect, color: Color32) {
-    let frame = area.shrink2(Vec2::new(0.5, 1.5));
-    painter.rect_filled(frame, 2.0, tint(color));
-    painter.rect_stroke(frame, 2.0, stroke(color), StrokeKind::Inside);
-    let center = frame.center();
-    let reach = 2.6;
-    for (a, b) in [
-        (Vec2::new(-reach, -reach), Vec2::new(reach, reach)),
-        (Vec2::new(reach, -reach), Vec2::new(-reach, reach)),
-    ] {
-        painter.line_segment([center + a, center + b], stroke(color));
-    }
+fn paint_close(painter: &Painter, grid: Grid, color: Color32) {
+    grid.frame(painter, (1.0, 2.5, 15.0, 13.5), color);
+    grid.line(painter, (5.5, 5.5), (10.5, 10.5), color);
+    grid.line(painter, (10.5, 5.5), (5.5, 10.5), color);
 }
 
 /// Paint a Desktop / Niri action icon in a square `rect`. The move family
-/// reuses the focus spec and adds a chevron in the target frame.
+/// reuses the focus spec and adds an arrowhead in the target frame.
 pub(super) fn paint(painter: &Painter, rect: Rect, action: &str, color: Color32) {
     let Some((id, moved)) = spec_id(action) else {
         return;
     };
     let Some(spec) = spec(id) else { return };
-    let area = Rect::from_center_size(rect.center(), Vec2::splat(ICON_BOX));
-    let big = match spec.layout.as_str() {
+    let grid = Grid::centered(painter, rect.center(), ICON_BOX);
+    let target = match spec.layout.as_str() {
         "grid" => {
-            paint_grid(painter, area, color);
-            Rect::NOTHING
+            paint_grid(painter, grid, color);
+            return;
         }
         "close" => {
-            paint_close(painter, area, color);
-            Rect::NOTHING
+            paint_close(painter, grid, color);
+            return;
         }
-        _ => paint_pair(painter, area, spec, color),
+        _ => paint_pair(painter, grid, spec, color),
     };
     if moved && let Some(direction) = big_direction(id) {
-        let spot = if spec.titled {
-            big.center() + Vec2::new(0.0, 1.6)
-        } else {
-            big.center()
-        };
-        paint_chevron(painter, spot, direction, 3.6, color);
+        grid.arrowhead(painter, center(target), direction, 4.0, INK);
     }
 }
 
@@ -344,6 +302,56 @@ mod tests {
                 needs_target,
                 "{id} target presence must match its layout"
             );
+        }
+    }
+
+    /// Every solid part of every icon must start and end on a physical
+    /// pixel, at the scales the studio runs at, wherever the icon sits. A
+    /// part on a fractional pixel blurs and makes uneven edges.
+    #[test]
+    fn icon_parts_land_on_whole_pixels() {
+        use eframe::egui::{self, Pos2};
+        for ppp in [1.0_f32, 1.2, 1.5, 2.0] {
+            for (offset_x, offset_y) in [(0.0_f32, 0.0_f32), (13.37, 7.71)] {
+                for action in super::super::DESKTOP_ACTIONS.iter().chain(&["xmb.open"]) {
+                    let ctx = egui::Context::default();
+                    let input = egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0))),
+                        ..Default::default()
+                    };
+                    ctx.set_pixels_per_point(ppp);
+                    let output = ctx.run(input, |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            let rect = Rect::from_min_size(
+                                Pos2::new(40.0 + offset_x, 40.0 + offset_y),
+                                Vec2::splat(ICON_BOX),
+                            );
+                            paint(ui.painter(), rect, action, Color32::WHITE);
+                        });
+                    });
+                    let whole = |value: f32| ((value * ppp) - (value * ppp).round()).abs() < 0.01;
+                    let mut parts = 0;
+                    for clipped in output.shapes {
+                        // Only the icon's solid parts are of interest; the
+                        // panel background is a rect too, so skip it by size.
+                        if let eframe::epaint::Shape::Rect(rect_shape) = clipped.shape {
+                            let rect = rect_shape.rect;
+                            if rect.width() > 60.0 {
+                                continue;
+                            }
+                            parts += 1;
+                            assert!(
+                                whole(rect.min.x)
+                                    && whole(rect.min.y)
+                                    && whole(rect.max.x)
+                                    && whole(rect.max.y),
+                                "{action} at {ppp}x has a part off the pixel grid: {rect:?}"
+                            );
+                        }
+                    }
+                    assert!(parts > 0, "{action} painted no solid part");
+                }
+            }
         }
     }
 

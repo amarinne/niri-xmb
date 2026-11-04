@@ -58,6 +58,20 @@ pub(super) fn modifier_page_names(
 }
 
 impl StudioApp {
+    /// A click on a modifier tag shows the first page its button opens.
+    pub(super) fn open_modifier_page(&mut self, code: &str) {
+        let first = visible_situations(&self.model, self.buttons.show_all_sets)
+            .into_iter()
+            .find(|situation| page_modifiers(&self.model, situation).contains(&code));
+        if let Some(situation) = first {
+            self.buttons.situation = situation.clone();
+            self.buttons.adding_hold = false;
+            if let Some(DockTarget::Button { code, .. }) = self.buttons.dock.clone() {
+                self.buttons.dock = Some(DockTarget::Button { code, situation });
+            }
+        }
+    }
+
     /// Tag text for a callout row: the names of the pages the button opens,
     /// or `None` when it opens none.
     pub(super) fn modifier_tag(&self, code: &str) -> Option<String> {
