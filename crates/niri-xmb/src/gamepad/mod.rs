@@ -4,7 +4,7 @@
 //! reader thread that maps configured key codes to manual-popup actions and
 //! forwards them to the daemon loop through a channel that preserves releases. The threads
 //! never block the Wayland or Niri event paths. The device is not grabbed in
-//! game mode outside the popup; navi mode and the manual popup grab it so
+//! game mode outside the popup or focused studio; navi mode and verb targets grab it so
 //! desktop navigation does not also reach the game.
 
 mod context;
@@ -40,6 +40,11 @@ use crate::config::{GamepadMode, NaviAction, PopupVerb};
 pub enum GamepadEvent {
     /// A verb owned exclusively by the manual popup.
     Popup(PopupVerb),
+    /// A verb addressed to the focused studio in Game mode.
+    Studio {
+        verb: PopupVerb,
+        window: u64,
+    },
     /// An immediate desktop-navigation action.
     Navi(NaviAction),
     PointerMotion {

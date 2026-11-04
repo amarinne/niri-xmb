@@ -462,3 +462,22 @@ fn focus_moving_between_ordinary_windows_keeps_a_held_stick_moving() {
         "a held stick keeps moving on studio focus in Navi"
     );
 }
+
+#[test]
+fn context_meaning_depends_on_verb_recipient_not_navi_studio_focus() {
+    use super::context::PadContext;
+    use crate::config::GamepadMode;
+    for mode in [GamepadMode::Navi, GamepadMode::Game] {
+        let ordinary = PadContext::new(mode);
+        let mut studio = ordinary.clone();
+        studio.focus(Some((1, "niri-xmb-config-studio".into())), false);
+        assert_eq!(ordinary.means_same_as(&studio), mode == GamepadMode::Navi);
+        assert_eq!(studio.means_same_as(&ordinary), mode == GamepadMode::Navi);
+        let mut second = studio.clone();
+        second.focus(Some((2, "niri-xmb-config-studio".into())), false);
+        assert_eq!(studio.means_same_as(&second), mode == GamepadMode::Navi);
+        studio.focus(studio.focus.clone(), true);
+        second.focus(second.focus.clone(), true);
+        assert!(studio.means_same_as(&second)); // Popup owns both contexts.
+    }
+}
