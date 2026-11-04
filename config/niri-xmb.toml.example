@@ -125,8 +125,8 @@ close_on_escape = true       # Escape closes the popup
 
 # Optional evdev gamepad input. Disabled by default. Gamepads are read outside
 # the Wayland seat; actions apply only while the manual popup is open. Prefer
-# stable /dev/input/by-id paths; leave devices empty to discover
-# *-event-joystick and *-event-gamepad symlinks. Hotplug is automatic. Reading
+# stable /dev/input/by-id paths; leave devices empty to discover gamepad event
+# nodes by their input capabilities. Hotplug is automatic. Reading
 # /dev/input needs access: install the project udev uaccess rule
 # (udev/60-niri-xmb-gamepad.rules) or use the "input" group.
 #

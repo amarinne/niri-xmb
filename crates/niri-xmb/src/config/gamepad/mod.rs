@@ -283,8 +283,9 @@ pub struct GamepadConfig {
     /// Built-in layout, automatic detection, or no preset. Explicit
     /// `buttons` entries override preset entries by evdev code.
     pub preset: GamepadPreset,
-    /// Absolute evdev event device paths. Empty means discover stable
-    /// `/dev/input/by-id/*-event-joystick` and `*-event-gamepad` symlinks.
+    /// Absolute evdev event device paths. Empty means discover gamepad event
+    /// nodes under `/dev/input/event*` by their input capabilities; a device's
+    /// `/dev/input/by-id` link is used as its display path when one exists.
     pub devices: Vec<String>,
     /// evdev button name such as `BTN_SOUTH`, or a 16-bit decimal/hex code,
     /// mapped to one manual-popup action. These override preset entries.

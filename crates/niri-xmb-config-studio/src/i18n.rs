@@ -92,7 +92,7 @@ pub static CATALOG: &[Entry] = &[
     e!(
         "gamepad.devices",
         "Devices",
-        "evdev device paths to read, comma-separated. Empty: auto-discover /dev/input/by-id/*-event-joystick and *-event-gamepad."
+        "evdev device paths to read, comma-separated. Empty: auto-discover gamepad event nodes under /dev/input by their capabilities."
     ),
     e!(
         "gamepad.open_combo",

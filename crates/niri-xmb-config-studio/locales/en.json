@@ -151,7 +151,7 @@
       "label": "Snap cursor after drop"
     },
     "gamepad.devices": {
-      "description": "evdev device paths to read, comma-separated. Empty: auto-discover /dev/input/by-id/*-event-joystick and *-event-gamepad.",
+      "description": "evdev device paths to read, comma-separated. Empty: auto-discover gamepad event nodes under /dev/input by their capabilities.",
       "label": "Devices"
     },
     "gamepad.enabled": {
