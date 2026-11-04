@@ -2306,6 +2306,85 @@ fn enter_on_nothing_clears_the_binding() {
     );
 }
 
+/// Tab from the void into the grid region, then arrow down to `index`.
+/// Shoulder sets show the grid instead of callout rows, so it is fourth.
+fn focus_grid_slot(harness: &mut Harness<StudioApp>, index: usize) {
+    for _ in 0..4 {
+        harness.key_press(egui::Key::Tab);
+        harness.step();
+    }
+    assert_eq!(
+        harness.state().focus.current(),
+        Some(FocusPosition(FocusRegion::Grid, 0))
+    );
+    for _ in 0..index {
+        harness.key_press(egui::Key::ArrowDown);
+        harness.step();
+    }
+    assert_eq!(
+        harness.state().focus.current(),
+        Some(FocusPosition(FocusRegion::Grid, index))
+    );
+}
+
+#[test]
+fn enter_on_grid_slot_opens_its_dock() {
+    let Some(mut harness) = studio_harness([1440.0, 1020.0], EXAMPLE_CONFIG) else {
+        return;
+    };
+    open_bindings(&mut harness);
+    harness.state_mut().buttons.situation = Situation::Set(XhbSet::L);
+    harness.step();
+    let (set, code) = harness
+        .state()
+        .buttons
+        .grid_items
+        .first()
+        .cloned()
+        .map_or_else(
+            || panic!("the L set shows grid slots"),
+            |(set, code, _)| (set, code),
+        );
+    assert_eq!(set, Some(XhbSet::L));
+    focus_grid_slot(&mut harness, 0);
+    harness.key_press(egui::Key::Enter);
+    harness.step();
+    assert_eq!(
+        harness.state().buttons.dock_target(),
+        Some(&DockTarget::Button {
+            code,
+            situation: Situation::Set(XhbSet::L),
+        }),
+        "Enter edits the focused slot, like a click"
+    );
+}
+
+#[test]
+fn enter_on_other_side_slot_switches_situation() {
+    let Some(mut harness) = studio_harness([1440.0, 1020.0], EXAMPLE_CONFIG) else {
+        return;
+    };
+    open_bindings(&mut harness);
+    harness.state_mut().buttons.situation = Situation::Set(XhbSet::L);
+    harness.step();
+    let second_panel = harness
+        .state()
+        .buttons
+        .grid_items
+        .iter()
+        .position(|(set, _, _)| *set == Some(XhbSet::R))
+        .expect("the R panel follows the L panel");
+    focus_grid_slot(&mut harness, second_panel);
+    harness.key_press(egui::Key::Enter);
+    harness.step();
+    assert_eq!(
+        harness.state().buttons.situation,
+        Situation::Set(XhbSet::R),
+        "Enter on the other side selects it, like a click"
+    );
+    assert!(harness.state().buttons.dock_target().is_some());
+}
+
 #[test]
 fn dock_region_follows_the_search_filter() {
     let Some(mut harness) = studio_harness([1440.0, 1020.0], EXAMPLE_CONFIG) else {

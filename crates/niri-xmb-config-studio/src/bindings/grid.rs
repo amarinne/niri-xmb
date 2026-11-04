@@ -187,6 +187,13 @@ impl StudioApp {
                 if side == active_side {
                     record_callout_rect(ui.ctx(), code, rect);
                 }
+                let slot = self.buttons.grid_items.len();
+                self.buttons
+                    .grid_items
+                    .push((Some(set), code.to_string(), rect));
+                if self.focus.focused(FocusRegion::Grid, slot) {
+                    paint_focus_ring(ui, rect);
+                }
                 if response.hovered() {
                     set_hover_code(ui.ctx(), code);
                 }
@@ -245,19 +252,47 @@ impl StudioApp {
             .color(TEXT_MUTED),
         );
         // Inputs outside the eight-slot crosses remain editable through the same dock.
+        let mut extra_clicked = None;
         ui.horizontal_wrapped(|ui| {
             for &(code, _) in BUTTONS.iter().filter(|(code, _)| !CODES.contains(code)) {
-                if ui
-                    .small_button(button_face_label(self.template, code))
-                    .clicked()
-                {
+                let response = ui.small_button(button_face_label(self.template, code));
+                let slot = self.buttons.grid_items.len();
+                self.buttons
+                    .grid_items
+                    .push((None, code.to_string(), response.rect));
+                if self.focus.focused(FocusRegion::Grid, slot) {
+                    paint_focus_ring(ui, response.rect);
+                }
+                if response.clicked() {
+                    extra_clicked = Some(code);
                     self.handle_code_click(code);
                 }
             }
         });
+        self.focus
+            .register(FocusRegion::Grid, self.buttons.grid_items.len());
+        if let Some((set, code, clicked)) = picked
+            && clicked
+            && let Some(index) = self
+                .buttons
+                .grid_items
+                .iter()
+                .position(|(panel, slot, _)| *panel == Some(set) && slot == code)
+        {
+            self.focus.focus(FocusRegion::Grid, index);
+        }
+        if let Some(code) = extra_clicked
+            && let Some(index) = self
+                .buttons
+                .grid_items
+                .iter()
+                .position(|(panel, slot, _)| panel.is_none() && slot == code)
+        {
+            self.focus.focus(FocusRegion::Grid, index);
+        }
     }
 
-    fn select_grid_slot(&mut self, set: XhbSet, code: &str) {
+    pub(super) fn select_grid_slot(&mut self, set: XhbSet, code: &str) {
         self.buttons.situation = Situation::Set(set);
         self.buttons.open_dock_code(code, Situation::Set(set));
         select_code_for(self, code);
