@@ -1,10 +1,26 @@
 //! Command bar, navigation, actions, and section layout.
 
-use crate::focus::{FocusRegion, paint_focus_ring};
+use crate::focus::{FocusPosition, FocusRegion, paint_focus_ring};
 use crate::live::StudioInputState;
 use crate::*;
 use eframe::egui;
 use egui::{Align, Align2, Color32, Layout, ScrollArea, Sense, Stroke, Ui, Vec2};
+
+/// A key name in a keycap frame for the hint bar.
+fn keycap(ui: &mut Ui, label: &str) {
+    egui::Frame::new()
+        .stroke(Stroke::new(1.0_f32, BORDER))
+        .corner_radius(4.0)
+        .inner_margin(egui::Margin {
+            left: 6,
+            right: 6,
+            top: 1,
+            bottom: 1,
+        })
+        .show(ui, |ui| {
+            ui.label(RichText::new(label).size(10.5).monospace().color(TEXT));
+        });
+}
 
 /// Action-bar label for the standalone daemon restart (D9): a running
 /// daemon is restarted, a missing one is started by the same command.
@@ -375,6 +391,88 @@ impl StudioApp {
         if let Some(response) = response {
             self.menu_rect = response.response.rect;
         }
+    }
+
+    /// Hint bar state: the input mode plus key/verb pairs. Pure over app
+    /// state so headless probes assert it without rendering.
+    pub(crate) fn hint_state(&self) -> (String, Vec<(String, String)>) {
+        if self.show_menu {
+            return (
+                "Menu".to_string(),
+                vec![
+                    ("Arrows".to_string(), "move".to_string()),
+                    ("Enter".to_string(), "run".to_string()),
+                    ("Esc".to_string(), "close".to_string()),
+                ],
+            );
+        }
+        if let Some(FocusPosition(region, _)) = self.focus.current() {
+            let (mode, verb) = match region {
+                FocusRegion::NavRail => ("Sections", "switch"),
+                FocusRegion::ControllerTabs => ("Tabs", "switch"),
+                FocusRegion::Situations => ("Situations", "switch"),
+                FocusRegion::Callouts => ("Buttons", "edit"),
+                FocusRegion::Grid => ("Grid", "edit"),
+                FocusRegion::Dock => ("Dock", "assign"),
+            };
+            let back = if self.buttons.dock_target().is_some() {
+                "close dock"
+            } else if self.buttons.adding_hold {
+                "cancel hold"
+            } else {
+                "pointer"
+            };
+            return (
+                mode.to_string(),
+                vec![
+                    ("Arrows".to_string(), "move".to_string()),
+                    ("Enter".to_string(), verb.to_string()),
+                    ("Tab".to_string(), "next region".to_string()),
+                    ("Esc".to_string(), back.to_string()),
+                ],
+            );
+        }
+        if self.native_focused {
+            return (
+                "Focus".to_string(),
+                vec![
+                    ("Tab".to_string(), "next".to_string()),
+                    ("Esc".to_string(), "release".to_string()),
+                ],
+            );
+        }
+        (
+            "Pointer".to_string(),
+            vec![
+                ("Tab".to_string(), "keyboard".to_string()),
+                ("F10".to_string(), "menu".to_string()),
+            ],
+        )
+    }
+
+    /// Slim bar under everything: the input mode plus keycap hints. Key
+    /// names are words because the studio font has no arrow glyphs.
+    pub(crate) fn hint_bar(&self, ctx: &egui::Context) {
+        let (mode, hints) = self.hint_state();
+        egui::TopBottomPanel::bottom("hint-bar")
+            .frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin {
+                left: 12,
+                right: 12,
+                top: 3,
+                bottom: 3,
+            }))
+            .show_separator_line(false)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(mode).size(10.5).strong().color(TEXT_MUTED));
+                    ui.add_space(8.0);
+                    for (key, verb) in &hints {
+                        keycap(ui, key);
+                        ui.label(RichText::new(verb).size(10.5).color(TEXT_DIM));
+                        ui.add_space(8.0);
+                    }
+                });
+            });
     }
 
     /// Pending changes as a popover beside the sidebar footer. It floats over

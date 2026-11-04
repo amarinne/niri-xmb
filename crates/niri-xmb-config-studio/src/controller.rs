@@ -612,6 +612,80 @@ mod headless_layout_tests {
     }
 
     #[test]
+    fn hint_bar_names_modes_and_verbs() {
+        use crate::bindings::Situation;
+        let Some(mut harness) = harness() else {
+            return;
+        };
+        harness.step();
+        harness.state_mut().section = Section::Controller;
+        harness.state_mut().controller_tab = ControllerTab::Bindings;
+        harness.step();
+        let (mode, hints) = harness.state().hint_state();
+        assert_eq!(mode, "Pointer");
+        assert!(hints.contains(&("Tab".to_string(), "keyboard".to_string())));
+        assert!(hints.contains(&("F10".to_string(), "menu".to_string())));
+        for (region, verb) in [
+            ("Sections", "switch"),
+            ("Tabs", "switch"),
+            ("Situations", "switch"),
+            ("Buttons", "edit"),
+        ] {
+            harness.key_press(egui::Key::Tab);
+            harness.step();
+            let (mode, hints) = harness.state().hint_state();
+            assert_eq!(mode, region);
+            assert!(
+                hints.contains(&("Enter".to_string(), verb.to_string())),
+                "{region} offers Enter to {verb}"
+            );
+        }
+        // Shoulder sets swap the callout rows for the grid.
+        harness.state_mut().buttons.situation = Situation::Set(niri_xmb::config::XhbSet::L);
+        for _ in 0..4 {
+            harness.key_press(egui::Key::Tab);
+            harness.step();
+        }
+        let (mode, hints) = harness.state().hint_state();
+        assert_eq!(mode, "Grid");
+        assert!(hints.contains(&("Enter".to_string(), "edit".to_string())));
+    }
+
+    #[test]
+    fn hint_bar_dock_assign_and_esc_target() {
+        use crate::bindings::Situation;
+        let Some(mut harness) = harness() else {
+            return;
+        };
+        harness.step();
+        {
+            let app = harness.state_mut();
+            app.section = Section::Controller;
+            app.controller_tab = ControllerTab::Bindings;
+            app.buttons.open_dock_code("BTN_SOUTH", Situation::Desktop);
+        }
+        harness.step();
+        for _ in 0..5 {
+            harness.key_press(egui::Key::Tab);
+            harness.step();
+        }
+        let (mode, hints) = harness.state().hint_state();
+        assert_eq!(mode, "Dock");
+        assert!(hints.contains(&("Enter".to_string(), "assign".to_string())));
+        assert!(
+            hints.contains(&("Esc".to_string(), "close dock".to_string())),
+            "Esc names the top of the ladder"
+        );
+        harness.state_mut().buttons.close_dock();
+        harness.state_mut().buttons.adding_hold = true;
+        harness.key_press(egui::Key::Tab);
+        harness.step();
+        let (mode, hints) = harness.state().hint_state();
+        assert_eq!(mode, "Sections");
+        assert!(hints.contains(&("Esc".to_string(), "cancel hold".to_string())));
+    }
+
+    #[test]
     fn tab_strip_keeps_the_same_rect_on_every_controller_tab() {
         let Some(mut harness) = harness() else {
             return;
