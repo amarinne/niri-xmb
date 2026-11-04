@@ -15,6 +15,8 @@ use egui::{Align2, Stroke, Vec2};
 pub(crate) enum OskTarget {
     /// A text field backed by a model path.
     Model(String),
+    /// Comma-separated keyboard or gamepad popup inputs.
+    PopupInputs(String),
     /// The config path box in the command bar.
     ConfigPath,
     /// The Keyboard page filter box.
@@ -120,6 +122,9 @@ impl StudioApp {
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_string(),
+            OskTarget::PopupInputs(path) => crate::bindings::popup::display_value(
+                get_path(&self.model, path).unwrap_or(&Value::Null),
+            ),
             OskTarget::ConfigPath => self.config_path.clone(),
             OskTarget::KeymapSearch => self.keymap_search.clone(),
             OskTarget::DockSearch => self.buttons.search.clone(),
@@ -129,6 +134,11 @@ impl StudioApp {
     fn osk_set(&mut self, target: &OskTarget, value: String) {
         match target {
             OskTarget::Model(path) => self.set_text_path(path, value),
+            OskTarget::PopupInputs(path) => set_json_path(
+                &mut self.model,
+                path,
+                crate::bindings::popup::input_list(&value),
+            ),
             OskTarget::ConfigPath => self.config_path = value,
             OskTarget::KeymapSearch => self.keymap_search = value,
             OskTarget::DockSearch => self.buttons.search = value,

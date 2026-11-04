@@ -130,7 +130,7 @@ impl Section {
         match self {
             Self::Controller => "Buttons, pointer, triggers, device",
             Self::FlyDigi => "On-device profiles, mapping, curves, macros, lighting",
-            Self::Popup => "Panel, behavior, peek, animation, theme, colors, bars",
+            Self::Popup => "Panel, behavior, peek, animation, theme, colors, bars, inputs",
             Self::Keyboard => "Niri keybinds and live input",
         }
     }
@@ -143,14 +143,16 @@ enum PopupTab {
     BehaviorPeekAnimation,
     Theme,
     Bars,
+    Inputs,
 }
 
 impl PopupTab {
-    const ALL: [Self; 4] = [
+    const ALL: [Self; 5] = [
         Self::PanelPlacements,
         Self::BehaviorPeekAnimation,
         Self::Theme,
         Self::Bars,
+        Self::Inputs,
     ];
 
     const fn label(self) -> &'static str {
@@ -159,6 +161,7 @@ impl PopupTab {
             Self::BehaviorPeekAnimation => "Behavior, Peek & Animation",
             Self::Theme => "Theme & Colors",
             Self::Bars => "Bars",
+            Self::Inputs => "Inputs",
         }
     }
 }
@@ -1836,7 +1839,7 @@ mod tests {
 
     #[test]
     fn popup_tabs_keep_the_popup_sections_in_order() {
-        assert_eq!(PopupTab::ALL.len(), 4);
+        assert_eq!(PopupTab::ALL.len(), 5);
         assert_eq!(
             PopupTab::ALL.map(PopupTab::label),
             [
@@ -1844,6 +1847,7 @@ mod tests {
                 "Behavior, Peek & Animation",
                 "Theme & Colors",
                 "Bars",
+                "Inputs",
             ]
         );
         assert_eq!(segmented_option_label("follow_active"), "Follow Active");

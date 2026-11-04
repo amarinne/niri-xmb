@@ -1,14 +1,16 @@
 //! Eight popup verbs, with keyboard and pad inputs edited together.
 use super::diff::{ChangeKind, DefaultChange};
 use super::*;
-use niri_xmb::config::{GamepadHints, PopupVerb, popup_button_map};
+use niri_xmb::config::{PopupConfirmButton, PopupVerb, popup_button_map};
 
 // Read-only button inspectors use the same resolver as the daemon. Popup
 // assignments themselves are edited by verb, never by the desktop picker.
-pub(super) fn action_for_button(table: &Value, code: &str) -> Option<String> {
-    let table = serde_json::from_value(table.clone()).ok()?;
+pub(super) fn action_for_button(gamepad: &Value, code: &str) -> Option<String> {
+    let table = serde_json::from_value(gamepad["popup"].clone()).ok()?;
+    let confirm_button: PopupConfirmButton =
+        serde_json::from_value(gamepad["popup_confirm_button"].clone()).ok()?;
     let code = niri_xmb::config::gamepad_button_code(code).ok()?;
-    let verb = popup_button_map(&table, GamepadHints::Xbox)
+    let verb = popup_button_map(&table, confirm_button)
         .ok()?
         .get(&code)
         .copied()?;
@@ -24,8 +26,20 @@ pub(super) fn action_for_button(table: &Value, code: &str) -> Option<String> {
 
 pub(super) fn popup_changes(model: &Value) -> Vec<DefaultChange> {
     let mut changes = Vec::new();
+    let path = "gamepad.popup_confirm_button";
+    let now = get_path(model, path).unwrap_or(&Value::Null);
+    let was = get_path(template_model(), path).unwrap();
+    if now != was {
+        changes.push(DefaultChange {
+            kind: ChangeKind::PopupConfirmButton,
+            code: String::new(),
+            label: "Popup confirm button".into(),
+            current: display_value(now),
+            default: display_value(was),
+        });
+    }
     for verb in PopupVerb::ALL {
-        for field in ["key", "buttons"] {
+        for field in ["keys", "buttons"] {
             let path = format!("gamepad.popup.{}.{field}", verb.name());
             let now = get_path(model, &path).unwrap_or(&Value::Null);
             let was = get_path(template_model(), &path).unwrap();
@@ -43,7 +57,7 @@ pub(super) fn popup_changes(model: &Value) -> Vec<DefaultChange> {
     changes
 }
 
-fn display_value(value: &Value) -> String {
+pub(crate) fn display_value(value: &Value) -> String {
     match value {
         Value::String(value) => value.clone(),
         Value::Array(items) => items
@@ -71,16 +85,34 @@ pub(super) fn reset_button(model: &mut Value, code: &str) {
     }
 }
 
+pub(crate) fn input_list(text: &str) -> Value {
+    if text.trim().is_empty() {
+        json!([])
+    } else {
+        json!(text.split(',').map(str::trim).collect::<Vec<_>>())
+    }
+}
+
 impl StudioApp {
-    pub(super) fn popup_verbs_editor(&mut self, ui: &mut Ui) {
+    pub(crate) fn popup_verbs_editor(&mut self, ui: &mut Ui) {
+        begin_page_rects(ui.ctx());
         ui.label(RichText::new("Popup inputs").strong());
-        ui.label(RichText::new("Keyboard keys use XKB names. Separate gamepad buttons with commas. auto uses the controller's confirm or close button.").size(11.0).color(TEXT_MUTED));
+        self.segmented_field(
+            ui,
+            "gamepad.popup_confirm_button",
+            "Confirm button",
+            &["cross", "circle"],
+        );
+        ui.label(RichText::new("Separate keyboard keys and gamepad buttons with commas. Keys use XKB names; ASCII letters ignore case. auto follows Confirm button. Explicit button lists override that setting.").size(11.0).color(TEXT_MUTED));
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             ui.add_sized([80.0, 18.0], egui::Label::new("Verb"));
             ui.add_sized(
                 [150.0, 18.0],
-                egui::Label::new(i18n::label_for_path("gamepad.popup.*.key", "Keyboard key")),
+                egui::Label::new(i18n::label_for_path(
+                    "gamepad.popup.*.keys",
+                    "Keyboard keys",
+                )),
             );
             ui.label(i18n::label_for_path(
                 "gamepad.popup.*.buttons",
@@ -97,7 +129,7 @@ impl StudioApp {
             ui.push_id(("popup-verb", name), |ui| {
                 ui.horizontal_top(|ui| {
                     ui.add_sized([80.0, 24.0], egui::Label::new(name));
-                    for (field, width) in [("key", 150.0), ("buttons", buttons_width)] {
+                    for (field, width) in [("keys", 150.0), ("buttons", buttons_width)] {
                         ui.allocate_ui_with_layout(
                             Vec2::new(width, 0.0),
                             Layout::top_down(Align::Min),
@@ -144,18 +176,12 @@ impl StudioApp {
         let response = response.on_hover_text(i18n::hover_for(Some(&path), field).unwrap_or(field));
         self.note_content(&response);
         record_pick_rect(ui.ctx(), &format!("popup:{verb}:{field}"), response.rect);
-        if field == "key" {
-            self.text_stops.push((
-                self.content_focus.len() - 1,
-                crate::osk::OskTarget::Model(path.clone()),
-            ));
-        }
+        self.text_stops.push((
+            self.content_focus.len() - 1,
+            crate::osk::OskTarget::PopupInputs(path.clone()),
+        ));
         if response.changed() {
-            let value = if field == "buttons" {
-                json!(draft.1.split(',').map(str::trim).collect::<Vec<_>>())
-            } else {
-                json!(draft.1)
-            };
+            let value = input_list(&draft.1);
             set_json_path(&mut self.model, &path, value.clone());
             draft.0 = value;
         }

@@ -19,6 +19,7 @@ pub(super) struct DefaultChange {
 pub(super) enum ChangeKind {
     Desktop,
     Popup(String),
+    PopupConfirmButton,
     Modsets,
     Studio,
     ComboOpen,
@@ -111,6 +112,11 @@ pub(super) fn revert_change(model: &mut Value, change: &DefaultChange) {
                 action.as_deref(),
             );
         }
+        ChangeKind::PopupConfirmButton => set_json_path(
+            model,
+            "gamepad.popup_confirm_button",
+            template_model()["gamepad"]["popup_confirm_button"].clone(),
+        ),
         ChangeKind::Popup(field) => {
             let path = format!("gamepad.popup.{}.{field}", change.code);
             let default = get_path(template_model(), &path).unwrap().clone();
@@ -143,6 +149,11 @@ pub(super) fn reset_bindings_model(model: &mut Value) {
     let open_combo = serde_json::to_value(defaults.open_combo).unwrap_or(Value::Null);
     let toggle = serde_json::to_value(defaults.mode.toggle).unwrap_or(Value::Null);
     set_json_path(model, "gamepad.popup", popup);
+    set_json_path(
+        model,
+        "gamepad.popup_confirm_button",
+        serde_json::to_value(defaults.popup_confirm_button).unwrap(),
+    );
     set_json_path(model, "gamepad.navi.bindings", bindings);
     set_json_path(model, "gamepad.navi.modset", modsets);
     set_json_path(model, "gamepad.open_combo", open_combo);

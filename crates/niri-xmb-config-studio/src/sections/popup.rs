@@ -186,6 +186,10 @@ impl StudioApp {
             PopupTab::BehaviorPeekAnimation => self.behavior_peek_animation_fields(ui),
             PopupTab::Theme => self.style_fields(ui),
             PopupTab::Bars => self.bars_fields(ui),
+            PopupTab::Inputs => {
+                self.show_exact_field_error(ui, "gamepad.popup");
+                self.popup_verbs_editor(ui);
+            }
         }
     }
 

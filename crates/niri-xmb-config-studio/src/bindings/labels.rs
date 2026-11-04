@@ -142,13 +142,12 @@ pub(super) fn resolved_set_action(model: &Value, set: usize, code: &str) -> Opti
         .or_else(|| current_action(model, &Situation::Desktop, code))
 }
 
-/// The removal label for the dock's primary choice. Base and Popup removal
-/// disables the input, so only those keep "Nothing".
+/// The removal label for the dock's primary choice. Base removal disables the input.
 pub(super) fn removal_label(situation: &Situation) -> &'static str {
     match situation {
         Situation::Set(_) => i18n::label_for_key("ui.buttons.set_fallback", "Use Base"),
         Situation::Studio => i18n::label_for_key("ui.buttons.studio_fallback", "Use Base"),
-        Situation::Desktop | Situation::Popup => "Nothing",
+        Situation::Desktop => "Nothing",
     }
 }
 
@@ -161,7 +160,7 @@ pub(super) fn default_removal_label(situation: &Situation) -> &'static str {
         Situation::Studio => {
             i18n::label_for_key("ui.buttons.default_studio_fallback", "Default: Base")
         }
-        Situation::Desktop | Situation::Popup => "Default: nothing",
+        Situation::Desktop => "Default: nothing",
     }
 }
 
@@ -176,7 +175,7 @@ pub(super) fn fallback_text(
     match situation {
         Situation::Set(set) if !set_modifier(model, *set, code) => base_fallback(model, code),
         Situation::Studio => studio_fallback_text(model, code),
-        Situation::Desktop | Situation::Popup | Situation::Set(_) => None,
+        Situation::Desktop | Situation::Set(_) => None,
     }
 }
 
@@ -203,7 +202,7 @@ fn model_str<'a>(model: &'a Value, path: &str, default: &'a str) -> &'a str {
         .unwrap_or(default)
 }
 
-pub(super) fn stick_roles(model: &Value, situation: &Situation, left: bool) -> StickRoles {
+pub(super) fn stick_roles(model: &Value, _situation: &Situation, left: bool) -> StickRoles {
     let side = if left { "left" } else { "right" };
     let pointer_enabled = get_path(model, "gamepad.navi.pointer.enabled")
         .and_then(Value::as_bool)
@@ -217,8 +216,6 @@ pub(super) fn stick_roles(model: &Value, situation: &Situation, left: bool) -> S
     let scroll_source = model_str(model, "gamepad.navi.pointer.scroll_source", "auto");
     let pointer = pointer_enabled && pointer_source != "dpad" && pointer_stick == side;
     let scroll = scroll_enabled && scroll_source != "dpad" && scroll_stick == side;
-    let popup = matches!(situation, Situation::Popup);
-    let scroll_inactive = scroll && popup;
     let mut main = Vec::new();
     let mut tooltip = Vec::new();
     if pointer {
@@ -226,16 +223,8 @@ pub(super) fn stick_roles(model: &Value, situation: &Situation, left: bool) -> S
         tooltip.push("Pointer stays active in every situation.");
     }
     if scroll {
-        if scroll_inactive {
-            main.push(
-                i18n::label_for_key("ui.buttons.stick_scroll_inactive", "Scroll inactive")
-                    .to_string(),
-            );
-            tooltip.push("Scroll is inactive while the popup is open.");
-        } else {
-            main.push("Scroll".to_string());
-            tooltip.push("Scroll follows this stick outside the popup.");
-        }
+        main.push("Scroll".to_string());
+        tooltip.push("Scroll follows this stick outside the popup.");
     }
     if main.is_empty() {
         main.push("—".to_string());
@@ -243,15 +232,7 @@ pub(super) fn stick_roles(model: &Value, situation: &Situation, left: bool) -> S
     }
     StickRoles {
         main: main.join(" + "),
-        detail: if scroll_inactive {
-            i18n::label_for_key(
-                "ui.buttons.stick_popup_detail",
-                "Inactive while popup is open",
-            )
-            .to_string()
-        } else {
-            String::new()
-        },
+        detail: String::new(),
         tooltip: tooltip.join("\n"),
         dimmed: !pointer && !scroll,
     }
@@ -261,7 +242,7 @@ pub(super) fn stick_roles(model: &Value, situation: &Situation, left: bool) -> S
 /// modset override.
 pub(super) fn inspector_parts(model: &Value, _template: Template, code: &str) -> Vec<String> {
     let desktop = current_action(model, &Situation::Desktop, code);
-    let popup = current_action(model, &Situation::Popup, code);
+    let popup = popup::action_for_button(&model["gamepad"], code);
     let mut parts = vec![
         format!(
             "Desktop: {}",

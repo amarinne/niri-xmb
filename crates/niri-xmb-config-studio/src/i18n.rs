@@ -49,19 +49,24 @@ macro_rules! e {
 /// config path (dynamic segments written `*`), then `ui.*` entries.
 pub static CATALOG: &[Entry] = &[
     e!(
+        "gamepad.popup_confirm_button",
+        "Confirm button",
+        "Cross (Xbox A) or Circle (Xbox B) confirms on every layout. auto uses this button for Confirm and the other for Close. Explicit per-verb button lists override this setting."
+    ),
+    e!(
         "gamepad.popup.*",
         "Popup verb",
         "Inputs used by this verb while the manual popup is open."
     ),
     e!(
-        "gamepad.popup.*.key",
-        "Keyboard key",
-        "XKB keysym sent by the keyboard. ISO_Left_Tab is Shift+Tab."
+        "gamepad.popup.*.keys",
+        "Keyboard keys",
+        "One to eight XKB names separated by commas. ASCII letters ignore case. ISO_Left_Tab is Shift+Tab."
     ),
     e!(
         "gamepad.popup.*.buttons",
         "Gamepad buttons",
-        "Evdev names or codes separated by commas. Confirm and Close also accept auto."
+        "Evdev names or codes separated by commas. Confirm and Close accept auto to follow Confirm button."
     ),
     e!(
         "gamepad.navi.xhb.overlay",
@@ -899,16 +904,6 @@ pub static CATALOG: &[Entry] = &[
         "ui.buttons.falls_back_to",
         "Falls back to: {action} ({source})",
         "Shows the Base action when this modset has no binding."
-    ),
-    e!(
-        "ui.buttons.stick_scroll_inactive",
-        "Scroll inactive",
-        "Scroll does not act while the popup is open."
-    ),
-    e!(
-        "ui.buttons.stick_popup_detail",
-        "Inactive while popup is open",
-        "Scroll stops while the popup is open."
     ),
     e!(
         "ui.buttons.grid_help",
