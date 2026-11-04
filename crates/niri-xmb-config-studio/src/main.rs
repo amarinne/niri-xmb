@@ -22,6 +22,7 @@ mod keymap;
 mod live;
 mod migration;
 mod model;
+mod osk;
 mod prefs;
 mod preview;
 mod sections;
@@ -282,6 +283,12 @@ struct StudioApp {
     menu_index: usize,
     /// Menu window rect last frame, so a click outside it closes the menu.
     menu_rect: Rect,
+    /// D8 on-screen keyboard, open on a free-text stop.
+    osk: Option<osk::OskState>,
+    /// Keyboard window rect last frame, so a click outside it closes it.
+    osk_rect: Rect,
+    /// Free-text stops this frame as (Content stop index, what edits it).
+    text_stops: Vec<(usize, osk::OskTarget)>,
     /// D9 fallback takeover: drives the focus engine from a self-opened pad
     /// while the daemon is unreachable.
     takeover: TakeoverController,
@@ -376,6 +383,9 @@ impl StudioApp {
             show_menu: false,
             menu_index: 0,
             menu_rect: Rect::NOTHING,
+            osk: None,
+            osk_rect: Rect::NOTHING,
+            text_stops: Vec::new(),
             takeover: TakeoverController::default(),
             content_focus: Vec::new(),
             chrome_stops: Vec::new(),
@@ -1097,10 +1107,10 @@ impl StudioApp {
         // through fields, arrows move the cursor, Enter activates natively,
         // and Esc leaves the field. F10 always toggles the menu.
         let browse = !native_before;
-        let acting = self.show_menu || browse;
+        let acting = self.show_menu || self.osk.is_some() || browse;
         let mut acted = false;
         let mut requested = false;
-        let (keys, f10) = ctx.input_mut(|input| {
+        let (keys, f10, f9) = ctx.input_mut(|input| {
             // Tab reads come from the events themselves: `consume_key`
             // matches current modifiers, so a Shift+Tab whose Shift was
             // already released reads as a plain Tab. The event carries the
@@ -1143,11 +1153,19 @@ impl StudioApp {
                 take(input, Modifiers::NONE, Key::Enter),
                 take(input, Modifiers::NONE, Key::Escape),
             );
-            (keys, input.consume_key(Modifiers::NONE, Key::F10))
+            let f10 = input.consume_key(Modifiers::NONE, Key::F10);
+            // F9 belongs to the keyboard only while the engine or the
+            // keyboard itself owns keys; a native text edit keeps its own.
+            let f9 = acting && input.consume_key(Modifiers::NONE, Key::F9);
+            (keys, f10, f9)
         });
         let (tab, back_tab, left, right, up, down, enter, esc) = keys;
         if f10 {
             self.toggle_menu();
+        }
+        if f9 && !self.show_menu {
+            self.toggle_osk();
+            acted = true;
         }
         if self.show_menu {
             if tab || back_tab {
@@ -1161,6 +1179,25 @@ impl StudioApp {
             }
             if enter {
                 self.menu_activate();
+            }
+        } else if self.osk.is_some() {
+            if tab || back_tab {
+                self.osk_move(if back_tab && !tab { -1 } else { 1 }, 0);
+            }
+            if left {
+                self.osk_move(-1, 0);
+            }
+            if right {
+                self.osk_move(1, 0);
+            }
+            if up {
+                self.osk_move(0, -1);
+            }
+            if down {
+                self.osk_move(0, 1);
+            }
+            if enter {
+                self.osk_activate();
             }
         } else if browse {
             if tab || back_tab {
@@ -1281,6 +1318,8 @@ impl StudioApp {
     fn nav_back(&mut self, active: bool, editing: bool) {
         if self.show_menu {
             self.show_menu = false;
+        } else if self.osk.is_some() {
+            self.osk = None;
         } else if editing {
             // Native focus already left the field; the engine resumes where
             // editing started.
@@ -1305,6 +1344,12 @@ impl StudioApp {
                 self.toggle_menu();
                 None
             }
+            Role::Keyboard => {
+                if keyboard && !self.show_menu {
+                    self.toggle_osk();
+                }
+                None
+            }
             Role::Back => {
                 self.nav_back(self.focus.is_active(), !keyboard);
                 None
@@ -1314,7 +1359,20 @@ impl StudioApp {
                     Role::Next | Role::Right | Role::Down => self.menu_move(1),
                     Role::Prev | Role::Left | Role::Up => self.menu_move(-1),
                     Role::Confirm => self.menu_activate(),
-                    Role::Menu | Role::Back => {}
+                    Role::Menu | Role::Back | Role::Keyboard => {}
+                }
+                None
+            }
+            _ if self.osk.is_some() => {
+                match role {
+                    Role::Next => self.osk_move(1, 0),
+                    Role::Prev => self.osk_move(-1, 0),
+                    Role::Left => self.osk_move(-1, 0),
+                    Role::Right => self.osk_move(1, 0),
+                    Role::Up => self.osk_move(0, -1),
+                    Role::Down => self.osk_move(0, 1),
+                    Role::Confirm => self.osk_activate(),
+                    Role::Menu | Role::Back | Role::Keyboard => {}
                 }
                 None
             }
@@ -1425,8 +1483,14 @@ impl eframe::App for StudioApp {
         }
         self.content(ctx);
         let chrome = std::mem::take(&mut self.chrome_stops);
+        // The config path box is the first chrome stop.
+        if !chrome.is_empty() {
+            self.text_stops
+                .push((self.content_focus.len(), osk::OskTarget::ConfigPath));
+        }
         self.content_focus.extend(chrome);
         self.main_menu(ctx);
+        self.osk_window(ctx);
         self.focus.end();
         self.handle_nav_keys(ctx, native_before);
         self.poll_takeover(ctx, native_before);

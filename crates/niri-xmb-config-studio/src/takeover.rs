@@ -31,6 +31,8 @@ pub(crate) enum TakeoverRole {
     Confirm,
     Back,
     Menu,
+    /// Open or close the on-screen keyboard (the daemon path sends F9).
+    Keyboard,
 }
 
 impl TakeoverRole {
@@ -46,7 +48,7 @@ impl TakeoverRole {
 
 /// Fixed Xbox-standard map from normalized evdev code to engine verb.
 /// Returns `None` for everything the fallback deliberately ignores: sticks,
-/// triggers, X/Y faces, paddles, and keyboard codes.
+/// triggers, the X face, paddles, and keyboard codes.
 pub(crate) fn role_for_code(code: u16) -> Option<TakeoverRole> {
     use TakeoverRole as Role;
     if code == KeyCode::BTN_DPAD_UP.0 {
@@ -63,6 +65,8 @@ pub(crate) fn role_for_code(code: u16) -> Option<TakeoverRole> {
         Some(Role::Back)
     } else if code == KeyCode::BTN_START.0 {
         Some(Role::Menu)
+    } else if code == KeyCode::BTN_NORTH.0 {
+        Some(Role::Keyboard)
     } else if code == KeyCode::BTN_TL.0 {
         Some(Role::Prev)
     } else if code == KeyCode::BTN_TR.0 {
@@ -432,11 +436,11 @@ mod tests {
         assert_eq!(role_for_code(KeyCode::BTN_EAST.0), Some(Role::Back));
         assert_eq!(role_for_code(KeyCode::BTN_SELECT.0), Some(Role::Back));
         assert_eq!(role_for_code(KeyCode::BTN_START.0), Some(Role::Menu));
+        assert_eq!(role_for_code(KeyCode::BTN_NORTH.0), Some(Role::Keyboard));
         assert_eq!(role_for_code(KeyCode::BTN_TL.0), Some(Role::Prev));
         assert_eq!(role_for_code(KeyCode::BTN_TR.0), Some(Role::Next));
-        // Ignored: faces X/Y, sticks, triggers, keyboard codes.
+        // Ignored: face X, sticks, triggers, keyboard codes.
         for code in [
-            KeyCode::BTN_NORTH.0,
             KeyCode::BTN_WEST.0,
             KeyCode::BTN_THUMBL.0,
             KeyCode::BTN_THUMBR.0,

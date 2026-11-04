@@ -1012,21 +1012,29 @@ impl StudioApp {
             .unwrap_or("")
             .to_string();
         let slots = &mut self.content_focus;
+        let stop = slots.len();
         let changed = field_row_path(ui, Some(path), label, |ui| {
             let editor =
                 ui.add(egui::TextEdit::singleline(&mut value).desired_width(input_width(ui)));
             slots.push((editor.id, editor.rect));
             editor.changed()
         });
+        self.text_stops
+            .push((stop, crate::osk::OskTarget::Model(path.to_string())));
         if changed {
-            // An empty theme means "no theme", not an invalid empty path.
-            if path == "theme" && value.trim().is_empty() {
-                set_json_path(&mut self.model, path, Value::Null);
-            } else {
-                set_json_path(&mut self.model, path, Value::String(value));
-            }
+            self.set_text_path(path, value);
         }
         self.show_field_error(ui, path);
+    }
+
+    /// Write a free-text value. An empty theme means "no theme", not an
+    /// invalid empty path.
+    pub(super) fn set_text_path(&mut self, path: &str, value: String) {
+        if path == "theme" && value.trim().is_empty() {
+            set_json_path(&mut self.model, path, Value::Null);
+        } else {
+            set_json_path(&mut self.model, path, Value::String(value));
+        }
     }
 
     pub(super) fn bool_field(&mut self, ui: &mut Ui, path: &str, label: &str) {
