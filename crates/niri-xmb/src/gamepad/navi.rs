@@ -108,7 +108,6 @@ impl NaviRuntime {
     pub(super) fn has_input(&self) -> bool {
         self.pointer.enabled
             || self.pointer.scroll_enabled
-            || !self.studio.is_empty()
             || !self.bindings.is_empty()
             || (self.xhb_enabled && self.sets.iter().any(|set| !set.is_empty()))
     }
@@ -295,6 +294,7 @@ fn shape_trigger(
 
 pub(super) struct NaviTracker {
     xhb: XhbState,
+    // Inert until S4 removes the old studio resolver and config table.
     studio: bool,
     event_time: Duration,
     held_actions: HashMap<u16, NaviAction>,
@@ -413,10 +413,6 @@ impl NaviTracker {
         self.last_speed_side = None;
         self.first_speed_side = None;
         released
-    }
-
-    pub(super) fn set_studio(&mut self, studio: bool) {
-        self.studio = studio;
     }
 
     pub(super) fn studio_bound(&self, code: u16) -> bool {

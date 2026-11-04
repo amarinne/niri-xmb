@@ -562,6 +562,21 @@ impl DaemonState {
         Ok(())
     }
 
+    fn publish_studio_verb(&self, verb: PopupVerb, window: u64, popup_owns_input: bool) {
+        // A queued verb keeps its original recipient and cannot cross
+        // a focus, mode, or popup transition in the daemon loop.
+        if self.gamepad_mode == GamepadMode::Game
+            && !popup_owns_input
+            && self.snapshot.focused_window == Some(window)
+            && self
+                .snapshot
+                .window(window)
+                .is_some_and(|focused| focused.app_id == "niri-xmb-config-studio")
+        {
+            self.subscriptions.publish_input(verb, window);
+        }
+    }
+
     pub(super) fn handle_gamepad_event(
         &mut self,
         event: GamepadEvent,
@@ -588,6 +603,9 @@ impl DaemonState {
                 if self.panel.mode() == PopupMode::Manual {
                     self.dirty |= self.handle_popup_verb(verb, surfaces, config, niri_tx)?;
                 }
+            }
+            GamepadEvent::Studio { verb, window } => {
+                self.publish_studio_verb(verb, window, popup_owns_input);
             }
             GamepadEvent::Navi(action) => {
                 if self.gamepad_mode != GamepadMode::Navi {
@@ -935,6 +953,58 @@ mod tests {
     use super::*;
     use crate::model::OutputModel;
     use crate::ui_tests::{snapshot, workspace};
+
+    #[test]
+    fn studio_verbs_publish_only_for_the_current_game_mode_recipient() {
+        use std::io::{BufRead, BufReader};
+        use std::os::unix::net::UnixStream;
+        let hub = Arc::new(subscribe::SubscriptionHub::new());
+        let mut snapshot = crate::tests::protocol_snapshot();
+        snapshot.outputs.get_mut("eDP-1").unwrap().workspaces[0]
+            .columns
+            .get_mut(&2)
+            .unwrap()
+            .get_mut(&3)
+            .unwrap()
+            .app_id = "niri-xmb-config-studio".into();
+        let mut state = DaemonState::with_subscriptions(snapshot, Arc::clone(&hub));
+        let (client, server) = UnixStream::pair().unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        hub.attach(server, subscribe::STREAM_PROTOCOL);
+        let mut reader = BufReader::new(client);
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&line).unwrap()["type"],
+            "hello"
+        );
+
+        state.gamepad_mode = GamepadMode::Navi;
+        state.publish_studio_verb(PopupVerb::Confirm, 42, false);
+        state.gamepad_mode = GamepadMode::Game;
+        state.publish_studio_verb(PopupVerb::Confirm, 99, false);
+        state.panel.set_mode(PopupMode::Manual);
+        state.publish_studio_verb(PopupVerb::Confirm, 42, true);
+        state.panel.set_mode(PopupMode::Hidden);
+        state.snapshot.focused_window = None;
+        state.publish_studio_verb(PopupVerb::Confirm, 42, false);
+        state.snapshot.focused_window = Some(42);
+        let studio = state.snapshot.clone();
+        state.snapshot = crate::tests::protocol_snapshot(); // Ordinary focused app.
+        state.publish_studio_verb(PopupVerb::Confirm, 42, false);
+        state.snapshot = studio;
+        for (index, verb) in PopupVerb::ALL.into_iter().enumerate() {
+            state.publish_studio_verb(verb, 42, false);
+            line.clear();
+            assert!(reader.read_line(&mut line).unwrap() > 0);
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&line).unwrap(),
+                serde_json::json!({"type": "verb", "verb": verb.name(), "seq": index + 1, "window": 42})
+            );
+        }
+    }
 
     fn focused_dp2_snapshot() -> Snapshot {
         let mut snapshot = snapshot();
