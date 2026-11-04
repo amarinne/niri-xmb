@@ -173,10 +173,6 @@ fn callout_labels_describe_each_situation() {
     assert!(!desktop.dimmed);
     assert!(!desktop.changed);
 
-    let popup = callout_view(Template::Xbox, &model, &Situation::Popup, "BTN_SOUTH");
-    assert_eq!(popup.main, "Activate");
-    assert!(!popup.dimmed);
-
     // LB is a activator input in the default config: the callout keeps the tap
     // action visible, and the modifier tag names the pages it opens.
     let lb = callout_view(Template::Xbox, &model, &Situation::Desktop, "BTN_TL");
@@ -226,21 +222,6 @@ fn changed_buttons_carry_a_dot_only_against_the_defaults() {
     assert_eq!(y.main, "Enter");
     let x = callout_view(Template::Xbox, &model, &Situation::Desktop, "BTN_WEST");
     assert!(!x.changed);
-
-    // The Popup table keeps its own comparison.
-    let popup = callout_view(Template::Xbox, &model, &Situation::Popup, "BTN_NORTH");
-    assert!(!popup.changed);
-    assert_eq!(popup.main, "Activate");
-}
-
-#[test]
-fn unpressed_buttons_show_a_dim_dash() {
-    let mut model = default_model();
-    model["gamepad"]["popup"]["confirm"]["buttons"] = json!(["BTN_NORTH"]);
-    let popup = callout_view(Template::Xbox, &model, &Situation::Popup, "BTN_SOUTH");
-    assert_eq!(popup.main, "—");
-    assert!(popup.dimmed);
-    assert!(popup.changed);
 }
 
 #[test]
@@ -248,8 +229,6 @@ fn dpad_collapses_to_one_line_for_a_key_family() {
     let model = default_model();
     let desktop = dpad_view(Template::Xbox, &model, &Situation::Desktop);
     assert_eq!(desktop.summary, "Arrow keys");
-    let popup = dpad_view(Template::Xbox, &model, &Situation::Popup);
-    assert_eq!(popup.summary, "Select up / down / left / right");
     let hold = dpad_view(Template::Xbox, &model, &Situation::Set(0));
     assert_eq!(hold.summary, "Workspace left / right · Window up / down");
     let monitor = dpad_view(Template::Xbox, &model, &Situation::Set(2));
@@ -289,7 +268,7 @@ fn defaults_diff_counts_cells_modsets_and_combos() {
 fn reverting_one_change_restores_only_that_cell() {
     let mut model = default_model();
     model["gamepad"]["navi"]["bindings"]["BTN_NORTH"] = json!("key.enter");
-    model["gamepad"]["popup"]["confirm"]["key"] = json!("space");
+    model["gamepad"]["popup"]["confirm"]["keys"] = json!(["space"]);
     let changes = default_changes(Template::Xbox, &model);
     let y = changes
         .iter()
@@ -300,7 +279,10 @@ fn reverting_one_change_restores_only_that_cell() {
         model["gamepad"]["navi"]["bindings"]["BTN_NORTH"],
         json!("xmb.open")
     );
-    assert_eq!(model["gamepad"]["popup"]["confirm"]["key"], json!("space"));
+    assert_eq!(
+        model["gamepad"]["popup"]["confirm"]["keys"],
+        json!(["space"])
+    );
 }
 
 #[test]
@@ -356,8 +338,6 @@ fn picker_lists_only_actions_valid_in_that_situation() {
         );
     }
     assert!(flat.contains(&"xmb.open"));
-
-    assert!(picker_groups(&Situation::Popup).is_empty());
 }
 
 #[test]
@@ -518,7 +498,6 @@ fn drop_retargets_the_dock_and_keeps_search() {
 #[test]
 fn removal_choices_name_the_actual_fallback() {
     assert_eq!(removal_label(&Situation::Desktop), "Nothing");
-    assert_eq!(removal_label(&Situation::Popup), "Nothing");
     assert_eq!(removal_label(&Situation::Set(0)), "Use Base");
     assert_eq!(removal_label(&Situation::Set(0)), "Use Base");
     assert_eq!(
@@ -617,15 +596,8 @@ fn stick_callouts_follow_pointer_and_scroll_settings() {
     assert_eq!(stick_roles(&model, &desktop, false).main, "—");
     model["gamepad"]["navi"]["pointer"]["enabled"] = json!(true);
 
-    // Restore the default assignment for the popup check.
     model["gamepad"]["navi"]["pointer"]["stick"] = json!("left");
     model["gamepad"]["navi"]["pointer"]["scroll_stick"] = json!("right");
-    let popup = Situation::Popup;
-    let right = stick_roles(&model, &popup, false);
-    assert_eq!(right.main, "Scroll inactive");
-    assert_eq!(right.detail, "Inactive while popup is open");
-    assert!(right.tooltip.contains("popup"), "{}", right.tooltip);
-
     model["gamepad"]["navi"]["pointer"]["scroll_source"] = json!("dpad");
     assert_eq!(stick_roles(&model, &desktop, false).main, "—");
 
@@ -795,8 +767,6 @@ fn dock_columns_group_every_valid_action_by_situation() {
             assert_ne!(label, action, "{action} must have a plain-language label");
         }
     }
-
-    assert!(dock_columns(&Situation::Popup).is_empty());
 
     assert_eq!(
         dock_columns(&Situation::Set(0))
@@ -968,21 +938,6 @@ fn dock_and_picker_chips_stay_compact() {
     assert!(
         mouse_left.width() <= 40.0 && mouse_left.height() >= 28.0,
         "the mouse segment is a compact shape, not a stretched chip: {mouse_left:?}"
-    );
-    // Popup inputs use verb rows, with no button-action dock.
-    harness.state_mut().buttons.situation = Situation::Popup;
-    harness.step();
-    assert!(
-        page_rects(&harness.ctx)
-            .picks
-            .iter()
-            .any(|(name, _)| name == "popup:confirm:key")
-    );
-    assert!(
-        !page_rects(&harness.ctx)
-            .picks
-            .iter()
-            .any(|(name, _)| name.starts_with("dock:"))
     );
 }
 
@@ -1478,7 +1433,6 @@ fn shoulders_and_triggers_are_the_modifiers_of_their_pages() {
         ["BTN_TL", "BTN_TR"]
     );
     assert!(links::page_modifiers(&model, &Situation::Desktop).is_empty());
-    assert!(links::page_modifiers(&model, &Situation::Popup).is_empty());
     // The monitor modset names its own inputs and activates with
     // both triggers.
     assert_eq!(
@@ -2090,16 +2044,16 @@ fn dock_region_follows_the_search_filter() {
 fn popup_verb_changes_revert_each_input_and_keep_desktop_independent() {
     let mut model = default_model();
     let desktop = model["gamepad"]["navi"].clone();
-    model["gamepad"]["popup"]["up"]["key"] = json!("w");
+    model["gamepad"]["popup"]["up"]["keys"] = json!(["Up", "w"]);
     model["gamepad"]["popup"]["up"]["buttons"] = json!(["0x2f0"]);
     let changes = default_changes(Template::Xbox, &model);
     assert_eq!(changes.len(), 2);
     let keyboard = changes
         .iter()
-        .find(|change| change.kind == ChangeKind::Popup("key".into()))
+        .find(|change| change.kind == ChangeKind::Popup("keys".into()))
         .unwrap();
     revert_change(&mut model, keyboard);
-    assert_eq!(model["gamepad"]["popup"]["up"]["key"], "Up");
+    assert_eq!(model["gamepad"]["popup"]["up"]["keys"], json!(["Up"]));
     assert_eq!(model["gamepad"]["popup"]["up"]["buttons"], json!(["0x2f0"]));
     let button = changes
         .iter()
@@ -2113,11 +2067,11 @@ fn popup_verb_changes_revert_each_input_and_keep_desktop_independent() {
 #[test]
 fn popup_field_errors_use_daemon_wording_for_each_input() {
     let mut model = default_model();
-    model["gamepad"]["popup"]["up"]["key"] = json!("not_a_keysym");
+    model["gamepad"]["popup"]["up"]["keys"] = json!(["Up", "not_a_keysym"]);
     model["gamepad"]["popup"]["down"]["buttons"] = json!(["NOT_A_BUTTON"]);
     let config: Config = serde_json::from_value(model.clone()).unwrap();
     let errors = crate::validation::field_errors(&model);
-    for field in ["gamepad.popup.up.key", "gamepad.popup.down.buttons"] {
+    for field in ["gamepad.popup.up.keys", "gamepad.popup.down.buttons"] {
         let daemon = config
             .validate_all()
             .into_iter()
@@ -2129,4 +2083,19 @@ fn popup_field_errors_use_daemon_wording_for_each_input() {
                 .any(|error| error.path == field && error.message == daemon)
         );
     }
+}
+
+#[test]
+fn popup_confirm_setting_diff_revert_and_reset_follow_defaults() {
+    let mut model = default_model();
+    model["gamepad"]["popup_confirm_button"] = json!("circle");
+    let changes = default_changes(Template::Xbox, &model);
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].kind, ChangeKind::PopupConfirmButton);
+    revert_change(&mut model, &changes[0]);
+    assert_eq!(model["gamepad"]["popup_confirm_button"], "cross");
+    model["gamepad"]["popup_confirm_button"] = json!("circle");
+    reset_bindings_model(&mut model);
+    assert_eq!(model["gamepad"]["popup_confirm_button"], "cross");
+    assert!(default_changes(Template::Xbox, &model).is_empty());
 }

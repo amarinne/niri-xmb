@@ -747,56 +747,28 @@ pub(super) fn dock_picker(
             });
         return picked;
     }
-    match situation {
-        Situation::Popup => {
-            let columns = dock_columns(situation);
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = 10.0;
-                for (title, items) in &columns {
-                    let column_width = items
-                        .iter()
-                        .map(|(action, label)| action_chip_width(ui, action, label))
-                        .fold(70.0_f32, f32::max);
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(column_width, DOCK_VISUAL_HEIGHT),
-                        Layout::top_down(Align::Min),
-                        |ui| {
-                            ui.set_width(column_width);
-                            ui.label(RichText::new(*title).size(8.5).color(TEXT_DIM));
-                            for (action, label) in items {
-                                merge_pick(&mut picked, action_chip(ui, action, label, current));
-                                ui.add_space(3.0);
-                            }
-                        },
-                    );
-                }
-            });
-        }
-        Situation::Desktop | Situation::Set(_) | Situation::Studio => {
-            let width = ui.available_width();
-            let board_min = keyboard_min_width(ui, &keyboard_rows());
-            if width < MOUSE_WIDTH + 6.0 + board_min {
-                merge_pick(
-                    &mut picked,
-                    mouse_visual(ui, width.min(MOUSE_WIDTH), current),
-                );
-                ui.add_space(4.0);
-                merge_pick(
-                    &mut picked,
-                    keyboard_visual(ui, ui.available_width(), current),
-                );
-            } else {
-                ui.horizontal_top(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    merge_pick(&mut picked, mouse_visual(ui, MOUSE_WIDTH, current));
-                    let rest = ui.available_width();
-                    merge_pick(&mut picked, keyboard_visual(ui, rest, current));
-                });
-            }
-            ui.add_space(6.0);
-            merge_pick(&mut picked, desktop_visual(ui, current));
-        }
+    let width = ui.available_width();
+    let board_min = keyboard_min_width(ui, &keyboard_rows());
+    if width < MOUSE_WIDTH + 6.0 + board_min {
+        merge_pick(
+            &mut picked,
+            mouse_visual(ui, width.min(MOUSE_WIDTH), current),
+        );
+        ui.add_space(4.0);
+        merge_pick(
+            &mut picked,
+            keyboard_visual(ui, ui.available_width(), current),
+        );
+    } else {
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            merge_pick(&mut picked, mouse_visual(ui, MOUSE_WIDTH, current));
+            let rest = ui.available_width();
+            merge_pick(&mut picked, keyboard_visual(ui, rest, current));
+        });
     }
+    ui.add_space(6.0);
+    merge_pick(&mut picked, desktop_visual(ui, current));
     picked
 }
 

@@ -359,12 +359,16 @@
       "label": "Popup verb"
     },
     "gamepad.popup.*.buttons": {
-      "description": "Evdev names or codes separated by commas. Confirm and Close also accept auto.",
+      "description": "Evdev names or codes separated by commas. Confirm and Close accept auto to follow Confirm button.",
       "label": "Gamepad buttons"
     },
-    "gamepad.popup.*.key": {
-      "description": "XKB keysym sent by the keyboard. ISO_Left_Tab is Shift+Tab.",
-      "label": "Keyboard key"
+    "gamepad.popup.*.keys": {
+      "description": "One to eight XKB names separated by commas. ASCII letters ignore case. ISO_Left_Tab is Shift+Tab.",
+      "label": "Keyboard keys"
+    },
+    "gamepad.popup_confirm_button": {
+      "description": "Cross (Xbox A) or Circle (Xbox B) confirms on every layout. auto uses this button for Confirm and the other for Close. Explicit per-verb button lists override this setting.",
+      "label": "Confirm button"
     },
     "gamepad.preset": {
       "description": "Device normalization: none, auto, xbox, ds4, or flydigi. Does not change popup bindings.",
@@ -721,14 +725,6 @@
     "ui.buttons.show_lines": {
       "description": "Draw a line from each button row to its button on the controller, and from each modifier button to the pages it opens.",
       "label": "Lines"
-    },
-    "ui.buttons.stick_popup_detail": {
-      "description": "Scroll stops while the popup is open.",
-      "label": "Inactive while popup is open"
-    },
-    "ui.buttons.stick_scroll_inactive": {
-      "description": "Scroll does not act while the popup is open.",
-      "label": "Scroll inactive"
     },
     "ui.buttons.studio_fallback": {
       "description": "Remove this studio binding so the Base action acts again.",

@@ -53,7 +53,7 @@ fn modset_add_edit_validate_save_reload_delete_keys_only() {
         .as_array()
         .unwrap()
         .len();
-    engine_goto(&mut harness, FocusRegion::Situations, before + 3, 20);
+    engine_goto(&mut harness, FocusRegion::Situations, before + 2, 20);
     harness.key_press(egui::Key::Enter);
     harness.step();
     harness.step();
@@ -102,7 +102,7 @@ fn modset_add_edit_validate_save_reload_delete_keys_only() {
         journey_value(&harness, &format!("gamepad.navi.modset.{before}.activator")),
         serde_json::json!(["BTN_TRIGGER_HAPPY1", "ABS_Z", "BTN_TRIGGER_HAPPY2"])
     );
-    engine_goto(&mut harness, FocusRegion::Situations, before + 2, 20);
+    engine_goto(&mut harness, FocusRegion::Situations, before + 1, 20);
     harness.key_press(egui::Key::Enter);
     harness.step();
     let delete = input_stop(&harness, "delete");

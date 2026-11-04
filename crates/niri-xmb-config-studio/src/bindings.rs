@@ -25,7 +25,7 @@ mod icons;
 mod labels;
 mod links;
 mod nav;
-mod popup;
+pub(crate) mod popup;
 mod studio;
 mod xhb;
 use diff::{DefaultChange, default_changes, reset_bindings_model, revert_change};
@@ -217,7 +217,6 @@ const DOCK_VISUAL_HEIGHT: f32 = 128.0;
 pub(crate) enum Situation {
     #[default]
     Desktop,
-    Popup,
     Set(usize),
     Studio,
 }
@@ -227,7 +226,6 @@ impl Situation {
         match self {
             Self::Desktop => "Base".to_string(),
             Self::Set(set) => xhb::set_label(model, *set),
-            Self::Popup => "Popup open".to_string(),
             Self::Studio => "In the studio".to_string(),
         }
     }
@@ -235,7 +233,6 @@ impl Situation {
     fn binding_path(&self, code: &str) -> String {
         match self {
             Self::Desktop => format!("gamepad.navi.bindings.{code}"),
-            Self::Popup => format!("gamepad.popup.{code}"),
             Self::Set(set) => format!("gamepad.navi.modset.{set}.bindings.{code}"),
             Self::Studio => format!("gamepad.navi.studio.bindings.{code}"),
         }
@@ -245,7 +242,6 @@ impl Situation {
     fn gamepad_path(&self, code: &str) -> String {
         match self {
             Self::Desktop => format!("navi.bindings.{code}"),
-            Self::Popup => format!("popup.{code}"),
             Self::Set(set) => format!("navi.modset.{set}.bindings.{code}"),
             Self::Studio => format!("navi.studio.bindings.{code}"),
         }
@@ -670,9 +666,6 @@ fn pedal_role(model: &Value, code: &str) -> Option<&'static str> {
 }
 
 fn current_action(model: &Value, situation: &Situation, code: &str) -> Option<String> {
-    if *situation == Situation::Popup {
-        return popup::action_for_button(&model["gamepad"]["popup"], code);
-    }
     get_path(&model["gamepad"], &situation.gamepad_path(code))
         .and_then(Value::as_str)
         .map(str::to_string)
@@ -689,9 +682,6 @@ fn default_action(situation: &Situation, code: &str) -> Option<String> {
     if matches!(situation, Situation::Set(_)) {
         return None;
     }
-    if *situation == Situation::Popup {
-        return popup::action_for_button(&template_model()["gamepad"]["popup"], code);
-    }
     get_path(&template_model()["gamepad"], &situation.gamepad_path(code))
         .and_then(Value::as_str)
         .map(str::to_string)
@@ -704,7 +694,7 @@ fn modset_count(model: &Value) -> usize {
 }
 
 fn visible_situations(model: &Value) -> Vec<Situation> {
-    let mut situations = vec![Situation::Desktop, Situation::Popup];
+    let mut situations = vec![Situation::Desktop];
     situations.extend((0..modset_count(model)).map(Situation::Set));
     situations.push(Situation::Studio);
     situations
@@ -809,17 +799,7 @@ pub(crate) fn callout_view(
             xhb::set_callout(&mut view, model, *set, code);
             view.raw = resolved_set_action(model, *set, code);
         }
-        Situation::Popup => {
-            view.tooltip = format!("{face}  ({code})\nPopup open action");
-        }
         Situation::Studio => studio::studio_callout(&mut view, model, code),
-    }
-    if let Some(role) = pedal_role(model, code)
-        && matches!(situation, Situation::Popup)
-        && now.is_none()
-    {
-        view.main = role.to_string();
-        view.dimmed = false;
     }
     view
 }
@@ -887,7 +867,7 @@ fn cross_view(
 /// a known set (arrow keys, monitor focus, workspace, …).
 pub(crate) fn dpad_view(template: Template, model: &Value, situation: &Situation) -> CrossView {
     let actions = DPAD.map(|code| callout_view(template, model, situation, code).main.clone());
-    let summary = dpad_summary(situation, &actions);
+    let summary = dpad_summary(&actions);
     cross_view(template, model, situation, DPAD, summary)
 }
 
@@ -896,26 +876,16 @@ pub(crate) fn face_view(template: Template, model: &Value, situation: &Situation
     cross_view(template, model, situation, FACE, String::new())
 }
 
-fn dpad_summary(situation: &Situation, actions: &[String]) -> String {
+fn dpad_summary(actions: &[String]) -> String {
     if actions.iter().all(|action| action == "—") {
         return "—".to_string();
     }
-    let popup = matches!(situation, Situation::Popup);
-    let arrows = if popup {
-        ["Select up", "Select left", "Select right", "Select down"]
-    } else {
-        ["Up", "Left", "Right", "Down"]
-    };
     if actions
         .iter()
-        .zip(arrows)
+        .zip(["Up", "Left", "Right", "Down"])
         .all(|(action, arrow)| action == arrow)
     {
-        return if popup {
-            "Select up / down / left / right".to_string()
-        } else {
-            "Arrow keys".to_string()
-        };
+        return "Arrow keys".to_string();
     }
     let workspace = [
         "Previous window",
@@ -961,12 +931,9 @@ fn dpad_summary(situation: &Situation, actions: &[String]) -> String {
 
 /// The action list the dock offers for a situation.
 pub(crate) fn picker_groups(
-    situation: &Situation,
+    _situation: &Situation,
 ) -> &'static [(&'static str, &'static [&'static str])] {
-    match situation {
-        Situation::Popup => &[],
-        Situation::Desktop | Situation::Set(_) | Situation::Studio => DESKTOP_GROUPS,
-    }
+    DESKTOP_GROUPS
 }
 
 /// The dock's action columns: the same valid actions as the picker, labelled
@@ -1033,9 +1000,6 @@ fn set_or_remove(model: &mut Value, path: &str, code: &str, action: Option<&str>
 /// click is the complete edit, so this is the only place that resolves a
 /// situation to its TOML table.
 fn apply_picker_choice(model: &mut Value, situation: &Situation, code: &str, choice: PickerChoice) {
-    if *situation == Situation::Popup {
-        return;
-    }
     if let Situation::Set(index) = situation
         && set_modifier(model, *index, code)
     {
@@ -1095,21 +1059,13 @@ impl StudioApp {
         self.buttons_header(ui);
         self.press_together_row(ui);
         self.situation_switch(ui);
-        if self.buttons.situation == Situation::Popup {
-            self.popup_verbs_editor(ui);
-        } else {
-            self.buttons_stage(ui, live);
-        }
+        self.buttons_stage(ui, live);
         self.callouts_focus_pass(ui);
         if let Some(code) = crate::widgets::take_tag_click(ui.ctx()) {
             self.open_modifier_page(&code);
         }
         ui.add_space(6.0);
-        if self.buttons.situation != Situation::Popup
-            || matches!(self.buttons.dock, Some(DockTarget::Combo(_)))
-        {
-            self.buttons_dock(ui);
-        }
+        self.buttons_dock(ui);
         self.dock_focus_pass(ui);
         ui.add_space(4.0);
         // Consumed, not just pressed: Esc backs out one level per press, so a
@@ -1309,7 +1265,6 @@ impl StudioApp {
                 Situation::Desktop => {
                     "Desktop bindings used when no popup or modset is active.".to_string()
                 }
-                Situation::Popup => "Actions used while the popup is open.".to_string(),
                 Situation::Studio => {
                     "Bindings used while the config studio window is focused.".to_string()
                 }
@@ -1324,7 +1279,7 @@ impl StudioApp {
             .iter()
             .position(|situation| *situation == self.buttons.situation)
             .unwrap_or(0);
-        let group_starts = vec![2];
+        let group_starts = vec![1];
         let mut marks = self.tab_marks(&situations);
         marks.push(Vec::new());
         let (clicked, rects, _) = segmented_tabs_marked(
@@ -1383,8 +1338,6 @@ impl StudioApp {
             self.modset_fields(ui, index);
         } else if self.buttons.situation == Situation::Studio {
             self.show_errors_for_prefix(ui, "gamepad.navi.studio");
-        } else if self.buttons.situation == Situation::Popup {
-            self.show_errors_for_prefix(ui, "gamepad.popup");
         }
         self.studio_header(ui);
         ui.add_space(self.lane_space());

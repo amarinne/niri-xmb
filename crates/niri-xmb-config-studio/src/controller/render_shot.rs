@@ -12,13 +12,14 @@
 //! `SHOT_TAB` (bindings | analog | pedals | diagnostics | device),
 //! `SHOT_SEL` (control id such as `L STICK` or `RT`), `SHOT_TEMPLATE`
 //! (xbox | ds4 | switch), `SHOT_SECTION` (controller | flydigi | popup |
-//! keyboard), `SHOT_POPUP_TAB` (theme | panel | behavior | bars),
+//! keyboard), `SHOT_POPUP_TAB` (theme | panel | behavior | bars | inputs),
+//! `SHOT_POPUP_KEYS` (type the Up key list), `SHOT_POPUP_INVALID_KEY` (type the Down key list),
 //! `SHOT_FLYDIGI_STATE` (idle | busy | disconnected | dirty | confirm),
 //! `SHOT_FLYDIGI_SLOT` (0..3), `SHOT_FLYDIGI_SECTION` (all | none | profile |
 //! mapping | sticks | triggers | motion | vibration | macros | lighting |
 //! backups; `all` expands every card and `none` collapses every card), `SHOT_SYNC` (0 | 1), `SHOT_HOT` (any value: Hot save mode), `SHOT_CHANGES` (any value: edit a few
 //! keys and open the Changes popover), and
-//! `SHOT_SITUATION` (desktop | popup | studio | modset index),
+//! `SHOT_SITUATION` (desktop | studio | modset index),
 //! `SHOT_NO_STUDIO_TABLE` (any value: drop the studio table, as right after its Reset),
 //! `SHOT_INPUT_STATE` (down | off | noreader: force one D9 banner state),
 //! `SHOT_LINES` (draw
@@ -250,6 +251,7 @@ fn render_studio_png() {
             "panel" => PopupTab::PanelPlacements,
             "behavior" => PopupTab::BehaviorPeekAnimation,
             "bars" => PopupTab::Bars,
+            "inputs" => PopupTab::Inputs,
             _ => PopupTab::Theme,
         };
     }
@@ -264,7 +266,6 @@ fn render_studio_png() {
         app.buttons.show_lines = std::env::var_os("SHOT_LINES").is_some();
         let situation = env_or("SHOT_SITUATION", "desktop");
         app.buttons.situation = match situation.as_str() {
-            "popup" => Situation::Popup,
             "studio" => Situation::Studio,
             "desktop" | "" => Situation::Desktop,
             name => name
@@ -471,6 +472,49 @@ fn render_studio_png() {
             harness.step();
         }
         harness.step();
+    }
+    for (variable, verb) in [
+        ("SHOT_POPUP_KEYS", "up"),
+        ("SHOT_POPUP_INVALID_KEY", "down"),
+    ] {
+        if let Ok(text) = std::env::var(variable) {
+            assert!(
+                !harness.state().hot_save,
+                "typed shots must not save the example config"
+            );
+            let name = format!("popup:{verb}:keys");
+            let rect = crate::bindings::page_rects(&harness.ctx)
+                .picks
+                .into_iter()
+                .find(|(key, _)| key == &name)
+                .expect("popup input is drawn")
+                .1;
+            let id = harness
+                .state()
+                .content_focus
+                .iter()
+                .find(|(_, drawn)| *drawn == rect)
+                .unwrap()
+                .0;
+            harness.ctx.memory_mut(|memory| memory.request_focus(id));
+            harness.step();
+            for _ in 0..35 {
+                harness.key_press(egui::Key::Backspace);
+                harness.step();
+            }
+            harness
+                .input_mut()
+                .events
+                .push(egui::Event::Text(text.clone()));
+            harness.step();
+            harness.key_press(egui::Key::Escape);
+            harness.step();
+            let expected = crate::bindings::popup::input_list(&text);
+            assert_eq!(
+                harness.state().model["gamepad"]["popup"][verb]["keys"],
+                expected
+            );
+        }
     }
     if std::env::var_os("SHOT_COLOUR").is_some() {
         harness.state_mut().colour_edit = Some(crate::colour_editor::ColourEditState {
