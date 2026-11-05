@@ -22,6 +22,7 @@ mod i18n;
 #[cfg(test)]
 mod journey;
 mod keymap;
+mod layout_scale;
 mod live;
 mod model;
 mod osk;
@@ -70,9 +71,6 @@ const ANIMATION_SLIDER_MIN_MS: f64 = TIMING_SLIDER_MIN_MS as f64;
 const ANIMATION_SLIDER_MAX_MS: f64 = TIMING_SLIDER_MAX_MS as f64;
 const ANIMATION_SLIDER_STEP_MS: f64 = TIMING_SLIDER_STEP_MS as f64;
 const HOT_SAVE_SETTLE: Duration = Duration::from_millis(150);
-/// The studio opens at a readable size instead of making the owner press
-/// Ctrl+plus on first launch. Ctrl+plus/minus still change it from here.
-const DEFAULT_UI_ZOOM: f32 = 1.2;
 
 const _: () = {
     assert!(TIMING_SLIDER_MIN_MS == 0);
@@ -233,6 +231,10 @@ struct StudioApp {
     candidate: String,
     hot_save: bool,
     collapsed: BTreeMap<String, bool>,
+    /// Manual zoom multiplier from Ctrl+plus/minus/0, kept between runs.
+    user_zoom: f32,
+    /// Fit zoom applied last frame, so a resize inside half a step holds.
+    fit_zoom: Option<f32>,
     selected_point: Option<(model::Consumer, usize)>,
     live: Arc<Mutex<LiveState>>,
     live_stop: Arc<AtomicBool>,
@@ -368,6 +370,8 @@ impl StudioApp {
             candidate: String::new(),
             hot_save: prefs::load_hot_save(),
             collapsed: prefs::load_collapsed(),
+            user_zoom: prefs::load_user_zoom(),
+            fit_zoom: None,
             selected_point: None,
             live: Arc::new(Mutex::new(LiveState::default())),
             live_stop: Arc::new(AtomicBool::new(false)),
@@ -1273,6 +1277,13 @@ impl StudioApp {
 
 impl eframe::App for StudioApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // One layout at the authored width: scale it with the window, and
+        // keep Ctrl+plus/minus as a multiplier on top of that scale.
+        if let Some(key) = layout_scale::zoom_key(ctx) {
+            self.user_zoom = layout_scale::apply_zoom_key(self.user_zoom, key);
+            prefs::store_user_zoom(self.user_zoom);
+        }
+        self.fit_zoom = Some(layout_scale::apply(ctx, self.user_zoom, self.fit_zoom));
         // Section headers read and write this temp map while drawing; the
         // studio owns the values so a toggle can be persisted after the frame.
         ctx.data_mut(|data| {
@@ -1382,7 +1393,9 @@ impl eframe::App for StudioApp {
 
 fn configure(ctx: &egui::Context) {
     style::apply(ctx);
-    ctx.set_zoom_factor(DEFAULT_UI_ZOOM);
+    // The fit zoom owns the UI zoom. egui's own Ctrl+plus/minus would
+    // overwrite it at the end of the pass; the studio handles those keys.
+    ctx.options_mut(|options| options.zoom_with_keyboard = false);
 }
 
 /// Shared surface for every card in the studio, so nested sections, page
@@ -1650,7 +1663,7 @@ fn main() -> Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_app_id("niri-xmb-config-studio")
             .with_inner_size([1440.0, 920.0])
-            .with_min_inner_size([1180.0, 720.0]),
+            .with_min_inner_size(layout_scale::MIN_WINDOW),
         ..Default::default()
     };
     eframe::run_native(

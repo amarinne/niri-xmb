@@ -82,13 +82,16 @@ A page worker shrinks a list in the same commit as the copy change:
 ## Runtime UX lint
 
 `crates/niri-xmb-config-studio/src/journey/tests/ux_lint.rs` renders every
-studio page headless (no GPU) at 1440×920 and 1100×760 and checks:
+studio page headless (no GPU) at four canonical logical sizes: 1920×1080,
+3000×1400, 1100×800, and 900×600. The studio fit zoom turns each into its
+authored point width (see UX-R-054). It checks:
 
 | Test | Rule | What it checks |
 | --- | --- | --- |
 | `ux_tab_strip_and_chrome_stay_put` | UX-R-003 | The rail, tab strip, chrome bars, and page top keep their rects on every Controller and Popup tab. |
 | `ux_nothing_wider_than_the_page` | UX-R-007 | No page node reaches more than 6 px past the page viewport or past its parent card. |
-| `ux_pointer_click_never_scrolls_large`, `_small` | UX-R-002 | A pointer click on any page stop leaves the page scroll offset unchanged. |
+| `ux_buttons_toolbar_has_no_overlapping_picks` | UX-R-054 | Layer chips and panel toggles stay inside the toolbar row and never overlap. |
+| `ux_pointer_click_never_scrolls_baseline`, `_wide`, `_narrow`, `_minimum` | UX-R-002 | A pointer click on any page stop leaves the page scroll offset unchanged. |
 | `ux_warning_keeps_layout` | UX-R-001 | An invalid field value (`animation.open_scale = 5.0`) changes no rect on the page or the chrome. `layout.rs::modset_daemon_warning_and_page_banners_preserve_every_control_rect` covers daemon warnings and page banners. |
 
 Known breaks are in `KNOWN_VIOLATIONS` at the top of the file, by check,

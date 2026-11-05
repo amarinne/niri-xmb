@@ -1,7 +1,8 @@
 //! Studio-only preferences kept between runs, apart from the daemon config.
-//! Today that is the Hot save switch, which sections the user collapsed, and
-//! whether link lines stay visible, so a restart does not
-//! silently turn Hot save off, reopen every section, or hide those tabs.
+//! Today that is the Hot save switch, the manual zoom multiplier, which
+//! sections the user collapsed, and whether link lines stay visible, so a
+//! restart does not silently turn Hot save off, resize the UI, reopen every
+//! section, or hide those tabs.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -67,6 +68,24 @@ fn write_show_lines(path: &Path, on: bool) {
     write_key(path, "show_lines", serde_json::Value::Bool(on));
 }
 
+fn read_user_zoom(path: &Path) -> f32 {
+    read_document(path)
+        .get("user_zoom")
+        .and_then(serde_json::Value::as_f64)
+        .map(|zoom| zoom as f32)
+        .filter(|zoom| zoom.is_finite())
+        .map_or(1.0, |zoom| {
+            zoom.clamp(
+                crate::layout_scale::USER_ZOOM_MIN,
+                crate::layout_scale::USER_ZOOM_MAX,
+            )
+        })
+}
+
+fn write_user_zoom(path: &Path, zoom: f32) {
+    write_key(path, "user_zoom", serde_json::json!(zoom));
+}
+
 fn read_collapsed(path: &Path) -> BTreeMap<String, bool> {
     read_document(path)
         .get("collapsed")
@@ -106,6 +125,16 @@ pub(crate) fn load_show_lines() -> bool {
 pub(crate) fn store_show_lines(on: bool) {
     if let Some(path) = path() {
         write_show_lines(&path, on);
+    }
+}
+
+pub(crate) fn load_user_zoom() -> f32 {
+    path().map_or(1.0, |path| read_user_zoom(&path))
+}
+
+pub(crate) fn store_user_zoom(zoom: f32) {
+    if let Some(path) = path() {
+        write_user_zoom(&path, zoom);
     }
 }
 
@@ -154,6 +183,34 @@ mod tests {
         assert!(!read_show_lines(&file));
         std::fs::write(&file, "not json").unwrap();
         assert!(!read_show_lines(&file), "a corrupt file means off");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn user_zoom_round_trips_defaults_to_one_and_keeps_other_preferences() {
+        let dir = temp_dir("user-zoom");
+        let file = dir.join("nested").join("config-studio.json");
+        assert!(
+            (read_user_zoom(&file) - 1.0).abs() < 1e-4,
+            "missing means 1.0"
+        );
+
+        write_hot_save(&file, true);
+        write_user_zoom(&file, 1.3);
+        assert!((read_user_zoom(&file) - 1.3).abs() < 1e-4);
+        assert!(read_hot_save(&file), "the zoom write keeps hot_save");
+
+        write_user_zoom(&file, 99.0);
+        assert!(
+            (read_user_zoom(&file) - crate::layout_scale::USER_ZOOM_MAX).abs() < 1e-4,
+            "out-of-range values clamp to the shortcut limit"
+        );
+
+        std::fs::write(&file, "not json").unwrap();
+        assert!(
+            (read_user_zoom(&file) - 1.0).abs() < 1e-4,
+            "corrupt means 1.0"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 

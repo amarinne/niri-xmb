@@ -241,9 +241,10 @@ impl ButtonsPanel {
 
 /// The toolbar keeps one height whatever panel is open.
 const TOOLBAR_HEIGHT: f32 = 30.0;
-/// Below this page width the toolbar wraps into two rows instead of widening
-/// the page past the dock's compact layout.
-const TOOLBAR_WIDE_MIN: f32 = 820.0;
+/// Below this page width the toolbar wraps the panel toggles onto a second
+/// row. Six modset chips plus the toggles need about 960 points at the
+/// 1920-point baseline; 1000 leaves the row a gap instead of an overlap.
+const TOOLBAR_WIDE_MIN: f32 = 1000.0;
 
 /// The situation the callouts and picker show.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1292,6 +1293,10 @@ impl StudioApp {
             let side = ((width - center - gap * 2.0) * 0.5).clamp(240.0, 300.0);
             let mut drawn = None;
             ui.horizontal_top(|ui| {
+                // The explicit gaps below are the only spacing: the layout's
+                // own item spacing would make the three columns wider than
+                // the page at the 900 px minimum window.
+                ui.spacing_mut().item_spacing.x = 0.0;
                 ui.allocate_ui_with_layout(
                     Vec2::new(side, 0.0),
                     Layout::top_down(Align::Min),

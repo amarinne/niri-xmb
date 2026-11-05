@@ -117,7 +117,7 @@ fn popup_verbs_both_inputs_validation_and_default_verbs_only() {
 #[test]
 fn popup_verb_controls_fit_a_compact_window() {
     let config = journey_config("popup_verbs_compact");
-    let mut harness = require_harness([900.0, 800.0], config);
+    let mut harness = require_harness([1100.0, 800.0], config);
     harness.state_mut().section = Section::Popup;
     harness.state_mut().popup_tab = PopupTab::Inputs;
     harness.step();
