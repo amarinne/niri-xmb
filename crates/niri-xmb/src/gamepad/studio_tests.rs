@@ -215,11 +215,6 @@ fn bypass_uses_default_bindings_and_tuning_then_restores_custom_controls() {
         .navi
         .bindings
         .insert("BTN_SOUTH".into(), "key.f8".into());
-    config
-        .navi
-        .studio
-        .bindings
-        .insert("BTN_SOUTH".into(), "key.f7".into());
     config.navi.pointer.speed = 1.0;
     config.mode.toggle.clear();
     let original = config.clone();
@@ -279,7 +274,7 @@ fn failed_grab_retries_every_250ms_for_five_seconds() {
 }
 
 #[test]
-fn navi_studio_ignores_studio_table_and_keeps_trigger_modsets() {
+fn navi_studio_uses_base_and_trigger_modsets() {
     use super::context::PadContext;
     use crate::config::{GamepadConfig, GamepadMode, NaviAction, NaviNiriAction};
     use evdev::AbsoluteAxisCode;

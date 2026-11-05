@@ -709,7 +709,7 @@ impl StudioApp {
         }
     }
 
-    pub(super) fn device_fields(&mut self, ui: &mut Ui, live: &LiveState) {
+    pub(super) fn device_fields(&mut self, ui: &mut Ui) {
         self.show_exact_field_error(ui, "gamepad");
         responsive_group_columns(self, ui, 2, 2, |app, ui, group| {
             if group == 0 {
@@ -718,7 +718,6 @@ impl StudioApp {
                 app.device_mode(ui);
             }
         });
-        self.studio_controls_card(ui, live);
     }
 
     fn device_input(&mut self, ui: &mut Ui) {

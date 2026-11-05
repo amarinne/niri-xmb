@@ -527,38 +527,8 @@ fn default_accel_axis() -> String {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct GamepadStudioConfig {
-    pub bindings: BTreeMap<String, String>,
-}
-
-impl Default for GamepadStudioConfig {
-    fn default() -> Self {
-        Self {
-            bindings: [
-                ("BTN_DPAD_UP", "key.up"),
-                ("BTN_DPAD_DOWN", "key.down"),
-                ("BTN_DPAD_LEFT", "key.left"),
-                ("BTN_DPAD_RIGHT", "key.right"),
-                ("BTN_SOUTH", "key.enter"),
-                ("BTN_EAST", "key.esc"),
-                ("BTN_WEST", "key.backspace"),
-                ("BTN_NORTH", "key.f9"),
-                ("BTN_TL", "key.pageup"),
-                ("BTN_TR", "key.pagedown"),
-                ("BTN_START", "key.f10"),
-            ]
-            .into_iter()
-            .map(|(key, action)| (key.into(), action.into()))
-            .collect(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct GamepadNaviConfig {
-    pub studio: GamepadStudioConfig,
     pub xhb: GamepadXhbConfig,
     pub modset: Vec<GamepadModsetConfig>,
     pub pointer: GamepadPointerConfig,
@@ -568,7 +538,6 @@ pub struct GamepadNaviConfig {
 impl Default for GamepadNaviConfig {
     fn default() -> Self {
         Self {
-            studio: GamepadStudioConfig::default(),
             pointer: GamepadPointerConfig::default(),
             xhb: GamepadXhbConfig::default(),
             modset: default_modsets(),
@@ -793,22 +762,7 @@ impl GamepadNaviConfig {
             &mut errors,
             validate_navi_bindings(&self.bindings, "gamepad.navi.bindings"),
         );
-        collect(
-            &mut errors,
-            validate_navi_bindings(&self.studio.bindings, "gamepad.navi.studio.bindings"),
-        );
         errors
-    }
-}
-
-impl GamepadNaviConfig {
-    /// Effective studio controls at rest: explicit studio entries win, the
-    /// rest inherit Base. Mirrors the dispatcher's at-rest chain (no set
-    /// latched, no activator held) so status readers show what the daemon acts.
-    pub fn studio_effective_bindings(&self) -> BTreeMap<String, String> {
-        let mut effective = self.bindings.clone();
-        effective.extend(self.studio.bindings.clone());
-        effective
     }
 }
 

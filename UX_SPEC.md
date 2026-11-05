@@ -176,9 +176,9 @@ The studio lists all modsets with Add, Delete, name, activator, and binding
 editors. New entries start valid. Daemon validation appears beside each input
 and blocks Save. The selected modset uses the existing D-pad and face-button
 cross grid. Extra buttons remain below it. Dim labels show Base fallback.
-Base and In the studio retain the controller drawing. The In the studio card
-still edits the legacy studio table, which no longer affects daemon input.
-Slice S4 removes that table, card, and `Situation::Studio`. Popup → Inputs edits verbs.
+Base retains the controller drawing. Popup → Inputs edits the verbs used by
+the popup and the focused studio in game mode. The studio has no separate
+binding table, card, or situation tab.
 
 Trigger speed pedals remain active independently of modset selection. Popup
 verbs, the open combo, and the Game/Desktop toggle retain their precedence.
@@ -272,7 +272,7 @@ Explicit `enabled = false`, startup mode, and grab settings are preserved.
 The focused `niri-xmb-config-studio` window does not change the effective mode.
 In navi mode, it is an ordinary desktop window. Base bindings and modsets apply.
 A button bound to a click clicks, D-pad bindings send their keys, and the stick
-moves the pointer. The legacy `gamepad.navi.studio.bindings` table is unused.
+moves the pointer. The studio has no separate binding table.
 
 In game mode, the focused studio is a verb target and the daemon grabs the pad,
 even when `grab_in_navi` is false. The daemon resolves all eight verbs from the
@@ -304,12 +304,7 @@ mode and ends when disabled or when the daemon restarts.
 
 `gamepad.hints` stores `auto`, `xbox`, `playstation`, or `nintendo` independently
 of the mapping preset. Status reports `hints_resolved`, `active_device`,
-`default_controls`, per-path `readers` with grab ownership and errors, and
-`studio_effective` (legacy studio entries over Base at rest). That status field
-no longer describes active studio controls. Slice S4 removes it, the config
-studio table, the inactive tracker studio resolver, and the Studio controls
-card and `Situation::Studio`. Until then, the table still loads and validates,
-and the status field and card still expose its data.
+`default_controls`, and per-path `readers` with grab ownership and errors.
 Automatic hints follow the last deliberately used pad. Startup and ties use
 path order. A failed navi grab retries every 250 ms for five seconds.
 
@@ -489,9 +484,11 @@ on-screen keyboard. Pad confirm on a colour field opens the colour editor.
 Keyboard confirm on a field starts native editing, and typing keeps every
 character. Close goes back one level; with no focused item it opens the main
 menu, and close again shuts it. In game mode, the daemon sends pad verbs to the
-focused studio over the live socket (slice S2). Until S2 lands, the daemon
-still sends the keys of `gamepad.navi.studio.bindings` while the studio is
-focused.
+focused studio over the live socket. When the daemon is unreachable, the
+studio reads the pad directly and resolves buttons through the same saved
+popup verb table, including `auto` and `gamepad.popup_confirm_button`. Buttons
+without a verb are inert. The removed `[gamepad.navi.studio]` table is rejected
+as an unknown field; remove it or initialize the config.
 
 ## Config studio numeric inputs
 
