@@ -28,89 +28,63 @@
       "reason": "legacy"
     },
     "bars.*.align": {
-      "description": "Alignment of the bar contents along its edge: start, center, or end.",
-      "label": "Align",
-      "reason": "legacy"
+      "label": "Align"
     },
     "bars.*.allow_column_join": {
-      "description": "Treat drops nearest a window as joining its column instead of inserting left or right.",
-      "label": "Column join",
-      "reason": "legacy"
+      "description": "A drop near a window joins its column",
+      "label": "Allow Column Join",
+      "reason": "side-effect"
     },
     "bars.*.edge": {
-      "description": "Screen edge the bar attaches to: top, bottom, left, or right.",
-      "label": "Edge",
-      "reason": "legacy"
+      "label": "Edge"
     },
     "bars.*.height": {
-      "description": "Bar height in logical pixels.",
-      "label": "Height",
-      "reason": "legacy"
+      "label": "Height"
     },
     "bars.*.hide_empty_workspaces": {
-      "description": "Hide workspaces with no windows, except the active one.",
-      "label": "Hide empty",
-      "reason": "legacy"
+      "description": "The active workspace stays visible",
+      "label": "Hide Empty Workspaces",
+      "reason": "constraint"
     },
     "bars.*.margin": {
-      "description": "Distance in logical pixels from the screen edge.",
-      "label": "Margin",
-      "reason": "legacy"
+      "label": "Margin"
     },
     "bars.*.offset": {
-      "description": "Shift along the edge in logical pixels, after alignment and margin.",
+      "description": "Added after alignment and margin",
       "label": "Offset",
-      "reason": "legacy"
+      "reason": "constraint"
     },
     "bars.*.output": {
-      "description": "Niri output name this bar sits on, e.g. DP-1. Empty uses the focused output.",
+      "description": "Empty uses the focused output",
       "label": "Output",
-      "reason": "legacy"
+      "reason": "special-value"
     },
     "bars.*.scroll_repeat_ms": {
-      "description": "Minimum milliseconds between wheel-triggered workspace switches. Higher stops one scroll flick skipping several workspaces.",
-      "label": "Wheel repeat",
-      "reason": "legacy"
+      "label": "Scroll Repeat"
     },
     "bars.*.scroll_reverse": {
-      "description": "Reverse the wheel direction for workspace switching.",
-      "label": "Reverse wheel",
-      "reason": "legacy"
+      "label": "Scroll Reverse"
     },
     "bars.*.scroll_to_switch": {
-      "description": "Mouse wheel over the bar switches workspaces.",
-      "label": "Wheel switches",
-      "reason": "legacy"
+      "label": "Scroll To Switch"
     },
     "bars.*.scroll_wrap": {
-      "description": "Wheel switching wraps from the last workspace back to the first, and vice versa.",
-      "label": "Wheel wraps",
-      "reason": "legacy"
+      "label": "Scroll Wrap"
     },
     "bars.*.show_active_indicator": {
-      "description": "Mark the active window with an indicator dot.",
-      "label": "Active indicator",
-      "reason": "legacy"
+      "label": "Show Active Indicator"
     },
     "bars.*.show_capsule": {
-      "description": "Draw a capsule (pill) background behind the active workspace indicator.",
-      "label": "Capsule",
-      "reason": "legacy"
+      "label": "Show Capsule"
     },
     "bars.*.show_workspace_labels": {
-      "description": "Show workspace name labels in the bar.",
-      "label": "Workspace labels",
-      "reason": "legacy"
+      "label": "Show Workspace Labels"
     },
     "bars.*.width": {
-      "description": "Bar width in logical pixels.",
-      "label": "Width",
-      "reason": "legacy"
+      "label": "Width"
     },
     "bars_enabled": {
-      "description": "Master switch for the built-in workspace bars. The Noctalia dock plugin is separate and unaffected.",
-      "label": "Enabled",
-      "reason": "legacy"
+      "label": "Enabled"
     },
     "behavior.close_on_drop": {
       "description": "Close the popup after a drag-and-drop completes.",
@@ -493,299 +467,191 @@
       "reason": "legacy"
     },
     "popup.canvas_height": {
-      "description": "Height of each output canvas in logical pixels; active only when Outputs is Combined.",
-      "label": "Canvas height",
-      "reason": "legacy"
+      "label": "Canvas Height"
     },
     "popup.canvas_width": {
-      "description": "Width of each output canvas in logical pixels; active only when Outputs is Combined.",
-      "label": "Canvas width",
-      "reason": "legacy"
+      "description": "Used only when Outputs is Combined",
+      "label": "Canvas Width",
+      "reason": "constraint"
     },
     "popup.fixed_x": {
-      "description": "Horizontal position in logical pixels when Position is fixed.",
-      "label": "Fixed X",
-      "reason": "legacy"
+      "label": "Fixed X"
     },
     "popup.fixed_y": {
-      "description": "Vertical position in logical pixels when Position is fixed.",
-      "label": "Fixed Y",
-      "reason": "legacy"
+      "label": "Fixed Y"
     },
     "popup.follow_delay_ms": {
-      "description": "Delay in milliseconds before a follow_active surface moves to the newly active output.",
-      "label": "Follow delay",
-      "reason": "legacy"
+      "label": "Follow Delay"
     },
     "popup.height": {
-      "description": "Popup height in logical pixels, or a percentage such as 80%.",
-      "label": "Height",
-      "reason": "legacy"
+      "label": "Height"
     },
     "popup.outputs": {
-      "description": "Which monitors the popup covers: focused only, all separately, or all combined into one canvas.",
+      "description": "Combined merges every output into one canvas",
       "label": "Outputs",
-      "reason": "legacy"
+      "reason": "special-value"
     },
     "popup.placements.*.margin": {
-      "description": "Distance in logical pixels from the anchored edge.",
-      "label": "Margin",
-      "reason": "legacy"
+      "label": "Margin"
     },
     "popup.placements.*.output": {
-      "description": "Niri output name this placement applies to, e.g. DP-1. Empty matches any output.",
+      "description": "Empty matches any output",
       "label": "Output",
-      "reason": "legacy"
+      "reason": "special-value"
     },
     "popup.placements.*.x": {
-      "description": "Horizontal anchoring for this placement: left, center, or right.",
-      "label": "X",
-      "reason": "legacy"
+      "label": "X"
     },
     "popup.placements.*.y": {
-      "description": "Vertical anchoring for this placement: top, center, or bottom.",
-      "label": "Y",
-      "reason": "legacy"
+      "label": "Y"
     },
     "popup.position": {
-      "description": "Where the popup appears: at the cursor, at fixed coordinates, centered, or anchored to an edge placement.",
-      "label": "Position",
-      "reason": "legacy"
+      "label": "Position"
     },
     "popup.show_labels": {
-      "description": "Overlay the output name in the corner of each monitor canvas.",
-      "label": "Labels",
-      "reason": "legacy"
+      "label": "Show Labels"
     },
     "popup.show_titles": {
-      "description": "Show window titles in the popup.",
-      "label": "Titles",
-      "reason": "legacy"
+      "label": "Show Titles"
     },
     "popup.surface_mode": {
-      "description": "fixed: one surface. follow_active: the surface follows the active output. mirror: mirrored surfaces per output.",
-      "label": "Surface",
-      "reason": "legacy"
+      "label": "Surface Mode"
     },
     "popup.width": {
-      "description": "Width of the popup panel in logical pixels, or a percentage such as 80%.",
-      "label": "Panel width",
-      "reason": "legacy"
+      "label": "Width"
     },
     "style.accent": {
-      "description": "Accent color for selection and active indicators.",
-      "label": "Accent",
-      "reason": "legacy"
+      "label": "Accent"
     },
     "style.background": {
-      "description": "Popup background color (hex, e.g. #101216).",
-      "label": "Background",
-      "reason": "legacy"
+      "label": "Background"
     },
     "style.background_angle": {
-      "description": "Direction of a linear panel gradient in degrees; 180 is top to bottom and 90 is left to right.",
-      "label": "Angle",
-      "reason": "legacy"
+      "label": "Background Angle"
     },
     "style.background_end": {
-      "description": "Second color of the popup background gradient.",
-      "label": "Background end",
-      "reason": "legacy"
+      "label": "Background End"
     },
     "style.background_mode": {
-      "description": "Panel background: flat, a linear gradient, or a radial gradient.",
-      "label": "Panel fill",
-      "reason": "legacy"
+      "label": "Background Mode"
     },
     "style.border": {
-      "description": "Panel and tile border color.",
-      "label": "Border",
-      "reason": "legacy"
+      "label": "Border"
     },
     "style.border_soft": {
-      "description": "Subtler border color used inside tiles.",
-      "label": "Soft border",
-      "reason": "legacy"
+      "label": "Soft Border"
     },
     "style.border_width": {
-      "description": "Border thickness in logical pixels.",
-      "label": "Border width",
-      "reason": "legacy"
+      "label": "Border Width"
     },
     "style.canvas_gap": {
-      "description": "Gap between output canvases in logical pixels when Outputs is combined.",
-      "label": "Canvas gap",
-      "reason": "legacy"
+      "label": "Canvas Gap"
     },
     "style.column_gap": {
-      "description": "Gap between window columns in logical pixels.",
-      "label": "Column gap",
-      "reason": "legacy"
+      "label": "Column Gap"
     },
     "style.dim_alpha": {
-      "description": "Opacity of the dimmed backdrop behind the popup, in percent. 0 is transparent, 100 is solid.",
-      "label": "Dim alpha",
-      "reason": "legacy"
+      "description": "0 is transparent, 100 is solid",
+      "label": "Dim Alpha",
+      "reason": "special-value"
     },
     "style.empty_dot_radius": {
-      "description": "Radius of the dot marking an empty workspace, in logical pixels.",
-      "label": "Empty dot",
-      "reason": "legacy"
+      "label": "Empty Dot Radius"
     },
     "style.floating_backing": {
-      "description": "Backing color behind floating windows in the popup.",
-      "label": "Floating backing",
-      "reason": "legacy"
+      "label": "Floating Backing"
     },
     "style.gap": {
-      "description": "General gap between popup elements in logical pixels.",
-      "label": "Gap",
-      "reason": "legacy"
+      "label": "Gap"
     },
     "style.icon_outline": {
-      "description": "Draw an outline around the window icon under the pointer.",
-      "label": "Icon outline",
-      "reason": "legacy"
+      "label": "Icon Outline"
     },
     "style.icon_size": {
-      "description": "Window icon size in logical pixels for unfocused workspaces.",
-      "label": "Icon size",
-      "reason": "legacy"
+      "label": "Icon Size"
     },
     "style.icon_size_focused": {
-      "description": "Window icon size in logical pixels for the focused workspace.",
-      "label": "Focused icon size",
-      "reason": "legacy"
+      "label": "Focused Icon Size"
     },
     "style.label_font_size": {
-      "description": "Workspace label font size in logical pixels.",
-      "label": "Label size",
-      "reason": "legacy"
+      "label": "Label Font Size"
     },
     "style.muted": {
-      "description": "Secondary, de-emphasized text color.",
-      "label": "Muted",
-      "reason": "legacy"
+      "label": "Muted"
     },
     "style.panel_padding": {
-      "description": "Inner padding of the popup panel in logical pixels.",
-      "label": "Panel padding",
-      "reason": "legacy"
+      "label": "Panel Padding"
     },
     "style.panel_radius": {
-      "description": "Corner radius of the popup panel in logical pixels.",
-      "label": "Panel radius",
-      "reason": "legacy"
+      "label": "Panel Radius"
     },
     "style.radius": {
-      "description": "Corner radius of tiles and small elements in logical pixels.",
-      "label": "Small radius",
-      "reason": "legacy"
+      "label": "Small Radius"
     },
     "style.row_gap": {
-      "description": "Gap between workspace rows in logical pixels.",
-      "label": "Row gap",
-      "reason": "legacy"
+      "label": "Row Gap"
     },
     "style.selection_border": {
-      "description": "Border color of the selected tile.",
-      "label": "Selection",
-      "reason": "legacy"
+      "label": "Selection Border"
     },
     "style.shadow": {
-      "description": "Popup drop-shadow color, usually with alpha.",
-      "label": "Shadow",
-      "reason": "legacy"
+      "label": "Shadow"
     },
     "style.shadow_offset": {
-      "description": "Vertical drop-shadow offset in logical pixels. Negative moves the shadow up.",
-      "label": "Shadow offset",
-      "reason": "legacy"
+      "description": "Negative moves the shadow up",
+      "label": "Shadow Offset",
+      "reason": "special-value"
     },
     "style.shadow_spread": {
-      "description": "Drop-shadow blur/spread radius in logical pixels.",
-      "label": "Shadow spread",
-      "reason": "legacy"
+      "label": "Shadow Spread"
     },
     "style.stack_gap": {
-      "description": "Gap between stacked windows in a column, in logical pixels.",
-      "label": "Stack gap",
-      "reason": "legacy"
+      "label": "Stack Gap"
     },
     "style.surface": {
-      "description": "Workspace and window tile background color.",
-      "label": "Surface",
-      "reason": "legacy"
+      "label": "Surface"
     },
     "style.surface_hover": {
-      "description": "Tile background color under the pointer.",
-      "label": "Surface hover",
-      "reason": "legacy"
+      "label": "Surface Hover"
     },
     "style.text": {
-      "description": "Primary label text color.",
-      "label": "Text",
-      "reason": "legacy"
+      "label": "Primary Text"
     },
     "style.title_font_size": {
-      "description": "Window title font size in logical pixels.",
-      "label": "Title size",
-      "reason": "legacy"
+      "label": "Title Font Size"
     },
     "style.urgent": {
-      "description": "Colour used for urgent (attention-demanding) workspaces.",
-      "label": "Urgent",
-      "reason": "legacy"
+      "label": "Color"
     },
     "style.urgent_badge_radius": {
-      "description": "Urgent badge radius in logical pixels (Urgent indicator: badge).",
-      "label": "Urgent badge",
-      "reason": "legacy"
+      "label": "Badge Radius"
     },
     "style.urgent_glow_alpha": {
-      "description": "Urgent glow opacity in percent.",
-      "label": "Urgent alpha",
-      "reason": "legacy"
+      "label": "Glow Alpha"
     },
     "style.urgent_glow_spread": {
-      "description": "Urgent glow spread radius in logical pixels (Urgent indicator: glow).",
-      "label": "Urgent spread",
-      "reason": "legacy"
+      "label": "Glow Spread"
     },
     "style.urgent_indicator": {
-      "description": "How a workspace demanding attention is marked: none, a ring, a glow, or a badge.",
-      "label": "Urgent indicator",
-      "reason": "legacy"
+      "label": "Indicator"
     },
     "style.urgent_ring_padding": {
-      "description": "Gap between a tile and its urgent ring, in logical pixels.",
-      "label": "Urgent padding",
-      "reason": "legacy"
+      "label": "Ring Padding"
     },
     "style.urgent_ring_width": {
-      "description": "Urgent ring thickness in logical pixels (Urgent indicator: ring).",
-      "label": "Urgent ring",
-      "reason": "legacy"
+      "label": "Ring Width"
     },
     "style.workspace_hover_outline": {
-      "description": "Draw an outline around the workspace row under the pointer.",
-      "label": "Workspace hover outline",
-      "reason": "legacy"
+      "label": "Workspace Hover Outline"
     },
     "theme": {
-      "description": "Theme file edited by this page. Its [style] values override the config's own, so a field it sets is written to this file.",
-      "label": "Theme file",
-      "reason": "legacy"
+      "label": "Theme File"
     },
     "ui.action.add_bar": {
-      "description": "Add a built-in workspace bar.",
-      "label": "+ Add bar",
-      "reason": "legacy"
+      "label": "+ Add Bar"
     },
     "ui.action.add_placement": {
-      "description": "Add a per-output anchored popup position.",
-      "label": "+ Add placement",
-      "reason": "legacy"
+      "label": "+ Add Placement"
     },
     "ui.action.changes": {
       "description": "Show what changed: each pending config key with its old and new value, plus buttons to open the TOML in your editor.",
@@ -813,9 +679,9 @@
       "reason": "legacy"
     },
     "ui.action.new_theme": {
-      "description": "Create a new valid theme file beside the config with seeded defaults and select it.",
-      "label": "+ New theme",
-      "reason": "legacy"
+      "description": "Creates themes/custom-N.toml with defaults",
+      "label": "+ New Theme",
+      "reason": "side-effect"
     },
     "ui.action.reset_consumer": {
       "description": "Restore this consumer's deadzone, curve, speed, invert, and trigger speed fields to their defaults, keeping the chosen source and the trigger speed switch.",
@@ -893,9 +759,9 @@
       "reason": "legacy"
     },
     "ui.card.bars": {
-      "description": "Built-in per-output workspace bars. Disabled in many setups, where the Noctalia dock plugin draws the strip instead.",
+      "description": "Built-in bars; Noctalia dock is separate",
       "label": "Bars",
-      "reason": "legacy"
+      "reason": "constraint"
     },
     "ui.card.behavior": {
       "description": "Popup input, closing, and drag-and-drop behavior.",
@@ -903,9 +769,7 @@
       "reason": "legacy"
     },
     "ui.card.panel": {
-      "description": "Popup size, position, and which outputs it covers.",
-      "label": "Panel",
-      "reason": "legacy"
+      "label": "Panel"
     },
     "ui.card.peek": {
       "description": "Passive overlay shown during Niri keybind navigation.",
@@ -913,9 +777,7 @@
       "reason": "legacy"
     },
     "ui.card.placements": {
-      "description": "Per-output anchored positions, overriding Position for listed outputs.",
-      "label": "Placements",
-      "reason": "legacy"
+      "label": "Placements"
     },
     "ui.card.pointer": {
       "description": "Stick-driven pointer motion and scrolling in navi mode.",
@@ -933,9 +795,7 @@
       "reason": "legacy"
     },
     "ui.card.theme": {
-      "description": "External theme file merged over the built-in style.",
-      "label": "Theme",
-      "reason": "legacy"
+      "label": "Theme"
     },
     "ui.curve.add": {
       "description": "Add a valid interior point in an available gap, up to five points.",
@@ -1923,14 +1783,10 @@
       "reason": "legacy"
     },
     "ui.list.delete_bar": {
-      "description": "Confirmation for deleting a workspace bar.",
-      "label": "Delete this bar?",
-      "reason": "legacy"
+      "label": "Delete This Bar?"
     },
     "ui.list.delete_placement": {
-      "description": "Confirmation for deleting a popup placement.",
-      "label": "Delete this placement?",
-      "reason": "legacy"
+      "label": "Delete This Placement?"
     },
     "ui.modset.activator": {
       "description": "This input activates the selected modset.",

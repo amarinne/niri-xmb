@@ -1083,7 +1083,7 @@ impl StudioApp {
                 }
                 let picker = ComboBox::from_id_salt(&salt)
                     .width(110.0)
-                    .selected_text("Live outputs")
+                    .selected_text("Live Outputs")
                     .show_ui(ui, |ui| {
                         if choices.is_empty() {
                             ui.label(RichText::new("No live outputs").color(TEXT_DIM));
@@ -1405,8 +1405,7 @@ impl StudioApp {
             // typing hex updates the swatch on the next frame.
             let mut swatch = style_color(&value);
             let picker =
-                egui::color_picker::color_edit_button_srgba(ui, &mut swatch, Alpha::OnlyBlend)
-                    .on_hover_text("Pick a colour");
+                egui::color_picker::color_edit_button_srgba(ui, &mut swatch, Alpha::OnlyBlend);
             colour_stops.push((slots.len(), path.to_string()));
             slots.push((picker.id, picker.rect));
             if picker.changed() {
