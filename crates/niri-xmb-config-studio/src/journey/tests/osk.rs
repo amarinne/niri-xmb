@@ -1,17 +1,23 @@
-//! D8 journeys: the on-screen keyboard and the live pickers, keys only.
+//! D8 journeys: the on-screen keyboard, the colour editor and the live
+//! pickers, by verbs only. Pad confirm on a text or colour field opens the
+//! matching tool.
 
 use super::*;
-use crate::journey::press_verb;
-use crate::verbs::Verb;
 
-/// D8 on-screen keyboard on the Keyboard page filter: F9 on the filter
-/// stop opens it, Enter types the highlighted key, Esc closes it.
+/// Enable bars and add one, by verbs: stops 1 (Enabled) and 2 (Add bar).
+fn add_a_bar(harness: &mut Harness<StudioApp>) {
+    activate(harness, 1);
+    activate(harness, 2);
+    harness.step();
+}
+
+/// D8 on-screen keyboard on the Keyboard page filter: pad confirm on the
+/// filter stop opens it, Enter types the highlighted key, Esc closes it.
 #[test]
 fn osk_types_into_the_key_filter_keys_only() {
     let mut harness = open_keyboard();
-    engine_goto(&mut harness, FocusRegion::Content, 0, 120);
-    harness.key_press(egui::Key::F9);
-    harness.step();
+    goto_stop(&mut harness, 0);
+    press_verb(&mut harness, Verb::Confirm);
     assert!(harness.state().osk.is_some());
     harness.step();
     harness.key_press(egui::Key::Enter);
@@ -23,43 +29,21 @@ fn osk_types_into_the_key_filter_keys_only() {
     assert_eq!(harness.state().keymap_search, "q");
 }
 
-/// D8 on-screen keyboard, keys only: F9 opens it on a free-text stop,
-/// arrows pick keys, Enter types, Backspace edits, Done closes, and a
-/// non-text stop ignores F9.
+/// D8 on-screen keyboard: pad confirm opens it on a free-text stop,
+/// arrows pick keys, Enter types, Backspace edits, Done closes.
 #[test]
 fn osk_types_into_a_text_field_keys_only() {
     let mut harness = open_popup(PopupTab::Bars);
-    engine_goto(&mut harness, FocusRegion::Content, 6, 40);
-    harness.key_press(egui::Key::Enter);
-    harness.step();
-    harness.key_press(egui::Key::Space);
-    harness.step();
-    harness.key_press(egui::Key::Escape);
-    harness.step();
-    engine_goto(&mut harness, FocusRegion::Content, 7, 40);
-    harness.key_press(egui::Key::Enter);
-    harness.step();
-    harness.key_press(egui::Key::Space);
-    harness.step();
-    harness.step();
-    harness.key_press(egui::Key::Escape);
-    harness.step();
+    add_a_bar(&mut harness);
 
-    // Stop 6 (the Add bar button) is not text: F9 does nothing.
-    engine_goto(&mut harness, FocusRegion::Content, 7, 40);
-    harness.key_press(egui::Key::F9);
-    harness.step();
-    assert!(harness.state().osk.is_none());
-
-    // Stop 7 is the Output text box.
-    engine_goto(&mut harness, FocusRegion::Content, 8, 40);
+    // Stop 3 is the Output text box.
+    goto_stop(&mut harness, 3);
     let before = journey_value(&harness, "bars.0.output")
         .as_str()
         .unwrap_or("")
         .to_string();
-    harness.key_press(egui::Key::F9);
-    harness.step();
-    assert!(harness.state().osk.is_some(), "F9 opens on a text stop");
+    press_verb(&mut harness, Verb::Confirm);
+    assert!(harness.state().osk.is_some(), "pad confirm opens on a text stop");
     assert_eq!(harness.state().hint_state().0, "Keyboard");
     harness.step();
 
@@ -93,7 +77,7 @@ fn osk_types_into_a_text_field_keys_only() {
         serde_json::json!(format!("{before}qw"))
     );
 
-    // Esc closes, keeps the text, and the engine resumes on the stop.
+    // Esc closes, keeps the text, and the ring stays on the stop.
     harness.key_press(egui::Key::Escape);
     harness.step();
     assert!(harness.state().osk.is_none());
@@ -101,13 +85,10 @@ fn osk_types_into_a_text_field_keys_only() {
         journey_value(&harness, "bars.0.output"),
         serde_json::json!(format!("{before}qw"))
     );
-    assert_eq!(
-        harness.state().focus.current(),
-        Some(FocusPosition(FocusRegion::Content, 8))
-    );
+    assert_eq!(focused_stop(&harness), Some(3));
 }
 
-/// D8 live outputs picker, keys only: Up/Down on the picker cycles the
+/// D8 live outputs picker, verbs only: left/right on the picker cycle the
 /// outputs the daemon reports into the Output box. The expected names
 /// are read back from the app, because a running daemon's own stream
 /// may replace the injected snapshot.
@@ -122,31 +103,13 @@ fn output_picker_cycles_live_outputs_keys_only() {
             {"name": "HDMI-A-1", "width": 1920, "height": 1080, "workspaces": []}
         ]
     });
-    engine_goto(&mut harness, FocusRegion::Content, 6, 40);
-    harness.key_press(egui::Key::Enter);
-    harness.step();
-    harness.key_press(egui::Key::Space);
-    harness.step();
-    harness.key_press(egui::Key::Escape);
-    harness.step();
-    engine_goto(&mut harness, FocusRegion::Content, 7, 40);
-    harness.key_press(egui::Key::Enter);
-    harness.step();
-    harness.key_press(egui::Key::Space);
-    harness.step();
-    harness.step();
-    harness.key_press(egui::Key::Escape);
-    harness.step();
+    add_a_bar(&mut harness);
 
     let names = harness.state().live_output_names();
     assert!(!names.is_empty(), "the injected snapshot lists outputs");
 
-    // Stop 8 is the picker beside the Output box at stop 7.
-    engine_goto(&mut harness, FocusRegion::Content, 9, 40);
-    harness.key_press(egui::Key::Enter);
-    harness.step();
-    assert_native_stop(&harness, 9);
-    harness.step();
+    // Stop 4 is the picker beside the Output box at stop 3.
+    goto_stop(&mut harness, 4);
     let start = journey_value(&harness, "bars.0.output")
         .as_str()
         .unwrap_or("")
@@ -155,21 +118,19 @@ fn output_picker_cycles_live_outputs_keys_only() {
         .iter()
         .position(|name| *name == start)
         .map_or(0, |index| (index + 1) % names.len());
-    harness.key_press(egui::Key::ArrowDown);
-    harness.step();
+    key(&mut harness, egui::Key::ArrowRight);
     assert_eq!(
         journey_value(&harness, "bars.0.output"),
         serde_json::json!(names[first])
     );
-    harness.key_press(egui::Key::ArrowDown);
-    harness.step();
+    key(&mut harness, egui::Key::ArrowRight);
     assert_eq!(
         journey_value(&harness, "bars.0.output"),
         serde_json::json!(names[(first + 1) % names.len()])
     );
 }
 
-/// D8 colour editor, keys only: F9 on a colour stop opens it, Down and
+/// D8 colour editor: pad confirm on a colour stop opens it, Down and
 /// Left change the alpha row, the swatch row applies a preset keeping that
 /// alpha, Esc closes, and pad confirm and close do the same.
 #[test]
@@ -181,12 +142,11 @@ fn colour_editor_adjusts_and_picks_swatches_keys_only() {
         .first()
         .cloned()
         .expect("the theme tab has colour fields");
-    engine_goto(&mut harness, FocusRegion::Content, stop, 80);
-    harness.key_press(egui::Key::F9);
-    harness.step();
+    goto_stop(&mut harness, stop);
+    press_verb(&mut harness, Verb::Confirm);
     assert!(
         harness.state().colour_edit.is_some(),
-        "F9 opens on a colour stop"
+        "pad confirm opens on a colour stop"
     );
     assert!(harness.state().osk.is_none());
     assert_eq!(harness.state().hint_state().0, "Colour");
@@ -238,10 +198,7 @@ fn colour_editor_adjusts_and_picks_swatches_keys_only() {
     harness.key_press(egui::Key::Escape);
     harness.step();
     assert!(harness.state().colour_edit.is_none());
-    assert_eq!(
-        harness.state().focus.current(),
-        Some(FocusPosition(FocusRegion::Content, stop))
-    );
+    assert_eq!(focused_stop(&harness), Some(stop));
 
     // Pad confirm reaches the same editor, and pad close leaves it.
     press_verb(&mut harness, Verb::Confirm);

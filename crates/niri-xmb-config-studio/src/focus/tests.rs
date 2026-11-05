@@ -180,9 +180,9 @@ fn vanished_nodes_fall_back_to_the_deepest_ancestor() {
     engine.enter();
     engine.enter();
     assert_eq!(engine.path().len(), 4);
-    // The next frame draws another page: only the section is still valid.
+    // The next frame draws another page: its tab is the deepest valid node.
     frame(&mut engine, 1);
-    assert_eq!(engine.path(), &[section_id(0)]);
+    assert_eq!(engine.path(), &[section_id(0), page_id(0, 0)]);
 }
 
 #[test]

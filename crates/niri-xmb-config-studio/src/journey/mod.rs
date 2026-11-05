@@ -94,80 +94,134 @@ pub(crate) fn node_labelled(
         .unwrap_or_else(|| panic!("a node labelled {label:?} is registered"))
 }
 
-/// Drive verbs, and only verbs, until the ring sits on `target`. The
-/// planner picks each verb from the tree: close while deeper than the
-/// target's branch, confirm to enter the target's ancestor, and the
-/// direction toward the target among siblings. It never steps a Choice
-/// field sideways. Every press goes through `press_verb`.
-pub(crate) fn goto(harness: &mut Harness<StudioApp>, target: egui::Id) {
-    use crate::focus::FieldKind;
+/// The shortest verb sequence from the current path to `target` in this
+/// frame's tree, found by running the real engine on copies. Left and
+/// right never leave a Choice field (they step it), and confirm only
+/// enters containers, so the plan changes no value.
+fn plan(focus: &crate::focus::FocusEngine, target: egui::Id) -> Option<Vec<crate::verbs::Verb>> {
+    use crate::focus::{Dir, FieldKind, NodeKind};
     use crate::verbs::Verb;
-    let mut blocked: Vec<(Vec<egui::Id>, Verb)> = Vec::new();
-    for _ in 0..240 {
-        let (path, chain, from, to, choice) = {
-            let focus = &harness.state().focus;
-            let path = focus.path().to_vec();
-            if path.last() == Some(&target) {
-                return;
+    use std::collections::{HashSet, VecDeque};
+    let chain = focus.chain(target);
+    let mut seen = HashSet::new();
+    let mut queue = VecDeque::from([(focus.clone(), Vec::new())]);
+    seen.insert(focus.path().to_vec());
+    while let Some((state, verbs)) = queue.pop_front() {
+        if state.path().last() == Some(&target) {
+            return Some(verbs);
+        }
+        if verbs.len() > 60 {
+            continue;
+        }
+        let current = state.current().cloned();
+        let choice = current.as_ref().and_then(|node| node.field_kind()) == Some(FieldKind::Choice);
+        let container = current
+            .as_ref()
+            .is_some_and(|node| !matches!(node.kind, NodeKind::Field(_) | NodeKind::Item(..)));
+        // Moving across sections or page tabs shows another page in the
+        // app; only do it to leave a branch the target is not on.
+        let on_branch = current.as_ref().is_some_and(|node| {
+            matches!(node.kind, NodeKind::Section(_) | NodeKind::Page(_)) && chain.contains(&node.id)
+        });
+        for verb in [
+            Verb::Up,
+            Verb::Down,
+            Verb::Left,
+            Verb::Right,
+            Verb::Confirm,
+            Verb::Close,
+        ] {
+            let mut next = state.clone();
+            let moved = match verb {
+                Verb::Up | Verb::Down | Verb::Left | Verb::Right if on_branch => false,
+                Verb::Up => next.move_dir(Dir::Up),
+                Verb::Down => next.move_dir(Dir::Down),
+                Verb::Left if !choice => next.move_dir(Dir::Left),
+                Verb::Right if !choice => next.move_dir(Dir::Right),
+                // Confirm on a section lands on its shown page.
+                Verb::Confirm
+                    if matches!(current.as_ref().map(|node| &node.kind), Some(NodeKind::Section(_)))
+                        && chain.get(1).is_some_and(|page| {
+                            matches!(state.node(*page).map(|node| &node.kind), Some(NodeKind::Page(_)))
+                        }) =>
+                {
+                    next.focus_node(chain[1])
+                }
+                Verb::Confirm if container => next.enter(),
+                Verb::Close => next.leave(),
+                _ => false,
+            };
+            if moved && seen.insert(next.path().to_vec()) {
+                let mut verbs = verbs.clone();
+                verbs.push(verb);
+                queue.push_back((next, verbs));
             }
-            let chain = focus.chain(target);
-            assert!(!chain.is_empty(), "goto target {target:?} is not in the tree");
-            let current = focus.current();
-            let choice = current.and_then(|node| node.field_kind()) == Some(FieldKind::Choice);
-            let k = path.iter().zip(&chain).take_while(|(a, b)| a == b).count();
-            let to = chain
-                .get(k)
-                .and_then(|id| focus.node(*id))
-                .map(|node| node.rect);
-            (path, chain, current.map(|node| node.rect), to, choice)
-        };
-        let k = path.iter().zip(&chain).take_while(|(a, b)| a == b).count();
-        let verb = if path.is_empty() {
-            Verb::Down
-        } else if path.len() > k + 1 || (path.len() == k + 1 && k + 1 > chain.len()) {
-            Verb::Close
-        } else if path.len() == k {
-            Verb::Confirm
-        } else {
-            let (from, to) = (from.expect("current"), to.expect("sibling"));
-            let vertical = if to.center().y > from.center().y {
-                Verb::Down
-            } else {
-                Verb::Up
-            };
-            let horizontal = if to.center().x > from.center().x {
-                Verb::Right
-            } else {
-                Verb::Left
-            };
-            let same_row = from.y_range().intersects(to.y_range());
-            let order = if same_row && !choice {
-                [horizontal, vertical, Verb::Down, Verb::Up]
-            } else if choice {
-                [vertical, Verb::Down, Verb::Up, vertical]
-            } else {
-                [vertical, horizontal, Verb::Down, Verb::Up]
-            };
-            *order
-                .iter()
-                .find(|verb| !blocked.contains(&(path.clone(), **verb)))
-                .unwrap_or(&order[0])
-        };
-        press_verb(harness, verb);
-        if harness.state().focus.path() == path.as_slice() {
-            blocked.push((path, verb));
         }
     }
+    None
+}
+
+/// Drive verbs, and only verbs, until the ring sits on `target`. Each step
+/// plans on a copy of the real engine (`plan`) and sends the first verb
+/// through `press_verb`, so the tree may change between steps.
+pub(crate) fn goto(harness: &mut Harness<StudioApp>, target: egui::Id) {
+    goto_with(harness, |_| target);
+}
+
+/// `goto` a target re-read every step: an edit can shift egui's auto-ids,
+/// so stop indices are resolved against the current frame.
+fn goto_with(harness: &mut Harness<StudioApp>, target: impl Fn(&Harness<StudioApp>) -> egui::Id) {
+    use crate::verbs::Verb;
+    for _ in 0..120 {
+        let target = target(harness);
+        let focus = &harness.state().focus;
+        if focus.path().last() == Some(&target) {
+            return;
+        }
+        assert!(
+            !focus.chain(target).is_empty(),
+            "goto target {target:?} is not in the tree"
+        );
+        let verb = if focus.path().is_empty() {
+            Verb::Down
+        } else {
+            match plan(focus, target) {
+                Some(verbs) => verbs[0],
+                None => break,
+            }
+        };
+        press_verb(harness, verb);
+    }
+    let target = target(harness);
+    let focus = &harness.state().focus;
+    let describe = |ids: &[egui::Id]| {
+        ids.iter()
+            .map(|id| {
+                focus.node(*id).map_or_else(
+                    || format!("{id:?}?"),
+                    |node| format!("{:?} {:?} {:?}", node.kind, node.label, node.rect),
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n  ")
+    };
+    let chain = focus.chain(target);
+    let siblings = focus
+        .current()
+        .and_then(|node| node.parent)
+        .map(|parent| focus.children(parent).iter().map(|node| node.id).collect::<Vec<_>>())
+        .unwrap_or_default();
     panic!(
-        "verbs never reached {target:?}; path {:?}",
-        harness.state().focus.path()
+        "verbs never reached the target.\npath:\n  {}\nchain:\n  {}\nsiblings:\n  {}",
+        describe(focus.path()),
+        describe(&chain),
+        describe(&siblings)
     );
 }
 
 /// `goto` the native stop `stop`.
 pub(crate) fn goto_stop(harness: &mut Harness<StudioApp>, stop: usize) {
-    let id = stop_id(harness, stop);
-    goto(harness, id);
+    goto_with(harness, |harness| stop_id(harness, stop));
 }
 
 /// Press one keyboard key and let the frame after it settle.
@@ -187,8 +241,9 @@ fn open_controller_tab(harness: &mut Harness<StudioApp>, tab: ControllerTab) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::focus::{FocusPosition, FocusRegion};
+    use crate::focus::ItemGroup;
     use crate::model::get_path;
+    use crate::verbs::Verb;
 
     fn journey_value(harness: &Harness<StudioApp>, path: &str) -> serde_json::Value {
         get_path(&harness.state().model, path)
@@ -218,9 +273,9 @@ mod tests {
         );
     }
 
-    /// D7 Device Settings, keys only: Tab reaches the content stops, Enter
-    /// starts editing, Tab chains through the fields, Space/typing operate
-    /// them, Esc resumes the engine where editing started.
+    /// D7 Device Settings, verbs only: the ring walks the fields, confirm
+    /// flips a checkbox in place, left/right step a combo, confirm starts
+    /// typing in a text box, and close leaves the field, then the group.
     #[test]
     fn device_settings_keys_only() {
         let config = journey_config("device");
@@ -234,63 +289,36 @@ mod tests {
         harness.step();
         assert_eq!(harness.state().content_focus.len(), 16);
 
-        harness.key_press(egui::Key::Tab);
-        harness.step();
-        assert_eq!(
-            harness.state().focus.current(),
-            Some(FocusPosition(FocusRegion::NavRail, 0))
-        );
-        harness.key_press(egui::Key::Tab);
-        harness.step();
-        harness.key_press(egui::Key::Tab);
-        harness.step();
-        assert_eq!(
-            harness.state().focus.current(),
-            Some(FocusPosition(FocusRegion::Content, 0)),
-            "third Tab reaches the first Device field"
-        );
-
-        // Enter hands native focus to the Enabled checkbox; Space toggles it.
+        goto_stop(&mut harness, 0);
+        assert_eq!(focused_stop(&harness), Some(0));
+        assert_eq!(harness.state().hint_state().0, "Field");
+        // Confirm flips the Enabled checkbox in place.
         let enabled_before = journey_value(&harness, "gamepad.enabled");
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        assert!(native_focused(&harness), "editing starts on Enter");
-        assert_native_stop(&harness, 0);
-        assert_eq!(
-            harness.state().focus.current(),
-            Some(FocusPosition(FocusRegion::Content, 0)),
-            "the engine suspends at the stop being edited"
-        );
-        assert_eq!(harness.state().hint_state().0, "Focus");
-        harness.key_press(egui::Key::Space);
-        harness.step();
+        key(&mut harness, egui::Key::Enter);
         assert_eq!(
             journey_value(&harness, "gamepad.enabled"),
             serde_json::json!(!enabled_before.as_bool().unwrap_or(true)),
-            "Space toggles the focused checkbox"
+            "confirm flips the focused checkbox"
         );
+        assert!(!native_focused(&harness), "a flip keeps the ring steering");
+        assert_eq!(focused_stop(&harness), Some(0));
 
-        // Tab chains to the Preset combo; Down cycles one option (auto ->
-        // xbox) without opening the pointer popup.
-        harness.key_press(egui::Key::Tab);
-        harness.step();
-        assert_native_stop(&harness, 1);
-        harness.step();
-        harness.key_press(egui::Key::ArrowDown);
-        harness.step();
+        // Right on the Preset combo steps one option (auto -> xbox).
+        goto_stop(&mut harness, 1);
+        key(&mut harness, egui::Key::ArrowRight);
         assert_eq!(
             journey_value(&harness, "gamepad.preset"),
             serde_json::json!("xbox"),
-            "Down cycles the focused combo one option down"
+            "Right steps the focused combo one option down"
         );
-        assert_native_stop(&harness, 1);
 
-        // Tab chains to the Devices text: a custom path, then back to
-        // Automatic by clearing, then an absent path the daemon will reject
-        // at save time but the editor holds.
-        harness.key_press(egui::Key::Tab);
-        harness.step();
+        // Confirm on the Devices text starts typing: a custom path, then
+        // back to Automatic by clearing, then an absent path the daemon
+        // will reject at save time but the editor holds.
+        goto_stop(&mut harness, 2);
+        key(&mut harness, egui::Key::Enter);
         assert_native_stop(&harness, 2);
+        assert_eq!(harness.state().hint_state().0, "Editing");
         type_text(&mut harness, "/dev/input/event9");
         assert_eq!(
             journey_value(&harness, "gamepad.devices"),
@@ -315,139 +343,100 @@ mod tests {
             serde_json::json!(["/dev/input/event-takeover-nonexistent"]),
             "absent paths are held as typed"
         );
+        key(&mut harness, egui::Key::Escape);
+        assert!(!native_focused(&harness), "close leaves the text box");
+        assert_eq!(focused_stop(&harness), Some(2), "the ring stays on it");
 
-        // The detected-pads picker is a radio: Down from a custom list goes
-        // to Automatic (empty list), Down again to the first detected pad.
-        harness.key_press(egui::Key::Tab);
-        harness.step();
-        assert_native_stop(&harness, 3);
-        harness.step();
-        harness.key_press(egui::Key::ArrowDown);
-        harness.step();
+        // The detected-pads picker is a radio: one step from a custom list
+        // goes to Automatic (empty list), the next to the first detected pad.
+        goto_stop(&mut harness, 3);
+        key(&mut harness, egui::Key::ArrowRight);
         assert_eq!(
             journey_value(&harness, "gamepad.devices"),
             serde_json::json!([]),
-            "Down from a custom list picks Automatic"
+            "a step from a custom list picks Automatic"
         );
-        harness.key_press(egui::Key::ArrowDown);
-        harness.step();
+        key(&mut harness, egui::Key::ArrowRight);
         assert_eq!(
             journey_value(&harness, "gamepad.devices"),
             serde_json::json!(["/dev/input/event7"]),
-            "Down again picks the first detected pad"
+            "the next step picks the first detected pad"
         );
-        harness.key_press(egui::Key::ArrowDown);
-        harness.step();
-        harness.key_press(egui::Key::ArrowDown);
-        harness.step();
 
-        // Default mode combo one down (game -> navi), then both checkboxes.
-        harness.key_press(egui::Key::Tab);
-        harness.step();
-        assert_native_stop(&harness, 4);
-        harness.step();
-        harness.key_press(egui::Key::ArrowDown);
-        harness.step();
+        // Default mode through the list popover (game -> navi), then both
+        // checkboxes.
+        goto_stop(&mut harness, 4);
+        key(&mut harness, egui::Key::Enter);
+        assert_eq!(harness.state().hint_state().0, "List");
+        key(&mut harness, egui::Key::ArrowDown);
+        key(&mut harness, egui::Key::Enter);
         assert_eq!(
             journey_value(&harness, "gamepad.mode.default"),
             serde_json::json!("navi")
         );
-        assert_native_stop(&harness, 4);
         let grab_before = journey_value(&harness, "gamepad.mode.grab_in_navi");
-        harness.key_press(egui::Key::Tab);
-        harness.step();
-        assert_native_stop(&harness, 5);
-        harness.key_press(egui::Key::Space);
-        harness.step();
+        goto_stop(&mut harness, 5);
+        key(&mut harness, egui::Key::Enter);
         assert_ne!(
             journey_value(&harness, "gamepad.mode.grab_in_navi"),
             grab_before
         );
         let reset_before = journey_value(&harness, "gamepad.mode.reset_on_disconnect");
-        harness.key_press(egui::Key::Tab);
-        harness.step();
-        assert_native_stop(&harness, 6);
-        harness.key_press(egui::Key::Space);
-        harness.step();
+        goto_stop(&mut harness, 6);
+        key(&mut harness, egui::Key::Enter);
         assert_ne!(
             journey_value(&harness, "gamepad.mode.reset_on_disconnect"),
             reset_before
         );
 
-        // Esc leaves the field and resumes the engine where editing started.
-        harness.key_press(egui::Key::Escape);
-        harness.step();
-        assert!(!native_focused(&harness));
+        // Close goes out to the field's group.
+        key(&mut harness, egui::Key::Escape);
         assert_eq!(
-            harness.state().focus.current(),
-            Some(FocusPosition(FocusRegion::Content, 0)),
-            "Esc resumes the suspended engine stop"
+            harness.state().focus.current().map(crate::focus::NavNode::level),
+            Some(crate::focus::Level::Group)
         );
     }
 
     // ---- Buttons journeys (slice 3b) ----
     //
-    // Fixture shape with the example config: 8 situation tabs (Desktop,
-    // modsets, Studio, "+ Modset") and, with
-    // the dock closed and the Defaults panel hidden, 9 Content stops:
-    // Defaults chip, Show, Reset all, Lines, Layout, Open chip, Toggle
-    // chip, + Add (disabled: both combos are set), threshold row.
+    // Fixture shape with the example config, the dock closed and the
+    // Defaults panel hidden: the Layers chips (Desktop, modsets, "+
+    // Modset") are an item group, the callouts another, and the header
+    // chips, combos and the threshold row are native stops.
 
     use crate::bindings::{DockTarget, Situation};
 
-    /// Drive the D6 engine to a region item: Tab cycles regions, Right
-    /// walks the items with wraparound. `bound` caps the arrow walk.
-    fn engine_goto(
-        harness: &mut Harness<StudioApp>,
-        region: FocusRegion,
-        index: usize,
-        bound: usize,
-    ) {
-        for _ in 0..10 {
-            if harness
-                .state()
-                .focus
-                .current()
-                .is_some_and(|position| position.0 == region)
-            {
-                break;
-            }
-            harness.key_press(egui::Key::Tab);
-            harness.step();
-        }
-        assert_eq!(
-            harness.state().focus.current().map(|position| position.0),
-            Some(region),
-            "Tab reaches the {region:?} region"
-        );
-        for _ in 0..bound {
-            if harness.state().focus.current() == Some(FocusPosition(region, index)) {
-                return;
-            }
-            harness.key_press(egui::Key::ArrowRight);
-            harness.step();
-        }
-        assert_eq!(
-            harness.state().focus.current(),
-            Some(FocusPosition(region, index)),
-            "arrows reach {region:?} item {index}"
-        );
+    #[derive(Clone, Copy, Debug)]
+    enum Region {
+        Situations,
+        Callouts,
     }
 
-    /// Tab through the native chain until Content stop `stop` holds native
-    /// focus. The chain interleaves Content stops with situation tabs,
-    /// callouts and dock picks, so a single Tab never suffices.
-    fn tab_until_native_stop(harness: &mut Harness<StudioApp>, stop: usize) {
-        for _ in 0..400 {
-            let expected = harness.state().content_focus.get(stop).map(|(id, _)| *id);
-            let focused = harness.ctx.memory(|memory| memory.focused());
-            if focused.is_some() && focused == expected {
-                return;
-            }
-            harness.key_press(egui::Key::Tab);
-            harness.step();
+    /// Drive verbs to an item of a Buttons item group.
+    fn engine_goto(harness: &mut Harness<StudioApp>, region: Region, index: usize, _bound: usize) {
+        let group = match region {
+            Region::Situations => ItemGroup::Situations,
+            Region::Callouts => ItemGroup::Callouts,
+        };
+        goto(harness, group.item_id(index));
+    }
+
+    /// Verbs to native stop `stop`, then confirm: a button runs and a
+    /// checkbox flips, like a click.
+    fn activate(harness: &mut Harness<StudioApp>, stop: usize) {
+        goto_stop(harness, stop);
+        key(harness, egui::Key::Enter);
+    }
+
+    /// The "+ Modset" chip's index in the Layers group.
+    fn plus_modset(harness: &Harness<StudioApp>) -> usize {
+        let id = node_labelled(harness, "+ Modset", |node| {
+            matches!(node.kind, crate::focus::NodeKind::Item(ItemGroup::Situations, _))
+        });
+        match harness.state().focus.node(id).map(|node| node.kind.clone()) {
+            Some(crate::focus::NodeKind::Item(_, index)) => index,
+            _ => unreachable!(),
         }
-        assert_native_stop(harness, stop);
     }
 
     fn callout_index(harness: &Harness<StudioApp>, code: &str) -> usize {
@@ -467,37 +456,29 @@ mod tests {
         harness
     }
 
-    /// D7 Buttons situations, keys only: arrows + Enter switch situations,
-    /// Enter on "+ Modset" creates a valid modset.
+    /// D7 Buttons layers, verbs only: the ring reaches a chip, confirm
+    /// selects it, confirm on "+ Modset" creates a valid modset.
     #[test]
     fn buttons_situation_tabs_keys_only() {
         let mut harness = open_bindings();
-        assert_eq!(harness.state().content_focus.len(), 18);
 
         // The BTN_TL modifier tag names Mod set 1 first; its destination is
-        // the first modset tab, reached here keys-only like a tag click would.
-        engine_goto(&mut harness, FocusRegion::Situations, 1, 12);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
+        // the first modset chip, reached here by verbs like a tag click would.
+        engine_goto(&mut harness, Region::Situations, 1, 12);
+        key(&mut harness, egui::Key::Enter);
         assert_eq!(harness.state().buttons.situation, Situation::Set(0));
 
-        engine_goto(&mut harness, FocusRegion::Situations, 0, 12);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
+        engine_goto(&mut harness, Region::Situations, 0, 12);
+        key(&mut harness, egui::Key::Enter);
         assert_eq!(harness.state().buttons.situation, Situation::Desktop);
 
-        let plus = harness.state().model["gamepad"]["navi"]["modset"]
-            .as_array()
-            .unwrap()
-            .len()
-            + 2;
         let before = harness.state().model["gamepad"]["navi"]["modset"]
             .as_array()
             .unwrap()
             .len();
-        engine_goto(&mut harness, FocusRegion::Situations, plus, 12);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
+        let plus = plus_modset(&harness);
+        engine_goto(&mut harness, Region::Situations, plus, 12);
+        key(&mut harness, egui::Key::Enter);
         assert_eq!(
             harness.state().model["gamepad"]["navi"]["modset"]
                 .as_array()
@@ -508,8 +489,8 @@ mod tests {
         assert_eq!(harness.state().buttons.situation, Situation::Set(before));
     }
 
-    /// D7 Buttons combos, keys only: the Open chip opens the combo dock,
-    /// Down cycles the First button, Apply writes the draft, Clear empties.
+    /// D7 Buttons combos, verbs only: the Open chip opens the combo dock,
+    /// a step cycles the First button, Apply writes the draft, Clear empties.
     #[test]
     fn buttons_combo_edit_clear_keys_only() {
         let mut harness = open_bindings();
@@ -517,50 +498,34 @@ mod tests {
             journey_value(&harness, "gamepad.open_combo"),
             serde_json::json!(["BTN_SELECT", "BTN_START"])
         );
-
-        engine_goto(&mut harness, FocusRegion::Content, 5, 20);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        assert_native_stop(&harness, 5);
-        harness.key_press(egui::Key::Space);
-        harness.step();
+        let open = harness.state().content_focus.len();
+        activate(&mut harness, 5);
         assert!(
             matches!(&harness.state().buttons.dock, Some(DockTarget::Combo(_))),
-            "Space on the Open chip opens the combo dock"
+            "confirm on the Open chip opens the combo dock"
         );
         // Combo dock: Close, First, Second, Apply, Cancel, Clear.
-        assert_eq!(harness.state().content_focus.len(), 24);
+        assert_eq!(harness.state().content_focus.len(), open + 6);
 
-        tab_until_native_stop(&mut harness, 10);
-        harness.step();
         // SELECT(12) -> START(13) is a rejected duplicate draft, so the
         // second step lands on THUMBL(14); the draft applies on Apply only.
-        harness.key_press(egui::Key::ArrowDown);
-        harness.step();
-        harness.key_press(egui::Key::ArrowDown);
-        harness.step();
+        goto_stop(&mut harness, 10);
+        key(&mut harness, egui::Key::ArrowRight);
+        key(&mut harness, egui::Key::ArrowRight);
         assert_eq!(
             journey_value(&harness, "gamepad.open_combo"),
             serde_json::json!(["BTN_SELECT", "BTN_START"]),
             "cycling edits the draft, not the model"
         );
-        tab_until_native_stop(&mut harness, 12);
-        harness.key_press(egui::Key::Space);
-        harness.step();
+        activate(&mut harness, 12);
         assert_eq!(
             journey_value(&harness, "gamepad.open_combo"),
             serde_json::json!(["BTN_THUMBL", "BTN_START"])
         );
         assert!(harness.state().buttons.dock.is_none());
 
-        engine_goto(&mut harness, FocusRegion::Content, 5, 20);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        harness.key_press(egui::Key::Space);
-        harness.step();
-        tab_until_native_stop(&mut harness, 14);
-        harness.key_press(egui::Key::Space);
-        harness.step();
+        activate(&mut harness, 5);
+        activate(&mut harness, 14);
         assert_eq!(
             journey_value(&harness, "gamepad.open_combo"),
             serde_json::json!([]),
@@ -569,19 +534,18 @@ mod tests {
         assert!(harness.state().buttons.dock.is_none());
     }
 
-    /// D7 Buttons dock, keys only: search filters, Nothing removes the
+    /// D7 Buttons dock, verbs only: search filters, Nothing removes the
     /// binding, Default restores it, Reset keeps defaults, Close shuts.
     #[test]
     fn buttons_dock_assign_keys_only() {
         let mut harness = open_bindings();
         let south = callout_index(&harness, "BTN_SOUTH");
-        engine_goto(&mut harness, FocusRegion::Callouts, south, 60);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
+        engine_goto(&mut harness, Region::Callouts, south, 60);
+        key(&mut harness, egui::Key::Enter);
+        assert!(harness.state().buttons.dock.is_some());
 
-        engine_goto(&mut harness, FocusRegion::Content, 9, 20);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
+        goto_stop(&mut harness, 9);
+        key(&mut harness, egui::Key::Enter);
         assert_native_stop(&harness, 9);
         type_text(&mut harness, "workspace");
         assert_eq!(harness.state().buttons.search, "workspace");
@@ -590,101 +554,81 @@ mod tests {
             harness.step();
         }
         assert_eq!(harness.state().buttons.search, "");
+        key(&mut harness, egui::Key::Escape);
 
-        tab_until_native_stop(&mut harness, 10);
-        harness.key_press(egui::Key::Space);
-        harness.step();
+        activate(&mut harness, 10);
         assert_eq!(
             journey_value(&harness, "gamepad.navi.bindings.BTN_SOUTH"),
             serde_json::Value::Null,
             "Nothing removes the binding"
         );
-
-        tab_until_native_stop(&mut harness, 11);
-        harness.key_press(egui::Key::Space);
-        harness.step();
+        activate(&mut harness, 11);
         assert_eq!(
             journey_value(&harness, "gamepad.navi.bindings.BTN_SOUTH"),
             serde_json::json!("pointer.left"),
             "Default restores the binding"
         );
-
-        tab_until_native_stop(&mut harness, 13);
-        harness.key_press(egui::Key::Space);
-        harness.step();
+        activate(&mut harness, 13);
         assert_eq!(
             journey_value(&harness, "gamepad.navi.bindings.BTN_SOUTH"),
             serde_json::json!("pointer.left"),
             "Reset keeps the default binding"
         );
-
-        tab_until_native_stop(&mut harness, 12);
-        harness.key_press(egui::Key::Space);
-        harness.step();
+        activate(&mut harness, 12);
         assert!(
             harness.state().buttons.dock.is_none(),
             "Close shuts the dock"
         );
     }
 
-    /// D7 Buttons header, keys only: Down cycles the Layout combo through
-    /// the hint options, and the trigger threshold moves under arrows.
+    /// D7 Buttons header, verbs only: left/right cycle the Layout combo
+    /// through the hint options, and the trigger threshold steps under the
+    /// pad number editor.
     #[test]
     fn buttons_layout_and_threshold_keys_only() {
         let mut harness = open_bindings();
-        engine_goto(&mut harness, FocusRegion::Content, 4, 20);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        assert_native_stop(&harness, 4);
-        harness.step();
-        harness.key_press(egui::Key::ArrowDown);
-        harness.step();
+        goto_stop(&mut harness, 4);
+        key(&mut harness, egui::Key::ArrowRight);
         assert_eq!(
             journey_value(&harness, "gamepad.hints"),
             serde_json::json!("xbox"),
-            "Down cycles auto -> xbox"
+            "Right cycles auto -> xbox"
         );
-        assert_native_stop(&harness, 4);
-        harness.key_press(egui::Key::ArrowUp);
-        harness.step();
+        key(&mut harness, egui::Key::ArrowLeft);
         assert_eq!(
             journey_value(&harness, "gamepad.hints"),
             serde_json::json!("auto")
         );
 
-        // Enter on the threshold stop hands native focus to the slider
-        // itself; Right steps it one display unit (1%).
-        harness.key_press(egui::Key::Escape);
-        harness.step();
-        engine_goto(&mut harness, FocusRegion::Content, 8, 20);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        assert_native_stop(&harness, 8);
+        // Pad confirm on the threshold opens the number editor; right steps
+        // it one display unit (1%), confirm keeps it.
+        goto_stop(&mut harness, 8);
         let before = journey_value(&harness, "gamepad.navi.pointer.trigger_threshold");
-        harness.key_press(egui::Key::ArrowRight);
-        harness.step();
+        press_verb(&mut harness, Verb::Confirm);
+        assert_eq!(harness.state().hint_state().0, "Edit");
+        press_verb(&mut harness, Verb::Right);
         assert_ne!(
             journey_value(&harness, "gamepad.navi.pointer.trigger_threshold"),
             before,
-            "Right on the threshold stop steps the slider"
+            "Right in the number editor steps the threshold"
         );
-        assert_native_stop(&harness, 8);
+        press_verb(&mut harness, Verb::Confirm);
+        assert!(harness.state().field_edit.is_none());
+        assert_ne!(
+            journey_value(&harness, "gamepad.navi.pointer.trigger_threshold"),
+            before
+        );
     }
 
-    /// D7 Buttons defaults, keys only: after removing a binding, the
+    /// D7 Buttons defaults, verbs only: after removing a binding, the
     /// Defaults chip opens the diff and its Revert restores the binding.
     #[test]
     fn buttons_defaults_revert_keys_only() {
         let mut harness = open_bindings();
         let south = callout_index(&harness, "BTN_SOUTH");
-        engine_goto(&mut harness, FocusRegion::Callouts, south, 60);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        engine_goto(&mut harness, FocusRegion::Content, 10, 20);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        harness.key_press(egui::Key::Space);
-        harness.step();
+        engine_goto(&mut harness, Region::Callouts, south, 60);
+        key(&mut harness, egui::Key::Enter);
+        activate(&mut harness, 10);
         assert_eq!(
             journey_value(&harness, "gamepad.navi.bindings.BTN_SOUTH"),
             serde_json::Value::Null
@@ -693,16 +637,10 @@ mod tests {
             if harness.state().buttons.dock.is_none() {
                 break;
             }
-            harness.key_press(egui::Key::Escape);
-            harness.step();
+            key(&mut harness, egui::Key::Escape);
         }
 
-        engine_goto(&mut harness, FocusRegion::Content, 0, 20);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        assert_native_stop(&harness, 0);
-        harness.key_press(egui::Key::Space);
-        harness.step();
+        activate(&mut harness, 0);
         assert!(harness.state().buttons.show_defaults);
         // Revert rows follow the 5 header stops; each revert shrinks the
         // list, so the first row always holds the next Revert.
@@ -714,9 +652,7 @@ mod tests {
             {
                 break;
             }
-            tab_until_native_stop(&mut harness, 5);
-            harness.key_press(egui::Key::Space);
-            harness.step();
+            activate(&mut harness, 5);
         }
         assert_eq!(
             journey_value(&harness, "gamepad.navi.bindings.BTN_SOUTH"),
@@ -747,8 +683,7 @@ mod tests {
     /// clear past any display length, then type. Clearing empties the
     /// box, and the first valid-to-invalid transition churns auto-ids and
     /// drops native focus (known wart); only then re-enter the stop for
-    /// the box's new id. Re-entering while focus holds would send Enter
-    /// to the text box, which surrenders focus on single-line fields.
+    /// the box's new id.
     fn retype_numeric_stop(harness: &mut Harness<StudioApp>, stop: usize, text: &str) {
         for _ in 0..12 {
             harness.key_press(egui::Key::Backspace);
@@ -757,12 +692,19 @@ mod tests {
         let expected = harness.state().content_focus.get(stop).map(|(id, _)| *id);
         let focused = harness.ctx.memory(|memory| memory.focused());
         if focused.is_none() || focused != expected {
-            engine_goto(harness, FocusRegion::Content, stop, 60);
-            harness.key_press(egui::Key::Enter);
-            harness.step();
+            leave_editing(harness);
+            goto_stop(harness, stop);
+            key(harness, egui::Key::Enter);
             assert_native_stop(harness, stop);
         }
         type_text(harness, text);
+    }
+
+    /// Verbs to the numeric box at `stop`, then keyboard confirm to type.
+    fn edit_stop(harness: &mut Harness<StudioApp>, stop: usize) {
+        goto_stop(harness, stop);
+        key(harness, egui::Key::Enter);
+        assert_native_stop(harness, stop);
     }
 
     /// Chrome stop `index` trails the page: path, load, undo, redo,
@@ -772,26 +714,18 @@ mod tests {
         harness.state().content_focus.len() - trailing + index
     }
 
-    /// Leave editing; safe in Browse too (the void re-enters below). Esc
-    /// from the void would open the main menu, so the void presses nothing.
+    /// Leave native editing; the ring stays on the field.
     fn leave_editing(harness: &mut Harness<StudioApp>) {
-        if native_focused(harness) || harness.state().focus.is_active() {
-            harness.key_press(egui::Key::Escape);
-            harness.step();
+        if native_focused(harness) {
+            key(harness, egui::Key::Escape);
         }
     }
 
-    /// Operate a chrome button keys-only from any state: arrows to the
-    /// stop, Enter hands native focus over, Space activates.
+    /// Run a chrome button by verbs from any state.
     fn press_chrome(harness: &mut Harness<StudioApp>, trailing: usize, index: usize) {
         leave_editing(harness);
         let stop = chrome_stop(harness, trailing, index);
-        engine_goto(harness, FocusRegion::Content, stop, 80);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        assert_native_stop(harness, stop);
-        harness.key_press(egui::Key::Space);
-        harness.step();
+        activate(harness, stop);
     }
 
     /// Retype a long text stop (the command-bar path): clear past any
@@ -804,10 +738,8 @@ mod tests {
         let expected = harness.state().content_focus.get(stop).map(|(id, _)| *id);
         let focused = harness.ctx.memory(|memory| memory.focused());
         if focused.is_none() || focused != expected {
-            engine_goto(harness, FocusRegion::Content, stop, 80);
-            harness.key_press(egui::Key::Enter);
-            harness.step();
-            assert_native_stop(harness, stop);
+            leave_editing(harness);
+            edit_stop(harness, stop);
         }
         type_text(harness, text);
     }
@@ -854,7 +786,7 @@ mod tests {
         raw
     }
 
-    /// Dismiss the global error banner keys-only. The banner trails the
+    /// Dismiss the global error banner by verbs. The banner trails the
     /// Content region, so it always holds the last stop while showing.
     fn dismiss_error_banner(harness: &mut Harness<StudioApp>) {
         leave_editing(harness);
@@ -863,29 +795,27 @@ mod tests {
             "a banner is showing to dismiss"
         );
         let before = harness.state().content_focus.len();
-        engine_goto(harness, FocusRegion::Content, before - 1, 80);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        harness.key_press(egui::Key::Space);
-        harness.step();
+        activate(harness, before - 1);
         assert!(
             harness.state().error.is_empty(),
-            "Space on Dismiss clears the banner"
+            "confirm on Dismiss clears the banner"
         );
         assert_eq!(harness.state().content_focus.len(), before - 1);
     }
 
-    /// Run a source cycle and confirm the conflict prompt when one rises.
-    /// Banner actions join Content right after Sync; the first action
-    /// always applies the source (Replace rewrites, Remove clears cross).
+    /// Step the source combo the ring sits on and confirm the conflict
+    /// prompt when one rises. Banner actions join Content right after
+    /// Sync; the first action always applies the source.
     fn cycle_source(harness: &mut Harness<StudioApp>, down: bool) {
         let before = harness.state().content_focus.len();
-        if down {
-            harness.key_press(egui::Key::ArrowDown);
-        } else {
-            harness.key_press(egui::Key::ArrowUp);
-        }
-        harness.step();
+        key(
+            harness,
+            if down {
+                egui::Key::ArrowRight
+            } else {
+                egui::Key::ArrowLeft
+            },
+        );
         if harness.state().source_prompt.is_none() {
             return;
         }
@@ -894,13 +824,7 @@ mod tests {
             grown == 2 || grown == 3,
             "the prompt banner adds 2-3 action stops, added {grown}"
         );
-        harness.key_press(egui::Key::Escape);
-        harness.step();
-        engine_goto(harness, FocusRegion::Content, 3, 60);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        harness.key_press(egui::Key::Space);
-        harness.step();
+        activate(harness, 3);
         assert!(
             harness.state().source_prompt.is_none(),
             "the banner action commits the source"
@@ -908,82 +832,50 @@ mod tests {
         assert_eq!(harness.state().content_focus.len(), before);
     }
 
-    /// D7 Analog consumers, keys only: Enabled toggles the card's rows,
-    /// arrows cycle the source, Speed retypes, Reset restores defaults.
+    /// D7 Analog consumers, verbs only: Enabled toggles the card's rows,
+    /// left/right cycle the source, Speed retypes, Reset restores defaults.
     #[test]
     fn analog_consumers_keys_only() {
         let mut harness = open_analog();
         assert_eq!(harness.state().content_focus.len(), 39);
 
-        engine_goto(&mut harness, FocusRegion::Content, 3, 40);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        assert_native_stop(&harness, 3);
-        harness.key_press(egui::Key::Space);
-        harness.step();
+        activate(&mut harness, 3);
         assert_eq!(
             journey_value(&harness, "gamepad.navi.pointer.enabled"),
             serde_json::json!(false)
         );
         // Source, Speed, Max step, inverts and Reset leave with the card.
         assert_eq!(harness.state().content_focus.len(), 33);
-        harness.key_press(egui::Key::Space);
-        harness.step();
+        key(&mut harness, egui::Key::Enter);
         assert_eq!(
             journey_value(&harness, "gamepad.navi.pointer.enabled"),
             serde_json::json!(true)
         );
         assert_eq!(harness.state().content_focus.len(), 39);
 
-        // Leave editing so the engine owns Tab again.
-        harness.key_press(egui::Key::Escape);
-        harness.step();
-        engine_goto(&mut harness, FocusRegion::Content, 5, 40);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        assert_native_stop(&harness, 5);
-        harness.step();
+        goto_stop(&mut harness, 5);
         cycle_source(&mut harness, true);
         assert_eq!(
             journey_value(&harness, "gamepad.navi.pointer.stick"),
             serde_json::json!("right"),
-            "Down cycles the source left -> right"
+            "a step cycles the source left -> right"
         );
-        // Leave editing so the engine owns Tab again.
-        harness.key_press(egui::Key::Escape);
-        harness.step();
-        engine_goto(&mut harness, FocusRegion::Content, 5, 40);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        harness.step();
+        goto_stop(&mut harness, 5);
         cycle_source(&mut harness, true);
         assert_eq!(
             journey_value(&harness, "gamepad.navi.pointer.source"),
             serde_json::json!("dpad"),
-            "Down cycles the source right -> D-pad"
+            "a step cycles the source right -> D-pad"
         );
 
-        // Leave editing so the engine owns Tab again.
-        harness.key_press(egui::Key::Escape);
-        harness.step();
-        engine_goto(&mut harness, FocusRegion::Content, 6, 40);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        assert_native_stop(&harness, 6);
+        edit_stop(&mut harness, 6);
         retype_numeric_stop(&mut harness, 6, "4000");
         assert_eq!(
             journey_value(&harness, "gamepad.navi.pointer.speed"),
             serde_json::json!(4000.0)
         );
-
-        // Leave editing so the engine owns Tab again.
-        harness.key_press(egui::Key::Escape);
-        harness.step();
-        engine_goto(&mut harness, FocusRegion::Content, 4, 40);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        harness.key_press(egui::Key::Space);
-        harness.step();
+        leave_editing(&mut harness);
+        activate(&mut harness, 4);
         assert_eq!(
             journey_value(&harness, "gamepad.navi.pointer.speed"),
             serde_json::json!(3200.0),
@@ -991,27 +883,17 @@ mod tests {
         );
     }
 
-    /// D7 Analog sync, keys only: Sync off splits the response rows per
+    /// D7 Analog sync, verbs only: Sync off splits the response rows per
     /// consumer, Sync back on copies the pointer's values to scroll.
     #[test]
     fn analog_sync_keys_only() {
         let mut harness = open_analog();
-        engine_goto(&mut harness, FocusRegion::Content, 2, 40);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        harness.key_press(egui::Key::Space);
-        harness.step();
+        activate(&mut harness, 2);
         // Unsynced: 4 response rows left, a 3-stop shared frame plus two
         // 11-stop consumer frames right; Sync moves to stop 4.
         assert_eq!(harness.state().content_focus.len(), 52);
 
-        // Leave editing so the engine owns Tab again.
-        harness.key_press(egui::Key::Escape);
-        harness.step();
-        engine_goto(&mut harness, FocusRegion::Content, 2, 40);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        assert_native_stop(&harness, 2);
+        edit_stop(&mut harness, 2);
         retype_numeric_stop(&mut harness, 2, "25");
         assert_eq!(
             journey_value(&harness, "gamepad.navi.pointer.scroll_deadzone"),
@@ -1022,18 +904,10 @@ mod tests {
             serde_json::json!(0.1),
             "the pointer keeps its own deadzone while unsynced"
         );
-
-        // Leave editing so the engine owns Tab again.
-        harness.key_press(egui::Key::Escape);
-        harness.step();
-        // Clearing the box raised a banner; dismiss it keys-only so the
-        // Sync toggle below sees the valid-state stop count.
+        // Clearing the box raised a banner; dismiss it by verbs so the Sync
+        // toggle below sees the valid-state stop count.
         dismiss_error_banner(&mut harness);
-        engine_goto(&mut harness, FocusRegion::Content, 4, 40);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        harness.key_press(egui::Key::Space);
-        harness.step();
+        activate(&mut harness, 4);
         assert_eq!(harness.state().content_focus.len(), 39);
         assert_eq!(
             journey_value(&harness, "gamepad.navi.pointer.scroll_deadzone"),
@@ -1042,98 +916,62 @@ mod tests {
         );
     }
 
-    /// D7 Analog acceleration, keys only: pedal inputs cycle skipping the
+    /// D7 Analog acceleration, verbs only: pedal inputs cycle skipping the
     /// other pedal, multipliers retype, SOCD and presets cycle, the pull
-    /// sliders step under arrows.
+    /// sliders step.
     #[test]
     fn analog_accel_keys_only() {
         let mut harness = open_analog();
 
-        engine_goto(&mut harness, FocusRegion::Content, 17, 40);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        assert_native_stop(&harness, 17);
-        harness.step();
-        // ABS_Z(0) -> ABS_RZ(1) is the other pedal's input, so Down skips
+        // ABS_Z(0) -> ABS_RZ(1) is the other pedal's input, so a step skips
         // to the first button.
-        harness.key_press(egui::Key::ArrowDown);
-        harness.step();
+        goto_stop(&mut harness, 17);
+        key(&mut harness, egui::Key::ArrowRight);
         assert_eq!(
             journey_value(&harness, "gamepad.navi.pointer.decel_axis"),
             serde_json::json!("BTN_DPAD_UP")
         );
-        harness.key_press(egui::Key::ArrowUp);
-        harness.step();
+        key(&mut harness, egui::Key::ArrowLeft);
         assert_eq!(
             journey_value(&harness, "gamepad.navi.pointer.decel_axis"),
             serde_json::json!("ABS_Z")
         );
 
-        // Leave editing so the engine owns Tab again.
-        harness.key_press(egui::Key::Escape);
-        harness.step();
-        engine_goto(&mut harness, FocusRegion::Content, 18, 40);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        assert_native_stop(&harness, 18);
+        edit_stop(&mut harness, 18);
         retype_numeric_stop(&mut harness, 18, "0.2");
         assert_eq!(
             journey_value(&harness, "gamepad.navi.pointer.accel.decel_floor"),
             serde_json::json!(0.2)
         );
+        leave_editing(&mut harness);
 
-        // Leave editing so the engine owns Tab again.
-        harness.key_press(egui::Key::Escape);
-        harness.step();
-        engine_goto(&mut harness, FocusRegion::Content, 22, 40);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        harness.step();
-        harness.key_press(egui::Key::ArrowDown);
-        harness.step();
+        goto_stop(&mut harness, 22);
+        key(&mut harness, egui::Key::ArrowRight);
         assert_eq!(
             journey_value(&harness, "gamepad.navi.pointer.speed_socd"),
             serde_json::json!("first"),
-            "Down cycles the SOCD last -> first"
+            "a step cycles the SOCD last -> first"
         );
 
-        // Leave editing so the engine owns Tab again.
-        harness.key_press(egui::Key::Escape);
-        harness.step();
-        engine_goto(&mut harness, FocusRegion::Content, 29, 40);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        assert_native_stop(&harness, 29);
+        edit_stop(&mut harness, 29);
         retype_numeric_stop(&mut harness, 29, "5");
         assert_eq!(
             journey_value(&harness, "gamepad.navi.pointer.trigger_curve"),
             serde_json::json!(5.0)
         );
-
-        // Leave editing so the engine owns Tab again.
-        harness.key_press(egui::Key::Escape);
-        harness.step();
-        // Clearing the box raised a banner; dismiss it keys-only so the
-        // curve cycle below sees the valid-state stop count.
+        // Clearing the box raised a banner; dismiss it by verbs so the curve
+        // cycle below sees the valid-state stop count.
         dismiss_error_banner(&mut harness);
 
         // Custom -> Linear resets the curve; Linear -> Soft start writes
         // two shape points and hides the curve row.
-        // Leave editing so the engine owns Tab again.
-        harness.key_press(egui::Key::Escape);
-        harness.step();
-        engine_goto(&mut harness, FocusRegion::Content, 23, 40);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        harness.step();
-        harness.key_press(egui::Key::ArrowDown);
-        harness.step();
+        goto_stop(&mut harness, 23);
+        key(&mut harness, egui::Key::ArrowRight);
         assert_eq!(
             journey_value(&harness, "gamepad.navi.pointer.trigger_curve"),
             serde_json::json!(1.0)
         );
-        harness.key_press(egui::Key::ArrowDown);
-        harness.step();
+        key(&mut harness, egui::Key::ArrowRight);
         assert_eq!(
             journey_value(&harness, "gamepad.navi.pointer.trigger_points")
                 .as_array()
@@ -1142,15 +980,11 @@ mod tests {
         );
         assert_eq!(harness.state().content_focus.len(), 38);
 
-        // Leave editing so the engine owns Tab again.
-        harness.key_press(egui::Key::Escape);
-        harness.step();
-        engine_goto(&mut harness, FocusRegion::Content, 27, 40);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        assert_native_stop(&harness, 27);
-        harness.key_press(egui::Key::ArrowRight);
-        harness.step();
+        // The pad number editor steps the pull deadzone slider.
+        goto_stop(&mut harness, 27);
+        press_verb(&mut harness, Verb::Confirm);
+        press_verb(&mut harness, Verb::Right);
+        press_verb(&mut harness, Verb::Confirm);
         assert_ne!(
             journey_value(&harness, "gamepad.navi.pointer.trigger_deadzone"),
             serde_json::json!(0.1),
@@ -1158,17 +992,12 @@ mod tests {
         );
     }
 
-    /// D7 Analog shape points, keys only: + Point adds and selects a
-    /// point, its Pull slider moves under arrows, Delete point and Clear
-    /// remove points again.
+    /// D7 Analog shape points, verbs only: + Point adds and selects a
+    /// point, its Pull slider steps, Delete point and Clear remove points.
     #[test]
     fn analog_shape_points_keys_only() {
         let mut harness = open_analog();
-        engine_goto(&mut harness, FocusRegion::Content, 24, 40);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        harness.key_press(egui::Key::Space);
-        harness.step();
+        activate(&mut harness, 24);
         assert_eq!(
             journey_value(&harness, "gamepad.navi.pointer.trigger_points")
                 .as_array()
@@ -1181,29 +1010,17 @@ mod tests {
         assert_eq!(harness.state().content_focus.len(), 41);
 
         let before = journey_value(&harness, "gamepad.navi.pointer.trigger_points");
-        // Leave editing so the engine owns Tab again.
-        harness.key_press(egui::Key::Escape);
-        harness.step();
-        engine_goto(&mut harness, FocusRegion::Content, 28, 40);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        assert_native_stop(&harness, 28);
-        harness.key_press(egui::Key::ArrowRight);
-        harness.step();
+        goto_stop(&mut harness, 28);
+        press_verb(&mut harness, Verb::Confirm);
+        press_verb(&mut harness, Verb::Right);
+        press_verb(&mut harness, Verb::Confirm);
         assert_ne!(
             journey_value(&harness, "gamepad.navi.pointer.trigger_points"),
             before,
             "Right moves the selected point's pull"
         );
 
-        // Leave editing so the engine owns Tab again.
-        harness.key_press(egui::Key::Escape);
-        harness.step();
-        engine_goto(&mut harness, FocusRegion::Content, 27, 40);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        harness.key_press(egui::Key::Space);
-        harness.step();
+        activate(&mut harness, 27);
         assert_eq!(
             journey_value(&harness, "gamepad.navi.pointer.trigger_points")
                 .as_array()
@@ -1213,17 +1030,8 @@ mod tests {
         );
         assert_eq!(harness.state().content_focus.len(), 39);
 
-        // Leave editing so the engine owns Tab again.
-        harness.key_press(egui::Key::Escape);
-        harness.step();
-        engine_goto(&mut harness, FocusRegion::Content, 24, 40);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        harness.key_press(egui::Key::Space);
-        harness.step();
-        tab_until_native_stop(&mut harness, 26);
-        harness.key_press(egui::Key::Space);
-        harness.step();
+        activate(&mut harness, 24);
+        activate(&mut harness, 26);
         assert_eq!(
             journey_value(&harness, "gamepad.navi.pointer.trigger_points")
                 .as_array()
@@ -1233,7 +1041,7 @@ mod tests {
         );
     }
 
-    /// D7 Diagnostics, keys only: PageUp/PageDown scroll the long content.
+    /// D7 Diagnostics, verbs only: PageUp/PageDown scroll the long content.
     #[test]
     fn diagnostics_scroll_keys_only() {
         let config = journey_config("diagnostics");
@@ -1320,10 +1128,10 @@ mod tests {
 
     // ---- Popup journeys (slice 3e) ----
     //
-    // Every Popup tab starts with the urgent button (0), followed by
-    // Panel, Behavior, Theme, Bars, and Inputs (1-5). Field stops start at 6.
-    // With the example config: Panel has 63 stops, Behavior 42, Theme 68,
-    // Bars 17 (35 with one bar), and Inputs 41 including the command bar.
+    // Every Popup tab starts with the urgent button (0); the tab strip is
+    // the section's pages, not stops. Field stops start at 1. With the
+    // example config: Panel has 58 stops, Behavior 37, Theme 63, Bars 12
+    // (30 with one bar), and Inputs 36 including the command bar.
     // Inputs records keys, buttons, and Default for each of the eight verbs.
 
     use crate::PopupTab;
@@ -1349,17 +1157,14 @@ mod tests {
         harness
     }
 
-    /// D7 Keyboard toolbar, keys only: filter text lands and shows
+    /// D7 Keyboard toolbar, verbs only: filter text lands and shows
     /// Clear, Clear empties it, Reload re-reads without moving stops.
     #[test]
     fn keyboard_toolbar_keys_only() {
         let mut harness = open_keyboard();
         assert_eq!(harness.state().content_focus.len(), 115);
 
-        engine_goto(&mut harness, FocusRegion::Content, 0, 120);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        assert_native_stop(&harness, 0);
+        edit_stop(&mut harness, 0);
         type_text(&mut harness, "zzz-no-such-bind-zzz");
         assert_eq!(
             harness.state().keymap_search,
@@ -1367,31 +1172,20 @@ mod tests {
         );
         harness.step();
         assert_eq!(harness.state().content_focus.len(), 116);
-        harness.key_press(egui::Key::Escape);
-        harness.step();
+        leave_editing(&mut harness);
 
-        engine_goto(&mut harness, FocusRegion::Content, 1, 120);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        assert_native_stop(&harness, 1);
-        harness.key_press(egui::Key::Space);
-        harness.step();
+        activate(&mut harness, 1);
         assert_eq!(harness.state().keymap_search, String::new());
         harness.step();
         assert_eq!(harness.state().content_focus.len(), 115);
-        harness.key_press(egui::Key::Escape);
-        harness.step();
+        leave_editing(&mut harness);
 
-        engine_goto(&mut harness, FocusRegion::Content, 1, 120);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        harness.key_press(egui::Key::Space);
-        harness.step();
+        activate(&mut harness, 1);
         harness.step();
         assert_eq!(harness.state().content_focus.len(), 115);
     }
 
-    /// D7 Keyboard board, keys only: Space on the escape cap selects it
+    /// D7 Keyboard board, verbs only: Space on the escape cap selects it
     /// and shows the chip, Space on the chip clears it, Space on the cap
     /// again toggles it off.
     #[test]
@@ -1399,45 +1193,25 @@ mod tests {
         let mut harness = open_keyboard();
         assert_eq!(harness.state().content_focus.len(), 115);
 
-        engine_goto(&mut harness, FocusRegion::Content, 2, 120);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        assert_native_stop(&harness, 2);
-        harness.key_press(egui::Key::Space);
-        harness.step();
+        activate(&mut harness, 2);
         assert_eq!(harness.state().keymap_selected, Some("escape".to_string()));
         harness.step();
         assert_eq!(harness.state().content_focus.len(), 116);
-        harness.key_press(egui::Key::Escape);
-        harness.step();
+        leave_editing(&mut harness);
 
         // The chip sits at 1 while no filter text is typed.
-        engine_goto(&mut harness, FocusRegion::Content, 1, 120);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        harness.key_press(egui::Key::Space);
-        harness.step();
+        activate(&mut harness, 1);
         assert_eq!(harness.state().keymap_selected, None);
         harness.step();
         assert_eq!(harness.state().content_focus.len(), 115);
-        harness.key_press(egui::Key::Escape);
-        harness.step();
+        leave_editing(&mut harness);
 
         // Selecting from the cap and pressing it again toggles off.
-        engine_goto(&mut harness, FocusRegion::Content, 2, 120);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        harness.key_press(egui::Key::Space);
-        harness.step();
+        activate(&mut harness, 2);
         assert_eq!(harness.state().keymap_selected, Some("escape".to_string()));
-        harness.key_press(egui::Key::Escape);
-        harness.step();
+        leave_editing(&mut harness);
         // The chip pushed the escape cap from 2 to 3.
-        engine_goto(&mut harness, FocusRegion::Content, 3, 120);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        harness.key_press(egui::Key::Space);
-        harness.step();
+        activate(&mut harness, 3);
         assert_eq!(harness.state().keymap_selected, None);
     }
 
@@ -1452,102 +1226,62 @@ mod tests {
         harness
     }
 
-    /// D7 Popup panel, keys only: urgent toggle, tab switching, segmented
+    /// D7 Popup panel, verbs only: urgent toggle, tab switching, segmented
     /// pick, length retype + unit switch, placement text/segmented/add.
     #[test]
     fn popup_panel_keys_only() {
         let mut harness = open_popup(PopupTab::PanelPlacements);
-        assert_eq!(harness.state().content_focus.len(), 63);
+        assert_eq!(harness.state().content_focus.len(), 58);
 
         // Urgent simulation toggles twice from the preview card button.
-        engine_goto(&mut harness, FocusRegion::Content, 0, 62);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        assert_native_stop(&harness, 0);
-        harness.key_press(egui::Key::Space);
-        harness.step();
+        activate(&mut harness, 0);
         assert!(harness.state().preview.urgent);
-        harness.key_press(egui::Key::Space);
-        harness.step();
+        key(&mut harness, egui::Key::Enter);
         assert!(!harness.state().preview.urgent);
-        harness.key_press(egui::Key::Escape);
-        harness.step();
+        leave_editing(&mut harness);
 
-        // Tabs switch without a pointer: Behavior shows 32 stops.
-        engine_goto(&mut harness, FocusRegion::Content, 2, 62);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        harness.key_press(egui::Key::Space);
-        harness.step();
+        // The tabs are the section's pages: next switches without a
+        // pointer and keeps the ring's depth.
+        press_verb(&mut harness, Verb::Next);
         assert_eq!(harness.state().popup_tab, PopupTab::BehaviorPeekAnimation);
-        assert_eq!(harness.state().content_focus.len(), 42);
-        harness.key_press(egui::Key::Escape);
-        harness.step();
-        engine_goto(&mut harness, FocusRegion::Content, 1, 62);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        harness.key_press(egui::Key::Space);
-        harness.step();
+        assert_eq!(harness.state().content_focus.len(), 37);
+        press_verb(&mut harness, Verb::Previous);
         assert_eq!(harness.state().popup_tab, PopupTab::PanelPlacements);
-        assert_eq!(harness.state().content_focus.len(), 63);
-        harness.key_press(egui::Key::Escape);
-        harness.step();
+        assert_eq!(harness.state().content_focus.len(), 58);
+        leave_editing(&mut harness);
 
         // Outputs: combined -> focused via its own segment stop.
-        engine_goto(&mut harness, FocusRegion::Content, 6, 62);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        assert_native_stop(&harness, 6);
-        harness.key_press(egui::Key::Space);
-        harness.step();
+        activate(&mut harness, 1);
         assert_eq!(
             journey_value(&harness, "popup.outputs"),
             serde_json::json!("focused")
         );
-        harness.key_press(egui::Key::Escape);
-        harness.step();
+        leave_editing(&mut harness);
 
         // Width retypes to 40%, then the unit switch flips it to pixels.
-        engine_goto(&mut harness, FocusRegion::Content, 16, 62);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        assert_native_stop(&harness, 16);
-        retype_numeric_stop(&mut harness, 16, "40");
+        edit_stop(&mut harness, 11);
+        retype_numeric_stop(&mut harness, 11, "40");
         assert_eq!(
             journey_value(&harness, "popup.width"),
             serde_json::json!("40%")
         );
-        harness.key_press(egui::Key::Escape);
-        harness.step();
-        engine_goto(&mut harness, FocusRegion::Content, 17, 62);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        harness.key_press(egui::Key::Space);
-        harness.step();
+        leave_editing(&mut harness);
+        activate(&mut harness, 12);
         assert_ne!(
             journey_value(&harness, "popup.width"),
             serde_json::json!("40%"),
             "the unit switch converts the length to pixels"
         );
-        harness.key_press(egui::Key::Escape);
-        harness.step();
+        leave_editing(&mut harness);
 
         // Labels toggle, placement output retype, placement X pick.
-        engine_goto(&mut harness, FocusRegion::Content, 29, 62);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        harness.key_press(egui::Key::Space);
-        harness.step();
+        activate(&mut harness, 24);
         assert_eq!(
             journey_value(&harness, "popup.show_labels"),
             serde_json::json!(true)
         );
-        harness.key_press(egui::Key::Escape);
-        harness.step();
-        engine_goto(&mut harness, FocusRegion::Content, 32, 62);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        assert_native_stop(&harness, 32);
+        leave_editing(&mut harness);
+        edit_stop(&mut harness, 27);
         for _ in 0.."HDMI-A-1".len() {
             harness.key_press(egui::Key::Backspace);
             harness.step();
@@ -1557,27 +1291,17 @@ mod tests {
             journey_value(&harness, "popup.placements.0.output"),
             serde_json::json!("HDMI-A-9")
         );
-        harness.key_press(egui::Key::Escape);
-        harness.step();
-        engine_goto(&mut harness, FocusRegion::Content, 34, 62);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        harness.key_press(egui::Key::Space);
-        harness.step();
+        leave_editing(&mut harness);
+        activate(&mut harness, 29);
         assert_eq!(
             journey_value(&harness, "popup.placements.0.x"),
             serde_json::json!("left")
         );
-        harness.key_press(egui::Key::Escape);
-        harness.step();
+        leave_editing(&mut harness);
 
         // Add placement grows the card by one 11-stop row; Delete
         // removes exactly that row.
-        engine_goto(&mut harness, FocusRegion::Content, 53, 62);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        harness.key_press(egui::Key::Space);
-        harness.step();
+        activate(&mut harness, 48);
         harness.step();
         assert_eq!(
             harness.state().model["popup"]["placements"]
@@ -1585,14 +1309,9 @@ mod tests {
                 .map_or(0, Vec::len),
             3
         );
-        assert_eq!(harness.state().content_focus.len(), 74);
-        harness.key_press(egui::Key::Escape);
-        harness.step();
-        engine_goto(&mut harness, FocusRegion::Content, 53, 62);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        harness.key_press(egui::Key::Space);
-        harness.step();
+        assert_eq!(harness.state().content_focus.len(), 69);
+        leave_editing(&mut harness);
+        activate(&mut harness, 48);
         harness.step();
         assert_eq!(
             harness.state().model["popup"]["placements"]
@@ -1600,77 +1319,56 @@ mod tests {
                 .map_or(0, Vec::len),
             2
         );
-        assert_eq!(harness.state().content_focus.len(), 63);
+        assert_eq!(harness.state().content_focus.len(), 58);
     }
 
-    /// D7 Popup behavior, keys only: navigation pick, grab/deadline
+    /// D7 Popup behavior, verbs only: navigation pick, grab/deadline
     /// retypes, close toggle, peek and animation numbers.
     #[test]
     fn popup_behavior_keys_only() {
         let mut harness = open_popup(PopupTab::BehaviorPeekAnimation);
-        assert_eq!(harness.state().content_focus.len(), 42);
+        assert_eq!(harness.state().content_focus.len(), 37);
 
-        engine_goto(&mut harness, FocusRegion::Content, 6, 60);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        harness.key_press(egui::Key::Space);
-        harness.step();
+        activate(&mut harness, 1);
         assert_eq!(
             journey_value(&harness, "behavior.navigation"),
             serde_json::json!("deferred")
         );
-        harness.key_press(egui::Key::Escape);
-        harness.step();
+        leave_editing(&mut harness);
 
-        engine_goto(&mut harness, FocusRegion::Content, 9, 60);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        assert_native_stop(&harness, 9);
-        retype_numeric_stop(&mut harness, 9, "120");
+        edit_stop(&mut harness, 4);
+        retype_numeric_stop(&mut harness, 4, "120");
         assert_eq!(
             journey_value(&harness, "behavior.popup_grab_region"),
             serde_json::json!(120.0)
         );
-        harness.key_press(egui::Key::Escape);
-        harness.step();
+        leave_editing(&mut harness);
 
-        engine_goto(&mut harness, FocusRegion::Content, 11, 60);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        harness.key_press(egui::Key::Space);
-        harness.step();
+        activate(&mut harness, 6);
         // The example leaves the default on; Space turns it off.
         assert_eq!(
             journey_value(&harness, "behavior.close_on_outside_click"),
             serde_json::json!(false)
         );
-        harness.key_press(egui::Key::Escape);
-        harness.step();
+        leave_editing(&mut harness);
 
-        engine_goto(&mut harness, FocusRegion::Content, 23, 60);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        assert_native_stop(&harness, 23);
-        retype_numeric_stop(&mut harness, 23, "2500");
+        edit_stop(&mut harness, 18);
+        retype_numeric_stop(&mut harness, 18, "2500");
         assert_eq!(
             journey_value(&harness, "peek.duration_ms"),
             serde_json::json!(2500)
         );
-        harness.key_press(egui::Key::Escape);
-        harness.step();
+        leave_editing(&mut harness);
 
-        engine_goto(&mut harness, FocusRegion::Content, 32, 60);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        assert_native_stop(&harness, 32);
-        retype_numeric_stop(&mut harness, 32, "0.75");
+        edit_stop(&mut harness, 27);
+        retype_numeric_stop(&mut harness, 27, "0.75");
         assert_eq!(
             journey_value(&harness, "animation.open_scale"),
             serde_json::json!(0.75)
         );
     }
 
-    /// D7 Popup theme, keys only: fill-mode cycle hides/shows rows, hex
+    /// D7 Popup theme, verbs only: fill-mode cycle hides/shows rows, hex
     /// retype, indicator pick, new-theme create + cycle back to none.
     #[test]
     fn popup_theme_keys_only() {
@@ -1680,39 +1378,29 @@ mod tests {
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/journey/themes");
         std::fs::remove_dir_all(&journey_dir).ok();
         let mut harness = open_popup(PopupTab::Theme);
-        assert_eq!(harness.state().content_focus.len(), 68);
+        assert_eq!(harness.state().content_focus.len(), 63);
 
         // Fill mode radial -> flat hides the end color; -> linear shows
         // the end color and the angle row.
-        engine_goto(&mut harness, FocusRegion::Content, 8, 80);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        assert_native_stop(&harness, 8);
-        harness.step();
-        harness.key_press(egui::Key::ArrowDown);
-        harness.step();
+        goto_stop(&mut harness, 3);
+        key(&mut harness, egui::Key::ArrowRight);
         assert_eq!(
             journey_value(&harness, "style.background_mode"),
             serde_json::json!("flat")
         );
         harness.step();
-        assert_eq!(harness.state().content_focus.len(), 66);
-        harness.key_press(egui::Key::ArrowDown);
-        harness.step();
+        assert_eq!(harness.state().content_focus.len(), 61);
+        key(&mut harness, egui::Key::ArrowRight);
         assert_eq!(
             journey_value(&harness, "style.background_mode"),
             serde_json::json!("linear")
         );
         harness.step();
-        assert_eq!(harness.state().content_focus.len(), 69);
-        harness.key_press(egui::Key::Escape);
-        harness.step();
+        assert_eq!(harness.state().content_focus.len(), 64);
+        leave_editing(&mut harness);
 
         // Background hex retypes; the swatch stop next door stays put.
-        engine_goto(&mut harness, FocusRegion::Content, 9, 80);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        assert_native_stop(&harness, 9);
+        edit_stop(&mut harness, 4);
         for _ in 0.."#f21b2530".len() {
             harness.key_press(egui::Key::Backspace);
             harness.step();
@@ -1722,33 +1410,23 @@ mod tests {
             journey_value(&harness, "style.background"),
             serde_json::json!("#11223344")
         );
-        harness.key_press(egui::Key::Escape);
-        harness.step();
+        leave_editing(&mut harness);
 
         // Urgent indicator badge -> none drops the badge radius row.
         // Linear mode showed the angle row at 24, so the indicator sits
         // one stop later than the radial map.
-        engine_goto(&mut harness, FocusRegion::Content, 55, 80);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        harness.key_press(egui::Key::Space);
-        harness.step();
+        activate(&mut harness, 50);
         assert_eq!(
             journey_value(&harness, "style.urgent_indicator"),
             serde_json::json!("none")
         );
         harness.step();
-        assert_eq!(harness.state().content_focus.len(), 68);
-        harness.key_press(egui::Key::Escape);
-        harness.step();
+        assert_eq!(harness.state().content_focus.len(), 63);
+        leave_editing(&mut harness);
 
         // + New theme writes a valid file beside the journey config and
         // selects it; one Down cycles back to (none).
-        engine_goto(&mut harness, FocusRegion::Content, 7, 80);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        harness.key_press(egui::Key::Space);
-        harness.step();
+        activate(&mut harness, 2);
         harness.step();
         let theme = journey_value(&harness, "theme");
         assert!(
@@ -1761,15 +1439,9 @@ mod tests {
             journey_dir.join("custom-1.toml").is_file(),
             "theme file written beside the journey config"
         );
-        harness.key_press(egui::Key::Escape);
-        harness.step();
-        engine_goto(&mut harness, FocusRegion::Content, 6, 80);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        assert_native_stop(&harness, 6);
-        harness.step();
-        harness.key_press(egui::Key::ArrowDown);
-        harness.step();
+        leave_editing(&mut harness);
+        goto_stop(&mut harness, 1);
+        key(&mut harness, egui::Key::ArrowRight);
         assert_eq!(
             journey_value(&harness, "theme"),
             serde_json::Value::Null,
@@ -1777,59 +1449,40 @@ mod tests {
         );
     }
 
-    /// D7 Popup bars, keys only: enable, add, edge cycle, output retype,
+    /// D7 Popup bars, verbs only: enable, add, edge cycle, output retype,
     /// delete. An empty example starts at 7 stops.
     #[test]
     fn popup_bars_keys_only() {
         let mut harness = open_popup(PopupTab::Bars);
-        assert_eq!(harness.state().content_focus.len(), 17);
+        assert_eq!(harness.state().content_focus.len(), 12);
 
         let enabled_before = journey_value(&harness, "bars_enabled");
-        engine_goto(&mut harness, FocusRegion::Content, 6, 40);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        harness.key_press(egui::Key::Space);
-        harness.step();
+        activate(&mut harness, 1);
         assert_eq!(
             journey_value(&harness, "bars_enabled"),
             serde_json::json!(!enabled_before.as_bool().unwrap_or(false))
         );
-        harness.key_press(egui::Key::Escape);
-        harness.step();
+        leave_editing(&mut harness);
 
-        engine_goto(&mut harness, FocusRegion::Content, 7, 40);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        harness.key_press(egui::Key::Space);
-        harness.step();
+        activate(&mut harness, 2);
         harness.step();
         assert_eq!(
             harness.state().model["bars"].as_array().map_or(0, Vec::len),
             1
         );
-        assert_eq!(harness.state().content_focus.len(), 35);
-        harness.key_press(egui::Key::Escape);
-        harness.step();
+        assert_eq!(harness.state().content_focus.len(), 30);
+        leave_editing(&mut harness);
 
         // Edge top -> bottom; the width/height limits swap with it.
-        engine_goto(&mut harness, FocusRegion::Content, 10, 40);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        assert_native_stop(&harness, 10);
-        harness.step();
-        harness.key_press(egui::Key::ArrowDown);
-        harness.step();
+        goto_stop(&mut harness, 5);
+        key(&mut harness, egui::Key::ArrowRight);
         assert_eq!(
             journey_value(&harness, "bars.0.edge"),
             serde_json::json!("bottom")
         );
-        harness.key_press(egui::Key::Escape);
-        harness.step();
+        leave_editing(&mut harness);
 
-        engine_goto(&mut harness, FocusRegion::Content, 8, 40);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        assert_native_stop(&harness, 8);
+        edit_stop(&mut harness, 3);
         for _ in 0..30 {
             harness.key_press(egui::Key::Backspace);
             harness.step();
@@ -1839,55 +1492,31 @@ mod tests {
             journey_value(&harness, "bars.0.output"),
             serde_json::json!("HDMI-A-9")
         );
-        harness.key_press(egui::Key::Escape);
-        harness.step();
+        leave_editing(&mut harness);
 
-        engine_goto(&mut harness, FocusRegion::Content, 7, 40);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        harness.key_press(egui::Key::Space);
-        harness.step();
+        activate(&mut harness, 2);
         harness.step();
         assert_eq!(
             harness.state().model["bars"].as_array().map_or(0, Vec::len),
             0
         );
-        assert_eq!(harness.state().content_focus.len(), 17);
+        assert_eq!(harness.state().content_focus.len(), 12);
     }
 
-    /// D7 FlyDigi status, keys only: the engine reaches every status stop,
-    /// Enter hands native focus to buttons and slot tabs, Esc resumes.
+    /// D7 FlyDigi status, verbs only: the ring reaches the status buttons,
+    /// the slot tabs and the last card's button.
     #[test]
     fn flydigi_status_keys_only() {
         let mut harness = open_flydigi(FixtureState::Idle);
         assert_eq!(harness.state().content_focus.len(), 276);
-
-        engine_goto(&mut harness, FocusRegion::Content, 0, 300);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        assert_native_stop(&harness, 0);
-        harness.key_press(egui::Key::Escape);
-        harness.step();
-        assert!(!native_focused(&harness));
-        assert_eq!(
-            harness.state().focus.current(),
-            Some(FocusPosition(FocusRegion::Content, 0))
-        );
-
-        engine_goto(&mut harness, FocusRegion::Content, 3, 300);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        assert_native_stop(&harness, 3);
-        harness.key_press(egui::Key::Escape);
-        harness.step();
-
-        engine_goto(&mut harness, FocusRegion::Content, 266, 300);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        assert_native_stop(&harness, 266);
+        for stop in [0, 3, 266] {
+            goto_stop(&mut harness, stop);
+            assert_eq!(focused_stop(&harness), Some(stop));
+            assert!(!native_focused(&harness));
+        }
     }
 
-    /// D7 FlyDigi mapping, keys only: arrows cycle a key target, Space
+    /// D7 FlyDigi mapping, verbs only: arrows cycle a key target, Space
     /// toggles turbo (its rate rows leave with it), typing renames.
     #[test]
     fn flydigi_mapping_keys_only() {
@@ -1895,13 +1524,8 @@ mod tests {
         let mut harness = open_flydigi(FixtureState::Idle);
 
         // Key 18 target combo: Button(5) cycles one step down.
-        engine_goto(&mut harness, FocusRegion::Content, 14, 300);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        assert_native_stop(&harness, 14);
-        harness.step();
-        harness.key_press(egui::Key::ArrowDown);
-        harness.step();
+        goto_stop(&mut harness, 14);
+        key(&mut harness, egui::Key::ArrowRight);
         assert_eq!(
             harness.state().flydigi.config.as_ref().unwrap().keys[18].target,
             KeyTarget::Button(6)
@@ -1910,31 +1534,21 @@ mod tests {
         // the cycle's popup close repaints, so the same step already shows
         // all 270 and the combo sits at 16 with native focus still on it.
         assert_eq!(harness.state().content_focus.len(), 279);
-        assert_native_stop(&harness, 16);
-        harness.key_press(egui::Key::Escape);
-        harness.step();
+        assert_eq!(focused_stop(&harness), Some(16));
+        leave_editing(&mut harness);
 
         // Key 18 turbo toggle moved to 17 behind the three added stops;
         // Space turns turbo off and the rate rows leave with it.
-        engine_goto(&mut harness, FocusRegion::Content, 17, 300);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        assert_native_stop(&harness, 17);
-        harness.key_press(egui::Key::Space);
-        harness.step();
+        activate(&mut harness, 17);
         assert_eq!(
             harness.state().flydigi.config.as_ref().unwrap().keys[18].turbo,
             0
         );
         assert_eq!(harness.state().content_focus.len(), 277);
-        harness.key_press(egui::Key::Escape);
-        harness.step();
+        leave_editing(&mut harness);
 
         // Profile name moved to 8 behind Discard: typing renames it.
-        engine_goto(&mut harness, FocusRegion::Content, 8, 300);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        assert_native_stop(&harness, 8);
+        edit_stop(&mut harness, 8);
         type_text(&mut harness, "X");
         assert_eq!(
             harness.state().flydigi.config.as_ref().unwrap().name,
@@ -1944,18 +1558,13 @@ mod tests {
         assert_eq!(harness.state().content_focus.len(), 277);
     }
 
-    /// D7 FlyDigi macros, keys only: Add macro seeds one editable step,
+    /// D7 FlyDigi macros, verbs only: Add macro seeds one editable step,
     /// the trigger cycles, the delay retypes, Remove unwinds everything.
     #[test]
     fn flydigi_macros_keys_only() {
         let mut harness = open_flydigi(FixtureState::Idle);
 
-        engine_goto(&mut harness, FocusRegion::Content, 100, 300);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        assert_native_stop(&harness, 100);
-        harness.key_press(egui::Key::Space);
-        harness.step();
+        activate(&mut harness, 100);
         {
             let macros = &harness.state().flydigi.config.as_ref().unwrap().macros;
             assert_eq!(macros.len(), 1);
@@ -1966,31 +1575,20 @@ mod tests {
         // dirty page: 10 new stops, one frame after the push.
         harness.step();
         assert_eq!(harness.state().content_focus.len(), 286);
-        harness.key_press(egui::Key::Escape);
-        harness.step();
+        leave_editing(&mut harness);
 
         // Trigger mode cycles 1 -> 2 without opening the popup.
-        engine_goto(&mut harness, FocusRegion::Content, 102, 300);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        assert_native_stop(&harness, 102);
-        harness.step();
-        harness.key_press(egui::Key::ArrowDown);
-        harness.step();
+        goto_stop(&mut harness, 102);
+        key(&mut harness, egui::Key::ArrowRight);
         assert_eq!(
             harness.state().flydigi.config.as_ref().unwrap().macros[0].trigger_type,
             2
         );
-        harness.key_press(egui::Key::Escape);
-        harness.step();
+        leave_editing(&mut harness);
 
         // Delay is a horizontal slider stop: Right walks it from the
         // 50 ms seed to 120 ms in 10 ms steps.
-        engine_goto(&mut harness, FocusRegion::Content, 105, 300);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        assert_native_stop(&harness, 105);
-        harness.step();
+        edit_stop(&mut harness, 105);
         for _ in 0..7 {
             harness.key_press(egui::Key::ArrowRight);
             harness.step();
@@ -1999,15 +1597,10 @@ mod tests {
             harness.state().flydigi.config.as_ref().unwrap().macros[0].steps[0].time_ms,
             120
         );
-        harness.key_press(egui::Key::Escape);
-        harness.step();
+        leave_editing(&mut harness);
 
         // Remove step, then Remove macro: the card unwinds to one stop.
-        engine_goto(&mut harness, FocusRegion::Content, 104, 300);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        harness.key_press(egui::Key::Space);
-        harness.step();
+        activate(&mut harness, 104);
         assert_eq!(
             harness.state().flydigi.config.as_ref().unwrap().macros[0]
                 .steps
@@ -2016,13 +1609,8 @@ mod tests {
         );
         harness.step();
         assert_eq!(harness.state().content_focus.len(), 281);
-        harness.key_press(egui::Key::Escape);
-        harness.step();
-        engine_goto(&mut harness, FocusRegion::Content, 103, 300);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        harness.key_press(egui::Key::Space);
-        harness.step();
+        leave_editing(&mut harness);
+        activate(&mut harness, 103);
         assert_eq!(
             harness
                 .state()
@@ -2038,16 +1626,13 @@ mod tests {
         assert_eq!(harness.state().content_focus.len(), 276);
     }
 
-    /// D7 FlyDigi validation, keys only: an over-long name blocks Save
+    /// D7 FlyDigi validation, verbs only: an over-long name blocks Save
     /// with the daemon's error; clearing it re-arms the write confirm.
     #[test]
     fn flydigi_validation_keys_only() {
         let mut harness = open_flydigi(FixtureState::Idle);
 
-        engine_goto(&mut harness, FocusRegion::Content, 7, 300);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        assert_native_stop(&harness, 7);
+        edit_stop(&mut harness, 7);
         type_text(&mut harness, "XXXXXXX");
         assert_eq!(
             harness.state().flydigi.config.as_ref().unwrap().name,
@@ -2059,59 +1644,40 @@ mod tests {
         );
         harness.step();
         assert_eq!(harness.state().content_focus.len(), 277);
-        harness.key_press(egui::Key::Escape);
-        harness.step();
+        leave_editing(&mut harness);
 
         // Save stays shut while the name is invalid: no confirm row.
-        engine_goto(&mut harness, FocusRegion::Content, 2, 300);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        harness.key_press(egui::Key::Space);
-        harness.step();
+        activate(&mut harness, 2);
         harness.step();
         assert_eq!(
             harness.state().content_focus.len(),
             277,
             "invalid edits never open the write confirm"
         );
-        harness.key_press(egui::Key::Escape);
-        harness.step();
+        leave_editing(&mut harness);
 
         // Clearing the name re-validates; Save opens the confirm row and
         // Cancel closes it without sending a job. The dirty Discard sits
         // at 3, so the name box is stop 8 now.
-        engine_goto(&mut harness, FocusRegion::Content, 8, 300);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
+        edit_stop(&mut harness, 8);
         for _ in 0..11 {
             harness.key_press(egui::Key::Backspace);
             harness.step();
         }
         assert_eq!(harness.state().flydigi.config.as_ref().unwrap().name, "");
         assert_eq!(harness.state().flydigi.validation_error(), None);
-        harness.key_press(egui::Key::Escape);
-        harness.step();
-        engine_goto(&mut harness, FocusRegion::Content, 2, 300);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        harness.key_press(egui::Key::Space);
-        harness.step();
+        leave_editing(&mut harness);
+        activate(&mut harness, 2);
         harness.step();
         assert_eq!(harness.state().content_focus.len(), 279);
-        harness.key_press(egui::Key::Escape);
-        harness.step();
+        leave_editing(&mut harness);
         // Dirty Discard sits at 3, slots at 4-7, Confirm 8, Cancel 9.
-        engine_goto(&mut harness, FocusRegion::Content, 9, 300);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        assert_native_stop(&harness, 9);
-        harness.key_press(egui::Key::Space);
-        harness.step();
+        activate(&mut harness, 9);
         harness.step();
         assert_eq!(harness.state().content_focus.len(), 277);
     }
 
-    /// D7 FlyDigi disconnected, keys only: Retry, Refresh, Read slot, a
+    /// D7 FlyDigi disconnected, verbs only: Retry, Refresh, Read slot, a
     /// disabled Save and the four slot tabs stay reachable. The editor —
     /// backups included — needs a loaded slot, so it builds nothing.
     #[test]
@@ -2119,20 +1685,13 @@ mod tests {
         let mut harness = open_flydigi(FixtureState::Disconnected);
         assert_eq!(harness.state().content_focus.len(), 17);
 
-        engine_goto(&mut harness, FocusRegion::Content, 0, 30);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        assert_native_stop(&harness, 0);
-        harness.key_press(egui::Key::Escape);
-        harness.step();
-
-        engine_goto(&mut harness, FocusRegion::Content, 7, 30);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        assert_native_stop(&harness, 7);
+        for stop in [0, 7] {
+            goto_stop(&mut harness, stop);
+            assert_eq!(focused_stop(&harness), Some(stop));
+        }
     }
 
-    /// D7 command bar, keys only: Load swaps the config, a missing path
+    /// D7 command bar, verbs only: Load swaps the config, a missing path
     /// shows the banner with a Null model, and Load recovers back.
     #[test]
     fn chrome_command_bar_keys_only() {
@@ -2143,10 +1702,7 @@ mod tests {
         let good_path = harness.state().config_path.clone();
 
         let path = chrome_stop(&harness, 9, 0);
-        engine_goto(&mut harness, FocusRegion::Content, path, 80);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        assert_native_stop(&harness, path);
+        edit_stop(&mut harness, path);
         retype_long_stop(&mut harness, path, "/nonexistent-dir-xyz/chrome.toml");
         press_chrome(&mut harness, 9, 1);
         assert_eq!(harness.state().model, serde_json::Value::Null);
@@ -2158,10 +1714,7 @@ mod tests {
         dismiss_error_banner(&mut harness);
 
         let path = chrome_stop(&harness, 9, 0);
-        engine_goto(&mut harness, FocusRegion::Content, path, 80);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        assert_native_stop(&harness, path);
+        edit_stop(&mut harness, path);
         retype_long_stop(&mut harness, path, &good_path);
         press_chrome(&mut harness, 9, 1);
         assert!(harness.state().model != serde_json::Value::Null);
@@ -2172,18 +1725,14 @@ mod tests {
         );
     }
 
-    /// D7 history, keys only: an edit pushes undo; undo restores the
+    /// D7 history, verbs only: an edit pushes undo; undo restores the
     /// value and redo re-applies it.
     #[test]
     fn chrome_history_keys_only() {
         let mut harness = open_analog();
         assert_eq!(harness.state().content_focus.len(), 39);
 
-        engine_goto(&mut harness, FocusRegion::Content, 3, 40);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        harness.key_press(egui::Key::Space);
-        harness.step();
+        activate(&mut harness, 3);
         assert_eq!(
             journey_value(&harness, "gamepad.navi.pointer.enabled"),
             serde_json::json!(false)
@@ -2223,11 +1772,7 @@ mod tests {
         assert!(harness.state().content_focus.len() > close_stop);
         leave_editing(&mut harness);
         // Wide layout builds popup controls after Path/Load and before the footer.
-        engine_goto(&mut harness, FocusRegion::Content, close_stop - 9 + 2, 80);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        harness.key_press(egui::Key::Space);
-        harness.step();
+        activate(&mut harness, close_stop - 9 + 2);
         assert!(!harness.state().show_changes);
     }
 
@@ -2252,7 +1797,7 @@ mod tests {
         assert_eq!(harness.state().content_focus.len(), base);
     }
 
-    /// D7 Save blocked, keys only: an invalid edit disables Save. The
+    /// D7 Save blocked, verbs only: an invalid edit disables Save. The
     /// disabled stop refuses native focus, and Space starts no worker
     /// and writes nothing.
     #[test]
@@ -2262,10 +1807,7 @@ mod tests {
         open_controller_tab(&mut harness, ControllerTab::Analog);
         let text_before = std::fs::read_to_string(&config).expect("journey config");
 
-        engine_goto(&mut harness, FocusRegion::Content, 6, 40);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        assert_native_stop(&harness, 6);
+        edit_stop(&mut harness, 6);
         retype_numeric_stop(&mut harness, 6, "abc");
         assert!(harness.state().dirty());
         assert!(!harness.state().field_errors.is_empty());
@@ -2275,15 +1817,11 @@ mod tests {
 
         leave_editing(&mut harness);
         let save = chrome_stop(&harness, 9, 7);
-        engine_goto(&mut harness, FocusRegion::Content, save, 80);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
+        activate(&mut harness, save);
         assert!(
             harness.ctx.memory(|memory| memory.focused()).is_none(),
-            "a disabled Save refuses native focus"
+            "a disabled Save holds no native focus"
         );
-        harness.key_press(egui::Key::Space);
-        harness.step();
         assert!(!harness.state().save_in_flight);
         for _ in 0..10 {
             harness.step();
@@ -2295,7 +1833,7 @@ mod tests {
         );
     }
 
-    /// D7 save conflict, keys only: an external edit fails the save
+    /// D7 save conflict, verbs only: an external edit fails the save
     /// with the conflict message, keeps the file, and never restarts.
     #[test]
     fn chrome_save_conflict_keys_only() {
@@ -2304,11 +1842,7 @@ mod tests {
         open_controller_tab(&mut harness, ControllerTab::Analog);
         let text_before = std::fs::read_to_string(&config).expect("journey config");
 
-        engine_goto(&mut harness, FocusRegion::Content, 3, 40);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        harness.key_press(egui::Key::Space);
-        harness.step();
+        activate(&mut harness, 3);
         std::fs::write(&config, format!("{text_before}\n# journey external edit\n"))
             .expect("external edit");
 
@@ -2328,7 +1862,7 @@ mod tests {
         assert!(!harness.state().restart_in_flight);
     }
 
-    /// D7 Restart guarded, keys only: an invalid file fails validation
+    /// D7 Restart guarded, verbs only: an invalid file fails validation
     /// before the daemon is touched, and the live status is unchanged.
     #[test]
     fn chrome_restart_invalid_keys_only() {
@@ -2350,7 +1884,7 @@ mod tests {
         assert_eq!(daemon_status_text(), status_before);
     }
 
-    /// D7 narrow action bar, keys only: under 700 px the same 9 chrome
+    /// D7 narrow action bar, verbs only: under 700 px the same 9 chrome
     /// stops trail the page and the Changes toggle still works. Narrow
     /// builds the footer before the popover, so Close trails it.
     #[test]
@@ -2364,16 +1898,11 @@ mod tests {
         press_chrome(&mut harness, 9, 4);
         assert!(harness.state().show_changes);
         leave_editing(&mut harness);
-        engine_goto(&mut harness, FocusRegion::Content, page + 9, 80);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        assert_native_stop(&harness, page + 9);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
+        activate(&mut harness, page + 9);
         assert!(!harness.state().show_changes);
     }
 
-    /// D7 first run, keys only: a missing config opens with the banner
+    /// D7 first run, verbs only: a missing config opens with the banner
     /// and a Null model instead of crashing, and Load recovers fully.
     #[test]
     fn chrome_first_run_keys_only() {
@@ -2388,10 +1917,7 @@ mod tests {
 
         let good = journey_config("chrome_first_run").display().to_string();
         let path = chrome_stop(&harness, 9, 0);
-        engine_goto(&mut harness, FocusRegion::Content, path, 80);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
-        assert_native_stop(&harness, path);
+        edit_stop(&mut harness, path);
         retype_long_stop(&mut harness, path, &good);
         press_chrome(&mut harness, 9, 1);
         assert!(harness.state().model != serde_json::Value::Null);

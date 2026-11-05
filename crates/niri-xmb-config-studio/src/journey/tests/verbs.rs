@@ -2,41 +2,22 @@
 //! frames from the daemon, plus keyboard verbs from the saved config.
 
 use super::*;
-use crate::journey::press_verb;
 use crate::verbs::Verb;
 
-/// Walk to a region item with verbs only: next cycles regions, right walks
-/// the items with wraparound.
-fn verb_goto(harness: &mut Harness<StudioApp>, region: FocusRegion, index: usize, bound: usize) {
-    for _ in 0..10 {
-        if harness
-            .state()
-            .focus
-            .current()
-            .is_some_and(|position| position.0 == region)
-        {
-            break;
-        }
-        press_verb(harness, Verb::Next);
+/// The rail section the ring sits on, if it is on the rail.
+fn rail(harness: &Harness<StudioApp>) -> Option<usize> {
+    match harness.state().focus.current()?.kind {
+        crate::focus::NodeKind::Section(index) => Some(index),
+        _ => None,
     }
-    for _ in 0..bound {
-        if harness.state().focus.current() == Some(FocusPosition(region, index)) {
-            return;
-        }
-        press_verb(harness, Verb::Right);
-    }
-    assert_eq!(
-        harness.state().focus.current(),
-        Some(FocusPosition(region, index)),
-        "verbs reach {region:?} item {index}"
-    );
 }
 
-/// Pad verbs only: next and previous walk the regions, a direction moves
-/// inside one, confirm then confirm flips a toggle, and close walks back
-/// out: the field, the engine, then the main menu, which close dismisses.
+/// Pad verbs only: the first verb shows the ring on the rail, confirm
+/// enters one level at a time, confirm flips a toggle in place, and close
+/// walks back out one level at a time to the rail, where it opens the
+/// main menu, which close dismisses.
 #[test]
-fn pad_verbs_walk_regions_and_flip_a_toggle() {
+fn pad_verbs_walk_levels_and_flip_a_toggle() {
     let config = journey_config("pad_verbs");
     let mut harness = require_harness([1440.0, 920.0], config);
     open_controller_tab(&mut harness, ControllerTab::Device);
@@ -46,68 +27,53 @@ fn pad_verbs_walk_regions_and_flip_a_toggle() {
     harness.step();
     harness.step();
 
-    press_verb(&mut harness, Verb::Next);
-    assert_eq!(
-        harness.state().focus.current(),
-        Some(FocusPosition(FocusRegion::NavRail, 0))
-    );
     press_verb(&mut harness, Verb::Down);
-    assert_eq!(
-        harness.state().focus.current(),
-        Some(FocusPosition(FocusRegion::NavRail, 1))
-    );
+    assert_eq!(rail(&harness), Some(0), "the first verb shows the ring");
+    press_verb(&mut harness, Verb::Down);
+    assert_eq!(rail(&harness), Some(1));
     press_verb(&mut harness, Verb::Up);
-    press_verb(&mut harness, Verb::Next);
-    press_verb(&mut harness, Verb::Next);
-    assert_eq!(
-        harness.state().focus.current(),
-        Some(FocusPosition(FocusRegion::Content, 0)),
-        "the third next reaches the first Device field"
-    );
-    press_verb(&mut harness, Verb::Previous);
-    assert_eq!(
-        harness.state().focus.current().map(|position| position.0),
-        Some(FocusRegion::ControllerTabs)
-    );
-    press_verb(&mut harness, Verb::Next);
-
-    // Content stop 0 is the Enabled checkbox: confirm hands it focus, the
-    // next confirm acts on it like Enter.
-    let before = journey_value(&harness, "gamepad.enabled");
     press_verb(&mut harness, Verb::Confirm);
-    assert!(
-        native_focused(&harness),
-        "confirm hands focus to the toggle"
+    assert_eq!(
+        harness.state().breadcrumb(),
+        "Controller \u{203a} Device Settings"
     );
-    assert_native_stop(&harness, 0);
-    assert!(harness.state().osk.is_none());
+    // Confirm enters the remembered child one level per press, down to a
+    // field; then the ring walks to the Enabled checkbox.
+    for _ in 0..3 {
+        if harness.state().focused_stop().is_some() {
+            break;
+        }
+        press_verb(&mut harness, Verb::Confirm);
+    }
+    assert!(focused_stop(&harness).is_some(), "confirm reaches a field");
+    goto_stop(&mut harness, 0);
+
+    // Stop 0 is the Enabled checkbox: one confirm flips it in place.
+    let before = journey_value(&harness, "gamepad.enabled");
     press_verb(&mut harness, Verb::Confirm);
     assert_ne!(
         journey_value(&harness, "gamepad.enabled"),
         before,
         "confirm flips the toggle"
     );
+    assert!(!native_focused(&harness));
+    assert!(harness.state().osk.is_none());
+    assert_eq!(focused_stop(&harness), Some(0));
 
+    // Close goes out one level per press, back to the rail.
+    for _ in 0..4 {
+        if rail(&harness).is_some() {
+            break;
+        }
+        press_verb(&mut harness, Verb::Close);
+        assert!(!harness.state().show_menu, "close leaves one level");
+    }
+    assert_eq!(rail(&harness), Some(0));
     press_verb(&mut harness, Verb::Close);
-    assert!(!native_focused(&harness), "close leaves the field");
-    assert_eq!(
-        harness.state().focus.current(),
-        Some(FocusPosition(FocusRegion::Content, 0)),
-        "the engine resumes where editing started"
-    );
-    press_verb(&mut harness, Verb::Close);
-    assert!(
-        !harness.state().focus.is_active(),
-        "close leaves keyboard mode"
-    );
-    assert!(!harness.state().show_menu);
-    press_verb(&mut harness, Verb::Close);
-    assert!(
-        harness.state().show_menu,
-        "close from the void opens the menu"
-    );
+    assert!(harness.state().show_menu, "close at the rail opens the menu");
     press_verb(&mut harness, Verb::Close);
     assert!(!harness.state().show_menu, "close again dismisses the menu");
+    assert_eq!(rail(&harness), Some(0));
 }
 
 /// Pad confirm opens the right tool: the colour editor on a colour stop
@@ -121,7 +87,7 @@ fn pad_confirm_opens_the_colour_editor_and_the_keyboard() {
         .first()
         .cloned()
         .expect("the theme tab has colour fields");
-    verb_goto(&mut harness, FocusRegion::Content, stop, 80);
+    goto_stop(&mut harness, stop);
     press_verb(&mut harness, Verb::Confirm);
     assert!(
         harness.state().colour_edit.is_some(),
@@ -132,7 +98,7 @@ fn pad_confirm_opens_the_colour_editor_and_the_keyboard() {
     assert!(harness.state().colour_edit.is_none());
 
     let mut harness = open_keyboard();
-    verb_goto(&mut harness, FocusRegion::Content, 0, 20);
+    goto_stop(&mut harness, 0);
     press_verb(&mut harness, Verb::Confirm);
     assert!(
         harness.state().osk.is_some(),
@@ -166,7 +132,7 @@ fn pad_verbs_need_a_focused_window() {
             .focused = Some(focused);
     };
     set_focus(&mut harness, false);
-    press_verb(&mut harness, Verb::Next);
+    press_verb(&mut harness, Verb::Down);
     assert!(!harness.state().focus.is_active());
     set_focus(&mut harness, true);
     harness.step();
@@ -174,7 +140,7 @@ fn pad_verbs_need_a_focused_window() {
         !harness.state().focus.is_active(),
         "the dropped verb never replays"
     );
-    press_verb(&mut harness, Verb::Next);
+    press_verb(&mut harness, Verb::Down);
     assert!(harness.state().focus.is_active());
 }
 
@@ -199,75 +165,33 @@ fn saved_keys_drive_verbs_and_typing_keeps_letters() {
     harness.step();
     harness.step();
 
-    harness.key_press(egui::Key::Tab);
-    harness.step();
-    harness.key_press(egui::Key::ArrowDown);
-    harness.step();
-    harness.key_press(egui::Key::ArrowDown);
-    harness.step();
-    assert_eq!(
-        harness.state().focus.current(),
-        Some(FocusPosition(FocusRegion::NavRail, 2))
-    );
-    harness.key_press(egui::Key::W);
-    harness.step();
-    assert_eq!(
-        harness.state().focus.current(),
-        Some(FocusPosition(FocusRegion::NavRail, 1)),
-        "the saved w key moves up"
-    );
+    // The Keyboard section is the last rail entry.
+    key(&mut harness, egui::Key::ArrowDown);
+    assert_eq!(rail(&harness), Some(3));
+    key(&mut harness, egui::Key::W);
+    assert_eq!(rail(&harness), Some(2), "the saved w key moves up");
     harness.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::W);
     harness.step();
-    assert_eq!(
-        harness.state().focus.current(),
-        Some(FocusPosition(FocusRegion::NavRail, 0)),
-        "letters ignore Shift like the daemon"
-    );
-    harness.key_press(egui::Key::ArrowDown);
-    harness.step();
-    harness.key_press(egui::Key::ArrowUp);
-    harness.step();
-    assert_eq!(
-        harness.state().focus.current(),
-        Some(FocusPosition(FocusRegion::NavRail, 0)),
-        "the arrow stays listed"
-    );
+    assert_eq!(rail(&harness), Some(1), "letters ignore Shift like the daemon");
+    key(&mut harness, egui::Key::ArrowDown);
+    key(&mut harness, egui::Key::ArrowUp);
+    assert_eq!(rail(&harness), Some(1), "the arrow stays listed");
     assert_eq!(harness.state().hint_state().1[0].0, "W/Down/Left/Right");
 
     // An unsaved edit that drops w does not change navigation.
     harness.state_mut().model["gamepad"]["popup"]["up"]["keys"] = serde_json::json!(["Up"]);
     harness.step();
-    harness.key_press(egui::Key::ArrowDown);
-    harness.step();
-    harness.key_press(egui::Key::W);
-    harness.step();
-    assert_eq!(
-        harness.state().focus.current(),
-        Some(FocusPosition(FocusRegion::NavRail, 0)),
-        "navigation follows the saved config"
-    );
+    key(&mut harness, egui::Key::ArrowDown);
+    key(&mut harness, egui::Key::W);
+    assert_eq!(rail(&harness), Some(1), "navigation follows the saved config");
 
     // While the filter box owns the keys, w types and never moves focus.
-    for _ in 0..4 {
-        if harness.state().focus.current() == Some(FocusPosition(FocusRegion::Content, 0)) {
-            break;
-        }
-        harness.key_press(egui::Key::Tab);
-        harness.step();
-    }
-    assert_eq!(
-        harness.state().focus.current(),
-        Some(FocusPosition(FocusRegion::Content, 0))
-    );
-    harness.key_press(egui::Key::Enter);
-    harness.step();
+    goto_stop(&mut harness, 0);
+    key(&mut harness, egui::Key::Enter);
     assert!(native_focused(&harness));
     harness.key_press(egui::Key::W);
     type_text(&mut harness, "w");
     assert_eq!(harness.state().keymap_search, "w");
     assert!(native_focused(&harness), "typing w keeps the field");
-    assert_eq!(
-        harness.state().focus.current(),
-        Some(FocusPosition(FocusRegion::Content, 0))
-    );
+    assert_eq!(focused_stop(&harness), Some(0));
 }

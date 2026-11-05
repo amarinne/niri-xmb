@@ -203,8 +203,9 @@ pub(crate) fn page_id(section: usize, page: usize) -> NodeId {
     Id::new(("studio-nav-page", section, page))
 }
 
-/// Per-frame tree plus the focus path.
-#[derive(Default)]
+/// Per-frame tree plus the focus path. `Clone` lets journeys plan verbs on
+/// a copy of the real engine.
+#[derive(Default, Clone)]
 pub(crate) struct FocusEngine {
     nodes: Vec<NavNode>,
     index: HashMap<NodeId, usize>,
@@ -382,11 +383,14 @@ impl FocusEngine {
             let Some(parent) = parent else {
                 continue;
             };
+            // The row label nearest on the left, on the same line.
             let label = marks
                 .rows
                 .iter()
-                .filter(|(row, _)| row.contains(centre))
-                .min_by(|a, b| a.0.area().total_cmp(&b.0.area()))
+                .filter(|(label, _)| {
+                    label.y_range().intersects(rect.y_range()) && label.max.x <= rect.min.x + 2.0
+                })
+                .max_by(|a, b| a.0.max.x.total_cmp(&b.0.max.x))
                 .map(|(_, label)| label.clone())
                 .unwrap_or_default();
             let kind = marks.kinds.get(id).copied().unwrap_or(FieldKind::Action);
@@ -403,6 +407,7 @@ impl FocusEngine {
     /// Check the path against this frame's tree, then run pending steps.
     pub(crate) fn end(&mut self) {
         self.adopt_item_groups();
+        self.drop_shadowed_items();
         let keep = self.valid_prefix(&self.path);
         if keep < self.path.len() {
             let path = self.path[..keep].to_vec();
@@ -436,6 +441,29 @@ impl FocusEngine {
             if card.is_some() {
                 self.nodes[index].parent = card;
             }
+        }
+    }
+
+    /// An item drawn as a native button too (the dock's Nothing and
+    /// Default) is one stop: the native field stays.
+    fn drop_shadowed_items(&mut self) {
+        let fields: Vec<Rect> = self
+            .nodes
+            .iter()
+            .filter(|node| matches!(node.kind, NodeKind::Field(_)))
+            .map(|node| node.rect)
+            .collect();
+        let before = self.nodes.len();
+        self.nodes.retain(|node| {
+            !(matches!(node.kind, NodeKind::Item(..)) && fields.contains(&node.rect))
+        });
+        if self.nodes.len() != before {
+            self.index = self
+                .nodes
+                .iter()
+                .enumerate()
+                .map(|(index, node)| (node.id, index))
+                .collect();
         }
     }
 
@@ -746,7 +774,7 @@ impl FocusEngine {
                 self.set(vec![rail]);
                 true
             }
-            (Level::Group, Dir::Up | Dir::Down) if !chrome => {
+            (_, Dir::Up | Dir::Down) if !chrome => {
                 let bar = if dir == Dir::Up {
                     Chrome::Toolbar
                 } else {
@@ -762,7 +790,7 @@ impl FocusEngine {
                 }
                 false
             }
-            (Level::Group, _) if chrome => {
+            (_, _) if chrome => {
                 // Back from a bar to the page group it left.
                 let Some(target) = current.parent.and_then(|parent| self.landing(parent)) else {
                     return false;
@@ -779,18 +807,42 @@ impl FocusEngine {
 }
 
 /// Distance score of `to` from `from` in `dir`, or `None` when `to` is not
-/// in that direction. The gap along the direction counts once and the
-/// offset across it counts three times, so a neighbour in the same row or
-/// column wins over a nearer diagonal one.
+/// in that direction. A neighbour in the same row or column wins over any
+/// diagonal one; the gap along the direction picks among them, and
+/// start-edge alignment breaks near ties, so down from a field lands on
+/// the field under it, not on its neighbour.
 fn score(from: Rect, to: Rect, dir: Dir) -> Option<f32> {
     let (a, b) = (from.center(), to.center());
-    let (along, gap, across) = match dir {
-        Dir::Right => (b.x - a.x, to.min.x - from.max.x, span_gap(from.y_range(), to.y_range())),
-        Dir::Left => (a.x - b.x, from.min.x - to.max.x, span_gap(from.y_range(), to.y_range())),
-        Dir::Down => (b.y - a.y, to.min.y - from.max.y, span_gap(from.x_range(), to.x_range())),
-        Dir::Up => (a.y - b.y, from.min.y - to.max.y, span_gap(from.x_range(), to.x_range())),
+    let (along, gap, across, align) = match dir {
+        Dir::Right => (
+            b.x - a.x,
+            to.min.x - from.max.x,
+            span_gap(from.y_range(), to.y_range()),
+            (to.min.y - from.min.y).abs(),
+        ),
+        Dir::Left => (
+            a.x - b.x,
+            from.min.x - to.max.x,
+            span_gap(from.y_range(), to.y_range()),
+            (to.min.y - from.min.y).abs(),
+        ),
+        Dir::Down => (
+            b.y - a.y,
+            to.min.y - from.max.y,
+            span_gap(from.x_range(), to.x_range()),
+            (to.min.x - from.min.x).abs(),
+        ),
+        Dir::Up => (
+            a.y - b.y,
+            from.min.y - to.max.y,
+            span_gap(from.x_range(), to.x_range()),
+            (to.min.x - from.min.x).abs(),
+        ),
     };
-    (along > 0.5).then(|| gap.max(0.0) + across * 3.0 + along * 0.01)
+    // Siblings in the beam (overlapping across the direction) always win;
+    // outside it the offset across counts three times.
+    let beam = if across > 0.5 { 100_000.0 } else { 0.0 };
+    (along > 0.5).then(|| beam + gap.max(0.0) + across * 3.0 + align * 0.1 + along * 0.01)
 }
 
 fn span_gap(a: egui::Rangef, b: egui::Rangef) -> f32 {
