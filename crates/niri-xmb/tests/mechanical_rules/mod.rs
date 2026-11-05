@@ -33,6 +33,7 @@ fn all() -> &'static [Rule] {
         rules::studio_numeric_widget::RULE,
         rules::studio_pointer_only::RULE,
         rules::studio_glyph::RULE,
+        rules::studio_field_activation::RULE,
         rules::core_ambient_clock::RULE,
     ]
 }

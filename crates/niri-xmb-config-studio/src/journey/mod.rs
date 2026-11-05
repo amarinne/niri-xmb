@@ -1170,6 +1170,7 @@ mod tests {
     mod modsets;
     mod osk;
     mod popup_verbs;
+    mod tree;
     mod verbs;
 
     // ---- Keyboard journeys (slice 3f) ----

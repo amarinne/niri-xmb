@@ -330,6 +330,8 @@ struct StudioApp {
     field_edit: Option<verbs::FieldEdit>,
     /// Where the last verb came from, for the hint bar glyphs.
     last_source: verbs::VerbSource,
+    /// The native text box an open keyboard typed into last frame.
+    osk_native_focus: Option<Id>,
 }
 
 impl StudioApp {
@@ -421,6 +423,7 @@ impl StudioApp {
             click_pending: None,
             field_edit: None,
             last_source: verbs::VerbSource::Keyboard,
+            osk_native_focus: None,
         };
         app.live_thread = Some(spawn_live(
             cc.egui_ctx.clone(),
@@ -1266,6 +1269,7 @@ impl eframe::App for StudioApp {
             ctx.input_mut(|input| input.events.extend(replay.iter().cloned()));
             self.replayed = replay;
         }
+        self.keep_osk_focus(ctx);
         self.focus.begin();
         focus::begin_marks(ctx);
         self.focus.set_content_root(self.content_root_id());

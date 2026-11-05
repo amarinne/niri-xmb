@@ -24,13 +24,14 @@
 //! `SHOT_INPUT_STATE` (down | off | noreader: force one D9 banner state),
 //! `SHOT_LINES` (draw
 //! the link lines),
-//! `SHOT_FOCUS` (keyboard-focus one item: a situation-tab index, `nav:N` for
-//! the sidebar, `tabs:N` for the controller tab strip, `call:N` for the Nth
+//! `SHOT_FOCUS` (walk the ring there by pad verbs: a layer-chip index,
+//! `nav:N` for the rail, `tabs:N` for a page tab, `call:N` for the Nth
 //! button callout in draw order, `dock:N` for the Nth dock item with
 //! `SHOT_DOCK` open, `grid:N` for the Nth grid slot on a set situation, or
-//! `content:N` for the Nth native stop on tabs without Bindings regions,
-//! such as the Device tab),
-//! `SHOT_MENU` (any value: open the F10 main menu),
+//! `content:N` for the Nth native stop),
+//! `SHOT_VERBS` (pad verbs from pointer mode, comma separated, such as
+//! `down,confirm,confirm,confirm`),
+//! `SHOT_MENU` (any value: open the main menu),
 //! `SHOT_OSK` (any value: open the on-screen keyboard on the config path),
 //! `SHOT_COLOUR` (any value: open the colour editor on `style.background`),
 //! `SHOT_TAKEOVER` (pad name to inject as the active fallback, or `error`
@@ -432,44 +433,34 @@ fn render_studio_png() {
     // Drive keyboard mode through the public key path, then settle so the
     // ring paints before the capture.
     if let Ok(focus) = std::env::var("SHOT_FOCUS") {
+        use crate::focus::{ItemGroup, page_id, section_id};
+        use crate::journey::{goto, goto_stop};
         let (region, index) = match focus.split_once(':') {
             Some((region, index)) => (region, index.parse().expect("SHOT_FOCUS")),
             None => ("situations", focus.parse().expect("SHOT_FOCUS")),
         };
-        let tabs: usize = match region {
-            "nav" => 0,
-            "tabs" => 1,
-            "situations" => 2,
-            "call" => 3,
-            "dock" => 4,
-            // The grid replaces the callouts on set situations, so it is
-            // fourth like the callouts are.
-            "grid" => 3,
-            // Native stops come third where a tab strip sits between the
-            // sidebar and the content, second everywhere else.
-            "content" => {
-                if harness.state().section == Section::Controller {
-                    2
-                } else {
-                    1
-                }
-            }
+        // Pad verbs walk the tree to the item, as a user would.
+        let section = harness.state().section.index();
+        match region {
+            "nav" => goto(&mut harness, section_id(index)),
+            "tabs" => goto(&mut harness, page_id(section, index)),
+            "situations" => goto(&mut harness, ItemGroup::Situations.item_id(index)),
+            "call" => goto(&mut harness, ItemGroup::Callouts.item_id(index)),
+            "dock" => goto(&mut harness, ItemGroup::Dock.item_id(index)),
+            "grid" => goto(&mut harness, ItemGroup::Grid.item_id(index)),
+            "content" => goto_stop(&mut harness, index),
             other => panic!("unknown SHOT_FOCUS region={other}"),
-        };
-        harness.key_press(egui::Key::Tab);
-        harness.step();
-        for _ in 0..tabs {
-            harness.key_press(egui::Key::Tab);
-            harness.step();
         }
-        let arrow = match region {
-            "nav" | "call" | "dock" | "grid" => egui::Key::ArrowDown,
-            "content" => egui::Key::ArrowDown,
-            _ => egui::Key::ArrowRight,
-        };
-        for _ in 0..index {
-            harness.key_press(arrow);
-            harness.step();
+        harness.step();
+    }
+    // Pad verbs, comma separated, from pointer mode: for example
+    // `down,confirm,confirm,confirm` shows the breadcrumb and hint bar of a
+    // field.
+    if let Ok(verbs) = std::env::var("SHOT_VERBS") {
+        for name in verbs.split(',').filter(|name| !name.is_empty()) {
+            let verb = crate::verbs::Verb::parse(name.trim())
+                .unwrap_or_else(|| panic!("unknown SHOT_VERBS verb {name}"));
+            crate::journey::press_verb(&mut harness, verb);
         }
         harness.step();
     }
