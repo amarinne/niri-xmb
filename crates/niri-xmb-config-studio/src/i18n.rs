@@ -223,21 +223,16 @@ mod tests {
 
     #[test]
     fn hover_is_opt_in() {
-        let without = Entry {
-            key: "ui.test.without_tip",
-            label: "No Tip",
-            tip: None,
-        };
+        let without = e!("ui.test.without_tip", "No Tip");
         assert_eq!(tip_text(&without), None);
-        let with = Entry {
-            key: "ui.test.with_tip",
-            label: "With Tip",
-            tip: Some(Tip {
-                reason: TipReason::Constraint,
-                text: "Rounded to whole percent",
-            }),
-        };
+        let with = t!(
+            "ui.test.with_tip",
+            "With Tip",
+            Constraint,
+            "Rounded to whole percent"
+        );
         assert_eq!(tip_text(&with), Some("Rounded to whole percent"));
+        assert_eq!(with.tip.map(|tip| tip.reason), Some(TipReason::Constraint));
     }
 
     #[test]
