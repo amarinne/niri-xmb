@@ -376,7 +376,7 @@ mod tests {
             .as_array()
             .unwrap()
             .len()
-            + 2;
+            + 1;
         let before = harness.state().model["gamepad"]["navi"]["modset"]
             .as_array()
             .unwrap()
