@@ -43,6 +43,15 @@ pub struct StyleConfig {
     pub glass_dark_tint: f32,
     /// Use an opaque material without backdrop capture or refraction.
     pub glass_reduce_transparency: bool,
+    /// Blur radius in logical pixels applied to the backdrop.
+    pub glass_blur: f32,
+    /// Backdrop colour boost kept below 1 to avoid a stained material.
+    pub glass_saturation: f32,
+    /// Opt into the refracted rim. Off by default: lens dispersion adds noise
+    /// on sharp content and is the most expensive part of the material.
+    pub glass_lens: bool,
+    /// Rebuild the blurred tile at most this often. 0 rebuilds every revision.
+    pub glass_refresh_hz: f32,
     pub background: StyleColor,
     /// Bottom stop of the popup's vertical background gradient. Set equal to
     /// `background` for a flat panel.
@@ -132,6 +141,10 @@ impl Default for StyleConfig {
             glass_light_tint: 1.0,
             glass_dark_tint: 1.0,
             glass_reduce_transparency: false,
+            glass_blur: 12.0,
+            glass_saturation: 1.2,
+            glass_lens: false,
+            glass_refresh_hz: 12.0,
             background: StyleColor::parse("#f21b2530").expect("built-in colour"),
             background_end: StyleColor::parse("#f20d1117").expect("built-in colour"),
             background_mode: BackgroundMode::Radial,
@@ -212,6 +225,9 @@ impl StyleConfig {
         for result in [
             validate_range("style.glass_light_tint", self.glass_light_tint, 0.0, 1.5),
             validate_range("style.glass_dark_tint", self.glass_dark_tint, 0.0, 1.5),
+            validate_range("style.glass_blur", self.glass_blur, 0.0, 64.0),
+            validate_range("style.glass_saturation", self.glass_saturation, 0.0, 3.0),
+            validate_range("style.glass_refresh_hz", self.glass_refresh_hz, 0.0, 120.0),
             validate_range(
                 "style.shadow_offset",
                 self.shadow_offset,

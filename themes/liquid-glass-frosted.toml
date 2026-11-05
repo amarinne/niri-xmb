@@ -1,0 +1,10 @@
+# Alternative A: white frosted glass with dark ink. Always light, always clean.
+[style]
+glass_enabled = true
+glass_mode = "light"
+glass_light_tint = 1.0
+glass_dark_tint = 1.0
+glass_blur = 20.0
+glass_saturation = 1.1
+glass_lens = false
+glass_refresh_hz = 8.0
