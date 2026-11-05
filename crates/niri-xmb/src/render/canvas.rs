@@ -344,7 +344,7 @@ impl Renderer {
                 (canvas.x + canvas.width - x).max(0.0),
                 size,
             );
-            let mut color = self.ink(config.style.text);
+            let mut color = config.style.text.get();
             color.set_alpha(color.alpha() * alpha);
             self.text.draw(
                 pixmap,
@@ -362,7 +362,7 @@ impl Renderer {
             let title = truncate_label(&label, 18);
             let size = config.style.title_font_size;
             let width = self.text.measure(&title, size);
-            let mut color = self.ink(config.style.text);
+            let mut color = config.style.text.get();
             color.set_alpha(color.alpha() * focus);
             self.text.draw(
                 pixmap,
@@ -408,9 +408,6 @@ impl Renderer {
     fn draw_hover_row(&mut self, pixmap: &mut Pixmap, row: Rect, config: &Config) {
         let mut fill = config.style.surface_hover.get();
         fill.set_alpha(fill.alpha() * 0.16);
-        if self.glass_ink.is_some() {
-            fill = tiny_skia::Color::from_rgba8(255, 255, 255, 36);
-        }
         let mut line = config.style.surface_hover.get();
         line.set_alpha(line.alpha() * 0.75);
         let (x, y, w, h) = (row.x + 2.0, row.y + 2.0, row.width - 4.0, row.height - 4.0);
@@ -440,9 +437,6 @@ impl Renderer {
     fn draw_hover_window(&mut self, pixmap: &mut Pixmap, rect: Rect, config: &Config) {
         let mut fill = config.style.surface_hover.get();
         fill.set_alpha(fill.alpha() * 0.24);
-        if self.glass_ink.is_some() {
-            fill = tiny_skia::Color::from_rgba8(255, 255, 255, 36);
-        }
         fill_rounded_rect(
             pixmap,
             rect.x - 3.0,

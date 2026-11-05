@@ -761,7 +761,7 @@ mod tests {
     /// Retype a long text stop (the command-bar path): clear past any
     /// path length, re-enter when emptying drops native focus, then type.
     fn retype_long_stop(harness: &mut Harness<StudioApp>, stop: usize, text: &str) {
-        for _ in 0..(text.len() + 120) {
+        for _ in 0..120 {
             harness.key_press(egui::Key::Backspace);
             harness.step();
         }
@@ -1151,7 +1151,6 @@ mod tests {
     mod analog;
     mod devices;
     mod flydigi;
-    mod glass;
     mod keyboard;
     mod layout;
     mod modsets;
@@ -1405,29 +1404,29 @@ mod tests {
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/journey/themes");
         std::fs::remove_dir_all(&journey_dir).ok();
         let mut harness = open_popup(PopupTab::Theme);
-        assert_eq!(harness.state().content_focus.len(), 64);
+        assert_eq!(harness.state().content_focus.len(), 63);
 
         // Fill mode radial -> flat hides the end color; -> linear shows
         // the end color and the angle row.
-        goto_stop(&mut harness, 4);
+        goto_stop(&mut harness, 3);
         step(&mut harness, 1);
         assert_eq!(
             journey_value(&harness, "style.background_mode"),
             serde_json::json!("flat")
         );
         harness.step();
-        assert_eq!(harness.state().content_focus.len(), 62);
+        assert_eq!(harness.state().content_focus.len(), 61);
         step(&mut harness, 1);
         assert_eq!(
             journey_value(&harness, "style.background_mode"),
             serde_json::json!("linear")
         );
         harness.step();
-        assert_eq!(harness.state().content_focus.len(), 65);
+        assert_eq!(harness.state().content_focus.len(), 64);
         leave_editing(&mut harness);
 
         // Background hex retypes; the swatch stop next door stays put.
-        edit_stop(&mut harness, 5);
+        edit_stop(&mut harness, 4);
         for _ in 0.."#f21b2530".len() {
             harness.key_press(egui::Key::Backspace);
             harness.step();
@@ -1440,14 +1439,15 @@ mod tests {
         leave_editing(&mut harness);
 
         // Urgent indicator badge -> none drops the badge radius row.
-        // Linear mode adds its angle row; the glass toggle adds one stop.
-        activate(&mut harness, 51);
+        // Linear mode showed the angle row at 24, so the indicator sits
+        // one stop later than the radial map.
+        activate(&mut harness, 50);
         assert_eq!(
             journey_value(&harness, "style.urgent_indicator"),
             serde_json::json!("none")
         );
         harness.step();
-        assert_eq!(harness.state().content_focus.len(), 64);
+        assert_eq!(harness.state().content_focus.len(), 63);
         leave_editing(&mut harness);
 
         // + New theme writes a valid file beside the journey config and

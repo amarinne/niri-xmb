@@ -102,7 +102,6 @@ pub struct Animator {
     /// teleport its neighbours.
     slots: HashMap<u64, Slot>,
     last_tick: Option<Instant>,
-    frame_delta: f32,
 }
 
 /// One window's animated position inside its workspace row.
@@ -282,12 +281,7 @@ impl Animator {
             .unwrap_or(0.0)
             .min(MAX_DELTA);
         self.last_tick = Some(now);
-        self.frame_delta = dt;
         self.advance(dt, timing)
-    }
-
-    pub fn frame_delta(&self) -> f32 {
-        self.frame_delta
     }
 
     /// Advance every track by `dt` seconds. Split out from [`Animator::tick`]

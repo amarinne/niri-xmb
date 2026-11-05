@@ -1,7 +1,7 @@
 # Merge a theme file's [style] table over the one below, key by key. A theme
 # must contain only [style]. Unknown style keys cause an error. See
 # themes/dank.toml, themes/noctalia.toml, themes/material-3-expressive.toml,
-# themes/liquid-glass.toml, and themes/liquid-glass-live*.toml for examples.
+# and themes/liquid-glass.toml for examples.
 # theme = "~/.config/niri-xmb/themes/dank.toml"
 
 bars_enabled = true # false runs only the popup/peek daemon
@@ -320,13 +320,6 @@ open_scale = 0.55   # opening scale, 0.1-2.0; 1.0 disables scale
 # Style lengths use 0-2048 px. Font sizes use 1-512 px. Icon sizes use
 # 1-1024 px. Alpha values use 0.0-1.0.
 [style]
-# Live glass needs the optional Niri backdrop-capture extension. Without it,
-# the popup uses a solid material. Bars are not affected.
-glass_enabled = false
-glass_mode = "auto" # auto, light, or dark
-glass_light_tint = 1.0 # 0.0..1.5; 0 leaves the blur, rim, and shadow
-glass_dark_tint = 1.0 # 0.0..1.5
-glass_reduce_transparency = false # Disable capture and use an opaque material.
 background = "#f21b2530"       # popup gradient, top stop
 background_end = "#f20d1117"   # popup gradient, bottom stop
 background_mode = "radial"       # flat, linear, or radial

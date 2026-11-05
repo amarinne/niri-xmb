@@ -33,9 +33,6 @@ pub struct RenderedFrame<'a> {
 
 pub struct Renderer {
     text: TextRenderer,
-    backdrops: HashMap<String, crate::glass::Backdrop>,
-    glass: HashMap<String, crate::glass::Glass>,
-    glass_ink: Option<[tiny_skia::Color; 2]>,
     icons: IconCache,
     hit_zones: HashMap<usize, Vec<HitZone>>,
     popup_origins: HashMap<String, (f32, f32)>,
@@ -101,9 +98,6 @@ impl Renderer {
     pub fn new() -> Self {
         Self {
             text: TextRenderer::new(),
-            backdrops: HashMap::new(),
-            glass: HashMap::new(),
-            glass_ink: None,
             icons: IconCache::new(),
             hit_zones: HashMap::new(),
             popup_origins: HashMap::new(),
@@ -121,59 +115,6 @@ impl Renderer {
             surfaces: HashMap::new(),
             blanked: std::collections::HashSet::new(),
         }
-    }
-
-    /// Replace an approved background frame. Revisions invalidate material tiles.
-    pub fn set_backdrop(&mut self, output: String, backdrop: crate::glass::Backdrop) {
-        self.backdrops.insert(output, backdrop);
-    }
-
-    pub fn remembered_ink(&self) -> HashMap<String, bool> {
-        self.glass
-            .iter()
-            .filter_map(|(output, glass)| glass.remembered_ink().map(|ink| (output.clone(), ink)))
-            .collect()
-    }
-    pub fn restore_ink(&mut self, remembered: HashMap<String, bool>) {
-        for (output, ink) in remembered {
-            self.glass.entry(output).or_default().restore_ink(ink);
-        }
-    }
-
-    pub fn clear_backdrop(&mut self, output: &str) -> bool {
-        if let Some(glass) = self.glass.get_mut(output) {
-            glass.clear_pixels();
-        }
-        self.backdrops.remove(output).is_some()
-    }
-
-    pub fn clear_backdrops(&mut self) -> bool {
-        let changed = !self.backdrops.is_empty();
-        self.backdrops.clear();
-        for glass in self.glass.values_mut() {
-            glass.clear_pixels();
-        }
-        changed
-    }
-
-    /// Sum of tile-rebuild work across outputs, for the daemon log and bench.
-    pub fn glass_stats(&self) -> crate::glass::Stats {
-        let mut total = crate::glass::Stats::default();
-        for glass in self.glass.values() {
-            let stats = glass.stats();
-            total.builds += stats.builds;
-            total.total += stats.total;
-            total.last = total.last.max(stats.last);
-        }
-        total
-    }
-
-    pub(super) fn ink(&self, color: crate::draw::StyleColor) -> tiny_skia::Color {
-        self.glass_ink.map_or_else(|| color.get(), |ink| ink[0])
-    }
-
-    pub(super) fn secondary_ink(&self, color: crate::draw::StyleColor) -> tiny_skia::Color {
-        self.glass_ink.map_or_else(|| color.get(), |ink| ink[1])
     }
 
     /// Set whether the popup is in an input-owning mode. Returns true when a
@@ -287,11 +228,7 @@ impl Renderer {
                 .flat_map(|output| output.workspaces.iter())
                 .any(|workspace| workspace.windows().any(|w| w.id == window))
         });
-        let mut moving = self.anim.tick(Timing::from_config(&config.animation));
-        for glass in self.glass.values_mut() {
-            moving |= glass.advance(self.anim.frame_delta(), config.animation.enabled);
-        }
-        moving
+        self.anim.tick(Timing::from_config(&config.animation))
     }
 
     pub fn set_popup_cursor_origin(&mut self, output: &str, x: f64, y: f64) {
@@ -326,19 +263,6 @@ impl Renderer {
             .iter()
             .map(|surface| surface.id)
             .collect::<std::collections::HashSet<_>>();
-        self.backdrops.retain(|output, _| {
-            surfaces
-                .iter()
-                .any(|s| s.output == *output && s.kind == SurfaceKind::Popup)
-        });
-        for (output, glass) in &mut self.glass {
-            if !surfaces
-                .iter()
-                .any(|s| s.output == *output && s.kind == SurfaceKind::Popup)
-            {
-                glass.clear_pixels();
-            }
-        }
         self.surfaces.retain(|id, _| live.contains(id));
         self.hit_zones.retain(|id, _| live.contains(id));
         self.blanked.retain(|id| live.contains(id));
@@ -366,28 +290,6 @@ impl Renderer {
         let scale = surface.scale_factor.max(1) as u32;
         self.render_scale = scale as f32;
         let (device_width, device_height) = (width * scale, height * scale);
-        if surface.kind == SurfaceKind::Popup
-            && let Some(backdrop) = self.backdrops.get_mut(&surface.output)
-            && (backdrop.pixels.width() != device_width
-                || backdrop.pixels.height() != device_height)
-        {
-            let mut resized = Pixmap::new(device_width, device_height)?;
-            resized.draw_pixmap(
-                0,
-                0,
-                backdrop.pixels.as_ref().as_ref(),
-                &tiny_skia::PixmapPaint {
-                    quality: tiny_skia::FilterQuality::Bilinear,
-                    ..Default::default()
-                },
-                tiny_skia::Transform::from_scale(
-                    device_width as f32 / backdrop.pixels.width() as f32,
-                    device_height as f32 / backdrop.pixels.height() as f32,
-                ),
-                None,
-            );
-            backdrop.pixels = std::sync::Arc::new(resized);
-        }
         let bar_key = matches!(surface.kind, SurfaceKind::Bar(_)).then(|| BarRenderKey {
             generation: snapshot.generation,
             width,
@@ -443,7 +345,6 @@ impl Renderer {
             clear_damage(&mut pixmap, previous);
         }
         self.render_surface = Some(surface.id);
-        self.glass_ink = None;
         self.drag_source = drag.map(|drag| drag.window_id);
         self.drag_target_workspace = drag.and_then(|drag| drag.target_workspace);
         self.drag_insert = drag.and_then(|drag| drag.insert.clone());
