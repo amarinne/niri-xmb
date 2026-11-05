@@ -39,28 +39,12 @@ pub const ALLOWED_SITES: &[(&str, &str, &str)] = &[
         "reveal_focus",
         "the ring moved by a verb scrolls into view when it is outside the viewport",
     ),
-    (
-        "ui.rs",
-        "paint_page_ring",
-        "the ring moved by a verb or key scrolls into view",
-    ),
     ("ui.rs", "content", "PageUp and PageDown scroll the page"),
 ];
 
 /// Existing scroll writes outside the allowed sites, each tracked by an
 /// issue label. Remove an entry when its function stops scrolling.
-pub const KNOWN_VIOLATIONS: &[Known] = &[
-    Known {
-        file: "bindings.rs",
-        function: "buttons_dock",
-        issue: "UXF-2 opening the dock scrolls the page to it",
-    },
-    Known {
-        file: "sections/keyboard.rs",
-        function: "keymap_list",
-        issue: "UXF-2 Keyboard results scroll to the focused row",
-    },
-];
+pub const KNOWN_VIOLATIONS: &[Known] = &[];
 
 pub fn check(path: &Path, source: &str) -> Vec<Finding> {
     let Some(local) = super::studio_local(path) else {
@@ -120,8 +104,8 @@ mod tests {
 
     #[test]
     fn allowed_site_and_test_code_pass() {
-        let ring = "impl App { fn paint_page_ring(&self, ui: &mut Ui, r: Rect) { ui.scroll_to_rect(r, None); } }";
-        let path = Path::new("crates/niri-xmb-config-studio/src/ui.rs");
+        let ring = "pub(crate) fn reveal_focus(ui: &Ui, r: Rect, moved_by_verb: bool) { ui.scroll_to_rect(r, None); }";
+        let path = Path::new("crates/niri-xmb-config-studio/src/focus.rs");
         assert!(check(path, ring).is_empty());
         let test = r#"
             fn row(ui: &mut Ui, rect: Rect) {

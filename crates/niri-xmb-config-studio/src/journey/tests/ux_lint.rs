@@ -7,7 +7,8 @@
 //!   the page viewport or past its parent card.
 //! - UX-R-002 `ux_pointer_click_never_scrolls`: a pointer click on any page
 //!   stop leaves the page scroll offset unchanged.
-//! - UX-R-001 `ux_warning_keeps_layout`: an invalid value changes no rect.
+//! - UX-R-001 `ux_warning_keeps_layout`: an invalid field value changes no
+//!   rect. `layout.rs` covers daemon warnings and page banners.
 //! - UX-R-004 lives in `tree.rs`: every registered field has a
 //!   non-pointer activation.
 //!
@@ -90,24 +91,10 @@ const KNOWN_VIOLATIONS: &[Known] = &[
     },
     Known {
         check: "click-scroll",
-        width: None,
-        page: "Controller/Bindings",
-        node: "*",
-        issue: "UXF-2: a click on the drawing or a callout scrolls to the dock",
-    },
-    Known {
-        check: "click-scroll",
         width: Some(1440.0),
         page: "Popup/Theme",
         node: "Urgent indicator",
-        issue: "UXF-2: a click moves the ring, which scrolls",
-    },
-    Known {
-        check: "click-scroll",
-        width: Some(1100.0),
-        page: "Controller/Analog",
-        node: "*",
-        issue: "UXF-2: a click on a field moves the ring, which scrolls",
+        issue: "UX-R-002 review: a new urgent mode hides knobs, the page gets shorter, and egui clamps the offset (no scroll call)",
     },
 ];
 
@@ -539,7 +526,6 @@ fn pointer_clicks_never_scroll(size: [f32; 2]) {
 /// appear inline and morph ui" (owner, 2026-11-05). An invalid value on a
 /// field changes no rect on the page or the chrome.
 #[test]
-#[ignore = "UXF-3: enable when widgets::warn_hover replaces the inline field errors (W1)"]
 fn ux_warning_keeps_layout() {
     let mut report = Report::new("warning-layout", &SIZES);
     for size in SIZES {

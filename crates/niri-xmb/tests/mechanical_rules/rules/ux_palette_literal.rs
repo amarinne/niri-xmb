@@ -21,7 +21,7 @@ const PALETTE: &str = "style.rs";
 
 /// `(file under the studio src/, literal colours allowed)`. Lower a budget
 /// when literals move into `style.rs`; never raise one.
-/// Baseline taken on main 570b45e (2026-11-05).
+/// Baseline taken on main cb8c735 (2026-11-05).
 pub const BUDGETS: &[(&str, usize)] = &[
     ("bindings/dock/mouse.rs", 9),
     ("bindings/dock.rs", 12),
@@ -33,10 +33,10 @@ pub const BUDGETS: &[(&str, usize)] = &[
     ("controller/pods.rs", 2),
     ("controller.rs", 2),
     ("curves.rs", 13),
-    ("flydigi/status.rs", 5),
+    ("flydigi/status.rs", 2),
     ("preview.rs", 1),
     ("sections/keyboard.rs", 9),
-    ("ui.rs", 7),
+    ("ui.rs", 1),
     ("widgets/callouts.rs", 17),
     ("widgets.rs", 11),
 ];

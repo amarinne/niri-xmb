@@ -544,6 +544,8 @@ The binding dock keyboard and Keyboard page drawing share key geometry.
 Ordinary keys must remain square. The dock keyboard must fit its container.
 Extra page width must not stretch the keys.
 
+[UX_RULES.md](UX_RULES.md) lists each owner UX rule and the check that enforces it.
+
 ### Analog, Keyboard, and device groups
 
 Each Analog pull curve has a group with Point, Pull, Output, Delete point,

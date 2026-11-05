@@ -69,7 +69,8 @@ entry appears as **niri-xmb Config**.
   Every entry can be renamed or deleted. Activator inputs accept comma-separated
   buttons and `ABS_Z` / `ABS_RZ`. Each entry allows one to four distinct inputs;
   the list allows eight entries. Names and activator sets must be unique.
-  Errors appear beside the input in daemon wording and block Save.
+  An invalid input gets a red border and a hover card in daemon wording, and
+  blocks Save.
   Base keeps the controller drawing and dock. Above 820 px the
   controller drawing sits between mirrored callout columns: trigger, bumper,
   D-pad cross group, L stick, and L3 on the left; trigger, bumper, face cross
@@ -281,6 +282,8 @@ The dock keyboard uses the Keyboard drawing's square key geometry and fits its c
   directly so one bad field never hides another.
 - Warning text never occupies a layout row. Page status markers reserve fixed
   space beside the breadcrumb, so warning state does not move controls.
+  `UX_RULES.md` UX-R-001 states the rule, and `ux-inline-warning` and
+  `ux_warning_keeps_layout` check it.
 - Widget ranges match the daemon ranges (bar size depends on edge,
   `scroll_repeat_ms` ≤ 5000, `animation.open_scale` 0.1–2.0, …).
 - Sliders span a typical range centred on the daemon default, so a tuned
