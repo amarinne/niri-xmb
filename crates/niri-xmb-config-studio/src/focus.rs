@@ -227,9 +227,34 @@ pub(crate) struct FocusEngine {
     /// The path that left to the rail with left; right goes back to it.
     rail_return: Option<Vec<NodeId>>,
     pending: Vec<(Pending, u8)>,
+    /// Only a verb may request a reveal; pointer sync and layout changes cannot.
+    scroll_origin: Option<Vec<NodeId>>,
+}
+
+/// Reveal a focus target only after a verb move and only outside the viewport.
+/// Tall groups reveal their heading rather than jumping to the group's bottom.
+pub(crate) fn reveal_focus(ui: &egui::Ui, rect: Rect, moved_by_verb: bool) {
+    let target = Rect::from_min_size(rect.min, egui::vec2(rect.width(), rect.height().min(80.0)));
+    if moved_by_verb && !ui.clip_rect().contains_rect(target) {
+        ui.scroll_to_rect_animation(target, None, egui::style::ScrollAnimation::none());
+    }
 }
 
 impl FocusEngine {
+    pub(crate) fn request_scroll(&mut self) {
+        self.scroll_origin = Some(self.path.clone());
+    }
+
+    pub(crate) fn scroll_pending(&self) -> bool {
+        self.scroll_origin
+            .as_ref()
+            .is_some_and(|origin| *origin != self.path)
+    }
+
+    pub(crate) fn cancel_scroll(&mut self) {
+        self.scroll_origin = None;
+    }
+
     /// Snapshot the path and drop last frame's nodes.
     pub(crate) fn begin(&mut self) {
         self.previous = self.path.clone();

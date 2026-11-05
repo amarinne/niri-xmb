@@ -169,13 +169,15 @@ impl StudioApp {
         let unreadable =
             crate::verbs::unreadable_keys(get_path(&self.model, path).unwrap_or(&Value::Null));
         if !unreadable.is_empty() {
-            ui.label(
-                RichText::new(format!(
+            crate::widgets::warn_hover(
+                ui,
+                self.content_focus
+                    .last()
+                    .map_or(ui.min_rect(), |(_, rect)| *rect),
+                format!(
                     "The studio cannot read {}; the popup still uses it.",
                     unreadable.join(", ")
-                ))
-                .size(11.0)
-                .color(WARN),
+                ),
             );
         }
     }

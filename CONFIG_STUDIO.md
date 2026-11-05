@@ -55,7 +55,7 @@ entry appears as **niri-xmb Config**.
   never mixes the stick with stale D-pad binds. Choosing D-pad writes the four
   move binds (scroll: up/down only); choosing a stick removes them. Overwriting
   an unrelated action or removing bindings from a modset asks for Replace/Remove
-  confirmation and the whole switch stays one undo step. Conflict banners
+  confirmation and the whole switch stays one undo step. Field borders and hover cards
   explain legacy `auto` mixes, remaining modset bindings, shared sticks, and
   partial D-pad maps without ever mutating the file on load. Disabling a card
   collapses it to its header (icon, title, enable switch); enabling it expands
@@ -182,9 +182,9 @@ entry appears as **niri-xmb Config**.
   Each row has a Default button. All fields and Default buttons are fields of
   the navigation tree. Pad confirm opens the on-screen keyboard for either
   input list. A key that
-  the studio cannot read, such as a keypad key, shows a warning under the
-  field. The warning does not block Save. Daemon errors appear once
-  beside the field, name the invalid entry, and block Save. Defaults, Changes,
+  the studio cannot read, such as a keypad key, marks the field with a hover
+  warning. The warning does not block Save. Daemon errors mark their fields,
+  name the invalid entry in hover cards, and block Save. Defaults, Changes,
   undo, Reset all, and per-field revert include both lists.
 - **Popup preview:** on the Popup page, a Live preview card holds the daemon's
   own renderer with the edited config and the live status/snapshot, so icons,
@@ -267,13 +267,20 @@ previous, and close. The keyboard and the pad send the same verbs.
   because it does not know its own Niri window id. While the daemon is
   stopped, the D9 fallback pad sends the same verbs.
 
-## Inline validation
+Pointer clicks, hover, toggles, and opening editors keep the page viewport in place.
+Verb focus moves reveal only targets outside the viewport. Explicit wheel,
+PageUp, PageDown, and Diagnostics scroll commands still scroll.
+The dock keyboard uses the Keyboard drawing's square key geometry and fits its container.
 
-- Every field is validated as it is edited, under the input itself.
+## Field validation
+
+- Every field is validated as it is edited. A border and hover card show its error.
   The checks call the daemon's `Config::validate_all`, so messages and
   limits match `config-check` exactly; free-text fields (output names,
   colours, lengths, device paths, axis names) are checked
   directly so one bad field never hides another.
+- Warning text never occupies a layout row. Page status markers reserve fixed
+  space beside the breadcrumb, so warning state does not move controls.
 - Widget ranges match the daemon ranges (bar size depends on edge,
   `scroll_repeat_ms` ≤ 5000, `animation.open_scale` 0.1–2.0, …).
 - Sliders span a typical range centred on the daemon default, so a tuned

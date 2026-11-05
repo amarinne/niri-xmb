@@ -1602,6 +1602,10 @@
       "description": "Gamepad device, pointer, bindings, and modsets.",
       "label": "Controller"
     },
+    "ui.source_change": {
+      "description": "Choose whether to replace conflicting bindings.",
+      "label": "Source change"
+    },
     "ui.trigger.shape": {
       "description": "Trigger response shaping presets. + Point edits the graph freely; the named presets set ready-made point sets.",
       "label": "Shape"

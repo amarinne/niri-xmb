@@ -141,6 +141,16 @@ impl StudioApp {
 
     /// Up, down, left, right, confirm, next, and previous on the tree.
     pub(crate) fn tree_verb(&mut self, ctx: &egui::Context, verb: Verb, source: VerbSource) {
+        if verb != Verb::Confirm
+            || self.focus.current().is_none_or(|node| {
+                !matches!(
+                    node.kind,
+                    NodeKind::Field(_) | NodeKind::Item(ItemGroup::Dock | ItemGroup::Situations, _)
+                )
+            })
+        {
+            self.focus.request_scroll();
+        }
         if !self.focus.is_active() {
             // The first verb from pointer mode only shows the ring.
             self.focus.ensure(section_id(self.section.index()));

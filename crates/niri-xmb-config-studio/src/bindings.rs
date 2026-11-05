@@ -13,9 +13,7 @@ use crate::widgets::{
     PickerChoice, Unit, callout_row, chip_button, clear_drag_chip, combo_arrow_step, cross_group,
     drag_chip, numeric_slider_tracked, stacked_callout,
 };
-use crate::{
-    ACCENT, BORDER, OK, StudioApp, TEXT, TEXT_DIM, TEXT_MUTED, WARN, card_frame, i18n, tt,
-};
+use crate::{ACCENT, BORDER, OK, StudioApp, TEXT, TEXT_DIM, TEXT_MUTED, card_frame, i18n, tt};
 
 mod activator;
 mod layer_paint;
@@ -288,7 +286,6 @@ pub(crate) struct PageState {
     pub(crate) situation: Situation,
     pub(crate) dock: Option<DockTarget>,
     pub(crate) search: String,
-    scroll_to_dock: bool,
     pub(crate) show_defaults: bool,
     /// Draw the link lines. Loaded from the studio preferences on the first
     /// frame; `lines_loaded` keeps a headless render from being overwritten.
@@ -381,13 +378,6 @@ impl PageState {
         self.dock.as_ref()
     }
 
-    /// Request a minimal page scroll that brings the dock into view. Only a
-    /// click that opens the dock does this; the reserved height itself never
-    /// changes.
-    pub(crate) fn reveal_dock(&mut self) {
-        self.scroll_to_dock = true;
-    }
-
     fn refresh_changes(&mut self, template: Template, revision: u64, model: &Value) {
         if self.changes_revision == revision && self.changes_template == Some(template) {
             return;
@@ -418,11 +408,6 @@ const PAGE_RECTS_KEY: &str = "niri-xmb-studio-buttons-page-rects";
 /// preference is test-only and never affects the running studio.
 #[cfg(test)]
 const DOCK_DESKTOP_SCROLL_KEY: &str = "niri-xmb-studio-dock-desktop-scroll";
-
-/// Rect the dock scroll area brings into view for keyboard mode. The focus
-/// pass sets it when the position moves; the scroll closure consumes it, so a
-/// settled focus never fights a manual scroll.
-const DOCK_FOCUS_SCROLL_KEY: &str = "niri-xmb-studio-dock-focus-scroll";
 
 /// Focusable dock items in draw order: the header's Nothing and Default plus
 /// every pickable action. Container rects such as the keyboard board are not
@@ -1093,7 +1078,8 @@ impl StudioApp {
         let noun = if count == 1 { "change" } else { "changes" };
         let display_label = i18n::label_for_key("ui.buttons.show_defaults", "Display");
         let title = format!("{display_label} · {count} {noun}");
-        let display = chip_button(ui, &title, self.buttons.show_defaults);
+        let display =
+            crate::widgets::chip_button_sized(ui, &title, self.buttons.show_defaults, 132.0);
         self.note_content(&display);
         record_pick_rect(ui.ctx(), "display", display.rect);
         if display.clicked() {
@@ -1429,7 +1415,6 @@ impl StudioApp {
         select_code_for(self, code);
         let situation = self.buttons.situation.clone();
         self.buttons.open_dock_code(code, situation);
-        self.buttons.reveal_dock();
     }
 
     fn handle_map_click(&mut self, ctx: &egui::Context, map: &crate::controller::map::MapBody) {
@@ -1465,7 +1450,6 @@ impl StudioApp {
         }
         let situation = self.buttons.situation.clone();
         self.buttons.open_dock_code(code, situation);
-        self.buttons.reveal_dock();
     }
 
     fn dpad_group(&mut self, ui: &mut Ui) {
@@ -1681,20 +1665,27 @@ impl StudioApp {
                         .iter()
                         .find(|(name, _)| name == "dock:niri.focus-workspace-prev")
                 {
-                    child.scroll_to_rect(*rect, None);
+                    crate::focus::reveal_focus(child, *rect, true);
                 }
-                if let Some(rect) = child.ctx().data_mut(|data| {
-                    data.remove_temp::<Option<Rect>>(egui::Id::new(DOCK_FOCUS_SCROLL_KEY))
-                        .flatten()
-                }) {
-                    child.scroll_to_rect(rect, None);
+                let target = self.focus.current().and_then(|node| {
+                    if let Some((ItemGroup::Dock, index)) = self.focus.current_item() {
+                        dock_focus_items(&page_rects(child.ctx()))
+                            .get(index)
+                            .map(|(_, rect)| *rect)
+                    } else if self.focus.path().contains(&ItemGroup::Dock.id()) {
+                        self.content_focus
+                            .iter()
+                            .find(|(id, _)| *id == node.id)
+                            .map(|(_, rect)| *rect)
+                    } else {
+                        None
+                    }
+                });
+                if let Some(rect) = target {
+                    crate::focus::reveal_focus(child, rect, self.focus.scroll_pending());
                 }
             });
         record_dock_scroll(ui.ctx(), scroll.content_size.y, scroll.inner_rect.height());
-        if self.buttons.scroll_to_dock {
-            ui.scroll_to_rect(rect, None);
-            self.buttons.scroll_to_dock = false;
-        }
     }
 
     fn dock_button(&mut self, ui: &mut Ui, code: &str, situation: &Situation) {
@@ -1911,7 +1902,7 @@ impl StudioApp {
                 add = true;
             }
             if full {
-                add_button.on_disabled_hover_text("Both combos are set");
+                crate::widgets::warn_hover(ui, add_button.rect, "Both combos are set");
             }
             ui.separator();
             ui.label(
@@ -1946,7 +1937,6 @@ impl StudioApp {
                     ComboKind::Open => "open",
                     ComboKind::Toggle => "toggle",
                 });
-                self.buttons.reveal_dock();
             }
         }
         if add {
@@ -1962,7 +1952,6 @@ impl StudioApp {
                     ComboKind::Open => "open",
                     ComboKind::Toggle => "toggle",
                 });
-                self.buttons.reveal_dock();
             }
         }
     }

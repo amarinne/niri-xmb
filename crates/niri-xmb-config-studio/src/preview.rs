@@ -2,7 +2,7 @@
 
 use crate::model::{array_len, map_len};
 use crate::widgets::{SectionId, section_card_keyed};
-use crate::{BORDER, ERROR, StudioApp, TEXT_DIM, TEXT_MUTED, WARN, metric_chip, on_off};
+use crate::{BORDER, StudioApp, TEXT_DIM, TEXT_MUTED, metric_chip, on_off};
 use eframe::egui;
 use egui::TextureHandle;
 use egui::{
@@ -217,10 +217,10 @@ impl StudioApp {
                     .color(TEXT_MUTED),
             );
             if self.preview.urgent {
-                ui.label(
-                    RichText::new("Urgent notice is simulated locally in this preview.")
-                        .size(10.0)
-                        .color(WARN),
+                crate::widgets::warn_hover(
+                    ui,
+                    ui.min_rect(),
+                    "Urgent notice is simulated locally in this preview.",
                 );
             }
             ui.add_space(8.0);
@@ -274,11 +274,8 @@ impl StudioApp {
             self.preview.config_revision = self.model_revision;
         }
         let Some(config) = self.preview.config.clone() else {
-            ui.label(
-                RichText::new("Preview cannot read the current config")
-                    .size(10.0)
-                    .color(ERROR),
-            );
+            let (rect, _) = ui.allocate_exact_size(max, Sense::hover());
+            crate::widgets::warn_hover(ui, rect, "Preview cannot read the current config");
             return;
         };
         let live_selection = PreviewSelection::from_live(&live.status, &snapshot);
@@ -394,11 +391,7 @@ impl StudioApp {
         }
 
         if let Some(error) = &self.preview.render_error {
-            ui.label(
-                RichText::new(format!("Preview update failed: {error}"))
-                    .size(9.0)
-                    .color(WARN),
-            );
+            crate::widgets::warn_hover(ui, stage_rect, format!("Preview update failed: {error}"));
         }
 
         if response.clicked()
