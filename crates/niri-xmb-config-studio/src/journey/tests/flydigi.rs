@@ -116,14 +116,14 @@ fn flydigi_cards_are_groups() {
     let harness = open_by_verbs();
     let root = harness.state().content_root_id();
     for title in [
-        "Slot profile",
-        "Key mapping",
-        "Stick response",
-        "Trigger response",
-        "Motion (gyro)",
+        "Slot Profile",
+        "Key Mapping",
+        "Stick Response",
+        "Trigger Response",
+        "Motion (Gyro)",
         "Vibration",
         "Macros",
-        "Advanced lighting",
+        "Advanced Lighting",
         "Backups",
     ] {
         let id = card(&harness, title);
@@ -149,7 +149,7 @@ fn flydigi_mapping_row_add_edit_delete_by_verbs() {
             key.target == KeyTarget::Identity && key.turbo == 0
         })
         .expect("an unchanged face button");
-    let mapping = card(&harness, "Key mapping");
+    let mapping = card(&harness, "Key Mapping");
     // After the header toggle, the first field is the face column's "+ Add".
     goto_field(&mut harness, mapping, |fields| fields.get(1));
     press_verb(&mut harness, Verb::Confirm);
@@ -283,7 +283,7 @@ fn flydigi_led_edit_cancels_by_verbs() {
             .focus
             .node(editor)
             .map(|node| node.label.clone()),
-        Some("Group 2, unit 4".to_string()),
+        Some("Group 02, Unit 04".to_string()),
         "confirm on a swatch selects its unit"
     );
     let led = |harness: &Harness<StudioApp>| harness.state().flydigi.led().cloned();
