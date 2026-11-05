@@ -808,7 +808,14 @@ impl DaemonState {
         };
 
         let optical = config.style.glass_enabled && !config.style.glass_reduce_transparency;
-        let frames = surfaces.refresh_backdrops(optical);
+        let frames = surfaces.refresh_backdrops(
+            optical,
+            if config.style.glass_refresh_hz > 0.0 {
+                std::time::Duration::from_secs_f32(1.0 / config.style.glass_refresh_hz.min(120.0))
+            } else {
+                std::time::Duration::ZERO
+            },
+        );
         for output in surfaces.invalidated_backdrops() {
             self.dirty |= renderer.clear_backdrop(&output);
         }
