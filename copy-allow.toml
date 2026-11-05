@@ -12,26 +12,6 @@ key = "gamepad.navi.pointer.trigger_threshold"
 reason = "One character over; names the threshold setting exactly. Rewrite decides (COPY-2b)."
 
 [[allow]]
-key = "ui.modset.delete_confirm"
-reason = "Dialog question; dialog copy is review-owned by UX-R-049."
-
-[[allow]]
-key = "ui.buttons.game_mode_off"
-reason = "Existing banner sentence; the UX-R-047 rewrite splits it."
-
-[[allow]]
-key = "ui.buttons.game_mode_only"
-reason = "Existing banner sentence; the UX-R-047 rewrite splits it."
-
-[[allow]]
-key = "ui.buttons.select_control"
-reason = "Existing empty-state sentence; the UX-R-047 rewrite shortens it."
-
-[[allow]]
-key = "ui.buttons.falls_back_to"
-reason = "Status line with two placeholders, not a control label."
-
-[[allow]]
 key = "ui.flydigi.hint"
 reason = "Existing FlyDigi note used as a label; the FlyDigi rewrite (COPY-2b) moves or shortens it."
 

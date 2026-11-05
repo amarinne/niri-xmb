@@ -1,6 +1,15 @@
 //! Callout rows and cross groups beside the controller drawing.
 
 use super::*;
+/// What a callout row or cell produced: its response, and the Reset
+/// affordance a changed control offers on hover. The tree also exposes that
+/// Reset as its own field so pad focus can reach it.
+pub(crate) struct CalloutOutcome {
+    pub response: egui::Response,
+    pub reset: bool,
+    pub reset_rect: Option<Rect>,
+}
+
 /// One callout beside the controller drawing: a compact face chip sits on
 /// the edge nearest the controller, then a visible gap, then a shorter
 /// function box on the far edge. The two boxes read as one control without
@@ -50,7 +59,50 @@ pub(crate) fn pod_geometry(ctx: &egui::Context, key: &str) -> Option<PodGeometry
     ctx.data(|data| data.get_temp::<PodGeometry>(pod_key(key)))
 }
 
-pub(crate) fn callout_row(ui: &mut Ui, callout: &Callout<'_>) -> egui::Response {
+/// Width and height of the Reset affordance on a changed control.
+pub(crate) const RESET_W: f32 = 32.0;
+pub(crate) const RESET_H: f32 = 12.0;
+
+/// Paint the Reset pill. The pill only exists while its control is hovered,
+/// so a changed control explains the dot with an action instead of a legend
+/// note.
+pub(crate) fn paint_reset_pill(ui: &Ui, rect: Rect, hot: bool) {
+    let painter = ui.painter_at(rect);
+    let fill = if hot {
+        ACCENT
+    } else {
+        Color32::from_rgba_unmultiplied(ACCENT.r(), ACCENT.g(), ACCENT.b(), 34)
+    };
+    let text = if hot { crate::BG } else { ACCENT };
+    painter.rect(
+        rect,
+        rect.height() * 0.5,
+        fill,
+        Stroke::new(1.0_f32, ACCENT),
+        StrokeKind::Inside,
+    );
+    painter.text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        "Reset",
+        FontId::proportional(7.5),
+        text,
+    );
+}
+
+fn reset_rect(row: Rect, anchor: Rect, mirrored: bool) -> Rect {
+    let x = if mirrored {
+        row.right() - RESET_W - 2.0
+    } else {
+        row.left() + 2.0
+    };
+    Rect::from_min_size(
+        Pos2::new(x, anchor.bottom() - RESET_H - 1.0),
+        Vec2::new(RESET_W, RESET_H),
+    )
+}
+
+pub(crate) fn callout_row(ui: &mut Ui, callout: &Callout<'_>) -> CalloutOutcome {
     const HEIGHT: f32 = 24.0;
     const CHIP_GAP: f32 = 6.0;
     const CHIP_PAD: f32 = 7.0;
@@ -68,6 +120,7 @@ pub(crate) fn callout_row(ui: &mut Ui, callout: &Callout<'_>) -> egui::Response 
             .is_some_and(|pos| rect.contains(pos));
     let selected = callout.selected;
     let hovered = response.hovered();
+    let show_reset = callout.changed && response.contains_pointer();
     let fill = if selected || drop_hover {
         Color32::from_rgba_unmultiplied(116, 162, 255, 34)
     } else if hovered {
@@ -145,7 +198,10 @@ pub(crate) fn callout_row(ui: &mut Ui, callout: &Callout<'_>) -> egui::Response 
     } else {
         face_rect.left() - CHIP_GAP - rect.left()
     };
-    let action_cap = ACTION_MAX_WIDTH.min(far_edge.max(18.0));
+    let mut action_cap = ACTION_MAX_WIDTH.min(far_edge.max(18.0));
+    if show_reset {
+        action_cap = (action_cap - RESET_W - 4.0).max(18.0);
+    }
     let badge_extra = if callout.badge.is_some() {
         badge_width + 6.0
     } else {
@@ -287,15 +343,17 @@ pub(crate) fn callout_row(ui: &mut Ui, callout: &Callout<'_>) -> egui::Response 
         callout.code
     };
     let tag_rect = callout.modifier.and_then(|tag| {
-        let rect = mod_tag_rect(&painter, rect, action_rect, callout.mirrored, tag)?;
+        let rect = mod_tag_rect(
+            &painter,
+            rect,
+            action_rect,
+            callout.mirrored,
+            show_reset,
+            tag,
+        )?;
         // The tag is a button of its own, apart from the function box: a
         // click shows the first page this button opens.
-        let tag_response = ui
-            .interact(rect, ui.id().with(("mod-tag", tag_key)), Sense::click())
-            .on_hover_text(format!(
-                "Pages this button opens: {}. Click to show the first.",
-                tag.text
-            ));
+        let tag_response = ui.interact(rect, ui.id().with(("mod-tag", tag_key)), Sense::click());
         if tag_response.clicked() {
             ui.ctx()
                 .data_mut(|data| data.insert_temp(tag_click_id(), tag_key.to_string()));
@@ -325,25 +383,30 @@ pub(crate) fn callout_row(ui: &mut Ui, callout: &Callout<'_>) -> egui::Response 
             ACCENT,
         );
     }
-    hover_with_changed(response, callout.tooltip, callout.changed)
-}
-
-/// Hover text with a line that names the dot on a changed control.
-fn hover_with_changed(response: egui::Response, tooltip: &str, changed: bool) -> egui::Response {
-    match (tooltip.is_empty(), changed) {
-        (true, false) => response,
-        (true, true) => response.on_hover_text(CHANGED_NOTE),
-        (false, false) => response.on_hover_text(tooltip),
-        (false, true) => response.on_hover_text(format!("{tooltip}\n{CHANGED_NOTE}")),
+    let reset_rect = callout
+        .changed
+        .then(|| reset_rect(rect, action_rect, callout.mirrored));
+    let mut reset = false;
+    if let Some(pill) = reset_rect
+        && show_reset
+    {
+        let response = ui.interact(
+            pill,
+            ui.id().with(("callout-reset", callout.code, callout.face)),
+            Sense::click(),
+        );
+        paint_reset_pill(ui, pill, response.hovered());
+        reset = response.clicked();
     }
-}
-
-/// What the blue dot on a control means.
-const CHANGED_NOTE: &str = "Blue dot: differs from the default.";
-
-#[cfg(test)]
-pub(crate) fn changed_note() -> &'static str {
-    CHANGED_NOTE
+    CalloutOutcome {
+        response: if callout.tooltip.is_empty() {
+            response
+        } else {
+            response.on_hover_text(callout.tooltip)
+        },
+        reset,
+        reset_rect,
+    }
 }
 
 /// Gap between the function box and the modifier tag. The two are separate
@@ -369,12 +432,14 @@ fn mod_tag_rect(
     row: Rect,
     action: Rect,
     mirrored: bool,
+    show_reset: bool,
     tag: ModTag<'_>,
 ) -> Option<Rect> {
+    let reset_room = if show_reset { RESET_W + 4.0 } else { 0.0 };
     let room = if mirrored {
-        row.right() - action.right() - TAG_GAP
+        row.right() - action.right() - TAG_GAP - reset_room
     } else {
-        action.left() - TAG_GAP - row.left()
+        action.left() - TAG_GAP - row.left() - reset_room
     };
     let text_room = room - TAG_PAD * 2.0 - TAG_GLYPH - 4.0;
     if text_room < 8.0 {
@@ -470,12 +535,13 @@ fn elided_galley(
 
 /// A compact two-line cell for the strip under the drawing: the button label
 /// on top and its function underneath, instead of a face chip beside a box.
-pub(crate) fn stacked_callout(ui: &mut Ui, callout: &Callout<'_>) -> egui::Response {
+pub(crate) fn stacked_callout(ui: &mut Ui, callout: &Callout<'_>) -> CalloutOutcome {
     const HEIGHT: f32 = 30.0;
     let (rect, response) = ui.allocate_exact_size(
         Vec2::new(ui.available_width(), HEIGHT),
         Sense::click_and_drag(),
     );
+    let show_reset = callout.changed && response.contains_pointer();
     if !callout.code.is_empty() {
         response.dnd_set_drag_payload(DragButton(callout.code.to_string()));
     }
@@ -515,12 +581,17 @@ pub(crate) fn stacked_callout(ui: &mut Ui, callout: &Callout<'_>) -> egui::Respo
         FontId::proportional(10.5),
         face_color,
     );
+    let main_width = if show_reset {
+        (rect.width() - RESET_W - 14.0).max(12.0)
+    } else {
+        (rect.width() - 10.0).max(12.0)
+    };
     let main = elided_galley(
         &painter,
         callout.main,
         FontId::proportional(11.5),
         main_color,
-        (rect.width() - 10.0).max(12.0),
+        main_width,
     );
     painter.galley(
         Pos2::new(
@@ -533,7 +604,33 @@ pub(crate) fn stacked_callout(ui: &mut Ui, callout: &Callout<'_>) -> egui::Respo
     if callout.changed {
         painter.circle_filled(Pos2::new(rect.right() - 6.0, rect.top() + 6.0), 2.5, ACCENT);
     }
-    hover_with_changed(response, callout.tooltip, callout.changed)
+    let reset_rect = callout.changed.then(|| {
+        Rect::from_min_size(
+            Pos2::new(rect.right() - RESET_W - 3.0, rect.bottom() - RESET_H - 2.0),
+            Vec2::new(RESET_W, RESET_H),
+        )
+    });
+    let mut reset = false;
+    if let Some(pill) = reset_rect
+        && show_reset
+    {
+        let response = ui.interact(
+            pill,
+            ui.id().with(("stacked-reset", callout.code, callout.face)),
+            Sense::click(),
+        );
+        paint_reset_pill(ui, pill, response.hovered());
+        reset = response.clicked();
+    }
+    CalloutOutcome {
+        response: if callout.tooltip.is_empty() {
+            response
+        } else {
+            response.on_hover_text(callout.tooltip)
+        },
+        reset,
+        reset_rect,
+    }
 }
 
 /// Painted mark on one arm of a cross callout. The studio font lacks the
@@ -657,7 +754,9 @@ pub(crate) struct CrossGroup<'a> {
 pub(crate) struct CrossOutcome {
     pub response: egui::Response,
     pub cell_rects: [Rect; 4],
+    pub reset_rects: [Option<Rect>; 4],
     pub clicked: Option<usize>,
+    pub reset: Option<usize>,
     pub dropped: Option<(usize, String)>,
 }
 
@@ -734,6 +833,8 @@ pub(crate) fn cross_group(ui: &mut Ui, group: &CrossGroup<'_>) -> CrossOutcome {
         ),
     ];
     let mut clicked = None;
+    let mut reset = None;
+    let mut reset_rects = [None; 4];
     let mut dropped = None;
     for (index, (cell, cell_rect)) in group.cells.iter().zip(cell_rects.iter()).enumerate() {
         let response = ui.interact(
@@ -753,6 +854,7 @@ pub(crate) fn cross_group(ui: &mut Ui, group: &CrossGroup<'_>) -> CrossOutcome {
                 .pointer_interact_pos()
                 .is_some_and(|pos| cell_rect.contains(pos));
         let selected = cell.selected;
+        let show_reset = cell.changed && response.contains_pointer();
         // Two separate buttons, as in the callout rows: the mark of the
         // physical button on the controller side, a gap, then the function
         // assigned to it. One hit rect covers both.
@@ -825,12 +927,17 @@ pub(crate) fn cross_group(ui: &mut Ui, group: &CrossGroup<'_>) -> CrossOutcome {
         };
         cell.mark
             .paint(&cell_painter, mark_rect.center(), 13.0, text_color);
+        let text_width = if show_reset {
+            (action_rect.width() - RESET_W - 8.0).max(8.0)
+        } else {
+            (action_rect.width() - 12.0).max(8.0)
+        };
         let galley = elided_galley(
             &cell_painter,
             cell.action,
             FontId::proportional(9.5),
             text_color,
-            action_rect.width() - 12.0,
+            text_width,
         );
         cell_painter.galley(
             Pos2::new(
@@ -840,7 +947,26 @@ pub(crate) fn cross_group(ui: &mut Ui, group: &CrossGroup<'_>) -> CrossOutcome {
             galley,
             text_color,
         );
-        let response = hover_with_changed(response, cell.tooltip, cell.changed);
+        if cell.changed {
+            let pill = reset_rect(*cell_rect, action_rect, group.mirrored);
+            reset_rects[index] = Some(pill);
+            if show_reset {
+                let response = ui.interact(
+                    pill,
+                    ui.id().with(("cross-reset", group.title, index)),
+                    Sense::click(),
+                );
+                paint_reset_pill(ui, pill, response.hovered());
+                if response.clicked() {
+                    reset = Some(index);
+                }
+            }
+        }
+        let response = if cell.tooltip.is_empty() {
+            response
+        } else {
+            response.on_hover_text(cell.tooltip)
+        };
         if response.clicked() {
             clicked = Some(index);
         }
@@ -848,7 +974,9 @@ pub(crate) fn cross_group(ui: &mut Ui, group: &CrossGroup<'_>) -> CrossOutcome {
     CrossOutcome {
         response: group_response,
         cell_rects,
+        reset_rects,
         clicked,
+        reset,
         dropped,
     }
 }

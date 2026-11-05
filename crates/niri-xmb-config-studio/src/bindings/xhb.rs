@@ -28,13 +28,6 @@ pub(super) fn default_set_action(model: &Value, index: usize, code: &str) -> Opt
         .cloned()
 }
 
-pub(super) fn activator_label(model: &Value, index: usize) -> String {
-    codes(&model["gamepad"]["navi"]["modset"][index]["activator"])
-        .into_iter()
-        .collect::<Vec<_>>()
-        .join(" + ")
-}
-
 pub(super) fn new_modset_seed(model: &Value) -> Option<Value> {
     if modset_count(model) >= MODSET_MAX_COUNT {
         return None;
@@ -46,7 +39,7 @@ pub(super) fn new_modset_seed(model: &Value) -> Option<Value> {
         .filter_map(|set| set["name"].as_str().map(str::trim))
         .collect();
     let name = (1..)
-        .map(|number| format!("Mod set {number}"))
+        .map(|number| format!("Modset {number}"))
         .find(|name| !names.contains(name.as_str()))?;
     let input = BUTTONS
         .iter()
@@ -86,8 +79,8 @@ pub(super) fn layer_label(template: Template, model: &Value, index: usize) -> St
 
 pub(super) fn input_label(template: Template, input: &str) -> String {
     match input {
-        "ABS_Z" => format!("{} pull", button_face_label(template, "BTN_TL2")),
-        "ABS_RZ" => format!("{} pull", button_face_label(template, "BTN_TR2")),
+        "ABS_Z" => format!("{} Pull", button_face_label(template, "BTN_TL2")),
+        "ABS_RZ" => format!("{} Pull", button_face_label(template, "BTN_TR2")),
         input => {
             let face = combo_face_label(template, input);
             if face == "?" {
@@ -99,35 +92,27 @@ pub(super) fn input_label(template: Template, input: &str) -> String {
     }
 }
 
-pub(super) fn activation_badge(model: &Value, index: usize) -> &str {
+pub(super) fn activation_badge(model: &Value, index: usize) -> String {
     let inputs = codes(&model["gamepad"]["navi"]["modset"][index]["activator"]);
     if inputs.len() > 1
         || inputs
             .iter()
             .any(|input| MODSET_AXES.contains(&input.as_str()))
     {
-        i18n::label_for_key("ui.modset.hold_only", "hold only")
+        i18n::label_for_key("ui.modset.hold_only", "Hold Only").to_string()
     } else {
-        model["gamepad"]["navi"]["xhb"]["activation"]
-            .as_str()
-            .unwrap_or("hold")
+        crate::widgets::segmented_option_label(
+            model["gamepad"]["navi"]["xhb"]["activation"]
+                .as_str()
+                .unwrap_or("hold"),
+        )
     }
 }
 
-pub(super) fn layer_tooltip(model: &Value, index: usize) -> String {
-    let mut text = format!(
-        "Activator: {}\n{}",
-        activator_label(model, index),
-        activation_badge(model, index)
-    );
-    text.push_str(
-        if codes(&model["gamepad"]["navi"]["modset"][index]["activator"]).len() > 1 {
-            "\nInherits Base, not its components. Most specific matching activator wins."
-        } else {
-            "\nUnbound inputs inherit Base. Most specific matching activator wins."
-        },
-    );
-    text
+/// Composed activators inherit Base directly, so only they need the note.
+pub(super) fn layer_tooltip(model: &Value, index: usize) -> Option<String> {
+    (codes(&model["gamepad"]["navi"]["modset"][index]["activator"]).len() > 1)
+        .then(|| "Inherits Base, not its components".to_string())
 }
 
 /// Only the selected layer's activator receives a badge. Other mod buttons
@@ -171,7 +156,7 @@ impl StudioApp {
         self.buttons.tab_rects.clear();
         let mut items: Vec<(Rect, String)> = Vec::new();
         let marks = self.tab_marks(&situations);
-        let group = open_group(ui, "buttons-toolbar", "Layers", false);
+        let group = open_group(ui, "buttons-toolbar", "Modsets", false);
         let width = ui.available_width();
         // Wide pages keep one fixed-height row. Narrow pages wrap the chips
         // and put the toggles on their own row, so the toolbar never widens
@@ -216,7 +201,7 @@ impl StudioApp {
         items: &mut Vec<(Rect, String)>,
     ) {
         ui.label(
-            RichText::new(i18n::label_for_key("ui.modset.layers", "Layers")).color(TEXT_MUTED),
+            RichText::new(i18n::label_for_key("ui.modset.layers", "Modsets")).color(TEXT_MUTED),
         );
         for (index, situation) in situations.iter().enumerate() {
             let label = match situation {
@@ -224,19 +209,6 @@ impl StudioApp {
                 Situation::Set(set) => layer_label(self.template, &self.model, *set),
             };
             let response = chip_button(ui, &label, *situation == self.buttons.situation);
-            let status = match situation {
-                Situation::Desktop => "Base".to_string(),
-                Situation::Set(set) => format!(
-                    "{} · {}",
-                    set_label(&self.model, *set),
-                    activation_badge(&self.model, *set)
-                ),
-            };
-            let response = match situation {
-                Situation::Desktop => response.on_hover_text(status),
-                Situation::Set(set) => response
-                    .on_hover_text(format!("{status}\n{}", layer_tooltip(&self.model, *set))),
-            };
             for (offset, color) in marks[index].iter().enumerate() {
                 let start = response.rect.left_bottom() + Vec2::new(offset as f32 * 10., -1.);
                 ui.painter().line_segment(
@@ -260,13 +232,13 @@ impl StudioApp {
         let can_add = new_modset_seed(&self.model).is_some();
         let response = ui.add_enabled(
             can_add,
-            egui::Button::new(i18n::label_for_key("ui.modset.add", "+ Modset")),
+            egui::Button::new(i18n::label_for_key("ui.modset.add", "Add Modset")),
         );
         record_pick_rect(ui.ctx(), "layer:add", response.rect);
         if can_add {
             items.push((
                 response.rect,
-                i18n::label_for_key("ui.modset.add", "+ Modset").to_string(),
+                i18n::label_for_key("ui.modset.add", "Add Modset").to_string(),
             ));
         }
         if self
@@ -286,12 +258,12 @@ impl StudioApp {
         self.panel_toggle(
             ui,
             ButtonsPanel::PressTogether,
-            i18n::label_for_key("ui.modset.press_together", "Press together"),
+            i18n::label_for_key("ui.modset.press_together", "Press Together"),
         );
         self.panel_toggle(
             ui,
             ButtonsPanel::LayerSettings,
-            i18n::label_for_key("ui.modset.settings", "Layer settings"),
+            i18n::label_for_key("ui.modset.settings", "Modset Settings"),
         );
     }
 
@@ -299,7 +271,7 @@ impl StudioApp {
     /// replaced, and never changes the row height.
     fn display_toggle_label(&self) -> String {
         let count = self.buttons.changes.len();
-        let noun = if count == 1 { "change" } else { "changes" };
+        let noun = if count == 1 { "Change" } else { "Changes" };
         let display = i18n::label_for_key("ui.buttons.show_defaults", "Display");
         format!("{display} · {count} {noun}")
     }
@@ -314,7 +286,7 @@ impl StudioApp {
     }
 
     pub(super) fn layer_settings_body(&mut self, ui: &mut Ui) {
-        self.bool_field(ui, "gamepad.navi.xhb.enabled", "Enable modsets");
+        self.bool_field(ui, "gamepad.navi.xhb.enabled", "Enable Modsets");
         self.segmented_field(
             ui,
             "gamepad.navi.xhb.activation",
@@ -324,19 +296,19 @@ impl StudioApp {
         self.numeric_field(
             ui,
             "gamepad.navi.xhb.tap_ms",
-            "Tap window",
+            "Tap Window",
             NumericSpec::new(XHB_TAP_MIN_MS, XHB_TAP_MAX_MS, 180.0..=380.0, 1.0, Unit::Ms),
         );
         self.bool_field(
             ui,
             "gamepad.navi.xhb.return_after_action",
-            "Clear latch after action",
+            "Clear Latch After Action",
         );
         if let Situation::Set(index) = self.buttons.situation {
             let prefix = format!("gamepad.navi.modset.{index}");
-            self.text_field_row(ui, &format!("{prefix}.name"), "Modset name", None);
+            self.text_field_row(ui, &format!("{prefix}.name"), "Modset Name", None);
             self.modset_activator_field(ui, index);
-            let delete = ui.button(i18n::label_for_key("ui.modset.delete", "Delete modset"));
+            let delete = ui.button(i18n::label_for_key("ui.modset.delete", "Delete Modset"));
             self.note_content(&delete);
             record_pick_rect(ui.ctx(), "modset:delete", delete.rect);
             let opened = delete.clicked();
@@ -344,12 +316,10 @@ impl StudioApp {
                 self.buttons.delete_layer = Some(index);
             }
             if self.buttons.delete_layer == Some(index) {
-                let question = i18n::label_for_key(
-                    "ui.modset.delete_confirm",
-                    "Delete this modset and its bindings?",
-                );
+                let question =
+                    i18n::label_for_key("ui.modset.delete_confirm", "Delete This Modset?");
                 ui.horizontal(|ui| {
-                    let cancel = ui.button(i18n::label_for_key("ui.modset.cancel", "Cancel"));
+                    let cancel = ui.button(i18n::label_for_key("ui.modset.cancel", "Keep Modset"));
                     crate::widgets::warn_hover(ui, cancel.rect, question);
                     self.note_content(&cancel);
                     // The confirmation opens on its safe choice.
@@ -394,13 +364,13 @@ pub(super) fn set_callout(view: &mut CalloutView, model: &Value, set: usize, cod
         };
         view.badge = Some(
             if inputs.contains(axis) {
-                i18n::label_for_key("ui.modset.activator_pull", "Activator · pull")
+                i18n::label_for_key("ui.modset.activator_pull", "Activator Pull")
             } else {
                 i18n::label_for_key("ui.modset.activator", "Activator")
             }
-            .into(),
+            .to_string(),
         );
-        view.detail = activation_badge(model, set).into();
+        view.detail = activation_badge(model, set);
         view.main = current_action(model, &Situation::Desktop, code)
             .as_deref()
             .map_or_else(
@@ -424,8 +394,9 @@ pub(super) fn set_callout(view: &mut CalloutView, model: &Value, set: usize, cod
         view.detail = "(Base)".into();
         view.dimmed = true;
     }
-    view.tooltip.push('\n');
-    view.tooltip.push_str(&layer_tooltip(model, set));
+    if let Some(note) = layer_tooltip(model, set) {
+        view.tooltip = note;
+    }
 }
 
 #[cfg(test)]
@@ -443,9 +414,12 @@ mod tests {
         assert!(view.tooltip.contains("Inherits Base, not its components"));
         for activation in ["hold", "toggle", "mixed"] {
             model["gamepad"]["navi"]["xhb"]["activation"] = json!(activation);
-            assert_eq!(activation_badge(&model, 0), activation);
-            assert_eq!(activation_badge(&model, 2), "hold only");
-            assert_eq!(activation_badge(&model, 3), "hold only");
+            assert_eq!(
+                activation_badge(&model, 0),
+                crate::widgets::segmented_option_label(activation)
+            );
+            assert_eq!(activation_badge(&model, 2), "Hold Only");
+            assert_eq!(activation_badge(&model, 3), "Hold Only");
         }
         let other = callout_view(Template::Xbox, &model, &Situation::Set(0), "BTN_TR");
         assert!(
@@ -453,8 +427,8 @@ mod tests {
             "another layer's activator is inherited"
         );
         let trigger = callout_view(Template::Xbox, &model, &Situation::Set(2), "BTN_TL2");
-        assert_eq!(trigger.badge.as_deref(), Some("Activator · pull"));
-        assert_eq!(trigger.main, "Brake");
-        assert_eq!(trigger.detail, "hold only");
+        assert_eq!(trigger.badge.as_deref(), Some("Activator Pull"));
+        assert_eq!(trigger.main, "Decel");
+        assert_eq!(trigger.detail, "Hold Only");
     }
 }

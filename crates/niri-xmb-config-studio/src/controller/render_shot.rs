@@ -28,6 +28,10 @@
 //! button callout in draw order, `dock:N` for the Nth dock item with
 //! `SHOT_DOCK` open, or `content:N` for the Nth native stop),
 //! `SHOT_FIELD` (focus a registered field by its label),
+//! `SHOT_DIRTY_CALLOUT` (button code to edit away from its default, showing
+//! the changed dot and Reset),
+//! `SHOT_HOVER_CALLOUT` (button code whose callout the pointer hovers, so a
+//! changed control paints its Reset pill),
 //! `SHOT_CURVE_POINT` (seed a valid Pointer point before focusing),
 //! `SHOT_VERBS` (pad verbs from pointer mode, comma separated, such as
 //! `down,confirm,confirm,confirm`),
@@ -338,6 +342,9 @@ fn render_studio_png() {
     if let Ok(selected) = std::env::var("SHOT_SEL") {
         app.selected = Box::leak(selected.into_boxed_str());
     }
+    if let Ok(code) = std::env::var("SHOT_DIRTY_CALLOUT") {
+        app.model["gamepad"]["navi"]["bindings"][&code] = serde_json::json!("pointer.right");
+    }
     // Force one D9 banner state: down (dead stream past the grace),
     // off (gamepad disabled), noreader (pad connected, no reader).
     if let Ok(forced) = std::env::var("SHOT_INPUT_STATE") {
@@ -543,6 +550,21 @@ fn render_studio_png() {
     // renders have no live preview worker to wait for.
     if harness.state().section != Section::FlyDigi {
         thread::sleep(std::time::Duration::from_secs(10));
+    }
+    if let Ok(code) = std::env::var("SHOT_HOVER_CALLOUT") {
+        let rect = harness
+            .state()
+            .buttons
+            .callout_rects
+            .iter()
+            .rev()
+            .find(|(name, _)| name == &code)
+            .map(|(_, rect)| *rect)
+            .unwrap_or_else(|| panic!("{code} has no callout rect"));
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::PointerMoved(rect.center()));
     }
     for _ in 0..3 {
         harness.step();

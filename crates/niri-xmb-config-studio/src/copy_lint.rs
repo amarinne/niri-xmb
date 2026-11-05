@@ -132,32 +132,32 @@ struct KeyException {
 const LABEL_KEY_EXCEPTIONS: &[KeyException] = &[
     KeyException {
         key: "gamepad.popup_confirm_button",
-        label: "Confirm button",
+        label: "Confirm Button",
         reason: "Drops words the card or page already names.",
     },
     KeyException {
         key: "gamepad.popup.*.keys",
-        label: "Keyboard keys",
+        label: "Keyboard Keys",
         reason: "Adds context the key leaves implicit.",
     },
     KeyException {
         key: "gamepad.popup.*.buttons",
-        label: "Gamepad buttons",
+        label: "Gamepad Buttons",
         reason: "Adds context the key leaves implicit.",
     },
     KeyException {
         key: "gamepad.navi.xhb.return_after_action",
-        label: "Clear latch after action",
+        label: "Clear Latch After Action",
         reason: "Different wording; the page rewrite decides (COPY-2b).",
     },
     KeyException {
         key: "gamepad.navi.xhb.enabled",
-        label: "Enable modsets",
+        label: "Enable Modsets",
         reason: "Different wording; the page rewrite decides (COPY-2b).",
     },
     KeyException {
         key: "gamepad.navi.xhb.tap_ms",
-        label: "Tap window",
+        label: "Tap Window",
         reason: "Different wording; the page rewrite decides (COPY-2b).",
     },
     KeyException {
@@ -172,7 +172,7 @@ const LABEL_KEY_EXCEPTIONS: &[KeyException] = &[
     },
     KeyException {
         key: "gamepad.mode.toggle",
-        label: "Mode toggle",
+        label: "Mode Toggle",
         reason: "Adds context the key leaves implicit.",
     },
     KeyException {
@@ -442,12 +442,12 @@ const LABEL_KEY_EXCEPTIONS: &[KeyException] = &[
     },
     KeyException {
         key: "gamepad.navi.modset.*.activator",
-        label: "Activator inputs",
+        label: "Activator Inputs",
         reason: "Adds context the key leaves implicit.",
     },
     KeyException {
         key: "gamepad.navi.modset.*.name",
-        label: "Modset name",
+        label: "Modset Name",
         reason: "Adds context the key leaves implicit.",
     },
     KeyException {
@@ -524,13 +524,13 @@ const LEGACY_TIP_BUDGET: &[(&str, usize, &str)] = &[
     ("bars", 16, "COPY-2b"),
     ("bars_enabled", 1, "COPY-2b"),
     ("behavior", 15, "COPY-2b"),
-    ("gamepad", 55, "COPY-2b"),
+    ("gamepad", 42, "COPY-2b"),
     ("peek", 6, "COPY-2b"),
     ("popup", 16, "COPY-2b"),
     ("style", 40, "COPY-2b"),
     ("theme", 1, "COPY-2b"),
     ("ui.action", 11, "COPY-2b"),
-    ("ui.buttons", 11, "COPY-2b"),
+    ("ui.buttons", 0, "COPY-2b"),
     ("ui.card", 10, "COPY-2b"),
     ("ui.curve", 7, "COPY-2b"),
     ("ui.devices", 3, "COPY-2b"),
@@ -538,7 +538,7 @@ const LEGACY_TIP_BUDGET: &[(&str, usize, &str)] = &[
     ("ui.heading", 3, "COPY-2b"),
     ("ui.keyboard", 3, "COPY-2b"),
     ("ui.list", 5, "COPY-2b"),
-    ("ui.modset", 11, "COPY-2b"),
+    ("ui.modset", 0, "COPY-2b"),
     ("ui.preset", 3, "COPY-2b"),
     ("ui.section", 1, "COPY-2b"),
     ("ui.source_change", 1, "COPY-2b"),
@@ -553,13 +553,13 @@ const LEGACY_TIP_SHAPE_BUDGET: &[(&str, usize, &str)] = &[
     ("bars", 26, "COPY-2b"),
     ("bars_enabled", 3, "COPY-2b"),
     ("behavior", 27, "COPY-2b"),
-    ("gamepad", 143, "COPY-2b"),
+    ("gamepad", 109, "COPY-2b"),
     ("peek", 15, "COPY-2b"),
     ("popup", 30, "COPY-2b"),
     ("style", 54, "COPY-2b"),
     ("theme", 3, "COPY-2b"),
     ("ui.action", 23, "COPY-2b"),
-    ("ui.buttons", 20, "COPY-2b"),
+    ("ui.buttons", 0, "COPY-2b"),
     ("ui.card", 15, "COPY-2b"),
     ("ui.curve", 13, "COPY-2b"),
     ("ui.devices", 7, "COPY-2b"),
@@ -567,7 +567,7 @@ const LEGACY_TIP_SHAPE_BUDGET: &[(&str, usize, &str)] = &[
     ("ui.heading", 3, "COPY-2b"),
     ("ui.keyboard", 5, "COPY-2b"),
     ("ui.list", 5, "COPY-2b"),
-    ("ui.modset", 14, "COPY-2b"),
+    ("ui.modset", 0, "COPY-2b"),
     ("ui.preset", 7, "COPY-2b"),
     ("ui.section", 1, "COPY-2b"),
     ("ui.source_change", 1, "COPY-2b"),
@@ -579,13 +579,13 @@ const CASE_BUDGET: &[(&str, usize, &str)] = &[
     ("animation", 4, "COPY-2b"),
     ("bars", 8, "COPY-2b"),
     ("behavior", 12, "COPY-2b"),
-    ("gamepad", 33, "COPY-2b"),
+    ("gamepad", 22, "COPY-2b"),
     ("peek", 5, "COPY-2b"),
     ("popup", 4, "COPY-2b"),
     ("style", 29, "COPY-2b"),
     ("theme", 1, "COPY-2b"),
     ("ui.action", 5, "COPY-2b"),
-    ("ui.buttons", 6, "COPY-2b"),
+    ("ui.buttons", 0, "COPY-2b"),
     ("ui.card", 1, "COPY-2b"),
     ("ui.curve", 1, "COPY-2b"),
     ("ui.devices", 3, "COPY-2b"),
@@ -593,7 +593,7 @@ const CASE_BUDGET: &[(&str, usize, &str)] = &[
     ("ui.heading", 2, "COPY-2b"),
     ("ui.keyboard", 2, "COPY-2b"),
     ("ui.list", 2, "COPY-2b"),
-    ("ui.modset", 6, "COPY-2b"),
+    ("ui.modset", 0, "COPY-2b"),
     ("ui.preset", 1, "COPY-2b"),
     ("ui.source_change", 1, "COPY-2b"),
 ];
@@ -602,28 +602,12 @@ const CASE_BUDGET: &[(&str, usize, &str)] = &[
 /// the page rewrite; a key that no longer hits fails.
 const GLOSSARY_EXCEPTIONS: &[(&str, &str)] = &[
     (
-        "ui.modset.settings",
-        "Existing label; the Buttons page rewrite renames it (COPY-2b).",
-    ),
-    (
-        "ui.modset.layers",
-        "Existing label; the Buttons page rewrite renames it (COPY-2b).",
-    ),
-    (
         "gamepad.navi.pointer.accel.decel_floor",
         "Legacy tip says \"full brake\"; the Analog rewrite uses Decel (COPY-2b).",
     ),
     (
         "gamepad.navi.pointer.scroll_accel.decel_floor",
         "Legacy tip says \"full brake\"; the Analog rewrite uses Decel (COPY-2b).",
-    ),
-    (
-        "ui.buttons.show_lines",
-        "Legacy tip says \"modifier button\"; the Buttons rewrite uses Activator (COPY-2b).",
-    ),
-    (
-        "ui.buttons.game_mode_off",
-        "Legacy tip starts with the verb \"Set\"; the banner rewrite removes it (COPY-2b).",
     ),
 ];
 
@@ -640,10 +624,6 @@ const RAW_IDENTIFIER_EXCEPTIONS: &[(&str, &str)] = &[
     ),
     (
         "gamepad.navi.pointer.accel_axis",
-        "Legacy tip names ABS_Z and ABS_RZ; rewrite pending (COPY-2b).",
-    ),
-    (
-        "gamepad.navi.modset.*.activator",
         "Legacy tip names ABS_Z and ABS_RZ; rewrite pending (COPY-2b).",
     ),
 ];
