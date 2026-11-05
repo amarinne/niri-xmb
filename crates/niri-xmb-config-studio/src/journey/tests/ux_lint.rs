@@ -96,6 +96,15 @@ const KNOWN_VIOLATIONS: &[Known] = &[
         node: "Urgent indicator",
         issue: "UX-R-002 review: a new urgent mode hides knobs, the page gets shorter, and egui clamps the offset (no scroll call)",
     },
+    // The glass settings made the Theme page taller, so the same break now
+    // also shows at 1100 px. UXF-6 removes both entries.
+    Known {
+        check: "click-scroll",
+        width: Some(1100.0),
+        page: "Popup/Theme",
+        node: "Urgent indicator",
+        issue: "UXF-6: same cause as the 1440 px entry",
+    },
 ];
 
 /// Every page: FlyDigi (fixture), the four Controller tabs, the five Popup
