@@ -534,7 +534,6 @@ const LEGACY_TIP_BUDGET: &[(&str, usize, &str)] = &[
     ("ui.card", 10, "COPY-2b"),
     ("ui.curve", 7, "COPY-2b"),
     ("ui.devices", 3, "COPY-2b"),
-    ("ui.flydigi", 178, "COPY-2b"),
     ("ui.heading", 3, "COPY-2b"),
     ("ui.keyboard", 3, "COPY-2b"),
     ("ui.list", 5, "COPY-2b"),
@@ -563,7 +562,6 @@ const LEGACY_TIP_SHAPE_BUDGET: &[(&str, usize, &str)] = &[
     ("ui.card", 15, "COPY-2b"),
     ("ui.curve", 13, "COPY-2b"),
     ("ui.devices", 7, "COPY-2b"),
-    ("ui.flydigi", 210, "COPY-2b"),
     ("ui.heading", 3, "COPY-2b"),
     ("ui.keyboard", 5, "COPY-2b"),
     ("ui.list", 5, "COPY-2b"),
@@ -589,7 +587,6 @@ const CASE_BUDGET: &[(&str, usize, &str)] = &[
     ("ui.card", 1, "COPY-2b"),
     ("ui.curve", 1, "COPY-2b"),
     ("ui.devices", 3, "COPY-2b"),
-    ("ui.flydigi", 114, "COPY-2b"),
     ("ui.heading", 2, "COPY-2b"),
     ("ui.keyboard", 2, "COPY-2b"),
     ("ui.list", 2, "COPY-2b"),
@@ -649,10 +646,7 @@ const RAW_IDENTIFIER_EXCEPTIONS: &[(&str, &str)] = &[
 ];
 
 /// Current catalog texts with a banned pattern (UX-R-048).
-const BANNED_EXCEPTIONS: &[(&str, &str)] = &[(
-    "ui.flydigi.chip_hover",
-    "Legacy label starts with \"Click to\"; the FlyDigi rewrite removes it (COPY-2b).",
-)];
+const BANNED_EXCEPTIONS: &[(&str, &str)] = &[];
 
 #[derive(Debug)]
 pub struct Violation {
