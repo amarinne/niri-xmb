@@ -1,10 +1,11 @@
 //! Panel, placements, behavior, peek and animation page bodies.
 
+use super::list;
 use crate::widgets::{NumericSpec, SectionId, Unit, responsive_group_columns, section_card_keyed};
 use crate::{
     ANIMATION_SLIDER_MAX_MS, ANIMATION_SLIDER_MIN_MS, ANIMATION_SLIDER_STEP_MS, PopupTab,
     StudioApp, TEXT_DIM, TEXT_MUTED, TIMING_SLIDER_MAX_MS, TIMING_SLIDER_MIN_MS,
-    TIMING_SLIDER_STEP_MS, card, mini_heading, tt, validation,
+    TIMING_SLIDER_STEP_MS, card, i18n, mini_heading, tt, validation,
 };
 use eframe::egui;
 use egui::{Align, Layout, RichText, Ui, Vec2};
@@ -195,8 +196,11 @@ impl StudioApp {
             PopupTab::Theme => self.style_fields(ui),
             PopupTab::Bars => self.bars_fields(ui),
             PopupTab::Inputs => {
-                self.show_exact_field_error(ui, "gamepad.popup");
-                self.popup_verbs_editor(ui);
+                // A Group without a card frame: the editor keeps its layout.
+                list::row_group(ui, "popup.inputs", "Inputs", |ui| {
+                    self.show_exact_field_error(ui, "gamepad.popup");
+                    self.popup_verbs_editor(ui);
+                });
             }
         }
     }
@@ -358,6 +362,7 @@ impl StudioApp {
         self.numeric_field(ui, "animation.open_scale", "Open scale", OPEN_SCALE_SPEC);
     }
 
+    /// The Placements list: one row Group per placement, then "+ Add".
     fn placements_ui(&mut self, ui: &mut Ui) {
         let count = self.model["popup"]["placements"]
             .as_array()
@@ -366,7 +371,6 @@ impl StudioApp {
             ui.label(RichText::new("No placements").size(11.0).color(TEXT_MUTED));
         }
         let mut remove = None;
-        let mut first = true;
         for index in 0..count {
             let output = self.model["popup"]["placements"][index]["output"]
                 .as_str()
@@ -377,35 +381,40 @@ impl StudioApp {
             } else {
                 format!("Placement {} - {output}", index + 1)
             };
-            if !first {
+            if index > 0 {
                 ui.add_space(8.0);
                 ui.separator();
                 ui.add_space(6.0);
             }
-            first = false;
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(title).size(11.5).strong());
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let delete = ui.small_button("Delete");
-                    self.content_focus.push((delete.id, delete.rect));
-                    if delete.clicked() {
-                        remove = Some(index);
+            let base = format!("popup.placements.{index}");
+            list::row_group(ui, &base, &title, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(&title).size(11.5).strong());
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        list::delete_button(ui, &mut self.content_focus, &base);
+                    });
+                });
+                if list::delete_confirm(
+                    ui,
+                    &mut self.content_focus,
+                    &base,
+                    i18n::label_for_key("ui.list.delete_placement", "Delete this placement?"),
+                ) {
+                    remove = Some(index);
+                }
+                ui.add_space(4.0);
+                responsive_group_columns(self, ui, 2, 2, |app, ui, group| {
+                    if group == 0 {
+                        app.placement_position(ui, &base);
+                    } else {
+                        app.length_field(
+                            ui,
+                            &format!("{base}.margin"),
+                            ConfigLengthKind::Margin,
+                            "Margin",
+                        );
                     }
                 });
-            });
-            ui.add_space(4.0);
-            let base = format!("popup.placements.{index}");
-            responsive_group_columns(self, ui, 2, 2, |app, ui, group| {
-                if group == 0 {
-                    app.placement_position(ui, &base);
-                } else {
-                    app.length_field(
-                        ui,
-                        &format!("{base}.margin"),
-                        ConfigLengthKind::Margin,
-                        "Margin",
-                    );
-                }
             });
         }
         if let Some(index) = remove
@@ -413,12 +422,16 @@ impl StudioApp {
         {
             items.remove(index);
         }
-        let add = tt(ui.button("Add placement"), "ui.action.add_placement");
+        ui.add_space(6.0);
+        let add = tt(ui.button("+ Add placement"), "ui.action.add_placement");
         self.content_focus.push((add.id, add.rect));
         if add.clicked() {
             let seed = self.output_seed("popup.placements");
             if let Some(items) = self.model["popup"]["placements"].as_array_mut() {
                 items.push(validation::default_placement(seed));
+                // The new row takes the ring.
+                let row = format!("popup.placements.{}", items.len() - 1);
+                list::request_focus(ui.ctx(), list::row_id(&row));
             }
         }
     }

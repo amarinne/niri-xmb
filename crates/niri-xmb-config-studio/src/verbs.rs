@@ -405,6 +405,9 @@ impl StudioApp {
             self.show_menu = false;
         } else if self.cancel_layer_delete() {
             // An open layer-delete confirmation closes on Cancel.
+        } else if let Some(delete) = crate::sections::list::cancel_delete(ctx) {
+            // So does a list row's; the ring returns to its Delete.
+            self.focus.sync_later(delete);
         } else if self.osk.is_some() {
             self.osk = None;
         } else if self.colour_edit.is_some() {

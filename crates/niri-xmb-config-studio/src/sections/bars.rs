@@ -1,7 +1,8 @@
 //! Bars page body and the small bar preview.
 
+use super::list;
 use crate::widgets::{NumericSpec, SectionId, Unit, responsive_group_columns, section_card_keyed};
-use crate::{StudioApp, TEXT_MUTED, style_color, tt, validation};
+use crate::{StudioApp, TEXT_MUTED, i18n, style_color, tt, validation};
 use eframe::egui;
 use egui::{Align, Layout, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
 use niri_xmb::config::{
@@ -35,51 +36,61 @@ impl StudioApp {
                     ui.separator();
                     ui.add_space(6.0);
                 }
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(title).size(12.0).strong());
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let delete = ui.small_button("Delete");
-                        self.content_focus.push((delete.id, delete.rect));
-                        if delete.clicked() {
-                            remove = Some(index);
+                let base = format!("bars.{index}");
+                list::row_group(ui, &base, &title, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(&title).size(12.0).strong());
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            list::delete_button(ui, &mut self.content_focus, &base);
+                        });
+                    });
+                    if list::delete_confirm(
+                        ui,
+                        &mut self.content_focus,
+                        &base,
+                        i18n::label_for_key("ui.list.delete_bar", "Delete this bar?"),
+                    ) {
+                        remove = Some(index);
+                    }
+                    ui.add_space(4.0);
+                    let edge = self.model["bars"][index]["edge"].as_str().unwrap_or("top");
+                    let (max_width, max_height) = if matches!(edge, "left" | "right") {
+                        (
+                            u64::from(MAX_BAR_THICKNESS_PX),
+                            u64::from(MAX_LOGICAL_DIMENSION_PX),
+                        )
+                    } else {
+                        (
+                            u64::from(MAX_LOGICAL_DIMENSION_PX),
+                            u64::from(MAX_BAR_THICKNESS_PX),
+                        )
+                    };
+                    responsive_group_columns(self, ui, 2, 2, |app, ui, group| {
+                        if group == 0 {
+                            app.bar_identity(ui, &base, max_width, max_height);
+                        } else {
+                            app.bar_display(ui, &base);
                         }
                     });
+                    ui.add_space(6.0);
+                    self.bar_preview(ui, &preview, ui.available_width());
                 });
-                ui.add_space(4.0);
-                let base = format!("bars.{index}");
-                let edge = self.model["bars"][index]["edge"].as_str().unwrap_or("top");
-                let (max_width, max_height) = if matches!(edge, "left" | "right") {
-                    (
-                        u64::from(MAX_BAR_THICKNESS_PX),
-                        u64::from(MAX_LOGICAL_DIMENSION_PX),
-                    )
-                } else {
-                    (
-                        u64::from(MAX_LOGICAL_DIMENSION_PX),
-                        u64::from(MAX_BAR_THICKNESS_PX),
-                    )
-                };
-                responsive_group_columns(self, ui, 2, 2, |app, ui, group| {
-                    if group == 0 {
-                        app.bar_identity(ui, &base, max_width, max_height);
-                    } else {
-                        app.bar_display(ui, &base);
-                    }
-                });
-                ui.add_space(6.0);
-                self.bar_preview(ui, &preview, ui.available_width());
             }
             if let Some(index) = remove
                 && let Some(bars) = self.model["bars"].as_array_mut()
             {
                 bars.remove(index);
             }
-            let add = tt(ui.button("Add bar"), "ui.action.add_bar");
+            ui.add_space(6.0);
+            let add = tt(ui.button("+ Add bar"), "ui.action.add_bar");
             self.content_focus.push((add.id, add.rect));
             if add.clicked() {
                 let seed = self.output_seed("bars");
                 if let Some(bars) = self.model["bars"].as_array_mut() {
                     bars.push(validation::default_bar(seed));
+                    // The new row takes the ring.
+                    let row = format!("bars.{}", bars.len() - 1);
+                    list::request_focus(ui.ctx(), list::row_id(&row));
                 }
             }
         });
