@@ -320,13 +320,15 @@ open_scale = 0.55   # opening scale, 0.1-2.0; 1.0 disables scale
 # Style lengths use 0-2048 px. Font sizes use 1-512 px. Icon sizes use
 # 1-1024 px. Alpha values use 0.0-1.0.
 [style]
-# Live glass needs the optional Niri backdrop-capture extension. Without it,
-# the popup uses a solid material. Bars are not affected.
+# Compositor glass uses ext-background-effect-v1 blur and needs no capture.
+# The client backend needs the optional Niri backdrop-capture extension.
+# Without either, the popup uses a solid material. Bars are not affected.
 glass_enabled = false
 glass_mode = "auto" # auto, light, or dark
+glass_backend = "compositor" # compositor blur, or client capture and CPU blur
 glass_light_tint = 1.0 # 0.0..1.5; 0 leaves the blur, rim, and shadow
 glass_dark_tint = 1.0 # 0.0..1.5
-glass_reduce_transparency = false # Disable capture and use an opaque material.
+glass_reduce_transparency = false # Opaque material; no blur or capture.
 glass_blur = 12.0 # 0..64; backdrop blur radius in logical pixels
 glass_saturation = 1.2 # 0..3; keep near 1 so the glass does not stain
 glass_lens = false # Opt into the refracted rim; noisy on sharp content
