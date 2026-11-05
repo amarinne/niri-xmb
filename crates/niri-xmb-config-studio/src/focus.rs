@@ -411,6 +411,22 @@ impl FocusEngine {
         }
     }
 
+    /// Native auto-ids can change when a banner or responsive layout moves.
+    /// Rebind only an unambiguous labelled field in the same stable group.
+    pub(crate) fn replacement_field(&self, old: NodeId) -> Option<NodeId> {
+        let previous = self.node(old)?;
+        if previous.label.is_empty() || !matches!(previous.kind, NodeKind::Field(_)) {
+            return None;
+        }
+        let mut matches = self.building.iter().filter(|node| {
+            node.parent == previous.parent
+                && node.kind == previous.kind
+                && node.label == previous.label
+        });
+        let replacement = matches.next()?;
+        matches.next().is_none().then_some(replacement.id)
+    }
+
     /// Check the path against this frame's tree, then run pending steps.
     pub(crate) fn end(&mut self) {
         std::mem::swap(&mut self.nodes, &mut self.building);

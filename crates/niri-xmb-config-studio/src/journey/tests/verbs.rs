@@ -60,7 +60,7 @@ fn pad_verbs_walk_levels_and_flip_a_toggle() {
     assert_eq!(focused_stop(&harness), Some(0));
 
     // Close goes out one level per press, back to the rail.
-    for _ in 0..4 {
+    for _ in 0..harness.state().focus.path().len() {
         if rail(&harness).is_some() {
             break;
         }

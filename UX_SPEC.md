@@ -528,6 +528,30 @@ popup verb table, including `auto` and `gamepad.popup_confirm_button`. Buttons
 without a verb are inert. The removed `[gamepad.navi.studio]` table is rejected
 as an unknown field; remove it or initialize the config.
 
+### Analog, Keyboard, and device groups
+
+Each Analog pull curve has a group with Point, Pull, Output, Delete point,
+Pull deadzone, Pull cap, and Shape curve fields. Confirm on Point opens its
+list; left or right cycles points and the final + Point entry. Adding a point
+uses an available gap and keeps the curve valid. Pull and Output show
+percentages and respect neighboring points. Delete point opens a dialog on
+Cancel. Close cancels. The daemon allows zero to five interior points; deleting
+the last point restores the power curve. Mouse graph dragging stays available.
+Stick response fields use the same numeric editors and daemon ranges.
+
+Keyboard has Search and filter, Results, and Key drawing groups. Pad confirm
+on Search opens the on-screen keyboard. Results contains one group per
+matching binding. Confirm on its hotkey shows the full action and source path.
+The keymap remains read-only. Confirm on a drawing key filters the results.
+
+Device Settings has Input, Devices, and Rescue and defaults groups. Input
+holds Enabled, Preset, and Layout. Devices contains selectable path rows;
+confirm toggles each path independently. Automatic discovery clears the
+selection. Custom paths have individual text fields and inline validation.
+Diagnostics has Live state and Discovery groups. Enter Live state and use
+up or down on Scroll live state to scroll; close returns to the group.
+Discovery exposes Enabled and Preset with the detected device list.
+
 ## Config studio numeric inputs
 
 Each numeric row pairs a slider with an editable value box.

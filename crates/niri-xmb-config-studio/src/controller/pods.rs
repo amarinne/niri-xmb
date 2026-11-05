@@ -685,10 +685,17 @@ impl StudioApp {
                         app.speed_socd_row(ui);
                     });
                 } else {
-                    app.trigger_presets(ui, Consumer::Pointer);
-                    ui.add_space(4.0);
-                    app.trigger_graph(ui, Consumer::Pointer, base, y_max, view);
-                    app.pull_shape_fields(ui, Consumer::Pointer);
+                    crate::widgets::section_card_keyed(
+                        ui,
+                        "pointer-pull-curve",
+                        "Pointer curve",
+                        |ui| {
+                            app.trigger_presets(ui, Consumer::Pointer);
+                            ui.add_space(4.0);
+                            app.trigger_graph(ui, Consumer::Pointer, base, y_max, view);
+                            app.pull_shape_fields(ui, Consumer::Pointer);
+                        },
+                    );
                 }
             });
             return rows;
@@ -718,10 +725,17 @@ impl StudioApp {
                 app.pedal_header(ui, base, Some(consumer));
                 app.pedal_fields(ui, base, 0..3);
                 ui.add_space(4.0);
-                app.trigger_presets(ui, consumer);
-                ui.add_space(4.0);
-                app.trigger_graph(ui, consumer, base, y_max, view);
-                app.pull_shape_fields(ui, consumer);
+                crate::widgets::section_card_keyed(
+                    ui,
+                    &format!("{}-pull-curve", consumer.label()),
+                    &format!("{} curve", consumer.label()),
+                    |ui| {
+                        app.trigger_presets(ui, consumer);
+                        ui.add_space(4.0);
+                        app.trigger_graph(ui, consumer, base, y_max, view);
+                        app.pull_shape_fields(ui, consumer);
+                    },
+                );
             });
         });
         rows
@@ -737,16 +751,14 @@ impl StudioApp {
         ui.add_space(4.0);
         self.trigger_deadzone_field(ui, consumer);
         self.trigger_full_pull_field(ui, consumer);
-        // Shape points replace the power curve; its slider only applies
-        // while there are none.
-        if self.trigger_points(consumer).is_empty() {
-            self.numeric_field(
-                ui,
-                &shape_path(consumer, "curve"),
-                "Shape curve",
-                TRIGGER_CURVE_SPEC,
-            );
-        }
+        // Points take precedence; the stored exponent applies again once
+        // the last interior point is removed.
+        self.numeric_field(
+            ui,
+            &shape_path(consumer, "curve"),
+            "Shape curve",
+            TRIGGER_CURVE_SPEC,
+        );
     }
 
     /// Header of one acceleration block: the Enabled tick first, since it
