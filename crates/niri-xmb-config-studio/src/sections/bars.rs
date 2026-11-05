@@ -50,7 +50,7 @@ impl StudioApp {
                         ui,
                         &mut self.content_focus,
                         &base,
-                        i18n::label_for_key("ui.list.delete_bar", "Delete this bar?"),
+                        i18n::label_for_key("ui.list.delete_bar", "Delete This Bar?"),
                     ) {
                         remove = Some(index);
                     }
@@ -86,7 +86,7 @@ impl StudioApp {
                 bars.remove(index);
             }
             ui.add_space(6.0);
-            let add = tt(ui.button("+ Add bar"), "ui.action.add_bar");
+            let add = tt(ui.button("+ Add Bar"), "ui.action.add_bar");
             self.content_focus.push((add.id, add.rect));
             if add.clicked() {
                 let seed = self.output_seed("bars");
@@ -150,29 +150,37 @@ impl StudioApp {
                 Unit::Px,
             ),
         );
-        self.bool_field(ui, &format!("{base}.allow_column_join"), "Column join");
+        self.bool_field(
+            ui,
+            &format!("{base}.allow_column_join"),
+            "Allow Column Join",
+        );
     }
 
     fn bar_display(&mut self, ui: &mut Ui, base: &str) {
         self.bool_field(
             ui,
             &format!("{base}.show_workspace_labels"),
-            "Workspace labels",
+            "Show Workspace Labels",
         );
-        self.bool_field(ui, &format!("{base}.hide_empty_workspaces"), "Hide empty");
-        self.bool_field(ui, &format!("{base}.show_capsule"), "Capsule");
+        self.bool_field(
+            ui,
+            &format!("{base}.hide_empty_workspaces"),
+            "Hide Empty Workspaces",
+        );
+        self.bool_field(ui, &format!("{base}.show_capsule"), "Show Capsule");
         self.bool_field(
             ui,
             &format!("{base}.show_active_indicator"),
-            "Active indicator",
+            "Show Active Indicator",
         );
-        self.bool_field(ui, &format!("{base}.scroll_to_switch"), "Wheel switches");
-        self.bool_field(ui, &format!("{base}.scroll_wrap"), "Wheel wraps");
-        self.bool_field(ui, &format!("{base}.scroll_reverse"), "Reverse wheel");
+        self.bool_field(ui, &format!("{base}.scroll_to_switch"), "Scroll To Switch");
+        self.bool_field(ui, &format!("{base}.scroll_wrap"), "Scroll Wrap");
+        self.bool_field(ui, &format!("{base}.scroll_reverse"), "Scroll Reverse");
         self.numeric_field(
             ui,
             &format!("{base}.scroll_repeat_ms"),
-            "Wheel repeat",
+            "Scroll Repeat",
             NumericSpec::new(
                 0,
                 MAX_BAR_SCROLL_REPEAT_MS,
@@ -284,7 +292,7 @@ mod tests {
             f64::from(defaults.offset),
         );
         assert_slider_typical(
-            "Wheel repeat",
+            "Scroll Repeat",
             NumericSpec::new(
                 0,
                 MAX_BAR_SCROLL_REPEAT_MS,

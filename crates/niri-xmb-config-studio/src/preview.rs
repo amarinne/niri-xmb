@@ -171,7 +171,7 @@ impl StudioApp {
 
     fn popup_preview_meta(&self, ui: &mut Ui) {
         ui.vertical(|ui| {
-            ui.label(RichText::new("Current panel").size(12.0).strong());
+            ui.label(RichText::new("Current Panel").size(12.0).strong());
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
                 metric_chip(
@@ -212,7 +212,7 @@ impl StudioApp {
             });
             ui.add_space(8.0);
             ui.label(
-                RichText::new("Hover to highlight · click a window or workspace to focus it.")
+                RichText::new("Click a window or workspace to focus it")
                     .size(10.0)
                     .color(TEXT_MUTED),
             );
