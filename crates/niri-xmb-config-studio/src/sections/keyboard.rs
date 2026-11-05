@@ -119,7 +119,9 @@ impl StudioApp {
                         );
                     },
                 );
-                ui.add_space(14.0);
+                // `add_space` already gets one item gap from the horizontal
+                // layout; the split below budgets 14 px all told.
+                ui.add_space((14.0 - ui.spacing().item_spacing.x).max(0.0));
                 ui.allocate_ui_with_layout(
                     Vec2::new(list_w, remaining.y),
                     Layout::top_down(Align::Min),
@@ -633,6 +635,9 @@ fn keymap_row(
                                         .size(11.0)
                                         .color(hotkey_color),
                                 )
+                                // A long chord stays inside its column; the
+                                // row hover shows the full text.
+                                .truncate()
                                 .frame(false),
                             )
                         },
