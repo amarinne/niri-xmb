@@ -9,7 +9,7 @@ crossbeam-channel = "0.5"
 # wayland
 smithay-client-toolkit = "0.20"
 wayland-client         = "0.31"
-wayland-protocols      = { version = "0.32", features = ["client", "staging"] }
+wayland-protocols      = { version = "0.32", features = ["client"] }
 wayland-protocols-wlr  = { version = "0.3",  features = ["client"] }
 
 # serialization
