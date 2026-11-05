@@ -47,14 +47,14 @@ fn analog_points_add_edit_cancel_and_delete_by_verbs() {
         "valid seed and edits: {:?}",
         harness.state().field_errors
     );
-    run(&mut harness, "Delete point");
+    run(&mut harness, "Delete Point");
     // Safe initial choice: confirm cancels.
     press_verb(&mut harness, Verb::Confirm);
     assert_eq!(journey_value(&harness, path).as_array().unwrap().len(), 1);
-    run(&mut harness, "Delete point");
+    run(&mut harness, "Delete Point");
     press_verb(&mut harness, Verb::Close);
     assert_eq!(journey_value(&harness, path).as_array().unwrap().len(), 1);
-    run(&mut harness, "Delete point");
+    run(&mut harness, "Delete Point");
     press_verb(&mut harness, Verb::Right);
     press_verb(&mut harness, Verb::Confirm);
     assert_eq!(journey_value(&harness, path), serde_json::json!([]));
@@ -65,9 +65,9 @@ fn analog_points_add_edit_cancel_and_delete_by_verbs() {
             .focus
             .nodes()
             .iter()
-            .any(|node| node.label == "Delete point" && matches!(node.kind, NodeKind::Field(_)))
+            .any(|node| node.label == "Delete Point" && matches!(node.kind, NodeKind::Field(_)))
     );
-    for label in ["Pull deadzone", "Pull cap", "Shape curve"] {
+    for label in ["Trigger Deadzone", "Full Pull", "Trigger Curve"] {
         run(&mut harness, label);
         press_verb(&mut harness, Verb::Right);
         press_verb(&mut harness, Verb::Close);
@@ -130,8 +130,8 @@ fn analog_both_curves_reach_edit_and_delete_all_five_points() {
     goto_stop(&mut harness, 2); // Sync, before any curve fields.
     press_verb(&mut harness, Verb::Confirm);
     for (curve, path) in [
-        ("Pointer curve", "gamepad.navi.pointer.trigger_points"),
-        ("Scroll curve", "gamepad.navi.pointer.scroll_trigger_points"),
+        ("Pointer Curve", "gamepad.navi.pointer.trigger_points"),
+        ("Scroll Curve", "gamepad.navi.pointer.scroll_trigger_points"),
     ] {
         for _ in 0..5 {
             curve_run(&mut harness, curve, "+ Point");
@@ -160,8 +160,8 @@ fn analog_both_curves_reach_edit_and_delete_all_five_points() {
             );
         }
         for count in (0..5).rev() {
-            curve_run(&mut harness, curve, "Delete point");
-            assert_eq!(harness.state().focus.current().unwrap().label, "Cancel");
+            curve_run(&mut harness, curve, "Delete Point");
+            assert_eq!(harness.state().focus.current().unwrap().label, "Keep Point");
             press_verb(&mut harness, Verb::Right);
             press_verb(&mut harness, Verb::Confirm);
             assert_eq!(

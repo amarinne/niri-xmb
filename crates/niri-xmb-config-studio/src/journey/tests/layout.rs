@@ -160,7 +160,7 @@ fn verbs_reach_each_toolbar_toggle_and_the_open_panel() {
         harness.state().buttons.panel,
         Some(ButtonsPanel::PressTogether)
     );
-    let threshold = node_labelled(&harness, "Trigger counts as held at", |node| {
+    let threshold = node_labelled(&harness, "Trigger Threshold", |node| {
         matches!(node.kind, NodeKind::Field(_))
     });
     goto(&mut harness, threshold);

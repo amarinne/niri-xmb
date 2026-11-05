@@ -479,11 +479,8 @@ impl StudioApp {
     fn sync_row(&mut self, ui: &mut Ui) -> bool {
         let mut synced = self.analog_sync_state(ui);
         let toggle = ui
-            .checkbox(&mut synced, "Sync pointer and scroll")
-            .on_hover_text(
-                "Scroll uses the pointer's deadzone, curve and pedal multipliers. \
-                 Source, stick, speed and invert stay separate.",
-            );
+            .checkbox(&mut synced, "Sync Pointer and Scroll")
+            .on_hover_text("Scroll shares the pointer's deadzone, curve and pedals");
         self.note_content(&toggle);
         if toggle.changed() && synced {
             copy_pointer_response_to_scroll(&mut self.model);
@@ -544,11 +541,7 @@ impl StudioApp {
         } else {
             SectionId::ControllerScroll.key()
         };
-        let title = if is_pointer {
-            "Pointer"
-        } else {
-            "Scroll Wheel"
-        };
+        let title = if is_pointer { "Pointer" } else { "Scroll" };
         collapsible_frame(ui, consumer_frame(active), id, title, |ui| {
             ui.horizontal(|ui| {
                 let (icon_rect, _) = ui.allocate_exact_size(Vec2::new(18.0, 18.0), Sense::hover());
@@ -571,10 +564,7 @@ impl StudioApp {
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if enabled {
-                        let reset = ui.small_button("Reset").on_hover_text(format!(
-                            "Restore {} defaults, keeping the chosen source",
-                            consumer.label().to_lowercase()
-                        ));
+                        let reset = ui.small_button("Reset");
                         self.note_content(&reset);
                         let clicked = reset.clicked();
                         tt(reset, "ui.action.reset_consumer");
@@ -628,7 +618,7 @@ impl StudioApp {
                     self.numeric_field(
                         ui,
                         "gamepad.navi.pointer.max_step",
-                        "Max step",
+                        "Max Step",
                         MAX_STEP_SPEC,
                     );
                     self.bool_field(ui, "gamepad.navi.pointer.invert_x", "Invert X");
@@ -637,7 +627,7 @@ impl StudioApp {
                     self.numeric_field(
                         ui,
                         "gamepad.navi.pointer.scroll_speed",
-                        "Full-stick speed",
+                        "Speed",
                         SCROLL_SPEED_SPEC,
                     );
                     self.bool_field(ui, "gamepad.navi.pointer.scroll_invert_x", "Invert X");
@@ -684,7 +674,7 @@ impl StudioApp {
                     crate::widgets::section_card_keyed(
                         ui,
                         "pointer-pull-curve",
-                        "Pointer curve",
+                        "Pointer Curve",
                         |ui| {
                             app.trigger_presets(ui, Consumer::Pointer);
                             ui.add_space(4.0);
@@ -698,11 +688,7 @@ impl StudioApp {
         }
         consumer_frame(false).show(ui, |ui| {
             ui.set_max_width((ui.available_width() - 16.0).max(0.0));
-            ui.label(
-                RichText::new("Shared by Pointer and Scroll")
-                    .size(11.5)
-                    .strong(),
-            );
+            ui.label(RichText::new("Shared").size(11.5).strong());
             ui.add_space(2.0);
             self.acceleration_columns(ui, |app, ui, column| {
                 if column == 0 {
@@ -724,7 +710,7 @@ impl StudioApp {
                 crate::widgets::section_card_keyed(
                     ui,
                     &format!("{}-pull-curve", consumer.label()),
-                    &format!("{} curve", consumer.label()),
+                    &format!("{} Curve", consumer.label()),
                     |ui| {
                         app.trigger_presets(ui, consumer);
                         ui.add_space(4.0);
@@ -752,7 +738,7 @@ impl StudioApp {
         self.numeric_field(
             ui,
             &shape_path(consumer, "curve"),
-            "Shape curve",
+            "Trigger Curve",
             TRIGGER_CURVE_SPEC,
         );
     }
@@ -859,9 +845,9 @@ impl StudioApp {
     fn pedal_input_row(&mut self, ui: &mut Ui, key: &str) -> Rect {
         let path = format!("gamepad.navi.pointer.{key}");
         let (label, color, accel) = if key == "decel_axis" {
-            ("Decel input", WARN, false)
+            ("Decel Input", WARN, false)
         } else {
-            ("Accel input", OK, true)
+            ("Accel Input", OK, true)
         };
         let start = ui.cursor().min;
         let mut combo = Rect::NOTHING;
@@ -881,19 +867,58 @@ impl StudioApp {
     }
 
     fn speed_socd_row(&mut self, ui: &mut Ui) {
-        self.combo_field(
-            ui,
-            "gamepad.navi.pointer.speed_socd",
-            "Speed SOCD",
-            &[
-                "last",
-                "first",
-                "cancel",
-                "multiply",
-                "prio_decel",
-                "prio_accel",
-            ],
-        );
+        // The stored values are the daemon's enum names; show plain words.
+        const OPTIONS: [(&str, &str); 6] = [
+            ("last", "Last"),
+            ("first", "First"),
+            ("cancel", "Cancel"),
+            ("multiply", "Multiply"),
+            ("prio_decel", "Decel Wins"),
+            ("prio_accel", "Accel Wins"),
+        ];
+        let path = "gamepad.navi.pointer.speed_socd";
+        // A config that omits the key uses the daemon default, Last.
+        let mut value = get_path(&self.model, path)
+            .and_then(Value::as_str)
+            .unwrap_or("last")
+            .to_string();
+        let old = value.clone();
+        let slots = &mut self.content_focus;
+        let changed = field_row_path(ui, Some(path), "Speed SOCD", |ui| {
+            let mut changed = false;
+            // Up/Down cycles the stored values while the button holds focus.
+            let step = combo_arrow_step(ui, path);
+            if step != 0 {
+                let current = OPTIONS.iter().position(|(code, _)| *code == value);
+                let next = current.map_or(0, |index| {
+                    (index as isize + step as isize).rem_euclid(OPTIONS.len() as isize) as usize
+                });
+                if OPTIONS[next].0 != value {
+                    value = OPTIONS[next].0.to_string();
+                    changed = true;
+                }
+            }
+            let display = OPTIONS
+                .iter()
+                .find(|(code, _)| *code == value)
+                .map_or(value.as_str(), |(_, label)| *label);
+            let output = egui::ComboBox::from_id_salt(path)
+                .width(120.0)
+                .selected_text(display)
+                .show_ui(ui, |ui| {
+                    for (code, label) in OPTIONS {
+                        changed |= ui
+                            .selectable_value(&mut value, code.to_string(), label)
+                            .changed();
+                    }
+                });
+            slots.push((output.response.id, output.response.rect));
+            changed
+        });
+        if changed || value != old {
+            set_json_path(&mut self.model, path, Value::String(value));
+        }
+        self.show_field_error(ui, path);
     }
 
     /// Full decel, Full accel and Smoothing rows of one pedal block, limited
@@ -905,13 +930,13 @@ impl StudioApp {
                 0 => self.numeric_field(
                     ui,
                     &format!("{base}.decel_floor"),
-                    "Full decel",
+                    "Full Decel",
                     DECEL_FLOOR_SPEC,
                 ),
                 1 => self.numeric_field(
                     ui,
                     &format!("{base}.boost_cap"),
-                    "Full accel",
+                    "Full Accel",
                     BOOST_CAP_SPEC,
                 ),
                 _ => self.numeric_field(
@@ -1515,19 +1540,15 @@ mod tests {
             ("Deadzone", DEADZONE_SPEC, f64::from(defaults.deadzone)),
             ("Curve", CURVE_SPEC, f64::from(defaults.curve)),
             ("Speed", SPEED_SPEC, f64::from(defaults.speed)),
-            ("Max step", MAX_STEP_SPEC, f64::from(defaults.max_step)),
+            ("Max Step", MAX_STEP_SPEC, f64::from(defaults.max_step)),
+            ("Speed", SCROLL_SPEED_SPEC, f64::from(defaults.scroll_speed)),
             (
-                "Full-stick speed",
-                SCROLL_SPEED_SPEC,
-                f64::from(defaults.scroll_speed),
-            ),
-            (
-                "Shape curve",
+                "Trigger Curve",
                 TRIGGER_CURVE_SPEC,
                 f64::from(defaults.trigger_curve),
             ),
-            ("Full decel", DECEL_FLOOR_SPEC, f64::from(accel.decel_floor)),
-            ("Full accel", BOOST_CAP_SPEC, f64::from(accel.boost_cap)),
+            ("Full Decel", DECEL_FLOOR_SPEC, f64::from(accel.decel_floor)),
+            ("Full Accel", BOOST_CAP_SPEC, f64::from(accel.boost_cap)),
             ("Smoothing", SMOOTHING_SPEC, f64::from(accel.smoothing_ms)),
         ] {
             crate::widgets::assert_slider_typical(label, spec, default);
