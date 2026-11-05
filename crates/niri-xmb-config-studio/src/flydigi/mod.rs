@@ -52,6 +52,14 @@ pub(super) fn t(key: &str, fallback: &'static str) -> &'static str {
     crate::i18n::label_for_key(key, fallback)
 }
 
+/// Attach the catalog's opt-in hover tip, if it has one.
+pub(super) fn with_tip(response: egui::Response, key: &str) -> egui::Response {
+    match crate::i18n::hover_for_key(key) {
+        Some(tip) => response.on_hover_text(tip),
+        None => response,
+    }
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct SlotSummary {
     pub(crate) name: String,
@@ -60,7 +68,6 @@ pub(crate) struct SlotSummary {
 
 #[derive(Clone, Default)]
 pub(crate) struct Summary {
-    pub(crate) device: String,
     pub(crate) firmware: String,
     pub(crate) mac: String,
     pub(crate) battery: u8,
@@ -110,10 +117,10 @@ impl Activity {
         match self {
             Self::Refresh => t("ui.flydigi.refreshing", "Refreshing").to_string(),
             Self::Read(slot) => {
-                format!("{} {}…", t("ui.flydigi.reading", "Reading slot"), slot + 1)
+                format!("{} {}", t("ui.flydigi.reading", "Reading Slot"), slot + 1)
             }
             Self::Write(slot) => {
-                format!("{} {}…", t("ui.flydigi.writing", "Writing slot"), slot + 1)
+                format!("{} {}", t("ui.flydigi.writing", "Writing Slot"), slot + 1)
             }
         }
     }
@@ -601,7 +608,6 @@ fn refresh() -> Result<Summary, String> {
         slots.push(summary);
     }
     Ok(Summary {
-        device: "Vader 4".to_string(),
         firmware: info.firmware(),
         mac: info.mac_string(),
         battery: info.battery,
@@ -915,7 +921,7 @@ mod tests {
         assert_eq!(summary.slots.len(), 4);
         assert_eq!(
             labels::slot_label(1, &summary.slots[1].name),
-            "Slot 2 · unnamed"
+            "Slot 2 · Unnamed"
         );
         assert!(page.config.is_some());
         assert!(!page.dirty());
