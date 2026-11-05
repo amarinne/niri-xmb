@@ -8,20 +8,20 @@ use super::*;
 /// so the long Niri names are abbreviated; the tooltip keeps the full action.
 pub(super) fn action_cell_label(action: &str) -> String {
     match action {
-        "niri.focus-workspace-prev" => "Prev workspace".to_string(),
-        "niri.focus-workspace-next" => "Next workspace".to_string(),
-        "niri.focus-window-prev" => "Prev window".to_string(),
-        "niri.focus-window-next" => "Next window".to_string(),
-        "niri.move-window-workspace-prev" => "Window to prev ws".to_string(),
-        "niri.move-window-workspace-next" => "Window to next ws".to_string(),
-        "niri.move-column-left" => "Column left".to_string(),
-        "niri.move-column-right" => "Column right".to_string(),
-        "niri.focus-monitor-prev" => "Prev monitor".to_string(),
-        "niri.focus-monitor-next" => "Next monitor".to_string(),
-        "niri.move-window-monitor-prev" => "Window to prev mon".to_string(),
-        "niri.move-window-monitor-next" => "Window to next mon".to_string(),
+        "niri.focus-workspace-prev" => "Prev Workspace".to_string(),
+        "niri.focus-workspace-next" => "Next Workspace".to_string(),
+        "niri.focus-window-prev" => "Prev Window".to_string(),
+        "niri.focus-window-next" => "Next Window".to_string(),
+        "niri.move-window-workspace-prev" => "Window to Prev WS".to_string(),
+        "niri.move-window-workspace-next" => "Window to Next WS".to_string(),
+        "niri.move-column-left" => "Column Left".to_string(),
+        "niri.move-column-right" => "Column Right".to_string(),
+        "niri.focus-monitor-prev" => "Prev Monitor".to_string(),
+        "niri.focus-monitor-next" => "Next Monitor".to_string(),
+        "niri.move-window-monitor-prev" => "Window to Prev Mon".to_string(),
+        "niri.move-window-monitor-next" => "Window to Next Mon".to_string(),
         "niri.toggle-overview" => "Overview".to_string(),
-        "niri.close-window" => "Close window".to_string(),
+        "niri.close-window" => "Close Window".to_string(),
         _ => action_label(action),
     }
 }
@@ -49,43 +49,43 @@ pub(super) fn action_label(action: &str) -> String {
         };
     }
     match action {
-        "up" => "Select up",
-        "down" => "Select down",
-        "left" => "Select left",
-        "right" => "Select right",
-        "tab" => "Next output",
-        "back" => "Previous output",
-        "confirm" => "Activate",
-        "close" => "Close popup",
-        "open" => "Open popup",
-        "pointer.left" => "Left click",
-        "pointer.right" => "Right click",
-        "pointer.middle" => "Middle click",
-        "pointer.back" => "Back mouse button",
-        "pointer.forward" => "Forward mouse button",
-        "pointer.move-up" => "Move pointer up",
-        "pointer.move-down" => "Move pointer down",
-        "pointer.move-left" => "Move pointer left",
-        "pointer.move-right" => "Move pointer right",
-        "pointer.scroll-up" => "Scroll up",
-        "pointer.scroll-down" => "Scroll down",
-        "pointer.scroll-left" => "Scroll left",
-        "pointer.scroll-right" => "Scroll right",
-        "xmb.open" => "Open popup",
-        "niri.focus-workspace-prev" => "Previous workspace",
-        "niri.focus-workspace-next" => "Next workspace",
-        "niri.focus-window-prev" => "Previous window",
-        "niri.focus-window-next" => "Next window",
-        "niri.move-window-workspace-prev" => "Move window to previous workspace",
-        "niri.move-window-workspace-next" => "Move window to next workspace",
-        "niri.move-column-left" => "Move column left",
-        "niri.move-column-right" => "Move column right",
-        "niri.focus-monitor-prev" => "Previous monitor",
-        "niri.focus-monitor-next" => "Next monitor",
-        "niri.move-window-monitor-prev" => "Move window to previous monitor",
-        "niri.move-window-monitor-next" => "Move window to next monitor",
-        "niri.toggle-overview" => "Toggle overview",
-        "niri.close-window" => "Close window",
+        "up" => "Select Up",
+        "down" => "Select Down",
+        "left" => "Select Left",
+        "right" => "Select Right",
+        "tab" => "Next Output",
+        "back" => "Previous Output",
+        "confirm" => "Confirm",
+        "close" => "Close Popup",
+        "open" => "Open Popup",
+        "pointer.left" => "Left Click",
+        "pointer.right" => "Right Click",
+        "pointer.middle" => "Middle Click",
+        "pointer.back" => "Back Mouse Button",
+        "pointer.forward" => "Forward Mouse Button",
+        "pointer.move-up" => "Move Pointer Up",
+        "pointer.move-down" => "Move Pointer Down",
+        "pointer.move-left" => "Move Pointer Left",
+        "pointer.move-right" => "Move Pointer Right",
+        "pointer.scroll-up" => "Scroll Up",
+        "pointer.scroll-down" => "Scroll Down",
+        "pointer.scroll-left" => "Scroll Left",
+        "pointer.scroll-right" => "Scroll Right",
+        "xmb.open" => "Open Popup",
+        "niri.focus-workspace-prev" => "Previous Workspace",
+        "niri.focus-workspace-next" => "Next Workspace",
+        "niri.focus-window-prev" => "Previous Window",
+        "niri.focus-window-next" => "Next Window",
+        "niri.move-window-workspace-prev" => "Move Window to Previous Workspace",
+        "niri.move-window-workspace-next" => "Move Window to Next Workspace",
+        "niri.move-column-left" => "Move Column Left",
+        "niri.move-column-right" => "Move Column Right",
+        "niri.focus-monitor-prev" => "Previous Monitor",
+        "niri.focus-monitor-next" => "Next Monitor",
+        "niri.move-window-monitor-prev" => "Move Window to Previous Monitor",
+        "niri.move-window-monitor-next" => "Move Window to Next Monitor",
+        "niri.toggle-overview" => "Toggle Overview",
+        "niri.close-window" => "Close Window",
         _ => return action.to_string(),
     }
     .to_string()
@@ -114,7 +114,7 @@ pub(super) fn combo_label(template: Template, combo: &Value) -> String {
         })
         .unwrap_or_default();
     if names.is_empty() {
-        "not set".to_string()
+        "Not Set".to_string()
     } else {
         names.join(" + ")
     }
@@ -155,12 +155,12 @@ pub(super) fn default_removal_label(situation: &Situation) -> &'static str {
         Situation::Set(_) => {
             i18n::label_for_key("ui.buttons.default_set_fallback", "Default: Base")
         }
-        Situation::Desktop => "Default: nothing",
+        Situation::Desktop => "Default: Nothing",
     }
 }
 
 /// What acts when the edited situation has no binding: the display action and
-/// its source, for example `("Left click", "Base")` or `("Scroll up", "Mod set 1")`.
+/// its source, for example `("Left click", "Base")` or `("Scroll Up", "Modset 1")`.
 pub(super) fn fallback_text(
     model: &Value,
     _template: Template,
@@ -177,7 +177,7 @@ pub(super) fn base_fallback(model: &Value, code: &str) -> Option<(String, String
     if let Some(action) = current_action(model, &Situation::Desktop, code) {
         return Some((action_label(&action), "Base".to_string()));
     }
-    pedal_role(model, code).map(|role| (role.to_string(), "speed pedal".to_string()))
+    pedal_role(model, code).map(|role| (role.to_string(), "Speed Pedal".to_string()))
 }
 
 /// What one stick drives in the selected situation, derived from the pointer

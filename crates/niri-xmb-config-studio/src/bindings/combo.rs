@@ -29,7 +29,7 @@ impl StudioApp {
         ui.horizontal(|ui| {
             ui.label(RichText::new(kind.label()).size(12.0).strong());
             ui.label(
-                RichText::new("Both buttons pressed together")
+                RichText::new("Press Both Together")
                     .size(10.0)
                     .color(TEXT_MUTED),
             );
@@ -56,7 +56,8 @@ impl StudioApp {
             {
                 first = code.to_string();
             }
-            let (picked, response) = combo_button_menu(ui, "first", &current, blocked);
+            let (picked, response) =
+                combo_button_menu(ui, self.template, "first", &current, blocked);
             self.note_content(&response);
             record_pick_rect(ui.ctx(), "combo:first", response.rect);
             if let Some(code) = picked {
@@ -77,7 +78,8 @@ impl StudioApp {
             {
                 second = code.to_string();
             }
-            let (picked, response) = combo_button_menu(ui, "second", &current, blocked);
+            let (picked, response) =
+                combo_button_menu(ui, self.template, "second", &current, blocked);
             self.note_content(&response);
             record_pick_rect(ui.ctx(), "combo:second", response.rect);
             if let Some(code) = picked {
@@ -100,11 +102,6 @@ impl StudioApp {
             record_pick_rect(ui.ctx(), "combo:apply", apply_button.rect);
             if apply_button.clicked() {
                 apply = true;
-            }
-            let cancel = ui.button("Cancel");
-            self.note_content(&cancel);
-            if cancel.clicked() {
-                close = true;
             }
             let clear_button = ui.small_button("Clear");
             self.note_content(&clear_button);
@@ -171,8 +168,16 @@ fn combo_cycle(current: &str, step: isize, blocked: &dyn Fn(&str) -> bool) -> Op
     None
 }
 
+fn combo_code_text(template: Template, code: &str) -> String {
+    match combo_face_label(template, code) {
+        "?" => code.to_string(),
+        face => face.to_string(),
+    }
+}
+
 fn combo_button_menu(
     ui: &mut Ui,
+    template: Template,
     which: &'static str,
     current: &str,
     blocked: impl Fn(&str) -> bool,
@@ -182,18 +187,11 @@ fn combo_button_menu(
     // cycle rebuilt the button id and dropped native focus mid-edit.
     let menu = ComboBox::from_id_salt(("combo-button", which))
         .width(180.0)
-        .selected_text(RichText::new(current).size(10.5))
+        .selected_text(RichText::new(combo_code_text(template, current)).size(10.5))
         .show_ui(ui, |ui| {
             for (code, label) in BUTTONS {
                 if blocked(code) {
-                    let response = ui.add_enabled(
-                        false,
-                        egui::Button::new(
-                            RichText::new(format!("{code}   {label}"))
-                                .monospace()
-                                .size(10.5),
-                        ),
-                    );
+                    let response = ui.add_enabled(false, egui::Button::new(*label));
                     if response.contains_pointer() {
                         crate::widgets::warn_hover(
                             ui,
@@ -202,12 +200,7 @@ fn combo_button_menu(
                         );
                     }
                 } else if ui
-                    .selectable_label(
-                        *code == current,
-                        RichText::new(format!("{code}   {label}"))
-                            .monospace()
-                            .size(10.5),
-                    )
+                    .selectable_label(*code == current, RichText::new(*label).size(10.5))
                     .clicked()
                 {
                     picked = Some(*code);

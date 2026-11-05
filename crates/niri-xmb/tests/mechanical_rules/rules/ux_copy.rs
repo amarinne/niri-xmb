@@ -37,27 +37,20 @@ const LABEL_CALLS: &[&str] = &["label", "button", "heading", "selectable_label"]
 /// `(file under the studio src/, literal findings allowed, issue label)`.
 /// Lower a budget with the page rewrite; never raise one.
 pub const KNOWN: &[(&str, usize, &str)] = &[
-    ("bindings/dock.rs", 2, "COPY-2b (OWNER-2)"),
-    ("bindings/xhb.rs", 1, "COPY-2b"),
-    ("bindings.rs", 2, "COPY-2b"),
+    ("bindings/dock.rs", 0, "COPY-2b (OWNER-2)"),
+    ("bindings/xhb.rs", 0, "COPY-2b"),
+    ("bindings.rs", 0, "COPY-2b"),
     ("controller/pods.rs", 3, "COPY-2b"),
     ("flydigi/fields.rs", 0, "COPY-2b"),
     ("flydigi/mapping.rs", 0, "COPY-2b"),
     ("flydigi/profile.rs", 0, "COPY-2b"),
     ("flydigi/status.rs", 0, "COPY-2b"),
-    ("widgets/callouts.rs", 4, "COPY-2b (OWNER-1)"),
+    ("widgets/callouts.rs", 0, "COPY-2b (OWNER-1)"),
 ];
 
 /// Owner-flagged breaks that stay visible in this list until their slice
 /// fixes them. `(file, text the finding must mention, issue label)`.
-pub const OWNER_CASES: &[(&str, &str, &str)] = &[
-    (
-        "widgets/callouts.rs",
-        "Blue dot: differs from the default.",
-        "OWNER-1",
-    ),
-    ("bindings/dock.rs", "({code})", "OWNER-2"),
-];
+pub const OWNER_CASES: &[(&str, &str, &str)] = &[];
 
 struct Glossary {
     concepts: Vec<(String, Vec<String>)>,

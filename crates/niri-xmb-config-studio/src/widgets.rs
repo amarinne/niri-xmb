@@ -28,11 +28,9 @@ mod audit_tests;
 
 mod callouts;
 pub(crate) mod icons;
-#[cfg(test)]
-pub(crate) use callouts::changed_note;
 pub(super) use callouts::{
-    Callout, CellMark, CrossCell, CrossGroup, ModTag, callout_row, cross_group, pod_geometry,
-    stacked_callout, take_tag_click,
+    Callout, CalloutOutcome, CellMark, CrossCell, CrossGroup, ModTag, callout_row, cross_group,
+    pod_geometry, stacked_callout, take_tag_click,
 };
 
 /// Mark an existing field without allocating layout space or changing widget ids.
