@@ -15,11 +15,20 @@ Features:
 - optional evdev gamepad buttons for the manual popup
 - Noctalia taskbar integration
 - persistent daemon for fast panel startup
+- compositor-blur popup glass with a client capture fallback
 
 Popup movement is off by default. Enable `behavior.move_popup` to press and
 hold the configured border region, then move the pointer after the normal
 `behavior.drag_threshold`. The offset lasts for the current session only;
 `peek.move_popup` is a separate opt-in for an armed peek overlay.
+
+Popup glass uses compositor blur by default. With
+`style.glass_backend = "compositor"` the popup declares a rounded blur region
+through `ext-background-effect-v1` and paints only tint, hairline, and ink, so
+the daemon never captures the screen. If the compositor does not advertise
+blur, the popup falls back to the opaque theme fill.
+`style.glass_backend = "client"` keeps the captured, CPU-blurred backdrop, and
+`style.glass_reduce_transparency` always takes the opaque path.
 
 Gamepad input is enabled by default. The `[gamepad]` table selects a built-in
 `xbox`, `ds4`, or `flydigi` mapping preset (or `auto` detection). Flydigi
@@ -306,6 +315,11 @@ selected level. Follow the daemon's drop lifecycle through the Noctalia log:
 ```sh
 tail -F ~/.cache/noctalia/noctalia.log | rg --line-buffered niri-xmb
 ```
+
+With the compositor glass backend, debug logs include one `niri_xmb::glass`
+line per popup show with the backend, visual surface size, and blur-region rect
+count. Closing the popup logs a `wp_presentation` summary with presented and
+discarded frames and the largest presentation gap.
 
 Inspect the last drop transaction — request id, completed and failed steps,
 generations, and outcome — without raising verbosity:

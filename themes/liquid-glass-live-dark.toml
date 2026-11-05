@@ -3,6 +3,7 @@
 [style]
 glass_enabled = true
 glass_mode = "dark"
+glass_backend = "compositor"
 glass_light_tint = 1.0
 glass_dark_tint = 1.0
 glass_blur = 18.0
