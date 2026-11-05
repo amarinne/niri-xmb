@@ -1,5 +1,6 @@
 //! Modset layers share the Base controller drawing and binding dock.
 use super::*;
+use egui::Color32;
 use niri_xmb::config::{GamepadModsetConfig, MODSET_MAX_COUNT, XHB_TAP_MAX_MS, XHB_TAP_MIN_MS};
 
 pub(super) fn set_label(model: &Value, index: usize) -> String {
@@ -159,7 +160,9 @@ impl StudioApp {
         }
     }
 
-    pub(super) fn situation_switch(&mut self, ui: &mut Ui) {
+    /// One fixed-height row above the drawing: layer chips on the left, one
+    /// panel toggle each on the right. Opening a panel never resizes this row.
+    pub(super) fn buttons_toolbar(&mut self, ui: &mut Ui) {
         let situations = visible_situations(&self.model);
         if !situations.contains(&self.buttons.situation) {
             self.buttons.situation = Situation::Desktop;
@@ -168,94 +171,149 @@ impl StudioApp {
         self.buttons.tab_rects.clear();
         let mut items: Vec<(Rect, String)> = Vec::new();
         let marks = self.tab_marks(&situations);
-        ui.horizontal_wrapped(|ui| {
-            ui.label(
-                RichText::new(i18n::label_for_key("ui.modset.layers", "Layers")).color(TEXT_MUTED),
-            );
-            for (index, situation) in situations.iter().enumerate() {
-                let label = match situation {
-                    Situation::Desktop => "Base".to_string(),
-                    Situation::Set(set) => layer_label(self.template, &self.model, *set),
-                };
-                let response = chip_button(ui, &label, *situation == self.buttons.situation);
-                for (offset, color) in marks[index].iter().enumerate() {
-                    let start = response.rect.left_bottom() + Vec2::new(offset as f32 * 10., -1.);
-                    ui.painter().line_segment(
-                        [start, start + Vec2::new(8., 0.)],
-                        Stroke::new(2_f32, *color),
-                    );
-                }
-                record_pick_rect(ui.ctx(), &format!("layer:{index}"), response.rect);
-                self.buttons
-                    .tab_rects
-                    .push((situation.clone(), response.rect));
-                items.push((response.rect, label.clone()));
-                if self.focus.item_focused(ItemGroup::Situations, index) {
-                    paint_focus_ring(ui, response.rect);
-                }
-                if response.clicked() {
-                    self.focus.sync_item(ItemGroup::Situations, index);
-                    self.activate_situation_tab(index);
-                }
-                if let Situation::Set(set) = situation {
-                    response.on_hover_text(layer_tooltip(&self.model, *set));
-                }
-            }
-            let can_add = new_modset_seed(&self.model).is_some();
-            let response = ui.add_enabled(
-                can_add,
-                egui::Button::new(i18n::label_for_key("ui.modset.add", "+ Modset")),
-            );
-            record_pick_rect(ui.ctx(), "layer:add", response.rect);
-            if can_add {
-                items.push((
-                    response.rect,
-                    i18n::label_for_key("ui.modset.add", "+ Modset").to_string(),
-                ));
-            }
-            if self
-                .focus
-                .item_focused(ItemGroup::Situations, situations.len())
-            {
-                paint_focus_ring(ui, response.rect);
-            }
-            if response.clicked() {
-                self.activate_situation_tab(situations.len());
-            }
-        });
+        let group = open_group(ui, "buttons-toolbar", "Layers", false);
+        let width = ui.available_width();
+        // Wide pages keep one fixed-height row. Narrow pages wrap the chips
+        // and put the toggles on their own row, so the toolbar never widens
+        // the page or squeezes the dock.
+        let row = if width >= TOOLBAR_WIDE_MIN {
+            ui.allocate_ui_with_layout(
+                Vec2::new(width, TOOLBAR_HEIGHT),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    self.toolbar_layers(ui, &situations, &marks, &mut items);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        self.toolbar_panels(ui);
+                    });
+                },
+            )
+            .response
+            .rect
+        } else {
+            let origin = ui.cursor().min;
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
+                self.toolbar_layers(ui, &situations, &marks, &mut items);
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                self.toolbar_panels(ui);
+            });
+            Rect::from_min_max(origin, Pos2::new(origin.x + width, ui.cursor().top()))
+        };
+        close_group(ui, group, row);
+        record_toolbar_rect(ui.ctx(), row);
         self.focus
             .register_items(ItemGroup::Situations, None, &items);
-        // Reserve one status row for Base too, so changing layers keeps the drawing in place.
-        let status = match self.buttons.situation {
-            Situation::Desktop => "Base".to_string(),
-            Situation::Set(index) => format!(
-                "{} · {}",
-                set_label(&self.model, index),
-                activation_badge(&self.model, index)
-            ),
-        };
-        ui.label(RichText::new(status).size(10.5).color(TEXT_MUTED));
         ui.add_space(self.lane_space());
     }
 
-    pub(super) fn layer_settings(&mut self, ui: &mut Ui) {
-        let title = i18n::label_for_key("ui.modset.settings", "Layer settings");
-        let response = ui.button(format!(
-            "{} {title}",
-            if self.buttons.layer_settings_open {
-                "v"
-            } else {
-                ">"
+    fn toolbar_layers(
+        &mut self,
+        ui: &mut Ui,
+        situations: &[Situation],
+        marks: &[Vec<Color32>],
+        items: &mut Vec<(Rect, String)>,
+    ) {
+        ui.label(
+            RichText::new(i18n::label_for_key("ui.modset.layers", "Layers")).color(TEXT_MUTED),
+        );
+        for (index, situation) in situations.iter().enumerate() {
+            let label = match situation {
+                Situation::Desktop => "Base".to_string(),
+                Situation::Set(set) => layer_label(self.template, &self.model, *set),
+            };
+            let response = chip_button(ui, &label, *situation == self.buttons.situation);
+            let status = match situation {
+                Situation::Desktop => "Base".to_string(),
+                Situation::Set(set) => format!(
+                    "{} · {}",
+                    set_label(&self.model, *set),
+                    activation_badge(&self.model, *set)
+                ),
+            };
+            let response = match situation {
+                Situation::Desktop => response.on_hover_text(status),
+                Situation::Set(set) => response
+                    .on_hover_text(format!("{status}\n{}", layer_tooltip(&self.model, *set))),
+            };
+            for (offset, color) in marks[index].iter().enumerate() {
+                let start = response.rect.left_bottom() + Vec2::new(offset as f32 * 10., -1.);
+                ui.painter().line_segment(
+                    [start, start + Vec2::new(8., 0.)],
+                    Stroke::new(2_f32, *color),
+                );
             }
-        ));
-        self.note_content(&response);
-        record_pick_rect(ui.ctx(), "modset:settings", response.rect);
+            record_pick_rect(ui.ctx(), &format!("layer:{index}"), response.rect);
+            self.buttons
+                .tab_rects
+                .push((situation.clone(), response.rect));
+            items.push((response.rect, label));
+            if self.focus.item_focused(ItemGroup::Situations, index) {
+                paint_focus_ring(ui, response.rect);
+            }
+            if response.clicked() {
+                self.focus.sync_item(ItemGroup::Situations, index);
+                self.activate_situation_tab(index);
+            }
+        }
+        let can_add = new_modset_seed(&self.model).is_some();
+        let response = ui.add_enabled(
+            can_add,
+            egui::Button::new(i18n::label_for_key("ui.modset.add", "+ Modset")),
+        );
+        record_pick_rect(ui.ctx(), "layer:add", response.rect);
+        if can_add {
+            items.push((
+                response.rect,
+                i18n::label_for_key("ui.modset.add", "+ Modset").to_string(),
+            ));
+        }
+        if self
+            .focus
+            .item_focused(ItemGroup::Situations, situations.len())
+        {
+            paint_focus_ring(ui, response.rect);
+        }
         if response.clicked() {
-            self.buttons.layer_settings_open = !self.buttons.layer_settings_open;
+            self.activate_situation_tab(situations.len());
         }
-        if !self.buttons.layer_settings_open {
-            return;
+    }
+
+    fn toolbar_panels(&mut self, ui: &mut Ui) {
+        let display = self.display_toggle_label();
+        self.panel_toggle(ui, ButtonsPanel::Display, &display);
+        self.panel_toggle(
+            ui,
+            ButtonsPanel::PressTogether,
+            i18n::label_for_key("ui.modset.press_together", "Press together"),
+        );
+        self.panel_toggle(
+            ui,
+            ButtonsPanel::LayerSettings,
+            i18n::label_for_key("ui.modset.settings", "Layer settings"),
+        );
+    }
+
+    /// The Display toggle carries the changed-binding count, like the chip it
+    /// replaced, and never changes the row height.
+    fn display_toggle_label(&self) -> String {
+        let count = self.buttons.changes.len();
+        let noun = if count == 1 { "change" } else { "changes" };
+        let display = i18n::label_for_key("ui.buttons.show_defaults", "Display");
+        format!("{display} · {count} {noun}")
+    }
+
+    fn panel_toggle(&mut self, ui: &mut Ui, panel: ButtonsPanel, label: &str) {
+        let response = chip_button(ui, label, self.buttons.panel == Some(panel));
+        self.note_content(&response);
+        record_pick_rect(ui.ctx(), panel.pick_key(), response.rect);
+        if response.clicked() {
+            self.buttons.toggle_panel(panel);
         }
+    }
+
+    pub(super) fn layer_settings_body(&mut self, ui: &mut Ui) {
         self.bool_field(ui, "gamepad.navi.xhb.enabled", "Enable modsets");
         self.segmented_field(
             ui,

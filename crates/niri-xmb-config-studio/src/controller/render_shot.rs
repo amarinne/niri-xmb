@@ -38,7 +38,8 @@
 //! for the failed-open banner; combine with `SHOT_INPUT_STATE=down`),
 //! `SHOT_DOCK` (button code to open in the dock), `SHOT_COMBO` (open | toggle),
 //! `SHOT_DOCK_DESKTOP` (scroll an open dock to Desktop / Niri),
-//! `SHOT_XHB_SETTINGS` (expand Layer settings), `SHOT_XHB_MS` (window text),
+//! `SHOT_PANEL` (layers | press | display: open one Buttons panel),
+//! `SHOT_XHB_SETTINGS` (open Layer settings), `SHOT_XHB_MS` (window text),
 //! `SHOT_XHB_ACTIVATION` (hold | toggle | mixed),
 //! `SHOT_NIRI_XMB` (daemon binary that loads the config; default: the
 //! installed one, which may predate the validator under test).
@@ -274,7 +275,16 @@ fn render_studio_png() {
                 .map_or(Situation::Desktop, Situation::Set),
         };
         if std::env::var_os("SHOT_DEFAULTS").is_some() {
-            app.buttons.show_defaults = true;
+            app.buttons.panel = Some(crate::bindings::ButtonsPanel::Display);
+        }
+        if let Ok(panel) = std::env::var("SHOT_PANEL") {
+            app.buttons.panel = match panel.as_str() {
+                "layers" | "layer-settings" => Some(crate::bindings::ButtonsPanel::LayerSettings),
+                "press" | "press-together" => Some(crate::bindings::ButtonsPanel::PressTogether),
+                "display" => Some(crate::bindings::ButtonsPanel::Display),
+                "none" | "" => None,
+                other => panic!("unknown SHOT_PANEL={other}"),
+            };
         }
         if let Ok(code) = std::env::var("SHOT_DOCK") {
             app.buttons
@@ -416,7 +426,10 @@ fn render_studio_png() {
         harness.step();
     }
     if std::env::var_os("SHOT_XHB_SETTINGS").is_some() {
-        harness.state_mut().buttons.open_layer_settings();
+        harness
+            .state_mut()
+            .buttons
+            .open_panel(crate::bindings::ButtonsPanel::LayerSettings);
         harness.step();
     }
     // Open the F10 main menu through the public key path.

@@ -727,6 +727,11 @@ pub static CATALOG: &[Entry] = &[
         "Edit activation, name, and activator inputs."
     ),
     e!(
+        "ui.modset.press_together",
+        "Press together",
+        "Edit the Open popup and Game / Desktop combos and the trigger threshold."
+    ),
+    e!(
         "ui.modset.delete_confirm",
         "Delete this modset and its bindings?",
         "Deletion requires confirmation."
