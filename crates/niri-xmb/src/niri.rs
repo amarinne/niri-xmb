@@ -4,8 +4,15 @@ use crate::wayland::WakeHandle;
 use crossbeam_channel::{Receiver, Sender};
 use niri_ipc::socket::Socket;
 use niri_ipc::{Action, Event, Request, Response, WorkspaceReferenceArg};
+use std::path::PathBuf;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+/// How long the daemon keeps retrying after Niri's socket path disappears
+/// before it shuts itself down. A surviving daemon would otherwise keep a
+/// dead `NIRI_SOCKET`, block a replacement on the control socket, and never
+/// see the restarted compositor.
+pub const NIRI_GONE_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NiriHealth {
@@ -32,6 +39,78 @@ pub enum NiriHealthUpdate {
     EventConnected,
     EventDisconnected(String),
     ActionFailed(String),
+}
+
+/// Whether the Niri this daemon belongs to can still come back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NiriLiveness {
+    Alive,
+    Gone,
+}
+
+/// Decide whether a lost event stream means the Niri session is gone.
+///
+/// The socket path is authoritative: while it exists, a dropped event stream
+/// is a compositor hiccup and the event thread reconnects. Only after the
+/// path is gone and reconnection has failed for the whole timeout does this
+/// daemon exit, so a replacement cannot start against a stale control socket.
+pub fn niri_liveness(
+    event_stream_connected: bool,
+    niri_socket_exists: bool,
+    failing_for: Option<Duration>,
+) -> NiriLiveness {
+    if event_stream_connected || niri_socket_exists {
+        return NiriLiveness::Alive;
+    }
+    match failing_for {
+        Some(elapsed) if elapsed >= NIRI_GONE_TIMEOUT => NiriLiveness::Gone,
+        _ => NiriLiveness::Alive,
+    }
+}
+
+/// Tracks how long the event stream has been down.
+///
+/// A successful reconnect clears the start time, so the timeout always
+/// measures one continuous failure and a recovered stream never carries an
+/// old countdown into the next failure.
+#[derive(Debug, Default)]
+pub struct NiriWatchdog {
+    failing_since: Option<Instant>,
+}
+
+impl NiriWatchdog {
+    pub fn observe(&mut self, event_stream_connected: bool, now: Instant) {
+        if event_stream_connected {
+            self.failing_since = None;
+        } else if self.failing_since.is_none() {
+            self.failing_since = Some(now);
+        }
+    }
+
+    pub fn failing_for(&self, now: Instant) -> Option<Duration> {
+        self.failing_since
+            .map(|since| now.saturating_duration_since(since))
+    }
+
+    pub fn verdict(
+        &self,
+        event_stream_connected: bool,
+        niri_socket_exists: bool,
+        now: Instant,
+    ) -> NiriLiveness {
+        niri_liveness(
+            event_stream_connected,
+            niri_socket_exists,
+            self.failing_for(now),
+        )
+    }
+}
+
+/// Whether the socket path Niri exported in `NIRI_SOCKET` still exists.
+pub fn socket_exists() -> bool {
+    std::env::var_os(niri_ipc::socket::SOCKET_PATH_ENV)
+        .map(PathBuf::from)
+        .is_some_and(|path| path.exists())
 }
 
 #[derive(Debug, Clone)]
@@ -803,6 +882,123 @@ mod tests {
         assert!(health.event_stream_connected);
         assert_eq!(health.last_event_error.as_deref(), Some("lost stream"));
         assert_eq!(health.last_action_error.as_deref(), Some("focus failed"));
+    }
+
+    #[test]
+    fn an_existing_niri_socket_never_ends_the_session() {
+        assert_eq!(
+            niri_liveness(false, true, Some(NIRI_GONE_TIMEOUT)),
+            NiriLiveness::Alive
+        );
+        assert_eq!(
+            niri_liveness(false, true, Some(NIRI_GONE_TIMEOUT * 6)),
+            NiriLiveness::Alive
+        );
+        assert_eq!(niri_liveness(true, false, None), NiriLiveness::Alive);
+    }
+
+    #[test]
+    fn a_missing_socket_ends_the_session_only_after_the_timeout() {
+        assert_eq!(
+            niri_liveness(
+                false,
+                false,
+                Some(NIRI_GONE_TIMEOUT - Duration::from_millis(1))
+            ),
+            NiriLiveness::Alive
+        );
+        assert_eq!(
+            niri_liveness(false, false, Some(NIRI_GONE_TIMEOUT)),
+            NiriLiveness::Gone
+        );
+        assert_eq!(
+            niri_liveness(
+                false,
+                false,
+                Some(NIRI_GONE_TIMEOUT + Duration::from_secs(1))
+            ),
+            NiriLiveness::Gone
+        );
+        assert_eq!(niri_liveness(false, false, None), NiriLiveness::Alive);
+    }
+
+    #[test]
+    fn a_reconnect_resets_the_failure_timer() {
+        let started = Instant::now();
+        let mut watchdog = NiriWatchdog::default();
+
+        watchdog.observe(false, started);
+        assert_eq!(
+            watchdog.failing_for(started + Duration::from_secs(5)),
+            Some(Duration::from_secs(5))
+        );
+
+        watchdog.observe(true, started + Duration::from_secs(6));
+        assert_eq!(watchdog.failing_for(started + Duration::from_secs(6)), None);
+
+        watchdog.observe(false, started + Duration::from_secs(7));
+        assert_eq!(
+            watchdog.failing_for(started + Duration::from_secs(16)),
+            Some(Duration::from_secs(9)),
+            "the second failure counts from its own start, not from the first"
+        );
+        assert_eq!(
+            watchdog.verdict(false, false, started + Duration::from_secs(16)),
+            NiriLiveness::Alive
+        );
+        assert_eq!(
+            watchdog.verdict(false, false, started + Duration::from_secs(17)),
+            NiriLiveness::Gone
+        );
+    }
+
+    /// The decision reads the real filesystem: a fake Niri socket keeps the
+    /// daemon alive, and removing it starts the countdown.
+    #[test]
+    fn a_fake_niri_socket_keeps_the_session_alive_until_it_is_removed() {
+        use std::os::unix::net::UnixListener;
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
+        let sequence = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "niri-xmb-watchdog-{}-{sequence}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("niri.wayland-1.sock");
+
+        let listener = match UnixListener::bind(&path) {
+            Ok(listener) => listener,
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+                let _ = std::fs::remove_dir_all(&dir);
+                return;
+            }
+            Err(error) => panic!("failed to bind fake Niri socket: {error}"),
+        };
+
+        assert_eq!(
+            niri_liveness(false, path.exists(), Some(NIRI_GONE_TIMEOUT)),
+            NiriLiveness::Alive
+        );
+
+        drop(listener);
+        std::fs::remove_file(&path).unwrap();
+
+        assert_eq!(
+            niri_liveness(
+                false,
+                path.exists(),
+                Some(NIRI_GONE_TIMEOUT - Duration::from_secs(1))
+            ),
+            NiriLiveness::Alive
+        );
+        assert_eq!(
+            niri_liveness(false, path.exists(), Some(NIRI_GONE_TIMEOUT)),
+            NiriLiveness::Gone
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Records every action it is handed, and fails the next send once when

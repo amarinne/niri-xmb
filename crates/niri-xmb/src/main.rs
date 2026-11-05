@@ -31,7 +31,7 @@ use focus::{FOCUS_SETTLE, FocusVerdict, FocusWatcher};
 use gamepad::{GamepadEvent, GamepadStatus, KeyboardEmitter};
 use ipc::{ControlCommand, ControlRequest};
 use model::Snapshot;
-use niri::{NiriCommand, NiriHealth, NiriRequest, spawn as spawn_niri};
+use niri::{NiriCommand, NiriHealth, NiriLiveness, NiriRequest, NiriWatchdog, spawn as spawn_niri};
 use niri_ipc::socket::Socket;
 use niri_ipc::{Request, Response};
 use niri_xmb::{config, model, render, wire};
@@ -44,7 +44,7 @@ use selection::{
 };
 use status::publish_snapshot;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use wayland::{
@@ -203,8 +203,106 @@ impl Deadlines {
     }
 }
 
+/// What a running daemon reports about itself in `status`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DaemonIdentity {
+    version: Option<String>,
+    build_id: Option<String>,
+    event_stream_connected: bool,
+}
+
+impl DaemonIdentity {
+    fn parse(status: &str) -> Option<Self> {
+        let value: serde_json::Value = serde_json::from_str(status).ok()?;
+        // Only a niri-xmb daemon answers with a `niri` health block. Anything
+        // else on the socket is not ours to stop.
+        value.get("niri")?;
+        Some(Self {
+            version: value
+                .pointer("/daemon/version")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned),
+            build_id: value
+                .pointer("/daemon/build_id")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned),
+            event_stream_connected: value
+                .pointer("/niri/event_stream_connected")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
+        })
+    }
+
+    /// Why this daemon has to make way for the newly started binary.
+    fn takeover_reason(&self) -> Option<&'static str> {
+        if !self.event_stream_connected {
+            return Some("its Niri event stream is down");
+        }
+        if self.version.as_deref() != Some(ipc::daemon_version())
+            || self.build_id.as_deref() != Some(ipc::daemon_build_id())
+        {
+            return Some("it runs a different build");
+        }
+        None
+    }
+}
+
+/// Stop a daemon that can no longer serve this Niri session or lacks this
+/// binary's build, so the control socket is free for this process.
+///
+/// A healthy daemon on the same build keeps the socket, and this process
+/// exits as a second daemon did before.
+fn take_over_stale_daemon() -> Result<()> {
+    let socket = ipc::socket_path();
+    let status = match ipc::send(ControlCommand::Status) {
+        Ok(status) => status,
+        // No daemon answered; `serve_at` will clean up any stale socket.
+        Err(_) => return Ok(()),
+    };
+    let Some(identity) = DaemonIdentity::parse(&status) else {
+        anyhow::bail!(
+            "control socket {} is served by an incompatible process",
+            socket.display()
+        );
+    };
+    let Some(reason) = identity.takeover_reason() else {
+        anyhow::bail!("niri-xmb daemon is already running ({})", socket.display());
+    };
+
+    tracing::info!(reason, "stopping a stale niri-xmb daemon");
+    let response = ipc::send(ControlCommand::Quit).context("failed to stop the stale daemon")?;
+    if response.trim() != "ok" {
+        anyhow::bail!("stale daemon rejected quit: {}", response.trim());
+    }
+    if !wait_for_path_gone(&socket, Duration::from_secs(3)) {
+        anyhow::bail!(
+            "stale daemon did not release {} within 3 seconds",
+            socket.display()
+        );
+    }
+    tracing::info!(socket = %socket.display(), "stale daemon stopped");
+    Ok(())
+}
+
+fn wait_for_path_gone(path: &Path, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if !path.exists() {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
 fn run_daemon(config_path: PathBuf) -> Result<()> {
     let mut config = Config::load(&config_path)?;
+    // Freeze this process's build id before an install can replace the file
+    // it was read from; a replacement daemon compares it against this one.
+    let _ = ipc::daemon_build_id();
+    take_over_stale_daemon()?;
     let output_names = connected_outputs()?;
     if output_names.is_empty() {
         anyhow::bail!("Niri reported no connected outputs");
@@ -261,7 +359,7 @@ fn run_daemon(config_path: PathBuf) -> Result<()> {
     let (control_tx, control_rx) = unbounded::<ControlRequest>();
     // Dropped with the daemon, which removes the file.
     let mirror = mirror::SnapshotMirror::new();
-    let _control_server =
+    let control_server =
         ipc::serve_with_subscriptions(control_tx, wake.handle(), Arc::clone(&subscriptions))?;
 
     let mut state = DaemonState::with_subscriptions(
@@ -274,6 +372,7 @@ fn run_daemon(config_path: PathBuf) -> Result<()> {
     publish_snapshot(&state.snapshot, &subscriptions, mirror.as_ref());
 
     let mut wait_timeout = Duration::ZERO;
+    let mut niri_watchdog = NiriWatchdog::default();
     tracing::info!(
         config = %config_path.display(),
         background = %config.style.background,
@@ -281,7 +380,17 @@ fn run_daemon(config_path: PathBuf) -> Result<()> {
         "niri-xmb daemon started"
     );
     while state.running {
-        surfaces.dispatch(&wake, wait_timeout)?;
+        if let Err(error) = surfaces.dispatch(&wake, wait_timeout) {
+            tracing::warn!(%error, "Wayland dispatch failed");
+            // Niri is the compositor too. Without its socket there is
+            // nothing to reconnect to, so exit cleanly for the unit rather
+            // than as a failure it would retry.
+            if !niri::socket_exists() {
+                state.running = false;
+                break;
+            }
+            return Err(error).context("Wayland dispatch failed");
+        }
         state.dirty |= surfaces.needs_redraw();
 
         while let Ok((x, y)) = cursor_restore_rx.try_recv() {
@@ -309,6 +418,17 @@ fn run_daemon(config_path: PathBuf) -> Result<()> {
 
         let now = Instant::now();
         state.now = now;
+        niri_watchdog.observe(state.niri_health.event_stream_connected, now);
+        if niri_watchdog.verdict(
+            state.niri_health.event_stream_connected,
+            niri::socket_exists(),
+            now,
+        ) == NiriLiveness::Gone
+        {
+            tracing::info!("Niri is gone; shutting down");
+            state.running = false;
+            break;
+        }
         while let Ok(result) = niri_transaction_rx.try_recv() {
             state.drop_transactions.record_action_result(result, now);
         }
@@ -376,7 +496,18 @@ fn run_daemon(config_path: PathBuf) -> Result<()> {
         wait_timeout = state.next_wait(&config, animating, Instant::now());
     }
 
-    surfaces.hide_all_popups()
+    // Niri may already be gone, so hiding is best effort: the control socket
+    // and pad grab still have to be released, and the exit must stay success
+    // for `Restart=on-failure` to leave the daemon stopped.
+    if let Err(error) = surfaces.hide_all_popups() {
+        tracing::debug!(%error, "failed to hide popups during shutdown");
+    }
+    // Hand a replacement daemon a clean device: release the pad grab before
+    // the control socket disappears, or two daemons briefly own the pad.
+    drop(keyboard_emitter);
+    drop(gamepad);
+    drop(control_server);
+    Ok(())
 }
 
 /// Everything the daemon loop carries from one iteration to the next.
@@ -1255,6 +1386,74 @@ mod tests {
         }];
         resolve_bars(&mut config, &["eDP-1".to_string()]);
         assert!(config.bars.is_empty());
+    }
+
+    #[test]
+    fn a_healthy_daemon_on_the_same_build_is_left_running() {
+        let status = serde_json::json!({
+            "daemon": {
+                "version": ipc::daemon_version(),
+                "build_id": ipc::daemon_build_id(),
+            },
+            "niri": { "event_stream_connected": true },
+        })
+        .to_string();
+
+        let identity = DaemonIdentity::parse(&status).expect("daemon status");
+        assert_eq!(identity.takeover_reason(), None);
+    }
+
+    #[test]
+    fn a_daemon_with_a_lost_event_stream_is_replaced() {
+        let status = serde_json::json!({
+            "daemon": {
+                "version": ipc::daemon_version(),
+                "build_id": ipc::daemon_build_id(),
+            },
+            "niri": { "event_stream_connected": false },
+        })
+        .to_string();
+
+        let identity = DaemonIdentity::parse(&status).expect("daemon status");
+        assert_eq!(
+            identity.takeover_reason(),
+            Some("its Niri event stream is down")
+        );
+    }
+
+    #[test]
+    fn a_daemon_from_another_build_is_replaced() {
+        let status = serde_json::json!({
+            "daemon": {
+                "version": "0.0.0",
+                "build_id": "0000000000000000",
+            },
+            "niri": { "event_stream_connected": true },
+        })
+        .to_string();
+
+        let identity = DaemonIdentity::parse(&status).expect("daemon status");
+        assert_eq!(
+            identity.takeover_reason(),
+            Some("it runs a different build")
+        );
+
+        // A pre-identity daemon reports no build at all; it is not current.
+        let status = serde_json::json!({
+            "niri": { "event_stream_connected": true },
+        })
+        .to_string();
+        let identity = DaemonIdentity::parse(&status).expect("daemon status");
+        assert_eq!(
+            identity.takeover_reason(),
+            Some("it runs a different build")
+        );
+    }
+
+    #[test]
+    fn a_non_daemon_status_is_not_parsed() {
+        assert!(DaemonIdentity::parse("not json").is_none());
+        assert!(DaemonIdentity::parse("{}").is_none());
     }
 
     /// The loop sleeps until the soonest thing it is waiting for, and an

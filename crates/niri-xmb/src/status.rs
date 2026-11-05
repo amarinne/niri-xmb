@@ -65,6 +65,10 @@ impl DaemonState {
             "outputs": self.panel.outputs(),
             "generation": self.snapshot.generation,
             "socket": ipc::socket_path(),
+            "daemon": {
+                "version": ipc::daemon_version(),
+                "build_id": ipc::daemon_build_id(),
+            },
             // The dock polls this file instead of forking a process per tick; it
             // cannot read the environment, so the path is published here.
             "snapshot_mirror": mirror::mirror_path(),
@@ -182,6 +186,20 @@ mod tests {
         assert!(
             value.get("snapshot_mirror").is_some(),
             "status must publish where the snapshot mirror lives"
+        );
+    }
+
+    #[test]
+    fn status_response_reports_the_daemon_identity() {
+        let state = DaemonState::new(protocol_snapshot());
+        let value: serde_json::Value =
+            serde_json::from_str(&state.status_response(true, None, 0)).unwrap();
+
+        assert_eq!(value["daemon"]["version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(value["daemon"]["build_id"], ipc::daemon_build_id());
+        assert!(
+            !value["daemon"]["build_id"].as_str().unwrap().is_empty(),
+            "status must identify the running build for daemon takeover"
         );
     }
 
