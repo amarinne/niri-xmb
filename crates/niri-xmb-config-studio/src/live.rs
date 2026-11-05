@@ -490,10 +490,12 @@ pub(super) fn axes_list(ui: &mut Ui, view: &GamepadLiveView) {
     }
     for (label, axis, button) in [("LT", "ABS_Z", "BTN_TL2"), ("RT", "ABS_RZ", "BTN_TR2")] {
         let value = view.trigger(axis, button);
+        // The percent is part of the read-only value, not a field label.
+        let text = format!("{:>3.0}%", value * 100.0);
         ui.horizontal(|ui| {
             ui.label(RichText::new(label).monospace().size(9.0).color(TEXT_DIM));
             ui.label(
-                RichText::new(format!("{:>3.0}%", value * 100.0))
+                RichText::new(text)
                     .monospace()
                     .size(9.0)
                     .color(if value > 0.05 { TEXT } else { TEXT_DIM }),

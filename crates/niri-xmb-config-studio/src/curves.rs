@@ -304,7 +304,7 @@ impl StudioApp {
             if add_point.clicked() {
                 self.add_trigger_point(consumer);
             }
-            let convert = tt(ui.small_button("Edit as points"), "ui.action.convert_curve");
+            let convert = tt(ui.small_button("Edit As Points"), "ui.action.convert_curve");
             self.note_content(&convert);
             crate::focus::mark_row(
                 ui,
@@ -312,7 +312,7 @@ impl StudioApp {
                     convert.rect.left_top() - Vec2::new(1.0, 0.0),
                     convert.rect.left_bottom(),
                 ),
-                "Edit as points",
+                "Edit As Points",
             );
             if convert.clicked() {
                 for _ in self.trigger_points(consumer).len()..3 {

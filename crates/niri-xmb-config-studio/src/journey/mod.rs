@@ -327,8 +327,8 @@ mod tests {
         for (label, path) in [
             ("Enabled", "gamepad.enabled"),
             ("Rescue combo", "gamepad.rescue_combo"),
-            ("Grab in navi", "gamepad.mode.grab_in_navi"),
-            ("Reset on disconnect", "gamepad.mode.reset_on_disconnect"),
+            ("Grab in Navi", "gamepad.mode.grab_in_navi"),
+            ("Reset on Disconnect", "gamepad.mode.reset_on_disconnect"),
         ] {
             let before = journey_value(&harness, path);
             let id = analog::field(&harness, label);
