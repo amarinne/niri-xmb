@@ -296,6 +296,31 @@ impl StudioApp {
             self.theme_selector(ui);
         });
         section_card_keyed(ui, SectionId::PopupStylePanel.key(), "Panel", |ui| {
+            self.bool_field(ui, "style.glass_enabled", "Liquid glass");
+            if get_path(&self.model, "style.glass_enabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
+                self.segmented_field(
+                    ui,
+                    "style.glass_mode",
+                    "Glass mode",
+                    &["auto", "light", "dark"],
+                );
+                self.numeric_field(
+                    ui,
+                    "style.glass_light_tint",
+                    "Light tint",
+                    NumericSpec::new(0.0, 1.5, 0.5..=1.5, 0.01, Unit::X),
+                );
+                self.numeric_field(
+                    ui,
+                    "style.glass_dark_tint",
+                    "Dark tint",
+                    NumericSpec::new(0.0, 1.5, 0.5..=1.5, 0.01, Unit::X),
+                );
+                self.bool_field(ui, "style.glass_reduce_transparency", "Reduce transparency");
+            }
             self.background_mode_field(ui);
             self.color_field(ui, "style.background", "Background");
             let mode = get_path(&self.model, "style.background_mode")
@@ -348,14 +373,13 @@ impl StudioApp {
                 "Urgent indicator",
                 &["none", "ring", "glow", "badge"],
             );
-            let numbers = match get_path(&self.model, "style.urgent_indicator")
-                .and_then(Value::as_str)
-            {
-                Some("ring") => Some(URGENT_RING_NUMBERS),
-                Some("glow") => Some(URGENT_GLOW_NUMBERS),
-                Some("badge") => Some(URGENT_BADGE_NUMBERS),
-                _ => None,
-            };
+            let numbers =
+                match get_path(&self.model, "style.urgent_indicator").and_then(Value::as_str) {
+                    Some("ring") => Some(URGENT_RING_NUMBERS),
+                    Some("glow") => Some(URGENT_GLOW_NUMBERS),
+                    Some("badge") => Some(URGENT_BADGE_NUMBERS),
+                    _ => None,
+                };
             // The knobs of the other modes stay out of the layout, so reserve
             // the tallest set for every mode: choosing one never changes the
             // card height, and egui never clamps the page offset under the

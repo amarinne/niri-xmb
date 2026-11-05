@@ -476,42 +476,50 @@ fn pointer_clicks_never_scroll(size: [f32; 2]) {
 /// click pass above covers every stop; this names the short-page case.
 #[test]
 fn urgent_indicator_click_keeps_scroll_offset() {
-    let mut harness = lint_harness("lint_ux_urgent", SIZES[0]);
-    let tab = PopupTab::ALL
-        .iter()
-        .position(|tab| *tab == PopupTab::Theme)
-        .expect("Theme tab");
-    open_page(&mut harness, Section::Popup, Some(tab));
-    let field = analog::field(&harness, "Urgent indicator");
-    let index = harness
-        .state()
-        .content_focus
-        .iter()
-        .position(|(id, _)| *id == field)
-        .expect("the urgent indicator row has a stop");
-    let page_rect = viewport(&harness);
-    let top = harness.state().content_focus[index].1.top();
-    let offset = scroll_offset(&harness).y + top - page_rect.top() - 40.0;
-    set_scroll_offset(&mut harness, offset);
-    let before = scroll_offset(&harness);
-    assert!(before.y > 0.0, "the page scrolled to the urgent row");
-    for choice in 0..4 {
-        let rect = harness
+    for size in SIZES {
+        let mut harness = lint_harness("lint_ux_urgent", size);
+        let tab = PopupTab::ALL
+            .iter()
+            .position(|tab| *tab == PopupTab::Theme)
+            .expect("Theme tab");
+        open_page(&mut harness, Section::Popup, Some(tab));
+        let field = analog::field(&harness, "Urgent indicator");
+        let index = harness
             .state()
             .content_focus
-            .get(index + choice)
-            .expect("the four mode choices follow the row")
-            .1;
+            .iter()
+            .position(|(id, _)| *id == field)
+            .expect("the urgent indicator row has a stop");
+        let page_rect = viewport(&harness);
+        let top = harness.state().content_focus[index].1.top();
+        let offset = scroll_offset(&harness).y + top - page_rect.top() - 40.0;
+        set_scroll_offset(&mut harness, offset);
+        let before = scroll_offset(&harness);
         assert!(
-            page_rect.shrink(4.0).contains(rect.center()),
-            "choice {choice} is visible before its click"
+            before.y > 0.0,
+            "{}: the page scrolled to the urgent row",
+            size[0]
         );
-        pointer_click(&mut harness, rect.center());
-        let after = scroll_offset(&harness);
-        assert!(
-            (after - before).length() <= 0.5,
-            "choice {choice} moved the page from {before:?} to {after:?}"
-        );
+        for choice in 0..4 {
+            let rect = harness
+                .state()
+                .content_focus
+                .get(index + choice)
+                .expect("the four mode choices follow the row")
+                .1;
+            assert!(
+                page_rect.shrink(4.0).contains(rect.center()),
+                "{}: choice {choice} is visible before its click",
+                size[0]
+            );
+            pointer_click(&mut harness, rect.center());
+            let after = scroll_offset(&harness);
+            assert!(
+                (after - before).length() <= 0.5,
+                "{}: choice {choice} moved the page from {before:?} to {after:?}",
+                size[0]
+            );
+        }
     }
 }
 

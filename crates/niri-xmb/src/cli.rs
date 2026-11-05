@@ -98,6 +98,24 @@ enum Command {
     ConfigCheck,
     /// Print the loaded config as JSON, including defaults and theme merge.
     ConfigJson,
+    /// Render a popup PNG through the shared renderer without a Wayland session.
+    RenderPopup {
+        #[arg(long)]
+        snapshot: PathBuf,
+        #[arg(long)]
+        background: Option<PathBuf>,
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Compare popup frame cost with glass off, cached, and rebuilt every frame.
+    BenchPopup {
+        #[arg(long)]
+        snapshot: PathBuf,
+        #[arg(long)]
+        background: PathBuf,
+        #[arg(long, default_value_t = 30)]
+        iterations: u32,
+    },
     /// Stream daemon state as NDJSON frames until interrupted.
     Subscribe,
     /// Read and write FlyDigi Vader 4 controller profiles.
@@ -188,6 +206,22 @@ pub fn run() -> Result<()> {
             let config = Config::load(&path)?;
             println!("{}", serde_json::to_string_pretty(&config)?);
             Ok(())
+        }
+        Command::RenderPopup {
+            snapshot,
+            background,
+            out,
+        } => {
+            let config = Config::load(&cli.config.unwrap_or_else(Config::default_path))?;
+            crate::render_cli::render(&config, &snapshot, background.as_deref(), &out)
+        }
+        Command::BenchPopup {
+            snapshot,
+            background,
+            iterations,
+        } => {
+            let config = Config::load(&cli.config.unwrap_or_else(Config::default_path))?;
+            crate::render_cli::bench(&config, &snapshot, &background, iterations)
         }
         Command::Restart => {
             restart_daemon(cli.config.unwrap_or_else(Config::default_path), cli.verbose)

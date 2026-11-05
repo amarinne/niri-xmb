@@ -6,11 +6,13 @@ mod drop_transaction;
 mod flydigi;
 mod focus;
 pub mod gamepad;
+mod glass_memory;
 mod input;
 mod ipc;
 mod mirror;
 mod niri;
 mod panel;
+mod render_cli;
 mod selection;
 mod status;
 mod subscribe;
@@ -233,6 +235,8 @@ fn run_daemon(config_path: PathBuf) -> Result<()> {
     let mut surfaces = SurfaceManager::new(&surface_bars, &output_names, ui_tx)
         .context("failed to initialize layer-shell surfaces")?;
     let mut renderer = Renderer::new();
+    let mut glass_memory = glass_memory::GlassMemory::load(&config);
+    renderer.restore_ink(glass_memory.ink());
     // The hub must exist before the gamepad service starts so its reader
     // threads can push live frames to subscribers from the first event.
     let subscriptions = std::sync::Arc::new(subscribe::SubscriptionHub::new());
@@ -356,6 +360,16 @@ fn run_daemon(config_path: PathBuf) -> Result<()> {
 
         state.finish_input_phase(&mut surfaces, &mut renderer, &config)?;
         let animating = state.draw(&mut surfaces, &mut renderer, &config)?;
+        if state.panel.mode() == PopupMode::Hidden && config.style.glass_enabled {
+            glass_memory.save(renderer.remembered_ink());
+            let stats = renderer.glass_stats();
+            tracing::debug!(
+                builds = stats.builds,
+                mean_us = stats.mean_micros(),
+                last_us = stats.last.as_secs_f64() * 1e6,
+                "glass tile cost this session"
+            );
+        }
         // Wayland frame callbacks and producer wakeups drive the loop. Timers
         // only provide deadlines for animation/focus/peek state and a safety
         // fallback; settled input does not burn CPU in a fixed sleep loop.
@@ -793,6 +807,18 @@ impl DaemonState {
             PopupMode::Hidden => false,
         };
 
+        let optical = config.style.glass_enabled && !config.style.glass_reduce_transparency;
+        let frames = surfaces.refresh_backdrops(optical);
+        for output in surfaces.invalidated_backdrops() {
+            self.dirty |= renderer.clear_backdrop(&output);
+        }
+        if !optical || self.panel.mode() == PopupMode::Hidden || !surfaces.backdrops_available() {
+            self.dirty |= renderer.clear_backdrops();
+        }
+        for (output, backdrop) in frames {
+            renderer.set_backdrop(output, backdrop);
+            self.dirty = true;
+        }
         if self.dirty {
             let surface_infos = surfaces.surfaces();
             renderer.retain_surfaces(&surface_infos);
