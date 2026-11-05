@@ -34,6 +34,11 @@ pub fn render(
 ) -> Result<()> {
     let value = serde_json::from_slice(&std::fs::read(snapshot)?)?;
     let snapshot = snapshot_from_json(&value).context("invalid popup snapshot")?;
+    if config.style.compositor_glass() {
+        println!(
+            "note: offline preview stands in for compositor blur with the CPU glass material over the supplied background"
+        );
+    }
     let mut renderer = PopupPreview::new();
     renderer.set_scale(scale);
     if let Some(path) = background {

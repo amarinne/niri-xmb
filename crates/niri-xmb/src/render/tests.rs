@@ -2,7 +2,7 @@ use super::geometry::visible_hit_rect;
 use super::icon::IconMetrics;
 use super::label::truncate_label_to_width;
 use super::*;
-use crate::config::{BarConfig, Config, PopupConfig};
+use crate::config::{BarConfig, Config, PopupConfig, PopupOutputs};
 use crate::model::{OutputModel, Snapshot, WindowModel, WorkspaceModel};
 use crate::surface::{SurfaceInfo, SurfaceKind};
 use crate::text::TextRenderer;
@@ -783,4 +783,114 @@ fn bar_render_keeps_popup_backdrop_and_capture_loss_requests_fallback() {
     assert_eq!(renderer.backdrops["eDP-1"].pixels.height(), 1080);
     assert!(renderer.clear_backdrops());
     assert!(!renderer.clear_backdrops());
+}
+
+#[test]
+fn visual_surface_rect_has_shadow_margin_and_covers_panel() {
+    let config = still_config();
+    let panel = Rect {
+        x: 400.0,
+        y: 300.0,
+        width: 600.0,
+        height: 400.0,
+    };
+    let rect = popup_visual_rect(panel, &config.style, 1600.0, 900.0);
+    let margin = popup_shadow_margin(&config.style);
+    assert!(margin >= config.style.shadow_spread);
+    assert_eq!(rect.x, panel.x - margin);
+    assert_eq!(rect.y, panel.y - margin);
+    assert_eq!(rect.width, panel.width + margin * 2.0);
+    assert_eq!(rect.height, panel.height + margin * 2.0);
+    assert!(rect.contains(panel.x as f64, panel.y as f64));
+}
+
+#[test]
+fn visual_surface_rect_clamps_to_the_output_edges() {
+    let config = still_config();
+    let margin = popup_shadow_margin(&config.style);
+    let top_left = popup_visual_rect(
+        Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 300.0,
+            height: 200.0,
+        },
+        &config.style,
+        1600.0,
+        900.0,
+    );
+    assert_eq!(top_left.x, 0.0);
+    assert_eq!(top_left.y, 0.0);
+    assert_eq!(top_left.width, 300.0 + margin);
+    assert_eq!(top_left.height, 200.0 + margin);
+
+    let bottom_right = popup_visual_rect(
+        Rect {
+            x: 1550.0,
+            y: 850.0,
+            width: 50.0,
+            height: 50.0,
+        },
+        &config.style,
+        1600.0,
+        900.0,
+    );
+    assert_eq!(bottom_right.x + bottom_right.width, 1600.0);
+    assert_eq!(bottom_right.y + bottom_right.height, 900.0);
+}
+
+#[test]
+fn compositor_visual_is_translucent_with_blur_and_opaque_without_it() {
+    let mut config = still_config();
+    config.style.glass_enabled = true;
+    // Take the shadow out of the sample so the alpha measures the body paint.
+    config.style.shadow = crate::draw::StyleColor::parse("#00000000").unwrap();
+    config.popup.outputs = PopupOutputs::Focused;
+    let snapshot = snapshot();
+    let mut renderer = Renderer::new();
+    let frame = renderer
+        .popup_frame("eDP-1", &snapshot, &config)
+        .expect("popup frame");
+    let view = (frame.visual.x, frame.visual.y);
+    // Sample inside the panel padding, clear of the workspace canvas and the
+    // border stroke.
+    let sample_x = ((frame.panel.x + 3.0) - view.0) as u32;
+    let sample_y = ((frame.panel.y + frame.panel.height * 0.5) - view.1) as u32;
+
+    let render = |renderer: &mut Renderer, blur: bool| {
+        renderer.set_compositor_blur(blur);
+        let mut layer = None;
+        let mut pixmap =
+            Pixmap::new(frame.visual.width as u32, frame.visual.height as u32).unwrap();
+        let panel = renderer
+            .render_popup_layer(
+                &mut pixmap,
+                &mut layer,
+                "eDP-1",
+                &snapshot,
+                &config,
+                None,
+                1.0,
+                &mut Vec::new(),
+                Some(view),
+            )
+            .expect("visual renders");
+        assert_eq!(panel.x, frame.panel.x - view.0);
+        assert_eq!(panel.y, frame.panel.y - view.1);
+        pixmap
+            .pixel(sample_x, sample_y)
+            .expect("sample inside the visual surface")
+            .alpha()
+    };
+
+    let blurred = render(&mut renderer, true);
+    assert!(
+        blurred < 128,
+        "compositor blur keeps the tint translucent: {blurred}"
+    );
+    let opaque = render(&mut renderer, false);
+    assert!(
+        opaque >= 200,
+        "without the blur capability the panel keeps its theme fill: {opaque}"
+    );
 }
