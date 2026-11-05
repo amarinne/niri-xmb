@@ -166,8 +166,9 @@ entry appears as **niri-xmb Config**.
   Close accept `auto`. The keys-only **Confirm button** control selects Cross
   (Xbox A / South, default) or Circle (Xbox B / East) on every layout. Close
   uses the other face button. Explicit per-verb lists override the setting.
-  Each row has a Default button. All fields and Default buttons are Content focus stops. Pad
-  confirm or F9 opens the on-screen keyboard for either input list. A key that
+  Each row has a Default button. All fields and Default buttons are fields of
+  the navigation tree. Pad confirm opens the on-screen keyboard for either
+  input list. A key that
   the studio cannot read, such as a keypad key, shows a warning under the
   field. The warning does not block Save. Daemon errors appear once
   beside the field, name the invalid entry, and block Save. Defaults, Changes,
@@ -216,29 +217,40 @@ previous, and close. The keyboard and the pad send the same verbs.
   do not change navigation until you save. When the file has no valid table,
   the studio uses the daemon defaults: arrows, Return, Tab, Shift+Tab, and
   Escape. ASCII letters ignore case and Shift, as in the popup.
-- **Regions.** Next and previous move to the next or previous region: the
-  sidebar, the tab strip, the situation tabs, the callouts, the dock, the
-  grid, and the page fields. Up, down, left, and right move inside the region.
-- **Confirm.** Confirm runs the focused item. On a page field, a keyboard
-  confirm gives the field native focus, so you can type into it. A pad
-  confirm opens the on-screen keyboard on a text field and the colour editor
-  on a colour field. On other fields, the pad gives native focus, and the
-  next pad confirm acts as Enter on that field.
+- **Tree.** Every control sits in a tree: rail section, page tab, group
+  (a card, the Buttons Layers chips, drawing, or dock, or the toolbar and
+  actions bars), and field. Up, down, left, and right move the ring to the
+  nearest sibling, without wrap. Left past the page edge reaches the rail.
+  Up past the top group reaches the toolbar; down past the bottom group
+  reaches the actions.
+- **Confirm.** Confirm enters one level and lands on the remembered child; a
+  collapsed card expands. On a field, a checkbox flips, a button runs, a combo
+  opens its list (up and down move, confirm picks, close cancels), and a pad
+  confirm on a number opens the step editor (left and right step once, up,
+  down, next, and previous step ten times, confirm keeps, close restores). A
+  pad confirm opens the on-screen keyboard on a text field and the colour
+  editor on a colour field. A keyboard confirm on a text or number field
+  gives it native focus, so you can type.
 - **Typing.** While a text field has native focus, the verb keys stay with the
   field, so no character is lost. Only Escape and function keys bound to close
   leave the field.
 - **Close.** Close goes back one level: the menu, the on-screen keyboard, the
-  colour editor, the focused field, the dock, and then the focus ring. When no
-  item has focus, close opens the main menu. Close again shuts the menu.
-- **Main menu.** F10 also opens the main menu, and F9 also opens the
-  on-screen keyboard or the colour editor.
+  colour editor, a step editor or list (restoring the value), the focused
+  field, the dock, and then one tree level. At the rail, and with no ring,
+  close opens the main menu. Close again shuts the menu.
+- **Next and previous.** They switch the page tab of the section (Controller
+  and Popup) and keep the depth; each page keeps its own path. In the Buttons
+  Layers group they cycle the layers.
+- **Breadcrumb and hints.** The page header shows the focused path, for
+  example `Controller › Buttons › Layers › LB · Mod set 1`. The hint bar shows
+  the first input of each verb and its meaning at the current level: pad
+  glyphs after a pad verb, key names after a keyboard verb.
 - **Pad verbs.** In game mode, the daemon sends pad verbs to the focused
   studio as `verb` frames on the live socket (daemon slice S2). The studio
   applies a frame only while its window has focus, keeps the frame order, and
   drops a repeated `seq`. The studio does not match the frame's `window` id,
   because it does not know its own Niri window id. While the daemon is
-  stopped, the D9 fallback pad sends the same verbs, plus its F9 and F10
-  buttons.
+  stopped, the D9 fallback pad sends the same verbs.
 
 ## Inline validation
 

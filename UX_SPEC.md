@@ -295,6 +295,30 @@ Other buttons are inert, except the mode toggle and rescue gesture. Sticks and
 triggers produce no desktop output. Leaving the studio removes its target and
 releases the game-mode grab. The effective mode stays Game.
 
+The studio is a navigation tree: rail section, page tab, group (card), field,
+and editor. The eight verbs act the same from the keyboard and the pad:
+
+- Up, down, left, and right move the ring to the nearest sibling in that
+  direction, without wrap. Left past a page's left edge moves the ring to the
+  rail; right on the rail returns to the page. Up past the top group reaches
+  the toolbar, and down past the bottom group reaches the actions.
+- Confirm enters one level and lands on the remembered child. A collapsed card
+  expands. On a field, confirm flips a checkbox, runs a button, and opens the
+  list of a combo or the step editor of a number. A pad confirm on a text or
+  colour field opens the on-screen keyboard or the colour editor. A keyboard
+  confirm on a text or number field starts native editing.
+- Close goes out one level. In an editor, close cancels and restores the
+  value from before editing. At the rail, close opens the main menu, and close
+  again shuts it.
+- Next and previous switch the page tab of the section and keep the depth.
+  Each page keeps its own focus path. In the Buttons Layers group, next and
+  previous cycle the layers.
+- The ring is the only focus indicator for verbs. Pointer hover stays plain
+  hover, and a click on a field moves the ring there.
+- The page header shows the breadcrumb of the focused path. The hint bar shows
+  each verb's first configured input, as a pad glyph after a pad verb or a key
+  name after a keyboard verb, and its meaning at the current level.
+
 The manual popup has priority while it owns keyboard focus, in either mode.
 Its existing analog behavior stays active. Entering or leaving a verb target,
 changing mode, or changing default controls cancels deferred input, releases
