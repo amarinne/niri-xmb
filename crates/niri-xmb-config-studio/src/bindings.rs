@@ -1980,7 +1980,7 @@ impl StudioApp {
         let (threshold_changed, slider) = crate::widgets::field_row_tracked(
             ui,
             Some("gamepad.navi.pointer.trigger_threshold"),
-            "Trigger counts as held at",
+            "Trigger Threshold",
             |ui| numeric_slider_tracked(ui, &mut threshold, TRIGGER_THRESHOLD_SPEC),
         );
         self.note_content(&slider);

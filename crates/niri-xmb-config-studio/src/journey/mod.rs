@@ -691,8 +691,8 @@ mod tests {
     // inverts 8-9), scroll card (10-15 mirrored), accel Enabled (16),
     // decel input (17), Full decel (18), accel input (19), Full accel
     // (20), Smoothing (21), SOCD (22), preset (23), +Point (24), Edit as
-    // points (25), Clear (26), Pull deadzone (27), Pull cap (28), Shape
-    // curve (29; hidden once points exist).
+    // points (25), Clear (26), Trigger Deadzone (27), Full Pull (28),
+    // Trigger Curve (29; hidden once points exist).
 
     fn open_analog() -> Harness<'static, StudioApp> {
         let config = journey_config("analog");
@@ -1002,7 +1002,7 @@ mod tests {
             Some(2)
         );
         goto_with(&mut harness, |harness| {
-            analog::field(harness, "Pull deadzone")
+            analog::field(harness, "Trigger Deadzone")
         });
         press_verb(&mut harness, Verb::Confirm);
         press_verb(&mut harness, Verb::Right);
@@ -1015,7 +1015,7 @@ mod tests {
     }
 
     /// D7 Analog shape points, verbs only: + Point adds and selects a
-    /// point, its Pull slider steps, Delete point and Clear remove points.
+    /// point, its Pull slider steps, Delete Point and Clear remove points.
     #[test]
     fn analog_shape_points_keys_only() {
         let mut harness = open_analog();
@@ -1038,7 +1038,7 @@ mod tests {
             journey_value(&harness, "gamepad.navi.pointer.trigger_points"),
             before
         );
-        let delete = analog::field(&harness, "Delete point");
+        let delete = analog::field(&harness, "Delete Point");
         goto(&mut harness, delete);
         press_verb(&mut harness, Verb::Confirm);
         press_verb(&mut harness, Verb::Right);

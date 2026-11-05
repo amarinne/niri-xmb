@@ -241,21 +241,29 @@ mod tests {
     }
 
     #[test]
-    fn screenshot_pointer_terms_have_hover_text() {
-        // The terms called out as not immediately understandable.
+    fn pointer_field_labels_name_their_keys() {
+        // The Analog page names each control after its config key; the graph
+        // shapes explain themselves, so only the two special values keep a tip.
         for (path, label) in [
             ("gamepad.navi.pointer.stick", "Stick"),
             ("gamepad.navi.pointer.deadzone", "Deadzone"),
             ("gamepad.navi.pointer.curve", "Curve"),
             ("gamepad.navi.pointer.speed", "Speed"),
-            ("gamepad.navi.pointer.max_step", "Max step"),
+            ("gamepad.navi.pointer.max_step", "Max Step"),
             ("gamepad.navi.pointer.invert_x", "Invert X"),
             ("gamepad.navi.pointer.invert_y", "Invert Y"),
         ] {
             let entry = entry_for_path(path).expect(path);
             assert_eq!(entry.label, label, "{path}");
-            assert_eq!(hover_for(Some(path), label), entry.tip.map(|tip| tip.text));
         }
+        assert_eq!(
+            hover_for(Some("gamepad.navi.pointer.max_step"), "Max Step"),
+            Some("0 disables the cap")
+        );
+        assert_eq!(
+            hover_for(Some("gamepad.navi.pointer.deadzone"), "Deadzone"),
+            None
+        );
     }
 
     #[test]

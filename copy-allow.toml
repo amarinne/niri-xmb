@@ -8,10 +8,6 @@
 schema = 1
 
 [[allow]]
-key = "gamepad.navi.pointer.trigger_threshold"
-reason = "One character over; names the threshold setting exactly. Rewrite decides (COPY-2b)."
-
-[[allow]]
 key = "ui.modset.delete_confirm"
 reason = "Dialog question; dialog copy is review-owned by UX-R-049."
 

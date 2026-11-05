@@ -176,6 +176,11 @@ const LABEL_KEY_EXCEPTIONS: &[KeyException] = &[
         reason: "Adds context the key leaves implicit.",
     },
     KeyException {
+        key: "gamepad.navi.pointer.scroll_enabled",
+        label: "Enabled",
+        reason: "Drops words the card already names.",
+    },
+    KeyException {
         key: "gamepad.navi.pointer.scroll_source",
         label: "Source",
         reason: "Drops words the card or page already names.",
@@ -191,9 +196,19 @@ const LABEL_KEY_EXCEPTIONS: &[KeyException] = &[
         reason: "Drops words the card or page already names.",
     },
     KeyException {
+        key: "gamepad.navi.pointer.scroll_stick",
+        label: "Stick",
+        reason: "Drops words the card already names.",
+    },
+    KeyException {
+        key: "gamepad.navi.pointer.scroll_deadzone",
+        label: "Deadzone",
+        reason: "Drops words the card already names.",
+    },
+    KeyException {
         key: "gamepad.navi.pointer.scroll_speed",
-        label: "Full-stick speed",
-        reason: "Different wording; the page rewrite decides (COPY-2b).",
+        label: "Speed",
+        reason: "Drops words the card already names.",
     },
     KeyException {
         key: "gamepad.navi.pointer.scroll_curve",
@@ -201,108 +216,88 @@ const LABEL_KEY_EXCEPTIONS: &[KeyException] = &[
         reason: "Drops words the card or page already names.",
     },
     KeyException {
-        key: "gamepad.navi.pointer.trigger_deadzone",
-        label: "Pull deadzone",
-        reason: "Different wording; the page rewrite decides (COPY-2b).",
-    },
-    KeyException {
         key: "gamepad.navi.pointer.trigger_full_pull",
-        label: "Pull cap",
-        reason: "Different wording; the page rewrite decides (COPY-2b).",
+        label: "Full Pull",
+        reason: "Names the full-pull point; key rename proposed.",
     },
     KeyException {
         key: "gamepad.navi.pointer.scroll_trigger_full_pull",
-        label: "Pull cap",
-        reason: "Different wording; the page rewrite decides (COPY-2b).",
-    },
-    KeyException {
-        key: "gamepad.navi.pointer.trigger_curve",
-        label: "Shape curve",
-        reason: "Different wording; the page rewrite decides (COPY-2b).",
+        label: "Full Pull",
+        reason: "Names the full-pull point; key rename proposed.",
     },
     KeyException {
         key: "gamepad.navi.pointer.scroll_trigger_deadzone",
-        label: "Pull deadzone",
-        reason: "Different wording; the page rewrite decides (COPY-2b).",
+        label: "Trigger Deadzone",
+        reason: "Drops words the card already names.",
     },
     KeyException {
         key: "gamepad.navi.pointer.scroll_trigger_curve",
-        label: "Shape curve",
-        reason: "Different wording; the page rewrite decides (COPY-2b).",
-    },
-    KeyException {
-        key: "gamepad.navi.pointer.trigger_threshold",
-        label: "Trigger counts as held at",
-        reason: "Different wording; the page rewrite decides (COPY-2b).",
+        label: "Trigger Curve",
+        reason: "Drops words the card already names.",
     },
     KeyException {
         key: "gamepad.navi.pointer.decel_axis",
-        label: "Decel input",
-        reason: "Different wording; the page rewrite decides (COPY-2b).",
+        label: "Decel Input",
+        reason: "Input is plainer than Axis; key rename proposed.",
     },
     KeyException {
         key: "gamepad.navi.pointer.accel_axis",
-        label: "Accel input",
-        reason: "Different wording; the page rewrite decides (COPY-2b).",
+        label: "Accel Input",
+        reason: "Input is plainer than Axis; key rename proposed.",
     },
     KeyException {
         key: "gamepad.navi.pointer.accel.decel_floor",
-        label: "Full decel",
-        reason: "Different wording; the page rewrite decides (COPY-2b).",
+        label: "Full Decel",
+        reason: "Names the multiplier at full decel; Boost and Brake are rejected terms.",
     },
     KeyException {
         key: "gamepad.navi.pointer.accel.boost_cap",
-        label: "Full accel",
-        reason: "Different wording; the page rewrite decides (COPY-2b).",
+        label: "Full Accel",
+        reason: "Names the multiplier at full accel; Boost and Brake are rejected terms.",
     },
     KeyException {
         key: "gamepad.navi.pointer.accel.smoothing_ms",
         label: "Smoothing",
-        reason: "Drops words the card or page already names.",
+        reason: "Drops the ms suffix; the box shows the unit.",
     },
     KeyException {
         key: "gamepad.navi.pointer.scroll_accel.decel_floor",
-        label: "Full decel",
-        reason: "Different wording; the page rewrite decides (COPY-2b).",
+        label: "Full Decel",
+        reason: "Names the multiplier at full decel; Boost and Brake are rejected terms.",
     },
     KeyException {
         key: "gamepad.navi.pointer.scroll_accel.boost_cap",
-        label: "Full accel",
-        reason: "Different wording; the page rewrite decides (COPY-2b).",
+        label: "Full Accel",
+        reason: "Names the multiplier at full accel; Boost and Brake are rejected terms.",
     },
     KeyException {
         key: "gamepad.navi.pointer.scroll_accel.smoothing_ms",
         label: "Smoothing",
-        reason: "Drops words the card or page already names.",
+        reason: "Drops the ms suffix; the box shows the unit.",
     },
     KeyException {
         key: "behavior.move_popup",
-        label: "Border drag",
-        reason: "Different wording; the page rewrite decides (COPY-2b).",
+        label: "Border Drag",
+        reason: "Names the gesture; key rename proposed.",
     },
     KeyException {
         key: "behavior.popup_grab_region",
-        label: "Grab region",
-        reason: "Different wording; the page rewrite decides (COPY-2b).",
+        label: "Grab Region",
+        reason: "Drops words the page already names.",
     },
     KeyException {
         key: "behavior.close_on_outside_click",
-        label: "Outside click",
+        label: "Outside Click",
         reason: "Drops words the card or page already names.",
     },
     KeyException {
-        key: "behavior.replay_outside_click",
-        label: "Replay outside",
-        reason: "Different wording; the page rewrite decides (COPY-2b).",
-    },
-    KeyException {
         key: "behavior.close_on_window_click",
-        label: "Window click",
+        label: "Window Click",
         reason: "Drops words the card or page already names.",
     },
     KeyException {
         key: "behavior.close_on_workspace_click",
-        label: "Workspace click",
+        label: "Workspace Click",
         reason: "Drops words the card or page already names.",
     },
     KeyException {
@@ -312,8 +307,8 @@ const LABEL_KEY_EXCEPTIONS: &[KeyException] = &[
     },
     KeyException {
         key: "behavior.close_on_external_focus_change",
-        label: "External focus",
-        reason: "Different wording; the page rewrite decides (COPY-2b).",
+        label: "External Focus",
+        reason: "Drops words the card or page already names.",
     },
     KeyException {
         key: "behavior.close_on_escape",
@@ -347,38 +342,38 @@ const LABEL_KEY_EXCEPTIONS: &[KeyException] = &[
     },
     KeyException {
         key: "peek.duration_ms",
-        label: "Peek linger",
-        reason: "Different wording; the page rewrite decides (COPY-2b).",
+        label: "Peek Linger",
+        reason: "Drops the ms suffix; the box shows the unit.",
     },
     KeyException {
         key: "peek.move_popup",
-        label: "Border move",
-        reason: "Different wording; the page rewrite decides (COPY-2b).",
+        label: "Border Drag",
+        reason: "Names the gesture; key rename proposed.",
     },
     KeyException {
         key: "peek.arm_grace_ms",
-        label: "Arm grace",
-        reason: "Drops words the card or page already names.",
+        label: "Arm Grace",
+        reason: "Drops the ms suffix; the box shows the unit.",
     },
     KeyException {
         key: "peek.demote_ms",
-        label: "Demote linger",
-        reason: "Different wording; the page rewrite decides (COPY-2b).",
+        label: "Demote Linger",
+        reason: "Drops the ms suffix; the box shows the unit.",
     },
     KeyException {
         key: "animation.panel_ms",
-        label: "Panel transition",
-        reason: "Different wording; the page rewrite decides (COPY-2b).",
+        label: "Panel Transition",
+        reason: "Drops the ms suffix; the box shows the unit.",
     },
     KeyException {
         key: "animation.emphasis_ms",
-        label: "Selection emphasis",
-        reason: "Different wording; the page rewrite decides (COPY-2b).",
+        label: "Selection Emphasis",
+        reason: "Drops the ms suffix; the box shows the unit.",
     },
     KeyException {
         key: "animation.scroll_ms",
-        label: "Canvas scroll",
-        reason: "Different wording; the page rewrite decides (COPY-2b).",
+        label: "Scroll",
+        reason: "Drops the ms suffix; the box shows the unit.",
     },
     KeyException {
         key: "theme",
@@ -520,81 +515,81 @@ const LABEL_KEY_EXCEPTIONS: &[KeyException] = &[
 /// Legacy tips per page prefix. The budget is the count of `Legacy` tips
 /// today; a page rewrite drops or retags a tip and lowers the number.
 const LEGACY_TIP_BUDGET: &[(&str, usize, &str)] = &[
-    ("animation", 5, "COPY-2b"),
+    ("animation", 0, "COPY-2b"),
     ("bars", 16, "COPY-2b"),
     ("bars_enabled", 1, "COPY-2b"),
-    ("behavior", 15, "COPY-2b"),
-    ("gamepad", 55, "COPY-2b"),
-    ("peek", 6, "COPY-2b"),
+    ("behavior", 0, "COPY-2b"),
+    ("gamepad", 20, "COPY-2b"),
+    ("peek", 0, "COPY-2b"),
     ("popup", 16, "COPY-2b"),
     ("style", 40, "COPY-2b"),
     ("theme", 1, "COPY-2b"),
-    ("ui.action", 11, "COPY-2b"),
+    ("ui.action", 10, "COPY-2b"),
     ("ui.buttons", 11, "COPY-2b"),
-    ("ui.card", 10, "COPY-2b"),
-    ("ui.curve", 7, "COPY-2b"),
+    ("ui.card", 4, "COPY-2b"),
+    ("ui.curve", 0, "COPY-2b"),
     ("ui.devices", 3, "COPY-2b"),
     ("ui.flydigi", 178, "COPY-2b"),
-    ("ui.heading", 3, "COPY-2b"),
+    ("ui.heading", 0, "COPY-2b"),
     ("ui.keyboard", 3, "COPY-2b"),
     ("ui.list", 5, "COPY-2b"),
     ("ui.modset", 11, "COPY-2b"),
-    ("ui.preset", 3, "COPY-2b"),
+    ("ui.preset", 0, "COPY-2b"),
     ("ui.section", 1, "COPY-2b"),
     ("ui.source_change", 1, "COPY-2b"),
-    ("ui.trigger", 1, "COPY-2b"),
+    ("ui.trigger", 0, "COPY-2b"),
 ];
 
 /// UX-R-044 problems in `Legacy` tips (length, sentences, full stop), per
 /// page prefix. One tip can contribute more than one problem. Lower the
 /// number with the tip rewrite.
 const LEGACY_TIP_SHAPE_BUDGET: &[(&str, usize, &str)] = &[
-    ("animation", 7, "COPY-2b"),
+    ("animation", 0, "COPY-2b"),
     ("bars", 26, "COPY-2b"),
     ("bars_enabled", 3, "COPY-2b"),
-    ("behavior", 27, "COPY-2b"),
-    ("gamepad", 143, "COPY-2b"),
-    ("peek", 15, "COPY-2b"),
+    ("behavior", 0, "COPY-2b"),
+    ("gamepad", 50, "COPY-2b"),
+    ("peek", 0, "COPY-2b"),
     ("popup", 30, "COPY-2b"),
     ("style", 54, "COPY-2b"),
     ("theme", 3, "COPY-2b"),
-    ("ui.action", 23, "COPY-2b"),
+    ("ui.action", 21, "COPY-2b"),
     ("ui.buttons", 20, "COPY-2b"),
-    ("ui.card", 15, "COPY-2b"),
-    ("ui.curve", 13, "COPY-2b"),
+    ("ui.card", 7, "COPY-2b"),
+    ("ui.curve", 0, "COPY-2b"),
     ("ui.devices", 7, "COPY-2b"),
     ("ui.flydigi", 210, "COPY-2b"),
-    ("ui.heading", 3, "COPY-2b"),
+    ("ui.heading", 0, "COPY-2b"),
     ("ui.keyboard", 5, "COPY-2b"),
     ("ui.list", 5, "COPY-2b"),
     ("ui.modset", 14, "COPY-2b"),
-    ("ui.preset", 7, "COPY-2b"),
+    ("ui.preset", 0, "COPY-2b"),
     ("ui.section", 1, "COPY-2b"),
     ("ui.source_change", 1, "COPY-2b"),
-    ("ui.trigger", 3, "COPY-2b"),
+    ("ui.trigger", 0, "COPY-2b"),
 ];
 
 /// Labels that are not Title Case, per page prefix.
 const CASE_BUDGET: &[(&str, usize, &str)] = &[
-    ("animation", 4, "COPY-2b"),
+    ("animation", 0, "COPY-2b"),
     ("bars", 8, "COPY-2b"),
-    ("behavior", 12, "COPY-2b"),
-    ("gamepad", 33, "COPY-2b"),
-    ("peek", 5, "COPY-2b"),
+    ("behavior", 0, "COPY-2b"),
+    ("gamepad", 15, "COPY-2b"),
+    ("peek", 0, "COPY-2b"),
     ("popup", 4, "COPY-2b"),
     ("style", 29, "COPY-2b"),
     ("theme", 1, "COPY-2b"),
     ("ui.action", 5, "COPY-2b"),
     ("ui.buttons", 6, "COPY-2b"),
-    ("ui.card", 1, "COPY-2b"),
-    ("ui.curve", 1, "COPY-2b"),
+    ("ui.card", 0, "COPY-2b"),
+    ("ui.curve", 0, "COPY-2b"),
     ("ui.devices", 3, "COPY-2b"),
     ("ui.flydigi", 114, "COPY-2b"),
-    ("ui.heading", 2, "COPY-2b"),
+    ("ui.heading", 0, "COPY-2b"),
     ("ui.keyboard", 2, "COPY-2b"),
     ("ui.list", 2, "COPY-2b"),
     ("ui.modset", 6, "COPY-2b"),
-    ("ui.preset", 1, "COPY-2b"),
+    ("ui.preset", 0, "COPY-2b"),
     ("ui.source_change", 1, "COPY-2b"),
 ];
 
@@ -608,14 +603,6 @@ const GLOSSARY_EXCEPTIONS: &[(&str, &str)] = &[
     (
         "ui.modset.layers",
         "Existing label; the Buttons page rewrite renames it (COPY-2b).",
-    ),
-    (
-        "gamepad.navi.pointer.accel.decel_floor",
-        "Legacy tip says \"full brake\"; the Analog rewrite uses Decel (COPY-2b).",
-    ),
-    (
-        "gamepad.navi.pointer.scroll_accel.decel_floor",
-        "Legacy tip says \"full brake\"; the Analog rewrite uses Decel (COPY-2b).",
     ),
     (
         "ui.buttons.show_lines",
@@ -633,20 +620,10 @@ const RAW_IDENTIFIER_ALLOW_PREFIXES: &[&str] = &["ui.diagnostics."];
 
 /// Current tips that still name an evdev identifier outside Diagnostics.
 /// Remove the entry with the tip rewrite.
-const RAW_IDENTIFIER_EXCEPTIONS: &[(&str, &str)] = &[
-    (
-        "gamepad.navi.pointer.decel_axis",
-        "Legacy tip names ABS_Z and ABS_RZ; rewrite pending (COPY-2b).",
-    ),
-    (
-        "gamepad.navi.pointer.accel_axis",
-        "Legacy tip names ABS_Z and ABS_RZ; rewrite pending (COPY-2b).",
-    ),
-    (
-        "gamepad.navi.modset.*.activator",
-        "Legacy tip names ABS_Z and ABS_RZ; rewrite pending (COPY-2b).",
-    ),
-];
+const RAW_IDENTIFIER_EXCEPTIONS: &[(&str, &str)] = &[(
+    "gamepad.navi.modset.*.activator",
+    "Legacy tip names ABS_Z and ABS_RZ; rewrite pending (COPY-2b).",
+)];
 
 /// Current catalog texts with a banned pattern (UX-R-048).
 const BANNED_EXCEPTIONS: &[(&str, &str)] = &[(
