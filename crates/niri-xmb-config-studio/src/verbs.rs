@@ -238,13 +238,10 @@ impl VerbKeys {
     }
 }
 
-/// Pad input for one frame: a verb, or the two D9 fallback roles that are
-/// not verbs yet (F9 and F10 twins; slice S3 removes them).
+/// Pad input for one frame, from the daemon or the D9 fallback.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PadInput {
     Verb(Verb),
-    Menu,
-    Keyboard,
 }
 
 impl From<TakeoverRole> for PadInput {
@@ -258,8 +255,6 @@ impl From<TakeoverRole> for PadInput {
             TakeoverRole::Prev => Verb::Previous,
             TakeoverRole::Confirm => Verb::Confirm,
             TakeoverRole::Back => Verb::Close,
-            TakeoverRole::Menu => return Self::Menu,
-            TakeoverRole::Keyboard => return Self::Keyboard,
         })
     }
 }
