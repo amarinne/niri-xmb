@@ -287,7 +287,7 @@ impl StudioApp {
             kind,
             model: self.model.clone(),
             numeric_text: self.numeric_text.clone(),
-            flydigi: self.flydigi.config.clone(),
+            flydigi: self.flydigi.snapshot(),
         });
     }
 
@@ -335,7 +335,7 @@ impl StudioApp {
             egui::Popup::close_id(ctx, edit.id.with("popup"));
             self.model = edit.model;
             self.numeric_text = edit.numeric_text;
-            self.flydigi.config = edit.flydigi;
+            self.flydigi.restore(edit.flydigi);
         }
     }
 

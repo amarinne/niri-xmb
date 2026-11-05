@@ -323,7 +323,7 @@ pub(crate) struct FieldEdit {
     pub kind: FieldEditKind,
     pub model: Value,
     pub numeric_text: std::collections::HashMap<String, String>,
-    pub flydigi: Option<niri_xmb::flydigi::config::ControllerConfig>,
+    pub flydigi: crate::flydigi::Snapshot,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

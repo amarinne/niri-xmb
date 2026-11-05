@@ -255,11 +255,40 @@ pub(crate) struct Page {
     pending_write: Option<usize>,
     last_backup: Option<String>,
     show_identity: bool,
+    /// Identity keys added to the mapping list with "+ Add".
+    pinned_keys: std::collections::BTreeSet<usize>,
+    /// The LED unit the per-unit editor shows: group, unit.
+    led_unit: (usize, usize),
+    /// The selected sample of each response curve: left and right stick,
+    /// left and right trigger.
+    curve_point: [usize; 4],
     collapse: Option<CollapsePlan>,
     /// Content-region stops recorded during `show`, in build order. The
     /// page cannot reach `StudioApp`, so `ui.rs` drains this into the
     /// engine's stop list after the section builds.
     pub(crate) content_stops: ContentStops,
+}
+
+/// The page values a cancelled step editor puts back: the profile and the
+/// lighting.
+#[derive(Clone, Debug)]
+pub(crate) struct Snapshot {
+    config: Option<ControllerConfig>,
+    led: Option<LedConfigV2>,
+}
+
+impl Page {
+    pub(crate) fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            config: self.config.clone(),
+            led: self.led.clone(),
+        }
+    }
+
+    pub(crate) fn restore(&mut self, snapshot: Snapshot) {
+        self.config = snapshot.config;
+        self.led = snapshot.led;
+    }
 }
 
 /// Native stops one FlyDigi frame records: widget id plus rect.
@@ -299,6 +328,9 @@ impl Page {
             pending_write: None,
             last_backup: None,
             show_identity: false,
+            pinned_keys: std::collections::BTreeSet::new(),
+            led_unit: (0, 0),
+            curve_point: [0; 4],
             collapse: None,
             content_stops: Vec::new(),
         }
@@ -491,6 +523,7 @@ impl Page {
                         self.activity = None;
                     }
                     self.selected = slot;
+                    self.pinned_keys.clear();
                     let mut errors = Vec::new();
                     match config {
                         Ok(config) => {

@@ -323,8 +323,9 @@ pub(crate) fn raw_note(ui: &mut Ui) {
 }
 
 /// Response curve painted from its stored samples. The horizontal axis is the
-/// sample index, the vertical axis the stored 0-255 output.
-pub(crate) fn curve_preview(ui: &mut Ui, points: &[u8]) {
+/// sample index, the vertical axis the stored 0-255 output. The `selected`
+/// sample gets a ring.
+pub(crate) fn curve_preview(ui: &mut Ui, points: &[u8], selected: usize) {
     let width = ui.available_width().min(330.0);
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 96.0), Sense::hover());
     response.on_hover_text(t(
@@ -357,7 +358,7 @@ pub(crate) fn curve_preview(ui: &mut Ui, points: &[u8]) {
         [plot.left_bottom(), plot.right_top()],
         Stroke::new(1.0_f32, TEXT_DIM),
     );
-    paint_curve(&painter, plot, points);
+    paint_curve(&painter, plot, points, selected);
     painter.text(
         plot.left_bottom() + Vec2::new(3.0, -2.0),
         egui::Align2::LEFT_BOTTOM,
@@ -374,7 +375,7 @@ pub(crate) fn curve_preview(ui: &mut Ui, points: &[u8]) {
     );
 }
 
-fn paint_curve(painter: &Painter, plot: Rect, points: &[u8]) {
+fn paint_curve(painter: &Painter, plot: Rect, points: &[u8], selected: usize) {
     if points.len() < 2 {
         return;
     }
@@ -391,7 +392,10 @@ fn paint_curve(painter: &Painter, plot: Rect, points: &[u8]) {
         mapped.clone(),
         Stroke::new(1.8_f32, crate::ACCENT),
     ));
-    for point in mapped {
+    for (index, point) in mapped.into_iter().enumerate() {
         painter.circle_filled(point, 2.2, crate::ACCENT);
+        if index == selected {
+            painter.circle_stroke(point, 5.0, Stroke::new(1.5_f32, crate::TEXT));
+        }
     }
 }
