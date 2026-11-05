@@ -35,6 +35,9 @@ pub(super) struct Captures {
     revision: u64,
     failed: bool,
     invalidated: std::collections::HashSet<String>,
+    last_capture: Option<std::time::Instant>,
+    /// Outputs that already produced a frame; later frames need real damage.
+    seen: std::collections::HashSet<String>,
 }
 struct Pending {
     frame: ZwlrScreencopyFrameV1,
@@ -45,6 +48,7 @@ struct Pending {
     stride: u32,
     flipped: bool,
     complete: bool,
+    damaged: bool,
 }
 impl Drop for Pending {
     fn drop(&mut self) {
@@ -57,6 +61,7 @@ impl Drop for Pending {
 impl Captures {
     pub(super) fn invalidate(&mut self, output: &str) {
         self.invalidated.insert(output.to_owned());
+        self.seen.remove(output);
         self.pending.remove(output);
         self.completed.remove(output);
         if let Some(manager) = self.managers.remove(output) {
@@ -76,6 +81,8 @@ impl Captures {
             revision: 0,
             failed: false,
             invalidated: Default::default(),
+            last_capture: None,
+            seen: Default::default(),
         })
     }
 }
@@ -105,7 +112,18 @@ impl SurfaceManager {
             .is_some_and(|captures| !captures.failed)
     }
 
-    pub fn refresh_backdrops(&mut self, enabled: bool) -> Vec<(String, Backdrop)> {
+    pub fn refresh_backdrops(
+        &mut self,
+        enabled: bool,
+        interval: std::time::Duration,
+    ) -> Vec<(String, Backdrop)> {
+        let logical_widths: HashMap<_, _> = self
+            .state
+            .surfaces
+            .iter()
+            .filter(|s| s.kind == SurfaceKind::Popup && s.visible)
+            .map(|s| (s.output.clone(), s.width.max(1)))
+            .collect();
         let Some(captures) = self.state.captures.as_mut() else {
             return Vec::new();
         };
@@ -153,11 +171,20 @@ impl SurfaceManager {
             }
             return Vec::new();
         }
-        let frames = captures.completed.drain().collect();
+        let mut frames: Vec<(String, Backdrop)> = captures.completed.drain().collect();
+        for (name, backdrop) in &mut frames {
+            if let Some(width) = logical_widths.get(name) {
+                backdrop.resolution = backdrop.pixels.width() as f32 / *width as f32;
+            }
+        }
         if !captures.failed {
+            let due = captures
+                .last_capture
+                .is_none_or(|at| at.elapsed() >= interval);
             for (name, output) in wanted {
-                let needs = captures.pending.get(&name).is_none_or(|p| p.complete);
+                let needs = due && captures.pending.get(&name).is_none_or(|p| p.complete);
                 if needs {
+                    captures.last_capture = Some(std::time::Instant::now());
                     let first = !captures.pending.contains_key(&name);
                     let old = captures.pending.remove(&name);
                     if !captures.managers.contains_key(&name) {
@@ -191,6 +218,7 @@ impl SurfaceManager {
                         stride: 0,
                         flipped: false,
                         complete: false,
+                        damaged: first,
                     };
                     if let Some(mut previous) = old {
                         next.pool = previous.pool.take();
@@ -297,24 +325,34 @@ impl Dispatch<ZwlrScreencopyFrameV1, (String, bool)> for WaylandState {
             zwlr_screencopy_frame_v1::Event::Flags {
                 flags: WEnum::Value(flags),
             } => pending.flipped = flags.contains(zwlr_screencopy_frame_v1::Flags::YInvert),
+            zwlr_screencopy_frame_v1::Event::Damage { .. } => pending.damaged = true,
             zwlr_screencopy_frame_v1::Event::Ready { .. } => {
-                if let Some(pool) = &mut pending.pool
-                    && let Some(pixels) = decode(
-                        pool.mmap(),
+                let fresh = !captures.seen.contains(&data.0);
+                // A still desktop produces damage-free frames; skipping them
+                // keeps the material cache warm and avoids decode work.
+                if fresh || pending.damaged {
+                    let (width, height, stride, flipped) = (
                         pending.width,
                         pending.height,
                         pending.stride,
                         pending.flipped,
-                    )
-                {
-                    captures.revision = captures.revision.wrapping_add(1);
-                    captures.completed.insert(
-                        data.0.clone(),
-                        Backdrop {
-                            pixels: Arc::new(pixels),
-                            revision: captures.revision,
-                        },
                     );
+                    if let Some(pixels) = pending
+                        .pool
+                        .as_mut()
+                        .and_then(|pool| decode(pool.mmap(), width, height, stride, flipped))
+                    {
+                        captures.revision = captures.revision.wrapping_add(1);
+                        captures.completed.insert(
+                            data.0.clone(),
+                            Backdrop {
+                                pixels: Arc::new(pixels),
+                                revision: captures.revision,
+                                resolution: 0.0,
+                            },
+                        );
+                    }
+                    captures.seen.insert(data.0.clone());
                 }
                 pending.complete = true;
             }
@@ -327,15 +365,29 @@ impl Dispatch<ZwlrScreencopyFrameV1, (String, bool)> for WaylandState {
         }
     }
 }
-fn decode(bytes: &[u8], w: u32, h: u32, stride: u32, flipped: bool) -> Option<tiny_skia::Pixmap> {
-    let mut pixels = tiny_skia::Pixmap::new(w, h)?;
-    for y in 0..h {
-        let sy = if flipped { h - 1 - y } else { y };
-        for x in 0..w {
-            let at = (sy * stride + x * 4) as usize;
+pub(crate) fn decode(
+    bytes: &[u8],
+    w: u32,
+    h: u32,
+    stride: u32,
+    flipped: bool,
+) -> Option<tiny_skia::Pixmap> {
+    // Blurred glass never needs the full capture. Point-sample every second
+    // pixel on large outputs so capture decoding costs a quarter of the work.
+    let factor = if w > 1920 { 2 } else { 1 };
+    let (tw, th) = (w / factor, h / factor);
+    let mut pixels = tiny_skia::Pixmap::new(tw, th)?;
+    for y in 0..th {
+        let sy = if flipped {
+            (h - 1).saturating_sub(y * factor)
+        } else {
+            y * factor
+        };
+        for x in 0..tw {
+            let at = (sy * stride + x * factor * 4) as usize;
             let data = bytes.get(at..at + 4)?;
             let rgb = u32::from_ne_bytes(data.try_into().ok()?);
-            let dst = ((y * w + x) * 4) as usize;
+            let dst = ((y * tw + x) * 4) as usize;
             pixels.data_mut()[dst..dst + 4].copy_from_slice(&[
                 (rgb >> 16) as u8,
                 (rgb >> 8) as u8,
@@ -365,5 +417,39 @@ mod tests {
             &[0x44, 0x55, 0x66, 255, 0x11, 0x22, 0x33, 255]
         );
         assert!(decode(&bytes[..3], 1, 2, 4, false).is_none());
+    }
+
+    #[test]
+    fn large_captures_downsample_without_shearing_rows() {
+        // 4x4 XRGB buffer, stride padded only by the tight row length. The
+        // decoded 2x2 image must take every second pixel on every second row.
+        let (w, h, stride) = (4u32, 4u32, 16u32);
+        let mut bytes = vec![0u8; (stride * h) as usize];
+        for y in 0..4 {
+            for x in 0..4 {
+                let v = y * 16 + x;
+                let at = (y * stride + x * 4) as usize;
+                bytes[at..at + 4].copy_from_slice(&(v << 16).to_ne_bytes());
+            }
+        }
+        let wide = 3840u32;
+        let mut wide_bytes = vec![0u8; (wide * 4 * 4) as usize];
+        for y in 0..4usize {
+            for x in 0..wide as usize {
+                let at = y * wide as usize * 4 + x * 4;
+                let v = ((y * 40 + x) % 256) as u32;
+                wide_bytes[at..at + 4].copy_from_slice(&(v << 16).to_ne_bytes());
+            }
+        }
+        let image = decode(&wide_bytes, wide, 4, wide * 4, false).unwrap();
+        assert_eq!((image.width(), image.height()), (wide / 2, 2));
+        assert_eq!(image.pixel(0, 0).unwrap().red(), 0);
+        assert_eq!(image.pixel(1, 0).unwrap().red(), 2);
+        assert_eq!(image.pixel(0, 1).unwrap().red(), 80);
+        // Vertical flip maps the last source row into the first output row.
+        let flipped = decode(&wide_bytes, wide, 4, wide * 4, true).unwrap();
+        assert_eq!(flipped.pixel(0, 0).unwrap().red(), 120);
+        // The small helper buffer stays valid too.
+        assert_eq!(decode(&bytes, w, h, stride, false).unwrap().width(), 4);
     }
 }
