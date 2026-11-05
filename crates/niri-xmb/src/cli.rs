@@ -75,7 +75,7 @@ enum Command {
         cursor_y: Option<f64>,
     },
     Quit,
-    /// Validate the config, gracefully stop the daemon, and relaunch through Niri.
+    /// Validate the config, then restart the active user unit or relaunch through Niri.
     Restart,
     /// Download, verify, and install a prebuilt release.
     Update {
@@ -326,6 +326,57 @@ fn daemon_spawn_args(config_path: &std::path::Path, verbosity: u8) -> Vec<String
     args
 }
 
+/// The user unit that owns the daemon when it is installed.
+const SYSTEMD_UNIT: &str = "niri-xmb.service";
+
+/// Which launcher owns the daemon lifecycle for `restart`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RestartTarget {
+    /// The systemd user unit is active and restarts its own process.
+    UserUnit,
+    /// Spawn a fresh process through Niri, as before.
+    Niri,
+}
+
+fn restart_target(user_unit_active: bool) -> RestartTarget {
+    if user_unit_active {
+        RestartTarget::UserUnit
+    } else {
+        RestartTarget::Niri
+    }
+}
+
+fn user_unit_active(unit: &str) -> bool {
+    ProcessCommand::new("systemctl")
+        .args(["--user", "is-active", "--quiet", unit])
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+fn restart_user_unit() -> Result<()> {
+    let output = ProcessCommand::new("systemctl")
+        .args(["--user", "restart", SYSTEMD_UNIT])
+        .output()
+        .with_context(|| format!("failed to restart {SYSTEMD_UNIT}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        anyhow::bail!(
+            "systemctl could not restart {SYSTEMD_UNIT}: {}",
+            stderr.trim()
+        );
+    }
+    println!("restarted {SYSTEMD_UNIT}");
+
+    let Some(status) = wait_for_daemon(true, Duration::from_secs(5)) else {
+        anyhow::bail!(
+            "daemon did not become ready within 5 seconds after restarting {SYSTEMD_UNIT}"
+        );
+    };
+    println!("daemon started");
+    println!("{}", status.trim());
+    Ok(())
+}
+
 fn restart_daemon(config_path: PathBuf, verbosity: u8) -> Result<()> {
     let config_path = if config_path.is_absolute() {
         config_path
@@ -338,6 +389,12 @@ fn restart_daemon(config_path: PathBuf, verbosity: u8) -> Result<()> {
     Config::load(&config_path)
         .with_context(|| "config validation failed; the running daemon was not stopped")?;
     println!("config valid: {}", config_path.display());
+
+    // The unit restarts its own process, so the old daemon is already
+    // stopped and there is nothing to spawn through Niri.
+    if restart_target(user_unit_active(SYSTEMD_UNIT)) == RestartTarget::UserUnit {
+        return restart_user_unit();
+    }
 
     if daemon_status().is_some() {
         let response = ipc::send(ControlCommand::Quit).context("failed to stop the daemon")?;
@@ -613,6 +670,13 @@ mod tests {
     fn restart_is_available_as_a_cli_subcommand() {
         let cli = Cli::try_parse_from(["niri-xmb", "restart"]).unwrap();
         assert!(matches!(cli.command, Some(Command::Restart)));
+    }
+
+    #[test]
+    fn restart_uses_the_active_user_unit_instead_of_spawning_through_niri() {
+        assert_eq!(restart_target(true), RestartTarget::UserUnit);
+        assert_eq!(restart_target(false), RestartTarget::Niri);
+        assert_eq!(SYSTEMD_UNIT, "niri-xmb.service");
     }
 
     #[test]

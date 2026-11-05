@@ -158,12 +158,36 @@ The script will:
 - downloads and verifies the latest release
 - installs `niri-xmb` in `~/.local/bin`
 - installs the config example and themes in `~/.config/niri-xmb`
+- installs `niri-xmb.service` in the user systemd directory (not enabled)
 - adds `niri-xmb` to the Niri startup config
 - keeps existing config and theme files
 
 Reload Niri, then run `niri-xmb toggle` to open the navigator.
 
 No config file is required. The default config detects connected outputs.
+
+## Autostart with systemd
+
+The shipped `niri-xmb.service` ties the daemon to Niri: it starts with
+`niri.service`, stops when Niri stops, and is only restarted by systemd after
+an error. Enable it once:
+
+```sh
+systemctl --user daemon-reload
+systemctl --user enable --now niri-xmb.service
+```
+
+The unit replaces the `spawn-at-startup` line. Remove any
+`spawn-at-startup "niri-xmb" "daemon"` line from the Niri config and point
+Niri keybinds at the same installed binary, for example
+`spawn "niri-xmb" "toggle"`. Do not run both. The unit starts
+`niri-xmb daemon` without `--config`, so it uses the default config path.
+
+The daemon exits after 10 seconds when Niri's socket path disappears and
+reconnection keeps failing; a `Restart=on-failure` unit does not bring it
+back on its own, so a dead Niri cannot leave a stale daemon behind. When the
+unit is active, `niri-xmb restart` restarts the unit instead of spawning
+through Niri, and `niri-xmb update` follows the same path.
 
 For custom settings, copy the example:
 
@@ -214,7 +238,9 @@ cargo build --release -p niri-xmb
 install -Dm755 target/release/niri-xmb ~/.local/bin/niri-xmb
 ```
 
-Add this line to the Niri config:
+Install the user unit and enable it (see
+[Autostart with systemd](#autostart-with-systemd)), or add this line to the
+Niri config instead:
 
 ```kdl
 spawn-at-startup "niri-xmb" "daemon"
@@ -258,8 +284,9 @@ overflow drops the oldest unsent verb. New subscribers do not receive old input.
 
 The default configuration path is `~/.config/niri-xmb/config.toml`.
 
-`restart` and `update` need `NIRI_SOCKET` to restart the daemon without a Niri
-reload.
+`restart` and `update` need `NIRI_SOCKET` to spawn a replacement daemon through
+Niri. With an active `niri-xmb.service` they restart the unit instead and need
+no Niri socket of their own.
 
 ## Diagnostics
 
