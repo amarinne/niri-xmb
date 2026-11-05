@@ -876,21 +876,6 @@ pub static CATALOG: &[Entry] = &[
         "Remove this modset binding to use Base."
     ),
     e!(
-        "ui.buttons.studio_fallback",
-        "Use Base",
-        "Remove this studio binding so the Base action acts again."
-    ),
-    e!(
-        "ui.buttons.default_studio_fallback",
-        "Default: Base",
-        "No built-in studio key exists for this button; removing the binding falls back to Base."
-    ),
-    e!(
-        "ui.buttons.reset_studio",
-        "Reset to defaults",
-        "Remove the studio table so every button uses the built-in studio keys."
-    ),
-    e!(
         "ui.buttons.falls_back_to",
         "Falls back to: {action} ({source})",
         "Shows the Base action when this modset has no binding."
@@ -2047,7 +2032,6 @@ mod tests {
             "gamepad.navi.xhb",
             "gamepad.navi.modset",
             "gamepad.navi.modset.",
-            "gamepad.navi.studio",
             "gamepad.navi.modset.0.bindings",
             "gamepad.navi.pointer",
             "gamepad.navi.pointer.trigger_points",

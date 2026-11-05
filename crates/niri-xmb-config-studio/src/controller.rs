@@ -295,7 +295,7 @@ impl StudioApp {
                 self.gamepad_diagnostics_body(ui, live, view);
             }
             ControllerTab::Device => {
-                self.device_fields(ui, live);
+                self.device_fields(ui);
             }
         }
         rows

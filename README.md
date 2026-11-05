@@ -40,6 +40,11 @@ In **game** mode, focusing the studio grabs the controller and sends the eight
 popup verbs to that window through `subscribe`. Other buttons and analog inputs
 have no studio action. The popup takes priority when it owns keyboard focus.
 Leaving the studio releases its game-mode grab. The mode stays unchanged.
+If the daemon is unreachable, the studio reads the pad directly using the
+saved `[gamepad.popup]` buttons and `gamepad.popup_confirm_button`. Unsaved
+edits do not change these controls. Buttons without a verb are inert.
+The studio has no separate binding table. Configs containing the removed
+`[gamepad.navi.studio]` table fail to load; remove it or initialize the config.
 
 `[gamepad.popup]` defines eight verbs: `up`, `down`, `left`, `right`, `confirm`,
 `next`, `previous`, and `close`. Each row configures both inputs, for example

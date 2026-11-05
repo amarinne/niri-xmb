@@ -33,11 +33,6 @@ fn event_boundary_navi_studio_uses_most_specific_modset_then_base() {
     config.navi.modset[0]
         .bindings
         .insert("BTN_SOUTH".into(), "key.b".into());
-    config
-        .navi
-        .studio
-        .bindings
-        .insert("BTN_SOUTH".into(), "key.d".into());
     config.navi.modset.push(GamepadModsetConfig {
         name: "Custom".into(),
         activator: vec!["BTN_THUMBL".into(), "BTN_TL".into()],

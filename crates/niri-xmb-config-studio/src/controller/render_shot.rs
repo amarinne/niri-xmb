@@ -266,7 +266,6 @@ fn render_studio_png() {
         app.buttons.show_lines = std::env::var_os("SHOT_LINES").is_some();
         let situation = env_or("SHOT_SITUATION", "desktop");
         app.buttons.situation = match situation.as_str() {
-            "studio" => Situation::Studio,
             "desktop" | "" => Situation::Desktop,
             name => name
                 .parse::<usize>()

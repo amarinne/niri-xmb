@@ -106,7 +106,6 @@ impl GamepadService {
             stop,
             context,
             hints: config.hints,
-            studio_effective: Arc::new(config.navi.studio_effective_bindings()),
             readers: Arc::new(Mutex::new(HashMap::new())),
             preset,
             open_combo,

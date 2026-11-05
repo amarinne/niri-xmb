@@ -61,13 +61,13 @@ entry appears as **niri-xmb Config**.
   selects **Buttons**, **Analog**, **Diagnostics**, or **Device Settings** and
   stays in the same place on every tab. A segmented switch always shows
   **Base** (`gamepad.navi.bindings`),
-  each configured modset (`gamepad.navi.modset`), and **In the studio**.
+  and each configured modset (`gamepad.navi.modset`).
   **+ Modset** adds a unique name and an unused single-input activator.
   Every entry can be renamed or deleted. Activator inputs accept comma-separated
   buttons and `ABS_Z` / `ABS_RZ`. Each entry allows one to four distinct inputs;
   the list allows eight entries. Names and activator sets must be unique.
   Errors appear beside the input in daemon wording and block Save.
-  Base and In the studio keep the controller drawing and dock. Above 820 px the
+  Base keeps the controller drawing and dock. Above 820 px the
   controller drawing sits between mirrored callout columns: trigger, bumper,
   D-pad cross group, L stick, and L3 on the left; trigger, bumper, face cross
   group, R stick, and R3 on the right. Share, PS/Home, and Options sit in one
@@ -122,12 +122,12 @@ entry appears as **niri-xmb Config**.
   Extra buttons remain below the grid. Dim labels show Base fallback.
   Composed labels join single-input entry names, or use activator names when
   no complete set of component entries exists.
-  **In the studio** still edits the legacy studio table. That table no longer
-  affects daemon input. In navi mode, the studio uses Base and modsets like any
-  desktop window. In game mode, it receives the configured popup verbs through
-  the daemon stream. The popup takes priority while it owns keyboard focus.
-  Slice S4 removes the legacy table, `studio_effective` status, this card, and
-  `Situation::Studio`.
+  In navi mode, the studio uses Base and modsets like any desktop window.
+  In game mode, it receives the configured popup verbs through the daemon
+  stream. The popup takes priority while it owns keyboard focus. The studio
+  has no separate binding table, controls card, or situation tab. When the
+  daemon is unreachable, the studio reads the pad using the saved popup
+  buttons and confirm setting. Buttons without a verb are inert.
 - **Press together** sits above the situation switch. It edits the open-popup combo and the game/desktop toggle as
   two-input pairs, seeded with valid inputs and guarded against the same pair;
   the shared **Trigger counts as held at** slider writes

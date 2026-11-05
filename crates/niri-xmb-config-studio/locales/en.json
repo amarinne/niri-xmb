@@ -666,10 +666,6 @@
       "description": "Remove this modset binding to use Base.",
       "label": "Default: Base"
     },
-    "ui.buttons.default_studio_fallback": {
-      "description": "No built-in studio key exists for this button; removing the binding falls back to Base.",
-      "label": "Default: Base"
-    },
     "ui.buttons.falls_back_to": {
       "description": "Shows the Base action when this modset has no binding.",
       "label": "Falls back to: {action} ({source})"
@@ -694,10 +690,6 @@
       "description": "Replace bindings, modsets, and press-together combos with daemon defaults. Keep activation settings.",
       "label": "Reset all"
     },
-    "ui.buttons.reset_studio": {
-      "description": "Remove the studio table so every button uses the built-in studio keys.",
-      "label": "Reset to defaults"
-    },
     "ui.buttons.search": {
       "description": "Filter the action list by name.",
       "label": "Search actions"
@@ -717,10 +709,6 @@
     "ui.buttons.show_lines": {
       "description": "Draw a line from each button row to its button on the controller, and from each modifier button to the pages it opens.",
       "label": "Lines"
-    },
-    "ui.buttons.studio_fallback": {
-      "description": "Remove this studio binding so the Base action acts again.",
-      "label": "Use Base"
     },
     "ui.card.animation": {
       "description": "Popup animation durations and opening scale.",

@@ -26,7 +26,6 @@ mod labels;
 mod links;
 mod nav;
 pub(crate) mod popup;
-mod studio;
 mod xhb;
 use diff::{DefaultChange, default_changes, reset_bindings_model, revert_change};
 use dock::{DockPick, dock_picker};
@@ -218,7 +217,6 @@ pub(crate) enum Situation {
     #[default]
     Desktop,
     Set(usize),
-    Studio,
 }
 
 impl Situation {
@@ -226,7 +224,6 @@ impl Situation {
         match self {
             Self::Desktop => "Base".to_string(),
             Self::Set(set) => xhb::set_label(model, *set),
-            Self::Studio => "In the studio".to_string(),
         }
     }
 
@@ -234,7 +231,6 @@ impl Situation {
         match self {
             Self::Desktop => format!("gamepad.navi.bindings.{code}"),
             Self::Set(set) => format!("gamepad.navi.modset.{set}.bindings.{code}"),
-            Self::Studio => format!("gamepad.navi.studio.bindings.{code}"),
         }
     }
 
@@ -243,7 +239,6 @@ impl Situation {
         match self {
             Self::Desktop => format!("navi.bindings.{code}"),
             Self::Set(set) => format!("navi.modset.{set}.bindings.{code}"),
-            Self::Studio => format!("navi.studio.bindings.{code}"),
         }
     }
 }
@@ -696,7 +691,6 @@ fn modset_count(model: &Value) -> usize {
 fn visible_situations(model: &Value) -> Vec<Situation> {
     let mut situations = vec![Situation::Desktop];
     situations.extend((0..modset_count(model)).map(Situation::Set));
-    situations.push(Situation::Studio);
     situations
 }
 
@@ -799,7 +793,6 @@ pub(crate) fn callout_view(
             xhb::set_callout(&mut view, model, *set, code);
             view.raw = resolved_set_action(model, *set, code);
         }
-        Situation::Studio => studio::studio_callout(&mut view, model, code),
     }
     view
 }
@@ -1265,9 +1258,6 @@ impl StudioApp {
                 Situation::Desktop => {
                     "Desktop bindings used when no popup or modset is active.".to_string()
                 }
-                Situation::Studio => {
-                    "Bindings used while the config studio window is focused.".to_string()
-                }
                 Situation::Set(set) => {
                     format!("Activator: {}", xhb::activator_label(&self.model, *set))
                 }
@@ -1336,10 +1326,7 @@ impl StudioApp {
         }
         if let Situation::Set(index) = self.buttons.situation {
             self.modset_fields(ui, index);
-        } else if self.buttons.situation == Situation::Studio {
-            self.show_errors_for_prefix(ui, "gamepad.navi.studio");
         }
-        self.studio_header(ui);
         ui.add_space(self.lane_space());
     }
 
@@ -1866,7 +1853,7 @@ impl StudioApp {
             }
             return;
         }
-        if matches!(situation, Situation::Set(_) | Situation::Studio) {
+        if matches!(situation, Situation::Set(_)) {
             let (action, source) = fallback_text(&self.model, self.template, situation, code)
                 .unwrap_or_else(|| ("nothing".to_string(), "Base".to_string()));
             let text = i18n::label_for_key(
@@ -1945,12 +1932,6 @@ impl StudioApp {
                 PickerChoice::Default,
             );
         }
-        apply_picker_choice(
-            &mut self.model,
-            &Situation::Studio,
-            code,
-            PickerChoice::Default,
-        );
     }
 
     fn press_together_row(&mut self, ui: &mut Ui) {
