@@ -423,7 +423,15 @@ impl StudioApp {
                 keys.label(verb)
             }
         };
-        let pair = |a: Verb, b: Verb| format!("{}/{}", label(a), label(b));
+        let pair = |a: Verb, b: Verb| {
+            let (a, b) = (label(a), label(b));
+            // Two D-pad directions read as one D-pad glyph.
+            if a.starts_with("D-pad") && b.starts_with("D-pad") {
+                "D-pad".to_string()
+            } else {
+                format!("{a}/{b}")
+            }
+        };
         let hint = |key: String, verb: &str| (key, verb.to_string());
         let moves = if pad {
             keys.pad_directions_label(self.template)
@@ -536,7 +544,9 @@ impl StudioApp {
         let mut hints = vec![hint(moves, "move")];
         hints.push(hint(confirm, act));
         hints.push(hint(close, back));
-        if has_pages {
+        if self.focus.path().contains(&ItemGroup::Situations.id()) {
+            hints.push(hint(pages, "layer"));
+        } else if has_pages {
             hints.push(hint(pages, "page"));
         }
         (mode.to_string(), hints)

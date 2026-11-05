@@ -204,8 +204,13 @@ pub(crate) fn page_id(section: usize, page: usize) -> NodeId {
 /// a copy of the real engine.
 #[derive(Default, Clone)]
 pub(crate) struct FocusEngine {
+    /// The last completed tree. Reads during a build (the hint bar, the
+    /// breadcrumb, the rings) see this one.
     nodes: Vec<NavNode>,
     index: HashMap<NodeId, usize>,
+    /// The tree this frame is building; `end` makes it current.
+    building: Vec<NavNode>,
+    building_index: HashMap<NodeId, usize>,
     /// Parent of page groups and loose page fields: the current page, or
     /// the section when it has one page.
     content_root: Option<NodeId>,
@@ -228,17 +233,17 @@ impl FocusEngine {
     /// Snapshot the path and drop last frame's nodes.
     pub(crate) fn begin(&mut self) {
         self.previous = self.path.clone();
-        self.nodes.clear();
-        self.index.clear();
+        self.building.clear();
+        self.building_index.clear();
         self.content_root = None;
     }
 
     fn add(&mut self, node: NavNode) {
-        if self.index.contains_key(&node.id) {
+        if self.building_index.contains_key(&node.id) {
             return;
         }
-        self.index.insert(node.id, self.nodes.len());
-        self.nodes.push(node);
+        self.building_index.insert(node.id, self.building.len());
+        self.building.push(node);
     }
 
     pub(crate) fn node(&self, id: NodeId) -> Option<&NavNode> {
@@ -357,12 +362,12 @@ impl FocusEngine {
         marks: &FrameMarks,
     ) {
         for (id, rect) in stops {
-            if self.index.contains_key(id) || !rect.is_finite() || rect.area() <= 0.0 {
+            if self.building_index.contains_key(id) || !rect.is_finite() || rect.area() <= 0.0 {
                 continue;
             }
             let centre = rect.center();
             let parent = self
-                .nodes
+                .building
                 .iter()
                 .filter(|node| {
                     node.kind.adopts_fields()
@@ -376,7 +381,7 @@ impl FocusEngine {
                         [Chrome::Actions, Chrome::Toolbar]
                             .into_iter()
                             .map(Chrome::id)
-                            .find(|id| self.index.contains_key(id))
+                            .find(|id| self.building_index.contains_key(id))
                     } else {
                         None
                     }
@@ -408,6 +413,8 @@ impl FocusEngine {
 
     /// Check the path against this frame's tree, then run pending steps.
     pub(crate) fn end(&mut self) {
+        std::mem::swap(&mut self.nodes, &mut self.building);
+        std::mem::swap(&mut self.index, &mut self.building_index);
         self.adopt_item_groups();
         self.drop_shadowed_items();
         let keep = self.valid_prefix(&self.path);

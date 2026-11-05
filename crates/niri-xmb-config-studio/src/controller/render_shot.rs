@@ -188,7 +188,7 @@ fn render_controller_tabs_png() {
         } else {
             baseline = Some(rects);
         }
-        let image = harness.render().expect("render");
+    let image = harness.render().expect("render");
         image
             .save(out_dir.join(format!("tab-{name}.png")))
             .expect("save png");
