@@ -68,7 +68,7 @@ impl StudioApp {
         section_card_keyed(
             ui,
             "keyboard-search",
-            crate::i18n::label_for_key("ui.keyboard.search_group", "Search and filter"),
+            crate::i18n::label_for_key("ui.keyboard.search_group", "Search and Filter"),
             |ui| {
                 self.keymap_toolbar(ui, mapped_keys, extra_keys, duplicates);
             },
@@ -104,7 +104,7 @@ impl StudioApp {
                         section_card_keyed(
                             ui,
                             "keyboard-drawing",
-                            crate::i18n::label_for_key("ui.keyboard.drawing_group", "Key drawing"),
+                            crate::i18n::label_for_key("ui.keyboard.drawing_group", "Key Drawing"),
                             |ui| {
                                 let (cap, stops) = Self::keyboard_map(
                                     self.keymap_selected.as_deref(),
@@ -157,7 +157,7 @@ impl StudioApp {
                     section_card_keyed(
                         ui,
                         "keyboard-drawing",
-                        crate::i18n::label_for_key("ui.keyboard.drawing_group", "Key drawing"),
+                        crate::i18n::label_for_key("ui.keyboard.drawing_group", "Key Drawing"),
                         |ui| {
                             let (cap, stops) = Self::keyboard_map(
                                 self.keymap_selected.as_deref(),
@@ -231,7 +231,7 @@ impl StudioApp {
             }
             let reload = ui
                 .button("Reload")
-                .on_hover_text("Re-read the Niri config and its includes");
+                .on_hover_text("Re-reads the Niri config and its includes");
             self.content_focus.push((reload.id, reload.rect));
             if reload.clicked() {
                 self.reload_keymap();

@@ -695,7 +695,7 @@ impl StudioApp {
                 stick_reticle(ui, "R STICK", "AXIS 2", rx, "AXIS 3", ry);
                 ui.add_space(18.0);
                 ui.vertical(|ui| {
-                    diagnostics_label(ui, "Axes & triggers");
+                    diagnostics_label(ui, "Axes & Triggers");
                     axes_list(ui, view);
                 });
             });
@@ -704,7 +704,7 @@ impl StudioApp {
             ui.add_space(6.0);
             stick_reticle(ui, "R STICK", "AXIS 2", rx, "AXIS 3", ry);
             ui.add_space(6.0);
-            diagnostics_label(ui, "Axes & triggers");
+            diagnostics_label(ui, "Axes & Triggers");
             axes_list(ui, view);
         }
     }

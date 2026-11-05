@@ -21,7 +21,7 @@ fn keyboard_groups_search_on_screen_and_open_a_result_by_verbs() {
     harness.state_mut().keymap_at = std::time::Instant::now();
     harness.step();
     open(&mut harness, Section::Keyboard, None);
-    for label in ["Search and filter", "Results", "Key drawing"] {
+    for label in ["Search and Filter", "Results", "Key Drawing"] {
         let id = node_labelled(&harness, label, |node| {
             matches!(node.kind, NodeKind::Group { .. })
         });
