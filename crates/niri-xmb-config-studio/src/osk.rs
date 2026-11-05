@@ -21,6 +21,9 @@ pub(crate) enum OskTarget {
     KeymapSearch,
     /// The Buttons dock search box.
     DockSearch,
+    /// Any other egui text box: keys type into it as native text events
+    /// while it holds focus.
+    Native(egui::Id),
 }
 
 /// One key of the grid.
@@ -85,6 +88,11 @@ impl StudioApp {
             .iter()
             .find(|(stop, _)| *stop == index)
             .map(|(_, target)| target.clone())
+            .or_else(|| {
+                let node = self.focus.current()?;
+                (node.field_kind() == Some(crate::focus::FieldKind::Text))
+                    .then_some(OskTarget::Native(node.id))
+            })
     }
 
     /// D9 fallback twin of pad confirm on a text or colour field: open the
@@ -132,6 +140,7 @@ impl StudioApp {
             OskTarget::ConfigPath => self.config_path.clone(),
             OskTarget::KeymapSearch => self.keymap_search.clone(),
             OskTarget::DockSearch => self.buttons.search.clone(),
+            OskTarget::Native(_) => String::new(),
         }
     }
 
@@ -146,7 +155,59 @@ impl StudioApp {
             OskTarget::ConfigPath => self.config_path = value,
             OskTarget::KeymapSearch => self.keymap_search = value,
             OskTarget::DockSearch => self.buttons.search = value,
+            OskTarget::Native(_) => {}
         }
+    }
+
+    /// A key for a native text box, as the events a keyboard would send. The
+    /// box holds focus while the keyboard is open (`keep_osk_focus`).
+    fn osk_native(&mut self, key: OskKey, shift: bool) {
+        let press = |key: egui::Key, modifiers: egui::Modifiers| {
+            [true, false].map(|pressed| egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers,
+            })
+        };
+        match key {
+            OskKey::Char(ch) => {
+                let ch = if shift { ch.to_ascii_uppercase() } else { ch };
+                self.native_replay.push(egui::Event::Text(ch.to_string()));
+            }
+            OskKey::Space => self.native_replay.push(egui::Event::Text(" ".into())),
+            OskKey::Backspace => self
+                .native_replay
+                .extend(press(egui::Key::Backspace, egui::Modifiers::NONE)),
+            OskKey::Clear => {
+                self.native_replay
+                    .extend(press(egui::Key::A, egui::Modifiers::COMMAND));
+                self.native_replay
+                    .extend(press(egui::Key::Backspace, egui::Modifiers::NONE));
+            }
+            OskKey::Shift | OskKey::Done => {}
+        }
+    }
+
+    /// Keep native focus on the box a native-target keyboard types into,
+    /// and drop it once the keyboard closes. Runs before the build.
+    pub(crate) fn keep_osk_focus(&mut self, ctx: &egui::Context) {
+        let target = match &self.osk {
+            Some(OskState {
+                target: OskTarget::Native(id),
+                ..
+            }) => Some(*id),
+            _ => None,
+        };
+        if let Some(id) = target {
+            ctx.memory_mut(|memory| memory.request_focus(id));
+        } else if let Some(id) = self.osk_native_focus
+            && ctx.memory(|memory| memory.has_focus(id))
+        {
+            ctx.memory_mut(|memory| memory.surrender_focus(id));
+        }
+        self.osk_native_focus = target;
     }
 
     /// Move the selection one key, wrapping inside the row; vertical moves
@@ -180,6 +241,15 @@ impl StudioApp {
         let Some(state) = self.osk.clone() else {
             return;
         };
+        if let OskTarget::Native(_) = state.target
+            && !matches!(key, OskKey::Shift | OskKey::Done)
+        {
+            self.osk_native(key, state.shift);
+            if let (OskKey::Char(_), Some(open)) = (key, self.osk.as_mut()) {
+                open.shift = false;
+            }
+            return;
+        }
         let mut value = self.osk_value(&state.target);
         match key {
             OskKey::Char(ch) => {
