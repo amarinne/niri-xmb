@@ -1090,13 +1090,38 @@ pub static CATALOG: &[Entry] = &[
     ),
     e!(
         "ui.action.add_placement",
-        "Add placement",
+        "+ Add placement",
         "Add a per-output anchored popup position."
     ),
     e!(
         "ui.action.add_bar",
-        "Add bar",
+        "+ Add bar",
         "Add a built-in workspace bar."
+    ),
+    e!(
+        "ui.list.delete",
+        "Delete",
+        "Opens a confirmation for deleting this row."
+    ),
+    e!(
+        "ui.list.cancel",
+        "Cancel",
+        "Closes the confirmation and keeps the row."
+    ),
+    e!(
+        "ui.list.confirm_delete",
+        "Delete",
+        "Deletes the row from the list."
+    ),
+    e!(
+        "ui.list.delete_placement",
+        "Delete this placement?",
+        "Confirmation for deleting a popup placement."
+    ),
+    e!(
+        "ui.list.delete_bar",
+        "Delete this bar?",
+        "Confirmation for deleting a workspace bar."
     ),
     e!(
         "ui.action.new_theme",
@@ -1809,23 +1834,78 @@ pub static CATALOG: &[Entry] = &[
     ),
     e!(
         "ui.flydigi.add_step",
-        "Add step",
+        "+ Add step",
         "Append a 50 ms press of A; the change is checked before it applies."
     ),
     e!(
         "ui.flydigi.add_macro",
-        "Add macro",
+        "+ Add macro",
         "Add a macro seeded with one valid step."
     ),
     e!(
-        "ui.flydigi.remove_macro",
-        "Remove macro",
-        "Remove this macro from the profile."
+        "ui.flydigi.delete_macro",
+        "Delete this macro and its steps?",
+        "Confirmation for deleting a macro."
     ),
     e!(
-        "ui.flydigi.remove_step",
-        "Remove",
-        "Remove this step from the macro."
+        "ui.flydigi.delete_step",
+        "Delete this step?",
+        "Confirmation for deleting a macro step."
+    ),
+    e!(
+        "ui.flydigi.add_mapping",
+        "Add",
+        "Lists the named unchanged key as a mapping row; its target starts as itself."
+    ),
+    e!(
+        "ui.flydigi.delete_mapping",
+        "Map this key to itself?",
+        "Confirmation for unmapping a key: target itself, turbo off."
+    ),
+    e!(
+        "ui.flydigi.sample",
+        "Sample",
+        "The stored response sample that Output edits."
+    ),
+    e!(
+        "ui.flydigi.pull",
+        "pull",
+        "Fixed input position of a sample, from 0 to 100 percent."
+    ),
+    e!(
+        "ui.flydigi.output",
+        "Output",
+        "Stored output of the selected sample, 0-255."
+    ),
+    e!(
+        "ui.flydigi.led_group",
+        "Group",
+        "One row of ten RGB units on the controller."
+    ),
+    e!(
+        "ui.flydigi.led_unit",
+        "unit",
+        "One RGB unit of a lighting group."
+    ),
+    e!(
+        "ui.flydigi.led_red",
+        "Red",
+        "Red byte of the selected unit, 0-255."
+    ),
+    e!(
+        "ui.flydigi.led_green",
+        "Green",
+        "Green byte of the selected unit, 0-255."
+    ),
+    e!(
+        "ui.flydigi.led_blue",
+        "Blue",
+        "Blue byte of the selected unit, 0-255."
+    ),
+    e!(
+        "ui.flydigi.led_copy_all",
+        "Copy to all units",
+        "Writes the selected unit's colour to all 160 units."
     ),
     e!(
         "ui.flydigi.no_steps",
