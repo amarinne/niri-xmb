@@ -53,7 +53,7 @@ fn modset_add_edit_validate_save_reload_delete_keys_only() {
         .as_array()
         .unwrap()
         .len();
-    engine_goto(&mut harness, FocusRegion::Situations, before + 2, 20);
+    engine_goto(&mut harness, FocusRegion::Situations, before + 1, 20);
     harness.key_press(egui::Key::Enter);
     harness.step();
     harness.step();
