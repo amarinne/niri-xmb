@@ -19,12 +19,12 @@ use std::path::{Path, PathBuf};
 const PANEL_COLORS: &[(&str, &str)] = &[
     ("style.border", "Border"),
     ("style.shadow", "Shadow"),
-    ("style.floating_backing", "Floating backing"),
+    ("style.floating_backing", "Floating Backing"),
 ];
 const PANEL_NUMBERS: &[(&str, &str, NumericSpec<f64>)] = &[
     (
         "style.panel_radius",
-        "Panel radius",
+        "Panel Radius",
         NumericSpec::new(
             0.0,
             STYLE_LENGTH_MAX as f64,
@@ -35,7 +35,7 @@ const PANEL_NUMBERS: &[(&str, &str, NumericSpec<f64>)] = &[
     ),
     (
         "style.border_width",
-        "Border width",
+        "Border Width",
         NumericSpec::new(
             0.0,
             STYLE_LENGTH_MAX as f64,
@@ -46,7 +46,7 @@ const PANEL_NUMBERS: &[(&str, &str, NumericSpec<f64>)] = &[
     ),
     (
         "style.panel_padding",
-        "Panel padding",
+        "Panel Padding",
         NumericSpec::new(
             0.0,
             STYLE_LENGTH_MAX as f64,
@@ -57,7 +57,7 @@ const PANEL_NUMBERS: &[(&str, &str, NumericSpec<f64>)] = &[
     ),
     (
         "style.shadow_offset",
-        "Shadow offset",
+        "Shadow Offset",
         NumericSpec::new(
             -(STYLE_LENGTH_MAX as f64),
             STYLE_LENGTH_MAX as f64,
@@ -68,7 +68,7 @@ const PANEL_NUMBERS: &[(&str, &str, NumericSpec<f64>)] = &[
     ),
     (
         "style.shadow_spread",
-        "Shadow spread",
+        "Shadow Spread",
         NumericSpec::new(
             0.0,
             STYLE_LENGTH_MAX as f64,
@@ -79,7 +79,7 @@ const PANEL_NUMBERS: &[(&str, &str, NumericSpec<f64>)] = &[
     ),
     (
         "style.dim_alpha",
-        "Dim alpha",
+        "Dim Alpha",
         NumericSpec::new(
             0.0,
             100.0,
@@ -91,15 +91,15 @@ const PANEL_NUMBERS: &[(&str, &str, NumericSpec<f64>)] = &[
 ];
 const ITEM_COLORS: &[(&str, &str)] = &[
     ("style.surface", "Surface"),
-    ("style.surface_hover", "Surface hover"),
-    ("style.border_soft", "Soft border"),
+    ("style.surface_hover", "Surface Hover"),
+    ("style.border_soft", "Soft Border"),
     ("style.accent", "Accent"),
-    ("style.selection_border", "Selection"),
+    ("style.selection_border", "Selection Border"),
 ];
 const ITEM_NUMBERS: &[(&str, &str, NumericSpec<f64>)] = &[
     (
         "style.radius",
-        "Small radius",
+        "Small Radius",
         NumericSpec::new(
             0.0,
             STYLE_LENGTH_MAX as f64,
@@ -110,7 +110,7 @@ const ITEM_NUMBERS: &[(&str, &str, NumericSpec<f64>)] = &[
     ),
     (
         "style.empty_dot_radius",
-        "Empty dot",
+        "Empty Dot Radius",
         NumericSpec::new(
             0.0,
             STYLE_LENGTH_MAX as f64,
@@ -123,7 +123,7 @@ const ITEM_NUMBERS: &[(&str, &str, NumericSpec<f64>)] = &[
 const ITEM_SIZES: &[(&str, &str, NumericSpec<u64>)] = &[
     (
         "style.icon_size",
-        "Icon size",
+        "Icon Size",
         NumericSpec::new(
             1,
             STYLE_ICON_SIZE_MAX as u64,
@@ -134,7 +134,7 @@ const ITEM_SIZES: &[(&str, &str, NumericSpec<u64>)] = &[
     ),
     (
         "style.icon_size_focused",
-        "Focused icon size",
+        "Focused Icon Size",
         NumericSpec::new(
             1,
             STYLE_ICON_SIZE_MAX as u64,
@@ -144,11 +144,11 @@ const ITEM_SIZES: &[(&str, &str, NumericSpec<u64>)] = &[
         ),
     ),
 ];
-const TEXT_COLORS: &[(&str, &str)] = &[("style.text", "Text"), ("style.muted", "Muted")];
+const TEXT_COLORS: &[(&str, &str)] = &[("style.text", "Primary Text"), ("style.muted", "Muted")];
 const TEXT_NUMBERS: &[(&str, &str, NumericSpec<f64>)] = &[
     (
         "style.label_font_size",
-        "Label size",
+        "Label Font Size",
         NumericSpec::new(
             1.0,
             STYLE_FONT_SIZE_MAX as f64,
@@ -159,7 +159,7 @@ const TEXT_NUMBERS: &[(&str, &str, NumericSpec<f64>)] = &[
     ),
     (
         "style.title_font_size",
-        "Title size",
+        "Title Font Size",
         NumericSpec::new(
             1.0,
             STYLE_FONT_SIZE_MAX as f64,
@@ -183,7 +183,7 @@ const LAYOUT_NUMBERS: &[(&str, &str, NumericSpec<f64>)] = &[
     ),
     (
         "style.canvas_gap",
-        "Canvas gap",
+        "Canvas Gap",
         NumericSpec::new(
             0.0,
             STYLE_LENGTH_MAX as f64,
@@ -194,7 +194,7 @@ const LAYOUT_NUMBERS: &[(&str, &str, NumericSpec<f64>)] = &[
     ),
     (
         "style.column_gap",
-        "Column gap",
+        "Column Gap",
         NumericSpec::new(
             0.0,
             STYLE_LENGTH_MAX as f64,
@@ -205,7 +205,7 @@ const LAYOUT_NUMBERS: &[(&str, &str, NumericSpec<f64>)] = &[
     ),
     (
         "style.stack_gap",
-        "Stack gap",
+        "Stack Gap",
         NumericSpec::new(
             0.0,
             STYLE_LENGTH_MAX as f64,
@@ -216,7 +216,7 @@ const LAYOUT_NUMBERS: &[(&str, &str, NumericSpec<f64>)] = &[
     ),
     (
         "style.row_gap",
-        "Row gap",
+        "Row Gap",
         NumericSpec::new(
             0.0,
             STYLE_LENGTH_MAX as f64,
@@ -226,11 +226,11 @@ const LAYOUT_NUMBERS: &[(&str, &str, NumericSpec<f64>)] = &[
         ),
     ),
 ];
-const URGENT_COLORS: &[(&str, &str)] = &[("style.urgent", "Urgent")];
+const URGENT_COLORS: &[(&str, &str)] = &[("style.urgent", "Color")];
 const URGENT_RING_NUMBERS: &[(&str, &str, NumericSpec<f64>)] = &[
     (
         "style.urgent_ring_width",
-        "Urgent ring",
+        "Ring Width",
         NumericSpec::new(
             0.0,
             STYLE_LENGTH_MAX as f64,
@@ -241,7 +241,7 @@ const URGENT_RING_NUMBERS: &[(&str, &str, NumericSpec<f64>)] = &[
     ),
     (
         "style.urgent_ring_padding",
-        "Urgent padding",
+        "Ring Padding",
         NumericSpec::new(
             0.0,
             STYLE_LENGTH_MAX as f64,
@@ -254,7 +254,7 @@ const URGENT_RING_NUMBERS: &[(&str, &str, NumericSpec<f64>)] = &[
 const URGENT_GLOW_NUMBERS: &[(&str, &str, NumericSpec<f64>)] = &[
     (
         "style.urgent_glow_spread",
-        "Urgent spread",
+        "Glow Spread",
         NumericSpec::new(
             0.0,
             STYLE_LENGTH_MAX as f64,
@@ -265,7 +265,7 @@ const URGENT_GLOW_NUMBERS: &[(&str, &str, NumericSpec<f64>)] = &[
     ),
     (
         "style.urgent_glow_alpha",
-        "Urgent alpha",
+        "Glow Alpha",
         NumericSpec::new(
             0.0,
             100.0,
@@ -277,7 +277,7 @@ const URGENT_GLOW_NUMBERS: &[(&str, &str, NumericSpec<f64>)] = &[
 ];
 const URGENT_BADGE_NUMBERS: &[(&str, &str, NumericSpec<f64>)] = &[(
     "style.urgent_badge_radius",
-    "Urgent badge",
+    "Badge Radius",
     NumericSpec::new(
         0.0,
         STYLE_LENGTH_MAX as f64,
@@ -303,7 +303,7 @@ impl StudioApp {
                 .unwrap_or("linear");
             let (show_end, show_angle) = background_fields_visible(mode);
             if show_end {
-                self.color_field(ui, "style.background_end", "Background end");
+                self.color_field(ui, "style.background_end", "Background End");
             }
             self.style_colors(ui, PANEL_COLORS);
             self.style_numbers(ui, PANEL_NUMBERS);
@@ -311,7 +311,7 @@ impl StudioApp {
                 self.numeric_field(
                     ui,
                     "style.background_angle",
-                    "Angle",
+                    "Background Angle",
                     NumericSpec::new(
                         0.0,
                         360.0,
@@ -329,9 +329,9 @@ impl StudioApp {
             self.bool_field(
                 ui,
                 "style.workspace_hover_outline",
-                "Workspace hover outline",
+                "Workspace Hover Outline",
             );
-            self.bool_field(ui, "style.icon_outline", "Icon outline");
+            self.bool_field(ui, "style.icon_outline", "Icon Outline");
         });
         section_card_keyed(ui, SectionId::PopupText.key(), "Text", |ui| {
             self.style_colors(ui, TEXT_COLORS);
@@ -345,7 +345,7 @@ impl StudioApp {
             self.segmented_field(
                 ui,
                 "style.urgent_indicator",
-                "Urgent indicator",
+                "Indicator",
                 &["none", "ring", "glow", "badge"],
             );
             let numbers =
@@ -398,7 +398,7 @@ impl StudioApp {
             .to_string();
         let old = mode.clone();
         let slots = &mut self.content_focus;
-        let changed = field_row_path(ui, Some("style.background_mode"), "Panel fill", |ui| {
+        let changed = field_row_path(ui, Some("style.background_mode"), "Background Mode", |ui| {
             let mut changed = false;
             // Arrow cycle over the popup order before the menu renders.
             const OPTIONS: [&str; 3] = ["flat", "linear", "radial"];
@@ -470,7 +470,7 @@ impl StudioApp {
             options.push(old.clone());
         }
         let slots = &mut self.content_focus;
-        field_row_path(ui, Some("theme"), "Theme file", |ui| {
+        field_row_path(ui, Some("theme"), "Theme File", |ui| {
             let mut changed = false;
             let step = combo_arrow_step(ui, "theme-selector");
             if step != 0 && !options.is_empty() {
@@ -520,7 +520,7 @@ impl StudioApp {
             );
         }
         ui.horizontal(|ui| {
-            let new_theme = tt(ui.button("+ New theme"), "ui.action.new_theme");
+            let new_theme = tt(ui.button("+ New Theme"), "ui.action.new_theme");
             self.content_focus.push((new_theme.id, new_theme.rect));
             if new_theme.clicked() {
                 match create_theme_file(&self.config_path, &self.model) {
@@ -530,11 +530,6 @@ impl StudioApp {
                     }
                 }
             }
-            ui.label(
-                RichText::new("Creates themes/custom-N.toml with valid defaults and selects it.")
-                    .size(10.0)
-                    .color(TEXT_MUTED),
-            );
         });
     }
 }
@@ -875,9 +870,9 @@ mod tests {
             ("Panel", PANEL_NUMBERS),
             ("Items", ITEM_NUMBERS),
             ("Layout", LAYOUT_NUMBERS),
-            ("Urgent ring", URGENT_RING_NUMBERS),
-            ("Urgent glow", URGENT_GLOW_NUMBERS),
-            ("Urgent badge", URGENT_BADGE_NUMBERS),
+            ("Urgent", URGENT_RING_NUMBERS),
+            ("Urgent", URGENT_GLOW_NUMBERS),
+            ("Urgent", URGENT_BADGE_NUMBERS),
         ] {
             for &(path, label, spec) in table {
                 assert_slider_typical(&format!("{card}: {label}"), spec, default(path));
@@ -887,12 +882,12 @@ mod tests {
             assert_slider_typical(&format!("Items: {label}"), spec, default(path));
         }
         assert_slider_typical(
-            "Text: Label size",
+            "Text: Label Font Size",
             TEXT_NUMBERS[0].2,
             default(TEXT_NUMBERS[0].0),
         );
         assert_slider_typical(
-            "Text: Title size",
+            "Text: Title Font Size",
             TEXT_NUMBERS[1].2,
             default(TEXT_NUMBERS[1].0),
         );
@@ -903,6 +898,10 @@ mod tests {
             1.0,
             Unit::Deg,
         );
-        assert_slider_typical("Panel: Angle", angle, default("style.background_angle"));
+        assert_slider_typical(
+            "Panel: Background Angle",
+            angle,
+            default("style.background_angle"),
+        );
     }
 }
