@@ -144,7 +144,7 @@ fn open_page(harness: &mut Harness<StudioApp>, section: Section, page: Option<us
 }
 
 /// A harness at `size` with the FlyDigi fixture loaded, so every page has
-/// content.
+/// content. `name` must sort before `themes` (see `journey_config`).
 fn lint_harness(name: &str, size: [f32; 2]) -> Harness<'static, StudioApp> {
     let mut harness = require_harness(size, journey_config(name));
     harness.state_mut().flydigi =
@@ -294,7 +294,7 @@ impl Report {
 fn ux_tab_strip_and_chrome_stay_put() {
     let mut report = Report::new("tab-strip", &SIZES);
     for size in SIZES {
-        let mut harness = lint_harness("ux_lint_tabs", size);
+        let mut harness = lint_harness("lint_ux_tabs", size);
         for (section, tabs) in [
             (Section::Controller, ControllerTab::ALL.len()),
             (Section::Popup, PopupTab::ALL.len()),
@@ -357,7 +357,7 @@ const SLACK: f32 = 6.0;
 fn ux_nothing_wider_than_the_page() {
     let mut report = Report::new("overflow", &SIZES);
     for size in SIZES {
-        let mut harness = lint_harness("ux_lint_overflow", size);
+        let mut harness = lint_harness("lint_ux_overflow", size);
         for (section, page) in pages() {
             open_page(&mut harness, section, page);
             let name = page_name(section, page);
@@ -475,7 +475,7 @@ fn pointer_clicks_never_scroll(size: [f32; 2]) {
     let mut report = Report::new("click-scroll", &[size]);
     let mut clicked = 0;
     {
-        let mut harness = lint_harness("ux_lint_click", size);
+        let mut harness = lint_harness("lint_ux_click", size);
         for (section, page) in pages() {
             open_page(&mut harness, section, page);
             let name = page_name(section, page);
@@ -543,7 +543,7 @@ fn pointer_clicks_never_scroll(size: [f32; 2]) {
 fn ux_warning_keeps_layout() {
     let mut report = Report::new("warning-layout", &SIZES);
     for size in SIZES {
-        let mut harness = lint_harness("ux_lint_warning", size);
+        let mut harness = lint_harness("lint_ux_warning", size);
         let tab = PopupTab::ALL
             .iter()
             .position(|tab| *tab == PopupTab::BehaviorPeekAnimation)
