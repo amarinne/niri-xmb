@@ -643,14 +643,11 @@ mod headless_layout_tests {
                 "{region} offers Enter to {verb}"
             );
         }
-        // Modsets swap the callout rows for the grid.
+        // Modsets retain the same Buttons region and callout navigation.
         harness.state_mut().buttons.situation = Situation::Set(0);
-        for _ in 0..4 {
-            harness.key_press(egui::Key::Tab);
-            harness.step();
-        }
+        harness.step();
         let (mode, hints) = harness.state().hint_state();
-        assert_eq!(mode, "Grid");
+        assert_eq!(mode, "Buttons");
         assert!(hints.contains(&("Enter".to_string(), "edit".to_string())));
     }
 

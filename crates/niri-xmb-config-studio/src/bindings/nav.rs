@@ -8,11 +8,16 @@ impl StudioApp {
     /// Select a situation tab by index, from a pointer click or Enter on a
     /// focused tab. The trailing "+ Modset" tab creates a valid modset. Out-of-range indices are ignored.
     pub(crate) fn activate_situation_tab(&mut self, index: usize) {
+        self.cancel_layer_delete();
         let situations = visible_situations(&self.model);
         if index == situations.len() {
             self.add_modset();
         } else if let Some(situation) = situations.get(index) {
-            self.buttons.situation = situation.clone();
+            self.buttons.situation = if self.buttons.situation == *situation {
+                Situation::Desktop
+            } else {
+                situation.clone()
+            };
         }
         self.follow_dock_to_situation();
     }
@@ -91,22 +96,6 @@ impl StudioApp {
                     });
                 }
             }
-        }
-    }
-
-    /// Edit the grid slot at `index`, like a click: a slot on the shown set
-    /// toggles its dock, a slot on the other side selects it first, and a
-    /// button outside the crosses toggles its dock.
-    pub(crate) fn activate_grid_slot(&mut self, index: usize) {
-        let Some((set, code, _)) = self.buttons.grid_items.get(index).cloned() else {
-            return;
-        };
-        match set {
-            Some(set) if self.buttons.situation == Situation::Set(set) => {
-                self.handle_code_click(&code);
-            }
-            Some(set) => self.select_grid_slot(set, &code),
-            None => self.handle_code_click(&code),
         }
     }
 

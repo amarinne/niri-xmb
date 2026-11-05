@@ -678,10 +678,6 @@
       "description": "In Game mode the pad controls the game and these bindings are off; press the same combo again for Desktop mode.",
       "label": "Press {toggle} together to switch mode"
     },
-    "ui.buttons.grid_help": {
-      "description": "Slots show the action that fires, including Base fall-through.",
-      "label": "Drag actions from the dock into a slot. Dim labels inherit Base bindings."
-    },
     "ui.buttons.layout": {
       "description": "Button glyph family used by the page: auto follows the connected pad, or pin a family. Stored in gamepad.hints.",
       "label": "Layout"
@@ -703,8 +699,8 @@
       "label": "Use Base"
     },
     "ui.buttons.show_defaults": {
-      "description": "List bindings, modsets, and combos that differ from the daemon defaults.",
-      "label": "Show"
+      "description": "Show Layout, Lines, and bindings that differ from the daemon defaults.",
+      "label": "Display"
     },
     "ui.buttons.show_lines": {
       "description": "Draw a line from each button row to its button on the controller, and from each modifier button to the pages it opens.",
@@ -1430,13 +1426,45 @@
       "description": "How popup navigation and dragging behave.",
       "label": "Input"
     },
+    "ui.modset.activator": {
+      "description": "This input activates the selected modset.",
+      "label": "Activator"
+    },
+    "ui.modset.activator_pull": {
+      "description": "Pull this trigger to activate the selected modset.",
+      "label": "Activator · pull"
+    },
     "ui.modset.add": {
       "description": "Add a modset with a unique name and an unused activator. Up to eight entries.",
       "label": "+ Modset"
     },
+    "ui.modset.cancel": {
+      "description": "Keep the modset and its bindings.",
+      "label": "Cancel"
+    },
+    "ui.modset.confirm_delete": {
+      "description": "Remove the selected modset and its bindings.",
+      "label": "Delete"
+    },
     "ui.modset.delete": {
       "description": "Remove the selected modset and its bindings.",
       "label": "Delete modset"
+    },
+    "ui.modset.delete_confirm": {
+      "description": "Deletion requires confirmation.",
+      "label": "Delete this modset and its bindings?"
+    },
+    "ui.modset.hold_only": {
+      "description": "Composed and trigger-axis activators stay active while held.",
+      "label": "hold only"
+    },
+    "ui.modset.layers": {
+      "description": "Base and modsets in config order.",
+      "label": "Layers"
+    },
+    "ui.modset.settings": {
+      "description": "Edit activation, name, and activator inputs.",
+      "label": "Layer settings"
     },
     "ui.preset.precise": {
       "description": "Trigger preset: very gentle early response for fine speed control, still reaching full pull.",

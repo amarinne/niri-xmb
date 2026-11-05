@@ -36,10 +36,6 @@ const KEYBOARD_TWINS: &[(&str, &str)] = &[
         "right-click assign: Enter on a dock pick assigns the item",
     ),
     (
-        "bindings/grid.rs",
-        "slot drag: Enter on a grid slot opens the dock and assigns there",
-    ),
-    (
         "colour_editor.rs",
         "slider drags: Up/Down pick a row and Left/Right change it",
     ),

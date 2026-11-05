@@ -210,7 +210,7 @@ fn callout_labels_describe_each_situation() {
     assert!(a.dimmed);
     let lb = callout_view(Template::Xbox, &model, &hold, "BTN_TL");
     assert_eq!(lb.badge.as_deref(), Some("Activator"));
-    assert_eq!(lb.detail, "Base tap when unused");
+    assert_eq!(lb.detail, "hold");
 }
 
 #[test]
@@ -452,11 +452,11 @@ fn inspector_lists_modset_overrides() {
     model["gamepad"]["navi"]["modset"][3]["bindings"]["BTN_SOUTH"] = json!("key.q");
     let parts = inspector_parts(&model, Template::Xbox, "BTN_SOUTH");
     assert!(
-        parts.iter().any(|part| part == "Desktop: Left click"),
+        parts.iter().any(|part| part == "Base: Left click"),
         "{parts:?}"
     );
     assert!(
-        parts.iter().any(|part| part == "Popup open: Activate"),
+        parts.iter().any(|part| part == "Popup verbs: Activate"),
         "{parts:?}"
     );
     assert!(
@@ -741,7 +741,7 @@ fn dock_and_callouts_keep_their_rects_when_selection_changes() {
     assert_eq!(empty.dock, combo.dock);
     assert_eq!(empty.callouts, combo.callouts);
 
-    // The selected modset has one grid and keeps the dock usable below it.
+    // The selected modset keeps the same drawing and dock.
     harness.state_mut().buttons.situation = Situation::Set(2);
     harness
         .state_mut()
@@ -750,11 +750,7 @@ fn dock_and_callouts_keep_their_rects_when_selection_changes() {
     harness.step();
     let set = page_rects(&harness.ctx);
     assert!(set.dock.is_some());
-    assert!(
-        set.callouts
-            .iter()
-            .any(|(name, _)| name == "xhb:2:BTN_DPAD_UP")
-    );
+    assert!(set.callouts.iter().any(|(name, _)| name == "BTN_DPAD_UP"));
 }
 
 #[test]
@@ -1267,7 +1263,7 @@ fn drag_and_drop_assigns_in_set_view() {
         Some("key.w")
     );
     assert_eq!(harness.state().model["gamepad"]["navi"]["bindings"], before);
-    // The selected grid has one pair of crosses. Copy an inherited Base
+    // The selected drawing has one pair of crosses. Copy an inherited Base
     // action between slots without writing to a different modset.
     harness.state_mut().model["gamepad"]["navi"]["modset"][3]["bindings"]
         .as_object_mut()
@@ -1275,8 +1271,8 @@ fn drag_and_drop_assigns_in_set_view() {
         .remove("BTN_DPAD_UP");
     harness.step();
     let rects = page_rects(&harness.ctx);
-    let source = page_center(&rects, "xhb:3:BTN_DPAD_UP");
-    let target = page_center(&rects, "xhb:3:BTN_EAST");
+    let source = page_center(&rects, "BTN_DPAD_UP");
+    let target = page_center(&rects, "BTN_EAST");
     drag(&mut harness, source, target);
     assert_eq!(
         current_action(&harness.state().model, &situation, "BTN_EAST").as_deref(),
@@ -1803,56 +1799,31 @@ fn enter_on_nothing_clears_the_binding() {
     );
 }
 
-/// Tab from the void into the grid region, then arrow down to `index`.
-/// Modsets show the grid instead of callout rows, so it is fourth.
-fn focus_grid_slot(harness: &mut Harness<StudioApp>, index: usize) {
-    for _ in 0..4 {
-        harness.key_press(egui::Key::Tab);
-        harness.step();
-    }
-    assert_eq!(
-        harness.state().focus.current(),
-        Some(FocusPosition(FocusRegion::Grid, 0))
-    );
-    for _ in 0..index {
-        harness.key_press(egui::Key::ArrowDown);
-        harness.step();
-    }
-    assert_eq!(
-        harness.state().focus.current(),
-        Some(FocusPosition(FocusRegion::Grid, index))
-    );
-}
-
 #[test]
-fn enter_on_grid_slot_opens_its_dock() {
+fn enter_on_layer_callout_opens_its_layer_dock() {
     let Some(mut harness) = studio_harness([1440.0, 1020.0], EXAMPLE_CONFIG) else {
         return;
     };
     open_bindings(&mut harness);
     harness.state_mut().buttons.situation = Situation::Set(0);
     harness.step();
-    let (set, code) = harness
-        .state()
-        .buttons
-        .grid_items
-        .first()
-        .cloned()
-        .map_or_else(
-            || panic!("the L set shows grid slots"),
-            |(set, code, _)| (set, code),
-        );
-    assert_eq!(set, Some(0));
-    focus_grid_slot(&mut harness, 0);
+    let code = harness.state().buttons.callout_rects[0].0.clone();
+    for _ in 0..4 {
+        harness.key_press(egui::Key::Tab);
+        harness.step();
+    }
+    assert_eq!(
+        harness.state().focus.current(),
+        Some(FocusPosition(FocusRegion::Callouts, 0))
+    );
     harness.key_press(egui::Key::Enter);
     harness.step();
     assert_eq!(
         harness.state().buttons.dock_target(),
         Some(&DockTarget::Button {
             code,
-            situation: Situation::Set(0),
-        }),
-        "Enter edits the focused slot, like a click"
+            situation: Situation::Set(0)
+        })
     );
 }
 

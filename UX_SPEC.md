@@ -172,13 +172,27 @@ and combo members defer their unused Base action until release and emit a tap.
 Keys, pointer buttons, and digital motion keep their press-time action across
 modset changes. Deferred combo members can use a modset action on unused release.
 
-The studio lists all modsets with Add, Delete, name, activator, and binding
-editors. New entries start valid. Daemon validation appears beside each input
-and blocks Save. The selected modset uses the existing D-pad and face-button
-cross grid. Extra buttons remain below it. Dim labels show Base fallback.
-Base retains the controller drawing. Popup → Inputs edits the verbs used by
-the popup and the focused studio in game mode. The studio has no separate
-binding table, card, or situation tab.
+The Buttons page has a Layers row with Base, each modset in config order,
+and + Modset. Each chip shows activator inputs and the daemon's modset label.
+Selecting the active modset chip returns to Base. New entries start valid.
+
+Every layer uses the same controller drawing. Overrides use the accent colour.
+Unbound inputs show their Base actions dimmed with “(Base)”. Activator buttons
+have an Activator badge and a ring. Trigger-axis activators show
+“Activator · pull” on the LT or RT callout. Composed layers inherit Base
+directly, without inheriting their component layers. Selecting a callout opens
+the binding dock for the selected layer.
+
+The selected layer shows hold, toggle, or mixed activation. Composed and
+trigger-axis activators show hold only. The collapsed Layer settings group
+contains enable, activation, tap window, clear latch, name, activator chips,
+and Delete. Delete requires confirmation. Activator chips select one to four
+valid inputs. The daemon validator prevents invalid changes and supplies
+messages beside the field. Field errors block Save. The Display chip opens
+Layout, Lines, defaults, and reset controls.
+
+Popup → Inputs edits the verbs used by the popup and the focused studio in
+game mode. The studio has no separate binding table, card, or situation tab.
 
 Trigger speed pedals remain active independently of modset selection. Popup
 verbs, the open combo, and the Game/Desktop toggle retain their precedence.

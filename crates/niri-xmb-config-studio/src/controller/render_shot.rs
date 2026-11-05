@@ -19,8 +19,7 @@
 //! mapping | sticks | triggers | motion | vibration | macros | lighting |
 //! backups; `all` expands every card and `none` collapses every card), `SHOT_SYNC` (0 | 1), `SHOT_HOT` (any value: Hot save mode), `SHOT_CHANGES` (any value: edit a few
 //! keys and open the Changes popover), and
-//! `SHOT_SITUATION` (desktop | studio | modset index),
-//! `SHOT_NO_STUDIO_TABLE` (any value: drop the studio table, as right after its Reset),
+//! `SHOT_SITUATION` (desktop | modset index),
 //! `SHOT_INPUT_STATE` (down | off | noreader: force one D9 banner state),
 //! `SHOT_LINES` (draw
 //! the link lines),
@@ -37,7 +36,7 @@
 //! for the failed-open banner; combine with `SHOT_INPUT_STATE=down`),
 //! `SHOT_DOCK` (button code to open in the dock), `SHOT_COMBO` (open | toggle),
 //! `SHOT_DOCK_DESKTOP` (scroll an open dock to Desktop / Niri),
-//! `SHOT_XHB_SETTINGS` (expand modset settings), `SHOT_XHB_MS` (window text),
+//! `SHOT_XHB_SETTINGS` (expand Layer settings), `SHOT_XHB_MS` (window text),
 //! `SHOT_XHB_ACTIVATION` (hold | toggle | mixed),
 //! `SHOT_NIRI_XMB` (daemon binary that loads the config; default: the
 //! installed one, which may predate the validator under test).
@@ -275,13 +274,6 @@ fn render_studio_png() {
         if std::env::var_os("SHOT_DEFAULTS").is_some() {
             app.buttons.show_defaults = true;
         }
-        // Depict the studio tab right after its Reset, before save+reload
-        // refills the table with the built-in keys.
-        if std::env::var_os("SHOT_NO_STUDIO_TABLE").is_some()
-            && let Some(navi) = app.model["gamepad"]["navi"].as_object_mut()
-        {
-            navi.remove("studio");
-        }
         if let Ok(code) = std::env::var("SHOT_DOCK") {
             app.buttons
                 .open_dock_code(&code, app.buttons.situation.clone());
@@ -416,10 +408,7 @@ fn render_studio_png() {
         harness.step();
     }
     if std::env::var_os("SHOT_XHB_SETTINGS").is_some() {
-        harness
-            .state_mut()
-            .collapsed
-            .insert("xhb-settings".into(), false);
+        harness.state_mut().buttons.open_layer_settings();
         harness.step();
     }
     // Open the F10 main menu through the public key path.
