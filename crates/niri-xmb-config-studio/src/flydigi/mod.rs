@@ -8,7 +8,7 @@
 
 mod curves;
 mod fields;
-mod labels;
+pub(crate) mod labels;
 mod lighting;
 mod macros;
 mod mapping;
@@ -288,6 +288,11 @@ impl Page {
     pub(crate) fn restore(&mut self, snapshot: Snapshot) {
         self.config = snapshot.config;
         self.led = snapshot.led;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn led(&self) -> Option<&LedConfigV2> {
+        self.led.as_ref()
     }
 }
 

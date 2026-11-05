@@ -144,7 +144,10 @@ impl Page {
                                     ));
                                 note_stop(stops, &swatch);
                                 if swatch.clicked() {
+                                    // The editor above draws the new unit
+                                    // on the next frame.
                                     *unit = (group, index);
+                                    ui.ctx().request_repaint();
                                 }
                             }
                         });

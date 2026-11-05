@@ -83,10 +83,23 @@ pub(crate) fn row_group<R>(
     inner.inner
 }
 
+/// Name a button field in the tree (breadcrumb and hint bar) by its text:
+/// a zero-width row label at its left edge.
+fn name(ui: &Ui, response: &egui::Response, text: &str) {
+    let rect = response.rect;
+    focus::mark_row(
+        ui,
+        Rect::from_min_max(rect.left_top(), egui::pos2(rect.left(), rect.bottom())),
+        text,
+    );
+}
+
 /// The Delete field of row `key`. It opens (or closes) the confirmation
 /// that `delete_confirm` draws.
 pub(crate) fn delete_button(ui: &mut Ui, stops: &mut Stops, key: &str) {
-    let delete = ui.small_button(label_for_key("ui.list.delete", "Delete"));
+    let text = label_for_key("ui.list.delete", "Delete");
+    let delete = ui.small_button(text);
+    name(ui, &delete, text);
     stops.push((delete.id, delete.rect));
     if delete.clicked() {
         let open = open_delete(ui.ctx()).is_some_and(|open| open.key == key);
@@ -111,9 +124,13 @@ pub(crate) fn delete_confirm(ui: &mut Ui, stops: &mut Stops, key: &str, question
     let mut confirmed = false;
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new(question).size(11.0).color(TEXT_MUTED));
-        let cancel = ui.button(label_for_key("ui.list.cancel", "Cancel"));
+        let text = label_for_key("ui.list.cancel", "Cancel");
+        let cancel = ui.button(text);
+        name(ui, &cancel, text);
         stops.push((cancel.id, cancel.rect));
-        let delete = ui.button(label_for_key("ui.list.confirm_delete", "Delete"));
+        let text = label_for_key("ui.list.confirm_delete", "Delete");
+        let delete = ui.button(text);
+        name(ui, &delete, text);
         stops.push((delete.id, delete.rect));
         if open.focus_cancel {
             open.focus_cancel = false;

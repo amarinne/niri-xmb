@@ -128,7 +128,7 @@ impl StudioApp {
             let name = verb.name();
             ui.push_id(("popup-verb", name), |ui| {
                 // Each verb row is a Group: keys, buttons, Default.
-                let key = format!("popup.inputs.{name}");
+                let key = format!("popup-inputs-{name}");
                 crate::sections::list::row_group(ui, &key, name, |ui| {
                     ui.horizontal_top(|ui| {
                         ui.add_sized([80.0, 24.0], egui::Label::new(name));

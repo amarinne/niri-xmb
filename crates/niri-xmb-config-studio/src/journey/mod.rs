@@ -174,7 +174,10 @@ pub(crate) fn goto(harness: &mut Harness<StudioApp>, target: egui::Id) {
 
 /// `goto` a target re-read every step: an edit can shift egui's auto-ids,
 /// so stop indices are resolved against the current frame.
-fn goto_with(harness: &mut Harness<StudioApp>, target: impl Fn(&Harness<StudioApp>) -> egui::Id) {
+pub(crate) fn goto_with(
+    harness: &mut Harness<StudioApp>,
+    target: impl Fn(&Harness<StudioApp>) -> egui::Id,
+) {
     use crate::verbs::Verb;
     for _ in 0..120 {
         let target = target(harness);
@@ -1098,14 +1101,17 @@ mod tests {
     }
 
     // Fixture shape, slot 0 Idle with every card expanded and every
-    // Advanced block collapsed: 267 Content stops. Status 0-2 (Refresh,
-    // Read, Save), slot tabs 3-6, profile name 7, mapping toggle 8,
-    // unchanged buttons 9-13, paddle rows 14-29, extra notables 30-33,
-    // extra unchanged 34, sticks 35-48, triggers 49-62, motion 63-67,
-    // vibration 68-99, Add macro 100, lighting levels 101-104, all-units
-    // colour 105, per-unit swatches 106-265, Show folder 266. A dirty page
-    // adds Discard at 3; changed keys also add Revert all in the mapping
-    // header. A pending write adds Confirm and Cancel after the slot tabs.
+    // Advanced block collapsed: 264 page stops, then the chrome. Status 0-2
+    // (Refresh, Read, Save), slot tabs 3-6, profile name 7, mapping toggle
+    // 8, "+ Add" and unchanged buttons 9-18, mapped rows 19-44 (paddle M1
+    // at 19: target, turbo, Delete, rate, turbo type), the last group's
+    // buttons 45-46, curve sample and output 47-54, motion 55-59,
+    // vibration 60-91, + Add macro 92, lighting levels 93-96, all-units
+    // colour 97, the selected unit (picker, red, green, blue, copy to all)
+    // 98-102, per-unit swatches 103-262, Show folder 263. A dirty page adds
+    // Discard at 3; changed keys also add Revert all in the mapping header.
+    // A pending write adds Confirm and Cancel after the slot tabs. An open
+    // Delete adds Cancel and Delete right after it.
 
     // ---- Popup journeys (slice 3e) ----
     //
@@ -1120,6 +1126,7 @@ mod tests {
     // D8 journeys (on-screen keyboard, pickers) live in tests/osk.rs.
     mod analog;
     mod devices;
+    mod flydigi;
     mod keyboard;
     mod modsets;
     mod osk;
@@ -1506,8 +1513,8 @@ mod tests {
     #[test]
     fn flydigi_status_keys_only() {
         let mut harness = open_flydigi(FixtureState::Idle);
-        assert_eq!(harness.state().content_focus.len(), 276);
-        for stop in [0, 3, 266] {
+        assert_eq!(harness.state().content_focus.len(), 273);
+        for stop in [0, 3, 263] {
             goto_stop(&mut harness, stop);
             assert_eq!(focused_stop(&harness), Some(stop));
             assert!(!native_focused(&harness));
@@ -1522,7 +1529,7 @@ mod tests {
         let mut harness = open_flydigi(FixtureState::Idle);
 
         // Key 18 target combo: Button(5) cycles one step down.
-        goto_stop(&mut harness, 14);
+        goto_stop(&mut harness, 19);
         step(&mut harness, 1);
         assert_eq!(
             harness.state().flydigi.config.as_ref().unwrap().keys[18].target,
@@ -1530,19 +1537,19 @@ mod tests {
         );
         // The key edit adds Discard, the header Revert all, the row Revert;
         // the cycle's popup close repaints, so the same step already shows
-        // all 270 and the combo sits at 16 with native focus still on it.
-        assert_eq!(harness.state().content_focus.len(), 279);
-        assert_eq!(focused_stop(&harness), Some(16));
+        // all three and the combo sits at 21 with native focus still on it.
+        assert_eq!(harness.state().content_focus.len(), 276);
+        assert_eq!(focused_stop(&harness), Some(21));
         leave_editing(&mut harness);
 
-        // Key 18 turbo toggle moved to 17 behind the three added stops;
-        // Space turns turbo off and the rate rows leave with it.
-        activate(&mut harness, 17);
+        // Key 18 turbo toggle moved to 22 behind the added stops; Space
+        // turns turbo off and the rate rows leave with it.
+        activate(&mut harness, 22);
         assert_eq!(
             harness.state().flydigi.config.as_ref().unwrap().keys[18].turbo,
             0
         );
-        assert_eq!(harness.state().content_focus.len(), 277);
+        assert_eq!(harness.state().content_focus.len(), 274);
         leave_editing(&mut harness);
 
         // Profile name moved to 8 behind Discard: typing renames it.
@@ -1553,7 +1560,7 @@ mod tests {
             "ff14X"
         );
         harness.step();
-        assert_eq!(harness.state().content_focus.len(), 277);
+        assert_eq!(harness.state().content_focus.len(), 274);
     }
 
     /// D7 FlyDigi macros, verbs only: Add macro seeds one editable step,
@@ -1562,7 +1569,7 @@ mod tests {
     fn flydigi_macros_keys_only() {
         let mut harness = open_flydigi(FixtureState::Idle);
 
-        activate(&mut harness, 100);
+        activate(&mut harness, 92);
         {
             let macros = &harness.state().flydigi.config.as_ref().unwrap().macros;
             assert_eq!(macros.len(), 1);
@@ -1572,11 +1579,11 @@ mod tests {
         // delay, key, press, release) plus Add step, plus Discard on the
         // dirty page: 10 new stops, one frame after the push.
         harness.step();
-        assert_eq!(harness.state().content_focus.len(), 286);
+        assert_eq!(harness.state().content_focus.len(), 283);
         leave_editing(&mut harness);
 
         // Trigger mode cycles 1 -> 2 without opening the popup.
-        goto_stop(&mut harness, 102);
+        goto_stop(&mut harness, 94);
         step(&mut harness, 1);
         assert_eq!(
             harness.state().flydigi.config.as_ref().unwrap().macros[0].trigger_type,
@@ -1588,13 +1595,13 @@ mod tests {
         // 50 ms seed to 120 ms in 10 ms steps.
         // A worker event can relayout the page and drop native focus, so
         // each press re-enters the slider when it lost focus.
-        edit_stop(&mut harness, 105);
+        edit_stop(&mut harness, 97);
         for _ in 0..20 {
             if harness.state().flydigi.config.as_ref().unwrap().macros[0].steps[0].time_ms >= 120 {
                 break;
             }
             if !native_focused(&harness) {
-                edit_stop(&mut harness, 105);
+                edit_stop(&mut harness, 97);
             }
             harness.key_press(egui::Key::ArrowRight);
             harness.step();
@@ -1605,8 +1612,13 @@ mod tests {
         );
         leave_editing(&mut harness);
 
-        // Remove step, then Remove macro: the card unwinds to one stop.
-        activate(&mut harness, 104);
+        // Delete step, then Delete macro, each through its confirmation
+        // (Cancel, then Delete right after the Delete field): the card
+        // unwinds to one stop.
+        activate(&mut harness, 96);
+        harness.step();
+        leave_editing(&mut harness);
+        activate(&mut harness, 98);
         assert_eq!(
             harness.state().flydigi.config.as_ref().unwrap().macros[0]
                 .steps
@@ -1614,9 +1626,12 @@ mod tests {
             0
         );
         harness.step();
-        assert_eq!(harness.state().content_focus.len(), 281);
+        assert_eq!(harness.state().content_focus.len(), 278);
         leave_editing(&mut harness);
-        activate(&mut harness, 103);
+        activate(&mut harness, 95);
+        harness.step();
+        leave_editing(&mut harness);
+        activate(&mut harness, 97);
         assert_eq!(
             harness
                 .state()
@@ -1629,7 +1644,7 @@ mod tests {
             0
         );
         harness.step();
-        assert_eq!(harness.state().content_focus.len(), 276);
+        assert_eq!(harness.state().content_focus.len(), 273);
     }
 
     /// D7 FlyDigi validation, verbs only: an over-long name blocks Save
@@ -1649,7 +1664,7 @@ mod tests {
             "11 UTF-16 units exceed the 10-unit controller limit"
         );
         harness.step();
-        assert_eq!(harness.state().content_focus.len(), 277);
+        assert_eq!(harness.state().content_focus.len(), 274);
         leave_editing(&mut harness);
 
         // Save stays shut while the name is invalid: no confirm row.
@@ -1657,7 +1672,7 @@ mod tests {
         harness.step();
         assert_eq!(
             harness.state().content_focus.len(),
-            277,
+            274,
             "invalid edits never open the write confirm"
         );
         leave_editing(&mut harness);
@@ -1691,12 +1706,12 @@ mod tests {
         leave_editing(&mut harness);
         activate(&mut harness, 2);
         harness.step();
-        assert_eq!(harness.state().content_focus.len(), 279);
+        assert_eq!(harness.state().content_focus.len(), 276);
         leave_editing(&mut harness);
         // Dirty Discard sits at 3, slots at 4-7, Confirm 8, Cancel 9.
         activate(&mut harness, 9);
         harness.step();
-        assert_eq!(harness.state().content_focus.len(), 277);
+        assert_eq!(harness.state().content_focus.len(), 274);
     }
 
     /// D7 FlyDigi disconnected, verbs only: Retry, Refresh, Read slot, a

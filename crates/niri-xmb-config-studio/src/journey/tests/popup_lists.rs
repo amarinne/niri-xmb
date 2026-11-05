@@ -75,7 +75,7 @@ fn add_row(harness: &Harness<StudioApp>, list: egui::Id) -> egui::Id {
 fn delete_field(harness: &Harness<StudioApp>, row: egui::Id) -> egui::Id {
     children(harness, row)
         .into_iter()
-        .find(|node| matches!(node.kind, NodeKind::Field(_)))
+        .find(|node| matches!(node.kind, NodeKind::Field(_)) && node.label == "Delete")
         .expect("the row has a Delete field")
         .id
 }
@@ -96,7 +96,15 @@ fn delete_by_verbs(harness: &mut Harness<StudioApp>, key: &str, list_path: &str)
         "Delete opens a dialog"
     );
     let cancel = ring(harness);
-    assert_ne!(cancel, delete, "the dialog opens on Cancel");
+    assert_eq!(
+        harness
+            .state()
+            .focus
+            .node(cancel)
+            .map(|node| node.label.clone()),
+        Some("Cancel".to_string()),
+        "the dialog opens on Cancel"
+    );
     assert_eq!(
         harness
             .state()
