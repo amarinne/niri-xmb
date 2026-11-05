@@ -804,6 +804,11 @@ pub static CATALOG: &[Entry] = &[
         "Use an opaque surface without capture, blur, or refraction."
     ),
     e!(
+        "style.glass_backend",
+        "Glass backend",
+        "Compositor uses ext-background-effect blur without screen capture; client keeps the captured, CPU-blurred backdrop."
+    ),
+    e!(
         "style.background_mode",
         "Panel fill",
         "Panel background: flat, a linear gradient, or a radial gradient."

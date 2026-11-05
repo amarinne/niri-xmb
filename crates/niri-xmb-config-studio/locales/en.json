@@ -514,6 +514,10 @@
       "description": "General gap between popup elements in logical pixels.",
       "label": "Gap"
     },
+    "style.glass_backend": {
+      "description": "Compositor uses ext-background-effect blur without screen capture; client keeps the captured, CPU-blurred backdrop.",
+      "label": "Glass backend"
+    },
     "style.glass_dark_tint": {
       "description": "Scale the dark glass tint from 0 to 1.5.",
       "label": "Dark tint"
