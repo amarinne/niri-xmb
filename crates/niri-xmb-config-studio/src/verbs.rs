@@ -8,14 +8,17 @@
 use crate::StudioApp;
 use crate::takeover::TakeoverRole;
 use eframe::egui::{self, Key, Modifiers};
-use niri_xmb::config::{Config, PopupBinding, default_popup_bindings, popup_keysym};
+use niri_xmb::config::{
+    Config, PopupBinding, PopupConfirmButton, default_popup_bindings, popup_keysym,
+};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
 pub(crate) use niri_xmb::config::PopupVerb as Verb;
 
-/// Where a verb came from. Confirm on a text or colour stop opens the
-/// on-screen tool for a pad, but starts native editing for a keyboard.
+/// Where a verb came from. Confirm on a text, number, or colour field opens
+/// the on-screen tool for a pad, but starts native editing for a keyboard.
+/// The hint bar names the inputs of the last source.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum VerbSource {
     Keyboard,
@@ -141,10 +144,13 @@ pub(crate) fn unreadable_keys(value: &Value) -> Vec<String> {
         .collect()
 }
 
-/// Keyboard chords per verb, resolved once from the saved config.
+/// Keyboard chords and pad buttons per verb, resolved once from the saved
+/// config.
 #[derive(Clone, Debug)]
 pub(crate) struct VerbKeys {
     chords: Vec<(Verb, KeyChord)>,
+    /// First pad button name per verb, with `auto` resolved.
+    buttons: Vec<(Verb, String)>,
 }
 
 impl Default for VerbKeys {
@@ -155,6 +161,23 @@ impl Default for VerbKeys {
 
 impl VerbKeys {
     pub(crate) fn from_table(table: &BTreeMap<String, PopupBinding>) -> Self {
+        Self::from_parts(table, PopupConfirmButton::default())
+    }
+
+    fn from_parts(table: &BTreeMap<String, PopupBinding>, confirm: PopupConfirmButton) -> Self {
+        let circle = confirm == PopupConfirmButton::Circle;
+        let buttons = Verb::ALL
+            .iter()
+            .filter_map(|verb| {
+                let first = table.get(verb.name())?.buttons.first()?;
+                let name = match (first.as_str(), verb, circle) {
+                    ("auto", Verb::Confirm, false) | ("auto", Verb::Close, true) => "BTN_SOUTH",
+                    ("auto", _, _) => "BTN_EAST",
+                    (name, _, _) => name,
+                };
+                Some((*verb, name.to_string()))
+            })
+            .collect();
         let mut chords = Vec::new();
         for verb in Verb::ALL {
             for key in table
@@ -167,7 +190,7 @@ impl VerbKeys {
                 }
             }
         }
-        Self { chords }
+        Self { chords, buttons }
     }
 
     /// The saved model's popup table. A missing table, or one the daemon
@@ -188,7 +211,7 @@ impl VerbKeys {
         {
             return Self::default();
         }
-        Self::from_table(&config.gamepad.popup)
+        Self::from_parts(&config.gamepad.popup, config.gamepad.popup_confirm_button)
     }
 
     /// The verb a pressed key stands for.
@@ -211,6 +234,33 @@ impl VerbKeys {
     pub(crate) fn label(&self, verb: Verb) -> String {
         self.first(verb)
             .map_or_else(|| "-".to_string(), KeyChord::label)
+    }
+
+    /// The face glyph of a verb's first pad button in the drawn layout, or
+    /// `-` when no button is bound.
+    pub(crate) fn pad_label(&self, verb: Verb, template: crate::controller::Template) -> String {
+        self.buttons
+            .iter()
+            .find(|(bound, _)| *bound == verb)
+            .map_or_else(|| "-".to_string(), |(_, code)| pad_glyph(template, code))
+    }
+
+    /// One glyph for the four directions: `D-pad` for the default buttons.
+    pub(crate) fn pad_directions_label(&self, template: crate::controller::Template) -> String {
+        let directions = [Verb::Up, Verb::Down, Verb::Left, Verb::Right];
+        let dpad = directions.iter().all(|verb| {
+            self.buttons
+                .iter()
+                .any(|(bound, code)| bound == verb && code.starts_with("BTN_DPAD_"))
+        });
+        if dpad {
+            return "D-pad".to_string();
+        }
+        directions
+            .iter()
+            .map(|verb| self.pad_label(*verb, template))
+            .collect::<Vec<_>>()
+            .join("/")
     }
 
     /// One keycap for the four directions: `Arrows` for the default keys,
@@ -238,8 +288,14 @@ impl VerbKeys {
     }
 }
 
+/// Pad face names in the owner's terms: PlayStation shapes on a DS4 layout,
+/// letters on Xbox and Switch layouts.
+fn pad_glyph(template: crate::controller::Template, code: &str) -> String {
+    crate::bindings::button_full_name(template, code).to_string()
+}
+
 /// Pad input for one frame: a verb, or the two D9 fallback roles that are
-/// not verbs yet (F9 and F10 twins; slice S3 removes them).
+/// not verbs yet (slice S3 removes them).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PadInput {
     Verb(Verb),
@@ -264,29 +320,45 @@ impl From<TakeoverRole> for PadInput {
     }
 }
 
+/// An open step editor: the field, and the values from before editing,
+/// which close puts back.
+#[derive(Clone, Debug)]
+pub(crate) struct FieldEdit {
+    pub id: egui::Id,
+    pub kind: FieldEditKind,
+    pub model: Value,
+    pub numeric_text: std::collections::HashMap<String, String>,
+    pub flydigi: Option<niri_xmb::flydigi::config::ControllerConfig>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FieldEditKind {
+    Number,
+    Choice,
+}
+
 /// What the nav pass knew at its start, so every verb of one frame sees
 /// the same state, whatever an earlier verb of that frame changed.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct NavFrame {
-    /// No native widget held focus before the build: the engine steers.
+    /// No native widget held focus before the build: the tree steers.
     pub browse: bool,
-    /// The engine had a position.
-    pub active: bool,
     /// A native widget held focus last frame (Esc already released it).
     pub editing: bool,
     /// An egui popup was open before the build; Esc closed it there.
     pub popup_before: bool,
-    /// The engine moved or ran something; stray native focus is dropped.
+    /// The tree moved or ran something; stray native focus is dropped.
     pub acted: bool,
-    /// Confirm handed native focus to a content stop this frame.
+    /// Confirm handed native focus to a field this frame.
     pub requested: bool,
 }
 
 impl StudioApp {
     /// The one entry point for the eight verbs, from the keyboard and the pad.
-    /// An open menu, colour editor or on-screen keyboard owns the verbs;
-    /// otherwise they drive the focus engine.
+    /// An open menu, colour editor, on-screen keyboard, or step editor owns
+    /// the verbs; otherwise they drive the navigation tree.
     pub(crate) fn apply_verb(&mut self, ctx: &egui::Context, verb: Verb, source: VerbSource) {
+        self.last_source = source;
         if verb == Verb::Close {
             self.verb_close(ctx);
         } else if self.show_menu {
@@ -314,6 +386,8 @@ impl StudioApp {
                 Verb::Confirm => self.osk_activate(),
                 Verb::Close => {}
             }
+        } else if self.field_edit.is_some() {
+            self.field_edit_verb(ctx, verb);
         } else if !self.nav_frame.browse {
             // A native widget owns the keys. Keyboard verb keys stay native
             // and never get here; a pad has no keys of its own.
@@ -322,33 +396,14 @@ impl StudioApp {
             }
         } else {
             self.nav_frame.acted = true;
-            match verb {
-                Verb::Next => self.focus.tab_next(false),
-                Verb::Previous => self.focus.tab_next(true),
-                Verb::Up | Verb::Left => self.focus.move_within(-1),
-                Verb::Down | Verb::Right => self.focus.move_within(1),
-                Verb::Confirm => self.verb_confirm(ctx, source),
-                Verb::Close => {}
-            }
-        }
-    }
-
-    /// Confirm runs the focused item. On a content stop the keyboard starts
-    /// native editing; the pad opens the on-screen keyboard on a free-text
-    /// stop and the colour editor on a colour stop instead.
-    fn verb_confirm(&mut self, ctx: &egui::Context, source: VerbSource) {
-        if source == VerbSource::Pad && self.open_editor_at_focus() {
-            return;
-        }
-        if let Some(id) = self.nav_confirm() {
-            ctx.memory_mut(|memory| memory.request_focus(id));
-            self.nav_frame.requested = true;
+            self.tree_verb(ctx, verb, source);
         }
     }
 
     /// The close ladder, one level per press: the menu, the on-screen
-    /// keyboard, the colour editor, a native field, the dock, then the
-    /// engine back to the void. From the void close opens the main menu.
+    /// keyboard, the colour editor, a step editor (restoring the value), a
+    /// native field, the dock, then one tree level. At the rail (and with no
+    /// ring) close opens the main menu; close again dismisses it.
     fn verb_close(&mut self, ctx: &egui::Context) {
         let frame = self.nav_frame;
         if self.show_menu {
@@ -357,13 +412,14 @@ impl StudioApp {
             self.osk = None;
         } else if self.colour_edit.is_some() {
             self.colour_edit = None;
+        } else if self.field_edit.is_some() {
+            self.cancel_field_edit(ctx);
         } else if !frame.browse {
-            // A pad close or a function key: leave the field, and the
-            // engine resumes where editing started. Esc did this in egui.
+            // A pad close or a function key: leave the field; the ring stays
+            // on it. Esc did this in egui.
             self.release_native(ctx);
         } else if self.buttons.dock.is_some() {
-            // The dock consumes Esc itself while it builds; other close keys
-            // and the pad close it here.
+            // The dock is the button's editor: close returns to the callout.
             let was_button = matches!(
                 self.buttons.dock,
                 Some(crate::bindings::DockTarget::Button { .. })
@@ -372,17 +428,28 @@ impl StudioApp {
             if was_button {
                 self.deselect_control();
             }
+            if self
+                .focus
+                .path()
+                .contains(&crate::focus::ItemGroup::Dock.id())
+                && self
+                    .focus
+                    .focus_node(crate::focus::ItemGroup::Callouts.id())
+            {
+                self.focus.enter();
+            }
         } else if frame.editing {
-            // Esc already left the field; the engine resumes where editing
-            // started.
-        } else if frame.active {
-            self.focus.clear();
-        } else if !frame.popup_before {
+            // Esc already left the field; the ring stays on it.
+        } else if frame.popup_before {
+            // Esc closed an egui popup during the build; a pad close closes
+            // it here. Neither also leaves a level.
+            egui::Popup::close_all(ctx);
+        } else if !self.focus.leave() {
             self.toggle_menu();
         }
     }
 
-    /// Drop native focus so the engine steers again.
+    /// Drop native focus so the tree steers again.
     fn release_native(&mut self, ctx: &egui::Context) {
         if let Some(id) = ctx.memory(|memory| memory.focused()) {
             ctx.memory_mut(|memory| memory.surrender_focus(id));
@@ -390,10 +457,8 @@ impl StudioApp {
     }
 
     /// A pad verb while a native widget holds focus acts as its default key
-    /// on that widget, as the daemon's virtual keys once did: confirm is
-    /// Enter (a checkbox flips, a button runs) and directions are arrows
-    /// (sliders step, combos change). Next and previous leave the field and
-    /// cycle regions.
+    /// on that widget: confirm is Enter and directions are arrows. Next and
+    /// previous leave the field and switch the page.
     fn pad_while_editing(&mut self, ctx: &egui::Context, verb: Verb) {
         let key = match verb {
             Verb::Confirm => Key::Enter,
@@ -403,7 +468,7 @@ impl StudioApp {
             Verb::Right => Key::ArrowRight,
             Verb::Next | Verb::Previous => {
                 self.release_native(ctx);
-                self.focus.tab_next(verb == Verb::Previous);
+                self.tree_verb(ctx, verb, VerbSource::Pad);
                 return;
             }
             Verb::Close => return,

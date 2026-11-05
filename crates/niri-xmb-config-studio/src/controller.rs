@@ -11,7 +11,7 @@ pub(crate) use hotspots::Template;
 pub(crate) use hotspots::{HINT_OPTIONS, requested_hints};
 
 use self::hotspots::{is_left_stick, is_right_stick, stick_control_for_template};
-use crate::focus::{FocusRegion, paint_focus_ring};
+use crate::focus::{page_id, paint_focus_ring};
 use crate::live::{GamepadLiveView, LiveState};
 use crate::widgets::{SectionId, icons, section_card_keyed};
 use crate::{
@@ -158,8 +158,6 @@ impl StudioApp {
     /// never moves and adds no vertical space of its own.
     fn controller_page_header(&mut self, ui: &mut Ui) {
         let mut tabs = [Rect::NOTHING; 4];
-        self.focus
-            .register(FocusRegion::ControllerTabs, ControllerTab::ALL.len());
         ui.horizontal(|ui| {
             ui.label(RichText::new(self.section.title()).size(20.0).strong());
             ui.add_space(2.0);
@@ -176,7 +174,10 @@ impl StudioApp {
             });
         });
         for (index, rect) in tabs.iter().enumerate() {
-            if self.focus.focused(FocusRegion::ControllerTabs, index) {
+            let section = self.section.index();
+            let label = ControllerTab::ALL[index].label();
+            self.focus.register_page(section, index, *rect, label);
+            if self.focus.focused(page_id(section, index)) {
                 paint_focus_ring(ui, *rect);
             }
         }
@@ -359,7 +360,7 @@ impl StudioApp {
                 .iter()
                 .position(|candidate| *candidate == tab)
             {
-                self.focus.focus(FocusRegion::ControllerTabs, index);
+                self.focus.sync(page_id(self.section.index(), index));
             }
             self.select_controller_tab(tab);
         }
@@ -458,39 +459,20 @@ mod headless_layout_tests {
         )
     }
 
-    #[test]
-    fn tab_cycles_nav_rail_tab_strip_and_situations() {
-        use crate::focus::{FocusPosition, FocusRegion};
-        let Some(mut harness) = harness() else {
-            return;
-        };
+    fn key(harness: &mut Harness<'static, StudioApp>, key: egui::Key) {
+        harness.key_press(key);
         harness.step();
-        harness.state_mut().section = Section::Controller;
-        harness.state_mut().controller_tab = ControllerTab::Bindings;
         harness.step();
-        // The Buttons page records Content stops (header chips, combos, the
-        // threshold slider), so Content joins the cycle before the wrap.
-        for expected in [
-            FocusRegion::NavRail,
-            FocusRegion::ControllerTabs,
-            FocusRegion::Situations,
-            FocusRegion::Callouts,
-            FocusRegion::Content,
-            FocusRegion::NavRail,
-        ] {
-            harness.key_press(egui::Key::Tab);
-            harness.step();
-            assert_eq!(
-                harness.state().focus.current(),
-                Some(FocusPosition(expected, 0))
-            );
-        }
+    }
+
+    fn current_kind(harness: &Harness<'static, StudioApp>) -> Option<crate::focus::NodeKind> {
+        harness.state().focus.current().map(|node| node.kind.clone())
     }
 
     #[test]
-    fn enter_activates_tab_strip_and_nav_rail() {
+    fn verbs_walk_the_rail_and_the_page_tabs() {
         use crate::bindings::Situation;
-        use crate::focus::{FocusPosition, FocusRegion};
+        use crate::focus::NodeKind;
         let Some(mut harness) = harness() else {
             return;
         };
@@ -503,72 +485,67 @@ mod headless_layout_tests {
         }
         harness.step();
         assert!(harness.state().buttons.dock_target().is_some());
-        harness.key_press(egui::Key::Tab);
-        harness.step();
-        harness.key_press(egui::Key::Tab);
-        harness.step();
-        assert_eq!(
-            harness.state().focus.current(),
-            Some(FocusPosition(FocusRegion::ControllerTabs, 0))
-        );
-        harness.key_press(egui::Key::ArrowRight);
-        harness.step();
-        harness.key_press(egui::Key::Enter);
-        harness.step();
+        // The first verb only shows the ring, on the shown section.
+        key(&mut harness, egui::Key::ArrowDown);
+        assert_eq!(current_kind(&harness), Some(NodeKind::Section(0)));
+        // Confirm enters the section at its shown page.
+        key(&mut harness, egui::Key::Enter);
+        assert_eq!(current_kind(&harness), Some(NodeKind::Page(0)));
+        // Right moves to the next tab and shows it, closing the dock.
+        key(&mut harness, egui::Key::ArrowRight);
+        assert_eq!(current_kind(&harness), Some(NodeKind::Page(1)));
         assert_eq!(harness.state().controller_tab, ControllerTab::Analog);
         assert!(
             harness.state().buttons.dock_target().is_none(),
             "switching tabs closes the dock, like a click"
         );
-        harness.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Tab);
-        harness.step();
-        assert_eq!(
-            harness.state().focus.current(),
-            Some(FocusPosition(FocusRegion::NavRail, 0))
-        );
-        harness.key_press(egui::Key::ArrowDown);
-        harness.step();
-        harness.key_press(egui::Key::Enter);
-        harness.step();
+        // Close goes out one level, to the rail; Down moves without wrap.
+        key(&mut harness, egui::Key::Escape);
+        assert_eq!(current_kind(&harness), Some(NodeKind::Section(0)));
+        key(&mut harness, egui::Key::ArrowUp);
+        assert_eq!(current_kind(&harness), Some(NodeKind::Section(0)));
+        key(&mut harness, egui::Key::ArrowDown);
+        key(&mut harness, egui::Key::Enter);
         assert_eq!(harness.state().section, Section::FlyDigi);
+        assert!(
+            harness.state().focus.path().len() >= 2,
+            "confirm on a one-page section lands on its first group"
+        );
     }
 
     #[test]
-    fn f10_menu_navigates_and_activates_changes() {
+    fn close_at_the_rail_opens_the_menu_which_navigates_and_activates() {
         let Some(mut harness) = harness() else {
             return;
         };
         harness.step();
-        harness.key_press(egui::Key::F10);
-        harness.step();
-        assert!(harness.state().show_menu);
+        key(&mut harness, egui::Key::Escape);
+        assert!(harness.state().show_menu, "close with no ring opens the menu");
         // Clean model: Save & Restart, Undo and Redo are disabled, so the
         // menu opens on Restart daemon.
         assert_eq!(harness.state().menu_index, 3);
-        harness.key_press(egui::Key::ArrowDown);
-        harness.step();
+        key(&mut harness, egui::Key::ArrowDown);
         assert_eq!(harness.state().menu_index, 4);
-        harness.key_press(egui::Key::ArrowDown);
-        harness.step();
+        key(&mut harness, egui::Key::ArrowDown);
         assert_eq!(
             harness.state().menu_index,
             3,
             "arrows wrap over enabled items only"
         );
-        harness.key_press(egui::Key::ArrowUp);
-        harness.step();
+        key(&mut harness, egui::Key::ArrowUp);
         assert_eq!(harness.state().menu_index, 4);
-        harness.key_press(egui::Key::Enter);
-        harness.step();
+        key(&mut harness, egui::Key::Enter);
         assert!(harness.state().show_changes);
         assert!(!harness.state().show_menu);
-        // Esc closes the menu even with the engine idle: the menu is modal.
-        harness.key_press(egui::Key::F10);
-        harness.step();
+        // From the rail: close opens the menu, close again dismisses it and
+        // keeps the ring on the rail.
+        key(&mut harness, egui::Key::ArrowDown);
+        assert!(harness.state().focus.is_active());
+        key(&mut harness, egui::Key::Escape);
         assert!(harness.state().show_menu);
-        harness.key_press(egui::Key::Escape);
-        harness.step();
+        key(&mut harness, egui::Key::Escape);
         assert!(!harness.state().show_menu);
+        assert!(harness.state().focus.is_active(), "close shuts the menu first");
     }
 
     #[test]
@@ -579,44 +556,12 @@ mod headless_layout_tests {
         harness.step();
         harness.state_mut().model["popup"]["width"] = serde_json::json!("32%");
         harness.step();
-        harness.key_press(egui::Key::F10);
-        harness.step();
+        key(&mut harness, egui::Key::Escape);
         assert_eq!(harness.state().menu_index, 0);
     }
 
     #[test]
-    fn esc_closes_menu_before_keyboard_mode() {
-        use crate::focus::{FocusPosition, FocusRegion};
-        let Some(mut harness) = harness() else {
-            return;
-        };
-        harness.step();
-        harness.state_mut().section = Section::Controller;
-        harness.step();
-        harness.key_press(egui::Key::Tab);
-        harness.step();
-        assert_eq!(
-            harness.state().focus.current(),
-            Some(FocusPosition(FocusRegion::NavRail, 0))
-        );
-        harness.key_press(egui::Key::F10);
-        harness.step();
-        assert!(harness.state().show_menu);
-        harness.key_press(egui::Key::Escape);
-        harness.step();
-        assert!(!harness.state().show_menu);
-        assert!(
-            harness.state().focus.is_active(),
-            "Esc closes the menu first"
-        );
-        harness.key_press(egui::Key::Escape);
-        harness.step();
-        assert!(!harness.state().focus.is_active());
-    }
-
-    #[test]
-    fn hint_bar_names_modes_and_verbs() {
-        use crate::bindings::Situation;
+    fn hint_bar_names_each_level_and_its_verbs() {
         let Some(mut harness) = harness() else {
             return;
         };
@@ -626,37 +571,35 @@ mod headless_layout_tests {
         harness.step();
         let (mode, hints) = harness.state().hint_state();
         assert_eq!(mode, "Pointer");
-        assert!(hints.contains(&("Tab".to_string(), "keyboard".to_string())));
-        assert!(hints.contains(&("F10".to_string(), "menu".to_string())));
-        for (region, verb) in [
-            ("Sections", "switch"),
-            ("Tabs", "switch"),
-            ("Situations", "switch"),
-            ("Buttons", "edit"),
-        ] {
-            harness.key_press(egui::Key::Tab);
-            harness.step();
-            let (mode, hints) = harness.state().hint_state();
-            assert_eq!(mode, region);
-            assert!(
-                hints.contains(&("Enter".to_string(), verb.to_string())),
-                "{region} offers Enter to {verb}"
-            );
-        }
-        // Modsets swap the callout rows for the grid.
-        harness.state_mut().buttons.situation = Situation::Set(0);
-        for _ in 0..4 {
-            harness.key_press(egui::Key::Tab);
-            harness.step();
-        }
+        assert!(hints.contains(&("Esc".to_string(), "menu".to_string())));
+        key(&mut harness, egui::Key::ArrowDown);
         let (mode, hints) = harness.state().hint_state();
-        assert_eq!(mode, "Grid");
-        assert!(hints.contains(&("Enter".to_string(), "edit".to_string())));
+        assert_eq!(mode, "Sections");
+        assert!(hints.contains(&("Enter".to_string(), "open".to_string())));
+        assert!(hints.contains(&("Esc".to_string(), "menu".to_string())));
+        assert!(hints.contains(&("Shift+Tab/Tab".to_string(), "page".to_string())));
+        key(&mut harness, egui::Key::Enter);
+        assert_eq!(harness.state().hint_state().0, "Pages");
+        key(&mut harness, egui::Key::Enter);
+        let (mode, hints) = harness.state().hint_state();
+        assert_eq!(mode, "Groups");
+        assert!(hints.contains(&("Esc".to_string(), "back".to_string())));
+        // After a pad verb the hint bar names pad glyphs.
+        crate::journey::press_verb(&mut harness, crate::verbs::Verb::Right);
+        let (_, hints) = harness.state().hint_state();
+        assert!(
+            hints.contains(&("A".to_string(), "open".to_string())),
+            "{hints:?}"
+        );
+        assert!(hints.contains(&("B".to_string(), "back".to_string())));
+        assert!(hints.contains(&("LB/RB".to_string(), "page".to_string())));
+        assert!(hints.contains(&("D-pad".to_string(), "move".to_string())));
     }
 
     #[test]
-    fn hint_bar_dock_assign_and_esc_target() {
+    fn hint_bar_names_the_dock_and_its_close() {
         use crate::bindings::Situation;
+        use crate::focus::ItemGroup;
         let Some(mut harness) = harness() else {
             return;
         };
@@ -668,23 +611,20 @@ mod headless_layout_tests {
             app.buttons.open_dock_code("BTN_SOUTH", Situation::Desktop);
         }
         harness.step();
-        for _ in 0..5 {
-            harness.key_press(egui::Key::Tab);
-            harness.step();
-        }
+        harness.step();
+        let dock_item = ItemGroup::Dock.item_id(0);
+        assert!(harness.state_mut().focus.focus_node(dock_item));
+        harness.step();
         let (mode, hints) = harness.state().hint_state();
-        assert_eq!(mode, "Dock");
+        assert_eq!(mode, "Field");
         assert!(hints.contains(&("Enter".to_string(), "assign".to_string())));
-        assert!(
-            hints.contains(&("Esc".to_string(), "close dock".to_string())),
-            "Esc names the top of the ladder"
-        );
+        assert!(hints.contains(&("Esc".to_string(), "close dock".to_string())));
         harness.state_mut().buttons.close_dock();
     }
 
     #[test]
-    fn pad_verbs_drive_engine_menu_and_back() {
-        use crate::focus::{FocusPosition, FocusRegion};
+    fn pad_verbs_drive_the_tree_the_menu_and_back() {
+        use crate::focus::NodeKind;
         use crate::journey::press_verb;
         use crate::verbs::Verb;
         let Some(mut harness) = harness() else {
@@ -694,55 +634,31 @@ mod headless_layout_tests {
         harness.state_mut().section = Section::Controller;
         harness.state_mut().controller_tab = ControllerTab::Bindings;
         harness.step();
-        press_verb(&mut harness, Verb::Next);
-        assert_eq!(
-            harness.state().focus.current(),
-            Some(FocusPosition(FocusRegion::NavRail, 0))
-        );
-        press_verb(&mut harness, Verb::Next);
-        assert_eq!(
-            harness.state().focus.current(),
-            Some(FocusPosition(FocusRegion::ControllerTabs, 0))
-        );
-        press_verb(&mut harness, Verb::Previous);
-        assert_eq!(
-            harness.state().focus.current(),
-            Some(FocusPosition(FocusRegion::NavRail, 0))
-        );
         press_verb(&mut harness, Verb::Down);
-        assert_eq!(
-            harness.state().focus.current(),
-            Some(FocusPosition(FocusRegion::NavRail, 1))
-        );
-        harness.key_press(egui::Key::F10);
-        harness.step();
-        assert!(harness.state().show_menu);
+        assert_eq!(current_kind(&harness), Some(NodeKind::Section(0)));
+        press_verb(&mut harness, Verb::Confirm);
+        assert_eq!(current_kind(&harness), Some(NodeKind::Page(0)));
+        // Next/previous switch the page tab and keep the depth.
+        press_verb(&mut harness, Verb::Next);
+        assert_eq!(harness.state().controller_tab, ControllerTab::Analog);
+        assert_eq!(current_kind(&harness), Some(NodeKind::Page(1)));
+        press_verb(&mut harness, Verb::Previous);
+        assert_eq!(harness.state().controller_tab, ControllerTab::Bindings);
+        press_verb(&mut harness, Verb::Close);
+        press_verb(&mut harness, Verb::Down);
+        assert_eq!(current_kind(&harness), Some(NodeKind::Section(1)));
+        press_verb(&mut harness, Verb::Close);
+        assert!(harness.state().show_menu, "close at the rail opens the menu");
         press_verb(&mut harness, Verb::Down);
         assert_eq!(harness.state().menu_index, 4, "verbs steer the open menu");
         press_verb(&mut harness, Verb::Close);
-        assert!(!harness.state().show_menu);
-        assert!(
-            harness.state().focus.is_active(),
-            "close shuts the menu first"
-        );
+        assert!(!harness.state().show_menu, "close again dismisses it");
         press_verb(&mut harness, Verb::Confirm);
         assert_eq!(
             harness.state().section,
             Section::FlyDigi,
             "confirm switches section"
         );
-        press_verb(&mut harness, Verb::Close);
-        assert!(
-            !harness.state().focus.is_active(),
-            "close leaves keyboard mode"
-        );
-        press_verb(&mut harness, Verb::Close);
-        assert!(
-            harness.state().show_menu,
-            "close from the void opens the menu"
-        );
-        press_verb(&mut harness, Verb::Close);
-        assert!(!harness.state().show_menu, "close again dismisses it");
     }
 
     #[test]

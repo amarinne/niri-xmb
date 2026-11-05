@@ -1,7 +1,8 @@
 use super::diff::{ChangeKind, default_changes, reset_bindings_model, revert_change};
 use super::*;
 use crate::controller::ControllerTab;
-use crate::focus::{FocusPosition, FocusRegion};
+use crate::focus::{ItemGroup, NodeKind};
+use crate::journey::{goto, key};
 use crate::{Section, StudioApp};
 use egui_kittest::Harness;
 use niri_xmb::config::Config;
@@ -1627,24 +1628,13 @@ fn tab_arrows_enter_drive_situation_tabs() {
         return;
     };
     open_bindings(&mut harness);
-    // Tab order is the nav rail, the controller tab strip, then the
-    // situations; two Tabs pass through the first two regions.
-    for _ in 0..3 {
-        harness.key_press(egui::Key::Tab);
-        harness.step();
-    }
+    // Verbs reach the Layers group's second chip; confirm selects it.
+    goto(&mut harness, ItemGroup::Situations.item_id(1));
     assert_eq!(
-        harness.state().focus.current(),
-        Some(FocusPosition(FocusRegion::Situations, 0))
+        harness.state().focus.current_item(),
+        Some((ItemGroup::Situations, 1))
     );
-    harness.key_press(egui::Key::ArrowRight);
-    harness.step();
-    assert_eq!(
-        harness.state().focus.current(),
-        Some(FocusPosition(FocusRegion::Situations, 1))
-    );
-    harness.key_press(egui::Key::Enter);
-    harness.step();
+    key(&mut harness, egui::Key::Enter);
     let app = harness.state();
     let tabs = visible_situations(&app.model);
     assert_eq!(app.buttons.situation, tabs[1]);
@@ -1665,18 +1655,15 @@ fn esc_backs_out_one_level_at_a_time() {
         situation: Situation::Desktop,
     });
     harness.step();
-    harness.key_press(egui::Key::Tab);
-    harness.step();
+    key(&mut harness, egui::Key::ArrowDown);
     assert!(harness.state().focus.is_active());
-    // First Esc closes the dock; the engine stays active.
-    harness.key_press(egui::Key::Escape);
-    harness.step();
+    // First Esc closes the dock; the ring stays on the rail.
+    key(&mut harness, egui::Key::Escape);
     assert!(harness.state().buttons.dock.is_none());
     assert!(harness.state().focus.is_active());
-    // The next Esc leaves keyboard mode.
-    harness.key_press(egui::Key::Escape);
-    harness.step();
-    assert!(!harness.state().focus.is_active());
+    // At the rail the next Esc opens the main menu.
+    key(&mut harness, egui::Key::Escape);
+    assert!(harness.state().show_menu);
 }
 
 #[test]
@@ -1709,19 +1696,11 @@ fn typing_owns_arrows() {
 }
 
 #[test]
-fn arrows_walk_callouts_and_enter_toggles_the_dock() {
+fn verbs_reach_callouts_and_the_dock_is_their_editor() {
     let Some(mut harness) = studio_harness([1440.0, 1020.0], EXAMPLE_CONFIG) else {
         return;
     };
     open_bindings(&mut harness);
-    for _ in 0..4 {
-        harness.key_press(egui::Key::Tab);
-        harness.step();
-    }
-    assert_eq!(
-        harness.state().focus.current(),
-        Some(FocusPosition(FocusRegion::Callouts, 0))
-    );
     let order: Vec<String> = harness
         .state()
         .buttons
@@ -1730,14 +1709,8 @@ fn arrows_walk_callouts_and_enter_toggles_the_dock() {
         .map(|(code, _)| code.clone())
         .collect();
     assert!(order.len() > 2, "the Buttons page lists callouts");
-    harness.key_press(egui::Key::ArrowDown);
-    harness.step();
-    assert_eq!(
-        harness.state().focus.current(),
-        Some(FocusPosition(FocusRegion::Callouts, 1))
-    );
-    harness.key_press(egui::Key::Enter);
-    harness.step();
+    goto(&mut harness, ItemGroup::Callouts.item_id(1));
+    key(&mut harness, egui::Key::Enter);
     assert_eq!(
         harness.state().buttons.dock_target(),
         Some(&DockTarget::Button {
@@ -1746,11 +1719,23 @@ fn arrows_walk_callouts_and_enter_toggles_the_dock() {
         }),
         "Enter opens the dock for the focused callout, like a click"
     );
-    harness.key_press(egui::Key::Enter);
-    harness.step();
+    assert!(
+        harness
+            .state()
+            .focus
+            .path()
+            .contains(&ItemGroup::Dock.id()),
+        "the ring moves into the dock"
+    );
+    key(&mut harness, egui::Key::Escape);
     assert!(
         harness.state().buttons.dock_target().is_none(),
-        "Enter again closes it, like a second click"
+        "close shuts the dock"
+    );
+    assert_eq!(
+        harness.state().focus.current_item(),
+        Some((ItemGroup::Callouts, 1)),
+        "and returns the ring to the callout"
     );
 }
 
@@ -1779,17 +1764,16 @@ fn native_tab_chains_while_typing_and_esc_returns_to_void() {
         harness.state().native_focused,
         "native focus moved to the next widget"
     );
-    // Esc clears native focus without touching the engine; the next Tab from
-    // the void enters keyboard mode.
+    // Esc clears native focus without showing the ring; the next verb
+    // from pointer mode shows it on the shown section.
     harness.key_press(egui::Key::Escape);
     harness.step();
     assert!(!harness.state().native_focused);
     assert!(!harness.state().focus.is_active());
-    harness.key_press(egui::Key::Tab);
-    harness.step();
+    key(&mut harness, egui::Key::Tab);
     assert_eq!(
-        harness.state().focus.current(),
-        Some(FocusPosition(FocusRegion::NavRail, 0))
+        harness.state().focus.current().map(|node| node.kind.clone()),
+        Some(NodeKind::Section(0))
     );
 }
 
@@ -1808,24 +1792,9 @@ fn dock_items(harness: &Harness<StudioApp>) -> Vec<(String, egui::Rect)> {
         .collect()
 }
 
-/// Tab from the void into the dock region, then arrow down to `index`.
+/// Verbs from pointer mode to dock item `index`.
 fn focus_dock_item(harness: &mut Harness<StudioApp>, index: usize) {
-    for _ in 0..5 {
-        harness.key_press(egui::Key::Tab);
-        harness.step();
-    }
-    assert_eq!(
-        harness.state().focus.current(),
-        Some(FocusPosition(FocusRegion::Dock, 0))
-    );
-    for _ in 0..index {
-        harness.key_press(egui::Key::ArrowDown);
-        harness.step();
-    }
-    assert_eq!(
-        harness.state().focus.current(),
-        Some(FocusPosition(FocusRegion::Dock, index))
-    );
+    goto(harness, ItemGroup::Dock.item_id(index));
 }
 
 #[test]
@@ -1883,25 +1852,9 @@ fn enter_on_nothing_clears_the_binding() {
     );
 }
 
-/// Tab from the void into the grid region, then arrow down to `index`.
-/// Modsets show the grid instead of callout rows, so it is fourth.
+/// Verbs from pointer mode to grid slot `index`.
 fn focus_grid_slot(harness: &mut Harness<StudioApp>, index: usize) {
-    for _ in 0..4 {
-        harness.key_press(egui::Key::Tab);
-        harness.step();
-    }
-    assert_eq!(
-        harness.state().focus.current(),
-        Some(FocusPosition(FocusRegion::Grid, 0))
-    );
-    for _ in 0..index {
-        harness.key_press(egui::Key::ArrowDown);
-        harness.step();
-    }
-    assert_eq!(
-        harness.state().focus.current(),
-        Some(FocusPosition(FocusRegion::Grid, index))
-    );
+    goto(harness, ItemGroup::Grid.item_id(index));
 }
 
 #[test]
@@ -1968,20 +1921,8 @@ fn cross_cells_join_the_callout_order() {
         .iter()
         .position(|code| code == "BTN_DPAD_UP")
         .expect("D-pad up is listed");
-    for _ in 0..4 {
-        harness.key_press(egui::Key::Tab);
-        harness.step();
-    }
-    for _ in 0..index {
-        harness.key_press(egui::Key::ArrowDown);
-        harness.step();
-    }
-    assert_eq!(
-        harness.state().focus.current(),
-        Some(FocusPosition(FocusRegion::Callouts, index))
-    );
-    harness.key_press(egui::Key::Enter);
-    harness.step();
+    goto(&mut harness, ItemGroup::Callouts.item_id(index));
+    key(&mut harness, egui::Key::Enter);
     assert_eq!(
         harness.state().buttons.dock_target(),
         Some(&DockTarget::Button {
@@ -2010,9 +1951,8 @@ fn hint_bar_shows_native_focus_while_typing() {
         .expect("dock search box records its rect");
     click(&mut harness, search.center());
     let (mode, hints) = harness.state().hint_state();
-    assert_eq!(mode, "Focus");
-    assert!(hints.contains(&("Tab".to_string(), "next".to_string())));
-    assert!(hints.contains(&("Esc".to_string(), "release".to_string())));
+    assert_eq!(mode, "Editing");
+    assert!(hints.contains(&("Esc".to_string(), "done".to_string())));
 }
 
 #[test]

@@ -1,400 +1,812 @@
-//! D6 nav layer: semantic focus regions driven by Tab, arrows, Enter and Esc.
+//! Studio navigation tree: `Section > Page > Group > Field`, driven by the
+//! popup's eight verbs.
 //!
-//! The engine owns Tab, arrows, Enter and Esc while it steers, and hands
-//! keys to native widgets while one holds focus: Enter on a content stop
-//! moves native focus there (editing), Tab then chains through fields, and
-//! Esc resumes the engine at the remembered stop. Pointer clicks and Esc
-//! from Browse leave keyboard mode, so typing never gets yanked away.
+//! Every frame registers its nodes while it builds: the rail registers the
+//! sections, tab strips register pages, cards register groups through the
+//! frame registry (see `registry`), and shared fields record their native
+//! stops. `end` resolves each native stop to the smallest group whose rect
+//! holds it, then checks the path. The path is a stack from the rail to the
+//! focused node; every parent remembers its last child, and every page keeps
+//! its own path, so leaving and coming back lands where the user left.
+//! An empty path means no ring: the pointer drives the studio.
 
-use eframe::egui;
+mod registry;
+#[cfg(test)]
+mod tests;
+
+pub(crate) use registry::{
+    FrameMarks, GroupMark, begin_marks, clear_steps, close_group, mark_kind, mark_row,
+    open_group, request_step, take_marks, take_step,
+};
+
+use eframe::egui::{self, Id, Rect};
 use std::collections::HashMap;
 
-/// A keyboard-navigable region. Tab cycles regions; arrows move within one.
+pub(crate) type NodeId = Id;
+
+/// Item lists that the Buttons page draws itself instead of as native
+/// widgets. Each one is a Group whose children are its items.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub(crate) enum FocusRegion {
-    /// The sidebar section list (Controller, FlyDigi, Popup, Keyboard).
-    NavRail,
-    /// The Controller page tab strip (Buttons, Analog, Diagnostics, Device).
-    ControllerTabs,
-    /// The Buttons page situation tabs (Desktop, Popup, modsets).
+pub(crate) enum ItemGroup {
+    /// The layer chips (Base, modsets, "+ Modset").
     Situations,
-    /// The clickable button callouts, in draw order. Shoulder-set grids use
-    /// their own UI and stay out until they get a region.
+    /// The clickable button callouts of the controller drawing.
     Callouts,
-    /// The open dock's pickable items in draw order: Nothing, Default, then
-    /// every action the mouse, keyboard and desktop visuals offer.
+    /// The open dock's pickable actions.
     Dock,
-    /// The modset grid slots in draw order: one panel's eight slots,
-    /// then the other's, then the buttons outside the crosses.
+    /// The modset grid slots.
     Grid,
-    /// Native widgets in build order: shared fields record their id and
-    /// rect while drawing. Enter moves native focus to the stop (editing);
-    /// Esc resumes the engine here.
-    Content,
 }
 
-/// A position inside the registered regions.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) struct FocusPosition(pub FocusRegion, pub usize);
+impl ItemGroup {
+    pub(crate) fn id(self) -> NodeId {
+        Id::new(("studio-nav-items", self))
+    }
 
-/// Per-frame registry of focusable regions plus the keyboard position.
+    pub(crate) fn item_id(self, index: usize) -> NodeId {
+        self.id().with(index)
+    }
+
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::Situations => "Layers",
+            Self::Callouts => "Drawing",
+            Self::Dock => "Dock",
+            Self::Grid => "Grid",
+        }
+    }
+}
+
+/// The two command groups outside the page. They are not spatial
+/// neighbours of the page groups: up past the top group reaches the
+/// toolbar, down past the bottom group reaches the actions.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) enum Chrome {
+    /// Config path and Load.
+    Toolbar,
+    /// History, Changes, save mode, Save, Restart, and the Changes popover.
+    Actions,
+}
+
+impl Chrome {
+    pub(crate) fn id(self) -> NodeId {
+        Id::new(("studio-nav-chrome", self))
+    }
+
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::Toolbar => "Toolbar",
+            Self::Actions => "Actions",
+        }
+    }
+}
+
+/// How confirm acts on a field.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) enum FieldKind {
+    /// A button, chip, or selectable: confirm runs it like a click.
+    Action,
+    /// A checkbox: confirm flips it in place.
+    Toggle,
+    /// A combo: confirm opens the list popover; left/right step it directly.
+    Choice,
+    /// A number: confirm opens the step editor.
+    Number,
+    /// Free text: confirm opens the on-screen keyboard (pad) or starts
+    /// native editing (keyboard).
+    Text,
+    /// A colour: confirm opens the colour editor.
+    Colour,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) enum NodeKind {
+    /// A rail entry: index into `Section::ALL`.
+    Section(usize),
+    /// A page tab of the section: index into its tab list.
+    Page(usize),
+    /// A card. A collapsed card expands on confirm.
+    Group { key: String, collapsed: bool },
+    /// A Buttons page item list.
+    Items(ItemGroup),
+    /// A command group outside the page.
+    Chrome(Chrome),
+    /// A native widget stop.
+    Field(FieldKind),
+    /// One item of an item list.
+    Item(ItemGroup, usize),
+}
+
+impl NodeKind {
+    fn is_chrome(&self) -> bool {
+        matches!(self, Self::Chrome(_))
+    }
+
+    /// Groups that adopt the native stops drawn inside their rect.
+    fn adopts_fields(&self) -> bool {
+        matches!(
+            self,
+            Self::Group { .. } | Self::Items(ItemGroup::Dock) | Self::Chrome(_)
+        )
+    }
+}
+
+/// The level a node sits at, for the hint bar and the breadcrumb.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Level {
+    Rail,
+    Page,
+    Group,
+    Field,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct NavNode {
+    pub id: NodeId,
+    /// `None` for rail sections.
+    pub parent: Option<NodeId>,
+    pub rect: Rect,
+    pub kind: NodeKind,
+    pub label: String,
+}
+
+impl NavNode {
+    pub(crate) fn level(&self) -> Level {
+        match self.kind {
+            NodeKind::Section(_) => Level::Rail,
+            NodeKind::Page(_) => Level::Page,
+            NodeKind::Group { .. } | NodeKind::Items(_) | NodeKind::Chrome(_) => Level::Group,
+            NodeKind::Field(_) | NodeKind::Item(..) => Level::Field,
+        }
+    }
+
+    pub(crate) fn field_kind(&self) -> Option<FieldKind> {
+        match self.kind {
+            NodeKind::Field(kind) => Some(kind),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Dir {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+/// Work that needs nodes the next frame builds.
+#[derive(Clone, Debug, PartialEq)]
+enum Pending {
+    /// Enter the remembered child of this node once it has children.
+    Descend(NodeId),
+    /// Restore a page's own path, down to `depth` nodes.
+    Restore { page: NodeId, depth: usize },
+    /// Focus the node a pointer click hit.
+    Sync(NodeId),
+}
+
+/// Frames a pending step waits for its nodes before it is dropped.
+const PENDING_FRAMES: u8 = 4;
+
+/// The rail's key in the child memory.
+fn rail_key() -> NodeId {
+    Id::new("studio-nav-rail")
+}
+
+pub(crate) fn section_id(index: usize) -> NodeId {
+    Id::new(("studio-nav-section", index))
+}
+
+pub(crate) fn page_id(section: usize, page: usize) -> NodeId {
+    Id::new(("studio-nav-page", section, page))
+}
+
+/// Per-frame tree plus the focus path.
 #[derive(Default)]
 pub(crate) struct FocusEngine {
-    /// Regions registered this frame, in Tab order, with their item counts.
-    regions: Vec<(FocusRegion, usize)>,
-    /// Current keyboard position. `None` means pointer mode.
-    current: Option<FocusPosition>,
-    /// Position at `begin`, so a pointer click that hits no registered item
-    /// can be told apart from one that syncs the engine.
-    previous: Option<FocusPosition>,
-    /// Last index per region, so Tab keeps its place when cycling back.
-    remembered: HashMap<FocusRegion, usize>,
+    nodes: Vec<NavNode>,
+    index: HashMap<NodeId, usize>,
+    /// Parent of page groups and loose page fields: the current page, or
+    /// the section when it has one page.
+    content_root: Option<NodeId>,
+    /// Rail node first, focused node last. Empty: pointer mode.
+    path: Vec<NodeId>,
+    /// Path at `begin`, so a click that hits no node can be told apart.
+    previous: Vec<NodeId>,
+    /// Last non-empty path, restored when a verb arrives in pointer mode.
+    last_path: Vec<NodeId>,
+    /// Last child per parent (the rail uses `rail_key`).
+    memory: HashMap<NodeId, NodeId>,
+    /// Each page's own path, for next/previous.
+    page_paths: HashMap<NodeId, Vec<NodeId>>,
+    /// The path that left to the rail with left; right goes back to it.
+    rail_return: Option<Vec<NodeId>>,
+    pending: Vec<(Pending, u8)>,
 }
 
 impl FocusEngine {
-    /// Snapshot the position and drop last frame's registrations.
+    /// Snapshot the path and drop last frame's nodes.
     pub(crate) fn begin(&mut self) {
-        self.previous = self.current;
-        self.regions.clear();
+        self.previous = self.path.clone();
+        self.nodes.clear();
+        self.index.clear();
+        self.content_root = None;
     }
 
-    /// Register a region's item count for this frame, in Tab order.
-    pub(crate) fn register(&mut self, region: FocusRegion, items: usize) {
-        if let Some(slot) = self.regions.iter_mut().find(|(id, _)| *id == region) {
-            slot.1 = items;
-        } else {
-            self.regions.push((region, items));
+    fn add(&mut self, node: NavNode) {
+        if self.index.contains_key(&node.id) {
+            return;
         }
+        self.index.insert(node.id, self.nodes.len());
+        self.nodes.push(node);
     }
 
-    /// Drop the position when its region vanished or shrank past it, so
-    /// leaving the page never strands the ring on a stale tab.
-    pub(crate) fn end(&mut self) {
-        let valid = self.current.is_some_and(|FocusPosition(region, item)| {
-            self.count(region).is_some_and(|count| item < count)
+    pub(crate) fn node(&self, id: NodeId) -> Option<&NavNode> {
+        self.index.get(&id).map(|index| &self.nodes[*index])
+    }
+
+    #[cfg(test)]
+    pub(crate) fn nodes(&self) -> &[NavNode] {
+        &self.nodes
+    }
+
+    /// The node page groups hang from, for this frame.
+    pub(crate) fn set_content_root(&mut self, id: NodeId) {
+        self.content_root = Some(id);
+    }
+
+    pub(crate) fn register_section(&mut self, index: usize, rect: Rect, label: &str) {
+        self.add(NavNode {
+            id: section_id(index),
+            parent: None,
+            rect,
+            kind: NodeKind::Section(index),
+            label: label.to_string(),
         });
-        if !valid {
-            self.current = None;
+    }
+
+    pub(crate) fn register_page(&mut self, section: usize, page: usize, rect: Rect, label: &str) {
+        self.add(NavNode {
+            id: page_id(section, page),
+            parent: Some(section_id(section)),
+            rect,
+            kind: NodeKind::Page(page),
+            label: label.to_string(),
+        });
+    }
+
+    /// A card from the frame registry. `parent` is the enclosing card.
+    pub(crate) fn register_group(&mut self, mark: &GroupMark) {
+        let Some(parent) = mark.parent.or(self.content_root) else {
+            return;
+        };
+        self.add(NavNode {
+            id: mark.id,
+            parent: Some(parent),
+            rect: mark.rect,
+            kind: NodeKind::Group {
+                key: mark.key.clone(),
+                collapsed: mark.collapsed,
+            },
+            label: mark.title.clone(),
+        });
+    }
+
+    /// A Buttons page item list and its items, in draw order. The group
+    /// rect is `area` when given, else the union of the items.
+    pub(crate) fn register_items(
+        &mut self,
+        group: ItemGroup,
+        area: Option<Rect>,
+        items: &[(Rect, String)],
+    ) {
+        let Some(parent) = self.content_root else {
+            return;
+        };
+        if items.is_empty() {
+            return;
+        }
+        let rect = area.unwrap_or_else(|| {
+            items
+                .iter()
+                .fold(Rect::NOTHING, |acc, (rect, _)| acc.union(*rect))
+        });
+        self.add(NavNode {
+            id: group.id(),
+            parent: Some(parent),
+            rect,
+            kind: NodeKind::Items(group),
+            label: group.label().to_string(),
+        });
+        for (index, (rect, label)) in items.iter().enumerate() {
+            self.add(NavNode {
+                id: group.item_id(index),
+                parent: Some(group.id()),
+                rect: *rect,
+                kind: NodeKind::Item(group, index),
+                label: label.clone(),
+            });
         }
     }
 
-    fn count(&self, region: FocusRegion) -> Option<usize> {
-        self.regions
-            .iter()
-            .find(|(id, _)| *id == region)
-            .map(|(_, count)| *count)
+    pub(crate) fn register_chrome(&mut self, chrome: Chrome, rect: Rect) {
+        let Some(parent) = self.content_root else {
+            return;
+        };
+        self.add(NavNode {
+            id: chrome.id(),
+            parent: Some(parent),
+            rect,
+            kind: NodeKind::Chrome(chrome),
+            label: chrome.label().to_string(),
+        });
     }
 
-    fn remembered_index(&self, region: FocusRegion, count: usize) -> usize {
-        self.remembered
-            .get(&region)
-            .copied()
-            .unwrap_or(0)
-            .min(count.saturating_sub(1))
+    /// Register native stops. Each one joins the smallest adopting group
+    /// whose rect holds its centre; page stops never join a chrome group
+    /// and chrome stops never join a page group.
+    pub(crate) fn register_fields(
+        &mut self,
+        stops: &[(Id, Rect)],
+        chrome: bool,
+        marks: &FrameMarks,
+    ) {
+        for (id, rect) in stops {
+            if self.index.contains_key(id) || !rect.is_finite() || rect.area() <= 0.0 {
+                continue;
+            }
+            let centre = rect.center();
+            let parent = self
+                .nodes
+                .iter()
+                .filter(|node| {
+                    node.kind.adopts_fields()
+                        && node.kind.is_chrome() == chrome
+                        && node.rect.contains(centre)
+                })
+                .min_by(|a, b| a.rect.area().total_cmp(&b.rect.area()))
+                .map(|node| node.id)
+                .or_else(|| {
+                    if chrome {
+                        [Chrome::Actions, Chrome::Toolbar]
+                            .into_iter()
+                            .map(Chrome::id)
+                            .find(|id| self.index.contains_key(id))
+                    } else {
+                        None
+                    }
+                })
+                .or(self.content_root);
+            let Some(parent) = parent else {
+                continue;
+            };
+            let label = marks
+                .rows
+                .iter()
+                .filter(|(row, _)| row.contains(centre))
+                .min_by(|a, b| a.0.area().total_cmp(&b.0.area()))
+                .map(|(_, label)| label.clone())
+                .unwrap_or_default();
+            let kind = marks.kinds.get(id).copied().unwrap_or(FieldKind::Action);
+            self.add(NavNode {
+                id: *id,
+                parent: Some(parent),
+                rect: *rect,
+                kind: NodeKind::Field(kind),
+                label,
+            });
+        }
     }
 
-    pub(crate) fn current(&self) -> Option<FocusPosition> {
-        self.current
+    /// Check the path against this frame's tree, then run pending steps.
+    pub(crate) fn end(&mut self) {
+        self.adopt_item_groups();
+        let keep = self.valid_prefix(&self.path);
+        if keep < self.path.len() {
+            let path = self.path[..keep].to_vec();
+            self.set(path);
+        }
+        let pending = std::mem::take(&mut self.pending);
+        for (step, frames) in pending {
+            if !self.run_pending(&step) && frames > 1 {
+                self.pending.push((step, frames - 1));
+            }
+        }
+    }
+
+    /// Item lists drawn inside a card belong to that card.
+    fn adopt_item_groups(&mut self) {
+        for index in 0..self.nodes.len() {
+            if !matches!(self.nodes[index].kind, NodeKind::Items(_))
+                || self.nodes[index].parent != self.content_root
+            {
+                continue;
+            }
+            let centre = self.nodes[index].rect.center();
+            let card = self
+                .nodes
+                .iter()
+                .filter(|node| {
+                    matches!(node.kind, NodeKind::Group { .. }) && node.rect.contains(centre)
+                })
+                .min_by(|a, b| a.rect.area().total_cmp(&b.rect.area()))
+                .map(|node| node.id);
+            if card.is_some() {
+                self.nodes[index].parent = card;
+            }
+        }
+    }
+
+    /// Run one pending step; `false` keeps it for a later frame.
+    fn run_pending(&mut self, step: &Pending) -> bool {
+        match step {
+            Pending::Sync(id) => {
+                let chain = self.chain(*id);
+                if chain.is_empty() {
+                    return false;
+                }
+                self.set(chain);
+                true
+            }
+            Pending::Descend(id) => {
+                if self.node(*id).is_none() {
+                    return false;
+                }
+                if self.path.last() != Some(id) {
+                    return true;
+                }
+                self.enter()
+            }
+            Pending::Restore { page, depth } => {
+                if self.path.get(1) != Some(page) {
+                    return true;
+                }
+                let mut path = self
+                    .page_paths
+                    .get(page)
+                    .cloned()
+                    .unwrap_or_else(|| self.path.clone());
+                path.truncate(self.valid_prefix(&path).max(2).min(*depth));
+                if self.valid_prefix(&path) < path.len() {
+                    path = self.path[..2].to_vec();
+                }
+                self.set(path);
+                while self.path.len() < *depth && self.enter() {}
+                self.path.len() >= *depth
+            }
+        }
+    }
+
+    /// Length of the prefix of `path` whose nodes exist under their parents.
+    fn valid_prefix(&self, path: &[NodeId]) -> usize {
+        let mut parent = None;
+        for (index, id) in path.iter().enumerate() {
+            match self.node(*id) {
+                Some(node) if node.parent == parent => parent = Some(*id),
+                _ => return index,
+            }
+        }
+        path.len()
+    }
+
+    /// The path from the rail to `id`, or empty when it is not registered.
+    pub(crate) fn chain(&self, id: NodeId) -> Vec<NodeId> {
+        let mut chain = Vec::new();
+        let mut cursor = Some(id);
+        while let Some(id) = cursor {
+            let Some(node) = self.node(id) else {
+                return Vec::new();
+            };
+            chain.push(id);
+            cursor = node.parent;
+            if chain.len() > 16 {
+                return Vec::new();
+            }
+        }
+        chain.reverse();
+        chain
+    }
+
+    /// Replace the path and record the memories it implies.
+    fn set(&mut self, path: Vec<NodeId>) {
+        if let Some(first) = path.first() {
+            self.memory.insert(rail_key(), *first);
+        }
+        // Chrome groups are never remembered: entering a page lands on
+        // the page, and leaving a bar returns to the group it left.
+        for pair in path.windows(2) {
+            if !self.node(pair[1]).is_some_and(|node| node.kind.is_chrome()) {
+                self.memory.insert(pair[0], pair[1]);
+            }
+        }
+        if let Some(page) = path.get(1)
+            && matches!(self.node(*page).map(|n| &n.kind), Some(NodeKind::Page(_)))
+        {
+            self.page_paths.insert(*page, path.clone());
+        }
+        if !path.is_empty() {
+            self.last_path = path.clone();
+        }
+        self.path = path;
+    }
+
+    pub(crate) fn path(&self) -> &[NodeId] {
+        &self.path
+    }
+
+    /// The nodes on the path, rail first.
+    pub(crate) fn path_nodes(&self) -> Vec<&NavNode> {
+        self.path.iter().filter_map(|id| self.node(*id)).collect()
+    }
+
+    pub(crate) fn current(&self) -> Option<&NavNode> {
+        self.path.last().and_then(|id| self.node(*id))
+    }
+
+    pub(crate) fn current_id(&self) -> Option<NodeId> {
+        self.path.last().copied()
     }
 
     pub(crate) fn is_active(&self) -> bool {
-        self.current.is_some()
+        !self.path.is_empty()
     }
 
-    /// Whether the position moved since `begin`.
-    pub(crate) fn position_unchanged(&self) -> bool {
-        self.current == self.previous
+    pub(crate) fn focused(&self, id: NodeId) -> bool {
+        self.path.last() == Some(&id)
     }
 
-    pub(crate) fn focused(&self, region: FocusRegion, item: usize) -> bool {
-        self.current == Some(FocusPosition(region, item))
+    /// Whether the focused item of `group` is item `index`.
+    pub(crate) fn item_focused(&self, group: ItemGroup, index: usize) -> bool {
+        self.focused(group.item_id(index))
     }
 
-    /// Sync the engine to a pointer click. Out-of-range items are ignored.
-    pub(crate) fn focus(&mut self, region: FocusRegion, item: usize) {
-        if self.count(region).is_some_and(|count| item < count) {
-            self.current = Some(FocusPosition(region, item));
-            self.remembered.insert(region, item);
+    /// The focused item list entry, if the ring is on one.
+    pub(crate) fn current_item(&self) -> Option<(ItemGroup, usize)> {
+        match self.current()?.kind {
+            NodeKind::Item(group, index) => Some((group, index)),
+            _ => None,
         }
+    }
+
+    /// Whether the path changed since `begin`.
+    pub(crate) fn position_unchanged(&self) -> bool {
+        self.path == self.previous
     }
 
     pub(crate) fn clear(&mut self) {
-        self.current = None;
+        self.path.clear();
+        self.pending.clear();
     }
 
-    /// Enter the first region at its remembered index, without activating.
-    pub(crate) fn ensure(&mut self) {
-        if self.current.is_none()
-            && let Some((region, count)) = self.regions.iter().find(|(_, count)| *count > 0)
-        {
-            let index = self.remembered_index(*region, *count);
-            self.current = Some(FocusPosition(*region, index));
-        }
+    /// Focus the node a pointer click hit, once this frame's tree is known.
+    pub(crate) fn sync(&mut self, id: NodeId) {
+        self.pending.retain(|(step, _)| !matches!(step, Pending::Sync(_)));
+        self.pending.push((Pending::Sync(id), 1));
     }
 
-    /// Move to the next (or previous) region, restoring its kept place.
-    pub(crate) fn tab_next(&mut self, back: bool) {
-        if let Some(FocusPosition(region, item)) = self.current {
-            self.remembered.insert(region, item);
-        }
-        let usable: Vec<(FocusRegion, usize)> = self
-            .regions
-            .iter()
-            .copied()
-            .filter(|(_, count)| *count > 0)
-            .collect();
-        if usable.is_empty() {
-            self.current = None;
+    /// Focus `id` once a later frame builds it.
+    pub(crate) fn sync_later(&mut self, id: NodeId) {
+        self.pending.retain(|(step, _)| !matches!(step, Pending::Sync(_)));
+        self.pending.push((Pending::Sync(id), PENDING_FRAMES));
+    }
+
+    /// Focus the item a pointer click hit.
+    pub(crate) fn sync_item(&mut self, group: ItemGroup, index: usize) {
+        self.sync(group.item_id(index));
+    }
+
+    /// Show the ring again from pointer mode: the last path where it is
+    /// still valid, else `fallback` on the rail.
+    pub(crate) fn ensure(&mut self, fallback: NodeId) {
+        if !self.path.is_empty() {
             return;
         }
-        let next = match self.current {
-            None => {
-                if back {
-                    usable.last()
-                } else {
-                    usable.first()
-                }
-            }
-            Some(FocusPosition(region, _)) => match usable.iter().position(|(id, _)| *id == region)
-            {
-                Some(index) => {
-                    let next = if back {
-                        (index + usable.len() - 1) % usable.len()
-                    } else {
-                        (index + 1) % usable.len()
-                    };
-                    usable.get(next)
-                }
-                None => {
-                    if back {
-                        usable.last()
-                    } else {
-                        usable.first()
-                    }
-                }
-            },
+        let mut path = self.last_path.clone();
+        path.truncate(self.valid_prefix(&path));
+        if path.is_empty() && self.node(fallback).is_some() {
+            path = vec![fallback];
+        }
+        self.set(path);
+    }
+
+    /// Children of `parent` in reading order: top to bottom, then left to
+    /// right. Chrome groups come last.
+    pub(crate) fn children(&self, parent: NodeId) -> Vec<&NavNode> {
+        let mut children: Vec<&NavNode> = self
+            .nodes
+            .iter()
+            .filter(|node| node.parent == Some(parent))
+            .collect();
+        children.sort_by(|a, b| {
+            a.kind
+                .is_chrome()
+                .cmp(&b.kind.is_chrome())
+                .then((a.rect.min.y / 4.0).floor().total_cmp(&(b.rect.min.y / 4.0).floor()))
+                .then(a.rect.min.x.total_cmp(&b.rect.min.x))
+        });
+        children
+    }
+
+    /// The remembered child of `parent`, else its first child.
+    fn landing(&self, parent: NodeId) -> Option<NodeId> {
+        let children = self.children(parent);
+        self.memory
+            .get(&parent)
+            .filter(|id| children.iter().any(|child| child.id == **id))
+            .copied()
+            .or_else(|| children.first().map(|child| child.id))
+    }
+
+    /// Confirm on a container: enter its remembered child. `false` when it
+    /// has no children (yet).
+    pub(crate) fn enter(&mut self) -> bool {
+        let Some(current) = self.current_id() else {
+            return false;
         };
-        if let Some((region, count)) = next {
-            let index = self.remembered_index(*region, *count);
-            self.current = Some(FocusPosition(*region, index));
+        let Some(child) = self.landing(current) else {
+            return false;
+        };
+        let mut path = self.path.clone();
+        path.push(child);
+        self.set(path);
+        true
+    }
+
+    /// Enter `id`'s remembered child once the next frames build it, for
+    /// containers whose children appear only after the confirm acts.
+    pub(crate) fn enter_later(&mut self, id: NodeId) {
+        self.pending
+            .retain(|(step, _)| !matches!(step, Pending::Descend(_)));
+        self.pending.push((Pending::Descend(id), PENDING_FRAMES));
+    }
+
+    /// Close: go out one level. `false` at the rail (and in pointer mode).
+    pub(crate) fn leave(&mut self) -> bool {
+        if self.path.len() <= 1 {
+            return false;
+        }
+        let mut path = self.path.clone();
+        path.pop();
+        self.set(path);
+        true
+    }
+
+    /// Put the ring on `id` (a registered node) with its whole chain.
+    pub(crate) fn focus_node(&mut self, id: NodeId) -> bool {
+        let chain = self.chain(id);
+        if chain.is_empty() {
+            return false;
+        }
+        self.set(chain);
+        true
+    }
+
+    /// Next/previous: show another page of the section and keep the depth.
+    /// The page's own path comes back once its nodes build.
+    pub(crate) fn switch_page(&mut self, section: usize, page: usize) {
+        let depth = self.path.len();
+        let page = page_id(section, page);
+        let section = section_id(section);
+        if depth <= 1 {
+            // On the rail the ring stays there; the page still remembers.
+            return;
+        }
+        self.set(vec![section, page]);
+        self.pending
+            .retain(|(step, _)| !matches!(step, Pending::Restore { .. } | Pending::Descend(_)));
+        if depth > 2 {
+            self.pending
+                .push((Pending::Restore { page, depth }, PENDING_FRAMES));
         }
     }
 
-    /// Move within the region, wrapping at the ends. From pointer mode the
-    /// landing is directional: Right and Down enter at the first item, Left
-    /// and Up at the last, like a radio group with no selection.
-    pub(crate) fn move_within(&mut self, delta: isize) {
-        match self.current {
-            Some(FocusPosition(region, item)) => {
-                if let Some(count) = self.count(region).filter(|count| *count > 0) {
-                    let next = (item as isize + delta).rem_euclid(count as isize) as usize;
-                    self.current = Some(FocusPosition(region, next));
-                    self.remembered.insert(region, next);
+    /// Move to the nearest sibling in `dir`, without wrap. Past the page's
+    /// left edge the rail takes the ring; past its top and bottom the
+    /// toolbar and actions do. Right on the rail goes back into the page.
+    pub(crate) fn move_dir(&mut self, dir: Dir) -> bool {
+        let Some(current) = self.current().cloned() else {
+            return false;
+        };
+        let chrome = current.kind.is_chrome();
+        let target = self
+            .nodes
+            .iter()
+            .filter(|node| {
+                node.parent == current.parent
+                    && node.id != current.id
+                    && (chrome || !node.kind.is_chrome())
+            })
+            .filter_map(|node| score(current.rect, node.rect, dir).map(|score| (score, node.id)))
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, id)| id);
+        if let Some(target) = target {
+            let mut path = self.path.clone();
+            path.pop();
+            path.push(target);
+            self.set(path);
+            return true;
+        }
+        match (current.level(), dir) {
+            (Level::Rail, Dir::Right) => {
+                if let Some(back) = self.rail_return.take()
+                    && back.first() == Some(&current.id)
+                    && self.valid_prefix(&back) == back.len()
+                {
+                    self.set(back);
+                    return true;
                 }
+                self.enter()
             }
-            None => {
-                if let Some((region, count)) = self.regions.iter().find(|(_, count)| *count > 0) {
-                    let index = if delta < 0 { count - 1 } else { 0 };
-                    self.current = Some(FocusPosition(*region, index));
-                    self.remembered.insert(*region, index);
+            (Level::Rail, _) => false,
+            (_, Dir::Left) => {
+                self.rail_return = Some(self.path.clone());
+                let rail = self.path[0];
+                self.set(vec![rail]);
+                true
+            }
+            (Level::Group, Dir::Up | Dir::Down) if !chrome => {
+                let bar = if dir == Dir::Up {
+                    Chrome::Toolbar
+                } else {
+                    Chrome::Actions
+                };
+                let bar = bar.id();
+                if self.node(bar).is_some_and(|node| node.parent == current.parent) {
+                    let mut path = self.path.clone();
+                    path.pop();
+                    path.push(bar);
+                    self.set(path);
+                    return true;
                 }
+                false
             }
+            (Level::Group, _) if chrome => {
+                // Back from a bar to the page group it left.
+                let Some(target) = current.parent.and_then(|parent| self.landing(parent)) else {
+                    return false;
+                };
+                let mut path = self.path.clone();
+                path.pop();
+                path.push(target);
+                self.set(path);
+                true
+            }
+            _ => false,
         }
     }
 }
 
-/// Paint the keyboard-mode ring around a focused item.
-pub(crate) fn paint_focus_ring(ui: &egui::Ui, rect: egui::Rect) {
-    ui.painter().rect_stroke(
+/// Distance score of `to` from `from` in `dir`, or `None` when `to` is not
+/// in that direction. The gap along the direction counts once and the
+/// offset across it counts three times, so a neighbour in the same row or
+/// column wins over a nearer diagonal one.
+fn score(from: Rect, to: Rect, dir: Dir) -> Option<f32> {
+    let (a, b) = (from.center(), to.center());
+    let (along, gap, across) = match dir {
+        Dir::Right => (b.x - a.x, to.min.x - from.max.x, span_gap(from.y_range(), to.y_range())),
+        Dir::Left => (a.x - b.x, from.min.x - to.max.x, span_gap(from.y_range(), to.y_range())),
+        Dir::Down => (b.y - a.y, to.min.y - from.max.y, span_gap(from.x_range(), to.x_range())),
+        Dir::Up => (a.y - b.y, from.min.y - to.max.y, span_gap(from.x_range(), to.x_range())),
+    };
+    (along > 0.5).then(|| gap.max(0.0) + across * 3.0 + along * 0.01)
+}
+
+fn span_gap(a: egui::Rangef, b: egui::Rangef) -> f32 {
+    (b.min - a.max).max(a.min - b.max).max(0.0)
+}
+
+/// Paint the verb-mode ring around a focused node.
+pub(crate) fn paint_focus_ring(ui: &egui::Ui, rect: Rect) {
+    paint_ring(ui.painter(), rect);
+}
+
+pub(crate) fn paint_ring(painter: &egui::Painter, rect: Rect) {
+    painter.rect_stroke(
         rect.expand(2.0),
         6.0,
         egui::Stroke::new(2.0_f32, crate::ACCENT),
         egui::StrokeKind::Outside,
     );
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn engine_with_tabs(items: usize) -> FocusEngine {
-        let mut engine = FocusEngine::default();
-        engine.begin();
-        engine.register(FocusRegion::Situations, items);
-        engine.end();
-        engine
-    }
-
-    #[test]
-    fn cold_tab_enters_first_region_at_zero() {
-        let mut engine = engine_with_tabs(4);
-        assert!(!engine.is_active());
-        engine.tab_next(false);
-        assert_eq!(
-            engine.current(),
-            Some(FocusPosition(FocusRegion::Situations, 0))
-        );
-    }
-
-    #[test]
-    fn tab_keeps_position_within_a_single_region() {
-        let mut engine = engine_with_tabs(4);
-        engine.tab_next(false);
-        engine.move_within(1);
-        engine.move_within(1);
-        engine.tab_next(false);
-        assert_eq!(
-            engine.current(),
-            Some(FocusPosition(FocusRegion::Situations, 2))
-        );
-    }
-
-    #[test]
-    fn arrows_wrap_within_the_region() {
-        let mut engine = engine_with_tabs(3);
-        engine.tab_next(false);
-        engine.move_within(-1);
-        assert_eq!(
-            engine.current(),
-            Some(FocusPosition(FocusRegion::Situations, 2))
-        );
-        engine.move_within(1);
-        assert_eq!(
-            engine.current(),
-            Some(FocusPosition(FocusRegion::Situations, 0))
-        );
-    }
-
-    #[test]
-    fn cold_arrows_land_directionally() {
-        let mut right = engine_with_tabs(3);
-        right.move_within(1);
-        assert_eq!(
-            right.current(),
-            Some(FocusPosition(FocusRegion::Situations, 0))
-        );
-        let mut left = engine_with_tabs(3);
-        left.move_within(-1);
-        assert_eq!(
-            left.current(),
-            Some(FocusPosition(FocusRegion::Situations, 2))
-        );
-    }
-
-    #[test]
-    fn end_clears_positions_outside_the_registered_regions() {
-        let mut engine = engine_with_tabs(3);
-        engine.tab_next(false);
-        engine.begin();
-        engine.end();
-        assert_eq!(engine.current(), None);
-    }
-
-    #[test]
-    fn focus_rejects_out_of_range_items() {
-        let mut engine = engine_with_tabs(2);
-        engine.focus(FocusRegion::Situations, 9);
-        assert_eq!(engine.current(), None);
-        engine.focus(FocusRegion::Situations, 1);
-        assert!(engine.focused(FocusRegion::Situations, 1));
-    }
-
-    #[test]
-    fn ensure_restores_the_remembered_index() {
-        let mut engine = engine_with_tabs(4);
-        engine.tab_next(false);
-        engine.move_within(1);
-        engine.move_within(1);
-        engine.clear();
-        assert!(!engine.is_active());
-        engine.ensure();
-        assert_eq!(
-            engine.current(),
-            Some(FocusPosition(FocusRegion::Situations, 2))
-        );
-    }
-
-    fn engine_with_three_regions() -> FocusEngine {
-        let mut engine = FocusEngine::default();
-        engine.begin();
-        engine.register(FocusRegion::NavRail, 4);
-        engine.register(FocusRegion::ControllerTabs, 4);
-        engine.register(FocusRegion::Situations, 3);
-        engine.end();
-        engine
-    }
-
-    #[test]
-    fn tab_cycles_regions_in_registration_order() {
-        let mut engine = engine_with_three_regions();
-        engine.tab_next(false);
-        assert_eq!(
-            engine.current(),
-            Some(FocusPosition(FocusRegion::NavRail, 0))
-        );
-        engine.tab_next(false);
-        assert_eq!(
-            engine.current(),
-            Some(FocusPosition(FocusRegion::ControllerTabs, 0))
-        );
-        engine.tab_next(false);
-        assert_eq!(
-            engine.current(),
-            Some(FocusPosition(FocusRegion::Situations, 0))
-        );
-        engine.tab_next(false);
-        assert_eq!(
-            engine.current(),
-            Some(FocusPosition(FocusRegion::NavRail, 0))
-        );
-    }
-
-    #[test]
-    fn back_tab_restores_each_regions_kept_place() {
-        let mut engine = engine_with_three_regions();
-        engine.tab_next(false);
-        engine.tab_next(false);
-        engine.move_within(1);
-        engine.move_within(1);
-        engine.tab_next(false);
-        assert_eq!(
-            engine.current(),
-            Some(FocusPosition(FocusRegion::Situations, 0))
-        );
-        engine.tab_next(true);
-        assert_eq!(
-            engine.current(),
-            Some(FocusPosition(FocusRegion::ControllerTabs, 2))
-        );
-        engine.tab_next(true);
-        assert_eq!(
-            engine.current(),
-            Some(FocusPosition(FocusRegion::NavRail, 0))
-        );
-    }
-
-    #[test]
-    fn tab_skips_empty_regions() {
-        let mut engine = FocusEngine::default();
-        engine.begin();
-        engine.register(FocusRegion::NavRail, 0);
-        engine.register(FocusRegion::ControllerTabs, 4);
-        engine.end();
-        engine.tab_next(false);
-        assert_eq!(
-            engine.current(),
-            Some(FocusPosition(FocusRegion::ControllerTabs, 0))
-        );
-    }
-
-    #[test]
-    fn begin_snapshots_the_previous_position() {
-        let mut engine = engine_with_tabs(3);
-        engine.tab_next(false);
-        engine.begin();
-        engine.register(FocusRegion::Situations, 3);
-        assert!(engine.position_unchanged());
-        engine.move_within(1);
-        assert!(!engine.position_unchanged());
-    }
 }

@@ -31,8 +31,13 @@ impl StudioApp {
     /// Register the callouts drawn this frame, sync a click to its index, and
     /// ring the focused one. Runs after the stage so the order is complete.
     pub(super) fn callouts_focus_pass(&mut self, ui: &mut Ui) {
-        self.focus
-            .register(FocusRegion::Callouts, self.buttons.callout_rects.len());
+        let items: Vec<(Rect, String)> = self
+            .buttons
+            .callout_rects
+            .iter()
+            .map(|(code, rect)| (*rect, button_face_label(self.template, code).to_string()))
+            .collect();
+        self.focus.register_items(ItemGroup::Callouts, None, &items);
         if let Some(code) = self.buttons.callout_clicked.clone()
             && let Some(index) = self
                 .buttons
@@ -40,10 +45,10 @@ impl StudioApp {
                 .iter()
                 .position(|(drawn, _)| drawn == &code)
         {
-            self.focus.focus(FocusRegion::Callouts, index);
+            self.focus.sync_item(ItemGroup::Callouts, index);
         }
         for (index, (_, rect)) in self.buttons.callout_rects.iter().enumerate() {
-            if self.focus.focused(FocusRegion::Callouts, index) {
+            if self.focus.item_focused(ItemGroup::Callouts, index) {
                 paint_focus_ring(ui, *rect);
                 break;
             }
@@ -64,7 +69,12 @@ impl StudioApp {
     pub(super) fn dock_focus_pass(&mut self, ui: &mut Ui) {
         let rects = page_rects(ui.ctx());
         let items = dock_focus_items(&rects);
-        self.focus.register(FocusRegion::Dock, items.len());
+        let entries: Vec<(Rect, String)> = items
+            .iter()
+            .map(|(key, rect)| (*rect, key.to_string()))
+            .collect();
+        self.focus
+            .register_items(ItemGroup::Dock, rects.dock, &entries);
         self.buttons.dock_items = items
             .iter()
             .map(|(key, rect)| (key.to_string(), *rect))
@@ -74,10 +84,10 @@ impl StudioApp {
             if let Some(explored) = &self.buttons.explored
                 && let Some(index) = items.iter().position(|(key, _)| key == explored)
             {
-                self.focus.focus(FocusRegion::Dock, index);
+                self.focus.sync_item(ItemGroup::Dock, index);
             }
         }
-        if let Some(FocusPosition(FocusRegion::Dock, index)) = self.focus.current()
+        if let Some((ItemGroup::Dock, index)) = self.focus.current_item()
             && let Some((_, rect)) = items.get(index)
         {
             // The ring paints outside the dock's scroll area, so skip it while

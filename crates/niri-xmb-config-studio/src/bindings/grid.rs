@@ -133,7 +133,7 @@ impl StudioApp {
                 self.buttons
                     .grid_items
                     .push((Some(set), code.to_string(), rect));
-                if self.focus.focused(FocusRegion::Grid, slot) {
+                if self.focus.item_focused(ItemGroup::Grid, slot) {
                     paint_focus_ring(ui, rect);
                 }
                 if response.hovered() {
@@ -202,7 +202,7 @@ impl StudioApp {
                 self.buttons
                     .grid_items
                     .push((None, code.to_string(), response.rect));
-                if self.focus.focused(FocusRegion::Grid, slot) {
+                if self.focus.item_focused(ItemGroup::Grid, slot) {
                     paint_focus_ring(ui, response.rect);
                 }
                 if response.clicked() {
@@ -211,8 +211,13 @@ impl StudioApp {
                 }
             }
         });
-        self.focus
-            .register(FocusRegion::Grid, self.buttons.grid_items.len());
+        let items: Vec<(Rect, String)> = self
+            .buttons
+            .grid_items
+            .iter()
+            .map(|(_, code, rect)| (*rect, button_face_label(self.template, code).to_string()))
+            .collect();
+        self.focus.register_items(ItemGroup::Grid, None, &items);
         if let Some((set, code, clicked)) = picked
             && clicked
             && let Some(index) = self
@@ -221,7 +226,7 @@ impl StudioApp {
                 .iter()
                 .position(|(panel, slot, _)| *panel == Some(set) && slot == code)
         {
-            self.focus.focus(FocusRegion::Grid, index);
+            self.focus.sync_item(ItemGroup::Grid, index);
         }
         if let Some(code) = extra_clicked
             && let Some(index) = self
@@ -230,7 +235,7 @@ impl StudioApp {
                 .iter()
                 .position(|(panel, slot, _)| panel.is_none() && slot == code)
         {
-            self.focus.focus(FocusRegion::Grid, index);
+            self.focus.sync_item(ItemGroup::Grid, index);
         }
     }
 
