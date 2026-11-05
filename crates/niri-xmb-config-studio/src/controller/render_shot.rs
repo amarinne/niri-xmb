@@ -287,11 +287,9 @@ fn render_studio_png() {
             {
                 app.selected = hotspot.control;
             }
-            app.buttons.reveal_dock();
         }
         if let Ok(kind) = std::env::var("SHOT_COMBO") {
             app.buttons.open_dock_combo(&kind);
-            app.buttons.reveal_dock();
         }
     }
     if let Ok(collapsed) = std::env::var("SHOT_COLLAPSE") {

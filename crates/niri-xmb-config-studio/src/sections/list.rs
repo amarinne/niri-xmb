@@ -7,9 +7,9 @@
 //! holds only its own state), so the open confirmation and the ring moves a
 //! list asks for live in egui's temporary data.
 
+use crate::focus;
 use crate::i18n::label_for_key;
-use crate::{TEXT_MUTED, focus};
-use eframe::egui::{self, Id, Rect, RichText, Ui};
+use eframe::egui::{self, Id, Rect, Ui};
 
 /// Native stops a list records: widget id plus rect.
 pub(crate) type Stops = Vec<(Id, Rect)>;
@@ -141,13 +141,14 @@ pub(crate) fn delete_confirm(ui: &mut Ui, stops: &mut Stops, key: &str, question
     };
     let mut confirmed = false;
     ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new(question).size(11.0).color(TEXT_MUTED));
         let text = label_for_key("ui.list.cancel", "Cancel");
         let cancel = ui.button(text);
+        crate::widgets::warn_hover(ui, cancel.rect, question);
         name(ui, &cancel, text);
         stops.push((cancel.id, cancel.rect));
         let text = label_for_key("ui.list.confirm_delete", "Delete");
         let delete = ui.button(text);
+        crate::widgets::warn_hover(ui, delete.rect, question);
         name(ui, &delete, text);
         stops.push((delete.id, delete.rect));
         if open.focus_cancel {

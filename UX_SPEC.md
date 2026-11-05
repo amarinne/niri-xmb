@@ -188,7 +188,7 @@ trigger-axis activators show hold only. The collapsed Layer settings group
 contains enable, activation, tap window, clear latch, name, activator chips,
 and Delete. Delete requires confirmation. Activator chips select one to four
 valid inputs. The daemon validator prevents invalid changes and supplies
-messages beside the field. Field errors block Save. The Display chip opens
+messages on the field through hover cards. Field errors block Save. The Display chip opens
 Layout, Lines, defaults, and reset controls.
 
 Popup → Inputs edits the verbs used by the popup and the focused studio in
@@ -207,7 +207,7 @@ Shift+w and Caps Lock+w. Tab and ISO_Left_Tab remain distinct. Unknown verbs,
 keys, buttons, missing verbs, and duplicate inputs are invalid. Duplicate key
 errors name both verbs, including aliases and letter-case variants.
 The Popup section's Inputs tab edits both lists as comma-separated text.
-Validation names each invalid entry beside its field and blocks Save.
+Validation marks each invalid field and names the invalid entry in its hover card. It blocks Save.
 Keyboard repeat comes from Wayland. The pad keeps its existing D-pad repeat
 policy: repeated press reports redispatch, repeated held hat values do not.
 
@@ -218,7 +218,7 @@ or `"circle"`. Cross is South (Xbox A); Circle is East (Xbox B). Every layout
 uses the same rule. Close uses the other face button, plus Select by default.
 Controller identity and `gamepad.hints` do not change these assignments. Explicit per-verb button lists
 or numeric codes override the setting and remain as written. Popup → Inputs
-provides a keys-only Confirm button control, with inline validation, Changes,
+provides a keys-only Confirm button control, with field hover validation, Changes,
 undo, default revert, and Reset all support.
 
 Popup input works in game and navi modes. Opening the popup grabs the pad;
@@ -528,6 +528,22 @@ popup verb table, including `auto` and `gamepad.popup_confirm_button`. Buttons
 without a verb are inert. The removed `[gamepad.navi.studio]` table is rejected
 as an unknown field; remove it or initialize the config.
 
+### Stable page layout and scrolling
+
+Pointer clicks, hover, toggles, and opening an editor or dialog must keep the page scroll position.
+Only a verb or keyboard focus move may reveal a target outside the viewport.
+A visible target must not move the viewport. PageUp, PageDown, wheel input,
+and the Diagnostics scroll control remain explicit scroll commands.
+
+Warnings, validation messages, and conflicts must use a field border or fixed marker with hover text.
+They must not add an inline label or change any page control rectangle.
+Daemon and save status markers reserve fixed space beside the breadcrumb.
+Invalid fields still block Save, and the action bar still counts them.
+
+The binding dock keyboard and Keyboard page drawing share key geometry.
+Ordinary keys must remain square. The dock keyboard must fit its container.
+Extra page width must not stretch the keys.
+
 ### Analog, Keyboard, and device groups
 
 Each Analog pull curve has a group with Point, Pull, Output, Delete point,
@@ -547,7 +563,7 @@ The keymap remains read-only. Confirm on a drawing key filters the results.
 Device Settings has Input, Devices, and Rescue and defaults groups. Input
 holds Enabled, Preset, and Layout. Devices contains selectable path rows;
 confirm toggles each path independently. Automatic discovery clears the
-selection. Custom paths have individual text fields and inline validation.
+selection. Custom paths have individual text fields and hover validation.
 Diagnostics has Live state and Discovery groups. Enter Live state and use
 up or down on Scroll live state to scroll; close returns to the group.
 Discovery exposes Enabled and Preset with the detected device list.
@@ -584,7 +600,7 @@ step editor restores both the profile and the lighting.
 Each numeric row pairs a slider with an editable value box.
 The slider spans a typical range around the daemon default, so the default sits near the middle of the bar.
 The value box accepts every value the daemon validates, including values outside the slider's range; the slider then shows its knob at the nearer end without changing the value.
-The daemon's validated range stays the only validation limit, and its error appears under the field.
+The daemon's validated range stays the only validation limit, and its error appears in the field's hover card.
 
 ## Config studio save controls
 

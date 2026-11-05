@@ -4,7 +4,7 @@ use crate::flydigi::fields::note_stop;
 use crate::flydigi::labels::{sanitize_profile_name, slot_label};
 use crate::flydigi::{Page, SECTION_BACKUPS, t};
 use crate::widgets::{chip_button, section_card_keyed, segmented_tabs_marked};
-use crate::{ACCENT, BORDER, ERROR, FIELD_BG, OK, TEXT, TEXT_DIM, TEXT_MUTED, WARN, card_frame};
+use crate::{ACCENT, BORDER, ERROR, FIELD_BG, OK, TEXT_DIM, TEXT_MUTED, WARN, card_frame};
 use eframe::egui;
 use egui::{Align, Color32, Layout, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
 use niri_xmb::flydigi::config::PROFILE_SLOTS;
@@ -134,11 +134,8 @@ impl Page {
                         ));
                     }
                 });
-            } else if let Some(error) = summary_error {
-                ui.add(
-                    egui::Label::new(RichText::new(error).size(10.5).color(ERROR)).wrap(),
-                );
-                ui.label(
+            } else {
+                let disconnected = ui.label(
                     RichText::new(t(
                         "ui.flydigi.no_controller",
                         "Connect the controller in XInput mode with a USB cable or its receiver.",
@@ -146,6 +143,9 @@ impl Page {
                     .size(10.5)
                     .color(TEXT_MUTED),
                 );
+                if let Some(error) = summary_error {
+                    crate::widgets::warn_hover(ui, disconnected.rect, error);
+                }
             }
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
@@ -186,14 +186,14 @@ impl Page {
                 });
                 let save_response = ui
                     .add_enabled(can_save, save_button)
-                    .on_disabled_hover_text(t(
-                        "ui.flydigi.save_disabled",
-                        "Save needs loaded, changed, valid edits and no running transfer.",
-                    ))
                     .on_hover_text(t(
                         "ui.flydigi.save_hover",
                         "Ask to write this profile back; a backup and readback check run first.",
                     ));
+                if !can_save && save_response.contains_pointer() {
+                    crate::widgets::warn_hover(ui, save_response.rect,
+                        t("ui.flydigi.save_disabled", "Save needs loaded, changed, valid edits and no running transfer."));
+                }
                 note_stop(stops, &save_response);
                 if save_response.clicked() {
                     save = true;
@@ -340,7 +340,10 @@ impl Page {
     /// Inline confirm row for a controller write. It is part of the page, never
     /// a floating dialog, and no write job exists until Confirm is clicked.
     pub(super) fn write_bar(&mut self, ui: &mut Ui) {
+        let height = 52.0;
         let Some(slot) = self.pending_write else {
+            ui.allocate_space(egui::Vec2::new(ui.available_width(), height));
+            ui.add_space(8.0);
             return;
         };
         let active = self
@@ -372,40 +375,11 @@ impl Page {
             .corner_radius(8.0)
             .inner_margin(egui::Margin::same(10))
             .show(ui, |ui| {
+                ui.set_min_height(height - 20.0);
                 ui.set_width(ui.available_width());
-                ui.label(
-                    RichText::new(format!(
-                        "{} {}?",
-                        t("ui.flydigi.write_title", "Write slot"),
-                        slot + 1
-                    ))
-                    .size(12.5)
-                    .strong()
-                    .color(WARN),
-                );
-                ui.label(
-                    RichText::new(t(
-                        "ui.flydigi.write_backup",
-                        "A backup of the current profile and lighting is stored first, then both are read back.",
-                    ))
-                    .size(10.5)
-                    .color(TEXT),
-                );
-                ui.label(
-                    RichText::new(format!(
-                        "Slot {} · {name} · {changes} {} · {} {active}",
-                        slot + 1,
-                        if changes == 1 {
-                            t("ui.flydigi.change", "key change")
-                        } else {
-                            t("ui.flydigi.changes", "key changes")
-                        },
-                        t("ui.flydigi.active_slot", "Active slot")
-                    ))
-                    .size(10.5)
-                    .color(TEXT_MUTED),
-                );
-                ui.add_space(4.0);
+                let warning = format!("{} {}?\n{}\nSlot {} · {name} · {changes} changes · Active slot {active}",
+                    t("ui.flydigi.write_title", "Write slot"), slot + 1,
+                    t("ui.flydigi.write_backup", "A backup of the current profile and lighting is stored first, then both are read back."), slot + 1);
                 ui.horizontal_wrapped(|ui| {
                     let button = egui::Button::new(
                         RichText::new(t("ui.flydigi.confirm_write", "Confirm write"))
@@ -413,6 +387,7 @@ impl Page {
                     )
                     .fill(WARN.gamma_multiply(0.55));
                     let confirm_button = ui.add_enabled(!busy, button);
+                    crate::widgets::warn_hover(ui, confirm_button.rect, &warning);
                     note_stop(stops, &confirm_button);
                     if confirm_button.clicked() {
                         confirm = true;
@@ -437,27 +412,24 @@ impl Page {
     }
 
     pub(super) fn notice(&mut self, ui: &mut Ui) {
-        let Some(notice) = &self.notice else {
-            return;
-        };
-        if notice.error {
-            egui::Frame::new()
-                .fill(egui::Color32::from_rgb(44, 25, 28))
-                .stroke(Stroke::new(1.0_f32, Color32::from_rgb(94, 44, 50)))
-                .corner_radius(6.0)
-                .inner_margin(egui::Margin::same(8))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.label(
-                        RichText::new(&notice.text)
-                            .size(11.0)
-                            .color(Color32::from_rgb(240, 190, 190)),
-                    );
-                });
-        } else {
-            ui.label(RichText::new(&notice.text).size(11.0).color(OK));
+        // Keep the notice anchor present, so device errors cannot move the cards.
+        let (rect, _) = ui.allocate_exact_size(
+            egui::Vec2::new(ui.available_width(), 18.0),
+            egui::Sense::hover(),
+        );
+        if let Some(notice) = &self.notice {
+            if notice.error {
+                crate::widgets::warn_hover(ui, rect, &notice.text);
+            } else {
+                ui.painter().text(
+                    rect.left_center(),
+                    egui::Align2::LEFT_CENTER,
+                    &notice.text,
+                    egui::FontId::proportional(11.0),
+                    OK,
+                );
+            }
         }
-        ui.add_space(6.0);
     }
 
     pub(super) fn backups_card(&mut self, ui: &mut Ui) {

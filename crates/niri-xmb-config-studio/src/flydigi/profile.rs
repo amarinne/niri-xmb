@@ -4,7 +4,7 @@ use crate::flydigi::fields::{advanced, byte_row, note_stop};
 use crate::flydigi::labels::{name_needs_cleaning, sanitize_profile_name, slot_label};
 use crate::flydigi::{Page, SECTION_PROFILE, t};
 use crate::widgets::{input_width, section_card_keyed};
-use crate::{ERROR, TEXT_DIM, TEXT_MUTED, WARN};
+use crate::{TEXT_DIM, TEXT_MUTED};
 use eframe::egui;
 use egui::RichText;
 use niri_xmb::flydigi::config::NAME_MAX_UTF16_UNITS;
@@ -52,50 +52,46 @@ impl Page {
                     ui.label(
                         RichText::new(format!("{units}/{NAME_MAX_UTF16_UNITS}"))
                             .size(10.0)
-                            .color(if units > NAME_MAX_UTF16_UNITS {
-                                ERROR
-                            } else {
-                                TEXT_DIM
-                            }),
+                            .color(TEXT_DIM),
                     )
                     .on_hover_text(t(
                         "ui.flydigi.name_hover",
                         "Stored as UTF-16; the controller accepts at most 10 units.",
                     ));
                 });
+                let name_rect = stops.last().map_or(ui.min_rect(), |(_, rect)| *rect);
                 if config.name.encode_utf16().count() > NAME_MAX_UTF16_UNITS {
-                    ui.label(
-                        RichText::new(format!(
+                    crate::widgets::warn_hover(
+                        ui,
+                        name_rect,
+                        format!(
                             "profile name is too long ({} UTF-16 units, maximum {NAME_MAX_UTF16_UNITS})",
                             config.name.encode_utf16().count()
-                        ))
-                        .size(10.0)
-                        .color(ERROR),
+                        ),
                     );
                 }
-                if needs_cleaning {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(
-                            RichText::new(t(
+                ui.horizontal_wrapped(|ui| {
+                    let cleaned = sanitize_profile_name(&config.name);
+                    let clean_button = ui.add_enabled(
+                        needs_cleaning,
+                        egui::Button::new(t("ui.flydigi.use_printable", "Use printable name"))
+                            .small(),
+                    );
+                    if needs_cleaning {
+                        note_stop(stops, &clean_button);
+                        crate::widgets::warn_hover(
+                            ui,
+                            name_rect,
+                            t(
                                 "ui.flydigi.name_warning",
                                 "The stored name has characters the studio cannot draw.",
-                            ))
-                            .size(10.0)
-                            .color(WARN),
+                            ),
                         );
-                        let cleaned = sanitize_profile_name(&config.name);
-                        let action = if cleaned.is_some() {
-                            t("ui.flydigi.use_printable", "Use printable name")
-                        } else {
-                            t("ui.flydigi.clear_name", "Clear name")
-                        };
-                        let clean_button = ui.small_button(action);
-                        note_stop(stops, &clean_button);
-                        if clean_button.clicked() {
-                            config.name = cleaned.unwrap_or_default();
-                        }
-                    });
-                }
+                    }
+                    if clean_button.clicked() {
+                        config.name = cleaned.unwrap_or_default();
+                    }
+                });
                 ui.horizontal_wrapped(|ui| {
                     ui.label(
                         RichText::new(format!(
