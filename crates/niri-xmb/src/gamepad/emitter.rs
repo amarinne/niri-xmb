@@ -105,7 +105,7 @@ mod tests {
             .bindings
             .insert("BTN_SOUTH".into(), "key.f8".into());
         let codes = keyboard_codes(&config).unwrap();
-        for code in [KeyCode::KEY_F8, KeyCode::KEY_F9, KeyCode::KEY_ENTER] {
+        for code in [KeyCode::KEY_F8, KeyCode::KEY_F9, KeyCode::KEY_UP] {
             assert!(codes.contains(&code.0), "{code:?}");
         }
     }
