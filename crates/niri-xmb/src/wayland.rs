@@ -325,7 +325,6 @@ impl WakePipe {
 enum SurfaceSpecKind {
     Bar { index: usize, config: BarConfig },
     Popup,
-    Learning,
 }
 
 #[derive(Debug, Clone)]
@@ -349,10 +348,6 @@ fn ensure_popup_spec(specs: &mut Vec<SurfaceSpec>, output: &str) -> bool {
     specs.push(SurfaceSpec {
         output: output.to_string(),
         kind: SurfaceSpecKind::Popup,
-    });
-    specs.push(SurfaceSpec {
-        output: output.to_string(),
-        kind: SurfaceSpecKind::Learning,
     });
     true
 }
@@ -499,7 +494,6 @@ impl SurfaceManager {
         manager.queue.roundtrip(&mut manager.state)?;
         manager.prime_popup_buffers()?;
         manager.hide_all_popups()?;
-        manager.show_learning(&[])?;
         Ok(manager)
     }
 
@@ -1188,7 +1182,6 @@ impl WaylandState {
                     && matches!(
                         (&surface.kind, &spec.kind),
                         (SurfaceKind::Popup, SurfaceSpecKind::Popup)
-                            | (SurfaceKind::Learning, SurfaceSpecKind::Learning)
                             | (SurfaceKind::Bar(_), SurfaceSpecKind::Bar { .. })
                     )
                     && match (&surface.kind, &spec.kind) {
@@ -1215,9 +1208,6 @@ impl WaylandState {
                     (SurfaceKind::Bar(*index), Layer::Overlay, "niri-xmb-bar")
                 }
                 SurfaceSpecKind::Popup => (SurfaceKind::Popup, Layer::Overlay, "niri-xmb-popup"),
-                SurfaceSpecKind::Learning => {
-                    (SurfaceKind::Learning, Layer::Overlay, "niri-xmb-learning")
-                }
             };
             let layer_surface = self.layer_shell.create_layer_surface(
                 qh,
@@ -1229,17 +1219,12 @@ impl WaylandState {
 
             match &spec.kind {
                 SurfaceSpecKind::Bar { config, .. } => configure_bar(&layer_surface, config),
-                SurfaceSpecKind::Popup | SurfaceSpecKind::Learning => {
+                SurfaceSpecKind::Popup => {
                     layer_surface.set_anchor(Anchor::all());
                     layer_surface.set_size(0, 0);
                     layer_surface.set_exclusive_zone(-1);
                     layer_surface.set_keyboard_interactivity(KeyboardInteractivity::None);
                 }
-            }
-            if matches!(kind, SurfaceKind::Learning) {
-                let region = self.compositor.wl_compositor().create_region(qh, ());
-                layer_surface.wl_surface().set_input_region(Some(&region));
-                region.destroy();
             }
             layer_surface.commit();
 
@@ -1980,6 +1965,7 @@ mod tests {
             .map(|spec| spec.output.as_str())
             .collect::<Vec<_>>();
         assert_eq!(popup_outputs, ["Virtual-1", "HDMI-A-1"]);
+        assert_eq!(specs.len(), 2);
     }
 
     fn frame(value120: i32, discrete: i32, absolute: f64) -> AxisFrame {

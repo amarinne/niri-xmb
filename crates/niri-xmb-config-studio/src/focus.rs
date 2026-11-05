@@ -34,8 +34,6 @@ pub(crate) enum ItemGroup {
     Callouts,
     /// The open dock's pickable actions.
     Dock,
-    /// The modset grid slots.
-    Grid,
 }
 
 impl ItemGroup {
@@ -52,7 +50,6 @@ impl ItemGroup {
             Self::Situations => "Layers",
             Self::Callouts => "Drawing",
             Self::Dock => "Dock",
-            Self::Grid => "Grid",
         }
     }
 }

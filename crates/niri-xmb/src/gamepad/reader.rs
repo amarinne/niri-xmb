@@ -105,10 +105,6 @@ impl PadMapper {
             .is_some_and(|rescue| rescue.activate(now))
     }
 
-    pub fn rescue_progress(&self, now: Instant) -> Option<u8> {
-        self.rescue.as_ref().and_then(|rescue| rescue.progress(now))
-    }
-
     pub fn wants_grab(&self) -> bool {
         self.context.verb_target().is_some()
             || (self.context.mode() == GamepadMode::Navi
@@ -296,16 +292,9 @@ pub(super) fn reader_loop(
         if let Ok(mut live) = shared.live.lock()
             && let Some(state) = live.get_mut(&source)
         {
-            let progress = mapper.rescue_progress(now);
-            changed |= state.rescue_progress != progress;
-            state.rescue_progress = progress;
             let previous_input = state.last_input;
             state.deliberate_tick(now);
             changed |= state.last_input != previous_input;
-            let learning =
-                (context.mode() == GamepadMode::Navi).then(|| mapper.tracker.learning_state());
-            changed |= state.learning != learning;
-            state.learning = learning;
         }
         if changed {
             let _ = shared.live_notify.try_send(());

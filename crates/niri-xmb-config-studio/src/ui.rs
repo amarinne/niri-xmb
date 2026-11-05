@@ -510,7 +510,7 @@ impl StudioApp {
                 "Field",
                 match group {
                     ItemGroup::Situations => "select",
-                    ItemGroup::Callouts | ItemGroup::Grid => "edit",
+                    ItemGroup::Callouts => "edit",
                     ItemGroup::Dock => "assign",
                 },
                 if *group == ItemGroup::Dock {

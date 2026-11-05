@@ -317,7 +317,7 @@ impl Renderer {
             return None;
         }
         let progress = match surface.kind {
-            SurfaceKind::Bar(_) | SurfaceKind::Learning => 1.0,
+            SurfaceKind::Bar(_) => 1.0,
             SurfaceKind::Popup => self.anim.panel(&surface.output),
         };
         let blank = progress <= 0.004 && drag.is_none();
@@ -353,7 +353,6 @@ impl Renderer {
         let mut damage = None;
 
         match surface.kind {
-            SurfaceKind::Learning => {}
             SurfaceKind::Bar(index) => {
                 if let (Some(bar), Some(output)) = (
                     config.bars.get(index),

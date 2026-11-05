@@ -260,29 +260,12 @@ BTN_DPAD_RIGHT = "key.right"
 # An activator or combo member runs its own action on release when its modset
 # action was not used, so a plain tap of LB/RB still sends back/forward.
 
-# Legacy studio table: the daemon no longer uses these bindings. S4 removes it.
-# Navi mode uses Base and modsets. Game mode uses the configured popup verbs.
-[gamepad.navi.studio.bindings]
-BTN_DPAD_UP = "key.up"
-BTN_DPAD_DOWN = "key.down"
-BTN_DPAD_LEFT = "key.left"
-BTN_DPAD_RIGHT = "key.right"
-BTN_SOUTH = "key.enter"
-BTN_EAST = "key.esc"
-BTN_WEST = "key.backspace"
-BTN_NORTH = "key.f9"
-BTN_TL = "key.pageup"
-BTN_TR = "key.pagedown"
-BTN_START = "key.f10"
-
 # Shared modset settings. Trigger axes use pointer.trigger_threshold.
 [gamepad.navi.xhb]
 enabled = true
 activation = "hold" # Single-button entries: hold, toggle, or mixed.
 tap_ms = 280 # Clean tap window in Mixed mode; valid range: 150-500 ms.
 return_after_action = false # Clear a latch after a modset binding. Held activators stay active.
-overlay = true # Show the currently active modset's effective bindings.
-overlay_always = false # Show Base between activations in Desktop mode.
 
 # At most 8 entries; each activator has 1-4 distinct buttons or trigger axes.
 # The largest matching activator wins. List order breaks equal-size ties.

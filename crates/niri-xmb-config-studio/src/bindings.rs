@@ -11,22 +11,23 @@ use crate::model::{
 use crate::widgets::{
     Callout, CellMark, CrossCell, CrossGroup, DragAction, DragButton, ModTag, NumericSpec,
     PickerChoice, Unit, callout_row, chip_button, clear_drag_chip, combo_arrow_step, cross_group,
-    drag_chip, numeric_slider_tracked, segmented_tabs_marked, stacked_callout,
+    drag_chip, numeric_slider_tracked, stacked_callout,
 };
 use crate::{
     ACCENT, BORDER, OK, StudioApp, TEXT, TEXT_DIM, TEXT_MUTED, WARN, card_frame, i18n, tt,
 };
 
+mod activator;
+mod layer_paint;
+use layer_paint::resolved_set_or_base;
 mod combo;
 mod diff;
 mod dock;
-mod grid;
 mod icons;
 mod labels;
 mod links;
 mod nav;
 pub(crate) mod popup;
-mod studio;
 mod xhb;
 use diff::{DefaultChange, default_changes, reset_bindings_model, revert_change};
 use dock::{DockPick, dock_picker};
@@ -218,7 +219,6 @@ pub(crate) enum Situation {
     #[default]
     Desktop,
     Set(usize),
-    Studio,
 }
 
 impl Situation {
@@ -226,7 +226,6 @@ impl Situation {
         match self {
             Self::Desktop => "Base".to_string(),
             Self::Set(set) => xhb::set_label(model, *set),
-            Self::Studio => "In the studio".to_string(),
         }
     }
 
@@ -234,7 +233,6 @@ impl Situation {
         match self {
             Self::Desktop => format!("gamepad.navi.bindings.{code}"),
             Self::Set(set) => format!("gamepad.navi.modset.{set}.bindings.{code}"),
-            Self::Studio => format!("gamepad.navi.studio.bindings.{code}"),
         }
     }
 
@@ -243,7 +241,6 @@ impl Situation {
         match self {
             Self::Desktop => format!("navi.bindings.{code}"),
             Self::Set(set) => format!("navi.modset.{set}.bindings.{code}"),
-            Self::Studio => format!("navi.studio.bindings.{code}"),
         }
     }
 }
@@ -323,9 +320,8 @@ pub(crate) struct PageState {
     /// Explored action already synced to the engine, so arrows never fight a
     /// click that happened frames ago.
     explored_synced: Option<String>,
-    /// Grid slots in draw order with their set and rect, rebuilt every frame
-    /// a modset shows; `None` sets are the buttons outside the crosses.
-    grid_items: Vec<(Option<usize>, String, Rect)>,
+    layer_settings_open: bool,
+    delete_layer: Option<usize>,
     /// The combo dock's First/Second draft. Frame-locals would rebuild it
     /// from the model every frame and eat picks before Apply runs.
     combo_draft: Option<ComboDraft>,
@@ -368,6 +364,11 @@ impl PageState {
         };
         self.dock = Some(DockTarget::Combo(kind));
         self.search.clear();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn open_layer_settings(&mut self) {
+        self.layer_settings_open = true;
     }
 
     pub(crate) fn close_dock(&mut self) {
@@ -696,7 +697,6 @@ fn modset_count(model: &Value) -> usize {
 fn visible_situations(model: &Value) -> Vec<Situation> {
     let mut situations = vec![Situation::Desktop];
     situations.extend((0..modset_count(model)).map(Situation::Set));
-    situations.push(Situation::Studio);
     situations
 }
 
@@ -799,7 +799,6 @@ pub(crate) fn callout_view(
             xhb::set_callout(&mut view, model, *set, code);
             view.raw = resolved_set_action(model, *set, code);
         }
-        Situation::Studio => studio::studio_callout(&mut view, model, code),
     }
     view
 }
@@ -842,7 +841,7 @@ fn cross_cell(
             .raw
             .as_deref()
             .map_or_else(|| view.main.clone(), action_cell_label),
-        tooltip,
+        tooltip: format!("{tooltip}\n{}\n{}", view.detail, view.tooltip),
         changed: view.changed,
         dimmed: view.dimmed,
     }
@@ -1049,18 +1048,18 @@ impl StudioApp {
         begin_hover_frame(ui.ctx());
         self.buttons.callout_rects.clear();
         self.buttons.callout_clicked = None;
-        self.buttons.grid_items.clear();
         if !self.buttons.lines_loaded {
             self.buttons.show_lines = crate::prefs::load_show_lines();
             self.buttons.lines_loaded = true;
         }
         self.buttons
             .refresh_changes(self.template, self.model_revision, &self.model);
-        self.buttons_header(ui);
-        self.press_together_row(ui);
         self.situation_switch(ui);
         self.buttons_stage(ui, live);
         self.callouts_focus_pass(ui);
+        self.layer_settings(ui);
+        self.press_together_row(ui);
+        self.buttons_header(ui);
         if let Some(code) = crate::widgets::take_tag_click(ui.ctx()) {
             self.open_modifier_page(&code);
         }
@@ -1091,22 +1090,19 @@ impl StudioApp {
 
     fn buttons_header(&mut self, ui: &mut Ui) {
         let count = self.buttons.changes.len();
-        let title = match count {
-            0 => "Defaults · 0 changes".to_string(),
-            1 => "Defaults · 1 change".to_string(),
-            count => format!("Defaults · {count} changes"),
-        };
+        let noun = if count == 1 { "change" } else { "changes" };
+        let display_label = i18n::label_for_key("ui.buttons.show_defaults", "Display");
+        let title = format!("{display_label} · {count} {noun}");
+        let display = chip_button(ui, &title, self.buttons.show_defaults);
+        self.note_content(&display);
+        record_pick_rect(ui.ctx(), "display", display.rect);
+        if display.clicked() {
+            self.buttons.show_defaults = !self.buttons.show_defaults;
+        }
+        if !self.buttons.show_defaults {
+            return;
+        }
         ui.horizontal(|ui| {
-            let defaults_chip = chip_button(ui, &title, count > 0);
-            self.note_content(&defaults_chip);
-            if defaults_chip.clicked() {
-                self.buttons.show_defaults = !self.buttons.show_defaults;
-            }
-            let show = tt(ui.button("Show"), "ui.buttons.show_defaults");
-            self.note_content(&show);
-            if show.clicked() {
-                self.buttons.show_defaults = !self.buttons.show_defaults;
-            }
             let reset_all = tt(ui.button("Reset all"), "ui.buttons.reset_all");
             self.note_content(&reset_all);
             if reset_all.clicked() {
@@ -1156,6 +1152,7 @@ impl StudioApp {
                         }
                     });
                 self.note_content(&layout.response);
+                record_pick_rect(ui.ctx(), "display:layout", layout.response.rect);
                 ui.label(
                     RichText::new(i18n::label_for_key("ui.buttons.layout", "Layout"))
                         .size(10.5)
@@ -1217,6 +1214,11 @@ impl StudioApp {
                     ui.label(RichText::new(&change.default).size(10.0).color(OK));
                     let revert_button = ui.small_button("Revert");
                     self.note_content(&revert_button);
+                    record_pick_rect(
+                        ui.ctx(),
+                        &format!("display:revert:{index}"),
+                        revert_button.rect,
+                    );
                     if revert_button.clicked() {
                         revert = Some(index);
                     }
@@ -1228,121 +1230,7 @@ impl StudioApp {
         }
     }
 
-    fn situation_switch(&mut self, ui: &mut Ui) {
-        self.xhb_controls(ui);
-        let situations = visible_situations(&self.model);
-        if !situations.contains(&self.buttons.situation) {
-            // A deleted entry returns the page to Base.
-            self.buttons.situation = Situation::Desktop;
-            if let Some(DockTarget::Button { code, .. }) = self.buttons.dock.clone() {
-                self.buttons.dock = Some(DockTarget::Button {
-                    code,
-                    situation: Situation::Desktop,
-                });
-            }
-        }
-        let mut labels = situations
-            .iter()
-            .map(|situation| situation.label(self.template, &self.model))
-            .collect::<Vec<_>>();
-        let mut tooltips = situations
-            .iter()
-            .map(|situation| match situation {
-                Situation::Desktop => {
-                    "Desktop bindings used when no popup or modset is active.".to_string()
-                }
-                Situation::Studio => {
-                    "Bindings used while the config studio window is focused.".to_string()
-                }
-                Situation::Set(set) => {
-                    format!("Activator: {}", xhb::activator_label(&self.model, *set))
-                }
-            })
-            .collect::<Vec<_>>();
-        labels.push(i18n::label_for_key("ui.modset.add", "+ Modset").to_string());
-        tooltips.push("Add a modset with an unused activator.".to_string());
-        let selected = situations
-            .iter()
-            .position(|situation| *situation == self.buttons.situation)
-            .unwrap_or(0);
-        let group_starts = vec![1];
-        let mut marks = self.tab_marks(&situations);
-        marks.push(Vec::new());
-        let (clicked, rects, _) = segmented_tabs_marked(
-            ui,
-            "buttons-situation",
-            &labels,
-            selected,
-            &group_starts,
-            &tooltips,
-            &marks,
-        );
-        let plus_rect = rects.get(situations.len()).copied();
-        self.buttons.tab_rects = situations
-            .iter()
-            .cloned()
-            .zip(rects.iter().copied())
-            .collect();
-        // Enter on the trailing tab creates a valid modset.
-        let items: Vec<(Rect, String)> = labels
-            .iter()
-            .zip(&rects)
-            .map(|(label, rect)| (*rect, label.to_string()))
-            .collect();
-        self.focus
-            .register_items(ItemGroup::Situations, None, &items);
-        for (item, situation) in situations.iter().enumerate() {
-            if self.focus.item_focused(ItemGroup::Situations, item)
-                && let Some((_, rect)) = self
-                    .buttons
-                    .tab_rects
-                    .iter()
-                    .find(|(tab, _)| tab == situation)
-            {
-                paint_focus_ring(ui, *rect);
-                break;
-            }
-        }
-        if self
-            .focus
-            .item_focused(ItemGroup::Situations, situations.len())
-            && let Some(rect) = plus_rect
-        {
-            paint_focus_ring(ui, rect);
-        }
-        if let Some(index) = clicked {
-            if index == labels.len() - 1 {
-                self.add_modset();
-                self.follow_dock_to_situation();
-            } else {
-                self.focus.sync_item(ItemGroup::Situations, index);
-                self.activate_situation_tab(index);
-            }
-        }
-        if modset_count(&self.model) >= niri_xmb::config::MODSET_MAX_COUNT {
-            ui.label(
-                RichText::new(format!(
-                    "At most {} modsets. Delete an entry to add another.",
-                    niri_xmb::config::MODSET_MAX_COUNT
-                ))
-                .size(10.)
-                .color(TEXT_DIM),
-            );
-        }
-        if let Situation::Set(index) = self.buttons.situation {
-            self.modset_fields(ui, index);
-        } else if self.buttons.situation == Situation::Studio {
-            self.show_errors_for_prefix(ui, "gamepad.navi.studio");
-        }
-        self.studio_header(ui);
-        ui.add_space(self.lane_space());
-    }
-
     fn buttons_stage(&mut self, ui: &mut Ui, live: &GamepadLiveView) {
-        if let Situation::Set(set) = self.buttons.situation {
-            self.set_grid(ui, set);
-            return;
-        }
         let width = ui.available_width();
         if width >= 820.0 {
             let gap = 10.0;
@@ -1365,6 +1253,7 @@ impl StudioApp {
                     |ui| {
                         ui.set_width(center);
                         let map = self.controller_map_body(ui, live);
+                        self.paint_layer_rings(ui, &map);
                         self.handle_map_click(ui.ctx(), &map);
                         drawn = Some(map);
                         ui.add_space(6.0);
@@ -1387,6 +1276,7 @@ impl StudioApp {
         } else {
             ui.vertical_centered(|ui| {
                 let map = self.controller_map_body(ui, live);
+                self.paint_layer_rings(ui, &map);
                 self.handle_map_click(ui.ctx(), &map);
                 ui.add_space(6.0);
                 self.centre_strip(ui);
@@ -1457,7 +1347,9 @@ impl StudioApp {
             .iter()
             .copied()
             .filter(|code| {
-                current_action(&self.model, &situation, code).is_some() || selected == Some(*code)
+                resolved_set_or_base(&self.model, &situation, code).is_some()
+                    || selected == Some(*code)
+                    || links::page_modifiers(&self.model, &situation).contains(code)
             })
             .collect::<Vec<_>>();
         for code in paddles {
@@ -1612,16 +1504,31 @@ impl StudioApp {
             dimmed: view.cells[index].dimmed,
             selected: selected == Some(view.cells[index].code),
         });
+        let summary_width = ui
+            .painter()
+            .layout_no_wrap(
+                view.summary.clone(),
+                egui::FontId::proportional(9.5),
+                TEXT_MUTED,
+            )
+            .size()
+            .x;
+        let summary = if summary_width + 80. <= ui.available_width() {
+            &view.summary
+        } else {
+            ""
+        };
         let outcome = cross_group(
             ui,
             &CrossGroup {
                 title,
-                summary: &view.summary,
+                summary,
                 cells,
                 mirrored,
             },
         );
         record_callout_rect(ui.ctx(), title, outcome.response.rect);
+        self.paint_layer_cross(ui, &outcome.cell_rects, codes, mirrored);
         for (index, rect) in outcome.cell_rects.iter().enumerate() {
             record_callout_rect(ui.ctx(), view.cells[index].code, *rect);
             self.buttons
@@ -1661,12 +1568,21 @@ impl StudioApp {
                 } else {
                     format!("{}\n{}", view.tooltip, view.detail)
                 };
+                let face = view.badge.as_ref().map_or_else(
+                    || view.face.clone(),
+                    |badge| format!("{} · {badge}", view.face),
+                );
+                let main = if view.dimmed && matches!(situation, Situation::Set(_)) {
+                    format!("{} (Base)", view.main)
+                } else {
+                    view.main.clone()
+                };
                 let response = stacked_callout(
                     &mut columns[index],
                     &Callout {
                         code: &view.code,
-                        face: &view.face,
-                        main: &view.main,
+                        face: &face,
+                        main: &main,
                         detail: &view.detail,
                         badge: view.badge.as_deref(),
                         changed: view.changed,
@@ -1821,6 +1737,7 @@ impl StudioApp {
                 self.text_stops
                     .push((self.content_focus.len(), crate::osk::OskTarget::DockSearch));
                 self.note_content(&search);
+                record_pick_rect(ui.ctx(), "dock:search", search.rect);
                 let nothing = ui.button(removal_label(situation));
                 record_pick_rect(ui.ctx(), "dock:nothing", nothing.rect);
                 self.note_content(&nothing);
@@ -1841,12 +1758,14 @@ impl StudioApp {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let close_button = ui.small_button("Close");
                 self.note_content(&close_button);
+                record_pick_rect(ui.ctx(), "dock:close", close_button.rect);
                 if close_button.clicked() {
                     close = true;
                 }
                 if !selects_sets {
                     let reset_button = ui.small_button(format!("Reset {face} to defaults"));
                     self.note_content(&reset_button);
+                    record_pick_rect(ui.ctx(), "dock:reset", reset_button.rect);
                     if reset_button.clicked() {
                         reset = true;
                     }
@@ -1861,7 +1780,7 @@ impl StudioApp {
             }
             return;
         }
-        if matches!(situation, Situation::Set(_) | Situation::Studio) {
+        if matches!(situation, Situation::Set(_)) {
             let (action, source) = fallback_text(&self.model, self.template, situation, code)
                 .unwrap_or_else(|| ("nothing".to_string(), "Base".to_string()));
             let text = i18n::label_for_key(
@@ -1940,12 +1859,6 @@ impl StudioApp {
                 PickerChoice::Default,
             );
         }
-        apply_picker_choice(
-            &mut self.model,
-            &Situation::Studio,
-            code,
-            PickerChoice::Default,
-        );
     }
 
     fn press_together_row(&mut self, ui: &mut Ui) {
@@ -1979,6 +1892,15 @@ impl StudioApp {
                     chip
                 };
                 self.note_content(&chip);
+                record_pick_rect(
+                    ui.ctx(),
+                    if kind == ComboKind::Open {
+                        "combo:open"
+                    } else {
+                        "combo:toggle"
+                    },
+                    chip.rect,
+                );
                 if chip.clicked() {
                     edit = Some(kind);
                 }
@@ -2004,6 +1926,7 @@ impl StudioApp {
                 numeric_slider_tracked(ui, &mut threshold, TRIGGER_THRESHOLD_SPEC);
             threshold_changed = slider_changed;
             self.note_content(&slider);
+            record_pick_rect(ui.ctx(), "combo:threshold", slider.rect);
         });
         if threshold_changed {
             set_json_path(

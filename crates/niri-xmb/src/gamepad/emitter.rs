@@ -75,19 +75,13 @@ fn keyboard_codes(config: &GamepadConfig) -> Result<BTreeSet<u16>> {
     let defaults = GamepadConfig::default();
     let mut codes = BTreeSet::new();
     for config in [config, &defaults] {
-        for action in config
-            .navi
-            .bindings
-            .values()
-            .chain(config.navi.studio.bindings.values())
-            .chain(
-                config
-                    .navi
-                    .modset
-                    .iter()
-                    .flat_map(|set| set.bindings.values()),
-            )
-        {
+        for action in config.navi.bindings.values().chain(
+            config
+                .navi
+                .modset
+                .iter()
+                .flat_map(|set| set.bindings.values()),
+        ) {
             if let NaviAction::Key(code) = parse_navi_action(action)? {
                 codes.insert(code);
             }
@@ -100,22 +94,18 @@ fn keyboard_codes(config: &GamepadConfig) -> Result<BTreeSet<u16>> {
 mod tests {
     use super::*;
     #[test]
-    fn virtual_keyboard_covers_sets_studio_and_recovery() {
+    fn virtual_keyboard_covers_base_sets_and_recovery() {
         let mut config = GamepadConfig::default();
         config.navi.bindings.clear();
-        config.navi.studio.bindings.clear();
+        config
+            .navi
+            .bindings
+            .insert("BTN_WEST".into(), "key.f9".into());
         config.navi.modset[2]
             .bindings
             .insert("BTN_SOUTH".into(), "key.f8".into());
         let codes = keyboard_codes(&config).unwrap();
-        for code in [
-            KeyCode::KEY_F8,
-            KeyCode::KEY_F9,
-            KeyCode::KEY_F10,
-            KeyCode::KEY_PAGEUP,
-            KeyCode::KEY_PAGEDOWN,
-            KeyCode::KEY_ENTER,
-        ] {
+        for code in [KeyCode::KEY_F8, KeyCode::KEY_F9, KeyCode::KEY_UP] {
             assert!(codes.contains(&code.0), "{code:?}");
         }
     }

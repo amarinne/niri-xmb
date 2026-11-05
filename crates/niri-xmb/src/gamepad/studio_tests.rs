@@ -69,8 +69,6 @@ fn rescue_requires_ten_seconds_and_full_release_before_repeat() {
     let mut rescue = RescueHold::default();
     rescue.feed(&key(KeyCode::BTN_THUMBL, 1), now);
     rescue.feed(&key(KeyCode::BTN_THUMBR, 1), now);
-    assert_eq!(rescue.progress(now + Duration::from_secs(2)), None);
-    assert_eq!(rescue.progress(now + Duration::from_secs(3)), Some(3));
     assert!(!rescue.activate(now + Duration::from_secs(9)));
     assert!(rescue.activate(now + Duration::from_secs(10)));
     assert!(!rescue.activate(now + Duration::from_secs(20)));
@@ -217,11 +215,6 @@ fn bypass_uses_default_bindings_and_tuning_then_restores_custom_controls() {
         .navi
         .bindings
         .insert("BTN_SOUTH".into(), "key.f8".into());
-    config
-        .navi
-        .studio
-        .bindings
-        .insert("BTN_SOUTH".into(), "key.f7".into());
     config.navi.pointer.speed = 1.0;
     config.mode.toggle.clear();
     let original = config.clone();
@@ -281,7 +274,7 @@ fn failed_grab_retries_every_250ms_for_five_seconds() {
 }
 
 #[test]
-fn navi_studio_ignores_studio_table_and_keeps_trigger_modsets() {
+fn navi_studio_uses_base_and_trigger_modsets() {
     use super::context::PadContext;
     use crate::config::{GamepadConfig, GamepadMode, NaviAction, NaviNiriAction};
     use evdev::AbsoluteAxisCode;
@@ -332,10 +325,6 @@ fn rescue_is_checked_in_game_and_navi_and_can_be_disabled() {
             mapper.rescue_feed(&key(KeyCode::BTN_THUMBL, 1), now);
             mapper.rescue_feed(&key(KeyCode::BTN_THUMBR, 1), now);
             assert_eq!(
-                mapper.rescue_progress(now + Duration::from_secs(3)),
-                enabled.then_some(3)
-            );
-            assert_eq!(
                 mapper.rescue_activate(now + Duration::from_secs(10)),
                 enabled
             );
@@ -385,18 +374,53 @@ fn bypass_and_focus_transitions_clear_toggle_set_latches() {
     let mut mapper = mapper(&config, context.clone());
     mapper.feed(&key(KeyCode::BTN_TL, 1), Duration::ZERO);
     mapper.feed(&key(KeyCode::BTN_TL, 0), Duration::ZERO);
-    assert!(mapper.tracker.learning_state().active.is_some());
+    assert!(
+        mapper
+            .feed(&key(KeyCode::BTN_DPAD_LEFT, 1), Duration::ZERO)
+            .1
+            .contains(&GamepadEvent::Navi(crate::config::NaviAction::Niri(
+                crate::config::NaviNiriAction::FocusWorkspacePrev
+            )))
+    );
+    mapper.feed(&key(KeyCode::BTN_DPAD_LEFT, 0), Duration::ZERO);
     context.defaults(true);
     mapper.sync(context.clone());
-    assert!(mapper.tracker.learning_state().active.is_none());
+    assert!(
+        mapper
+            .feed(&key(KeyCode::BTN_DPAD_LEFT, 1), Duration::ZERO)
+            .1
+            .contains(&GamepadEvent::Keyboard {
+                code: KeyCode::KEY_LEFT.0,
+                pressed: true
+            })
+    );
+    mapper.feed(&key(KeyCode::BTN_DPAD_LEFT, 0), Duration::ZERO);
     context.defaults(false);
     mapper.sync(context.clone());
-    assert!(mapper.tracker.learning_state().active.is_none());
+    assert!(
+        mapper
+            .feed(&key(KeyCode::BTN_DPAD_LEFT, 1), Duration::ZERO)
+            .1
+            .contains(&GamepadEvent::Keyboard {
+                code: KeyCode::KEY_LEFT.0,
+                pressed: true
+            })
+    );
+    mapper.feed(&key(KeyCode::BTN_DPAD_LEFT, 0), Duration::ZERO);
     mapper.feed(&key(KeyCode::BTN_TL, 1), Duration::ZERO);
     mapper.feed(&key(KeyCode::BTN_TL, 0), Duration::ZERO);
     context.focus(Some((1, "other-app".into())), false);
     mapper.sync(context);
-    assert!(mapper.tracker.learning_state().active.is_none());
+    assert!(
+        mapper
+            .feed(&key(KeyCode::BTN_DPAD_LEFT, 1), Duration::ZERO)
+            .1
+            .contains(&GamepadEvent::Keyboard {
+                code: KeyCode::KEY_LEFT.0,
+                pressed: true
+            })
+    );
+    mapper.feed(&key(KeyCode::BTN_DPAD_LEFT, 0), Duration::ZERO);
 }
 
 #[test]

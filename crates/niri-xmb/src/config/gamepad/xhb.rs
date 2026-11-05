@@ -102,9 +102,6 @@ pub struct GamepadXhbConfig {
     pub tap_ms: u64,
     /// Clear only a latch after an action from the active mod set's own map.
     pub return_after_action: bool,
-    pub overlay: bool,
-    /// Show Base between activations in Desktop mode.
-    pub overlay_always: bool,
 }
 
 impl Default for GamepadXhbConfig {
@@ -114,8 +111,6 @@ impl Default for GamepadXhbConfig {
             activation: XhbActivation::Hold,
             tap_ms: 280,
             return_after_action: false,
-            overlay: true,
-            overlay_always: false,
         }
     }
 }

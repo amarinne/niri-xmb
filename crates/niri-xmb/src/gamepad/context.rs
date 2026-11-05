@@ -187,12 +187,6 @@ impl RescueHold {
         }
     }
 
-    pub fn progress(&self, now: Instant) -> Option<u8> {
-        let elapsed = now.saturating_duration_since(self.since?);
-        (!self.fired && elapsed >= Duration::from_secs(3))
-            .then_some(elapsed.as_secs().min(10) as u8)
-    }
-
     pub fn activate(&mut self, now: Instant) -> bool {
         if !self.fired
             && self.since.is_some_and(|since| {

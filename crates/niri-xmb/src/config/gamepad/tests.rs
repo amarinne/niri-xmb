@@ -735,65 +735,6 @@ fn controller_studio_enabled_compatibility_matrix() {
 }
 
 #[test]
-fn studio_table_absence_empty_and_base_edits_are_independent_without_migration() {
-    let absent: Config = toml::from_str("[gamepad.navi.bindings]\nBTN_SOUTH = 'key.f8'").unwrap();
-    assert_eq!(
-        absent.gamepad.navi.studio.bindings["BTN_SOUTH"],
-        "key.enter"
-    );
-    let mut empty: Config = toml::from_str("[gamepad.navi.studio.bindings]").unwrap();
-    assert!(empty.gamepad.navi.studio.bindings.is_empty());
-    assert_eq!(empty.gamepad.navi.bindings["BTN_SOUTH"], "pointer.left");
-    let before = empty.gamepad.navi.bindings.clone();
-    empty
-        .gamepad
-        .navi
-        .studio
-        .bindings
-        .insert("BTN_SOUTH".into(), "key.f8".into());
-    assert_eq!(empty.gamepad.navi.bindings, before);
-    assert_eq!(empty.gamepad.navi.studio.bindings["BTN_SOUTH"], "key.f8");
-    let roundtrip: Config = toml::from_str(&toml::to_string(&empty).unwrap()).unwrap();
-    assert_eq!(roundtrip.gamepad.navi.studio, empty.gamepad.navi.studio);
-}
-
-#[test]
-fn studio_effective_merges_studio_entries_over_base() {
-    // Absent table: serde fills the built-ins, so the merge is total.
-    let absent: Config = toml::from_str("[gamepad.navi.bindings]\nBTN_SOUTH = 'key.f8'").unwrap();
-    let effective = absent.gamepad.navi.studio_effective_bindings();
-    assert_eq!(effective["BTN_SOUTH"], "key.enter");
-    assert_eq!(effective["BTN_NORTH"], "key.f9");
-    // Explicit studio entries win; the rest inherit Base.
-    let mut sparse: Config = toml::from_str("[gamepad.navi.studio.bindings]").unwrap();
-    sparse
-        .gamepad
-        .navi
-        .studio
-        .bindings
-        .insert("BTN_SOUTH".into(), "key.space".into());
-    let effective = sparse.gamepad.navi.studio_effective_bindings();
-    assert_eq!(effective["BTN_SOUTH"], "key.space");
-    assert_eq!(
-        effective["BTN_EAST"],
-        sparse.gamepad.navi.bindings["BTN_EAST"]
-    );
-    // Codes bound in neither map stay out of the merge.
-    assert!(!effective.contains_key("BTN_TL2"));
-}
-
-#[test]
-fn studio_and_rescue_are_valid_standalone_input_sources() {
-    for (rescue, studio) in [
-        (true, ""),
-        (false, ""),
-        (true, "[gamepad.navi.studio.bindings]"),
-    ] {
-        load_source(&format!("[gamepad]\nrescue_combo = {rescue}\n[gamepad.navi]\nbindings = {{}}\nmodset = []\npointer = {{ enabled = false, scroll_enabled = false }}\n{studio}"), None).unwrap();
-    }
-}
-
-#[test]
 fn hints_and_rescue_defaults_round_trip_without_touching_user_bindings() {
     for hints in ["auto", "xbox", "playstation", "nintendo"] {
         let config: Config = toml::from_str(&format!("[gamepad]\nhints = '{hints}'\nrescue_combo = false\n[gamepad.navi.bindings]\nBTN_SOUTH = 'key.f8'")).unwrap();
@@ -804,4 +745,52 @@ fn hints_and_rescue_defaults_round_trip_without_touching_user_bindings() {
         assert!(!toml::to_string(&config).unwrap().contains("hints_resolved"));
     }
     assert!(GamepadConfig::default().rescue_combo);
+}
+
+#[test]
+fn removed_xhb_settings_are_rejected_as_unknown_fields() {
+    for field in ["overlay", "overlay_always"] {
+        for enabled in [false, true] {
+            let source = format!("[gamepad.navi.xhb]\n{field} = {enabled}\n");
+            let error = format!(
+                "{:#}",
+                Config::from_toml_str(&source, std::path::Path::new(".")).unwrap_err()
+            );
+            assert!(
+                error.contains(&format!("unknown field `{field}`")),
+                "{error}"
+            );
+        }
+        let mut value = serde_json::to_value(Config::default()).unwrap();
+        value["gamepad"]["navi"]["xhb"][field] = true.into();
+        let error = format!(
+            "{:#}",
+            Config::from_json_value(&value, std::path::Path::new(".")).unwrap_err()
+        );
+        assert!(
+            error.contains(&format!("unknown field `{field}`")),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn removed_studio_table_is_rejected_as_an_unknown_field() {
+    for source in [
+        "[gamepad.navi.studio]",
+        "[gamepad.navi.studio.bindings]\nBTN_SOUTH = 'key.enter'",
+    ] {
+        let error = format!(
+            "{:#}",
+            Config::from_toml_str(source, std::path::Path::new(".")).unwrap_err()
+        );
+        assert!(error.contains("unknown field `studio`"), "{error}");
+    }
+}
+
+#[test]
+fn desktop_sources_can_be_empty_with_or_without_rescue() {
+    for rescue in [true, false] {
+        load_source(&format!("[gamepad]\nrescue_combo = {rescue}\n[gamepad.navi]\nbindings = {{}}\nmodset = []\npointer = {{ enabled = false, scroll_enabled = false }}"), None).unwrap();
+    }
 }

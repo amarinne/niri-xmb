@@ -95,15 +95,6 @@ impl StudioApp {
             })
     }
 
-    /// D9 fallback twin of pad confirm on a text or colour field: open the
-    /// matching editor, or close whichever is open.
-    pub(crate) fn toggle_editor(&mut self) {
-        if self.osk.take().is_some() || self.colour_edit.take().is_some() {
-            return;
-        }
-        self.open_editor_at_focus();
-    }
-
     /// Open the colour editor on a focused colour stop or the keyboard on a
     /// focused free-text stop. Returns whether one opened.
     pub(crate) fn open_editor_at_focus(&mut self) -> bool {

@@ -294,13 +294,10 @@ fn pad_glyph(template: crate::controller::Template, code: &str) -> String {
     crate::bindings::button_full_name(template, code).to_string()
 }
 
-/// Pad input for one frame: a verb, or the two D9 fallback roles that are
-/// not verbs yet (slice S3 removes them).
+/// Pad input for one frame, from the daemon or the D9 fallback.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PadInput {
     Verb(Verb),
-    Menu,
-    Keyboard,
 }
 
 impl From<TakeoverRole> for PadInput {
@@ -314,8 +311,6 @@ impl From<TakeoverRole> for PadInput {
             TakeoverRole::Prev => Verb::Previous,
             TakeoverRole::Confirm => Verb::Confirm,
             TakeoverRole::Back => Verb::Close,
-            TakeoverRole::Menu => return Self::Menu,
-            TakeoverRole::Keyboard => return Self::Keyboard,
         })
     }
 }
@@ -408,6 +403,8 @@ impl StudioApp {
         let frame = self.nav_frame;
         if self.show_menu {
             self.show_menu = false;
+        } else if self.cancel_layer_delete() {
+            // An open layer-delete confirmation closes on Cancel.
         } else if self.osk.is_some() {
             self.osk = None;
         } else if self.colour_edit.is_some() {

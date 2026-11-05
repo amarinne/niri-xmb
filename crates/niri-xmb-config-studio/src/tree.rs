@@ -139,7 +139,15 @@ impl StudioApp {
             Verb::Left => Dir::Left,
             Verb::Right => Dir::Right,
             Verb::Next | Verb::Previous => {
-                self.step_page(if verb == Verb::Next { 1 } else { -1 });
+                let delta = if verb == Verb::Next { 1 } else { -1 };
+                // In the Buttons Layers group next/previous cycle the layers.
+                if self.focus.path().contains(&ItemGroup::Situations.id())
+                    && let Some(index) = self.cycle_layer(delta)
+                {
+                    self.focus.sync_later(ItemGroup::Situations.item_id(index));
+                } else {
+                    self.step_page(delta);
+                }
                 return;
             }
             Verb::Confirm => {
@@ -223,7 +231,6 @@ impl StudioApp {
                 }
             }
             ItemGroup::Dock => self.activate_dock_item(index),
-            ItemGroup::Grid => self.activate_grid_slot(index),
         }
     }
 

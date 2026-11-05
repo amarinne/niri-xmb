@@ -1,7 +1,6 @@
 //! Defaults diff, per-change revert, and Reset-all for the Buttons page.
 //! Moved out of `bindings.rs` so the page layout stays under the file limit.
 
-use super::studio::studio_changes;
 use super::*;
 
 /// One difference between the current model and the daemon defaults.
@@ -21,7 +20,6 @@ pub(super) enum ChangeKind {
     Popup(String),
     PopupConfirmButton,
     Modsets,
-    Studio,
     ComboOpen,
     ComboToggle,
 }
@@ -29,7 +27,6 @@ pub(super) enum ChangeKind {
 pub(super) fn default_changes(template: Template, model: &Value) -> Vec<DefaultChange> {
     let defaults = &template_model()["gamepad"];
     let mut changes = Vec::new();
-    changes.extend(studio_changes(model, template));
     changes.extend(super::popup::popup_changes(model));
     for (kind, path) in [("Desktop", "navi.bindings")] {
         let current = get_path(model, &format!("gamepad.{path}"))
@@ -97,12 +94,6 @@ pub(super) fn revert_change(model: &mut Value, change: &DefaultChange) {
             "gamepad.navi.modset",
             template_model()["gamepad"]["navi"]["modset"].clone(),
         ),
-        ChangeKind::Studio => apply_picker_choice(
-            model,
-            &Situation::Studio,
-            &change.code,
-            PickerChoice::Default,
-        ),
         ChangeKind::Desktop => {
             let action = default_action(&Situation::Desktop, &change.code);
             set_or_remove(
@@ -133,15 +124,10 @@ pub(super) fn revert_change(model: &mut Value, change: &DefaultChange) {
     }
 }
 
-/// Replace the gamepad binding maps, modsets, and both
-/// press-together combos with the daemon defaults, and drop the studio
-/// table (an absent table is the built-in studio keys). Modset
-/// enable, timing, and overlay settings stay as they are. The caller
-/// records one history step for the whole replacement.
+/// Replace the gamepad binding maps, modsets, and both press-together combos
+/// with the daemon defaults. Modset enable and timing settings stay as they
+/// are. The caller records one history step for the whole replacement.
 pub(super) fn reset_bindings_model(model: &mut Value) {
-    if let Some(navi) = model["gamepad"]["navi"].as_object_mut() {
-        navi.remove("studio");
-    }
     let defaults = niri_xmb::config::GamepadConfig::default();
     let popup = serde_json::to_value(defaults.popup).unwrap_or(Value::Null);
     let bindings = serde_json::to_value(defaults.navi.bindings).unwrap_or(Value::Null);

@@ -38,7 +38,7 @@ pub(super) fn page_modifiers(model: &Value, situation: &Situation) -> Vec<&'stat
                     })
             })
             .collect(),
-        Situation::Desktop | Situation::Studio => Vec::new(),
+        Situation::Desktop => Vec::new(),
     }
 }
 
