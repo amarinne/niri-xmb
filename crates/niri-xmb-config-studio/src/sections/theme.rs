@@ -7,7 +7,7 @@ use crate::widgets::{
 };
 use crate::{StudioApp, TEXT_MUTED, tt};
 use eframe::egui;
-use egui::{ComboBox, RichText, Ui};
+use egui::{Align, ComboBox, Layout, RichText, Ui, Vec2};
 use niri_xmb::config::{
     Config, STYLE_FONT_SIZE_MAX, STYLE_ICON_SIZE_MAX, STYLE_LENGTH_MAX, slider_typical,
 };
@@ -286,6 +286,9 @@ const URGENT_BADGE_NUMBERS: &[(&str, &str, NumericSpec<f64>)] = &[(
         Unit::Px,
     ),
 )];
+/// Two numeric rows (22 px) and their spacing (6 px), the tallest knobs a
+/// mode shows at a narrow window.
+const URGENT_KNOB_SLOT: f32 = 50.0;
 
 impl StudioApp {
     pub(super) fn style_fields(&mut self, ui: &mut Ui) {
@@ -345,12 +348,29 @@ impl StudioApp {
                 "Urgent indicator",
                 &["none", "ring", "glow", "badge"],
             );
-            match get_path(&self.model, "style.urgent_indicator").and_then(Value::as_str) {
-                Some("ring") => self.style_numbers(ui, URGENT_RING_NUMBERS),
-                Some("glow") => self.style_numbers(ui, URGENT_GLOW_NUMBERS),
-                Some("badge") => self.style_numbers(ui, URGENT_BADGE_NUMBERS),
-                _ => {}
-            }
+            let numbers = match get_path(&self.model, "style.urgent_indicator")
+                .and_then(Value::as_str)
+            {
+                Some("ring") => Some(URGENT_RING_NUMBERS),
+                Some("glow") => Some(URGENT_GLOW_NUMBERS),
+                Some("badge") => Some(URGENT_BADGE_NUMBERS),
+                _ => None,
+            };
+            // The knobs of the other modes stay out of the layout, so reserve
+            // the tallest set for every mode: choosing one never changes the
+            // card height, and egui never clamps the page offset under the
+            // pointer (UX-R-002).
+            let width = ui.available_width();
+            ui.allocate_ui_with_layout(
+                Vec2::new(width, URGENT_KNOB_SLOT),
+                Layout::top_down(Align::Min),
+                |ui| {
+                    ui.set_min_height(URGENT_KNOB_SLOT);
+                    if let Some(numbers) = numbers {
+                        self.style_numbers(ui, numbers);
+                    }
+                },
+            );
         });
     }
 

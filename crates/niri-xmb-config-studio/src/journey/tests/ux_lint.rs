@@ -39,64 +39,13 @@ struct Known {
 
 /// Breaks found on main 570b45e (2026-11-05). Remove an entry when its fix
 /// lands; the lint fails on an entry that no longer matches.
-const KNOWN_VIOLATIONS: &[Known] = &[
-    Known {
-        check: "overflow",
-        width: None,
-        page: "FlyDigi",
-        node: "*",
-        issue: "UXF-OVF-1: FlyDigi cards reach 10-44 px past the page (frame margin outside the set width)",
-    },
-    Known {
-        check: "overflow",
-        width: None,
-        page: "Popup/PanelPlacements",
-        node: "*",
-        issue: "UXF-OVF-2: Placements card wider than the page; second Delete clipped (INT state L1135)",
-    },
-    Known {
-        check: "overflow",
-        width: None,
-        page: "Keyboard",
-        node: "*",
-        issue: "UXF-OVF-3: Results rows and long hotkeys reach past the page",
-    },
-    Known {
-        check: "overflow",
-        width: None,
-        page: "Controller/Analog",
-        node: "*",
-        issue: "UXF-OVF-1: card frame 8-12 px past the page",
-    },
-    Known {
-        check: "overflow",
-        width: None,
-        page: "Controller/Device",
-        node: "*",
-        issue: "UXF-OVF-1: card frame 8-10 px past the page",
-    },
-    Known {
-        check: "overflow",
-        width: None,
-        page: "Controller/Diagnostics",
-        node: "*",
-        issue: "UXF-OVF-1: card frame 6-8 px past the page",
-    },
-    Known {
-        check: "overflow",
-        width: Some(1100.0),
-        page: "Controller/Bindings",
-        node: "*",
-        issue: "UXF-1/UXF-5: drawing and right callouts reach past the page at 1100 px",
-    },
-    Known {
-        check: "click-scroll",
-        width: Some(1440.0),
-        page: "Popup/Theme",
-        node: "Urgent indicator",
-        issue: "UX-R-002 review: a new urgent mode hides knobs, the page gets shorter, and egui clamps the offset (no scroll call)",
-    },
-];
+const KNOWN_VIOLATIONS: &[Known] = &[Known {
+    check: "overflow",
+    width: Some(1100.0),
+    page: "Controller/Bindings",
+    node: "*",
+    issue: "UXF-1/UXF-5: drawing and right callouts reach past the page at 1100 px",
+}];
 
 /// Every page: FlyDigi (fixture), the four Controller tabs, the five Popup
 /// tabs, and Keyboard.
@@ -520,6 +469,50 @@ fn pointer_clicks_never_scroll(size: [f32; 2]) {
     }
     assert!(clicked > 200, "the lint clicked {clicked} stops");
     report.finish();
+}
+
+/// UX-R-002: each Urgent indicator mode keeps the card height, so a click on
+/// a mode choice leaves the page scroll offset where it was. The generic
+/// click pass above covers every stop; this names the short-page case.
+#[test]
+fn urgent_indicator_click_keeps_scroll_offset() {
+    let mut harness = lint_harness("lint_ux_urgent", SIZES[0]);
+    let tab = PopupTab::ALL
+        .iter()
+        .position(|tab| *tab == PopupTab::Theme)
+        .expect("Theme tab");
+    open_page(&mut harness, Section::Popup, Some(tab));
+    let field = analog::field(&harness, "Urgent indicator");
+    let index = harness
+        .state()
+        .content_focus
+        .iter()
+        .position(|(id, _)| *id == field)
+        .expect("the urgent indicator row has a stop");
+    let page_rect = viewport(&harness);
+    let top = harness.state().content_focus[index].1.top();
+    let offset = scroll_offset(&harness).y + top - page_rect.top() - 40.0;
+    set_scroll_offset(&mut harness, offset);
+    let before = scroll_offset(&harness);
+    assert!(before.y > 0.0, "the page scrolled to the urgent row");
+    for choice in 0..4 {
+        let rect = harness
+            .state()
+            .content_focus
+            .get(index + choice)
+            .expect("the four mode choices follow the row")
+            .1;
+        assert!(
+            page_rect.shrink(4.0).contains(rect.center()),
+            "choice {choice} is visible before its click"
+        );
+        pointer_click(&mut harness, rect.center());
+        let after = scroll_offset(&harness);
+        assert!(
+            (after - before).length() <= 0.5,
+            "choice {choice} moved the page from {before:?} to {after:?}"
+        );
+    }
 }
 
 /// UX-R-001: "any warning texts should be a hover card. it should never

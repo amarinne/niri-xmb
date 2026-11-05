@@ -324,12 +324,12 @@ pub(super) fn collapsible_frame<R: Default>(
     title: &str,
     add: impl FnOnce(&mut Ui) -> R,
 ) -> R {
-    let width = ui.available_width();
-    let margin = frame.inner_margin.sum().x;
     // The card is a navigation Group: fields drawn inside it belong to it.
     let group = crate::focus::open_group(ui, id, title, is_collapsed(ui, id));
     let response = frame.show(ui, |ui| {
-        ui.set_width((width - margin).max(0.0));
+        // The frame's own margin and stroke are already taken out of this
+        // width; using it as-is keeps the drawn card inside the page.
+        ui.set_width(ui.available_width());
         if collapsible_header(ui, id, title) {
             ui.add_space(4.0);
             ui.separator();

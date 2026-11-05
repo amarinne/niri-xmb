@@ -1,7 +1,9 @@
 //! Bars page body and the small bar preview.
 
 use super::list;
-use crate::widgets::{NumericSpec, SectionId, Unit, responsive_group_columns, section_card_keyed};
+use crate::widgets::{
+    NumericSpec, SectionId, Unit, responsive_group_columns_min, section_card_keyed,
+};
 use crate::{StudioApp, TEXT_MUTED, i18n, style_color, tt, validation};
 use eframe::egui;
 use egui::{Align, Layout, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
@@ -65,7 +67,9 @@ impl StudioApp {
                             u64::from(MAX_BAR_THICKNESS_PX),
                         )
                     };
-                    responsive_group_columns(self, ui, 2, 2, |app, ui, group| {
+                    // Identity carries the Output row; give it a full
+                    // column when the panel is too narrow for two.
+                    responsive_group_columns_min(self, ui, 2, 2, 340.0, |app, ui, group| {
                         if group == 0 {
                             app.bar_identity(ui, &base, max_width, max_height);
                         } else {
