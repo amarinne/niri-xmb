@@ -83,7 +83,13 @@ else
         fail 'step 2 (cargo clippy --workspace --all-targets --all-features -- -D warnings).'
 
     step '3/7 cargo test'
-    cargo test --locked --workspace || fail 'step 3 (cargo test --locked --workspace).'
+    # A private runtime dir keeps the studio journeys away from a live daemon
+    # socket, whose "daemon running" banner changes layouts and stop counts.
+    test_runtime=$(mktemp -d)
+    chmod 700 "$test_runtime"
+    XDG_RUNTIME_DIR="$test_runtime" cargo test --locked --workspace ||
+        { rm -rf "$test_runtime"; fail 'step 3 (cargo test --locked --workspace).'; }
+    rm -rf "$test_runtime"
 fi
 
 step '4/7 Luau tests'
