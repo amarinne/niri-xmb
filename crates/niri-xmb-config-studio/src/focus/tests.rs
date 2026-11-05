@@ -29,9 +29,21 @@ fn frame(engine: &mut FocusEngine, page: usize) {
     engine.register_chrome(Chrome::Toolbar, rect(200.0, 0.0, 800.0, 16.0));
     engine.register_chrome(Chrome::Actions, rect(0.0, 700.0, 180.0, 80.0));
     let prefix = if page == 0 { "p0" } else { "p1" };
-    let a = group(&format!("{prefix}-a"), rect(200.0, 60.0, 300.0, 200.0), false);
-    let b = group(&format!("{prefix}-b"), rect(520.0, 60.0, 300.0, 200.0), false);
-    let c = group(&format!("{prefix}-c"), rect(200.0, 280.0, 300.0, 30.0), true);
+    let a = group(
+        &format!("{prefix}-a"),
+        rect(200.0, 60.0, 300.0, 200.0),
+        false,
+    );
+    let b = group(
+        &format!("{prefix}-b"),
+        rect(520.0, 60.0, 300.0, 200.0),
+        false,
+    );
+    let c = group(
+        &format!("{prefix}-c"),
+        rect(200.0, 280.0, 300.0, 30.0),
+        true,
+    );
     for mark in [&a, &b, &c] {
         engine.register_group(mark);
     }

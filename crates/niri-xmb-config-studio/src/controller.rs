@@ -466,7 +466,11 @@ mod headless_layout_tests {
     }
 
     fn current_kind(harness: &Harness<'static, StudioApp>) -> Option<crate::focus::NodeKind> {
-        harness.state().focus.current().map(|node| node.kind.clone())
+        harness
+            .state()
+            .focus
+            .current()
+            .map(|node| node.kind.clone())
     }
 
     #[test]
@@ -520,7 +524,10 @@ mod headless_layout_tests {
         };
         harness.step();
         key(&mut harness, egui::Key::Escape);
-        assert!(harness.state().show_menu, "close with no ring opens the menu");
+        assert!(
+            harness.state().show_menu,
+            "close with no ring opens the menu"
+        );
         // Clean model: Save & Restart, Undo and Redo are disabled, so the
         // menu opens on Restart daemon.
         assert_eq!(harness.state().menu_index, 3);
@@ -545,7 +552,10 @@ mod headless_layout_tests {
         assert!(harness.state().show_menu);
         key(&mut harness, egui::Key::Escape);
         assert!(!harness.state().show_menu);
-        assert!(harness.state().focus.is_active(), "close shuts the menu first");
+        assert!(
+            harness.state().focus.is_active(),
+            "close shuts the menu first"
+        );
     }
 
     #[test]
@@ -612,7 +622,9 @@ mod headless_layout_tests {
         }
         harness.step();
         harness.step();
-        let dock_item = ItemGroup::Dock.item_id(0);
+        // Items 0 and 1 (Nothing, Default) are native buttons; 2 is the
+        // first action.
+        let dock_item = ItemGroup::Dock.item_id(2);
         assert!(harness.state_mut().focus.focus_node(dock_item));
         harness.step();
         let (mode, hints) = harness.state().hint_state();
@@ -648,7 +660,10 @@ mod headless_layout_tests {
         press_verb(&mut harness, Verb::Down);
         assert_eq!(current_kind(&harness), Some(NodeKind::Section(1)));
         press_verb(&mut harness, Verb::Close);
-        assert!(harness.state().show_menu, "close at the rail opens the menu");
+        assert!(
+            harness.state().show_menu,
+            "close at the rail opens the menu"
+        );
         press_verb(&mut harness, Verb::Down);
         assert_eq!(harness.state().menu_index, 4, "verbs steer the open menu");
         press_verb(&mut harness, Verb::Close);

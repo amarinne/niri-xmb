@@ -15,8 +15,8 @@ mod registry;
 mod tests;
 
 pub(crate) use registry::{
-    FrameMarks, GroupMark, begin_marks, clear_steps, close_group, mark_kind, mark_row,
-    open_group, request_step, take_marks, take_step,
+    FrameMarks, GroupMark, begin_marks, clear_steps, close_group, mark_kind, mark_row, open_group,
+    request_step, take_marks, take_step,
 };
 
 use eframe::egui::{self, Id, Rect};
@@ -256,6 +256,11 @@ impl FocusEngine {
     /// The node page groups hang from, for this frame.
     pub(crate) fn set_content_root(&mut self, id: NodeId) {
         self.content_root = Some(id);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn content_root(&self) -> Option<NodeId> {
+        self.content_root
     }
 
     pub(crate) fn register_section(&mut self, index: usize, rect: Rect, label: &str) {
@@ -610,13 +615,15 @@ impl FocusEngine {
 
     /// Focus the node a pointer click hit, once this frame's tree is known.
     pub(crate) fn sync(&mut self, id: NodeId) {
-        self.pending.retain(|(step, _)| !matches!(step, Pending::Sync(_)));
+        self.pending
+            .retain(|(step, _)| !matches!(step, Pending::Sync(_)));
         self.pending.push((Pending::Sync(id), 1));
     }
 
     /// Focus `id` once a later frame builds it.
     pub(crate) fn sync_later(&mut self, id: NodeId) {
-        self.pending.retain(|(step, _)| !matches!(step, Pending::Sync(_)));
+        self.pending
+            .retain(|(step, _)| !matches!(step, Pending::Sync(_)));
         self.pending.push((Pending::Sync(id), PENDING_FRAMES));
     }
 
@@ -651,7 +658,11 @@ impl FocusEngine {
             a.kind
                 .is_chrome()
                 .cmp(&b.kind.is_chrome())
-                .then((a.rect.min.y / 4.0).floor().total_cmp(&(b.rect.min.y / 4.0).floor()))
+                .then(
+                    (a.rect.min.y / 4.0)
+                        .floor()
+                        .total_cmp(&(b.rect.min.y / 4.0).floor()),
+                )
                 .then(a.rect.min.x.total_cmp(&b.rect.min.x))
         });
         children
@@ -781,7 +792,10 @@ impl FocusEngine {
                     Chrome::Actions
                 };
                 let bar = bar.id();
-                if self.node(bar).is_some_and(|node| node.parent == current.parent) {
+                if self
+                    .node(bar)
+                    .is_some_and(|node| node.parent == current.parent)
+                {
                     let mut path = self.path.clone();
                     path.pop();
                     path.push(bar);

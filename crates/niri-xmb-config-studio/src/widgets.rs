@@ -820,8 +820,11 @@ fn numeric_editor_with_suffix<T: NumericValue>(
         if step != 0 {
             let current = T::parse(text).map_or(*daemon.start(), |value| value.to_f64());
             let next = current + f64::from(step) * spec.step;
-            *text = snap_to_step(T::from_f64(next.clamp(*daemon.start(), *daemon.end())), spec)
-                .editor_text();
+            *text = snap_to_step(
+                T::from_f64(next.clamp(*daemon.start(), *daemon.end())),
+                spec,
+            )
+            .editor_text();
         }
         paint_invalid_border(
             ui,

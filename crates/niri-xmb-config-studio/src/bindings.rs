@@ -1278,14 +1278,19 @@ impl StudioApp {
             &marks,
         );
         let plus_rect = rects.get(situations.len()).copied();
-        self.buttons.tab_rects = situations.iter().cloned().zip(rects.iter().copied()).collect();
+        self.buttons.tab_rects = situations
+            .iter()
+            .cloned()
+            .zip(rects.iter().copied())
+            .collect();
         // Enter on the trailing tab creates a valid modset.
         let items: Vec<(Rect, String)> = labels
             .iter()
             .zip(&rects)
             .map(|(label, rect)| (*rect, label.to_string()))
             .collect();
-        self.focus.register_items(ItemGroup::Situations, None, &items);
+        self.focus
+            .register_items(ItemGroup::Situations, None, &items);
         for (item, situation) in situations.iter().enumerate() {
             if self.focus.item_focused(ItemGroup::Situations, item)
                 && let Some((_, rect)) = self
