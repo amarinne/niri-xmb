@@ -9,7 +9,6 @@ pub mod config;
 pub mod draw;
 pub mod flydigi;
 pub mod glass;
-pub mod glass_memory;
 pub mod icons;
 pub mod model;
 pub mod preview;

@@ -32,27 +32,12 @@ pub enum GlassMode {
     Dark,
 }
 
-/// Who renders the optical material behind the popup.
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum GlassBackend {
-    /// Ask the compositor for `ext-background-effect-v1` blur and draw only
-    /// tint, rim, shadow, and ink. Falls back to the opaque material when the
-    /// compositor does not advertise blur.
-    #[default]
-    Compositor,
-    /// Capture the backdrop with the Niri extension and blur it on the CPU.
-    Client,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct StyleConfig {
     /// Apply the optical material to the popup only.
     pub glass_enabled: bool,
     pub glass_mode: GlassMode,
-    /// Who blurs the desktop behind the popup.
-    pub glass_backend: GlassBackend,
     /// Scale the light and dark material tints independently.
     pub glass_light_tint: f32,
     pub glass_dark_tint: f32,
@@ -153,7 +138,6 @@ impl Default for StyleConfig {
         Self {
             glass_enabled: false,
             glass_mode: GlassMode::Auto,
-            glass_backend: GlassBackend::Compositor,
             glass_light_tint: 1.0,
             glass_dark_tint: 1.0,
             glass_reduce_transparency: false,
@@ -207,16 +191,6 @@ impl Default for StyleConfig {
 }
 
 impl StyleConfig {
-    /// The compositor-blur path is active: translucent tint, no capture.
-    ///
-    /// `glass_reduce_transparency` keeps its meaning as the opaque
-    /// accessibility material, so it also disables this path.
-    pub fn compositor_glass(&self) -> bool {
-        self.glass_enabled
-            && self.glass_backend == GlassBackend::Compositor
-            && !self.glass_reduce_transparency
-    }
-
     pub(super) fn validate(&self) -> Result<()> {
         if let Some(error) = self.validate_all().into_iter().next() {
             anyhow::bail!("{error}");
