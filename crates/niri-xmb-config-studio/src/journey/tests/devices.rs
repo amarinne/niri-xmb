@@ -31,7 +31,7 @@ fn device_list_rows_toggle_multiple_inputs_by_verbs() {
         journey_value(&harness, "gamepad.devices"),
         serde_json::json!(["/dev/input/event8"])
     );
-    for label in ["Input", "Devices", "Rescue and defaults"] {
+    for label in ["Input", "Devices", "Rescue and Defaults"] {
         let id = node_labelled(&harness, label, |node| {
             matches!(node.kind, NodeKind::Group { .. })
         });
@@ -46,7 +46,7 @@ fn diagnostics_live_state_scrolls_with_direction_verbs() {
         serde_json::json!({"gamepad":{"connected":[{"path":"/dev/input/event7", "name":"Pad"}]}});
     harness.step();
     open(&mut harness, Section::Controller, Some(2));
-    let scroll = field(&harness, "Scroll live state");
+    let scroll = field(&harness, "Scroll Readout");
     goto(&mut harness, scroll);
     let id = harness.state().content_scroll_id.unwrap();
     let before = egui::scroll_area::State::load(&harness.ctx, id)

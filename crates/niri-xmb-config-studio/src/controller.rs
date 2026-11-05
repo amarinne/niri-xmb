@@ -46,7 +46,7 @@ impl ControllerTab {
             Self::Bindings => "Buttons",
             Self::Analog => "Analog",
             Self::Diagnostics => "Diagnostics",
-            Self::Device => "Device Settings",
+            Self::Device => "Device",
         }
     }
 
@@ -161,12 +161,6 @@ impl StudioApp {
         let mut tabs = [Rect::NOTHING; 4];
         ui.horizontal(|ui| {
             ui.label(RichText::new(self.section.title()).size(20.0).strong());
-            ui.add_space(2.0);
-            ui.label(
-                RichText::new(self.section.hint())
-                    .size(11.0)
-                    .color(TEXT_DIM),
-            );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 for index in (0..ControllerTab::ALL.len()).rev() {
@@ -228,15 +222,6 @@ impl StudioApp {
                 .size(10.0)
                 .color(dot),
             );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let current = hotspots::requested_hints(&self.model);
-                for (value, label) in hotspots::HINT_OPTIONS.into_iter().rev() {
-                    if ui.selectable_label(current == value, label).clicked() {
-                        self.set_hints(value);
-                    }
-                }
-                ui.label(RichText::new("Layout").size(10.0).color(TEXT_MUTED));
-            });
         });
         ui.add_space(2.0);
         ui.horizontal(|ui| {
@@ -263,7 +248,7 @@ impl StudioApp {
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let hint = ui.label(
-                    RichText::new("click button to inspect & map")
+                    RichText::new("Click a button to inspect and map")
                         .size(9.0)
                         .color(TEXT_DIM),
                 );
@@ -385,10 +370,10 @@ mod tests {
         assert_eq!(ControllerTab::default(), ControllerTab::Bindings);
         assert_eq!(ControllerTab::Bindings.label(), "Buttons");
         assert_eq!(ControllerTab::Diagnostics.label(), "Diagnostics");
-        assert_eq!(ControllerTab::Device.label(), "Device Settings");
+        assert_eq!(ControllerTab::Device.label(), "Device");
         assert_eq!(
             ControllerTab::ALL.map(ControllerTab::label),
-            ["Buttons", "Analog", "Diagnostics", "Device Settings"]
+            ["Buttons", "Analog", "Diagnostics", "Device"]
         );
         // Only the analog tab swaps the inspector for the live readout and
         // follows clicked sticks and triggers.

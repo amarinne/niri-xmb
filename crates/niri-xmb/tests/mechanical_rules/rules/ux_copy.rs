@@ -45,8 +45,6 @@ pub const KNOWN: &[(&str, usize, &str)] = &[
     ("flydigi/mapping.rs", 0, "COPY-2b"),
     ("flydigi/profile.rs", 0, "COPY-2b"),
     ("flydigi/status.rs", 0, "COPY-2b"),
-    ("live.rs", 1, "COPY-2b"),
-    ("ui.rs", 3, "COPY-2b"),
     ("widgets/callouts.rs", 4, "COPY-2b (OWNER-1)"),
 ];
 

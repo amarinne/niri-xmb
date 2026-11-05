@@ -26,9 +26,9 @@ fn keycap(ui: &mut Ui, label: &str) {
 /// daemon is restarted, a missing one is started by the same command.
 fn restart_daemon_label(running: bool) -> &'static str {
     if running {
-        "Restart daemon"
+        "Restart Daemon"
     } else {
-        "Start daemon"
+        "Start Daemon"
     }
 }
 
@@ -128,7 +128,7 @@ impl StudioApp {
                     ui.add_space(6.0);
                     self.history_and_changes(ui);
                     ui.add_space(8.0);
-                    ui.label(RichText::new("Save mode").size(10.0).color(TEXT_DIM));
+                    ui.label(RichText::new("Save Mode").size(10.0).color(TEXT_DIM));
                     let half = (ui.available_width() - ui.spacing().item_spacing.x) / 2.0;
                     self.apply_mode_switch(ui, half);
                     ui.add_space(4.0);
@@ -195,16 +195,9 @@ impl StudioApp {
         let before = self.hot_save;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
-            for (hot, label, hover) in [
-                (false, "Manual", "Edits wait until you press Save (Ctrl+S)."),
-                (
-                    true,
-                    "Hot save",
-                    "Save and restart automatically after each valid edit.",
-                ),
-            ] {
+            for (hot, label) in [(false, "Manual"), (true, "Hot Save")] {
                 let button = egui::Button::selectable(self.hot_save == hot, label);
-                let mode = ui.add_sized([width, 22.0], button).on_hover_text(hover);
+                let mode = ui.add_sized([width, 22.0], button);
                 self.chrome_stops.push((mode.id, mode.rect));
                 if mode.clicked() {
                     self.hot_save = hot;
@@ -253,7 +246,7 @@ impl StudioApp {
             ui.add_sized(
                 [width, 28.0],
                 egui::Label::new(
-                    RichText::new("Saves after every valid edit")
+                    RichText::new("Saves and restarts after each valid edit")
                         .size(10.5)
                         .color(TEXT_DIM),
                 )
@@ -305,7 +298,7 @@ impl StudioApp {
             ("Undo".to_string(), !self.history_undo.is_empty()),
             ("Redo".to_string(), !self.history_redo.is_empty()),
             (restart, !busy),
-            ("Changes…".to_string(), true),
+            ("Changes".to_string(), true),
         ]
     }
 
@@ -530,7 +523,7 @@ impl StudioApp {
                 "Field",
                 match kind {
                     FieldKind::Action => "run",
-                    FieldKind::Toggle => "flip",
+                    FieldKind::Toggle => "toggle",
                     FieldKind::Choice => "list",
                     FieldKind::Number => "edit",
                     FieldKind::Text => "type",
@@ -544,7 +537,7 @@ impl StudioApp {
         hints.push(hint(confirm, act));
         hints.push(hint(close, back));
         if self.focus.path().contains(&ItemGroup::Situations.id()) {
-            hints.push(hint(pages, "layer"));
+            hints.push(hint(pages, "modset"));
         } else if has_pages {
             hints.push(hint(pages, "page"));
         }
@@ -602,7 +595,7 @@ impl StudioApp {
         let offset = if wide { [192.0, -8.0] } else { [8.0, -48.0] };
         let max_list = (ctx.screen_rect().height() * 0.5).max(120.0);
         let mut open = true;
-        egui::Window::new("Pending changes")
+        egui::Window::new("Pending Changes")
             .anchor(Align2::LEFT_BOTTOM, offset)
             .collapsible(false)
             .resizable(false)
@@ -611,12 +604,14 @@ impl StudioApp {
             .max_width(400.0)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Pending changes").size(12.0).strong());
-                    ui.label(
-                        RichText::new(rows.len().to_string())
-                            .size(11.0)
-                            .color(TEXT_MUTED),
-                    );
+                    ui.label(RichText::new("Pending Changes").size(12.0).strong());
+                    if !rows.is_empty() {
+                        ui.label(
+                            RichText::new(rows.len().to_string())
+                                .size(11.0)
+                                .color(TEXT_MUTED),
+                        );
+                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let close = ui.small_button("Close");
                         self.chrome_stops.push((close.id, close.rect));
@@ -668,9 +663,7 @@ impl StudioApp {
     fn open_actions(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            let open_preview = ui
-                .small_button("Open preview")
-                .on_hover_text("Open the TOML as it will be saved in your default text editor.");
+            let open_preview = ui.small_button("Open Pending TOML");
             self.chrome_stops.push((open_preview.id, open_preview.rect));
             if open_preview.clicked() {
                 if self.candidate.is_empty() {
@@ -684,18 +677,14 @@ impl StudioApp {
                     self.error = error;
                 }
             }
-            let open_config = ui
-                .small_button("Open config")
-                .on_hover_text("Open the saved config file in your default text editor.");
+            let open_config = ui.small_button("Open Config");
             self.chrome_stops.push((open_config.id, open_config.rect));
             if open_config.clicked()
                 && let Err(error) = changes::open_external(&expand_home(&self.config_path))
             {
                 self.error = error;
             }
-            let show_folder = ui
-                .small_button("Show folder")
-                .on_hover_text("Open the config folder in your file manager.");
+            let show_folder = ui.small_button("Show Folder");
             self.chrome_stops.push((show_folder.id, show_folder.rect));
             if show_folder.clicked()
                 && let Some(folder) = expand_home(&self.config_path).parent()
@@ -722,7 +711,7 @@ impl StudioApp {
                     ui.painter().rect_filled(rect, 2.0, ACCENT);
                     ui.label(RichText::new("niri-xmb").size(16.0).strong());
                 });
-                ui.label(RichText::new("Config studio").size(10.5).color(TEXT_DIM));
+                ui.label(RichText::new("Config Studio").size(10.5).color(TEXT_DIM));
                 ui.add_space(14.0);
                 for (index, (section, label)) in Section::ALL.into_iter().enumerate() {
                     let response = nav_item(ui, self.section == section, label);
@@ -821,29 +810,24 @@ impl StudioApp {
             return;
         }
         let title = if state == StudioInputState::DaemonDown && self.takeover.is_active() {
-            "Fallback controller input"
+            "Fallback Controller Input"
         } else {
-            "No controller input"
+            "No Controller Input"
         };
         let body = match state {
             StudioInputState::Ok => return,
             StudioInputState::DaemonDown => {
                 if let Some(name) = self.takeover.active_name() {
                     let display = self.takeover.active_display().unwrap_or("unknown device");
-                    format!(
-                        "Daemon not running. Driving the studio from {name} ({display}). \
-                         D-pad moves, A confirms, B goes back, Start opens the menu."
-                    )
+                    format!("Daemon not running. Pad input comes from {name} ({display}).")
                 } else if let Some(error) = self.takeover.last_error() {
                     format!("Daemon not running. Fallback input failed: {error}")
                 } else {
-                    "Daemon not running. Controller input is unavailable until it starts."
-                        .to_string()
+                    "Daemon not running. Start it to use controller input.".to_string()
                 }
             }
             StudioInputState::GamepadOff => {
-                "Gamepad input is off in the daemon. Turn on Enabled on the Device tab, then save."
-                    .to_string()
+                "Gamepad input is off. Turn on Enabled on the Device tab, then save.".to_string()
             }
             StudioInputState::NoReader => {
                 "A controller is connected, but the daemon opened no reader for it.".to_string()
@@ -1023,15 +1007,7 @@ impl StudioApp {
     }
 
     pub(crate) fn section_header(&self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(self.section.title()).size(20.0).strong());
-            ui.add_space(2.0);
-            ui.label(
-                RichText::new(self.section.hint())
-                    .size(11.0)
-                    .color(TEXT_DIM),
-            );
-        });
+        ui.label(RichText::new(self.section.title()).size(20.0).strong());
         ui.add_space(10.0);
     }
 }
@@ -1069,8 +1045,8 @@ mod tests {
 
     #[test]
     fn restart_label_names_start_when_no_daemon_answers() {
-        assert_eq!(restart_daemon_label(true), "Restart daemon");
-        assert_eq!(restart_daemon_label(false), "Start daemon");
+        assert_eq!(restart_daemon_label(true), "Restart Daemon");
+        assert_eq!(restart_daemon_label(false), "Start Daemon");
     }
 
     #[test]

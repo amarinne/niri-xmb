@@ -171,7 +171,7 @@ fn verbs_reach_each_toolbar_toggle_and_the_open_panel() {
 
     buttons_activate(&mut harness, "display");
     assert_eq!(harness.state().buttons.panel, Some(ButtonsPanel::Display));
-    let layout = node_labelled(&harness, "Layout", |node| {
+    let layout = node_labelled(&harness, "Button Glyphs", |node| {
         matches!(node.kind, NodeKind::Field(_))
     });
     goto(&mut harness, layout);

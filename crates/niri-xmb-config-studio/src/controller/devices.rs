@@ -21,12 +21,12 @@ impl StudioApp {
             self.combo_field(
                 ui,
                 "gamepad.hints",
-                "Hints",
+                "Button Glyphs",
                 &["auto", "xbox", "playstation", "nintendo"],
             );
         });
         section_card_keyed(ui, "device-list", "Devices", |ui| self.device_rows(ui));
-        section_card_keyed(ui, "device-defaults", "Rescue and defaults", |ui| {
+        section_card_keyed(ui, "device-defaults", "Rescue and Defaults", |ui| {
             self.bool_field(ui, "gamepad.rescue_combo", "Rescue combo");
             self.combo_field(
                 ui,
@@ -63,7 +63,7 @@ impl StudioApp {
         }
         let automatic = ui.selectable_label(
             selected.is_empty(),
-            crate::i18n::label_for_key("ui.devices.automatic", "Automatic discovery"),
+            crate::i18n::label_for_key("ui.devices.automatic", "Automatic Discovery"),
         );
         self.note_content(&automatic);
         if automatic.clicked() {
@@ -98,7 +98,7 @@ impl StudioApp {
         // seed is daemon-valid and can be replaced with the actual event path.
         let add = ui.button(crate::i18n::label_for_key(
             "ui.devices.add",
-            "+ Device path",
+            "+ Device Path",
         ));
         self.note_content(&add);
         if add.clicked() {
@@ -138,12 +138,12 @@ impl StudioApp {
         live: &LiveState,
         view: &GamepadLiveView,
     ) {
-        section_card_keyed(ui, "diagnostics-live", "Live state", |ui| {
+        section_card_keyed(ui, "diagnostics-live", "Live State", |ui| {
             // A read-only scroll target is an action field. Up/down are
             // consumed before tree movement while this field holds the ring.
             let scroll = ui.button(crate::i18n::label_for_key(
                 "ui.devices.live_scroll",
-                "Scroll live state",
+                "Scroll Readout",
             ));
             self.note_content(&scroll);
             focus::mark_row(
@@ -152,7 +152,7 @@ impl StudioApp {
                     scroll.rect.left_top() - egui::vec2(1.0, 0.0),
                     scroll.rect.left_bottom(),
                 ),
-                "Scroll live state",
+                "Scroll Readout",
             );
             ui.ctx().data_mut(|data| {
                 data.insert_temp(egui::Id::new("diagnostics-scroll-field"), scroll.id)
