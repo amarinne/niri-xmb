@@ -17,6 +17,7 @@ fn draw_panel_chrome(
     config: &Config,
     panel_input_active: bool,
     scale: f32,
+    glass: Option<&Pixmap>,
 ) {
     let radius = config.style.panel_radius;
     let offset = config.style.shadow_offset;
@@ -46,50 +47,61 @@ fn draw_panel_chrome(
         shadow,
         scale,
     );
-    match config.style.background_mode {
-        BackgroundMode::Flat => fill_rounded_fill(
-            pixmap,
-            RoundedRect {
-                x: panel.x,
-                y: panel.y,
-                w: panel.width,
-                h: panel.height,
-                r: radius,
-            },
-            RoundedFill::Flat(config.style.background.get()),
-            scale,
-        ),
-        BackgroundMode::Linear => fill_rounded_fill(
-            pixmap,
-            RoundedRect {
-                x: panel.x,
-                y: panel.y,
-                w: panel.width,
-                h: panel.height,
-                r: radius,
-            },
-            RoundedFill::Linear {
-                start: config.style.background.get(),
-                end: config.style.background_end.get(),
-                angle: config.style.background_angle,
-            },
-            scale,
-        ),
-        BackgroundMode::Radial => fill_rounded_fill(
-            pixmap,
-            RoundedRect {
-                x: panel.x,
-                y: panel.y,
-                w: panel.width,
-                h: panel.height,
-                r: radius,
-            },
-            RoundedFill::Radial {
-                start: config.style.background.get(),
-                end: config.style.background_end.get(),
-            },
-            scale,
-        ),
+    if let Some(tile) = glass {
+        pixmap.draw_pixmap(
+            (panel.x * scale).round() as i32,
+            (panel.y * scale).round() as i32,
+            tile.as_ref(),
+            &PixmapPaint::default(),
+            Transform::identity(),
+            None,
+        );
+    } else {
+        match config.style.background_mode {
+            BackgroundMode::Flat => fill_rounded_fill(
+                pixmap,
+                RoundedRect {
+                    x: panel.x,
+                    y: panel.y,
+                    w: panel.width,
+                    h: panel.height,
+                    r: radius,
+                },
+                RoundedFill::Flat(config.style.background.get()),
+                scale,
+            ),
+            BackgroundMode::Linear => fill_rounded_fill(
+                pixmap,
+                RoundedRect {
+                    x: panel.x,
+                    y: panel.y,
+                    w: panel.width,
+                    h: panel.height,
+                    r: radius,
+                },
+                RoundedFill::Linear {
+                    start: config.style.background.get(),
+                    end: config.style.background_end.get(),
+                    angle: config.style.background_angle,
+                },
+                scale,
+            ),
+            BackgroundMode::Radial => fill_rounded_fill(
+                pixmap,
+                RoundedRect {
+                    x: panel.x,
+                    y: panel.y,
+                    w: panel.width,
+                    h: panel.height,
+                    r: radius,
+                },
+                RoundedFill::Radial {
+                    start: config.style.background.get(),
+                    end: config.style.background_end.get(),
+                },
+                scale,
+            ),
+        }
     }
     stroke_rounded_rect(
         pixmap,
@@ -284,13 +296,25 @@ impl Renderer {
             height: panel_height,
         };
 
+        let backdrop = self.backdrops.get(host_output);
+        let material = self.glass.entry(host_output.to_owned()).or_default();
+        let tile = if config.style.glass_enabled {
+            material.render(panel, self.render_scale, &config.style, backdrop)
+        } else {
+            None
+        };
         draw_panel_chrome(
             pixmap,
             panel,
             config,
             self.panel_input_active,
             self.render_scale,
+            tile,
         );
+        self.glass_ink = config
+            .style
+            .glass_enabled
+            .then(|| [material.ink(false), material.ink(true)]);
         zones.push(HitZone {
             rect: panel,
             target: HitTarget::Panel,
@@ -339,7 +363,7 @@ impl Renderer {
                     (origin_x + 6.0) * self.render_scale,
                     (origin_y + 4.0) * self.render_scale,
                     size * self.render_scale,
-                    config.style.muted.get(),
+                    self.secondary_ink(config.style.muted),
                 );
             }
         }

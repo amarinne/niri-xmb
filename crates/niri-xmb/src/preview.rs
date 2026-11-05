@@ -85,6 +85,7 @@ pub struct PopupPreview {
     crop_y: f32,
     zones: Vec<PreviewZone>,
     hover: Option<PreviewTarget>,
+    sample_backdrops: HashMap<String, (u32, u32)>,
 }
 
 impl Default for PopupPreview {
@@ -102,7 +103,53 @@ impl PopupPreview {
             crop_y: 0.0,
             zones: Vec::new(),
             hover: None,
+            sample_backdrops: HashMap::new(),
         }
+    }
+
+    /// A deterministic image for optical-material review when no desktop is captured.
+    pub fn set_sample_backdrop(&mut self, output: &str, width: u32, height: u32) {
+        if self.sample_backdrops.get(output) == Some(&(width, height)) {
+            return;
+        }
+        let Some(mut pixels) = tiny_skia::Pixmap::new(width, height) else {
+            return;
+        };
+        for y in 0..height {
+            for x in 0..width {
+                let u = x as f32 / width as f32;
+                let v = y as f32 / height as f32;
+                let wave = (u * 15.0 + v * 8.0).sin() * 0.5 + 0.5;
+                let c = [0.1 + 0.5 * wave, 0.18 + 0.5 * v, 0.35 + 0.45 * (1.0 - u)];
+                pixels.pixels_mut()[(y * width + x) as usize] =
+                    tiny_skia::PremultipliedColorU8::from_rgba(
+                        (c[0] * 255.0) as u8,
+                        (c[1] * 255.0) as u8,
+                        (c[2] * 255.0) as u8,
+                        255,
+                    )
+                    .unwrap();
+            }
+        }
+        self.renderer.set_backdrop(
+            output.to_owned(),
+            crate::glass::Backdrop {
+                pixels: std::sync::Arc::new(pixels),
+                revision: 1,
+            },
+        );
+        self.sample_backdrops
+            .insert(output.to_owned(), (width, height));
+    }
+
+    /// Supply the studio scene to the same optical renderer as the daemon.
+    pub fn set_backdrop(&mut self, output: String, backdrop: crate::glass::Backdrop) {
+        self.renderer.set_backdrop(output, backdrop);
+    }
+
+    /// Accumulated optical-material tile cost, for the bench and daemon log.
+    pub fn glass_stats(&self) -> crate::glass::Stats {
+        self.renderer.glass_stats()
     }
 
     /// Match the live panel's input-active border state.
