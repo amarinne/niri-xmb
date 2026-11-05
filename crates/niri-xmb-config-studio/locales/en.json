@@ -3,29 +3,21 @@
   "locale": "en",
   "messages": {
     "animation.emphasis_ms": {
-      "description": "Hover and selection emphasis duration, in milliseconds.",
-      "label": "Selection emphasis",
-      "reason": "legacy"
+      "label": "Selection Emphasis"
     },
     "animation.enabled": {
-      "description": "Animate popup open, close, and movement.",
-      "label": "Enabled",
-      "reason": "legacy"
+      "label": "Enabled"
     },
     "animation.open_scale": {
-      "description": "Scale the popup starts from when opening, shown in x. 0.94 starts at 94%; 1 disables the zoom.",
-      "label": "Open scale",
-      "reason": "legacy"
+      "description": "1 disables the zoom",
+      "label": "Open Scale",
+      "reason": "special-value"
     },
     "animation.panel_ms": {
-      "description": "Panel open and close duration, in milliseconds.",
-      "label": "Panel transition",
-      "reason": "legacy"
+      "label": "Panel Transition"
     },
     "animation.scroll_ms": {
-      "description": "Popup scroll duration, in milliseconds.",
-      "label": "Canvas scroll",
-      "reason": "legacy"
+      "label": "Scroll"
     },
     "bars.*.align": {
       "label": "Align"
@@ -87,79 +79,57 @@
       "label": "Enabled"
     },
     "behavior.close_on_drop": {
-      "description": "Close the popup after a drag-and-drop completes.",
-      "label": "Drop",
-      "reason": "legacy"
+      "label": "Drop"
     },
     "behavior.close_on_escape": {
-      "description": "Close the popup with Escape (and the gamepad close action).",
+      "description": "Also closes from the gamepad",
       "label": "Escape",
-      "reason": "legacy"
+      "reason": "side-effect"
     },
     "behavior.close_on_external_focus_change": {
-      "description": "Close the popup when Niri focus changes for a reason outside the popup itself.",
-      "label": "External focus",
-      "reason": "legacy"
+      "label": "External Focus"
     },
     "behavior.close_on_outside_click": {
-      "description": "Close the manual popup when a click lands outside it. When off, outside clicks pass through without closing.",
-      "label": "Outside click",
-      "reason": "legacy"
+      "description": "Off lets clicks pass through",
+      "label": "Outside Click",
+      "reason": "consequence"
     },
     "behavior.close_on_window_click": {
-      "description": "Close the popup when a window inside it is clicked.",
-      "label": "Window click",
-      "reason": "legacy"
+      "label": "Window Click"
     },
     "behavior.close_on_workspace_click": {
-      "description": "Close the popup when a workspace inside it is clicked.",
-      "label": "Workspace click",
-      "reason": "legacy"
+      "label": "Workspace Click"
     },
     "behavior.drag_threshold": {
-      "description": "Pointer travel in logical pixels before a press counts as a drag instead of a click.",
-      "label": "Drag threshold",
-      "reason": "legacy"
+      "label": "Drag Threshold"
     },
     "behavior.empty_drop_floats": {
-      "description": "Dropping a window onto empty popup space makes it floating instead of tiled.",
-      "label": "Empty drop floats",
-      "reason": "legacy"
+      "label": "Empty Drop Floats"
     },
     "behavior.floating_drop_tiles": {
-      "description": "Dropping a floating window onto the popup tiles it instead of keeping it floating.",
-      "label": "Floating drop tiles",
-      "reason": "legacy"
+      "label": "Floating Drop Tiles"
     },
     "behavior.focus_after_drop": {
-      "description": "Focus the dropped window after a drop completes.",
-      "label": "Focus after drop",
-      "reason": "legacy"
+      "label": "Focus After Drop"
     },
     "behavior.move_popup": {
-      "description": "Allow moving the manual popup by pressing and holding its border.",
-      "label": "Border drag",
-      "reason": "legacy"
+      "label": "Border Drag"
     },
     "behavior.navigation": {
-      "description": "deferred: move a selection in the popup and apply it only on confirm. live: move Niri focus with every step, alt-tab style.",
-      "label": "Navigation",
-      "reason": "legacy"
+      "label": "Navigation"
     },
     "behavior.popup_grab_region": {
-      "description": "Border inset in logical pixels that starts a popup-move press when Border drag is on.",
-      "label": "Grab region",
-      "reason": "legacy"
+      "description": "Only applies with Border Drag on",
+      "label": "Grab Region",
+      "reason": "constraint"
     },
     "behavior.replay_outside_click": {
-      "description": "Replay a captured outside click to what is underneath after the popup closes, so the click still lands.",
-      "label": "Replay outside",
-      "reason": "legacy"
+      "description": "Passes the click to the window underneath",
+      "label": "Replay Outside Click",
+      "reason": "side-effect"
     },
     "behavior.snap_cursor_after_drop": {
-      "description": "Move the pointer onto the dropped window after a drop, so it stays under the cursor.",
-      "label": "Snap cursor after drop",
-      "reason": "legacy"
+      "label": "Snap Cursor After Drop"
     },
     "gamepad.devices": {
       "description": "Select evdev device paths to read. Automatic discovery clears the selection and finds gamepad event nodes by their capabilities.",
@@ -207,179 +177,143 @@
       "reason": "legacy"
     },
     "gamepad.navi.pointer.accel.boost_cap": {
-      "description": "Pointer speed multiplier at full gas. 1 keeps baseline speed; values above 1 speed the pointer up. Range 1–100, shown in x.",
-      "label": "Full accel",
-      "reason": "legacy"
+      "description": "1 keeps baseline speed",
+      "label": "Full Accel",
+      "reason": "special-value"
     },
     "gamepad.navi.pointer.accel.decel_floor": {
-      "description": "Pointer speed multiplier at full brake. 0 stops the pointer; 1 keeps baseline speed. Range 0–1, shown in x.",
-      "label": "Full decel",
-      "reason": "legacy"
+      "description": "0 stops the pointer; 1 keeps baseline speed",
+      "label": "Full Decel",
+      "reason": "special-value"
     },
     "gamepad.navi.pointer.accel.enabled": {
-      "description": "Let the triggers modulate pointer speed: LT decelerates, RT accelerates.",
-      "label": "Enabled",
-      "reason": "legacy"
+      "label": "Enabled"
     },
     "gamepad.navi.pointer.accel.smoothing_ms": {
-      "description": "How fast the pointer speed multiplier eases toward its target, in milliseconds. Higher is smoother and laggier; 0 is instant.",
+      "description": "0 is instant",
       "label": "Smoothing",
-      "reason": "legacy"
+      "reason": "special-value"
     },
     "gamepad.navi.pointer.accel_axis": {
-      "description": "Input that accelerates pointer and scroll speed: an analog trigger (ABS_Z left, ABS_RZ right) or any button, which acts as a binary 0/1 pedal. Smoothing ramps a button press. Must differ from the decel input.",
-      "label": "Accel input",
-      "reason": "legacy"
+      "description": "Buttons act as 0/1 pedals",
+      "label": "Accel Input",
+      "reason": "side-effect"
     },
     "gamepad.navi.pointer.curve": {
-      "description": "Pointer response exponent applied after the deadzone. 1.0 is linear; higher keeps small tilts slower for precision and reaches full speed only near full tilt; lower reacts faster early.",
+      "description": "1.0 is linear",
       "label": "Curve",
-      "reason": "legacy"
+      "reason": "special-value"
     },
     "gamepad.navi.pointer.deadzone": {
-      "description": "Stick tilt below this percentage is ignored, so a resting or drifting stick does not move the pointer. Higher needs a bigger push to start.",
-      "label": "Deadzone",
-      "reason": "legacy"
+      "label": "Deadzone"
     },
     "gamepad.navi.pointer.decel_axis": {
-      "description": "Input that decelerates pointer and scroll speed: an analog trigger (ABS_Z left, ABS_RZ right) or any button, which acts as a binary 0/1 pedal. Smoothing ramps a button press. Must differ from the accel input.",
-      "label": "Decel input",
-      "reason": "legacy"
+      "description": "Buttons act as 0/1 pedals",
+      "label": "Decel Input",
+      "reason": "side-effect"
     },
     "gamepad.navi.pointer.enabled": {
-      "description": "Use an analog stick to move the desktop pointer in navi mode.",
-      "label": "Enabled",
-      "reason": "legacy"
+      "label": "Enabled"
     },
     "gamepad.navi.pointer.invert_x": {
-      "description": "Flip horizontal pointer movement: push the stick left to move the pointer right, and vice versa.",
-      "label": "Invert X",
-      "reason": "legacy"
+      "label": "Invert X"
     },
     "gamepad.navi.pointer.invert_y": {
-      "description": "Flip vertical pointer movement: push the stick up to move the pointer down, and vice versa.",
-      "label": "Invert Y",
-      "reason": "legacy"
+      "label": "Invert Y"
     },
     "gamepad.navi.pointer.max_step": {
-      "description": "Largest pointer movement emitted in a single frame, in logical pixels. Caps bursts and lag spikes; 0 disables the cap.",
-      "label": "Max step",
-      "reason": "legacy"
+      "description": "0 disables the cap",
+      "label": "Max Step",
+      "reason": "special-value"
     },
     "gamepad.navi.pointer.scroll_accel.boost_cap": {
-      "description": "Scroll speed multiplier at full gas. 1 keeps baseline speed; values above 1 speed scrolling up. Range 1–100, shown in x.",
-      "label": "Full accel",
-      "reason": "legacy"
+      "description": "1 keeps baseline speed",
+      "label": "Full Accel",
+      "reason": "special-value"
     },
     "gamepad.navi.pointer.scroll_accel.decel_floor": {
-      "description": "Scroll speed multiplier at full brake. 0 stops scrolling; 1 keeps baseline speed. Range 0–1, shown in x.",
-      "label": "Full decel",
-      "reason": "legacy"
+      "description": "0 stops scrolling; 1 keeps baseline speed",
+      "label": "Full Decel",
+      "reason": "special-value"
     },
     "gamepad.navi.pointer.scroll_accel.enabled": {
-      "description": "Let the triggers modulate scroll speed: LT decelerates, RT accelerates.",
-      "label": "Enabled",
-      "reason": "legacy"
+      "label": "Enabled"
     },
     "gamepad.navi.pointer.scroll_accel.smoothing_ms": {
-      "description": "How fast the scroll speed multiplier eases toward its target, in milliseconds. Higher is smoother and laggier; 0 is instant.",
+      "description": "0 is instant",
       "label": "Smoothing",
-      "reason": "legacy"
+      "reason": "special-value"
     },
     "gamepad.navi.pointer.scroll_curve": {
-      "description": "Scroll response exponent applied after the deadzone. 1.0 is linear; higher keeps small tilts slower.",
+      "description": "1.0 is linear",
       "label": "Curve",
-      "reason": "legacy"
+      "reason": "special-value"
     },
     "gamepad.navi.pointer.scroll_deadzone": {
-      "description": "Stick tilt below this percentage is ignored for scrolling, so a resting stick does not scroll. Higher needs a bigger push to start.",
-      "label": "Scroll deadzone",
-      "reason": "legacy"
+      "label": "Deadzone"
     },
     "gamepad.navi.pointer.scroll_enabled": {
-      "description": "Enable scrolling via the analog scroll stick or scroll buttons in navi mode.",
-      "label": "Scroll enabled",
-      "reason": "legacy"
+      "label": "Enabled"
     },
     "gamepad.navi.pointer.scroll_invert_x": {
-      "description": "Invert horizontal scrolling: push the stick left to scroll right, and vice versa.",
-      "label": "Invert X",
-      "reason": "legacy"
+      "label": "Invert X"
     },
     "gamepad.navi.pointer.scroll_invert_y": {
-      "description": "Invert scroll direction: push the stick up to scroll down, and vice versa.",
-      "label": "Invert Y",
-      "reason": "legacy"
+      "label": "Invert Y"
     },
     "gamepad.navi.pointer.scroll_source": {
-      "description": "What drives scrolling: the left stick, the right stick, or the D-pad. The daemon ignores the other input.",
-      "label": "Source",
-      "reason": "legacy"
+      "label": "Source"
     },
     "gamepad.navi.pointer.scroll_speed": {
-      "description": "Scroll rate in wheel steps per second at full stick deflection.",
-      "label": "Full-stick speed",
-      "reason": "legacy"
+      "label": "Speed"
     },
     "gamepad.navi.pointer.scroll_stick": {
-      "description": "Which analog stick scrolls, left or right. Pick the stick not used for pointer motion.",
-      "label": "Scroll stick",
-      "reason": "legacy"
+      "label": "Stick"
     },
     "gamepad.navi.pointer.scroll_trigger_curve": {
-      "description": "Scroll's trigger response exponent when no custom points are set. 1.0 is linear; higher stays slower until a deeper pull.",
-      "label": "Shape curve",
-      "reason": "legacy"
+      "description": "Used without points; 1.0 is linear",
+      "label": "Trigger Curve",
+      "reason": "constraint"
     },
     "gamepad.navi.pointer.scroll_trigger_deadzone": {
-      "description": "Initial analog-trigger travel ignored before LT/RT scroll-speed modulation starts, as a percentage of full pull. Scroll's own; Sync copies the pointer's.",
-      "label": "Pull deadzone",
-      "reason": "legacy"
+      "label": "Trigger Deadzone"
     },
     "gamepad.navi.pointer.scroll_trigger_full_pull": {
-      "description": "Scroll's trigger pull at or above this counts as fully pulled (100%), for triggers that cannot reach full travel. Must be above the pull deadzone and every shape point.",
-      "label": "Pull cap",
-      "reason": "legacy"
+      "description": "Pulls past this count as 100%",
+      "label": "Full Pull",
+      "reason": "special-value"
     },
     "gamepad.navi.pointer.source": {
-      "description": "What drives pointer motion: the left stick, the right stick, or the D-pad. The daemon ignores the other input.",
-      "label": "Source",
-      "reason": "legacy"
+      "label": "Source"
     },
     "gamepad.navi.pointer.speed": {
-      "description": "Pointer speed in logical pixels per second at full stick deflection, before trigger speed modulation.",
-      "label": "Speed",
-      "reason": "legacy"
+      "label": "Speed"
     },
     "gamepad.navi.pointer.speed_socd": {
-      "description": "How simultaneous LT decel and RT accel resolve (SOCD): last/first pressed wins, both cancel, both multiply, or decel/accel wins. Affects speed only, not bindings or modsets.",
+      "description": "Affects speed only, not bindings",
       "label": "Speed SOCD",
-      "reason": "legacy"
+      "reason": "side-effect"
     },
     "gamepad.navi.pointer.stick": {
-      "description": "Which analog stick moves the pointer, left or right. The other stick can scroll.",
-      "label": "Stick",
-      "reason": "legacy"
+      "label": "Stick"
     },
     "gamepad.navi.pointer.trigger_curve": {
-      "description": "Trigger response exponent when no custom points are set. 1.0 is linear; higher stays slower until a deeper pull.",
-      "label": "Shape curve",
-      "reason": "legacy"
+      "description": "Used without points; 1.0 is linear",
+      "label": "Trigger Curve",
+      "reason": "constraint"
     },
     "gamepad.navi.pointer.trigger_deadzone": {
-      "description": "Initial analog-trigger travel ignored before LT/RT speed modulation starts, as a percentage of full pull.",
-      "label": "Pull deadzone",
-      "reason": "legacy"
+      "label": "Trigger Deadzone"
     },
     "gamepad.navi.pointer.trigger_full_pull": {
-      "description": "Trigger pull at or above this counts as fully pulled (100%), for triggers that cannot reach full travel. Must be above the pull deadzone and every shape point.",
-      "label": "Pull cap",
-      "reason": "legacy"
+      "description": "Pulls past this count as 100%",
+      "label": "Full Pull",
+      "reason": "special-value"
     },
     "gamepad.navi.pointer.trigger_threshold": {
-      "description": "Trigger pull, in percent, at which a trigger input counts as held for modset activation.",
-      "label": "Trigger counts as held at",
-      "reason": "legacy"
+      "description": "Counts as held for modset activation",
+      "label": "Trigger Threshold",
+      "reason": "side-effect"
     },
     "gamepad.navi.xhb.activation": {
       "description": "Single-button activation: hold, toggle on a clean tap, or mixed. Composed and trigger activators are hold-only.",
@@ -437,34 +371,30 @@
       "reason": "legacy"
     },
     "peek.arm_grace_ms": {
-      "description": "How long peek stays click-through after appearing, in milliseconds.",
-      "label": "Arm grace",
-      "reason": "legacy"
+      "description": "Counts from when peek appears",
+      "label": "Arm Grace",
+      "reason": "constraint"
     },
     "peek.demote_ms": {
-      "description": "How long peek lingers after the pointer leaves it, in milliseconds.",
-      "label": "Demote linger",
-      "reason": "legacy"
+      "label": "Demote Linger"
     },
     "peek.duration_ms": {
-      "description": "How long peek lingers after the last focus change, in milliseconds.",
-      "label": "Peek linger",
-      "reason": "legacy"
+      "label": "Peek Linger"
     },
     "peek.enabled": {
-      "description": "Show the passive peek overlay while navigating with Niri keybinds. It mirrors focus, takes no input, and hides when navigation stops.",
+      "description": "Takes no input; hides when navigation stops",
       "label": "Enabled",
-      "reason": "legacy"
+      "reason": "side-effect"
     },
     "peek.move_popup": {
-      "description": "Allow moving an armed peek by its border. Off keeps peek passive.",
-      "label": "Border move",
-      "reason": "legacy"
+      "description": "Off keeps peek passive",
+      "label": "Border Drag",
+      "reason": "consequence"
     },
     "peek.pointer_promote": {
-      "description": "Let the pointer take peek over: moving onto it holds it open and clicking turns it into a full manual session. Off keeps peek click-through.",
-      "label": "Pointer promote",
-      "reason": "legacy"
+      "description": "Off keeps peek click-through",
+      "label": "Pointer Promote",
+      "reason": "consequence"
     },
     "popup.canvas_height": {
       "label": "Canvas Height"
@@ -684,9 +614,9 @@
       "reason": "side-effect"
     },
     "ui.action.reset_consumer": {
-      "description": "Restore this consumer's deadzone, curve, speed, invert, and trigger speed fields to their defaults, keeping the chosen source and the trigger speed switch.",
+      "description": "Keeps the source and trigger speed switch",
       "label": "Reset",
-      "reason": "legacy"
+      "reason": "side-effect"
     },
     "ui.action.restart_daemon": {
       "description": "Restart the daemon from the config file on disk, or start it when none is running. Pending edits are not saved first.",
@@ -754,9 +684,7 @@
       "reason": "legacy"
     },
     "ui.card.animation": {
-      "description": "Popup animation durations and opening scale.",
-      "label": "Animation",
-      "reason": "legacy"
+      "label": "Animation"
     },
     "ui.card.bars": {
       "description": "Built-in bars; Noctalia dock is separate",
@@ -764,73 +692,53 @@
       "reason": "constraint"
     },
     "ui.card.behavior": {
-      "description": "Popup input, closing, and drag-and-drop behavior.",
-      "label": "Behavior",
-      "reason": "legacy"
+      "label": "Behavior"
     },
     "ui.card.panel": {
       "label": "Panel"
     },
     "ui.card.peek": {
-      "description": "Passive overlay shown during Niri keybind navigation.",
-      "label": "Peek",
-      "reason": "legacy"
+      "label": "Peek"
     },
     "ui.card.placements": {
       "label": "Placements"
     },
     "ui.card.pointer": {
-      "description": "Stick-driven pointer motion and scrolling in navi mode.",
-      "label": "Pointer",
-      "reason": "legacy"
+      "label": "Pointer"
     },
     "ui.card.scroll": {
-      "description": "Stick or D-pad scrolling in navi mode, with its own deadzone, curve, speed, and trigger speed range.",
-      "label": "Scroll Wheel",
-      "reason": "legacy"
+      "label": "Scroll"
     },
     "ui.card.stick_response": {
-      "description": "Pointer and scroll stick response: live deflection, deadzone, and curve, with the trigger-modulated pointer and scroll rates above.",
-      "label": "Stick response",
-      "reason": "legacy"
+      "label": "Stick Response"
     },
     "ui.card.theme": {
       "label": "Theme"
     },
     "ui.curve.add": {
-      "description": "Add a valid interior point in an available gap, up to five points.",
+      "description": "Up to five points",
       "label": "+ Point",
-      "reason": "legacy"
+      "reason": "constraint"
     },
     "ui.curve.cancel": {
-      "description": "Keep the selected point.",
-      "label": "Cancel",
-      "reason": "legacy"
+      "label": "Keep Point"
     },
     "ui.curve.confirm_delete": {
-      "description": "Remove the selected point. Zero interior points uses the power curve.",
-      "label": "Delete",
-      "reason": "legacy"
+      "label": "Delete Point"
     },
     "ui.curve.delete": {
-      "description": "Open the selected point deletion dialog on Cancel.",
-      "label": "Delete point",
-      "reason": "legacy"
+      "label": "Delete Point"
     },
     "ui.curve.output": {
-      "description": "Shaped output as a percentage, between the neighboring outputs.",
-      "label": "Output",
-      "reason": "legacy"
+      "label": "Output"
     },
     "ui.curve.point": {
-      "description": "Select an interior point or add one with + Point.",
-      "label": "Point",
-      "reason": "legacy"
+      "label": "Point"
     },
     "ui.curve.pull": {
-      "description": "Input pull as a percentage. Interior points stay at least 10 percentage points apart.",
+      "description": "Points stay at least 10% apart",
       "label": "Pull",
-      "reason": "legacy"
+      "reason": "constraint"
     },
     "ui.devices.add": {
       "description": "Add an unused absolute event path, then edit it to match the device.",
@@ -1738,19 +1646,13 @@
       "reason": "legacy"
     },
     "ui.heading.close_when": {
-      "description": "Events that close the manual popup.",
-      "label": "Close when",
-      "reason": "legacy"
+      "label": "Close When"
     },
     "ui.heading.drop_behavior": {
-      "description": "What happens when a window is dropped in the popup.",
-      "label": "Drop behavior",
-      "reason": "legacy"
+      "label": "Drop Behavior"
     },
     "ui.heading.input": {
-      "description": "How popup navigation and dragging behave.",
-      "label": "Input",
-      "reason": "legacy"
+      "label": "Input"
     },
     "ui.keyboard.drawing_group": {
       "description": "Select a key to filter the result list.",
@@ -1844,19 +1746,13 @@
       "reason": "legacy"
     },
     "ui.preset.precise": {
-      "description": "Trigger preset: very gentle early response for fine speed control, still reaching full pull.",
-      "label": "Precise",
-      "reason": "legacy"
+      "label": "Precise"
     },
     "ui.preset.snappy": {
-      "description": "Trigger preset: stays gentle briefly, then rises fast to near-full output.",
-      "label": "Snappy",
-      "reason": "legacy"
+      "label": "Snappy"
     },
     "ui.preset.soft_start": {
-      "description": "Trigger preset: gentle response early, catching up later. Two points at 35% to 10% and 65% to 40%.",
-      "label": "Soft start",
-      "reason": "legacy"
+      "label": "Soft Start"
     },
     "ui.section.controller": {
       "description": "Gamepad device, pointer, bindings, and modsets.",
@@ -1869,9 +1765,7 @@
       "reason": "legacy"
     },
     "ui.trigger.shape": {
-      "description": "Trigger response shaping presets. + Point edits the graph freely; the named presets set ready-made point sets.",
-      "label": "Shape",
-      "reason": "legacy"
+      "label": "Shape"
     }
   }
 }

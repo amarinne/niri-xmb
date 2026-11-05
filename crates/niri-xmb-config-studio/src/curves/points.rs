@@ -255,7 +255,7 @@ impl StudioApp {
         }
         let delete = ui.button(crate::i18n::label_for_key(
             "ui.curve.delete",
-            "Delete point",
+            "Delete Point",
         ));
         self.note_content(&delete);
         focus::mark_row(
@@ -264,7 +264,7 @@ impl StudioApp {
                 delete.rect.left_top() - Vec2::new(1.0, 0.0),
                 delete.rect.left_bottom(),
             ),
-            "Delete point",
+            "Delete Point",
         );
         if delete.clicked() {
             self.open_curve_delete(ui.ctx(), consumer, index);
@@ -284,9 +284,9 @@ impl StudioApp {
         }
         egui::Modal::new(delete_id()).show(ui.ctx(), |ui| {
             ui.label(format!("Delete point {}?", pending.index + 1));
-            let group = focus::open_group(ui, "curve-delete-dialog", "Delete point?", false);
+            let group = focus::open_group(ui, "curve-delete-dialog", "Delete Point?", false);
             let row = ui.horizontal(|ui| {
-                for (label, confirm) in [("Cancel", false), ("Delete", true)] {
+                for (label, confirm) in [("Keep Point", false), ("Delete Point", true)] {
                     let response = ui.button(label);
                     focus::mark_kind(ui, response.id, FieldKind::Action);
                     self.note_content(&response);

@@ -148,7 +148,7 @@ impl StudioApp {
             section_card_keyed(
                 ui,
                 SectionId::ControllerStick.key(),
-                "Stick response",
+                "Stick Response",
                 |ui| self.stick_live_panel(ui, view, synced),
             );
         }
