@@ -197,7 +197,7 @@ impl StudioApp {
             PopupTab::Bars => self.bars_fields(ui),
             PopupTab::Inputs => {
                 // A Group without a card frame: the editor keeps its layout.
-                list::row_group(ui, "popup.inputs", "Inputs", |ui| {
+                list::row_group(ui, "popup-inputs", "Inputs", |ui| {
                     self.show_exact_field_error(ui, "gamepad.popup");
                     self.popup_verbs_editor(ui);
                 });
