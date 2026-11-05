@@ -1,7 +1,7 @@
 //! Keyboard page body: Niri keybind table and the live key board.
 
 use crate::keymap;
-use crate::widgets::section_card;
+use crate::widgets::section_card_keyed;
 use crate::{ACCENT, BORDER, CARD, ERROR, FIELD_BG, StudioApp, TEXT, TEXT_DIM, TEXT_MUTED, WARN};
 use eframe::egui;
 use egui::{
@@ -17,10 +17,8 @@ impl StudioApp {
         if self.keymap_at.elapsed() > Duration::from_secs(5) {
             self.reload_keymap();
         }
-        section_card(ui, "Keymap", |ui| {
-            let body = ui.available_size();
-            self.keyboard_content(ui, body);
-        });
+        let body = ui.available_size();
+        self.keyboard_content(ui, body);
     }
 }
 
@@ -67,7 +65,14 @@ impl StudioApp {
             .iter()
             .filter(|bind| bind.duplicate)
             .count();
-        self.keymap_toolbar(ui, mapped_keys, extra_keys, duplicates);
+        section_card_keyed(
+            ui,
+            "keyboard-search",
+            crate::i18n::label_for_key("ui.keyboard.search_group", "Search and filter"),
+            |ui| {
+                self.keymap_toolbar(ui, mapped_keys, extra_keys, duplicates);
+            },
+        );
         ui.add_space(4.0);
 
         let pressed = pressed_key_ids(ui.ctx());
@@ -96,15 +101,22 @@ impl StudioApp {
                     Layout::top_down(Align::Min),
                     |ui| {
                         ui.set_min_width(map_w);
-                        let (cap, stops) = Self::keyboard_map(
-                            self.keymap_selected.as_deref(),
+                        section_card_keyed(
                             ui,
-                            &pressed,
-                            &index,
-                            &query,
+                            "keyboard-drawing",
+                            crate::i18n::label_for_key("ui.keyboard.drawing_group", "Key drawing"),
+                            |ui| {
+                                let (cap, stops) = Self::keyboard_map(
+                                    self.keymap_selected.as_deref(),
+                                    ui,
+                                    &pressed,
+                                    &index,
+                                    &query,
+                                );
+                                clicked = cap;
+                                self.content_focus.extend(stops);
+                            },
                         );
-                        clicked = cap;
-                        self.content_focus.extend(stops);
                     },
                 );
                 ui.add_space(14.0);
@@ -113,7 +125,19 @@ impl StudioApp {
                     Layout::top_down(Align::Min),
                     |ui| {
                         ui.set_min_width(list_w);
-                        keymap_list(ui, &filtered, remaining.y);
+                        section_card_keyed(
+                            ui,
+                            "keyboard-results",
+                            crate::i18n::label_for_key("ui.keyboard.results_group", "Results"),
+                            |ui| {
+                                self.content_focus.extend(keymap_list(
+                                    ui,
+                                    &filtered,
+                                    remaining.y,
+                                    &self.focus,
+                                ));
+                            },
+                        );
                     },
                 );
             });
@@ -128,20 +152,35 @@ impl StudioApp {
                 Vec2::new(remaining.x, map_h),
                 Layout::top_down(Align::Min),
                 |ui| {
-                    let (cap, stops) = Self::keyboard_map(
-                        self.keymap_selected.as_deref(),
+                    section_card_keyed(
                         ui,
-                        &pressed,
-                        &index,
-                        &query,
+                        "keyboard-drawing",
+                        crate::i18n::label_for_key("ui.keyboard.drawing_group", "Key drawing"),
+                        |ui| {
+                            let (cap, stops) = Self::keyboard_map(
+                                self.keymap_selected.as_deref(),
+                                ui,
+                                &pressed,
+                                &index,
+                                &query,
+                            );
+                            clicked = cap;
+                            self.content_focus.extend(stops);
+                        },
                     );
-                    clicked = cap;
-                    self.content_focus.extend(stops);
                 },
             );
             ui.add_space(6.0);
             let list_h = (remaining.y - map_h - 8.0).max(80.0);
-            keymap_list(ui, &filtered, list_h);
+            section_card_keyed(
+                ui,
+                "keyboard-results",
+                crate::i18n::label_for_key("ui.keyboard.results_group", "Results"),
+                |ui| {
+                    self.content_focus
+                        .extend(keymap_list(ui, &filtered, list_h, &self.focus));
+                },
+            );
         }
         if let Some(id) = clicked {
             self.keymap_selected = if self.keymap_selected.as_deref() == Some(id) {
@@ -160,6 +199,8 @@ impl StudioApp {
         duplicates: usize,
     ) {
         ui.horizontal(|ui| {
+            let label = ui.label("Search");
+            crate::focus::mark_row(ui, label.rect, "Search");
             let filter = ui.add(
                 egui::TextEdit::singleline(&mut self.keymap_search)
                     .hint_text("Filter action, hotkey, or title")
@@ -464,7 +505,13 @@ fn keyboard_cell(available: Vec2) -> f32 {
         .clamp(KEYBOARD_MIN_KEY, KEYBOARD_MAX_KEY)
 }
 
-fn keymap_list(ui: &mut Ui, binds: &[&keymap::NiriBind], height: f32) {
+fn keymap_list(
+    ui: &mut Ui,
+    binds: &[&keymap::NiriBind],
+    height: f32,
+    focus: &crate::focus::FocusEngine,
+) -> Vec<(egui::Id, Rect)> {
+    let mut stops = Vec::new();
     let width = ui.available_width();
     let source_w = (width * 0.22).clamp(110.0, 170.0);
     let hotkey_w = (width * 0.30).clamp(120.0, 210.0);
@@ -493,9 +540,47 @@ fn keymap_list(ui: &mut Ui, binds: &[&keymap::NiriBind], height: f32) {
                 return;
             }
             for (index, bind) in binds.iter().enumerate() {
-                keymap_row(ui, bind, index, hotkey_w, action_w, source_w);
+                let key = format!(
+                    "keyboard-result-{}-{}-{index}",
+                    bind.file.display(),
+                    bind.hotkey_text()
+                );
+                let group = crate::focus::open_group(ui, &key, &bind.hotkey_text(), false);
+                let row = ui.vertical(|ui| {
+                    let open = keymap_row(ui, bind, index, hotkey_w, action_w, source_w);
+                    stops.push((open.id, open.rect));
+                    if focus.focused(open.id) && !focus.position_unchanged() {
+                        ui.scroll_to_rect(open.rect, None);
+                    }
+                    crate::focus::mark_row(
+                        ui,
+                        Rect::from_min_max(
+                            open.rect.left_top() - Vec2::new(1.0, 0.0),
+                            open.rect.left_bottom(),
+                        ),
+                        &bind.hotkey_text(),
+                    );
+                    let detail = open.id.with("detail");
+                    let mut expanded = ui
+                        .ctx()
+                        .data_mut(|data| data.get_temp::<bool>(detail))
+                        .unwrap_or(false);
+                    if open.clicked() {
+                        expanded = !expanded;
+                    }
+                    ui.ctx().data_mut(|data| data.insert_temp(detail, expanded));
+                    if expanded {
+                        ui.label(bind.action_text());
+                        ui.label(bind.file.display().to_string());
+                        if let Some(title) = &bind.title {
+                            ui.label(title);
+                        }
+                    }
+                });
+                crate::focus::close_group(ui, group, row.response.rect);
             }
         });
+    stops
 }
 
 /// Fixed-width, left-aligned cell. `Ui::add_sized` centers its widget, which
@@ -529,7 +614,7 @@ fn keymap_row(
     hotkey_w: f32,
     action_w: f32,
     source_w: f32,
-) {
+) -> egui::Response {
     let fill = if index % 2 == 1 {
         CARD
     } else {
@@ -548,15 +633,24 @@ fn keymap_row(
                 } else {
                     TEXT
                 };
-                let hotkey = text_cell(
-                    ui,
-                    hotkey_w,
-                    19.0,
-                    RichText::new(bind.hotkey_text())
-                        .monospace()
-                        .size(11.0)
-                        .color(hotkey_color),
-                );
+                let hotkey = ui
+                    .allocate_ui_with_layout(
+                        Vec2::new(hotkey_w, 19.0),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            ui.set_min_width(hotkey_w);
+                            ui.add(
+                                egui::Button::new(
+                                    RichText::new(bind.hotkey_text())
+                                        .monospace()
+                                        .size(11.0)
+                                        .color(hotkey_color),
+                                )
+                                .frame(false),
+                            )
+                        },
+                    )
+                    .inner;
                 let action = text_cell(
                     ui,
                     action_w,
@@ -593,11 +687,13 @@ fn keymap_row(
                 } else if bind.shadowed {
                     hover.push_str("\nA later bind replaces this one");
                 }
-                hotkey.on_hover_text(&hover);
                 action.on_hover_text(&hover);
                 detail.on_hover_text(&hover);
-            });
-        });
+                hotkey.on_hover_text(&hover)
+            })
+            .inner
+        })
+        .inner
 }
 
 fn pressed_key_ids(ctx: &egui::Context) -> BTreeSet<&'static str> {

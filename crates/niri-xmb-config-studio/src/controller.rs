@@ -1,6 +1,7 @@
 //! Controller section: tab bar and the stage that frames the map and pods.
 
 mod artwork;
+mod devices;
 mod hotspots;
 pub(crate) mod map;
 mod pods;
@@ -293,10 +294,10 @@ impl StudioApp {
                 rows.extend(self.analog_tab(ui, view));
             }
             ControllerTab::Diagnostics => {
-                self.gamepad_diagnostics_body(ui, live, view);
+                self.diagnostics_groups(ui, live, view);
             }
             ControllerTab::Device => {
-                self.device_fields(ui);
+                self.device_groups(ui);
             }
         }
         rows

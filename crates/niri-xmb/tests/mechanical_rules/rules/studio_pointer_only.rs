@@ -39,10 +39,6 @@ const KEYBOARD_TWINS: &[(&str, &str)] = &[
         "colour_editor.rs",
         "slider drags: Up/Down pick a row and Left/Right change it",
     ),
-    (
-        "curves.rs",
-        "graph drags and clicks: the numeric fields beside each graph set the same values",
-    ),
 ];
 
 pub fn check(path: &Path, source: &str) -> Vec<Finding> {
@@ -56,6 +52,8 @@ pub fn check(path: &Path, source: &str) -> Vec<Finding> {
     let file = super::parse(path, source);
     let mut visitor = GestureVisitor {
         findings: Vec::new(),
+        curves_file: local == "curves.rs",
+        in_curve_graph: false,
     };
     visitor.visit_file(&file);
     visitor.findings
@@ -63,6 +61,8 @@ pub fn check(path: &Path, source: &str) -> Vec<Finding> {
 
 struct GestureVisitor {
     findings: Vec<Finding>,
+    curves_file: bool,
+    in_curve_graph: bool,
 }
 
 impl Visit<'_> for GestureVisitor {
@@ -72,8 +72,24 @@ impl Visit<'_> for GestureVisitor {
         }
     }
 
+    fn visit_impl_item_fn(&mut self, node: &syn::ImplItemFn) {
+        let previous = self.in_curve_graph;
+        self.in_curve_graph = self.curves_file && node.sig.ident == "trigger_graph";
+        syn::visit::visit_impl_item_fn(self, node);
+        self.in_curve_graph = previous;
+    }
+
     fn visit_expr_method_call(&mut self, node: &syn::ExprMethodCall) {
-        if GESTURES.iter().any(|name| node.method == name) {
+        // Only these existing graph gestures retain mouse twins. Pull,
+        // Output, deadzone, cap, and multiplier numbers cover drags;
+        // + Point and Delete point cover double/right click. S7a's analog
+        // journeys exercise both curves. Other functions in curves.rs and
+        // new gesture kinds still fail, unlike a whole-file exemption.
+        let curve_twin = self.in_curve_graph
+            && ["dragged", "double_clicked", "secondary_clicked"]
+                .iter()
+                .any(|name| node.method == name);
+        if GESTURES.iter().any(|name| node.method == name) && !curve_twin {
             self.findings.push(Finding::at(
                 super::line_of_spanned(&node.method),
                 format!(
@@ -113,6 +129,28 @@ mod tests {
     fn listed_file_is_allowed() {
         let path = Path::new("crates/niri-xmb-config-studio/src/bindings/dock.rs");
         assert!(check(path, SOURCE).is_empty());
+    }
+
+    #[test]
+    fn curve_twins_are_scoped_to_existing_graph_gestures() {
+        let path = Path::new("crates/niri-xmb-config-studio/src/curves.rs");
+        assert!(check(path, "impl App { fn trigger_graph(r: Response) { r.dragged(); r.double_clicked(); r.secondary_clicked(); } }").is_empty());
+        assert_eq!(
+            check(
+                path,
+                "impl App { fn another_editor(r: Response) { r.dragged(); } }"
+            )
+            .len(),
+            1
+        );
+        assert_eq!(
+            check(
+                path,
+                "impl App { fn trigger_graph(r: Response) { r.middle_clicked(); } }"
+            )
+            .len(),
+            1
+        );
     }
 
     #[test]

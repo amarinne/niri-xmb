@@ -334,16 +334,6 @@ pub(super) fn section_card_keyed<R: Default>(
     result
 }
 
-/// Cards without an explicit stable id; the title seeds one. Used by the
-/// Keyboard page, whose section ids are owned by its own slice.
-pub(super) fn section_card<R: Default>(
-    ui: &mut Ui,
-    title: &str,
-    add: impl FnOnce(&mut Ui) -> R,
-) -> R {
-    section_card_keyed(ui, &format!("section:{title}"), title, add)
-}
-
 /// Field row whose label and hover text come from the i18n catalog by
 /// config path (see `i18n.rs`); `label` is only the fallback.
 ///
@@ -1298,75 +1288,6 @@ impl StudioApp {
                     .collect()
             })
             .unwrap_or_default()
-    }
-
-    /// A comma-separated list box with a picker of detected pads. The
-    /// picker is a radio: Automatic clears the list, a pad sets it to that
-    /// one path. The text box still takes any custom list.
-    pub(super) fn list_field(&mut self, ui: &mut Ui, path: &str, label: &str) {
-        let detected = self.detected_devices();
-        let value = get_path(&self.model, path)
-            .and_then(Value::as_array)
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_string)
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        let mut text = value.join(", ");
-        let mut picked: Option<Vec<String>> = None;
-        let slots = &mut self.content_focus;
-        let changed = field_row_path(ui, Some(path), label, |ui| {
-            let response = ui.add(
-                egui::TextEdit::singleline(&mut text)
-                    .desired_width((input_width(ui) - 150.0).max(80.0)),
-            );
-            slots.push((response.id, response.rect));
-            // Automatic first, then every detected pad.
-            let mut options: Vec<(String, Vec<String>)> = vec![("Automatic".to_string(), vec![])];
-            options.extend(
-                detected
-                    .iter()
-                    .map(|(label, device)| (label.clone(), vec![device.clone()])),
-            );
-            let current = options.iter().position(|(_, list)| *list == value);
-            let salt = format!("{path}#detected");
-            let step = combo_arrow_step(ui, &salt);
-            if step != 0 {
-                let next = current.map_or(0, |index| {
-                    (index as isize + step as isize).rem_euclid(options.len() as isize) as usize
-                });
-                picked = Some(options[next].1.clone());
-            }
-            let shown = current.map_or("Custom list", |index| options[index].0.as_str());
-            let picker = ComboBox::from_id_salt(&salt)
-                .width(140.0)
-                .selected_text(shown)
-                .show_ui(ui, |ui| {
-                    for (index, (name, list)) in options.iter().enumerate() {
-                        if ui.selectable_label(current == Some(index), name).clicked() {
-                            picked = Some(list.clone());
-                        }
-                    }
-                });
-            slots.push((picker.response.id, picker.response.rect));
-            response.changed()
-        });
-        if let Some(list) = picked {
-            let values = list.into_iter().map(Value::String).collect::<Vec<_>>();
-            set_json_path(&mut self.model, path, Value::Array(values));
-        } else if changed {
-            let values = text
-                .split(',')
-                .map(str::trim)
-                .filter(|part| !part.is_empty())
-                .map(|part| Value::String(part.to_string()))
-                .collect::<Vec<_>>();
-            set_json_path(&mut self.model, path, Value::Array(values));
-        }
-        self.show_field_error(ui, path);
     }
 
     pub(super) fn length_reference_extent(&self, path: &str) -> Option<f64> {
