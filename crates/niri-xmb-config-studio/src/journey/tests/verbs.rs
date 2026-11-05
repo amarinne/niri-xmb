@@ -33,10 +33,7 @@ fn pad_verbs_walk_levels_and_flip_a_toggle() {
     assert_eq!(rail(&harness), Some(1));
     press_verb(&mut harness, Verb::Up);
     press_verb(&mut harness, Verb::Confirm);
-    assert_eq!(
-        harness.state().breadcrumb(),
-        "Controller \u{203a} Device Settings"
-    );
+    assert_eq!(harness.state().breadcrumb(), "Controller \u{203a} Device");
     // Confirm enters one level per press: the page's first card; the ring
     // then walks to the Enabled checkbox.
     press_verb(&mut harness, Verb::Confirm);

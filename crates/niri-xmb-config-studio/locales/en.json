@@ -188,34 +188,30 @@
       "reason": "legacy"
     },
     "gamepad.devices": {
-      "description": "Select evdev device paths to read. Automatic discovery clears the selection and finds gamepad event nodes by their capabilities.",
-      "label": "Devices",
-      "reason": "legacy"
+      "label": "Devices"
     },
     "gamepad.enabled": {
-      "description": "Master switch for gamepad input. Off: the daemon ignores controllers entirely.",
+      "description": "Off: controllers are ignored",
       "label": "Enabled",
-      "reason": "legacy"
+      "reason": "special-value"
     },
     "gamepad.hints": {
-      "description": "Button glyph family shown in the studio: auto follows the connected pad, or pin xbox, playstation, or nintendo.",
-      "label": "Layout",
-      "reason": "legacy"
+      "description": "Auto follows the connected pad",
+      "label": "Button Glyphs",
+      "reason": "special-value"
     },
     "gamepad.mode.default": {
-      "description": "Mode at startup: game (input passes through to games) or navi (controller drives the desktop).",
+      "description": "Game passes input through; Navi drives the desktop",
       "label": "Default mode",
-      "reason": "legacy"
+      "reason": "special-value"
     },
     "gamepad.mode.grab_in_navi": {
-      "description": "Grab the controller exclusively in navi mode so games do not also receive the input.",
-      "label": "Grab in navi",
-      "reason": "legacy"
+      "description": "Games do not also receive the input",
+      "label": "Grab in Navi",
+      "reason": "side-effect"
     },
     "gamepad.mode.reset_on_disconnect": {
-      "description": "Return to game mode when the last controller disconnects.",
-      "label": "Reset on disconnect",
-      "reason": "legacy"
+      "label": "Reset on Disconnect"
     },
     "gamepad.mode.toggle": {
       "description": "Buttons held together (at least two) to switch between game and navi mode. Empty disables the toggle.",
@@ -453,14 +449,14 @@
       "reason": "legacy"
     },
     "gamepad.preset": {
-      "description": "Device normalization: none, auto, xbox, ds4, or flydigi. Does not change popup bindings.",
+      "description": "Normalizes device input; does not change popup bindings",
       "label": "Preset",
-      "reason": "legacy"
+      "reason": "side-effect"
     },
     "gamepad.rescue_combo": {
-      "description": "Hold both stick buttons for 10 seconds to stop controller capture.",
+      "description": "Hold both stick clicks for 10 seconds",
       "label": "Rescue combo",
-      "reason": "legacy"
+      "reason": "constraint"
     },
     "peek.arm_grace_ms": {
       "description": "How long peek stays click-through after appearing, in milliseconds.",
@@ -788,29 +784,25 @@
       "reason": "legacy"
     },
     "ui.action.changes": {
-      "description": "Show what changed: each pending config key with its old and new value, plus buttons to open the TOML in your editor.",
-      "label": "Changes",
-      "reason": "legacy"
+      "label": "Changes"
     },
     "ui.action.convert_curve": {
-      "description": "Add up to three interior points within the current pull bounds. Delete every point to use the power curve again.",
-      "label": "Edit as points",
-      "reason": "legacy"
+      "description": "Delete all points to return to the power curve",
+      "label": "Edit As Points",
+      "reason": "special-value"
     },
     "ui.action.dismiss": {
-      "description": "Hide this error message. The error itself is not fixed by dismissing it.",
-      "label": "Dismiss",
-      "reason": "legacy"
+      "label": "Dismiss"
     },
     "ui.action.linear": {
-      "description": "Reset the trigger response to a straight line (curve 1.0, no custom points).",
+      "description": "Removes custom points",
       "label": "Linear",
-      "reason": "legacy"
+      "reason": "side-effect"
     },
     "ui.action.load": {
-      "description": "Load the TOML file at the path above, discarding the in-memory model.",
+      "description": "Discards unsaved edits",
       "label": "Load",
-      "reason": "legacy"
+      "reason": "side-effect"
     },
     "ui.action.new_theme": {
       "description": "Create a new valid theme file beside the config with seeded defaults and select it.",
@@ -823,14 +815,12 @@
       "reason": "legacy"
     },
     "ui.action.restart_daemon": {
-      "description": "Restart the daemon from the config file on disk, or start it when none is running. Pending edits are not saved first.",
-      "label": "Restart daemon",
-      "reason": "legacy"
+      "description": "Pending edits are not saved",
+      "label": "Restart Daemon",
+      "reason": "side-effect"
     },
     "ui.action.save_restart": {
-      "description": "Validate and write the config file, then restart the daemon so it takes effect.",
-      "label": "Save & Restart",
-      "reason": "legacy"
+      "label": "Save & Restart"
     },
     "ui.buttons.default_set_fallback": {
       "description": "Remove this modset binding to use Base.",
@@ -973,19 +963,13 @@
       "reason": "legacy"
     },
     "ui.devices.add": {
-      "description": "Add an unused absolute event path, then edit it to match the device.",
-      "label": "+ Device path",
-      "reason": "legacy"
+      "label": "+ Device Path"
     },
     "ui.devices.automatic": {
-      "description": "Clear the device selection and discover gamepads automatically.",
-      "label": "Automatic discovery",
-      "reason": "legacy"
+      "label": "Automatic Discovery"
     },
     "ui.devices.live_scroll": {
-      "description": "Up and down scroll the live controller state. Close returns to the group.",
-      "label": "Scroll live state",
-      "reason": "legacy"
+      "label": "Scroll Readout"
     },
     "ui.flydigi.active_slot": {
       "description": "Profile slot the controller has selected; the studio does not change it.",
@@ -1893,34 +1877,22 @@
       "reason": "legacy"
     },
     "ui.keyboard.drawing_group": {
-      "description": "Select a key to filter the result list.",
-      "label": "Key drawing",
-      "reason": "legacy"
+      "label": "Key Drawing"
     },
     "ui.keyboard.results_group": {
-      "description": "Reach a result row and confirm to show its action and source.",
-      "label": "Results",
-      "reason": "legacy"
+      "label": "Results"
     },
     "ui.keyboard.search_group": {
-      "description": "Search hotkeys, actions, or titles, and clear the key filter.",
-      "label": "Search and filter",
-      "reason": "legacy"
+      "label": "Search and Filter"
     },
     "ui.list.cancel": {
-      "description": "Closes the confirmation and keeps the row.",
-      "label": "Cancel",
-      "reason": "legacy"
+      "label": "Cancel"
     },
     "ui.list.confirm_delete": {
-      "description": "Deletes the row from the list.",
-      "label": "Delete",
-      "reason": "legacy"
+      "label": "Delete"
     },
     "ui.list.delete": {
-      "description": "Opens a confirmation for deleting this row.",
-      "label": "Delete",
-      "reason": "legacy"
+      "label": "Delete"
     },
     "ui.list.delete_bar": {
       "description": "Confirmation for deleting a workspace bar.",
@@ -2003,14 +1975,10 @@
       "reason": "legacy"
     },
     "ui.section.controller": {
-      "description": "Gamepad device, pointer, bindings, and modsets.",
-      "label": "Controller",
-      "reason": "legacy"
+      "label": "Controller"
     },
     "ui.source_change": {
-      "description": "Choose whether to replace conflicting bindings.",
-      "label": "Source change",
-      "reason": "legacy"
+      "label": "Source Change"
     },
     "ui.trigger.shape": {
       "description": "Trigger response shaping presets. + Point edits the graph freely; the named presets set ready-made point sets.",

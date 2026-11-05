@@ -129,15 +129,6 @@ impl Section {
             Self::Keyboard => "Keyboard",
         }
     }
-
-    fn hint(self) -> &'static str {
-        match self {
-            Self::Controller => "Buttons, pointer, triggers, device",
-            Self::FlyDigi => "On-device profiles, mapping, curves, macros, lighting",
-            Self::Popup => "Panel, behavior, peek, animation, theme, colors, bars, inputs",
-            Self::Keyboard => "Niri keybinds and live input",
-        }
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -1663,7 +1654,7 @@ fn main() -> Result<()> {
         ..Default::default()
     };
     eframe::run_native(
-        "niri-xmb config",
+        "niri-xmb Config Studio",
         options,
         Box::new(move |cc| Ok(Box::new(StudioApp::new(cc, config, niri_xmb)))),
     )
