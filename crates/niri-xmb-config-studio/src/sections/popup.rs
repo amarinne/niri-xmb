@@ -31,14 +31,14 @@ const PEEK_DURATION_SPEC: NumericSpec<u64> = NumericSpec::new(
     25.0,
     Unit::Ms,
 );
-const PEEK_ARM_GRACE_SPEC: NumericSpec<u64> = NumericSpec::new(
+const PEEK_CLICK_THROUGH_SPEC: NumericSpec<u64> = NumericSpec::new(
     TIMING_SLIDER_MIN_MS,
     TIMING_SLIDER_MAX_MS,
     slider_typical::PEEK_ARM_GRACE,
     TIMING_SLIDER_STEP_MS as f64,
     Unit::Ms,
 );
-const PEEK_DEMOTE_SPEC: NumericSpec<u64> = NumericSpec::new(
+const PEEK_POINTER_LEAVE_SPEC: NumericSpec<u64> = NumericSpec::new(
     TIMING_SLIDER_MIN_MS,
     TIMING_SLIDER_MAX_MS,
     slider_typical::PEEK_DEMOTE,
@@ -105,7 +105,7 @@ impl StudioApp {
             "Navigation",
             &["deferred", "live"],
         );
-        self.bool_field(ui, "behavior.move_popup", "Border Drag");
+        self.bool_field(ui, "behavior.border_drag", "Border Drag");
         self.numeric_field(
             ui,
             "behavior.popup_grab_region",
@@ -316,13 +316,23 @@ impl StudioApp {
     fn peek_linger(&mut self, ui: &mut Ui) {
         self.bool_field(ui, "peek.enabled", "Enabled");
         self.numeric_field(ui, "peek.duration_ms", "Peek Linger", PEEK_DURATION_SPEC);
-        self.bool_field(ui, "peek.pointer_promote", "Pointer Promote");
+        self.bool_field(ui, "peek.pointer_takeover", "Pointer Takeover");
     }
 
     fn peek_grace(&mut self, ui: &mut Ui) {
-        self.bool_field(ui, "peek.move_popup", "Border Drag");
-        self.numeric_field(ui, "peek.arm_grace_ms", "Arm Grace", PEEK_ARM_GRACE_SPEC);
-        self.numeric_field(ui, "peek.demote_ms", "Demote Linger", PEEK_DEMOTE_SPEC);
+        self.bool_field(ui, "peek.border_drag", "Border Drag");
+        self.numeric_field(
+            ui,
+            "peek.click_through_delay_ms",
+            "Click Through Delay",
+            PEEK_CLICK_THROUGH_SPEC,
+        );
+        self.numeric_field(
+            ui,
+            "peek.pointer_leave_delay_ms",
+            "Pointer Leave Delay",
+            PEEK_POINTER_LEAVE_SPEC,
+        );
     }
 
     fn popup_animation_fields(&mut self, ui: &mut Ui) {
@@ -473,8 +483,16 @@ mod tests {
         for (path, label, spec) in [
             ("popup.follow_delay_ms", "Follow delay", FOLLOW_DELAY_SPEC),
             ("peek.duration_ms", "Peek Linger", PEEK_DURATION_SPEC),
-            ("peek.arm_grace_ms", "Arm Grace", PEEK_ARM_GRACE_SPEC),
-            ("peek.demote_ms", "Demote Linger", PEEK_DEMOTE_SPEC),
+            (
+                "peek.click_through_delay_ms",
+                "Click Through Delay",
+                PEEK_CLICK_THROUGH_SPEC,
+            ),
+            (
+                "peek.pointer_leave_delay_ms",
+                "Pointer Leave Delay",
+                PEEK_POINTER_LEAVE_SPEC,
+            ),
         ] {
             assert_slider_typical(label, spec, default(path));
         }

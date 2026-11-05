@@ -33,12 +33,12 @@ Peek expiry must pause while a focus event burst settles.
 
 ## Peek promotion
 
-`peek.pointer_promote = false` keeps the overlay click-through. Promotion is then
+`peek.pointer_takeover = false` keeps the overlay click-through. Promotion is then
 keybind-only. All pointer events pass to the surface below.
 
-`peek.pointer_promote = true` enables pointer handover:
+`peek.pointer_takeover = true` enables pointer handover:
 
-- The overlay must stay click-through for `peek.arm_grace_ms` after it appears.
+- The overlay must stay click-through for `peek.click_through_delay_ms` after it appears.
 - The panel rectangle must accept pointer input after the grace period.
 - No surface outside the panel may accept pointer input for the overlay.
 - Peek must never take keyboard focus.
@@ -46,7 +46,7 @@ keybind-only. All pointer events pass to the surface below.
 - A stationary pointer must not arm the overlay.
 - An armed overlay must not expire while the pointer rests on it.
 - An armed overlay must use `style.accent` after it claims pointer input.
-- Pointer exit must hide the overlay after `peek.demote_ms`.
+- Pointer exit must hide the overlay after `peek.pointer_leave_delay_ms`.
 - A click on peek must promote it and perform the selected action once.
 - Promotion must reuse the mapped surface without a second open animation.
 - Peek must never capture the full output.
@@ -128,8 +128,10 @@ Modsets under `gamepad.navi.modset` replace Base bindings while their activators
 are held. D-pad hats and `BTN_DPAD_*` events resolve the same bindings.
 Navi actions call Niri directly.
 
-Each modset has a unique nonempty `name`, an `activator` list, and a `bindings`
-table. Configure up to eight modsets with one to four distinct inputs each.
+Each modset has an optional `name`, an `activator` list, and a `bindings`
+table. An omitted name shows the activator's button labels: `LB`, `LT Pull`,
+or a composed `LB+RB`. A name that is set must be unique and wins over the
+derived label. Configure up to eight modsets with one to four distinct inputs each.
 Inputs accept evdev button names, 16-bit button codes, and trigger axes
 `ABS_Z` or `ABS_RZ`. Other axes are invalid. No two entries can have the same
 activator set, regardless of order or button aliases. Trigger inputs count as
@@ -142,11 +144,11 @@ modset. Releasing an activator input selects the largest remaining match,
 or Base when none matches. The old separate Hold tables and their migrations
 are removed. Old configurations require an explicit conversion before loading.
 
-Defaults provide Mod set 1 on `BTN_TL`, Mod set 2 on `BTN_TR`, a composed
-entry on both buttons, and a monitor entry on both trigger axes. The first
+Defaults provide `LB` on `BTN_TL`, `RB` on `BTN_TR`, a composed `LB+RB`
+entry on both buttons, and `LT Pull+RT Pull` on both trigger axes. The first
 entry focuses workspaces and windows. The second and composed entries move
 windows and columns. The trigger entry focuses and moves between monitors.
-The monitor entry precedes the composed entry and wins when both match.
+The trigger entry precedes the composed entry and wins when both match.
 These bindings include the old default Hold actions. The default buttons are
 the left and right shoulders; every activator is editable.
 
@@ -174,10 +176,11 @@ modset changes. Deferred combo members can use a modset action on unused release
 
 The Buttons page has one fixed-height toolbar directly above the drawing.
 On its left are Layers, Base and each modset in config order, and + Modset.
-Each chip shows activator inputs and the daemon's modset label. Selecting the
-active modset chip returns to Base. New entries start valid. The chip's hover
-text names its layer and activation, so no separate status line sits below
-the row.
+Each chip shows its activator inputs once when the name is the derived
+activator label, otherwise the inputs and the name. Selecting the active
+modset chip returns to Base. New entries start valid and are named after the
+button they take. The chip's hover text names its layer and activation, so no
+separate status line sits below the row.
 
 The toolbar's right side holds three panel toggles: Layer settings, Press
 together, and Display · N changes. At most one panel is open, none opens by
@@ -227,7 +230,7 @@ a second Close input, LB for Previous, and RB for Next. Confirm and Close also
 accept `auto`, which follows `gamepad.popup_confirm_button`: `"cross"` (default)
 or `"circle"`. Cross is South (Xbox A); Circle is East (Xbox B). Every layout
 uses the same rule. Close uses the other face button, plus Select by default.
-Controller identity and `gamepad.hints` do not change these assignments. Explicit per-verb button lists
+Controller identity and `gamepad.button_glyphs` do not change these assignments. Explicit per-verb button lists
 or numeric codes override the setting and remain as written. Popup → Inputs
 provides a keys-only Confirm button control, with field hover validation, Changes,
 undo, default revert, and Reset all support.
@@ -265,11 +268,11 @@ hand-written `auto` configs keep working exactly as before.
 Analog triggers scale pointer and scroll speed. `decel_axis` (default `ABS_Z`)
 brakes; `accel_axis` (default `ABS_RZ`) boosts. Either accepts the other
 trigger or a button, which acts as 0/1 and is smoothed; the two must differ.
-Pull is deadzoned and shaped, then capped by `*_trigger_full_pull` (default
+Pull is deadzoned and shaped, then capped by `full_pull` and `scroll_full_pull` (default
 1.0): pull at or above the cap counts as 100%.
 
 A `decel_floor` of exactly 0.0 is a full stop once the shaped pull reaches 1.0
-(full pull, or the lower `*_trigger_full_pull` cap). Short of that the factor
+(full pull, or the lower `full_pull` or `scroll_full_pull` cap). Short of that the factor
 follows the same curve with 0.01 standing in (`0^shape` would stop at the
 deadzone). The multiplier is smoothed, not the stick position.
 
@@ -351,7 +354,7 @@ rewriting the config. Holding L3 + R3 for ten seconds toggles recovery. Set
 `gamepad.rescue_combo = false` to disable the gesture. Recovery forces navi
 mode and ends when disabled or when the daemon restarts.
 
-`gamepad.hints` stores `auto`, `xbox`, `playstation`, or `nintendo` independently
+`gamepad.button_glyphs` stores `auto`, `xbox`, `playstation`, or `nintendo` independently
 of the mapping preset. Status reports `hints_resolved`, `active_device`,
 `default_controls`, and per-path `readers` with grab ownership and errors.
 Automatic hints follow the last deliberately used pad. Startup and ties use
@@ -363,7 +366,7 @@ from the standard axes.
 
 `gamepad.preset` selects `none`, `auto`, `xbox`, `ds4`, or `flydigi` for device
 mapping and the Xbox North/West swap. It does not add or change popup bindings.
-The studio drawing follows `gamepad.hints` (Auto resolves from the connected
+The studio drawing follows `gamepad.button_glyphs` (Auto resolves from the connected
 pad) independently of the preset.
 `auto` maps Flydigi VADER4 devices in Xbox/xpad mode to `xbox`, other
 xpad-compatible pads with face buttons to `xbox`, and Sony/DualShock/DualSense
@@ -398,9 +401,9 @@ Pointer travel must exceed `drag_threshold` before a press becomes a drag.
 Drop behavior settings must control tiled, floating, focus, and cursor results.
 The result must match those settings for empty workspaces and window targets.
 
-When `behavior.move_popup` is enabled, pressing the configured popup border and
+When `behavior.border_drag` is enabled, pressing the configured popup border and
 moving beyond `behavior.drag_threshold` moves the panel for that session.
-`peek.move_popup` separately opts an armed peek into this movement; passive peek
+`peek.border_drag` separately opts an armed peek into this movement; passive peek
 remains click-through. A border press never dispatches a Niri focus action.
 
 When column joining is disabled, a window target must have two zones.

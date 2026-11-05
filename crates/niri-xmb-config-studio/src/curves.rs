@@ -19,11 +19,12 @@ use serde_json::{Value, json};
 /// Config path of one consumer's pull-shape field (`deadzone`, `curve`,
 /// `points`): `trigger_*` for the pointer, `scroll_trigger_*` for scroll.
 pub(crate) fn shape_path(consumer: Consumer, name: &str) -> String {
-    let prefix = match consumer {
-        Consumer::Pointer => "trigger",
-        Consumer::Scroll => "scroll_trigger",
-    };
-    format!("gamepad.navi.pointer.{prefix}_{name}")
+    match (consumer, name) {
+        (Consumer::Pointer, "full_pull") => "gamepad.navi.pointer.full_pull".to_string(),
+        (Consumer::Scroll, "full_pull") => "gamepad.navi.pointer.scroll_full_pull".to_string(),
+        (Consumer::Pointer, _) => format!("gamepad.navi.pointer.trigger_{name}"),
+        (Consumer::Scroll, _) => format!("gamepad.navi.pointer.scroll_trigger_{name}"),
+    }
 }
 
 impl StudioApp {
@@ -37,18 +38,24 @@ impl StudioApp {
             .unwrap_or_else(defaults::trigger_deadzone) as f32;
         let full = get_path(&self.model, &shape_path(consumer, "full_pull"))
             .and_then(Value::as_f64)
-            .unwrap_or_else(defaults::trigger_full_pull) as f32;
+            .unwrap_or_else(defaults::full_pull) as f32;
         full.clamp((deadzone + 0.10).min(1.0), 1.0)
     }
 
     pub(crate) fn trigger_points_error(&self, consumer: Consumer) -> Option<String> {
-        let key = match consumer {
-            Consumer::Pointer => &shape_path(Consumer::Pointer, ""),
-            Consumer::Scroll => &shape_path(Consumer::Scroll, ""),
+        let prefixes: [&str; 2] = match consumer {
+            Consumer::Pointer => [
+                "gamepad.navi.pointer.trigger_",
+                "gamepad.navi.pointer.full_pull",
+            ],
+            Consumer::Scroll => [
+                "gamepad.navi.pointer.scroll_trigger_",
+                "gamepad.navi.pointer.scroll_full_pull",
+            ],
         };
         self.field_errors
             .iter()
-            .find(|error| error.path.starts_with(key))
+            .find(|error| prefixes.iter().any(|prefix| error.path.starts_with(prefix)))
             .map(|error| error.message.clone())
     }
 
@@ -195,7 +202,7 @@ impl StudioApp {
     /// Full pull: the pull at or above which the trigger counts as 100%, for
     /// triggers that never reach full travel. Bounded by the deadzone and the
     /// last shape point; the daemon rejects anything tighter.
-    pub(crate) fn trigger_full_pull_field(&mut self, ui: &mut Ui, consumer: Consumer) {
+    pub(crate) fn full_pull_field(&mut self, ui: &mut Ui, consumer: Consumer) {
         let path = shape_path(consumer, "full_pull");
         let deadzone = get_path(&self.model, &shape_path(consumer, "deadzone"))
             .and_then(Value::as_f64)
@@ -207,7 +214,7 @@ impl StudioApp {
         let min = (deadzone + 0.10001).max(last).clamp(0.5, 1.0);
         let mut value = get_path(&self.model, &path)
             .and_then(Value::as_f64)
-            .unwrap_or_else(defaults::trigger_full_pull);
+            .unwrap_or_else(defaults::full_pull);
         let (changed, slider) = field_row_tracked(ui, Some(&path), "Full Pull", |ui| {
             numeric_slider_tracked(
                 ui,
@@ -1151,7 +1158,7 @@ mod tests {
         // The pull cap defaults to full travel (100%), which is the top of its
         // range: the bar spans the valid envelope instead of a typical band.
         let full_pull = NumericSpec::new(30.0, 100.0, 30.0..=100.0, 1.0, Unit::Percent);
-        assert_slider_typical_edge("Full Pull", full_pull, defaults::trigger_full_pull());
+        assert_slider_typical_edge("Full Pull", full_pull, defaults::full_pull());
 
         // A shape point's output spans 0-100%, its whole meaningful range.
         let shape = NumericSpec::new(0.0, 100.0, 0.0..=100.0, 0.5, Unit::Percent);

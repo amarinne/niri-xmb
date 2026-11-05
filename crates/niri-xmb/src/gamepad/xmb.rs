@@ -222,7 +222,7 @@ mod tests {
                 ),
             ] {
                 let config = GamepadConfig {
-                    hints,
+                    button_glyphs: hints,
                     popup_confirm_button: setting,
                     ..GamepadConfig::default()
                 };

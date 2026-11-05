@@ -179,7 +179,7 @@ fn callout_labels_describe_each_situation() {
     assert_eq!(lb.main, "Back Mouse Button");
     assert_eq!(
         links::modifier_page_names(&model, Template::Xbox, "BTN_TL"),
-        ["Mod set 1", "Mod set 1 + Mod set 2"]
+        ["LB", "LB+RB"]
     );
 
     // Trigger buttons share their axis with the modset, so the pedal is a
@@ -188,7 +188,7 @@ fn callout_labels_describe_each_situation() {
     assert_eq!(lt.main, "Decel");
     assert_eq!(
         links::modifier_page_names(&model, Template::Xbox, "BTN_TL2"),
-        ["ABS_Z + ABS_RZ"]
+        ["LT Pull+RT Pull"]
     );
     assert!(
         links::modifier_page_names(&model, Template::Xbox, "BTN_SOUTH").is_empty(),
@@ -344,7 +344,7 @@ fn picker_lists_only_actions_valid_in_that_situation() {
 fn add_seeds_are_valid_and_never_placeholders() {
     let model = default_model();
     let mut seeded = model.clone();
-    while let Some(seed) = xhb::new_modset_seed(&seeded) {
+    while let Some(seed) = xhb::new_modset_seed(&seeded, Template::Xbox) {
         seeded["gamepad"]["navi"]["modset"]
             .as_array_mut()
             .unwrap()
@@ -447,6 +447,50 @@ fn modset_fallbacks_resolve_to_the_real_action() {
 }
 
 #[test]
+fn default_modset_chips_show_the_activator_label_once() {
+    let model = default_model();
+    assert_eq!(xhb::layer_label(Template::Xbox, &model, 0), "LB");
+    assert_eq!(xhb::layer_label(Template::Xbox, &model, 1), "RB");
+    assert_eq!(
+        xhb::layer_label(Template::Xbox, &model, 2),
+        "LT Pull+RT Pull"
+    );
+    assert_eq!(xhb::layer_label(Template::Xbox, &model, 3), "LB+RB");
+    let mut named = model.clone();
+    named["gamepad"]["navi"]["modset"][0]["name"] = json!("Navigation");
+    assert_eq!(
+        xhb::layer_label(Template::Xbox, &named, 0),
+        "LB · Navigation"
+    );
+}
+
+#[test]
+fn new_modset_seed_names_the_assigned_button() {
+    let model = default_model();
+    for template in [Template::Xbox, Template::Ds4] {
+        let seed = xhb::new_modset_seed(&model, template).expect("free input");
+        let input = seed["activator"][0].as_str().expect("one input");
+        assert_eq!(
+            seed["name"],
+            json!(xhb::input_label(template, input)),
+            "{template:?}"
+        );
+    }
+    let seed = xhb::new_modset_seed(&model, Template::Ds4).expect("free input");
+    let input = seed["activator"][0].as_str().expect("one input");
+    if input == "BTN_NORTH" {
+        assert_eq!(seed["name"], json!("Triangle"));
+    }
+    // An explicit name equal to the next free button label steers the seed
+    // to another input so the new entry stays valid.
+    let mut named = model.clone();
+    named["gamepad"]["navi"]["modset"][0]["name"] =
+        json!(xhb::input_label(Template::Xbox, "BTN_NORTH"));
+    let seed = xhb::new_modset_seed(&named, Template::Xbox).expect("free input");
+    assert_ne!(seed["activator"][0], json!("BTN_NORTH"));
+}
+
+#[test]
 fn inspector_lists_modset_overrides() {
     let mut model = default_model();
     model["gamepad"]["navi"]["modset"][3]["bindings"]["BTN_SOUTH"] = json!("key.q");
@@ -459,14 +503,11 @@ fn inspector_lists_modset_overrides() {
         parts.iter().any(|part| part == "Popup verbs: Confirm"),
         "{parts:?}"
     );
-    assert!(
-        parts.iter().any(|part| part == "Mod set 1 + Mod set 2: Q"),
-        "{parts:?}"
-    );
+    assert!(parts.iter().any(|part| part == "LB+RB: Q"), "{parts:?}");
     assert!(
         parts
             .iter()
-            .any(|part| part == "ABS_Z + ABS_RZ: Next Monitor"),
+            .any(|part| part == "LT Pull+RT Pull: Next Monitor"),
         "{parts:?}"
     );
 }

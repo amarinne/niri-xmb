@@ -160,7 +160,7 @@ pub(super) fn default_removal_label(situation: &Situation) -> &'static str {
 }
 
 /// What acts when the edited situation has no binding: the display action and
-/// its source, for example `("Left click", "Base")` or `("Scroll Up", "Modset 1")`.
+/// its source, for example `("Left click", "Base")` or `("Scroll Up", "LB")`.
 pub(super) fn fallback_text(
     model: &Value,
     _template: Template,

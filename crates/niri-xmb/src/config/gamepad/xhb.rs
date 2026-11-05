@@ -1,5 +1,6 @@
 //! Configurable mod sets. Base remains `navi.bindings`.
-use serde::{Deserialize, Serialize};
+use serde::ser::SerializeStruct;
+use serde::{Deserialize, Serialize, Serializer};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const XHB_TAP_MIN_MS: u64 = 150;
@@ -16,13 +17,40 @@ pub enum XhbActivation {
     Mixed,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GamepadModsetConfig {
+    /// Optional label. Omitted or blank means the activator's button labels.
+    #[serde(default)]
     pub name: String,
     pub activator: Vec<String>,
     #[serde(default)]
     pub bindings: BTreeMap<String, String>,
+}
+
+impl GamepadModsetConfig {
+    /// The explicit name, or the activator's button labels when it is omitted.
+    pub fn display_name(&self) -> String {
+        let name = self.name.trim();
+        if name.is_empty() {
+            derived_modset_name(&self.activator)
+        } else {
+            name.to_string()
+        }
+    }
+}
+
+impl Serialize for GamepadModsetConfig {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let mut state = serializer.serialize_struct("GamepadModsetConfig", 3)?;
+        state.serialize_field("name", &self.display_name())?;
+        state.serialize_field("activator", &self.activator)?;
+        state.serialize_field("bindings", &self.bindings)?;
+        state.end()
+    }
 }
 
 pub fn default_modsets() -> Vec<GamepadModsetConfig> {
@@ -47,11 +75,11 @@ pub fn default_modsets() -> Vec<GamepadModsetConfig> {
         ("BTN_DPAD_DOWN", "niri.move-column-right"),
     ];
     vec![
-        entry("Mod set 1", &["BTN_TL"], &navigation),
-        entry("Mod set 2", &["BTN_TR"], &movement),
+        entry("LB", &["BTN_TL"], &navigation),
+        entry("RB", &["BTN_TR"], &movement),
         // Keep monitor actions ahead of the composed button entry on a tie.
         entry(
-            "Monitors",
+            "LT Pull+RT Pull",
             &["ABS_Z", "ABS_RZ"],
             &[
                 ("BTN_DPAD_LEFT", "niri.focus-monitor-prev"),
@@ -62,35 +90,68 @@ pub fn default_modsets() -> Vec<GamepadModsetConfig> {
             ],
         ),
         // The old equal-size fallback selected the window map.
-        entry("Combined", &["BTN_TL", "BTN_TR"], &movement),
+        entry("LB+RB", &["BTN_TL", "BTN_TR"], &movement),
     ]
 }
 
-/// Composed entries derive their visible label from single-button entries.
-/// If any component has no single-button entry, use the physical button names.
+/// The name the daemon shows for a modset, including a derived default.
 pub fn modset_label(sets: &[GamepadModsetConfig], index: usize) -> String {
-    let Some(set) = sets.get(index) else {
-        return String::new();
-    };
-    if set.activator.len() == 1 {
-        return set.name.clone();
-    }
-    let components: Option<Vec<_>> = set
-        .activator
+    sets.get(index)
+        .map(GamepadModsetConfig::display_name)
+        .unwrap_or_default()
+}
+
+/// Button labels used when a modset has no explicit name. The studio seeds the
+/// same words for the current controller layout.
+fn derived_modset_name(activator: &[String]) -> String {
+    activator
         .iter()
-        .map(|button| {
-            let code = super::gamepad_modset_input(button).ok()?;
-            sets.iter()
-                .find(|single| {
-                    single.activator.len() == 1
-                        && super::gamepad_modset_input(&single.activator[0]).ok() == Some(code)
-                })
-                .map(|single| single.name.clone())
-        })
-        .collect();
-    components
-        .unwrap_or_else(|| set.activator.clone())
-        .join(" + ")
+        .map(|input| modset_input_label(input))
+        .collect::<Vec<_>>()
+        .join("+")
+}
+
+fn modset_input_label(input: &str) -> String {
+    let Ok(parsed) = super::gamepad_modset_input(input) else {
+        return input.to_string();
+    };
+    match parsed {
+        super::GamepadModsetInput::Axis(code) if code == evdev::AbsoluteAxisCode::ABS_Z.0 => {
+            "LT Pull".to_string()
+        }
+        super::GamepadModsetInput::Axis(code) if code == evdev::AbsoluteAxisCode::ABS_RZ.0 => {
+            "RT Pull".to_string()
+        }
+        super::GamepadModsetInput::Axis(_) => input.to_string(),
+        super::GamepadModsetInput::Button(code) => button_label(code).unwrap_or(input).to_string(),
+    }
+}
+
+fn button_label(code: u16) -> Option<&'static str> {
+    Some(match code {
+        c if c == evdev::KeyCode::BTN_SOUTH.0 => "A",
+        c if c == evdev::KeyCode::BTN_EAST.0 => "B",
+        c if c == evdev::KeyCode::BTN_WEST.0 => "X",
+        c if c == evdev::KeyCode::BTN_NORTH.0 => "Y",
+        c if c == evdev::KeyCode::BTN_TL.0 => "LB",
+        c if c == evdev::KeyCode::BTN_TR.0 => "RB",
+        c if c == evdev::KeyCode::BTN_TL2.0 => "LT",
+        c if c == evdev::KeyCode::BTN_TR2.0 => "RT",
+        c if c == evdev::KeyCode::BTN_SELECT.0 => "Select",
+        c if c == evdev::KeyCode::BTN_START.0 => "Start",
+        c if c == evdev::KeyCode::BTN_MODE.0 => "Guide",
+        c if c == evdev::KeyCode::BTN_DPAD_UP.0 => "D-pad Up",
+        c if c == evdev::KeyCode::BTN_DPAD_DOWN.0 => "D-pad Down",
+        c if c == evdev::KeyCode::BTN_DPAD_LEFT.0 => "D-pad Left",
+        c if c == evdev::KeyCode::BTN_DPAD_RIGHT.0 => "D-pad Right",
+        c if c == evdev::KeyCode::BTN_THUMBL.0 => "L3",
+        c if c == evdev::KeyCode::BTN_THUMBR.0 => "R3",
+        c if c == evdev::KeyCode::BTN_TRIGGER_HAPPY1.0 => "P1",
+        c if c == evdev::KeyCode::BTN_TRIGGER_HAPPY2.0 => "P2",
+        c if c == evdev::KeyCode::BTN_TRIGGER_HAPPY3.0 => "P3",
+        c if c == evdev::KeyCode::BTN_TRIGGER_HAPPY4.0 => "P4",
+        _ => return None,
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -146,9 +207,7 @@ pub fn validate_modsets(sets: &[GamepadModsetConfig]) -> Vec<String> {
         .collect();
     for (index, set) in sets.iter().enumerate() {
         let path = format!("gamepad.navi.modset[{index}]");
-        if set.name.trim().is_empty() {
-            errors.push(format!("{path}.name must not be empty"));
-        } else if !names.insert(set.name.trim()) {
+        if !names.insert(set.display_name()) {
             errors.push(format!("{path}.name must be unique"));
         }
         if set.activator.is_empty() || set.activator.len() > MODSET_MAX_BUTTONS {
@@ -207,12 +266,14 @@ mod tests {
     fn modset_shape_defaults_labels_and_roundtrip() {
         let sets = default_modsets();
         assert!(validate_modsets(&sets).is_empty());
-        assert_eq!(modset_label(&sets, 3), "Mod set 1 + Mod set 2");
+        assert_eq!(modset_label(&sets, 0), "LB");
+        assert_eq!(modset_label(&sets, 1), "RB");
+        assert_eq!(modset_label(&sets, 2), "LT Pull+RT Pull");
+        assert_eq!(modset_label(&sets, 3), "LB+RB");
         let mut custom = sets.clone();
         custom[0].name = "Navigation".into();
-        assert_eq!(modset_label(&custom, 3), "Navigation + Mod set 2");
-        custom.remove(0);
-        assert_eq!(modset_label(&custom, 2), "BTN_TL + BTN_TR");
+        assert_eq!(modset_label(&custom, 0), "Navigation");
+        assert_eq!(modset_label(&custom, 3), "LB+RB");
         let config = super::super::GamepadNaviConfig::default();
         let restored =
             toml::from_str::<super::super::GamepadNaviConfig>(&toml::to_string(&config).unwrap())
@@ -234,6 +295,42 @@ mod tests {
         ] {
             assert!(toml::from_str::<GamepadXhbConfig>(old).is_err());
         }
+    }
+    #[test]
+    fn omitted_names_derive_from_the_activator_labels() {
+        let set = |activator: &[&str]| GamepadModsetConfig {
+            name: String::new(),
+            activator: activator.iter().map(|input| (*input).to_string()).collect(),
+            bindings: BTreeMap::new(),
+        };
+        assert_eq!(set(&["BTN_TL"]).display_name(), "LB");
+        assert_eq!(set(&["BTN_TL", "BTN_TR"]).display_name(), "LB+RB");
+        assert_eq!(set(&["ABS_Z", "ABS_RZ"]).display_name(), "LT Pull+RT Pull");
+        assert_eq!(set(&["BTN_TL", "BTN_TR"]).display_name(), "LB+RB");
+        assert_eq!(set(&["0x130"]).display_name(), "A");
+        let mut named = set(&["BTN_TL"]);
+        named.name = " Navigation ".into();
+        assert_eq!(named.display_name(), "Navigation");
+        let sets = vec![set(&["BTN_TL"]), set(&["BTN_TR"])];
+        assert!(validate_modsets(&sets).is_empty());
+        let mut duplicate = sets.clone();
+        duplicate[1].name = "LB".into();
+        assert!(
+            validate_modsets(&duplicate)
+                .iter()
+                .any(|error| error.contains("name must be unique"))
+        );
+    }
+    #[test]
+    fn omitted_names_report_the_derived_label_in_config_json() {
+        let config: super::super::GamepadNaviConfig = toml::from_str(
+            "modset = [{ activator = ['BTN_TL', 'BTN_TR'], bindings = { BTN_SOUTH = 'key.q' } }]",
+        )
+        .unwrap();
+        let json = serde_json::to_value(&config).unwrap();
+        assert_eq!(json["modset"][0]["name"], "LB+RB");
+        let saved = toml::to_string(&config).unwrap();
+        assert!(saved.contains("name = \"LB+RB\""), "{saved}");
     }
     #[test]
     fn constraints_reject_alias_duplicates_axes_empty_and_oversized_entries() {
@@ -270,12 +367,6 @@ mod tests {
             errors
                 .iter()
                 .any(|error| error.contains("regardless of button order"))
-        );
-        sets[0].name = " ".into();
-        assert!(
-            validate_modsets(&sets)
-                .iter()
-                .any(|error| error.contains("name must not be empty"))
         );
         sets.resize(9, sets[0].clone());
         assert!(validate_modsets(&sets)[0].contains("at most 8"));

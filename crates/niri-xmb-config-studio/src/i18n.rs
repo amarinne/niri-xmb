@@ -330,6 +330,8 @@ mod tests {
             "gamepad.navi.modset.",
             "gamepad.navi.modset.0.bindings",
             "gamepad.navi.pointer",
+            "gamepad.navi.pointer.trigger_",
+            "gamepad.navi.pointer.scroll_trigger_",
             "gamepad.navi.pointer.trigger_points",
             "gamepad.navi.pointer.scroll_trigger_points",
             "gamepad.navi.pointer.trigger_deadzone",

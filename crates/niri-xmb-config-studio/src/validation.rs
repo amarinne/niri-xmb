@@ -384,13 +384,13 @@ const NUMERIC_RANGES: &[(&str, NumericKind, f64, f64)] = &[
         MAX_DURATION_MS_F64,
     ),
     (
-        "peek.arm_grace_ms",
+        "peek.click_through_delay_ms",
         NumericKind::Unsigned,
         0.0,
         MAX_DURATION_MS_F64,
     ),
     (
-        "peek.demote_ms",
+        "peek.pointer_leave_delay_ms",
         NumericKind::Unsigned,
         0.0,
         MAX_DURATION_MS_F64,
@@ -723,14 +723,14 @@ mod tests {
     #[test]
     fn invalid_numeric_text_does_not_hide_modset_errors_or_change_daemon_wording() {
         let mut config = Config::default();
-        config.gamepad.navi.modset[0].name.clear();
+        config.gamepad.navi.modset[1].name = config.gamepad.navi.modset[0].name.clone();
         config.gamepad.navi.modset[1].activator = vec!["ABS_X".into()];
         let messages = config.validate_all();
         let mut model = serde_json::to_value(config).unwrap();
         model["gamepad"]["navi"]["xhb"]["tap_ms"] = json!("invalid");
         let errors = field_errors(&model);
         for path in [
-            "gamepad.navi.modset.0.name",
+            "gamepad.navi.modset.1.name",
             "gamepad.navi.modset.1.activator",
         ] {
             assert!(

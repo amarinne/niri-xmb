@@ -224,7 +224,7 @@ impl Default for AnimationConfig {
 /// again once navigation stops. It never takes pointer or keyboard input, so
 /// the keybinds driving the navigation keep working.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct PeekConfig {
     pub enabled: bool,
     /// How long the overlay lingers after the last focus change. Each further
@@ -239,19 +239,19 @@ pub struct PeekConfig {
     /// it.
     ///
     /// On by default: a click on the overlay promotes it in place.
-    pub pointer_promote: bool,
+    pub pointer_takeover: bool,
     /// Allow moving an armed peek from its border. Off keeps peek passive.
-    pub move_popup: bool,
+    pub border_drag: bool,
     /// How long the overlay stays click-through after appearing.
     ///
     /// A click already travelling towards whatever the overlay just covered must
     /// still land there, so the pointer region is withheld for this long.
-    pub arm_grace_ms: u64,
+    pub click_through_delay_ms: u64,
     /// How long the overlay lingers after the pointer leaves it again.
     ///
     /// Shorter than `duration_ms`: the user just declined it by moving away, and
     /// the full countdown would read as the panel refusing to go.
-    pub demote_ms: u64,
+    pub pointer_leave_delay_ms: u64,
 }
 
 impl Default for PeekConfig {
@@ -259,10 +259,10 @@ impl Default for PeekConfig {
         Self {
             enabled: true,
             duration_ms: 2000,
-            pointer_promote: true,
-            move_popup: true,
-            arm_grace_ms: 500,
-            demote_ms: 1500,
+            pointer_takeover: true,
+            border_drag: true,
+            click_through_delay_ms: 500,
+            pointer_leave_delay_ms: 1500,
         }
     }
 }
@@ -278,13 +278,13 @@ pub enum NavigationMode {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct BehaviorConfig {
     /// `deferred` queues the move until confirmed; `live` follows immediately.
     pub navigation: NavigationMode,
     pub drag_threshold: f64,
     /// Allow a manual popup to move when its border is pressed and held.
-    pub move_popup: bool,
+    pub border_drag: bool,
     /// Border inset, in logical pixels, that starts a popup move press.
     pub popup_grab_region: f64,
     pub empty_drop_floats: bool,
@@ -310,7 +310,7 @@ impl Default for BehaviorConfig {
         Self {
             navigation: NavigationMode::Live,
             drag_threshold: 5.0,
-            move_popup: true,
+            border_drag: true,
             popup_grab_region: 96.0,
             empty_drop_floats: false,
             floating_drop_tiles: false,

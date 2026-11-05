@@ -1132,7 +1132,7 @@ mod tests {
         let app = harness.state_mut();
         // The Layout switch writes the config model, not a view-local field.
         app.set_hints("playstation");
-        assert_eq!(app.model["gamepad"]["hints"], json!("playstation"));
+        assert_eq!(app.model["gamepad"]["button_glyphs"], json!("playstation"));
         app.sync_history();
         assert!(app.dirty(), "a Layout pick must be a pending edit");
         // An explicit choice draws that family whatever pad is connected.

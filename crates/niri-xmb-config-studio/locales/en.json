@@ -78,6 +78,9 @@
     "bars_enabled": {
       "label": "Enabled"
     },
+    "behavior.border_drag": {
+      "label": "Border Drag"
+    },
     "behavior.close_on_drop": {
       "label": "Drop"
     },
@@ -112,9 +115,6 @@
     "behavior.focus_after_drop": {
       "label": "Focus After Drop"
     },
-    "behavior.move_popup": {
-      "label": "Border Drag"
-    },
     "behavior.navigation": {
       "label": "Navigation"
     },
@@ -131,17 +131,17 @@
     "behavior.snap_cursor_after_drop": {
       "label": "Snap Cursor After Drop"
     },
+    "gamepad.button_glyphs": {
+      "description": "Auto follows the connected pad",
+      "label": "Button Glyphs",
+      "reason": "special-value"
+    },
     "gamepad.devices": {
       "label": "Devices"
     },
     "gamepad.enabled": {
       "description": "Off: controllers are ignored",
       "label": "Enabled",
-      "reason": "special-value"
-    },
-    "gamepad.hints": {
-      "description": "Auto follows the connected pad",
-      "label": "Button Glyphs",
       "reason": "special-value"
     },
     "gamepad.mode.default": {
@@ -211,6 +211,11 @@
     "gamepad.navi.pointer.enabled": {
       "label": "Enabled"
     },
+    "gamepad.navi.pointer.full_pull": {
+      "description": "Pulls past this count as 100%",
+      "label": "Full Pull",
+      "reason": "special-value"
+    },
     "gamepad.navi.pointer.invert_x": {
       "label": "Invert X"
     },
@@ -251,6 +256,11 @@
     "gamepad.navi.pointer.scroll_enabled": {
       "label": "Enabled"
     },
+    "gamepad.navi.pointer.scroll_full_pull": {
+      "description": "Pulls past this count as 100%",
+      "label": "Full Pull",
+      "reason": "special-value"
+    },
     "gamepad.navi.pointer.scroll_invert_x": {
       "label": "Invert X"
     },
@@ -274,11 +284,6 @@
     "gamepad.navi.pointer.scroll_trigger_deadzone": {
       "label": "Trigger Deadzone"
     },
-    "gamepad.navi.pointer.scroll_trigger_full_pull": {
-      "description": "Pulls past this count as 100%",
-      "label": "Full Pull",
-      "reason": "special-value"
-    },
     "gamepad.navi.pointer.source": {
       "label": "Source"
     },
@@ -300,11 +305,6 @@
     },
     "gamepad.navi.pointer.trigger_deadzone": {
       "label": "Trigger Deadzone"
-    },
-    "gamepad.navi.pointer.trigger_full_pull": {
-      "description": "Pulls past this count as 100%",
-      "label": "Full Pull",
-      "reason": "special-value"
     },
     "gamepad.navi.pointer.trigger_threshold": {
       "description": "Counts as held for modset activation",
@@ -358,13 +358,15 @@
       "label": "Rescue combo",
       "reason": "constraint"
     },
-    "peek.arm_grace_ms": {
-      "description": "Counts from when peek appears",
-      "label": "Arm Grace",
-      "reason": "constraint"
+    "peek.border_drag": {
+      "description": "Off keeps peek passive",
+      "label": "Border Drag",
+      "reason": "consequence"
     },
-    "peek.demote_ms": {
-      "label": "Demote Linger"
+    "peek.click_through_delay_ms": {
+      "description": "Counts from when peek appears",
+      "label": "Click Through Delay",
+      "reason": "constraint"
     },
     "peek.duration_ms": {
       "label": "Peek Linger"
@@ -374,14 +376,12 @@
       "label": "Enabled",
       "reason": "side-effect"
     },
-    "peek.move_popup": {
-      "description": "Off keeps peek passive",
-      "label": "Border Drag",
-      "reason": "consequence"
+    "peek.pointer_leave_delay_ms": {
+      "label": "Pointer Leave Delay"
     },
-    "peek.pointer_promote": {
+    "peek.pointer_takeover": {
       "description": "Off keeps peek click-through",
-      "label": "Pointer Promote",
+      "label": "Pointer Takeover",
       "reason": "consequence"
     },
     "popup.canvas_height": {

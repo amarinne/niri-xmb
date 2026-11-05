@@ -65,10 +65,11 @@ entry appears as **niri-xmb Config**.
   stays in the same place on every tab. A segmented switch always shows
   **Base** (`gamepad.navi.bindings`),
   and each configured modset (`gamepad.navi.modset`).
-  **+ Modset** adds a unique name and an unused single-input activator.
-  Every entry can be renamed or deleted. Activator inputs accept comma-separated
-  buttons and `ABS_Z` / `ABS_RZ`. Each entry allows one to four distinct inputs;
-  the list allows eight entries. Names and activator sets must be unique.
+  **+ Modset** adds an unused single-input activator and names it after that
+  button. Every entry can be renamed or deleted. Activator inputs accept
+  comma-separated buttons and `ABS_Z` / `ABS_RZ`. Each entry allows one to four
+  distinct inputs; the list allows eight entries. Explicit names and activator
+  sets must be unique; an omitted name shows the activator labels.
   An invalid input gets a red border and a hover card in daemon wording, and
   blocks Save.
   Base keeps the controller drawing and dock. Above 820 px the
@@ -124,8 +125,8 @@ entry appears as **niri-xmb Config**.
   Each selected modset uses the existing D-pad and face-button cross grid.
   Click a slot to open the dock, or drag actions between slots and the dock.
   Extra buttons remain below the grid. Dim labels show Base fallback.
-  Composed labels join single-input entry names, or use activator names when
-  no complete set of component entries exists.
+  A chip shows the activator labels once when they are the derived name, and
+  the inputs followed by an explicit name.
   In navi mode, the studio uses Base and modsets like any desktop window.
   In game mode, it receives the configured popup verbs through the daemon
   stream. The popup takes priority while it owns keyboard focus. The studio
@@ -140,7 +141,7 @@ entry appears as **niri-xmb Config**.
   binding, modset list, or combo with **Revert**, **Reset all** restores every
   binding, modset, and combo in one undo step while keeping the
   modset enable and timing settings, and **Layout** edits
-  `gamepad.hints`: Auto follows the connected pad, or pins Xbox, PlayStation,
+  `gamepad.button_glyphs`: Auto follows the connected pad, or pins Xbox, PlayStation,
   or Nintendo glyphs.
 - The dock lists actions as plain-language buttons. Open combo and mode toggle
   use the shared input picker. Modset activators use a comma-separated text field.
@@ -258,7 +259,7 @@ previous, and close. The keyboard and the pad send the same verbs.
   and Popup) and keep the depth; each page keeps its own path. In the Buttons
   Layers group they cycle the layers.
 - **Breadcrumb and hints.** The page header shows the focused path, for
-  example `Controller › Buttons › Layers › LB · Mod set 1`. The hint bar shows
+  example `Controller › Buttons › Layers › LB`. The hint bar shows
   the first input of each verb and its meaning at the current level: pad
   glyphs after a pad verb, key names after a keyboard verb.
 - **Pad verbs.** In game mode, the daemon sends pad verbs to the focused
@@ -294,7 +295,8 @@ The dock keyboard uses the Keyboard drawing's square key geometry and fits its c
   sliders span their whole valid envelope because a point may sit anywhere.
 - `+ Add bar` / `+ Add placement` seed an unused live output name (falling
   back to `eDP-1`, `HDMI-A-1`, …) and `+ Modset` seeds a valid single-input
-  modset, so new items are valid on creation instead of failing at save time.
+  modset named after its button, so new items are valid on creation instead of
+  failing at save time.
 - While any field is invalid, Save and Save & Restart are disabled and
   the action bar counts the invalid fields. Choosing `(none)` in the
   `Theme file` dropdown removes the theme reference instead of writing an

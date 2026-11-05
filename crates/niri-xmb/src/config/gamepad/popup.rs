@@ -291,7 +291,7 @@ mod tests {
                     config.gamepad.popup_confirm_button,
                     PopupConfirmButton::Cross
                 );
-                config.gamepad.hints = hints;
+                config.gamepad.button_glyphs = hints;
                 config.gamepad.popup_confirm_button = setting;
                 config.validate().unwrap();
                 let map =

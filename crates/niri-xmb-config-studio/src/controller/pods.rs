@@ -732,7 +732,7 @@ impl StudioApp {
         self.point_inspector(ui, consumer);
         ui.add_space(4.0);
         self.trigger_deadzone_field(ui, consumer);
-        self.trigger_full_pull_field(ui, consumer);
+        self.full_pull_field(ui, consumer);
         // Points take precedence; the stored exponent applies again once
         // the last interior point is removed.
         self.numeric_field(
@@ -1239,6 +1239,11 @@ fn consumer_frame(active: bool) -> egui::Frame {
 /// shape's deadzone, curve and cap. Shape points are compared separately.
 fn shared_response(model: &Value, scroll: bool) -> [f64; 9] {
     let defaults = niri_xmb::config::GamepadPointerConfig::default();
+    let full_pull_key = if scroll {
+        "gamepad.navi.pointer.scroll_full_pull"
+    } else {
+        "gamepad.navi.pointer.full_pull"
+    };
     let (prefix, deadzone, curve, accel, pull_deadzone, pull_curve, pull_full) = if scroll {
         (
             "scroll_",
@@ -1247,7 +1252,7 @@ fn shared_response(model: &Value, scroll: bool) -> [f64; 9] {
             defaults.scroll_accel,
             defaults.scroll_trigger_deadzone,
             defaults.scroll_trigger_curve,
-            defaults.scroll_trigger_full_pull,
+            defaults.scroll_full_pull,
         )
     } else {
         (
@@ -1257,14 +1262,15 @@ fn shared_response(model: &Value, scroll: bool) -> [f64; 9] {
             defaults.accel,
             defaults.trigger_deadzone,
             defaults.trigger_curve,
-            defaults.trigger_full_pull,
+            defaults.full_pull,
         )
     };
     // f32 defaults are rounded so a copied default stays a short TOML number.
+    let rounded = |default: f32| (f64::from(default) * 1e4).round() / 1e4;
     let number = |key: String, default: f32| {
         get_path(model, &format!("gamepad.navi.pointer.{key}"))
             .and_then(Value::as_f64)
-            .unwrap_or_else(|| (f64::from(default) * 1e4).round() / 1e4)
+            .unwrap_or_else(|| rounded(default))
     };
     let enabled = get_path(
         model,
@@ -1281,7 +1287,9 @@ fn shared_response(model: &Value, scroll: bool) -> [f64; 9] {
         number(format!("{prefix}accel.smoothing_ms"), accel.smoothing_ms),
         number(format!("{prefix}trigger_deadzone"), pull_deadzone),
         number(format!("{prefix}trigger_curve"), pull_curve),
-        number(format!("{prefix}trigger_full_pull"), pull_full),
+        get_path(model, full_pull_key)
+            .and_then(Value::as_f64)
+            .unwrap_or_else(|| rounded(pull_full)),
     ]
 }
 
@@ -1434,7 +1442,7 @@ mod tests {
     fn sync_copies_the_pull_shape_and_a_differing_scroll_shape_turns_it_off() {
         let mut model = serde_json::json!({"gamepad": {"navi": {"pointer": {
             "trigger_deadzone": 0.11,
-            "trigger_full_pull": 0.9,
+            "full_pull": 0.9,
             "trigger_curve": 2.0,
             "trigger_points": [{"pull": 0.5, "output": 0.2}],
         }}}});
