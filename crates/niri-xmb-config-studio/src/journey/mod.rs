@@ -95,11 +95,10 @@ pub(crate) fn node_labelled(
 }
 
 /// The shortest verb sequence from the current path to `target` in this
-/// frame's tree, found by running the real engine on copies. Left and
-/// right never leave a Choice field (they step it), and confirm only
+/// frame's tree, found by running the real engine on copies. Confirm only
 /// enters containers, so the plan changes no value.
 fn plan(focus: &crate::focus::FocusEngine, target: egui::Id) -> Option<Vec<crate::verbs::Verb>> {
-    use crate::focus::{Dir, FieldKind, NodeKind};
+    use crate::focus::{Dir, NodeKind};
     use crate::verbs::Verb;
     use std::collections::{HashSet, VecDeque};
     let chain = focus.chain(target);
@@ -114,14 +113,14 @@ fn plan(focus: &crate::focus::FocusEngine, target: egui::Id) -> Option<Vec<crate
             continue;
         }
         let current = state.current().cloned();
-        let choice = current.as_ref().and_then(|node| node.field_kind()) == Some(FieldKind::Choice);
         let container = current
             .as_ref()
             .is_some_and(|node| !matches!(node.kind, NodeKind::Field(_) | NodeKind::Item(..)));
         // Moving across sections or page tabs shows another page in the
         // app; only do it to leave a branch the target is not on.
         let on_branch = current.as_ref().is_some_and(|node| {
-            matches!(node.kind, NodeKind::Section(_) | NodeKind::Page(_)) && chain.contains(&node.id)
+            matches!(node.kind, NodeKind::Section(_) | NodeKind::Page(_))
+                && chain.contains(&node.id)
         });
         for verb in [
             Verb::Up,
@@ -136,16 +135,21 @@ fn plan(focus: &crate::focus::FocusEngine, target: egui::Id) -> Option<Vec<crate
                 Verb::Up | Verb::Down | Verb::Left | Verb::Right if on_branch => false,
                 Verb::Up => next.move_dir(Dir::Up),
                 Verb::Down => next.move_dir(Dir::Down),
-                Verb::Left if !choice => next.move_dir(Dir::Left),
-                Verb::Right if !choice => next.move_dir(Dir::Right),
+                Verb::Left => next.move_dir(Dir::Left),
+                Verb::Right => next.move_dir(Dir::Right),
                 // Confirm on a section lands on its shown page.
                 Verb::Confirm
-                    if matches!(current.as_ref().map(|node| &node.kind), Some(NodeKind::Section(_)))
-                        && chain.get(1).is_some_and(|page| {
-                            matches!(state.node(*page).map(|node| &node.kind), Some(NodeKind::Page(_)))
-                        }) =>
+                    if matches!(
+                        current.as_ref().map(|node| &node.kind),
+                        Some(NodeKind::Section(_))
+                    ) && state.content_root().is_some_and(|root| {
+                        state.node(root).is_some_and(|page| {
+                            matches!(page.kind, NodeKind::Page(_))
+                                && page.parent == current.as_ref().map(|node| node.id)
+                        })
+                    }) =>
                 {
-                    next.focus_node(chain[1])
+                    next.focus_node(state.content_root().expect("root"))
                 }
                 Verb::Confirm if container => next.enter(),
                 Verb::Close => next.leave(),
@@ -209,7 +213,13 @@ fn goto_with(harness: &mut Harness<StudioApp>, target: impl Fn(&Harness<StudioAp
     let siblings = focus
         .current()
         .and_then(|node| node.parent)
-        .map(|parent| focus.children(parent).iter().map(|node| node.id).collect::<Vec<_>>())
+        .map(|parent| {
+            focus
+                .children(parent)
+                .iter()
+                .map(|node| node.id)
+                .collect::<Vec<_>>()
+        })
         .unwrap_or_default();
     panic!(
         "verbs never reached the target.\npath:\n  {}\nchain:\n  {}\nsiblings:\n  {}",
@@ -222,6 +232,26 @@ fn goto_with(harness: &mut Harness<StudioApp>, target: impl Fn(&Harness<StudioAp
 /// `goto` the native stop `stop`.
 pub(crate) fn goto_stop(harness: &mut Harness<StudioApp>, stop: usize) {
     goto_with(harness, |harness| stop_id(harness, stop));
+}
+
+/// Step the Choice field under the ring by `delta` options through its
+/// list popover: confirm opens it, down/up move, confirm picks.
+pub(crate) fn step(harness: &mut Harness<StudioApp>, delta: i32) {
+    key(harness, egui::Key::Enter);
+    assert!(
+        harness.state().field_edit.is_some(),
+        "confirm opens the list"
+    );
+    let arrow = if delta > 0 {
+        egui::Key::ArrowDown
+    } else {
+        egui::Key::ArrowUp
+    };
+    for _ in 0..delta.unsigned_abs() {
+        key(harness, arrow);
+    }
+    key(harness, egui::Key::Enter);
+    assert!(harness.state().field_edit.is_none(), "confirm picks");
 }
 
 /// Press one keyboard key and let the frame after it settle.
@@ -274,7 +304,7 @@ mod tests {
     }
 
     /// D7 Device Settings, verbs only: the ring walks the fields, confirm
-    /// flips a checkbox in place, left/right step a combo, confirm starts
+    /// flips a checkbox in place, a combo steps in its list, confirm starts
     /// typing in a text box, and close leaves the field, then the group.
     #[test]
     fn device_settings_keys_only() {
@@ -303,13 +333,13 @@ mod tests {
         assert!(!native_focused(&harness), "a flip keeps the ring steering");
         assert_eq!(focused_stop(&harness), Some(0));
 
-        // Right on the Preset combo steps one option (auto -> xbox).
+        // The Preset list steps one option (auto -> xbox).
         goto_stop(&mut harness, 1);
-        key(&mut harness, egui::Key::ArrowRight);
+        step(&mut harness, 1);
         assert_eq!(
             journey_value(&harness, "gamepad.preset"),
             serde_json::json!("xbox"),
-            "Right steps the focused combo one option down"
+            "one list step moves the combo one option down"
         );
 
         // Confirm on the Devices text starts typing: a custom path, then
@@ -350,13 +380,13 @@ mod tests {
         // The detected-pads picker is a radio: one step from a custom list
         // goes to Automatic (empty list), the next to the first detected pad.
         goto_stop(&mut harness, 3);
-        key(&mut harness, egui::Key::ArrowRight);
+        step(&mut harness, 1);
         assert_eq!(
             journey_value(&harness, "gamepad.devices"),
             serde_json::json!([]),
             "a step from a custom list picks Automatic"
         );
-        key(&mut harness, egui::Key::ArrowRight);
+        step(&mut harness, 1);
         assert_eq!(
             journey_value(&harness, "gamepad.devices"),
             serde_json::json!(["/dev/input/event7"]),
@@ -392,7 +422,11 @@ mod tests {
         // Close goes out to the field's group.
         key(&mut harness, egui::Key::Escape);
         assert_eq!(
-            harness.state().focus.current().map(crate::focus::NavNode::level),
+            harness
+                .state()
+                .focus
+                .current()
+                .map(crate::focus::NavNode::level),
             Some(crate::focus::Level::Group)
         );
     }
@@ -431,7 +465,10 @@ mod tests {
     /// The "+ Modset" chip's index in the Layers group.
     fn plus_modset(harness: &Harness<StudioApp>) -> usize {
         let id = node_labelled(harness, "+ Modset", |node| {
-            matches!(node.kind, crate::focus::NodeKind::Item(ItemGroup::Situations, _))
+            matches!(
+                node.kind,
+                crate::focus::NodeKind::Item(ItemGroup::Situations, _)
+            )
         });
         match harness.state().focus.node(id).map(|node| node.kind.clone()) {
             Some(crate::focus::NodeKind::Item(_, index)) => index,
@@ -510,8 +547,8 @@ mod tests {
         // SELECT(12) -> START(13) is a rejected duplicate draft, so the
         // second step lands on THUMBL(14); the draft applies on Apply only.
         goto_stop(&mut harness, 10);
-        key(&mut harness, egui::Key::ArrowRight);
-        key(&mut harness, egui::Key::ArrowRight);
+        step(&mut harness, 1);
+        step(&mut harness, 1);
         assert_eq!(
             journey_value(&harness, "gamepad.open_combo"),
             serde_json::json!(["BTN_SELECT", "BTN_START"]),
@@ -581,20 +618,20 @@ mod tests {
         );
     }
 
-    /// D7 Buttons header, verbs only: left/right cycle the Layout combo
+    /// D7 Buttons header, verbs only: the list popover cycles the Layout combo
     /// through the hint options, and the trigger threshold steps under the
     /// pad number editor.
     #[test]
     fn buttons_layout_and_threshold_keys_only() {
         let mut harness = open_bindings();
         goto_stop(&mut harness, 4);
-        key(&mut harness, egui::Key::ArrowRight);
+        step(&mut harness, 1);
         assert_eq!(
             journey_value(&harness, "gamepad.hints"),
             serde_json::json!("xbox"),
-            "Right cycles auto -> xbox"
+            "one list step cycles auto -> xbox"
         );
-        key(&mut harness, egui::Key::ArrowLeft);
+        step(&mut harness, -1);
         assert_eq!(
             journey_value(&harness, "gamepad.hints"),
             serde_json::json!("auto")
@@ -808,14 +845,7 @@ mod tests {
     /// Sync; the first action always applies the source.
     fn cycle_source(harness: &mut Harness<StudioApp>, down: bool) {
         let before = harness.state().content_focus.len();
-        key(
-            harness,
-            if down {
-                egui::Key::ArrowRight
-            } else {
-                egui::Key::ArrowLeft
-            },
-        );
+        step(harness, if down { 1 } else { -1 });
         if harness.state().source_prompt.is_none() {
             return;
         }
@@ -833,7 +863,7 @@ mod tests {
     }
 
     /// D7 Analog consumers, verbs only: Enabled toggles the card's rows,
-    /// left/right cycle the source, Speed retypes, Reset restores defaults.
+    /// the source list cycles, Speed retypes, Reset restores defaults.
     #[test]
     fn analog_consumers_keys_only() {
         let mut harness = open_analog();
@@ -926,12 +956,12 @@ mod tests {
         // ABS_Z(0) -> ABS_RZ(1) is the other pedal's input, so a step skips
         // to the first button.
         goto_stop(&mut harness, 17);
-        key(&mut harness, egui::Key::ArrowRight);
+        step(&mut harness, 1);
         assert_eq!(
             journey_value(&harness, "gamepad.navi.pointer.decel_axis"),
             serde_json::json!("BTN_DPAD_UP")
         );
-        key(&mut harness, egui::Key::ArrowLeft);
+        step(&mut harness, -1);
         assert_eq!(
             journey_value(&harness, "gamepad.navi.pointer.decel_axis"),
             serde_json::json!("ABS_Z")
@@ -946,7 +976,7 @@ mod tests {
         leave_editing(&mut harness);
 
         goto_stop(&mut harness, 22);
-        key(&mut harness, egui::Key::ArrowRight);
+        step(&mut harness, 1);
         assert_eq!(
             journey_value(&harness, "gamepad.navi.pointer.speed_socd"),
             serde_json::json!("first"),
@@ -966,12 +996,12 @@ mod tests {
         // Custom -> Linear resets the curve; Linear -> Soft start writes
         // two shape points and hides the curve row.
         goto_stop(&mut harness, 23);
-        key(&mut harness, egui::Key::ArrowRight);
+        step(&mut harness, 1);
         assert_eq!(
             journey_value(&harness, "gamepad.navi.pointer.trigger_curve"),
             serde_json::json!(1.0)
         );
-        key(&mut harness, egui::Key::ArrowRight);
+        step(&mut harness, 1);
         assert_eq!(
             journey_value(&harness, "gamepad.navi.pointer.trigger_points")
                 .as_array()
@@ -1383,14 +1413,14 @@ mod tests {
         // Fill mode radial -> flat hides the end color; -> linear shows
         // the end color and the angle row.
         goto_stop(&mut harness, 3);
-        key(&mut harness, egui::Key::ArrowRight);
+        step(&mut harness, 1);
         assert_eq!(
             journey_value(&harness, "style.background_mode"),
             serde_json::json!("flat")
         );
         harness.step();
         assert_eq!(harness.state().content_focus.len(), 61);
-        key(&mut harness, egui::Key::ArrowRight);
+        step(&mut harness, 1);
         assert_eq!(
             journey_value(&harness, "style.background_mode"),
             serde_json::json!("linear")
@@ -1441,7 +1471,7 @@ mod tests {
         );
         leave_editing(&mut harness);
         goto_stop(&mut harness, 1);
-        key(&mut harness, egui::Key::ArrowRight);
+        step(&mut harness, 1);
         assert_eq!(
             journey_value(&harness, "theme"),
             serde_json::Value::Null,
@@ -1475,7 +1505,7 @@ mod tests {
 
         // Edge top -> bottom; the width/height limits swap with it.
         goto_stop(&mut harness, 5);
-        key(&mut harness, egui::Key::ArrowRight);
+        step(&mut harness, 1);
         assert_eq!(
             journey_value(&harness, "bars.0.edge"),
             serde_json::json!("bottom")
@@ -1525,7 +1555,7 @@ mod tests {
 
         // Key 18 target combo: Button(5) cycles one step down.
         goto_stop(&mut harness, 14);
-        key(&mut harness, egui::Key::ArrowRight);
+        step(&mut harness, 1);
         assert_eq!(
             harness.state().flydigi.config.as_ref().unwrap().keys[18].target,
             KeyTarget::Button(6)
@@ -1579,7 +1609,7 @@ mod tests {
 
         // Trigger mode cycles 1 -> 2 without opening the popup.
         goto_stop(&mut harness, 102);
-        key(&mut harness, egui::Key::ArrowRight);
+        step(&mut harness, 1);
         assert_eq!(
             harness.state().flydigi.config.as_ref().unwrap().macros[0].trigger_type,
             2

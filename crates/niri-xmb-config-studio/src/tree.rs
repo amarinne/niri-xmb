@@ -3,9 +3,7 @@
 //! the breadcrumb.
 
 use crate::controller::ControllerTab;
-use crate::focus::{
-    self, Dir, FieldKind, ItemGroup, NodeKind, page_id, paint_ring, section_id,
-};
+use crate::focus::{self, Dir, FieldKind, ItemGroup, NodeKind, page_id, paint_ring, section_id};
 use crate::verbs::{FieldEdit, FieldEditKind, Verb, VerbSource};
 use crate::{PopupTab, Section, StudioApp};
 use eframe::egui::{self, Id, Modifiers};
@@ -117,9 +115,11 @@ impl StudioApp {
             return;
         };
         let outside = matches!(node.kind, NodeKind::Section(_) | NodeKind::Chrome(_))
-            || node
-                .parent
-                .is_some_and(|parent| self.focus.node(parent).is_some_and(|p| matches!(p.kind, NodeKind::Chrome(_))));
+            || node.parent.is_some_and(|parent| {
+                self.focus
+                    .node(parent)
+                    .is_some_and(|p| matches!(p.kind, NodeKind::Chrome(_)))
+            });
         if outside && !self.native_focused {
             let layer = egui::LayerId::new(egui::Order::Foreground, Id::new("studio-nav-ring"));
             paint_ring(&ctx.layer_painter(layer), node.rect);
@@ -148,14 +148,8 @@ impl StudioApp {
             }
             Verb::Close => return,
         };
-        // A Choice field steps directly with left and right.
-        if matches!(dir, Dir::Left | Dir::Right)
-            && let Some(node) = self.focus.current()
-            && node.field_kind() == Some(FieldKind::Choice)
-        {
-            focus::request_step(ctx, node.id, if dir == Dir::Left { -1 } else { 1 });
-            return;
-        }
+        // Directions always move, also from a Choice field: a field right
+        // of a combo stays reachable. Confirm opens the combo's list.
         if self.focus.move_dir(dir)
             && let Some(NodeKind::Page(page)) = self.focus.current().map(|node| node.kind.clone())
         {
@@ -233,13 +227,7 @@ impl StudioApp {
         }
     }
 
-    fn confirm_field(
-        &mut self,
-        ctx: &egui::Context,
-        id: Id,
-        kind: FieldKind,
-        source: VerbSource,
-    ) {
+    fn confirm_field(&mut self, ctx: &egui::Context, id: Id, kind: FieldKind, source: VerbSource) {
         match kind {
             FieldKind::Action | FieldKind::Toggle => self.click_field(ctx, id),
             FieldKind::Choice => {
@@ -304,7 +292,11 @@ impl StudioApp {
             return;
         };
         let id = edit.id;
-        let coarse = if edit.kind == FieldEditKind::Number { 10 } else { 1 };
+        let coarse = if edit.kind == FieldEditKind::Number {
+            10
+        } else {
+            1
+        };
         let step = match verb {
             Verb::Left => -1,
             Verb::Right => 1,

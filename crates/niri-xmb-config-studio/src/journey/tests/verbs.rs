@@ -37,15 +37,14 @@ fn pad_verbs_walk_levels_and_flip_a_toggle() {
         harness.state().breadcrumb(),
         "Controller \u{203a} Device Settings"
     );
-    // Confirm enters the remembered child one level per press, down to a
-    // field; then the ring walks to the Enabled checkbox.
-    for _ in 0..3 {
-        if harness.state().focused_stop().is_some() {
-            break;
-        }
-        press_verb(&mut harness, Verb::Confirm);
-    }
-    assert!(focused_stop(&harness).is_some(), "confirm reaches a field");
+    // Confirm enters one level per press: the page's first card; the ring
+    // then walks to the Enabled checkbox.
+    press_verb(&mut harness, Verb::Confirm);
+    assert_eq!(
+        harness.state().hint_state().0,
+        "Groups",
+        "confirm on a page enters its first card"
+    );
     goto_stop(&mut harness, 0);
 
     // Stop 0 is the Enabled checkbox: one confirm flips it in place.
@@ -70,7 +69,10 @@ fn pad_verbs_walk_levels_and_flip_a_toggle() {
     }
     assert_eq!(rail(&harness), Some(0));
     press_verb(&mut harness, Verb::Close);
-    assert!(harness.state().show_menu, "close at the rail opens the menu");
+    assert!(
+        harness.state().show_menu,
+        "close at the rail opens the menu"
+    );
     press_verb(&mut harness, Verb::Close);
     assert!(!harness.state().show_menu, "close again dismisses the menu");
     assert_eq!(rail(&harness), Some(0));
@@ -172,7 +174,11 @@ fn saved_keys_drive_verbs_and_typing_keeps_letters() {
     assert_eq!(rail(&harness), Some(2), "the saved w key moves up");
     harness.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::W);
     harness.step();
-    assert_eq!(rail(&harness), Some(1), "letters ignore Shift like the daemon");
+    assert_eq!(
+        rail(&harness),
+        Some(1),
+        "letters ignore Shift like the daemon"
+    );
     key(&mut harness, egui::Key::ArrowDown);
     key(&mut harness, egui::Key::ArrowUp);
     assert_eq!(rail(&harness), Some(1), "the arrow stays listed");
@@ -183,7 +189,11 @@ fn saved_keys_drive_verbs_and_typing_keeps_letters() {
     harness.step();
     key(&mut harness, egui::Key::ArrowDown);
     key(&mut harness, egui::Key::W);
-    assert_eq!(rail(&harness), Some(1), "navigation follows the saved config");
+    assert_eq!(
+        rail(&harness),
+        Some(1),
+        "navigation follows the saved config"
+    );
 
     // While the filter box owns the keys, w types and never moves focus.
     goto_stop(&mut harness, 0);

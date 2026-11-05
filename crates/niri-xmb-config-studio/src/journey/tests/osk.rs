@@ -43,7 +43,10 @@ fn osk_types_into_a_text_field_keys_only() {
         .unwrap_or("")
         .to_string();
     press_verb(&mut harness, Verb::Confirm);
-    assert!(harness.state().osk.is_some(), "pad confirm opens on a text stop");
+    assert!(
+        harness.state().osk.is_some(),
+        "pad confirm opens on a text stop"
+    );
     assert_eq!(harness.state().hint_state().0, "Keyboard");
     harness.step();
 
@@ -88,7 +91,7 @@ fn osk_types_into_a_text_field_keys_only() {
     assert_eq!(focused_stop(&harness), Some(3));
 }
 
-/// D8 live outputs picker, verbs only: left/right on the picker cycle the
+/// D8 live outputs picker, verbs only: the picker list cycles the
 /// outputs the daemon reports into the Output box. The expected names
 /// are read back from the app, because a running daemon's own stream
 /// may replace the injected snapshot.
@@ -118,12 +121,12 @@ fn output_picker_cycles_live_outputs_keys_only() {
         .iter()
         .position(|name| *name == start)
         .map_or(0, |index| (index + 1) % names.len());
-    key(&mut harness, egui::Key::ArrowRight);
+    step(&mut harness, 1);
     assert_eq!(
         journey_value(&harness, "bars.0.output"),
         serde_json::json!(names[first])
     );
-    key(&mut harness, egui::Key::ArrowRight);
+    step(&mut harness, 1);
     assert_eq!(
         journey_value(&harness, "bars.0.output"),
         serde_json::json!(names[(first + 1) % names.len()])

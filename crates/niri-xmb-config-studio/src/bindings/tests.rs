@@ -1720,11 +1720,7 @@ fn verbs_reach_callouts_and_the_dock_is_their_editor() {
         "Enter opens the dock for the focused callout, like a click"
     );
     assert!(
-        harness
-            .state()
-            .focus
-            .path()
-            .contains(&ItemGroup::Dock.id()),
+        harness.state().focus.path().contains(&ItemGroup::Dock.id()),
         "the ring moves into the dock"
     );
     key(&mut harness, egui::Key::Escape);
@@ -1772,7 +1768,11 @@ fn native_tab_chains_while_typing_and_esc_returns_to_void() {
     assert!(!harness.state().focus.is_active());
     key(&mut harness, egui::Key::Tab);
     assert_eq!(
-        harness.state().focus.current().map(|node| node.kind.clone()),
+        harness
+            .state()
+            .focus
+            .current()
+            .map(|node| node.kind.clone()),
         Some(NodeKind::Section(0))
     );
 }
@@ -1792,9 +1792,17 @@ fn dock_items(harness: &Harness<StudioApp>) -> Vec<(String, egui::Rect)> {
         .collect()
 }
 
-/// Verbs from pointer mode to dock item `index`.
+/// Verbs from pointer mode to dock item `index`. Nothing and Default are
+/// native buttons too; the tree keeps the native stop for them.
 fn focus_dock_item(harness: &mut Harness<StudioApp>, index: usize) {
-    goto(harness, ItemGroup::Dock.item_id(index));
+    let rect = dock_items(harness)[index].1;
+    let id = harness
+        .state()
+        .content_focus
+        .iter()
+        .find(|(_, drawn)| *drawn == rect)
+        .map_or(ItemGroup::Dock.item_id(index), |(id, _)| *id);
+    goto(harness, id);
 }
 
 #[test]

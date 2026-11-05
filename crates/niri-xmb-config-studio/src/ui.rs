@@ -499,7 +499,12 @@ impl StudioApp {
         let (mode, act, back) = match (&node.kind, node.level()) {
             (NodeKind::Section(_), _) => ("Sections", "open", "menu"),
             (NodeKind::Page(_), _) => ("Pages", "open", "back"),
-            (NodeKind::Group { collapsed: true, .. }, _) => ("Groups", "expand", "back"),
+            (
+                NodeKind::Group {
+                    collapsed: true, ..
+                },
+                _,
+            ) => ("Groups", "expand", "back"),
             (_, Level::Group) => ("Groups", "open", "back"),
             (NodeKind::Item(group, _), _) => (
                 "Field",
@@ -529,9 +534,6 @@ impl StudioApp {
             _ => ("Field", "run", "back"),
         };
         let mut hints = vec![hint(moves, "move")];
-        if node.field_kind() == Some(FieldKind::Choice) {
-            hints.push(hint(pair(Verb::Left, Verb::Right), "change"));
-        }
         hints.push(hint(confirm, act));
         hints.push(hint(close, back));
         if has_pages {

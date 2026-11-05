@@ -402,7 +402,7 @@ impl StudioApp {
 
     /// The close ladder, one level per press: the menu, the on-screen
     /// keyboard, the colour editor, a step editor (restoring the value), a
-    /// native field, the dock, then one tree level. At the rail (and with no
+    /// native field, the dock, an egui popup, then one tree level. At the rail (and with no
     /// ring) close opens the main menu; close again dismisses it.
     fn verb_close(&mut self, ctx: &egui::Context) {
         let frame = self.nav_frame;
@@ -418,6 +418,8 @@ impl StudioApp {
             // A pad close or a function key: leave the field; the ring stays
             // on it. Esc did this in egui.
             self.release_native(ctx);
+        } else if frame.editing {
+            // Esc already left the field; the ring stays on it.
         } else if self.buttons.dock.is_some() {
             // The dock is the button's editor: close returns to the callout.
             let was_button = matches!(
@@ -438,8 +440,6 @@ impl StudioApp {
             {
                 self.focus.enter();
             }
-        } else if frame.editing {
-            // Esc already left the field; the ring stays on it.
         } else if frame.popup_before {
             // Esc closed an egui popup during the build; a pad close closes
             // it here. Neither also leaves a level.
