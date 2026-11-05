@@ -184,8 +184,10 @@ Niri keybinds at the same installed binary, for example
 `niri-xmb daemon` without `--config`, so it uses the default config path.
 
 The daemon exits after 10 seconds when Niri's socket path disappears and
-reconnection keeps failing; a `Restart=on-failure` unit does not bring it
-back on its own, so a dead Niri cannot leave a stale daemon behind. When the
+reconnection keeps failing. `BindsTo=niri.service` stops the unit with Niri, so
+a dead Niri cannot leave a stale daemon behind. `Restart=always` brings the
+daemon back after any other exit, including `niri-xmb quit`; use
+`systemctl --user stop niri-xmb.service` to keep it stopped. When the
 unit is active, `niri-xmb restart` restarts the unit instead of spawning
 through Niri, and `niri-xmb update` follows the same path.
 
