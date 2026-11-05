@@ -146,6 +146,7 @@ impl DaemonState {
                 unreachable!("subscribe requests are handled by the control worker")
             }
             ControlCommand::Quit => {
+                tracing::info!("quit requested over the control socket");
                 self.running = false;
                 "ok\n".into()
             }
