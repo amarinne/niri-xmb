@@ -425,11 +425,10 @@ impl StudioApp {
         };
         let pair = |a: Verb, b: Verb| {
             let (a, b) = (label(a), label(b));
-            // Two D-pad directions read as one D-pad glyph.
-            if a.starts_with("D-pad") && b.starts_with("D-pad") {
-                "D-pad".to_string()
-            } else {
-                format!("{a}/{b}")
+            // Two D-pad directions share one prefix: `D-pad left/right`.
+            match (a.strip_prefix("D-pad "), b.strip_prefix("D-pad ")) {
+                (Some(a), Some(b)) => format!("D-pad {a}/{b}"),
+                _ => format!("{a}/{b}"),
             }
         };
         let hint = |key: String, verb: &str| (key, verb.to_string());
