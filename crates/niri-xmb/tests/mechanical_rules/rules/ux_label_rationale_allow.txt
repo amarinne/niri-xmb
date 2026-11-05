@@ -1,0 +1,3 @@
+# Studio string literals that may contain a ux-label-rationale phrase.
+# One exact literal per line, as it appears in the source (unescaped).
+# Add a line only when the phrase states a fact about the control.
