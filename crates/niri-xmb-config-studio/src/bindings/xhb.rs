@@ -181,9 +181,18 @@ impl StudioApp {
                 ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
                 self.toolbar_layers(ui, &situations, &marks, &mut items);
             });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                self.toolbar_panels(ui);
-            });
+            // Own fixed-height row: a bare right_to_left layout would centre
+            // the toggles in all the page height below the chips.
+            ui.add_space(4.0);
+            ui.allocate_ui_with_layout(
+                Vec2::new(width, TOOLBAR_HEIGHT),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        self.toolbar_panels(ui);
+                    });
+                },
+            );
             Rect::from_min_max(origin, Pos2::new(origin.x + width, ui.cursor().top()))
         };
         close_group(ui, group, row);
