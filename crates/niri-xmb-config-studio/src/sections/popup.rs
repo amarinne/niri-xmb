@@ -1,7 +1,10 @@
 //! Panel, placements, behavior, peek and animation page bodies.
 
 use super::list;
-use crate::widgets::{NumericSpec, SectionId, Unit, responsive_group_columns, section_card_keyed};
+use crate::widgets::{
+    NumericSpec, SectionId, Unit, responsive_group_columns, responsive_group_columns_min,
+    section_card_keyed,
+};
 use crate::{
     ANIMATION_SLIDER_MAX_MS, ANIMATION_SLIDER_MIN_MS, ANIMATION_SLIDER_STEP_MS, PopupTab,
     StudioApp, TEXT_DIM, TEXT_MUTED, TIMING_SLIDER_MAX_MS, TIMING_SLIDER_MIN_MS,
@@ -403,7 +406,10 @@ impl StudioApp {
                     remove = Some(index);
                 }
                 ui.add_space(4.0);
-                responsive_group_columns(self, ui, 2, 2, |app, ui, group| {
+                // The Output row (text box plus live-output picker) needs
+                // more than half of a narrow panel; stack the two groups
+                // before any control can reach the card edge.
+                responsive_group_columns_min(self, ui, 2, 2, 340.0, |app, ui, group| {
                     if group == 0 {
                         app.placement_position(ui, &base);
                     } else {
