@@ -43,7 +43,10 @@ entry appears as **niri-xmb Config**.
   slot, then edit its name, the 32-key mapping table with turbo, stick and
   trigger curves, motion/gyro, body and trigger vibration, and macros. A
   separate lighting card edits that slot's advanced LED blob, including all 160
-  per-unit colors. Saving backs up the previous profile and lighting first,
+  per-unit colors: a swatch selects its unit, and the selected unit's editor
+  sets it by picker or by Red, Green, and Blue numbers. Mapping rows, macros,
+  and macro steps are list groups with "+ Add" and a Delete that asks first;
+  each curve has a Sample picker and the Output of that sample. Saving backs up the previous profile and lighting first,
   verifies both read-backs, and restores the old bytes on a mismatch. USB work
   runs on a worker thread so the window never blocks while `xpad` is detached.
 - **Navi source:** `Pointer` and `Scroll Wheel` each choose one source:
@@ -243,6 +246,9 @@ previous, and close. The keyboard and the pad send the same verbs.
 - **Typing.** While a text field has native focus, the verb keys stay with the
   field, so no character is lost. Only Escape and function keys bound to close
   leave the field.
+- **Lists.** Placements, bars, FlyDigi mapping rows, macros, and macro steps
+  are rows of a list group. "+ Add" ends the list. Delete opens a dialog on
+  Cancel; close cancels it, and its Delete removes the row.
 - **Close.** Close goes back one level: the menu, the on-screen keyboard, the
   colour editor, a step editor or list (restoring the value), the focused
   field, the dock, and then one tree level. At the rail, and with no ring,
@@ -276,7 +282,7 @@ previous, and close. The keyboard and the pad send the same verbs.
   end without changing it. Each typical range is an explicit constant from
   `niri_xmb::config::slider_typical` or the editor's own spec; curve-point
   sliders span their whole valid envelope because a point may sit anywhere.
-- `Add bar` / `Add placement` seed an unused live output name (falling
+- `+ Add bar` / `+ Add placement` seed an unused live output name (falling
   back to `eDP-1`, `HDMI-A-1`, …) and `+ Modset` seeds a valid single-input
   modset, so new items are valid on creation instead of failing at save time.
 - While any field is invalid, Save and Save & Restart are disabled and
