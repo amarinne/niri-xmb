@@ -552,6 +552,33 @@ Diagnostics has Live state and Discovery groups. Enter Live state and use
 up or down on Scroll live state to scroll; close returns to the group.
 Discovery exposes Enabled and Preset with the detected device list.
 
+### Popup and FlyDigi list groups
+
+A list is a group. Each row of the list is a group that holds its fields. The
+final + Add field of the list adds a valid row and moves the ring onto it. New
+placements and bars get an unused live output name. Each row has a Delete
+field. Delete opens a dialog with the ring on Cancel. Close cancels and returns
+the ring to Delete. The Delete button of the dialog removes the row.
+
+Popup lists are the placements on Panel & Placements and the bars on Bars.
+Inputs is one group; each verb row is a group with its keys, buttons, and
+Default. Pad confirm on a key or button list opens the on-screen keyboard.
+Segmented choices are fields; confirm picks one. Colour fields open the colour
+editor.
+
+On FlyDigi, the nine cards are groups. In Key mapping, each mapped key is a row
+group with Target, Turbo, Revert when changed, Delete, and the turbo fields.
+Each key column ends with "+ Add" and the name of its next unchanged key. The
+added row maps the key to itself until a target is picked. Delete maps the key
+to itself and turns turbo off. Each macro is a row group that holds its
+step groups and "+ Add step"; "+ Add macro" ends the Macros card. Each stick and
+trigger curve is a group with a Sample choice and the Output of that sample.
+The controller stores a fixed number of samples, so samples are not added or
+deleted. In Advanced lighting, each of the 16 LED groups is a row of ten
+swatches. Confirm on a swatch selects that unit. The selected unit's group
+holds its colour picker, Red, Green, Blue, and Copy to all units. Close in a
+step editor restores both the profile and the lighting.
+
 ## Config studio numeric inputs
 
 Each numeric row pairs a slider with an editable value box.
