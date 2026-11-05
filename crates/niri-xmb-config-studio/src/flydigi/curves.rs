@@ -175,13 +175,7 @@ fn curve_points(
     list::row_group(ui, key, title, |ui| {
         curve_preview(ui, points, *selected);
         ui.add_space(2.0);
-        let pull = |index: usize| {
-            if last == 0 {
-                0
-            } else {
-                (index * 100 + last / 2) / last
-            }
-        };
+        let pull = |index: usize| (index * 100 + last / 2).checked_div(last).unwrap_or(0);
         let sample = |index: usize| {
             format!(
                 "{} {} · {} {}%",
