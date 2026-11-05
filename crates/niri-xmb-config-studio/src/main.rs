@@ -1219,6 +1219,10 @@ impl StudioApp {
     /// names the daemon down past the reconnect grace (~1.5 s), the same
     /// signal the banner shows.
     fn poll_takeover(&mut self, ctx: &egui::Context) -> Vec<TakeoverRole> {
+        // Journeys run with no daemon; the fallback would grab the real pad.
+        if cfg!(test) {
+            return Vec::new();
+        }
         let focused = ctx.input(|input| input.viewport().focused).unwrap_or(true);
         let daemon_live = self
             .live
