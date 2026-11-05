@@ -1,4 +1,4 @@
-//! D9 fallback takeover: drive the D6 focus engine from a pad the studio
+//! D9 fallback takeover: drive the focus engine from a pad the studio
 //! opens itself while the daemon is unreachable.
 //!
 //! The daemon owns pads while it runs. When the live connection stays down
@@ -6,15 +6,16 @@
 //! shared discovery scan accepts, grabs it while the studio window is
 //! focused, and translates its buttons into [`TakeoverRole`] verbs for the
 //! focus engine. No keys are emitted, no uinput device is created, and
-//! sticks, triggers, modsets, and combos stay daemon-only: the
-//! fallback map is fixed (D-pad, faces, Start/Select, bumpers) and posted
-//! only while the daemon is gone. The pad is released as soon as the daemon
+//! sticks, triggers, modsets, and combos stay daemon-only. Buttons use the
+//! saved popup verb map, including the confirm-button setting. Other buttons
+//! are inert. The pad is released as soon as the daemon
 //! returns.
 
 use evdev::{Device, EventType, KeyCode};
-use niri_xmb::config::GamepadPreset;
+use niri_xmb::config::{Config, GamepadPreset, PopupVerb, popup_button_map};
 use niri_xmb::pad_probe::{discover_snapshot, normalize_event_for_preset, resolve_identity};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
@@ -30,9 +31,6 @@ pub(crate) enum TakeoverRole {
     Prev,
     Confirm,
     Back,
-    Menu,
-    /// Open or close the on-screen keyboard (the daemon path sends F9).
-    Keyboard,
 }
 
 impl TakeoverRole {
@@ -46,34 +44,40 @@ impl TakeoverRole {
     }
 }
 
-/// Fixed Xbox-standard map from normalized evdev code to engine verb.
-/// Returns `None` for everything the fallback deliberately ignores: sticks,
-/// triggers, the X face, paddles, and keyboard codes.
-pub(crate) fn role_for_code(code: u16) -> Option<TakeoverRole> {
-    use TakeoverRole as Role;
-    if code == KeyCode::BTN_DPAD_UP.0 {
-        Some(Role::Up)
-    } else if code == KeyCode::BTN_DPAD_DOWN.0 {
-        Some(Role::Down)
-    } else if code == KeyCode::BTN_DPAD_LEFT.0 {
-        Some(Role::Left)
-    } else if code == KeyCode::BTN_DPAD_RIGHT.0 {
-        Some(Role::Right)
-    } else if code == KeyCode::BTN_SOUTH.0 {
-        Some(Role::Confirm)
-    } else if code == KeyCode::BTN_EAST.0 || code == KeyCode::BTN_SELECT.0 {
-        Some(Role::Back)
-    } else if code == KeyCode::BTN_START.0 {
-        Some(Role::Menu)
-    } else if code == KeyCode::BTN_NORTH.0 {
-        Some(Role::Keyboard)
-    } else if code == KeyCode::BTN_TL.0 {
-        Some(Role::Prev)
-    } else if code == KeyCode::BTN_TR.0 {
-        Some(Role::Next)
-    } else {
-        None
+impl From<PopupVerb> for TakeoverRole {
+    fn from(verb: PopupVerb) -> Self {
+        match verb {
+            PopupVerb::Up => Self::Up,
+            PopupVerb::Down => Self::Down,
+            PopupVerb::Left => Self::Left,
+            PopupVerb::Right => Self::Right,
+            PopupVerb::Confirm => Self::Confirm,
+            PopupVerb::Next => Self::Next,
+            PopupVerb::Previous => Self::Prev,
+            PopupVerb::Close => Self::Back,
+        }
     }
+}
+
+/// Resolve the saved popup inputs through the daemon's types and validator.
+/// Missing or invalid popup settings use the same defaults as keyboard verbs.
+fn saved_button_map(saved: &Value) -> HashMap<u16, PopupVerb> {
+    let mut config = Config::default();
+    if let Ok(popup) = serde_json::from_value(saved["gamepad"]["popup"].clone()) {
+        config.gamepad.popup = popup;
+        config.gamepad.popup_confirm_button =
+            serde_json::from_value(saved["gamepad"]["popup_confirm_button"].clone())
+                .unwrap_or_default();
+        if config
+            .validate_all()
+            .iter()
+            .any(|error| error.starts_with("gamepad.popup"))
+        {
+            config = Config::default();
+        }
+    }
+    popup_button_map(&config.gamepad.popup, config.gamepad.popup_confirm_button)
+        .expect("validated popup buttons")
 }
 
 /// Pad the fallback opened, mirroring the daemon's discovery choice.
@@ -138,7 +142,7 @@ pub(crate) enum WorkerCmd {
 }
 
 enum WorkerEvent {
-    Role(TakeoverRole),
+    Button { code: u16, repeat: bool },
     Ended { error: Option<String> },
 }
 
@@ -160,7 +164,7 @@ fn worker_loop(
     if grabbed {
         let _ = device.grab();
     }
-    let mut held: HashMap<TakeoverRole, (Instant, Instant)> = HashMap::new();
+    let mut held: HashMap<u16, (Instant, Instant)> = HashMap::new();
     let mut want_grab = grabbed;
     let mut stopped = false;
     while !stopped {
@@ -204,16 +208,17 @@ fn worker_loop(
                                 if event.event_type() != EventType::KEY {
                                     continue;
                                 }
-                                let Some(role) = role_for_code(event.code()) else {
-                                    continue;
-                                };
+                                let code = event.code();
                                 match event.value() {
                                     1 => {
-                                        held.insert(role, (now, now));
-                                        let _ = events.send(WorkerEvent::Role(role));
+                                        held.insert(code, (now, now));
+                                        let _ = events.send(WorkerEvent::Button {
+                                            code,
+                                            repeat: false,
+                                        });
                                     }
                                     0 => {
-                                        held.remove(&role);
+                                        held.remove(&code);
                                     }
                                     _ => {}
                                 }
@@ -242,10 +247,13 @@ fn worker_loop(
             }
         }
         let now = Instant::now();
-        for (role, (pressed_at, last_fire)) in held.iter_mut() {
-            if role.repeats() && repeat_due(*pressed_at, *last_fire, now) {
+        for (code, (pressed_at, last_fire)) in held.iter_mut() {
+            if repeat_due(*pressed_at, *last_fire, now) {
                 *last_fire = now;
-                let _ = events.send(WorkerEvent::Role(*role));
+                let _ = events.send(WorkerEvent::Button {
+                    code: *code,
+                    repeat: true,
+                });
             }
         }
     }
@@ -290,6 +298,7 @@ pub(crate) struct TakeoverController {
     next_retry: Option<Instant>,
     focused: bool,
     attempts: u32,
+    buttons: HashMap<u16, PopupVerb>,
 }
 
 impl Default for TakeoverController {
@@ -300,11 +309,17 @@ impl Default for TakeoverController {
             next_retry: None,
             focused: true,
             attempts: 0,
+            buttons: saved_button_map(&Value::Null),
         }
     }
 }
 
 impl TakeoverController {
+    /// Update input only when the file loads or a save succeeds, as keyboard verbs do.
+    pub(crate) fn set_saved_config(&mut self, saved: &Value) {
+        self.buttons = saved_button_map(saved);
+    }
+
     pub(crate) fn is_active(&self) -> bool {
         self.active.is_some()
     }
@@ -358,7 +373,14 @@ impl TakeoverController {
             let mut roles = Vec::new();
             for event in active.events.try_iter() {
                 match event {
-                    WorkerEvent::Role(role) => roles.push(role),
+                    WorkerEvent::Button { code, repeat } => {
+                        if focused && let Some(verb) = self.buttons.get(&code) {
+                            let role = TakeoverRole::from(*verb);
+                            if !repeat || role.repeats() {
+                                roles.push(role);
+                            }
+                        }
+                    }
                     WorkerEvent::Ended { error } => {
                         self.active = None;
                         self.last_error =
@@ -426,52 +448,125 @@ mod tests {
     }
 
     #[test]
-    fn role_map_covers_drive_buttons_and_ignores_the_rest() {
-        use TakeoverRole as Role;
-        assert_eq!(role_for_code(KeyCode::BTN_DPAD_UP.0), Some(Role::Up));
-        assert_eq!(role_for_code(KeyCode::BTN_DPAD_DOWN.0), Some(Role::Down));
-        assert_eq!(role_for_code(KeyCode::BTN_DPAD_LEFT.0), Some(Role::Left));
-        assert_eq!(role_for_code(KeyCode::BTN_DPAD_RIGHT.0), Some(Role::Right));
-        assert_eq!(role_for_code(KeyCode::BTN_SOUTH.0), Some(Role::Confirm));
-        assert_eq!(role_for_code(KeyCode::BTN_EAST.0), Some(Role::Back));
-        assert_eq!(role_for_code(KeyCode::BTN_SELECT.0), Some(Role::Back));
-        assert_eq!(role_for_code(KeyCode::BTN_START.0), Some(Role::Menu));
-        assert_eq!(role_for_code(KeyCode::BTN_NORTH.0), Some(Role::Keyboard));
-        assert_eq!(role_for_code(KeyCode::BTN_TL.0), Some(Role::Prev));
-        assert_eq!(role_for_code(KeyCode::BTN_TR.0), Some(Role::Next));
-        // Ignored: face X, sticks, triggers, keyboard codes.
+    fn fallback_defaults_match_all_daemon_popup_buttons() {
+        let map = saved_button_map(&Value::Null);
+        let config = Config::default();
+        assert_eq!(
+            map,
+            popup_button_map(&config.gamepad.popup, config.gamepad.popup_confirm_button).unwrap()
+        );
+        for verb in PopupVerb::ALL {
+            assert!(map.values().any(|bound| *bound == verb), "{}", verb.name());
+        }
+        assert_eq!(map.get(&KeyCode::BTN_NORTH.0), Some(&PopupVerb::Confirm));
         for code in [
-            KeyCode::BTN_WEST.0,
-            KeyCode::BTN_THUMBL.0,
-            KeyCode::BTN_THUMBR.0,
-            KeyCode::BTN_TL2.0,
-            KeyCode::BTN_TR2.0,
-            evdev::KeyCode::KEY_A.0,
-            evdev::KeyCode::KEY_ENTER.0,
+            KeyCode::BTN_START,
+            KeyCode::BTN_WEST,
+            KeyCode::BTN_THUMBL,
+            KeyCode::KEY_ENTER,
         ] {
-            assert_eq!(role_for_code(code), None, "code {code}");
+            assert!(!map.contains_key(&code.0), "{code:?}");
         }
     }
 
     #[test]
-    fn every_role_is_reachable_from_some_button() {
-        use TakeoverRole as Role;
-        for role in [
-            Role::Up,
-            Role::Down,
-            Role::Left,
-            Role::Right,
-            Role::Next,
-            Role::Prev,
-            Role::Confirm,
-            Role::Back,
-            Role::Menu,
+    fn saved_popup_remaps_numeric_buttons_and_auto_confirm() {
+        let mut config = Config::default();
+        config.gamepad.popup_confirm_button = niri_xmb::config::PopupConfirmButton::Circle;
+        config.gamepad.popup.get_mut("up").unwrap().buttons = vec![KeyCode::BTN_WEST.0.to_string()];
+        let saved = serde_json::to_value(config).unwrap();
+        let map = saved_button_map(&saved);
+        assert_eq!(map.get(&KeyCode::BTN_EAST.0), Some(&PopupVerb::Confirm));
+        assert_eq!(map.get(&KeyCode::BTN_SOUTH.0), Some(&PopupVerb::Close));
+        assert_eq!(map.get(&KeyCode::BTN_WEST.0), Some(&PopupVerb::Up));
+        assert!(!map.contains_key(&KeyCode::BTN_DPAD_UP.0));
+    }
+
+    #[test]
+    fn fallback_uses_saved_inputs_until_a_save_replaces_them() {
+        let saved = serde_json::to_value(Config::default()).unwrap();
+        let mut draft = saved.clone();
+        draft["gamepad"]["popup_confirm_button"] = serde_json::json!("circle");
+        let mut controller = TakeoverController::default();
+        controller.set_saved_config(&saved);
+        assert_eq!(
+            controller.buttons.get(&KeyCode::BTN_SOUTH.0),
+            Some(&PopupVerb::Confirm)
+        );
+        // Unsaved model edits never enter the fallback. A successful save does.
+        controller.set_saved_config(&saved);
+        assert_eq!(
+            controller.buttons.get(&KeyCode::BTN_SOUTH.0),
+            Some(&PopupVerb::Confirm)
+        );
+        controller.set_saved_config(&draft);
+        assert_eq!(
+            controller.buttons.get(&KeyCode::BTN_SOUTH.0),
+            Some(&PopupVerb::Close)
+        );
+    }
+
+    #[test]
+    fn invalid_saved_inputs_use_defaults() {
+        let mut saved = serde_json::to_value(Config::default()).unwrap();
+        saved["gamepad"]["popup"]["up"]["buttons"] = serde_json::json!(["not-a-button"]);
+        assert_eq!(saved_button_map(&saved), saved_button_map(&Value::Null));
+    }
+
+    #[test]
+    fn fallback_dispatch_uses_saved_buttons_and_only_repeats_directions() {
+        let mut controller = TakeoverController::default();
+        let mut saved = serde_json::to_value(Config::default()).unwrap();
+        saved["gamepad"]["popup"]["up"]["buttons"] = serde_json::json!(["BTN_WEST"]);
+        saved["gamepad"]["popup_confirm_button"] = serde_json::json!("circle");
+        controller.set_saved_config(&saved);
+        let (cmd, _) = channel();
+        let (events, event_rx) = channel();
+        controller.active = Some(ActiveTakeover {
+            candidate: PadCandidate {
+                display: "pad".into(),
+                name: "Test Pad".into(),
+                preset: GamepadPreset::Xbox,
+            },
+            cmd,
+            events: event_rx,
+        });
+        for (code, repeat) in [
+            (KeyCode::BTN_WEST, false),
+            (KeyCode::BTN_WEST, true),
+            (KeyCode::BTN_EAST, false),
+            (KeyCode::BTN_EAST, true),
+            (KeyCode::BTN_SOUTH, false),
+            (KeyCode::BTN_START, false),
+            (KeyCode::BTN_DPAD_UP, false),
         ] {
-            assert!(
-                (0..0x300u16).any(|code| role_for_code(code) == Some(role)),
-                "{role:?} has no button"
-            );
+            events
+                .send(WorkerEvent::Button {
+                    code: code.0,
+                    repeat,
+                })
+                .unwrap();
         }
+        assert_eq!(
+            controller.tick(true, false, &[], GamepadPreset::Auto),
+            vec![
+                TakeoverRole::Up,
+                TakeoverRole::Up,
+                TakeoverRole::Confirm,
+                TakeoverRole::Back
+            ]
+        );
+        events
+            .send(WorkerEvent::Button {
+                code: KeyCode::BTN_EAST.0,
+                repeat: false,
+            })
+            .unwrap();
+        assert!(
+            controller
+                .tick(false, false, &[], GamepadPreset::Auto)
+                .is_empty()
+        );
     }
 
     #[test]
