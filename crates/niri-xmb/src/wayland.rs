@@ -1,11 +1,9 @@
 //! Multi-output wlr-layer-shell surfaces for the niri-xmb bar and popup.
 
 pub(crate) mod backdrop;
-mod background_effect;
 mod panels;
 
 use crate::config::{Align, BarConfig, Edge};
-use crate::render::PopupFrame;
 use anyhow::{Context, Result};
 use crossbeam_channel::Sender;
 use smithay_client_toolkit::{
@@ -42,7 +40,6 @@ use wayland_client::{
     globals::registry_queue_init,
     protocol::{wl_keyboard, wl_output, wl_pointer, wl_region, wl_seat, wl_shm, wl_surface},
 };
-use wayland_protocols::wp::presentation_time::client::{wp_presentation, wp_presentation_feedback};
 use wayland_protocols_wlr::virtual_pointer::v1::client::{
     zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1,
     zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1,
@@ -419,28 +416,6 @@ struct SurfaceEntry {
     last_damage: Option<DamageRect>,
     scale_factor: i32,
     needs_full_redraw: bool,
-    /// Panel rect in visual-surface-local logical coordinates, for blur
-    /// region updates.
-    panel_local: Option<[f32; 4]>,
-    /// Logical position of this surface within its output. Bars and the
-    /// full-output popup surface are at the origin; the panel-sized visual
-    /// surface carries its placement here.
-    view_x: f64,
-    view_y: f64,
-    /// Popup surface that owns input and hit zones, for a visual surface.
-    visual_of: Option<usize>,
-    /// Popup visual surface currently showing this input surface's panel.
-    visual_id: Option<usize>,
-    /// Blur effect object for the panel-sized visual surface.
-    glass_effect: Option<
-        wayland_protocols::ext::background_effect::v1::client::ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1,
-    >,
-    blur_rects: usize,
-    pending_feedback: Option<wp_presentation_feedback::WpPresentationFeedback>,
-    presented: u32,
-    discarded: u32,
-    last_presented_ns: Option<u64>,
-    max_gap_ns: u64,
 }
 
 fn invalidate_surface_resources(surface: &mut SurfaceEntry) {
@@ -490,10 +465,6 @@ impl SurfaceManager {
 
         let state = WaylandState {
             captures: backdrop::Captures::bind(&globals, &qh),
-            background_effect: background_effect::BackgroundEffect::bind(&globals, &qh),
-            presentation: globals
-                .bind::<wp_presentation::WpPresentation, _, _>(&qh, 1..=1, ())
-                .ok(),
             registry: RegistryState::new(&globals),
             compositor,
             output_state: OutputState::new(&globals, &qh),
@@ -515,7 +486,6 @@ impl SurfaceManager {
             keyboard_surface: None,
             _virtual_pointer_manager: virtual_pointer_manager,
             virtual_pointer,
-            popup_style: crate::config::StyleConfig::default(),
             started_at: Instant::now(),
         };
 
@@ -590,8 +560,8 @@ impl SurfaceManager {
                     id: surface.id,
                     kind: surface.kind,
                     output: surface.output.clone(),
-                    global_x: surface.output_x as f64 + origin.0 + surface.view_x,
-                    global_y: surface.output_y as f64 + origin.1 + surface.view_y,
+                    global_x: surface.output_x as f64 + origin.0,
+                    global_y: surface.output_y as f64 + origin.1,
                     width: surface.width,
                     height: surface.height,
                     configured: surface.configured,
@@ -626,8 +596,6 @@ impl SurfaceManager {
         pixels: &[u8],
         current_damage: Option<DamageRect>,
     ) -> Result<bool> {
-        let qh = self.queue.handle();
-        let presentation = self.state.presentation.clone();
         let Some(surface) = self
             .state
             .surfaces
@@ -706,13 +674,8 @@ impl SurfaceManager {
             return Ok(false);
         };
         let wl_surface = layer_surface.wl_surface();
-        wl_surface.frame(&qh, wl_surface.clone());
+        wl_surface.frame(&self.queue.handle(), wl_surface.clone());
         wl_surface.set_buffer_scale(scale as i32);
-        if matches!(surface.kind, SurfaceKind::PopupVisual(_))
-            && let Some(presentation) = &presentation
-        {
-            surface.pending_feedback = Some(presentation.feedback(wl_surface, &qh, surface_id));
-        }
         surface.buffers[buffer_index]
             .buffer
             .attach_to(wl_surface)
@@ -730,6 +693,10 @@ impl SurfaceManager {
         Ok(true)
     }
 
+    pub fn show_popups(&mut self, outputs: &[String], capture_outside: bool) -> Result<()> {
+        self.show_popups_with(outputs, PopupInput::FULL, capture_outside)
+    }
+
     /// Show the popup on `outputs`.
     ///
     /// `input` decides what the surface accepts. `PopupInput::NONE` is what
@@ -741,10 +708,8 @@ impl SurfaceManager {
         outputs: &[String],
         input: PopupInput,
         capture_outside: bool,
-        style: &crate::config::StyleConfig,
-        layouts: &HashMap<String, PopupFrame>,
     ) -> Result<()> {
-        self.show_panel_surfaces(outputs, input, capture_outside, style, layouts)
+        self.show_panel_surfaces(SurfaceKind::Popup, outputs, input, capture_outside)
     }
 
     /// Change what visible popups accept without re-showing them.
@@ -810,13 +775,7 @@ impl SurfaceManager {
     }
 
     pub fn hide_all_popups(&mut self) -> Result<()> {
-        self.show_popups_with(
-            &[],
-            PopupInput::NONE,
-            false,
-            &crate::config::StyleConfig::default(),
-            &HashMap::new(),
-        )
+        self.show_popups_with(&[], PopupInput::NONE, false)
     }
 
     pub fn cursor_restore_available(&self) -> bool {
@@ -1131,8 +1090,6 @@ fn apply_input_region(
 
 struct WaylandState {
     captures: Option<backdrop::Captures>,
-    background_effect: Option<background_effect::BackgroundEffect>,
-    presentation: Option<wp_presentation::WpPresentation>,
     registry: RegistryState,
     compositor: CompositorState,
     output_state: OutputState,
@@ -1162,8 +1119,6 @@ struct WaylandState {
     keyboard_surface: Option<usize>,
     _virtual_pointer_manager: Option<ZwlrVirtualPointerManagerV1>,
     virtual_pointer: Option<ZwlrVirtualPointerV1>,
-    /// Style used to size and round panel-sized visual surfaces.
-    popup_style: crate::config::StyleConfig,
     started_at: Instant,
 }
 
@@ -1253,34 +1208,31 @@ impl WaylandState {
                 continue;
             };
 
+            let surface = self.compositor.create_surface(qh);
             let (kind, layer, namespace) = match &spec.kind {
                 SurfaceSpecKind::Bar { index, .. } => {
                     (SurfaceKind::Bar(*index), Layer::Overlay, "niri-xmb-bar")
                 }
                 SurfaceSpecKind::Popup => (SurfaceKind::Popup, Layer::Overlay, "niri-xmb-popup"),
             };
-            // Popup layer surfaces are created on show: the panel-sized visual
-            // surface must map first so the transparent input surface stays
-            // above it and can draw the drag ghost over the panel.
-            let layer_surface = match &spec.kind {
-                SurfaceSpecKind::Popup => None,
-                SurfaceSpecKind::Bar { .. } => {
-                    let surface = self.compositor.create_surface(qh);
-                    let layer_surface = self.layer_shell.create_layer_surface(
-                        qh,
-                        surface,
-                        layer,
-                        Some(namespace),
-                        Some(&output.output),
-                    );
-                    let SurfaceSpecKind::Bar { config, .. } = &spec.kind else {
-                        unreachable!("matched above")
-                    };
-                    configure_bar(&layer_surface, config);
-                    layer_surface.commit();
-                    Some(layer_surface)
+            let layer_surface = self.layer_shell.create_layer_surface(
+                qh,
+                surface,
+                layer,
+                Some(namespace),
+                Some(&output.output),
+            );
+
+            match &spec.kind {
+                SurfaceSpecKind::Bar { config, .. } => configure_bar(&layer_surface, config),
+                SurfaceSpecKind::Popup => {
+                    layer_surface.set_anchor(Anchor::all());
+                    layer_surface.set_size(0, 0);
+                    layer_surface.set_exclusive_zone(-1);
+                    layer_surface.set_keyboard_interactivity(KeyboardInteractivity::None);
                 }
-            };
+            }
+            layer_surface.commit();
 
             let Ok(pool) = SlotPool::new(8 * 1024 * 1024, &self.shm) else {
                 tracing::warn!(output = %output.name, "failed to create SHM pool");
@@ -1296,7 +1248,7 @@ impl WaylandState {
                 output_y: output.y,
                 output_width: output.width,
                 output_height: output.height,
-                layer_surface,
+                layer_surface: Some(layer_surface),
                 pool,
                 width: 0,
                 height: 0,
@@ -1310,18 +1262,6 @@ impl WaylandState {
                 last_damage: None,
                 scale_factor: output.scale_factor,
                 needs_full_redraw: true,
-                panel_local: None,
-                view_x: 0.0,
-                view_y: 0.0,
-                visual_of: None,
-                visual_id: None,
-                glass_effect: None,
-                blur_rects: 0,
-                pending_feedback: None,
-                presented: 0,
-                discarded: 0,
-                last_presented_ns: None,
-                max_gap_ns: 0,
             });
         }
     }
@@ -1350,8 +1290,8 @@ impl WaylandState {
             output: surface.output.clone(),
             x: self.pointer_x,
             y: self.pointer_y,
-            global_x: surface.output_x as f64 + origin.0 + surface.view_x + self.pointer_x,
-            global_y: surface.output_y as f64 + origin.1 + surface.view_y + self.pointer_y,
+            global_x: surface.output_x as f64 + origin.0 + self.pointer_x,
+            global_y: surface.output_y as f64 + origin.1 + self.pointer_y,
             event,
         });
     }
@@ -1909,63 +1849,6 @@ impl wayland_client::Dispatch<wl_region::WlRegion, ()> for WaylandState {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-    }
-}
-
-impl wayland_client::Dispatch<wp_presentation::WpPresentation, ()> for WaylandState {
-    fn event(
-        _: &mut Self,
-        _: &wp_presentation::WpPresentation,
-        _: wp_presentation::Event,
-        _: &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-    }
-}
-
-impl wayland_client::Dispatch<wp_presentation_feedback::WpPresentationFeedback, usize>
-    for WaylandState
-{
-    fn event(
-        state: &mut Self,
-        _: &wp_presentation_feedback::WpPresentationFeedback,
-        event: wp_presentation_feedback::Event,
-        surface_id: &usize,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        let Some(surface) = state
-            .surfaces
-            .iter_mut()
-            .find(|surface| surface.id == *surface_id)
-        else {
-            return;
-        };
-        match event {
-            wp_presentation_feedback::Event::Presented {
-                tv_sec_hi,
-                tv_sec_lo,
-                tv_nsec,
-                ..
-            } => {
-                let seconds = ((tv_sec_hi as u64) << 32) | tv_sec_lo as u64;
-                let presented_ns = seconds.saturating_mul(1_000_000_000) + tv_nsec as u64;
-                if let Some(previous) = surface.last_presented_ns {
-                    surface.max_gap_ns = surface
-                        .max_gap_ns
-                        .max(presented_ns.saturating_sub(previous));
-                }
-                surface.last_presented_ns = Some(presented_ns);
-                surface.presented += 1;
-                surface.pending_feedback = None;
-            }
-            wp_presentation_feedback::Event::Discarded => {
-                surface.discarded += 1;
-                surface.pending_feedback = None;
-            }
-            _ => {}
-        }
     }
 }
 

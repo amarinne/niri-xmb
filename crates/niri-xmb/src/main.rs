@@ -6,6 +6,7 @@ mod drop_transaction;
 mod flydigi;
 mod focus;
 pub mod gamepad;
+mod glass_memory;
 mod input;
 mod ipc;
 mod mirror;
@@ -19,8 +20,8 @@ mod wayland;
 
 use anyhow::{Context, Result};
 use config::{
-    BarConfig, Config, GamepadMode, GlassBackend, NaviAction, NavigationMode, PopupOutputs,
-    PopupPosition, PopupSurfaceMode, PopupVerb,
+    BarConfig, Config, GamepadMode, NaviAction, NavigationMode, PopupOutputs, PopupPosition,
+    PopupSurfaceMode, PopupVerb,
 };
 use control::ControlSources;
 use crossbeam_channel::unbounded;
@@ -33,7 +34,7 @@ use model::Snapshot;
 use niri::{NiriCommand, NiriHealth, NiriLiveness, NiriRequest, NiriWatchdog, spawn as spawn_niri};
 use niri_ipc::socket::Socket;
 use niri_ipc::{Request, Response};
-use niri_xmb::{config, glass_memory, model, render, wire};
+use niri_xmb::{config, model, render, wire};
 use panel::PanelState;
 use render::{DragVisual, HitTarget, Renderer};
 use selection::{
@@ -332,14 +333,6 @@ fn run_daemon(config_path: PathBuf) -> Result<()> {
     let mut surfaces = SurfaceManager::new(&surface_bars, &output_names, ui_tx)
         .context("failed to initialize layer-shell surfaces")?;
     let mut renderer = Renderer::new();
-    renderer.set_compositor_blur(surfaces.glass_blur_supported());
-    if config.style.compositor_glass() && !surfaces.glass_blur_supported() {
-        tracing::info!(
-            target: "niri_xmb::glass",
-            available = surfaces.glass_background_effect_available(),
-            "compositor blur unavailable; glass falls back to the opaque material"
-        );
-    }
     let mut glass_memory = glass_memory::GlassMemory::load(&config);
     renderer.restore_ink(glass_memory.ink());
     // The hub must exist before the gamepad service starts so its reader
@@ -646,7 +639,7 @@ impl DaemonState {
             renderer.clear_popup_offsets();
         }
         let pointer_live = self.panel.peek().pointer_live();
-        let deadline = self.trigger_peek(surfaces, renderer, config, pointer_live)?;
+        let deadline = self.trigger_peek(surfaces, config, pointer_live)?;
         self.panel.peek_mut().set_deadline(deadline);
         if was_hidden && self.panel.mode() == PopupMode::Peek && config.peek.pointer_promote {
             self.panel
@@ -665,7 +658,6 @@ impl DaemonState {
     fn trigger_peek(
         &mut self,
         surfaces: &mut SurfaceManager,
-        renderer: &Renderer,
         config: &Config,
         pointer_live: bool,
     ) -> Result<Option<Instant>> {
@@ -698,7 +690,6 @@ impl DaemonState {
                 surfaces,
                 &self.snapshot,
                 config,
-                renderer,
                 self.panel.outputs_mut(),
                 input,
                 mode,
@@ -777,7 +768,6 @@ impl DaemonState {
             surfaces,
             &self.snapshot,
             config,
-            renderer,
             self.panel.outputs_mut(),
             PopupInput::FULL,
             PopupMode::Manual,
@@ -796,12 +786,7 @@ impl DaemonState {
 
     /// Move an open manual panel onto the output focus just landed on, after
     /// the configured delay.
-    fn follow_popup(
-        &mut self,
-        surfaces: &mut SurfaceManager,
-        renderer: &Renderer,
-        config: &Config,
-    ) -> Result<bool> {
+    fn follow_popup(&mut self, surfaces: &mut SurfaceManager, config: &Config) -> Result<bool> {
         if !self.panel.is_open()
             || config.popup.surface_mode != PopupSurfaceMode::FollowActive
             || config.popup.outputs == PopupOutputs::All
@@ -840,9 +825,7 @@ impl DaemonState {
             .take()
             .map(|(output, _)| output)
             .unwrap_or(active_output);
-        let outputs = [active_output.clone()];
-        let layouts = popup_layouts(renderer, &self.snapshot, config, &outputs);
-        surfaces.show_popups_with(&outputs, PopupInput::FULL, true, &config.style, &layouts)?;
+        surfaces.show_popups(std::slice::from_ref(&active_output), true)?;
         self.panel.outputs_mut().clear();
         self.panel.outputs_mut().insert(active_output.clone());
         self.selection.select_output(active_output, &self.snapshot);
@@ -858,7 +841,7 @@ impl DaemonState {
     ) -> Result<()> {
         if self.panel.mode() == PopupMode::Manual {
             self.release_pointer_buttons(surfaces);
-            let dirty = self.follow_popup(surfaces, renderer, config)?;
+            let dirty = self.follow_popup(surfaces, config)?;
             self.dirty |= dirty;
         }
 
@@ -921,7 +904,6 @@ impl DaemonState {
             self.panel.mode(),
             self.panel.peek().pointer_live(),
         ));
-        self.dirty |= renderer.set_compositor_blur(surfaces.glass_blur_supported());
 
         // Animation targets are recomputed every iteration, not only on
         // redraw, so a settled UI stops requesting frames entirely.
@@ -956,9 +938,7 @@ impl DaemonState {
             PopupMode::Hidden => false,
         };
 
-        let optical = config.style.glass_enabled
-            && !config.style.glass_reduce_transparency
-            && config.style.glass_backend == GlassBackend::Client;
+        let optical = config.style.glass_enabled && !config.style.glass_reduce_transparency;
         let frames = surfaces.refresh_backdrops(
             optical,
             if config.style.glass_refresh_hz > 0.0 {
@@ -976,17 +956,6 @@ impl DaemonState {
         for (output, backdrop) in frames {
             renderer.set_backdrop(output, backdrop);
             self.dirty = true;
-        }
-        // A dragged panel or a cursor re-anchor moves the panel-sized visual
-        // surface without reopening it.
-        if config.style.compositor_glass() && !self.panel.outputs().is_empty() {
-            let mut layouts = HashMap::new();
-            for output in self.panel.outputs() {
-                if let Some(frame) = renderer.popup_frame(output, &self.snapshot, config) {
-                    layouts.insert(output.clone(), frame);
-                }
-            }
-            surfaces.set_popup_layouts(&layouts)?;
         }
         if self.dirty {
             let surface_infos = surfaces.surfaces();
@@ -1028,9 +997,10 @@ impl DaemonState {
                 for surface in &surface_infos {
                     // A None result means the surface is already blank.
                     // Bars keep the canonical layout; only the popup previews.
-                    let surface_snapshot = match surface.kind {
-                        SurfaceKind::Popup | SurfaceKind::PopupVisual(_) => shown,
-                        SurfaceKind::Bar(_) => &self.snapshot,
+                    let surface_snapshot = if surface.kind == SurfaceKind::Popup {
+                        shown
+                    } else {
+                        &self.snapshot
                     };
                     if let Some(frame) = renderer.render(
                         surface,
@@ -1041,19 +1011,12 @@ impl DaemonState {
                     ) {
                         surfaces.present(surface.id, frame.pixels, frame.damage)?;
                     }
-                }
-                if panel_input_rect_wanted {
-                    // Visual surfaces own the hit zones; publish the input
-                    // region after every surface has rendered this frame.
-                    for surface in &surface_infos {
-                        if surface.kind != SurfaceKind::Popup {
-                            continue;
-                        }
-                        if let Some(rect) =
+                    if surface.kind == SurfaceKind::Popup
+                        && panel_input_rect_wanted
+                        && let Some(rect) =
                             renderer.panel_input_rect(surface.id, surface.width, surface.height)
-                        {
-                            surfaces.set_popup_input_rect(surface.id, rect)?;
-                        }
+                    {
+                        surfaces.set_popup_input_rect(surface.id, rect)?;
                     }
                 }
                 self.dirty = false;
@@ -1202,38 +1165,16 @@ fn show_popup(
     surfaces: &mut SurfaceManager,
     snapshot: &Snapshot,
     config: &Config,
-    renderer: &Renderer,
     visible: &mut HashSet<String>,
     input: PopupInput,
     mode: PopupMode,
 ) -> Result<()> {
     let outputs = popup_output_targets(snapshot, config);
     let capture_outside = popup_capture_outside(config, mode, input);
-    let layouts = popup_layouts(renderer, snapshot, config, &outputs);
-    surfaces.show_popups_with(&outputs, input, capture_outside, &config.style, &layouts)?;
+    surfaces.show_popups_with(&outputs, input, capture_outside)?;
     visible.clear();
     visible.extend(outputs);
     Ok(())
-}
-
-/// Panel-sized visual geometry for every output about to be shown.
-fn popup_layouts(
-    renderer: &Renderer,
-    snapshot: &Snapshot,
-    config: &Config,
-    outputs: &[String],
-) -> HashMap<String, crate::render::PopupFrame> {
-    if !config.style.compositor_glass() {
-        return HashMap::new();
-    }
-    outputs
-        .iter()
-        .filter_map(|output| {
-            renderer
-                .popup_frame(output, snapshot, config)
-                .map(|frame| (output.clone(), frame))
-        })
-        .collect()
 }
 
 fn submit_niri_command(
