@@ -341,16 +341,20 @@ Wikimedia Commons.
 ## Display texts and translations
 
 Every label, heading, button, and status is catalogued in
-`crates/niri-xmb-config-studio/src/i18n.rs` with a stable key (config path
-for fields, `ui.*` otherwise) and a one-sentence description. That
-description is the hover text on the label in the UI, so opaque terms
-(Pointer `Stick`/`Deadzone`/`Curve`/`Speed`/`Max step`/`Invert Y`, trigger
-`Shape curve`/`Speed SOCD`, peek timings, …) explain themselves on hover.
-The generated English template at
-`crates/niri-xmb-config-studio/locales/en.json` (same
-`{label, description}` shape as the Noctalia plugin translations) is kept
-in sync by a test; see `crates/niri-xmb-config-studio/locales/README.md`
-for the convention and how a future translation plugs in.
+`crates/niri-xmb-config-studio/src/i18n/catalog.rs` with a stable key (config
+path for fields, `ui.*` otherwise), a label, and an **optional hover tip**.
+Hover text is opt-in (`UX_RULES.md` UX-R-043): a tip exists only when it
+states one fact the label cannot, and it carries its reason (`SideEffect`,
+`SpecialValue`, `Consequence`, `Constraint`, or the transitional `Legacy`).
+The catalog uses `e!(key, label)` for no tip and `t!(key, label, Reason,
+"text")` for a tip; the field helpers resolve both by config path and render
+no hover card when the tip is absent. `src/copy_lint.rs` enforces the copy
+rules over the catalog, and the `ux-copy` mechanical rule does the same for
+display literals passed to egui calls. The generated English template at
+`crates/niri-xmb-config-studio/locales/en.json` (same `{label, description?,
+reason?}` shape as the Noctalia plugin translations) is kept in sync by a
+test; see `crates/niri-xmb-config-studio/locales/README.md` for the convention
+and how a future translation plugs in.
 
 ## Checks
 

@@ -30,7 +30,54 @@ cargo test -p niri-xmb --bin niri-xmb drop_transaction::ordering
 | `ux-scroll-write` | UX-R-002. Studio code calls `scroll_to_rect`, `scroll_to_cursor`, `scroll_to_me`, `scroll_with_delta` (and their `_animation` forms) or sets a `ScrollArea` offset (`vertical_scroll_offset`, `horizontal_scroll_offset`, `scroll_offset`) only at `ALLOWED_SITES`: `focus.rs::reveal_focus` (the ring moved by a verb, only when the target is outside the viewport) and `ui.rs::content` (PageUp, PageDown, and the Diagnostics scroll verbs). |
 | `ux-palette-literal` | UX-R-020. Studio files outside `style.rs` add no literal `Color32` (a `Color32::from_*` call with a numeric first argument, or a named constant other than `TRANSPARENT`). Drawing files with existing literals have a count in `BUDGETS` that may fall, never rise. |
 | `ux-label-rationale` | UX-R-012. Studio string literals, including `format!` and i18n catalog text, contain no rationale phrase ("because", "so that", "to avoid", "recommended", "slider keeps", ...). A literal that uses a phrase as a fact goes verbatim into `rules/ux_label_rationale_allow.txt`. |
+| `ux-copy` | UX-R-035, -042, -044, -045, -046, -048, -050. Studio string literals passed to `label`, `Label::new`, `button`, `heading`, `on_hover_text`, `selectable_label`, and `RichText::new` (reached through `format!`, the FlyDigi `t(key, fallback)` helper, or a local string `const`) break no copy rule: no "Click to…", trailing ellipsis or colon, raw evdev identifier or `({code})`, rejected glossary term, unit in a label, trailing full stop on a hover, legend note for a marker, or hover that repeats its label. Existing breaks are a per-file `KNOWN` budget with an issue label; `OWNER_CASES` names the two owner-flagged breaks (`OWNER-1`, `OWNER-2`) until their slice fixes them. |
 | `core-ambient-clock` | Core state and planning code does not read `Instant::now` or `SystemTime::now`; the event loop passes `now` in. |
+
+## Copy lint
+
+The copy rules have two layers. Both run in `cargo test` (and therefore in
+`scripts/check.sh` step 3/7).
+
+- **Catalog:** `crates/niri-xmb-config-studio/src/copy_lint.rs` reads
+  `i18n::CATALOG` and fails on a `Legacy` tip, a tip longer than 60
+  characters or with more than one sentence or a trailing full stop, a
+  label longer than 24 characters, a label that is not Title Case, a label
+  that is not the config key's last segment in words, a raw identifier, a
+  unit in a label, a banned pattern ("Click to…", trailing ellipsis or
+  colon), and a rejected term from `copy-glossary.toml`. Run
+  `cargo test -p niri-xmb-config-studio catalog_copy_is_clean --
+  --nocapture` to print the counts.
+- **Literals:** the `ux-copy` mechanical rule checks studio string literals
+  passed to the egui text calls for the same banned patterns, raw
+  identifiers, rejected terms, hover full stops, units in labels, legend
+  notes, and a hover that repeats its label.
+
+Both layers are shrink-only. The catalog keeps its current breaks in:
+
+- `LEGACY_TIP_BUDGET`, `LEGACY_TIP_SHAPE_BUDGET`, and `CASE_BUDGET` in
+  `copy_lint.rs`, counted per page prefix;
+- `LABEL_KEY_EXCEPTIONS` in `copy_lint.rs`, with the current label and a
+  reason;
+- `copy-allow.toml` at the repo root, one `[[allow]]` key and reason per
+  label longer than 24 characters;
+- `GLOSSARY_EXCEPTIONS`, `RAW_IDENTIFIER_EXCEPTIONS`, and
+  `BANNED_EXCEPTIONS` in `copy_lint.rs`.
+
+The `ux-copy` rule keeps a per-file `KNOWN` count and `OWNER_CASES` for the
+two owner-flagged breaks (`widgets/callouts.rs` `CHANGED_NOTE`, and
+`bindings/dock.rs` `"{}  ({code})"`).
+
+A page worker shrinks a list in the same commit as the copy change:
+
+1. Fix or remove the entry in `i18n/catalog.rs` (or the studio literal).
+2. Regenerate the template: `UPDATE_LOCALES=1 cargo test -q -p
+   niri-xmb-config-studio i18n`.
+3. Lower the matching count in `copy_lint.rs` or the `ux-copy` `KNOWN`
+   list. Delete a `LABEL_KEY_EXCEPTIONS`, `copy-allow.toml`, or exception
+   entry when its break is gone.
+4. Run `cargo test -p niri-xmb-config-studio catalog_copy_is_clean` and
+   `cargo test -p niri-xmb --test mechanical_rules_test`. A count that no
+   longer matches fails, so the lists can only fall.
 
 ## Runtime UX lint
 
