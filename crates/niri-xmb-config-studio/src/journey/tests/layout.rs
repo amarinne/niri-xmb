@@ -2,6 +2,10 @@
 use super::*;
 use crate::bindings::{ButtonsPanel, Situation, page_rects};
 use crate::focus::NodeKind;
+use crate::layout_scale::CANONICAL_SIZES;
+
+const BASELINE: [f32; 2] = CANONICAL_SIZES[0];
+const MINIMUM: [f32; 2] = CANONICAL_SIZES[3];
 
 fn offset(harness: &Harness<StudioApp>) -> f32 {
     egui::scroll_area::State::load(&harness.ctx, harness.state().content_scroll_id.unwrap())
@@ -51,7 +55,7 @@ fn place_in_view(harness: &mut Harness<StudioApp>, rect: egui::Rect) {
 
 #[test]
 fn buttons_toolbar_toggles_are_exclusive_and_keep_toolbar_and_drawing_still() {
-    let mut harness = require_harness([1440.0, 1060.0], journey_config("layout_panels"));
+    let mut harness = require_harness(BASELINE, journey_config("layout_panels"));
     open_controller_tab(&mut harness, ControllerTab::Bindings);
     harness.state_mut().buttons.situation = Situation::Set(0);
     harness.step();
@@ -136,7 +140,7 @@ fn buttons_toolbar_toggles_are_exclusive_and_keep_toolbar_and_drawing_still() {
 
 #[test]
 fn verbs_reach_each_toolbar_toggle_and_the_open_panel() {
-    let mut harness = require_harness([1440.0, 1060.0], journey_config("layout_panel_verbs"));
+    let mut harness = require_harness(BASELINE, journey_config("layout_panel_verbs"));
     open_controller_tab(&mut harness, ControllerTab::Bindings);
     harness.state_mut().buttons.situation = Situation::Set(0);
     harness.step();
@@ -183,7 +187,7 @@ fn verbs_reach_each_toolbar_toggle_and_the_open_panel() {
 
 #[test]
 fn pointer_callout_dock_key_and_layer_do_not_scroll_the_page() {
-    let mut harness = require_harness([1440.0, 600.0], journey_config("layout_pointer"));
+    let mut harness = require_harness(MINIMUM, journey_config("layout_pointer"));
     open_controller_tab(&mut harness, ControllerTab::Bindings);
     let callout = page_rects(&harness.ctx)
         .callouts
@@ -253,7 +257,7 @@ fn pointer_callout_dock_key_and_layer_do_not_scroll_the_page() {
 
 #[test]
 fn verb_to_offscreen_field_reveals_it_and_visible_moves_stay_put() {
-    let mut harness = require_harness([1440.0, 500.0], journey_config("layout_verb"));
+    let mut harness = require_harness(MINIMUM, journey_config("layout_verb"));
     open_controller_tab(&mut harness, ControllerTab::Device);
     let target = harness
         .state()
@@ -290,7 +294,7 @@ fn verb_to_offscreen_field_reveals_it_and_visible_moves_stay_put() {
 
 #[test]
 fn modset_daemon_warning_and_page_banners_preserve_every_control_rect() {
-    let mut harness = require_harness([1440.0, 1200.0], journey_config("layout_warning"));
+    let mut harness = require_harness(BASELINE, journey_config("layout_warning"));
     open_controller_tab(&mut harness, ControllerTab::Bindings);
     harness.state_mut().buttons.situation = Situation::Set(0);
     harness.step();
@@ -379,11 +383,12 @@ fn modset_daemon_warning_and_page_banners_preserve_every_control_rect() {
 
 #[test]
 fn dock_keyboard_uses_square_keys_and_fits_at_both_owner_widths() {
-    for width in [1440.0, 2000.0] {
-        let mut harness = require_harness(
-            [width, 1100.0],
-            journey_config(&format!("layout_keys_{width}")),
-        );
+    for (size, name) in CANONICAL_SIZES
+        .into_iter()
+        .zip(["baseline", "wide", "narrow", "minimum"])
+    {
+        let width = size[0];
+        let mut harness = require_harness(size, journey_config(&format!("layout_keys_{name}")));
         open_controller_tab(&mut harness, ControllerTab::Bindings);
         harness
             .state_mut()
@@ -412,7 +417,8 @@ fn dock_keyboard_uses_square_keys_and_fits_at_both_owner_widths() {
 
 #[test]
 fn pointer_on_partially_visible_text_field_does_not_reveal_its_cursor() {
-    let mut harness = require_harness([1440.0, 500.0], journey_config("layout_pointer_text"));
+    // A short window is the point of this test: the field must be cut off.
+    let mut harness = require_harness([BASELINE[0], 600.0], journey_config("layout_pointer_text"));
     open_controller_tab(&mut harness, ControllerTab::Bindings);
     harness.state_mut().buttons.situation = Situation::Set(0);
     let settings = page_rects(&harness.ctx)
@@ -452,11 +458,12 @@ fn pointer_on_partially_visible_text_field_does_not_reveal_its_cursor() {
 
 #[test]
 fn pointer_actions_keep_buttons_theme_and_flydigi_viewports_at_both_widths() {
-    for (width, height) in [(1440.0, 920.0), (2000.0, 1100.0)] {
-        let mut harness = require_harness(
-            [width, height],
-            journey_config(&format!("layout_pages_{width}")),
-        );
+    for (size, name) in CANONICAL_SIZES
+        .into_iter()
+        .zip(["baseline", "wide", "narrow", "minimum"])
+    {
+        let width = size[0];
+        let mut harness = require_harness(size, journey_config(&format!("layout_pages_{name}")));
         open_controller_tab(&mut harness, ControllerTab::Bindings);
         let callout = page_rects(&harness.ctx)
             .callouts
@@ -466,7 +473,10 @@ fn pointer_actions_keep_buttons_theme_and_flydigi_viewports_at_both_widths() {
             .1;
         let before = offset(&harness);
         pointer(&mut harness, callout.center(), true);
-        assert!(harness.state().buttons.dock.is_some());
+        assert!(
+            harness.state().buttons.dock.is_some(),
+            "{width}: the drawing click opens the dock"
+        );
         assert_eq!(offset(&harness), before, "{width}: drawing click");
 
         harness.state_mut().section = Section::Popup;

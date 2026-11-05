@@ -1,5 +1,6 @@
-//! Runtime UX lint: headless layout checks over every studio page, at two
-//! window sizes, against the owner rules in `UX_RULES.md`.
+//! Runtime UX lint: headless layout checks over every studio page, at the
+//! four canonical logical window sizes, against the owner rules in
+//! `UX_RULES.md`.
 //!
 //! - UX-R-003 `ux_tab_strip_and_chrome_stay_put`: the rail, the tab strip,
 //!   the chrome bars, and the page viewport keep their rects on every tab.
@@ -22,8 +23,9 @@ use std::collections::HashMap;
 /// Node rects by id, with the node's label.
 type Rects = HashMap<egui::Id, (String, egui::Rect)>;
 
-/// Window sizes: the journeys' default and a smaller laptop window.
-const SIZES: [[f32; 2]; 2] = [[1440.0, 920.0], [1100.0, 760.0]];
+/// Canonical window sizes in logical pixels. The fit zoom turns each into
+/// its authored point width; see `layout_scale`.
+const SIZES: [[f32; 2]; 4] = crate::layout_scale::CANONICAL_SIZES;
 
 /// One owner-visible exception: `check` on `page` for the node labelled
 /// `node` (`"*"`: any node of the page), at window `width`, tracked by
@@ -39,13 +41,10 @@ struct Known {
 
 /// Breaks found on main 570b45e (2026-11-05). Remove an entry when its fix
 /// lands; the lint fails on an entry that no longer matches.
-const KNOWN_VIOLATIONS: &[Known] = &[Known {
-    check: "overflow",
-    width: Some(1100.0),
-    page: "Controller/Bindings",
-    node: "*",
-    issue: "UXF-1/UXF-5: drawing and right callouts reach past the page at 1100 px",
-}];
+///
+/// ADAPT1 closed the Controller/Bindings overflow and the toolbar overlap at
+/// the small sizes; no entries remain.
+const KNOWN_VIOLATIONS: &[Known] = &[];
 
 /// Every page: FlyDigi (fixture), the four Controller tabs, the five Popup
 /// tabs, and Keyboard.
@@ -354,6 +353,60 @@ fn ux_nothing_wider_than_the_page() {
     report.finish();
 }
 
+/// UX-R-054: the Buttons toolbar keeps the layer chips and the panel toggles
+/// in its row at every canonical size. The old 900/1100 px layout painted
+/// the toggles over the chips; a pick outside the row or two picks on each
+/// other fails here.
+#[test]
+fn ux_buttons_toolbar_has_no_overlapping_picks() {
+    const TOOLBAR_PICKS: [&str; 3] = ["modset:settings", "modset:press-together", "display"];
+    let mut report = Report::new("toolbar-overlap", &SIZES);
+    let bindings = ControllerTab::ALL
+        .iter()
+        .position(|tab| *tab == ControllerTab::Bindings)
+        .expect("Bindings tab");
+    for size in SIZES {
+        let mut harness = lint_harness("lint_ux_toolbar", size);
+        open_page(&mut harness, Section::Controller, Some(bindings));
+        let page = page_name(Section::Controller, Some(bindings));
+        let rects = crate::bindings::page_rects(&harness.ctx);
+        let Some(toolbar) = rects.toolbar else {
+            report.add(size, &page, "toolbar", "the toolbar is not recorded".into());
+            continue;
+        };
+        let picks: Vec<(String, egui::Rect)> = rects
+            .picks
+            .into_iter()
+            .filter(|(key, _)| key.starts_with("layer:") || TOOLBAR_PICKS.contains(&key.as_str()))
+            .collect();
+        for (index, (name, rect)) in picks.iter().enumerate() {
+            if rect.left() < toolbar.left() - SLACK
+                || rect.right() > toolbar.right() + SLACK
+                || rect.top() < toolbar.top() - SLACK
+                || rect.bottom() > toolbar.bottom() + SLACK
+            {
+                report.add(
+                    size,
+                    &page,
+                    name,
+                    format!("{rect:?} is outside the toolbar {toolbar:?}"),
+                );
+            }
+            for (other, other_rect) in picks.iter().skip(index + 1) {
+                if rect.intersects(*other_rect) {
+                    report.add(
+                        size,
+                        &page,
+                        name,
+                        format!("{rect:?} overlaps {other} at {other_rect:?}"),
+                    );
+                }
+            }
+        }
+    }
+    report.finish();
+}
+
 /// Press and release the primary button at `pos`, then let the frame after
 /// it settle.
 fn pointer_click(harness: &mut Harness<StudioApp>, pos: egui::Pos2) {
@@ -395,16 +448,26 @@ fn close_everything(harness: &mut Harness<StudioApp>, section: Section, page: Op
 /// cause unexpected behaviour ui should not move like that user should feel
 /// in control" (owner, 2026-11-05). A pointer click on any page stop leaves
 /// the page scroll offset where it was. Each stop is scrolled into view
-/// first, then clicked at its centre.
+/// first, then clicked at its centre. One test per canonical size so they
+/// run in parallel.
 #[test]
-fn ux_pointer_click_never_scrolls_large() {
+fn ux_pointer_click_never_scrolls_baseline() {
     pointer_clicks_never_scroll(SIZES[0]);
 }
 
-/// UX-R-002 at the smaller window; a separate test runs in parallel.
 #[test]
-fn ux_pointer_click_never_scrolls_small() {
+fn ux_pointer_click_never_scrolls_wide() {
     pointer_clicks_never_scroll(SIZES[1]);
+}
+
+#[test]
+fn ux_pointer_click_never_scrolls_narrow() {
+    pointer_clicks_never_scroll(SIZES[2]);
+}
+
+#[test]
+fn ux_pointer_click_never_scrolls_minimum() {
+    pointer_clicks_never_scroll(SIZES[3]);
 }
 
 fn pointer_clicks_never_scroll(size: [f32; 2]) {
