@@ -4,6 +4,7 @@
 use crate::flydigi::fields::{RATE_SPEC, note_stop, target_combo, turbo_type_combo};
 use crate::flydigi::labels::{KEY_GROUPS, key_name, target_label, turbo_type_name};
 use crate::flydigi::{ContentStops, Page, SECTION_MAPPING, t};
+use crate::sections::list;
 use crate::widgets::{chip_button, responsive_group_columns_min, section_card_keyed};
 use crate::{ACCENT, TEXT, TEXT_DIM, TEXT_MUTED};
 use eframe::egui;
@@ -41,6 +42,7 @@ impl Page {
         };
         let baseline = self.baseline_config.as_ref();
         let show_identity = &mut self.show_identity;
+        let pinned = &mut self.pinned_keys;
         let stops = &mut self.content_stops;
         section_card_keyed(
             ui,
@@ -141,17 +143,43 @@ impl Page {
                             .color(TEXT_DIM),
                         );
                         ui.add_space(2.0);
+                        let mut remove = None;
                         for &index in group.keys {
-                            if is_notable(config, baseline, index) {
-                                key_row(stops, ui, index, config, baseline, true);
+                            if (pinned.contains(&index) || is_notable(config, baseline, index))
+                                && key_row(stops, ui, index, config, baseline, true)
+                            {
+                                remove = Some(index);
                             }
+                        }
+                        if let Some(index) = remove {
+                            // Delete unmaps the key and drops its row.
+                            let key = &mut config.keys[index];
+                            key.target = KeyTarget::Identity;
+                            key.turbo = 0;
+                            pinned.remove(&index);
                         }
                         let identity = group
                             .keys
                             .iter()
                             .copied()
-                            .filter(|index| !is_notable(config, baseline, *index))
+                            .filter(|index| {
+                                !pinned.contains(index) && !is_notable(config, baseline, *index)
+                            })
                             .collect::<Vec<_>>();
+                        if let Some(&next) = identity.first() {
+                            // "+ Add" lists the next unchanged key; the
+                            // user then picks its target.
+                            let add = ui.small_button(format!(
+                                "+ {} {}",
+                                t("ui.flydigi.add_mapping", "Add"),
+                                key_name(next as u8)
+                            ));
+                            note_stop(stops, &add);
+                            if add.clicked() {
+                                pinned.insert(next);
+                                list::request_focus(ui.ctx(), list::row_id(&row_key(next)));
+                            }
+                        }
                         if !identity.is_empty() {
                             ui.add_space(3.0);
                             if *show_identity {
@@ -202,11 +230,34 @@ fn key_row(
     config: &mut ControllerConfig,
     baseline: Option<&ControllerConfig>,
     notable: bool,
-) {
+) -> bool {
     let stored = baseline.map(|baseline| baseline.keys[index].clone());
     let changed = stored
         .as_ref()
         .is_some_and(|stored| key_changed(&config.keys[index], stored));
+    let row = row_key(index);
+    list::row_group(ui, &row, &key_name(index as u8), |ui| {
+        key_row_fields(stops, ui, index, config, stored.as_ref(), changed, notable)
+    })
+}
+
+/// The list row key of physical key `index`.
+fn row_key(index: usize) -> String {
+    format!("flydigi.key.{index}")
+}
+
+/// One key row's fields. A listed row ends with Delete; `true` once its
+/// confirmation deletes it.
+fn key_row_fields(
+    stops: &mut ContentStops,
+    ui: &mut Ui,
+    index: usize,
+    config: &mut ControllerConfig,
+    stored: Option<&KeyMapping>,
+    changed: bool,
+    notable: bool,
+) -> bool {
+    let row = row_key(index);
     let key = &mut config.keys[index];
     ui.horizontal_wrapped(|ui| {
         left_label(
@@ -226,15 +277,24 @@ fn key_row(
             ui.painter().circle_filled(rect.center(), 2.5, ACCENT);
             let revert = ui
                 .small_button(t("ui.flydigi.revert", "Revert"))
-                .on_hover_text(stored_tooltip(stored.as_ref()));
+                .on_hover_text(stored_tooltip(stored));
             note_stop(stops, &revert);
             if revert.clicked()
-                && let Some(stored) = stored.clone()
+                && let Some(stored) = stored.cloned()
             {
                 *key = stored;
             }
         }
+        if notable {
+            list::delete_button(ui, stops, &row);
+        }
     });
+    let deleted = list::delete_confirm(
+        ui,
+        stops,
+        &row,
+        t("ui.flydigi.delete_mapping", "Map this key to itself?"),
+    );
     if key.turbo > 0 {
         let key = &mut config.keys[index];
         ui.horizontal(|ui| {
@@ -270,6 +330,7 @@ fn key_row(
             turbo_type_combo(stops, ui, index, &mut key.turbo_type);
         });
     }
+    deleted
 }
 
 fn stored_tooltip(stored: Option<&KeyMapping>) -> String {

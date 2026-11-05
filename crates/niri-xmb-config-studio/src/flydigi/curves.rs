@@ -1,12 +1,17 @@
-//! Stick and trigger response cards. Stored samples are painted and edited
-//! through shared numeric rows; legacy curve bytes live under Advanced.
+//! Stick and trigger response cards. Each curve is a Group: the painted
+//! samples, a sample picker, and the picked sample's output; legacy curve
+//! bytes live under Advanced.
 
+use crate::flydigi::fields::note_stop;
 use crate::flydigi::fields::{advanced, byte_row, curve_preview, raw_note};
 use crate::flydigi::{ContentStops, Page, SECTION_STICKS, SECTION_TRIGGERS, t};
-use crate::widgets::{responsive_group_columns_min, section_card_keyed};
+use crate::sections::list;
+use crate::widgets::{
+    combo_arrow_step, field_row_path, input_width, responsive_group_columns_min, section_card_keyed,
+};
 use crate::{TEXT, TEXT_DIM};
 use eframe::egui;
-use egui::RichText;
+use egui::{ComboBox, RichText};
 use niri_xmb::flydigi::config::{Curve, MotionCurve, TriggerMotorSet};
 
 impl Page {
@@ -15,6 +20,7 @@ impl Page {
             return;
         };
         let stops = &mut self.content_stops;
+        let points = &mut self.curve_point;
         section_card_keyed(
             ui,
             SECTION_STICKS,
@@ -33,16 +39,14 @@ impl Page {
                         )
                     };
                     ui.label(RichText::new(label).size(11.5).strong().color(TEXT));
-                    curve_preview(ui, &stick.points);
-                    ui.add_space(2.0);
-                    for (index, point) in stick.points.iter_mut().enumerate() {
-                        byte_row(
-                            stops,
-                            ui,
-                            &format!("{} {}", t("ui.flydigi.point", "Point"), index + 1),
-                            point,
-                        );
-                    }
+                    curve_points(
+                        stops,
+                        ui,
+                        &format!("flydigi.stick-curve-{side}"),
+                        label,
+                        &mut points[side],
+                        &mut stick.points,
+                    );
                     ui.add_space(4.0);
                     advanced(ui, &format!("flydigi.stick-advanced-{side}"), |ui| {
                         raw_note(ui);
@@ -71,6 +75,7 @@ impl Page {
             return;
         };
         let stops = &mut self.content_stops;
+        let points = &mut self.curve_point;
         section_card_keyed(
             ui,
             SECTION_TRIGGERS,
@@ -83,16 +88,14 @@ impl Page {
                         (t("ui.flydigi.right", "Right"), &mut config.triggers.right)
                     };
                     ui.label(RichText::new(label).size(11.5).strong().color(TEXT));
-                    curve_preview(ui, &trigger.curve.points);
-                    ui.add_space(2.0);
-                    for (index, point) in trigger.curve.points.iter_mut().enumerate() {
-                        byte_row(
-                            stops,
-                            ui,
-                            &format!("{} {}", t("ui.flydigi.point", "Point"), index + 1),
-                            point,
-                        );
-                    }
+                    curve_points(
+                        stops,
+                        ui,
+                        &format!("flydigi.trigger-curve-{side}"),
+                        label,
+                        &mut points[2 + side],
+                        &mut trigger.curve.points,
+                    );
                     ui.add_space(4.0);
                     advanced(ui, &format!("flydigi.trigger-advanced-{side}"), |ui| {
                         raw_note(ui);
@@ -153,6 +156,68 @@ impl Page {
             },
         );
     }
+}
+
+/// One response curve as a Group: the graph with the selected sample
+/// ringed, the sample picker with its fixed pull, and the sample's output.
+/// The controller stores a fixed number of samples, so samples are not added
+/// or deleted.
+fn curve_points(
+    stops: &mut ContentStops,
+    ui: &mut egui::Ui,
+    key: &str,
+    title: &str,
+    selected: &mut usize,
+    points: &mut [u8],
+) {
+    let last = points.len().saturating_sub(1);
+    *selected = (*selected).min(last);
+    list::row_group(ui, key, title, |ui| {
+        curve_preview(ui, points, *selected);
+        ui.add_space(2.0);
+        let pull = |index: usize| {
+            if last == 0 {
+                0
+            } else {
+                (index * 100 + last / 2) / last
+            }
+        };
+        let sample = |index: usize| {
+            format!(
+                "{} {} · {} {}%",
+                t("ui.flydigi.point", "Point"),
+                index + 1,
+                t("ui.flydigi.pull", "pull"),
+                pull(index)
+            )
+        };
+        field_row_path(ui, None, t("ui.flydigi.sample", "Sample"), |ui| {
+            let salt = format!("{key}-sample");
+            let step = combo_arrow_step(ui, &salt);
+            if step != 0 && !points.is_empty() {
+                *selected =
+                    (*selected as isize + step as isize).rem_euclid(points.len() as isize) as usize;
+            }
+            let menu = ComboBox::from_id_salt(&salt)
+                .width(input_width(ui).clamp(90.0, 200.0))
+                .selected_text(sample(*selected))
+                .show_ui(ui, |ui| {
+                    for index in 0..points.len() {
+                        if ui
+                            .selectable_label(*selected == index, sample(index))
+                            .clicked()
+                        {
+                            *selected = index;
+                        }
+                    }
+                });
+            note_stop(stops, &menu.response);
+            false
+        });
+        if let Some(point) = points.get_mut(*selected) {
+            byte_row(stops, ui, t("ui.flydigi.output", "Output"), point);
+        }
+    });
 }
 
 fn legacy_curve_rows(stops: &mut ContentStops, ui: &mut egui::Ui, curve: &mut Curve) {
