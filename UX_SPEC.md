@@ -498,21 +498,6 @@ Each title must fit inside the canvas.
 The below-icon title position applies only outside vertical stacks.
 Transparency must not change pointer input regions or popup lifetime behavior.
 
-Popup glass has two backends, selected by `style.glass_backend`. `compositor`
-(default) asks the compositor to blur behind the panel through
-`ext-background-effect-v1`: the panel paints only a translucent tint, hairline,
-and ink, and no desktop pixels are captured. The blur region follows the panel's
-rounded corners and is clipped to the panel-sized visual surface; that surface
-takes no pointer input. The full-output surface remains an input and drag-ghost
-surface, so dismissal, keyboard focus, drag targeting, and pointer coordinates
-stay identical to the other backends. When the compositor does not advertise
-blur, the panel falls back to the opaque theme fill. `client` keeps the captured,
-CPU-blurred backdrop for compositors without the protocol.
-`style.glass_reduce_transparency` and `style.glass_enabled = false` always take
-the opaque path. Auto ink with the compositor backend comes from the remembered
-per-theme choice, seeded from the theme background, so it stays stable without a
-capture.
-
 ## Configuration resolution
 
 An omitted field must use its Rust `Default` value.
