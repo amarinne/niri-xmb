@@ -33,7 +33,7 @@ pub(super) fn popup_changes(model: &Value) -> Vec<DefaultChange> {
         changes.push(DefaultChange {
             kind: ChangeKind::PopupConfirmButton,
             code: String::new(),
-            label: "Popup confirm button".into(),
+            label: "Popup Confirm Button".into(),
             current: display_value(now),
             default: display_value(was),
         });
@@ -47,7 +47,11 @@ pub(super) fn popup_changes(model: &Value) -> Vec<DefaultChange> {
                 changes.push(DefaultChange {
                     kind: ChangeKind::Popup(field.into()),
                     code: verb.name().into(),
-                    label: format!("{} · Popup {field}", verb.name()),
+                    label: format!(
+                        "{} · Popup {}",
+                        crate::widgets::segmented_option_label(verb.name()),
+                        crate::widgets::segmented_option_label(field)
+                    ),
                     current: display_value(now),
                     default: display_value(was),
                 });
@@ -96,14 +100,18 @@ pub(crate) fn input_list(text: &str) -> Value {
 impl StudioApp {
     pub(crate) fn popup_verbs_editor(&mut self, ui: &mut Ui) {
         begin_page_rects(ui.ctx());
-        ui.label(RichText::new("Popup inputs").strong());
+        ui.label(RichText::new("Popup Inputs").strong());
         self.segmented_field(
             ui,
             "gamepad.popup_confirm_button",
-            "Confirm button",
+            "Confirm Button",
             &["cross", "circle"],
         );
-        ui.label(RichText::new("Separate keyboard keys and gamepad buttons with commas. Keys use XKB names; ASCII letters ignore case. auto follows Confirm button. Explicit button lists override that setting.").size(11.0).color(TEXT_MUTED));
+        ui.label(
+            RichText::new("Comma-separated keys and buttons; auto follows Confirm")
+                .size(11.0)
+                .color(TEXT_MUTED),
+        );
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             ui.add_sized([80.0, 18.0], egui::Label::new("Verb"));
@@ -111,12 +119,12 @@ impl StudioApp {
                 [150.0, 18.0],
                 egui::Label::new(i18n::label_for_path(
                     "gamepad.popup.*.keys",
-                    "Keyboard keys",
+                    "Keyboard Keys",
                 )),
             );
             ui.label(i18n::label_for_path(
                 "gamepad.popup.*.buttons",
-                "Gamepad buttons",
+                "Gamepad Buttons",
             ));
         });
         let row_width = ui
@@ -126,12 +134,13 @@ impl StudioApp {
             (row_width - 80.0 - 150.0 - 70.0 - 3.0 * ui.spacing().item_spacing.x).max(80.0);
         for verb in PopupVerb::ALL {
             let name = verb.name();
+            let label = crate::widgets::segmented_option_label(name);
             ui.push_id(("popup-verb", name), |ui| {
-                // Each verb row is a Group: keys, buttons, Default.
+                // Each verb row is a Group: keys, buttons, Reset.
                 let key = format!("popup-inputs-{name}");
-                crate::sections::list::row_group(ui, &key, name, |ui| {
+                crate::sections::list::row_group(ui, &key, &label, |ui| {
                     ui.horizontal_top(|ui| {
-                        ui.add_sized([80.0, 24.0], egui::Label::new(name));
+                        ui.add_sized([80.0, 24.0], egui::Label::new(&label));
                         for (field, width) in [("keys", 150.0), ("buttons", buttons_width)] {
                             ui.allocate_ui_with_layout(
                                 Vec2::new(width, 0.0),
@@ -146,7 +155,7 @@ impl StudioApp {
                                 },
                             );
                         }
-                        let reset = ui.add_sized([70.0, 24.0], egui::Button::new("Default"));
+                        let reset = ui.add_sized([70.0, 24.0], egui::Button::new("Reset"));
                         self.note_content(&reset);
                         record_pick_rect(ui.ctx(), &format!("popup:{name}:default"), reset.rect);
                         if reset.clicked() {

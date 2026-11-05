@@ -146,7 +146,7 @@ fn verbs_reach_each_toolbar_toggle_and_the_open_panel() {
         harness.state().buttons.panel,
         Some(ButtonsPanel::LayerSettings)
     );
-    let enable = node_labelled(&harness, "Enable modsets", |node| {
+    let enable = node_labelled(&harness, "Enable Modsets", |node| {
         matches!(node.kind, NodeKind::Field(_))
     });
     goto(&mut harness, enable);
@@ -429,7 +429,7 @@ fn pointer_on_partially_visible_text_field_does_not_reveal_its_cursor() {
         .unwrap()
         .1;
     pointer(&mut harness, settings.center(), true);
-    let id = analog::field(&harness, "Modset name");
+    let id = analog::field(&harness, "Modset Name");
     let rect = harness.state().focus.node(id).unwrap().rect;
     let scroll = harness.state().content_scroll_id.unwrap();
     let mut state = egui::scroll_area::State::load(&harness.ctx, scroll).unwrap();

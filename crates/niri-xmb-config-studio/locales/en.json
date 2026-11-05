@@ -198,9 +198,9 @@
       "reason": "legacy"
     },
     "gamepad.hints": {
-      "description": "Button glyph family shown in the studio: auto follows the connected pad, or pin xbox, playstation, or nintendo.",
+      "description": "Auto follows the connected pad",
       "label": "Layout",
-      "reason": "legacy"
+      "reason": "special-value"
     },
     "gamepad.mode.default": {
       "description": "Mode at startup: game (input passes through to games) or navi (controller drives the desktop).",
@@ -218,19 +218,19 @@
       "reason": "legacy"
     },
     "gamepad.mode.toggle": {
-      "description": "Buttons held together (at least two) to switch between game and navi mode. Empty disables the toggle.",
-      "label": "Mode toggle",
-      "reason": "legacy"
+      "description": "Needs at least two buttons",
+      "label": "Mode Toggle",
+      "reason": "constraint"
     },
     "gamepad.navi.modset.*.activator": {
-      "description": "One to four distinct buttons or ABS_Z / ABS_RZ axes. Largest matching activator wins; list order breaks ties.",
-      "label": "Activator inputs",
-      "reason": "legacy"
+      "description": "One to four inputs; largest match wins",
+      "label": "Activator Inputs",
+      "reason": "constraint"
     },
     "gamepad.navi.modset.*.name": {
-      "description": "A non-empty unique name. Composed labels join single-input modset names.",
-      "label": "Modset name",
-      "reason": "legacy"
+      "description": "Must be unique and non-empty",
+      "label": "Modset Name",
+      "reason": "constraint"
     },
     "gamepad.navi.pointer.accel.boost_cap": {
       "description": "Pointer speed multiplier at full gas. 1 keeps baseline speed; values above 1 speed the pointer up. Range 1–100, shown in x.",
@@ -408,49 +408,41 @@
       "reason": "legacy"
     },
     "gamepad.navi.xhb.activation": {
-      "description": "Single-button activation: hold, toggle on a clean tap, or mixed. Composed and trigger activators are hold-only.",
+      "description": "Composed and trigger activators are hold-only",
       "label": "Activation",
-      "reason": "legacy"
+      "reason": "constraint"
     },
     "gamepad.navi.xhb.enabled": {
-      "description": "Use the configured modset activators.",
-      "label": "Enable modsets",
-      "reason": "legacy"
+      "label": "Enable Modsets"
     },
     "gamepad.navi.xhb.return_after_action": {
-      "description": "Clear a latch after an action from the active modset. Physically held activators stay active.",
-      "label": "Clear latch after action",
-      "reason": "legacy"
+      "description": "Held activators stay active",
+      "label": "Clear Latch After Action",
+      "reason": "constraint"
     },
     "gamepad.navi.xhb.tap_ms": {
-      "description": "Maximum clean tap duration for Mixed activation (150-500 ms). Toggle has no tap duration limit.",
-      "label": "Tap window",
-      "reason": "legacy"
+      "description": "Mixed only; 150-500 ms",
+      "label": "Tap Window",
+      "reason": "constraint"
     },
     "gamepad.open_combo": {
-      "description": "Buttons held together (at least two) to open the XMB popup. Empty disables the combo.",
-      "label": "Open combo",
-      "reason": "legacy"
+      "description": "Needs at least two buttons",
+      "label": "Open Combo",
+      "reason": "constraint"
     },
     "gamepad.popup.*": {
-      "description": "Inputs used by this verb while the manual popup is open.",
-      "label": "Popup verb",
-      "reason": "legacy"
+      "label": "Popup Verb"
     },
     "gamepad.popup.*.buttons": {
-      "description": "Evdev names or codes separated by commas. Confirm and Close accept auto to follow Confirm button.",
-      "label": "Gamepad buttons",
-      "reason": "legacy"
+      "label": "Gamepad Buttons"
     },
     "gamepad.popup.*.keys": {
-      "description": "One to eight XKB names separated by commas. ASCII letters ignore case. ISO_Left_Tab is Shift+Tab.",
-      "label": "Keyboard keys",
-      "reason": "legacy"
+      "label": "Keyboard Keys"
     },
     "gamepad.popup_confirm_button": {
-      "description": "Cross (Xbox A) or Circle (Xbox B) confirms on every layout. auto uses this button for Confirm and the other for Close. Explicit per-verb button lists override this setting.",
-      "label": "Confirm button",
-      "reason": "legacy"
+      "description": "Auto also sets Close; per-verb lists override",
+      "label": "Confirm Button",
+      "reason": "side-effect"
     },
     "gamepad.preset": {
       "description": "Device normalization: none, auto, xbox, ds4, or flydigi. Does not change popup bindings.",
@@ -833,59 +825,40 @@
       "reason": "legacy"
     },
     "ui.buttons.default_set_fallback": {
-      "description": "Remove this modset binding to use Base.",
-      "label": "Default: Base",
-      "reason": "legacy"
+      "label": "Default: Base"
     },
     "ui.buttons.falls_back_to": {
-      "description": "Shows the Base action when this modset has no binding.",
-      "label": "Falls back to: {action} ({source})",
-      "reason": "legacy"
-    },
-    "ui.buttons.game_mode_off": {
-      "description": "Set a Game / Desktop press-together combo below to let the pad switch to Game mode.",
-      "label": "No mode switch set: the pad always uses these Desktop bindings.",
-      "reason": "legacy"
+      "label": "Fallback: {action}"
     },
     "ui.buttons.game_mode_only": {
-      "description": "In Game mode the pad controls the game and these bindings are off; press the same combo again for Desktop mode.",
-      "label": "Press {toggle} together to switch mode",
-      "reason": "legacy"
+      "label": "Game Mode: Bindings Off"
     },
     "ui.buttons.layout": {
-      "description": "Button glyph family used by the page: auto follows the connected pad, or pin a family. Stored in gamepad.hints.",
+      "description": "Auto follows the connected pad",
       "label": "Layout",
-      "reason": "legacy"
+      "reason": "special-value"
     },
     "ui.buttons.reset_all": {
-      "description": "Replace bindings, modsets, and press-together combos with daemon defaults. Keep activation settings.",
-      "label": "Reset all",
-      "reason": "legacy"
+      "description": "Resets bindings and combos; keeps activation settings",
+      "label": "Reset All",
+      "reason": "side-effect"
     },
     "ui.buttons.search": {
-      "description": "Filter the action list by name.",
-      "label": "Search actions",
-      "reason": "legacy"
+      "label": "Search Actions"
     },
     "ui.buttons.select_control": {
-      "description": "Click a button or stick on the controller to edit its binding.",
-      "label": "Select a control on the drawing to see its actions.",
-      "reason": "legacy"
+      "label": "Select a Control"
     },
     "ui.buttons.set_fallback": {
-      "description": "Remove this modset binding so Base acts again.",
+      "description": "Removes the modset binding",
       "label": "Use Base",
-      "reason": "legacy"
+      "reason": "side-effect"
     },
     "ui.buttons.show_defaults": {
-      "description": "Show Layout, Lines, and bindings that differ from the daemon defaults.",
-      "label": "Display",
-      "reason": "legacy"
+      "label": "Display"
     },
     "ui.buttons.show_lines": {
-      "description": "Draw a line from each button row to its button on the controller, and from each modifier button to the pages it opens.",
-      "label": "Lines",
-      "reason": "legacy"
+      "label": "Lines"
     },
     "ui.card.animation": {
       "description": "Popup animation durations and opening scale.",
@@ -1933,59 +1906,39 @@
       "reason": "legacy"
     },
     "ui.modset.activator": {
-      "description": "This input activates the selected modset.",
-      "label": "Activator",
-      "reason": "legacy"
+      "label": "Activator"
     },
     "ui.modset.activator_pull": {
-      "description": "Pull this trigger to activate the selected modset.",
-      "label": "Activator · pull",
-      "reason": "legacy"
+      "label": "Activator Pull"
     },
     "ui.modset.add": {
-      "description": "Add a modset with a unique name and an unused activator. Up to eight entries.",
-      "label": "+ Modset",
-      "reason": "legacy"
+      "description": "Up to eight modsets",
+      "label": "Add Modset",
+      "reason": "constraint"
     },
     "ui.modset.cancel": {
-      "description": "Keep the modset and its bindings.",
-      "label": "Cancel",
-      "reason": "legacy"
+      "label": "Keep Modset"
     },
     "ui.modset.confirm_delete": {
-      "description": "Remove the selected modset and its bindings.",
-      "label": "Delete",
-      "reason": "legacy"
+      "label": "Delete"
     },
     "ui.modset.delete": {
-      "description": "Remove the selected modset and its bindings.",
-      "label": "Delete modset",
-      "reason": "legacy"
+      "label": "Delete Modset"
     },
     "ui.modset.delete_confirm": {
-      "description": "Deletion requires confirmation.",
-      "label": "Delete this modset and its bindings?",
-      "reason": "legacy"
+      "label": "Delete This Modset?"
     },
     "ui.modset.hold_only": {
-      "description": "Composed and trigger-axis activators stay active while held.",
-      "label": "hold only",
-      "reason": "legacy"
+      "label": "Hold Only"
     },
     "ui.modset.layers": {
-      "description": "Base and modsets in config order.",
-      "label": "Layers",
-      "reason": "legacy"
+      "label": "Modsets"
     },
     "ui.modset.press_together": {
-      "description": "Edit the Open popup and Game / Desktop combos and the trigger threshold.",
-      "label": "Press together",
-      "reason": "legacy"
+      "label": "Press Together"
     },
     "ui.modset.settings": {
-      "description": "Edit activation, name, and activator inputs.",
-      "label": "Layer settings",
-      "reason": "legacy"
+      "label": "Modset Settings"
     },
     "ui.preset.precise": {
       "description": "Trigger preset: very gentle early response for fine speed control, still reaching full pull.",

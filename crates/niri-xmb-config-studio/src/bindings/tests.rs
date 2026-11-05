@@ -106,11 +106,11 @@ fn face_labels_follow_the_selected_layout() {
     assert_eq!(button_face_label(Template::Xbox, "BTN_NORTH"), "Y");
     assert_eq!(button_face_label(Template::Xbox, "BTN_TL"), "LB");
     assert_eq!(button_face_label(Template::Xbox, "BTN_SELECT"), "Select");
-    // DS4 labels name the position; the shape names stay in tooltips.
-    assert_eq!(button_face_label(Template::Ds4, "BTN_SOUTH"), "Face bottom");
-    assert_eq!(button_face_label(Template::Ds4, "BTN_EAST"), "Face right");
-    assert_eq!(button_face_label(Template::Ds4, "BTN_WEST"), "Face left");
-    assert_eq!(button_face_label(Template::Ds4, "BTN_NORTH"), "Face top");
+    // DS4 labels use the PlayStation names (UX-R-053).
+    assert_eq!(button_face_label(Template::Ds4, "BTN_SOUTH"), "Cross");
+    assert_eq!(button_face_label(Template::Ds4, "BTN_EAST"), "Circle");
+    assert_eq!(button_face_label(Template::Ds4, "BTN_WEST"), "Square");
+    assert_eq!(button_face_label(Template::Ds4, "BTN_NORTH"), "Triangle");
     assert_eq!(button_full_name(Template::Ds4, "BTN_SOUTH"), "Cross");
     assert_eq!(button_full_name(Template::Ds4, "BTN_EAST"), "Circle");
     assert_eq!(button_full_name(Template::Ds4, "BTN_WEST"), "Square");
@@ -146,17 +146,17 @@ fn face_labels_follow_the_selected_layout() {
 
 #[test]
 fn action_labels_state_what_the_action_does() {
-    assert_eq!(action_label("tab"), "Next output");
-    assert_eq!(action_label("back"), "Previous output");
-    assert_eq!(action_label("close"), "Close popup");
-    assert_eq!(action_label("open"), "Open popup");
-    assert_eq!(action_label("confirm"), "Activate");
-    assert_eq!(action_label("pointer.left"), "Left click");
-    assert_eq!(action_label("pointer.scroll-down"), "Scroll down");
-    assert_eq!(action_label("niri.focus-workspace-next"), "Next workspace");
+    assert_eq!(action_label("tab"), "Next Output");
+    assert_eq!(action_label("back"), "Previous Output");
+    assert_eq!(action_label("close"), "Close Popup");
+    assert_eq!(action_label("open"), "Open Popup");
+    assert_eq!(action_label("confirm"), "Confirm");
+    assert_eq!(action_label("pointer.left"), "Left Click");
+    assert_eq!(action_label("pointer.scroll-down"), "Scroll Down");
+    assert_eq!(action_label("niri.focus-workspace-next"), "Next Workspace");
     assert_eq!(
         action_label("niri.move-window-monitor-prev"),
-        "Move window to previous monitor"
+        "Move Window to Previous Monitor"
     );
     assert_eq!(action_label("key.esc"), "Esc");
     assert_eq!(action_label("key.f10"), "F10");
@@ -169,14 +169,14 @@ fn callout_labels_describe_each_situation() {
     let model = default_model();
     let desktop = callout_view(Template::Xbox, &model, &Situation::Desktop, "BTN_SOUTH");
     assert_eq!(desktop.face, "A");
-    assert_eq!(desktop.main, "Left click");
+    assert_eq!(desktop.main, "Left Click");
     assert!(!desktop.dimmed);
     assert!(!desktop.changed);
 
     // LB is a activator input in the default config: the callout keeps the tap
     // action visible, and the modifier tag names the pages it opens.
     let lb = callout_view(Template::Xbox, &model, &Situation::Desktop, "BTN_TL");
-    assert_eq!(lb.main, "Back mouse button");
+    assert_eq!(lb.main, "Back Mouse Button");
     assert_eq!(
         links::modifier_page_names(&model, Template::Xbox, "BTN_TL"),
         ["Mod set 1", "Mod set 1 + Mod set 2"]
@@ -185,7 +185,7 @@ fn callout_labels_describe_each_situation() {
     // Trigger buttons share their axis with the modset, so the pedal is a
     // modifier too and the mode-toggle detail reaches Guide.
     let lt = callout_view(Template::Xbox, &model, &Situation::Desktop, "BTN_TL2");
-    assert_eq!(lt.main, "Brake");
+    assert_eq!(lt.main, "Decel");
     assert_eq!(
         links::modifier_page_names(&model, Template::Xbox, "BTN_TL2"),
         ["ABS_Z + ABS_RZ"]
@@ -195,22 +195,22 @@ fn callout_labels_describe_each_situation() {
         "a face button opens no page"
     );
     let guide = callout_view(Template::Xbox, &model, &Situation::Desktop, "BTN_MODE");
-    assert!(guide.detail.contains("mode toggle"), "{}", guide.detail);
+    assert!(guide.detail.contains("Mode Toggle"), "{}", guide.detail);
 
     // In the modset view a bound button shows its action in accent and
     // an unchanged button says it still runs its Desktop action.
     let hold = Situation::Set(0);
     let up = callout_view(Template::Xbox, &model, &hold, "BTN_DPAD_UP");
-    assert_eq!(up.main, "Previous window");
+    assert_eq!(up.main, "Previous Window");
     assert!(up.accent);
     assert!(!up.dimmed);
     let a = callout_view(Template::Xbox, &model, &hold, "BTN_SOUTH");
-    assert_eq!(a.main, "Left click");
+    assert_eq!(a.main, "Left Click");
     assert_eq!(a.detail, "(Base)");
     assert!(a.dimmed);
     let lb = callout_view(Template::Xbox, &model, &hold, "BTN_TL");
     assert_eq!(lb.badge.as_deref(), Some("Activator"));
-    assert_eq!(lb.detail, "hold");
+    assert_eq!(lb.detail, "Hold");
 }
 
 #[test]
@@ -228,13 +228,13 @@ fn changed_buttons_carry_a_dot_only_against_the_defaults() {
 fn dpad_collapses_to_one_line_for_a_key_family() {
     let model = default_model();
     let desktop = dpad_view(Template::Xbox, &model, &Situation::Desktop);
-    assert_eq!(desktop.summary, "Arrow keys");
+    assert_eq!(desktop.summary, "Arrow Keys");
     let hold = dpad_view(Template::Xbox, &model, &Situation::Set(0));
-    assert_eq!(hold.summary, "Workspace left / right · Window up / down");
+    assert_eq!(hold.summary, "Workspace Left / Right · Window Up / Down");
     let monitor = dpad_view(Template::Xbox, &model, &Situation::Set(2));
     assert_eq!(
         monitor.summary,
-        "Move window up / down · Focus monitor left / right"
+        "Move Window Up / Down · Focus Monitor Left / Right"
     );
 }
 
@@ -253,7 +253,7 @@ fn defaults_diff_counts_cells_modsets_and_combos() {
     let example_model = serde_json::to_value(config).unwrap();
     let changes = default_changes(Template::Xbox, &example_model);
     assert_eq!(changes.len(), 1, "{changes:#?}");
-    assert_eq!(changes[0].label, "Open popup");
+    assert_eq!(changes[0].label, "Open Popup");
 
     let mut model = default_model();
     model["gamepad"]["navi"]["bindings"]["BTN_NORTH"] = json!("key.enter");
@@ -261,7 +261,7 @@ fn defaults_diff_counts_cells_modsets_and_combos() {
     let changes = default_changes(Template::Xbox, &model);
     assert_eq!(changes.len(), 2, "{changes:#?}");
     assert!(changes.iter().any(|change| change.label == "Y · Desktop"));
-    assert!(changes.iter().any(|change| change.label == "Open popup"));
+    assert!(changes.iter().any(|change| change.label == "Open Popup"));
 }
 
 #[test]
@@ -422,7 +422,7 @@ fn removal_choices_name_the_actual_fallback() {
     assert_eq!(removal_label(&Situation::Set(0)), "Use Base");
     assert_eq!(
         default_removal_label(&Situation::Desktop),
-        "Default: nothing"
+        "Default: Nothing"
     );
     assert_eq!(default_removal_label(&Situation::Set(0)), "Default: Base");
     assert_eq!(default_removal_label(&Situation::Set(0)), "Default: Base");
@@ -438,11 +438,11 @@ fn modset_fallbacks_resolve_to_the_real_action() {
     );
     assert_eq!(
         fallback_text(&model, Template::Xbox, &set, "BTN_NORTH"),
-        Some(("Open popup".to_string(), "Base".to_string()))
+        Some(("Open Popup".to_string(), "Base".to_string()))
     );
     assert_eq!(
         fallback_text(&model, Template::Xbox, &Situation::Set(0), "BTN_SOUTH"),
-        Some(("Left click".to_string(), "Base".to_string()))
+        Some(("Left Click".to_string(), "Base".to_string()))
     );
 }
 
@@ -452,11 +452,11 @@ fn inspector_lists_modset_overrides() {
     model["gamepad"]["navi"]["modset"][3]["bindings"]["BTN_SOUTH"] = json!("key.q");
     let parts = inspector_parts(&model, Template::Xbox, "BTN_SOUTH");
     assert!(
-        parts.iter().any(|part| part == "Base: Left click"),
+        parts.iter().any(|part| part == "Base: Left Click"),
         "{parts:?}"
     );
     assert!(
-        parts.iter().any(|part| part == "Popup verbs: Activate"),
+        parts.iter().any(|part| part == "Popup verbs: Confirm"),
         "{parts:?}"
     );
     assert!(
@@ -466,7 +466,7 @@ fn inspector_lists_modset_overrides() {
     assert!(
         parts
             .iter()
-            .any(|part| part == "ABS_Z + ABS_RZ: Next monitor"),
+            .any(|part| part == "ABS_Z + ABS_RZ: Next Monitor"),
         "{parts:?}"
     );
 }
@@ -481,8 +481,8 @@ fn compact_cross_labels_use_inherited_actions_once() {
     model["gamepad"]["navi"]["modset"][3]["bindings"] = json!({});
     let situation = Situation::Set(3);
     let view = dpad_view(Template::Xbox, &model, &situation);
-    assert_eq!(view.cells[0].action, "Prev workspace");
-    assert_eq!(view.cells[3].action, "Window to next ws");
+    assert_eq!(view.cells[0].action, "Prev Workspace");
+    assert_eq!(view.cells[3].action, "Window to Next WS");
     assert_eq!(
         callout_view(Template::Xbox, &model, &situation, "BTN_DPAD_UP")
             .raw
@@ -615,7 +615,14 @@ fn every_layout_has_the_same_dpad_and_face_cross() {
         for cell in dpad.cells.iter().chain(face.cells.iter()) {
             assert!(!cell.action.is_empty(), "{} action", template.label());
             assert!(
-                cell.tooltip.contains(cell.code),
+                !cell.tooltip.contains(cell.code),
+                "{} tooltip shows the raw code: {}",
+                template.label(),
+                cell.tooltip
+            );
+            assert!(
+                cell.tooltip
+                    .starts_with(button_full_name(template, cell.code)),
                 "{} tooltip {}",
                 template.label(),
                 cell.tooltip
@@ -702,7 +709,7 @@ fn combo_draft_uses_the_daemon_message_for_an_equal_pair() {
     let other = BTreeSet::from(["BTN_SELECT".to_string(), "BTN_START".to_string()]);
     assert_eq!(
         combo_draft_error("BTN_SELECT", "BTN_START", &other).as_deref(),
-        Some("gamepad.mode.toggle must differ from gamepad.open_combo")
+        Some("Game / Desktop must differ from Open Popup")
     );
     assert!(combo_draft_error("BTN_SELECT", "BTN_MODE", &other).is_none());
     assert!(combo_draft_error("BTN_SELECT", "BTN_SELECT", &other).is_some());
@@ -1039,7 +1046,7 @@ fn drag_and_drop_assigns_in_both_directions() {
     // painted and leaves the evidence render.
     drag_with(&mut harness, open_popup_chip, lt, |harness| {
         let preview = drag_chip_state(&harness.ctx).expect("drag preview mid-drag");
-        assert_eq!(preview.label, "Open popup");
+        assert_eq!(preview.label, "Open Popup");
         harness
             .render()
             .expect("render")
@@ -1133,7 +1140,7 @@ fn mirrored_columns_share_row_lines_and_cross_geometry() {
     for (left, right) in [
         ("BTN_TL2", "BTN_TR2"),
         ("BTN_TL", "BTN_TR"),
-        ("L stick", "R stick"),
+        ("L Stick", "R Stick"),
         ("BTN_THUMBL", "BTN_THUMBR"),
     ] {
         let (l, r) = (find(left), find(right));
@@ -1144,7 +1151,7 @@ fn mirrored_columns_share_row_lines_and_cross_geometry() {
             "row widths differ for {left}/{right}"
         );
     }
-    let (dpad, face) = (find("D-pad"), find("Face buttons"));
+    let (dpad, face) = (find("D-pad"), find("Face Buttons"));
     eprintln!("D-pad: {dpad:?}\nFace: {face:?}");
     assert!(near(dpad.top(), face.top()), "cross group tops differ");
     assert!(
@@ -1423,7 +1430,7 @@ fn cross_groups_are_compact_and_sit_against_the_drawing() {
             .map(|(_, rect)| *rect)
             .unwrap_or_else(|| panic!("{name} has no recorded rect"))
     };
-    let (dpad, face) = (find("D-pad"), find("Face buttons"));
+    let (dpad, face) = (find("D-pad"), find("Face Buttons"));
     assert!(
         dpad.width() <= 250.0,
         "D-pad group is {}pt wide",
@@ -1517,12 +1524,12 @@ fn keyboard_fits_at(size: [f32; 2]) {
 }
 
 #[test]
-fn changed_dot_sits_on_the_function_box_and_is_explained() {
+fn changed_control_offers_reset_in_the_tree() {
     let Some(mut harness) = studio_harness([1440.0, 1100.0], EXAMPLE_CONFIG) else {
         return;
     };
     open_bindings(&mut harness);
-    // Make LB differ from its default so its row carries the dot.
+    // Make LB differ from its default so its row carries the dot and Reset.
     harness.state_mut().model["gamepad"]["navi"]["bindings"]["BTN_TL"] =
         serde_json::json!("pointer.right");
     harness.step();
@@ -1534,7 +1541,32 @@ fn changed_dot_sits_on_the_function_box_and_is_explained() {
         "BTN_TL",
     );
     assert!(view.changed);
-    assert!(crate::widgets::changed_note().contains("differs from the default"));
+    assert!(
+        harness
+            .state()
+            .buttons
+            .callout_resets
+            .iter()
+            .any(|(code, _)| code == "BTN_TL"),
+        "a changed callout records a Reset affordance"
+    );
+    let label = format!(
+        "Reset {}",
+        button_face_label(harness.state().template, "BTN_TL")
+    );
+    assert!(
+        harness
+            .state()
+            .focus
+            .nodes()
+            .iter()
+            .any(|node| node.label == label
+                && matches!(
+                    node.kind,
+                    crate::focus::NodeKind::Item(ItemGroup::Callouts, _)
+                )),
+        "the Reset affordance is a Callouts tree item"
+    );
 }
 
 #[test]
