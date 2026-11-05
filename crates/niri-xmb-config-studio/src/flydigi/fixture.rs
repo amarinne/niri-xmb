@@ -109,7 +109,6 @@ pub(crate) fn summary() -> Result<Summary, String> {
         }
     }
     Ok(Summary {
-        device: text("device"),
         firmware: text("firmware"),
         mac: text("mac"),
         battery: field("battery"),

@@ -2,8 +2,8 @@
 //! selected unit's editor, and the 16x10 per-unit grid. A swatch selects its
 //! unit; the editor sets it by picker or by red, green and blue numbers.
 
-use crate::flydigi::fields::{LEVEL_SPEC, advanced, byte_row, byte_row_spec, note_stop, raw_note};
-use crate::flydigi::{ContentStops, Page, SECTION_LIGHTING, t};
+use crate::flydigi::fields::{LEVEL_SPEC, advanced, byte_row, byte_row_spec, note_stop};
+use crate::flydigi::{ContentStops, Page, SECTION_LIGHTING, t, with_tip};
 use crate::sections::list;
 use crate::widgets::{responsive_group_columns_min, section_card_keyed};
 use crate::{ACCENT, BORDER, TEXT, TEXT_DIM, TEXT_MUTED};
@@ -17,16 +17,14 @@ impl Page {
             section_card_keyed(
                 ui,
                 SECTION_LIGHTING,
-                t("ui.flydigi.section.lighting", "Advanced lighting"),
+                t("ui.flydigi.section.lighting", "Advanced Lighting"),
                 |ui| {
-                    ui.label(
-                        RichText::new(t(
-                            "ui.flydigi.lighting_missing",
-                            "The lighting blob could not be read; saving writes the profile only.",
-                        ))
-                        .size(10.5)
-                        .color(TEXT_MUTED),
+                    let missing = ui.label(
+                        RichText::new(t("ui.flydigi.lighting_missing", "Lighting Missing"))
+                            .size(10.5)
+                            .color(TEXT_MUTED),
                     );
+                    crate::flydigi::with_tip(missing, "ui.flydigi.lighting_missing");
                 },
             );
             return;
@@ -35,17 +33,8 @@ impl Page {
         section_card_keyed(
             ui,
             SECTION_LIGHTING,
-            t("ui.flydigi.section.lighting", "Advanced lighting"),
+            t("ui.flydigi.section.lighting", "Advanced Lighting"),
             |ui| {
-                ui.label(
-                    RichText::new(t(
-                        "ui.flydigi.lighting_separate",
-                        "Lighting is stored separately for this profile slot.",
-                    ))
-                    .size(10.5)
-                    .color(TEXT_MUTED),
-                );
-                ui.add_space(4.0);
                 byte_row_spec(
                     stops,
                     ui,
@@ -56,25 +45,25 @@ impl Page {
                 byte_row(
                     stops,
                     ui,
-                    t("ui.flydigi.loop_start", "Loop start"),
+                    t("ui.flydigi.loop_start", "Loop Start"),
                     &mut led.loop_start,
                 );
                 byte_row(
                     stops,
                     ui,
-                    t("ui.flydigi.loop_end", "Loop end"),
+                    t("ui.flydigi.loop_end", "Loop End"),
                     &mut led.loop_end,
                 );
                 byte_row(
                     stops,
                     ui,
-                    t("ui.flydigi.loop_time", "Loop time"),
+                    t("ui.flydigi.loop_time", "Loop Time"),
                     &mut led.loop_time,
                 );
                 ui.add_space(6.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.label(
-                        RichText::new(t("ui.flydigi.all_units", "All units"))
+                        RichText::new(t("ui.flydigi.all_units", "All Units"))
                             .size(10.5)
                             .color(TEXT_MUTED),
                     );
@@ -83,23 +72,18 @@ impl Page {
                         led.groups[0].units[0].g,
                         led.groups[0].units[0].b,
                     ];
-                    let all_units = ui.color_edit_button_srgb(&mut color);
+                    let all_units = with_tip(
+                        ui.color_edit_button_srgb(&mut color),
+                        "ui.flydigi.all_units",
+                    );
                     note_stop(stops, &all_units);
                     if all_units.changed() {
                         led.set_all(Rgb::new(color[0], color[1], color[2]));
                     }
-                    ui.label(
-                        RichText::new(t(
-                            "ui.flydigi.all_units_hover",
-                            "Picking a colour writes it to all 160 units.",
-                        ))
-                        .size(9.5)
-                        .color(TEXT_DIM),
-                    );
                 });
                 ui.add_space(6.0);
                 ui.label(
-                    RichText::new(t("ui.flydigi.per_unit", "Per-unit colours"))
+                    RichText::new(t("ui.flydigi.per_unit", "Per-Unit Colours"))
                         .size(11.0)
                         .strong()
                         .color(TEXT),
@@ -117,31 +101,19 @@ impl Page {
                     list::row_group(ui, &format!("flydigi.led.{group}"), &title, |ui| {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 3.0;
-                            ui.label(
-                                RichText::new(format!("{:02}", group + 1))
-                                    .monospace()
-                                    .size(9.5)
-                                    .color(TEXT_DIM),
-                            );
                             for index in 0..LED_UNITS_PER_GROUP {
                                 let rgb = led.groups[group].units[index];
                                 let selected = *unit == (group, index);
-                                let swatch = ui
-                                    .add(
-                                        egui::Button::new("")
-                                            .fill(Color32::from_rgb(rgb.r, rgb.g, rgb.b))
-                                            .stroke(if selected {
-                                                Stroke::new(2.0_f32, ACCENT)
-                                            } else {
-                                                Stroke::new(1.0_f32, BORDER)
-                                            })
-                                            .min_size(Vec2::new(24.0, 18.0)),
-                                    )
-                                    .on_hover_text(format!(
-                                        "Group {}, unit {}",
-                                        group + 1,
-                                        index + 1
-                                    ));
+                                let swatch = ui.add(
+                                    egui::Button::new("")
+                                        .fill(Color32::from_rgb(rgb.r, rgb.g, rgb.b))
+                                        .stroke(if selected {
+                                            Stroke::new(2.0_f32, ACCENT)
+                                        } else {
+                                            Stroke::new(1.0_f32, BORDER)
+                                        })
+                                        .min_size(Vec2::new(24.0, 18.0)),
+                                );
                                 note_stop(stops, &swatch);
                                 if swatch.clicked() {
                                     // The editor above draws the new unit
@@ -155,11 +127,10 @@ impl Page {
                 });
                 ui.add_space(6.0);
                 advanced(ui, "flydigi.lighting-advanced", |ui| {
-                    raw_note(ui);
                     byte_row(
                         stops,
                         ui,
-                        t("ui.flydigi.led_type", "Blob type"),
+                        t("ui.flydigi.led_type", "Lighting Type"),
                         &mut led.type_,
                     );
                     byte_row(
@@ -171,7 +142,7 @@ impl Page {
                     byte_row(
                         stops,
                         ui,
-                        t("ui.flydigi.rgb_count", "RGB unit count"),
+                        t("ui.flydigi.rgb_count", "RGB Unit Count"),
                         &mut led.rgb_num,
                     );
                     ui.horizontal_wrapped(|ui| {
@@ -212,10 +183,10 @@ fn selected_unit(
 ) {
     let (group, index) = unit;
     let title = format!(
-        "{} {}, {} {}",
+        "{} {:02}, {} {:02}",
         t("ui.flydigi.led_group", "Group"),
         group + 1,
-        t("ui.flydigi.led_unit", "unit"),
+        t("ui.flydigi.led_unit", "Unit"),
         index + 1
     );
     list::row_group(ui, "flydigi.led.selected", &title, |ui| {
@@ -233,7 +204,7 @@ fn selected_unit(
         byte_row(stops, ui, t("ui.flydigi.led_green", "Green"), &mut rgb.g);
         byte_row(stops, ui, t("ui.flydigi.led_blue", "Blue"), &mut rgb.b);
         let copy = *rgb;
-        let all = ui.small_button(t("ui.flydigi.led_copy_all", "Copy to all units"));
+        let all = ui.small_button(t("ui.flydigi.led_copy_all", "Copy to All Units"));
         note_stop(stops, &all);
         if all.clicked() {
             led.set_all(copy);
