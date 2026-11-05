@@ -58,6 +58,7 @@ impl StudioApp {
             }
             let (picked, response) = combo_button_menu(ui, "first", &current, blocked);
             self.note_content(&response);
+            record_pick_rect(ui.ctx(), "combo:first", response.rect);
             if let Some(code) = picked {
                 first = code.to_string();
             }
@@ -78,6 +79,7 @@ impl StudioApp {
             }
             let (picked, response) = combo_button_menu(ui, "second", &current, blocked);
             self.note_content(&response);
+            record_pick_rect(ui.ctx(), "combo:second", response.rect);
             if let Some(code) = picked {
                 second = code.to_string();
             }
@@ -91,6 +93,7 @@ impl StudioApp {
         ui.horizontal(|ui| {
             let apply_button = ui.add_enabled(error.is_none(), egui::Button::new("Apply"));
             self.note_content(&apply_button);
+            record_pick_rect(ui.ctx(), "combo:apply", apply_button.rect);
             if apply_button.clicked() {
                 apply = true;
             }
@@ -101,6 +104,7 @@ impl StudioApp {
             }
             let clear_button = ui.small_button("Clear");
             self.note_content(&clear_button);
+            record_pick_rect(ui.ctx(), "combo:clear", clear_button.rect);
             if clear_button.clicked() {
                 clear = true;
             }

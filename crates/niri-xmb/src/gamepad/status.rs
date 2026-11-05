@@ -37,12 +37,10 @@ pub struct GamepadStatus {
     pub open_combo: bool,
     pub devices: usize,
     pub connected: Vec<GamepadDeviceStatus>,
-    /// Per-device button and axis state for live overlays, sorted by path.
+    /// Per-device button and axis state for diagnostics, sorted by path.
     pub live: Vec<GamepadDeviceLive>,
     /// Additive automatic-discovery diagnostics.
     pub discovery: Option<GamepadDiscoveryStatus>,
-    /// Effective studio controls at rest: explicit studio entries over Base.
-    pub studio_effective: BTreeMap<String, String>,
 }
 
 pub use super::shared::GamepadDiscoveryError;
@@ -75,7 +73,6 @@ pub struct GamepadDeviceLive {
     /// Absolute axis code to a normalized value: -1..1 for sticks and hats,
     /// 0..1 for triggers.
     pub axes: BTreeMap<u16, f32>,
-    pub learning: Option<niri_xmb::xhb_grid::LearningState>,
 }
 
 /// Live button and axis state owned by one reader thread.
@@ -85,8 +82,6 @@ pub(super) struct GamepadLive {
     axes: BTreeMap<u16, f32>,
     pub(super) last_input: Option<Instant>,
     deliberate_since: Option<Instant>,
-    pub(super) rescue_progress: Option<u8>,
-    pub(super) learning: Option<niri_xmb::xhb_grid::LearningState>,
 }
 
 impl GamepadLive {
@@ -154,7 +149,6 @@ impl GamepadLive {
     pub(super) fn clear(&mut self) {
         self.buttons.clear();
         self.axes.clear();
-        self.learning = None;
     }
 }
 
@@ -178,9 +172,6 @@ pub(super) struct GamepadShared {
     pub(super) discovery: Arc<Mutex<GamepadDiscoveryStatus>>,
     pub(super) live_notify: Sender<()>,
     pub(super) wake: WakeHandle,
-    /// Snapshot of the loaded config's effective studio controls. The config
-    /// never reloads, so one snapshot at startup stays current.
-    pub(super) studio_effective: Arc<BTreeMap<String, String>>,
 }
 
 /// Whether a live entry should be kept while its reader is still active.
@@ -211,7 +202,6 @@ pub fn gamepad_status_json(status: Option<&GamepadStatus>) -> serde_json::Value 
         "readers": status.map(|status| &status.readers).cloned().unwrap_or_default(),
         "open_combo": status.is_some_and(|status| status.open_combo),
         "devices": status.map_or(0, |status| status.devices),
-        "studio_effective": status.map(|status| &status.studio_effective).cloned().unwrap_or_default(),
         "connected": status.map(|status| {
             status.connected.iter().map(|device| serde_json::json!({
                 "path": device.path,
@@ -225,7 +215,6 @@ pub fn gamepad_status_json(status: Option<&GamepadStatus>) -> serde_json::Value 
         "live": status.map(|status| {
             status.live.iter().map(|device| serde_json::json!({
                 "path": device.path,
-                "active_set": device.learning.as_ref().map(|state| state.label.as_str()),
                 "buttons": device.buttons.iter().map(|code| {
                     format!("{:?}", evdev::KeyCode(*code))
                 }).collect::<Vec<_>>(),
@@ -295,7 +284,6 @@ pub(super) fn build_status(shared: &GamepadShared) -> GamepadStatus {
                         path: path.clone(),
                         buttons: state.buttons.clone(),
                         axes: state.axes.clone(),
-                        learning: state.learning.clone(),
                     })
                     .collect();
                 entries.sort_by(|a, b| a.path.cmp(&b.path));
@@ -303,7 +291,6 @@ pub(super) fn build_status(shared: &GamepadShared) -> GamepadStatus {
             })
             .unwrap_or_default(),
         discovery: shared.discovery.lock().ok().map(|d| d.clone()),
-        studio_effective: shared.studio_effective.as_ref().clone(),
     }
 }
 
@@ -396,20 +383,6 @@ mod tests {
         // Explicit-path setups where display == node still retain.
         let explicit = vec![event_node.clone()];
         assert!(live_session_is_active(&event_node, &explicit));
-    }
-
-    #[test]
-    fn live_clear_removes_learning_state() {
-        let mut live = GamepadLive {
-            learning: Some(niri_xmb::xhb_grid::LearningState {
-                active: Some(0),
-                label: "Custom".into(),
-                slots: [None; 8],
-            }),
-            ..Default::default()
-        };
-        live.clear();
-        assert_eq!(live.learning, None);
     }
 
     #[test]
@@ -507,10 +480,6 @@ mod studio_status_tests {
             )]))),
             live_notify: notify,
             wake: wake.handle(),
-            studio_effective: Arc::new(BTreeMap::from([
-                ("BTN_SOUTH".to_string(), "key.enter".to_string()),
-                ("BTN_EAST".to_string(), "pointer.middle".to_string()),
-            ])),
         };
         let status = build_status(&shared);
         assert_eq!(status.active_device.as_deref(), Some("a"));
@@ -525,12 +494,8 @@ mod studio_status_tests {
         let json = gamepad_status_json(Some(&status));
         assert_eq!(json["hints"], "auto");
         assert_eq!(json["hints_resolved"], "nintendo");
-        assert_eq!(json["studio_effective"]["BTN_SOUTH"], "key.enter");
-        assert_eq!(json["studio_effective"]["BTN_EAST"], "pointer.middle");
-        assert_eq!(
-            gamepad_status_json(None)["studio_effective"],
-            serde_json::json!({})
-        );
+        assert!(json.get("studio_effective").is_none());
+        assert!(gamepad_status_json(None).get("studio_effective").is_none());
         assert_eq!(json["readers"][0]["owns_pad"], false);
         assert!(
             json["readers"][0]["grab_error"]

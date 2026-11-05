@@ -33,11 +33,6 @@ fn event_boundary_navi_studio_uses_most_specific_modset_then_base() {
     config.navi.modset[0]
         .bindings
         .insert("BTN_SOUTH".into(), "key.b".into());
-    config
-        .navi
-        .studio
-        .bindings
-        .insert("BTN_SOUTH".into(), "key.d".into());
     config.navi.modset.push(GamepadModsetConfig {
         name: "Custom".into(),
         activator: vec!["BTN_THUMBL".into(), "BTN_TL".into()],
@@ -252,7 +247,6 @@ fn event_boundary_game_studio_routes_all_configured_verbs_and_grabs() {
                 assert!(feed(&mut mapper, abs(AbsoluteAxisCode::ABS_X, 32767)).is_empty());
                 assert!(feed(&mut mapper, abs(AbsoluteAxisCode::ABS_Z, 255)).is_empty());
                 assert!(mapper.tick().is_empty());
-                assert!(mapper.tracker.learning_state().active.is_none());
             }
         }
     }

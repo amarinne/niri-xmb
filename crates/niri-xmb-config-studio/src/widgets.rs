@@ -1124,67 +1124,16 @@ impl StudioApp {
         let mut value = get_path(&self.model, path)
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        let xhb_enabled = get_path(&self.model, "gamepad.navi.xhb.enabled")
-            .and_then(Value::as_bool)
-            .unwrap_or(true);
-        let overlay = get_path(&self.model, "gamepad.navi.xhb.overlay")
-            .and_then(Value::as_bool)
-            .unwrap_or(true);
-        // The overlay depends on modsets, and the between-activations view
-        // depends on the overlay. Keeping the rule here means every caller
-        // gets the same disabled state and explanation.
-        let (enabled, disabled_hint) = match path {
-            "gamepad.navi.xhb.overlay" => (
-                xhb_enabled,
-                i18n::label_for_key(
-                    "ui.xhb.overlay_disabled_hint",
-                    "Turn on Enable modsets first.",
-                ),
-            ),
-            "gamepad.navi.xhb.overlay_always" => (
-                xhb_enabled && overlay,
-                if xhb_enabled {
-                    i18n::label_for_key(
-                        "ui.xhb.overlay_always_disabled_hint",
-                        "Turn on Show learning overlay first.",
-                    )
-                } else {
-                    i18n::label_for_key(
-                        "ui.xhb.overlay_disabled_hint",
-                        "Turn on Enable modsets first.",
-                    )
-                },
-            ),
-            _ => (true, ""),
-        };
-        // Native stops for the Content region, in build order. Disabled
-        // widgets are skipped: they cannot take focus.
+        // Native stops for the Content region, in build order.
         let slots = &mut self.content_focus;
         let changed = field_row_path(ui, Some(path), label, |ui| {
-            let response = ui.add_enabled(enabled, egui::Checkbox::new(&mut value, ""));
-            let response = if enabled {
-                response
-            } else {
-                response.on_disabled_hover_text(disabled_hint)
-            };
-            if enabled {
-                slots.push((response.id, response.rect));
-                crate::focus::mark_kind(ui, response.id, crate::focus::FieldKind::Toggle);
-            }
+            let response = ui.checkbox(&mut value, "");
+            slots.push((response.id, response.rect));
+            crate::focus::mark_kind(ui, response.id, crate::focus::FieldKind::Toggle);
             response.changed()
         });
         if changed {
             set_json_path(&mut self.model, path, Value::Bool(value));
-        }
-        if path == "gamepad.navi.xhb.overlay_always" {
-            ui.label(
-                RichText::new(i18n::label_for_key(
-                    "ui.xhb.overlay_always_note",
-                    "Desktop mode only. Hidden while the popup is open.",
-                ))
-                .size(9.0)
-                .color(TEXT_DIM),
-            );
         }
     }
 

@@ -296,7 +296,7 @@ impl StudioApp {
                 self.gamepad_diagnostics_body(ui, live, view);
             }
             ControllerTab::Device => {
-                self.device_fields(ui, live);
+                self.device_fields(ui);
             }
         }
         rows
@@ -622,9 +622,16 @@ mod headless_layout_tests {
         }
         harness.step();
         harness.step();
-        // Items 0 and 1 (Nothing, Default) are native buttons; 2 is the
-        // first action.
-        let dock_item = ItemGroup::Dock.item_id(2);
+        // The dock's own buttons are native stops; the first item node is
+        // the first action.
+        let dock_item = harness
+            .state()
+            .focus
+            .nodes()
+            .iter()
+            .find(|node| matches!(node.kind, crate::focus::NodeKind::Item(ItemGroup::Dock, _)))
+            .map(|node| node.id)
+            .expect("the dock lists actions");
         assert!(harness.state_mut().focus.focus_node(dock_item));
         harness.step();
         let (mode, hints) = harness.state().hint_state();

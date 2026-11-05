@@ -92,7 +92,6 @@ pub(super) struct NaviRuntime {
     sets: Vec<HashMap<u16, NaviAction>>,
     activators: Vec<Vec<GamepadModsetInput>>,
     mod_buttons: HashSet<u16>,
-    set_labels: Vec<String>,
     pub(super) mode_toggle: HashSet<u16>,
     pub(super) open_combo: HashSet<u16>,
     pub(super) default_mode: GamepadMode,
@@ -101,7 +100,6 @@ pub(super) struct NaviRuntime {
     pub(super) trigger_threshold: f32,
     pub(super) pointer: PointerRuntime,
     pub(super) bindings: HashMap<u16, NaviAction>,
-    studio: HashMap<u16, NaviAction>,
 }
 
 impl NaviRuntime {
@@ -144,9 +142,6 @@ impl NaviRuntime {
                     _ => None,
                 })
                 .collect(),
-            set_labels: (0..navi.modset.len())
-                .map(|index| crate::config::modset_label(&navi.modset, index))
-                .collect(),
             mode_toggle: config.mode_toggle_codes()?,
             open_combo: config.open_combo_codes()?,
             default_mode: config.mode.default,
@@ -186,7 +181,6 @@ impl NaviRuntime {
                 scroll_accel: AccelRuntime::from_config(&pointer.scroll_accel),
             },
             bindings: navi_action_map(&navi.bindings)?,
-            studio: navi_action_map(&navi.studio.bindings)?,
         })
     }
 }
@@ -294,8 +288,6 @@ fn shape_trigger(
 
 pub(super) struct NaviTracker {
     xhb: XhbState,
-    // Inert until S4 removes the old studio resolver and config table.
-    studio: bool,
     event_time: Duration,
     held_actions: HashMap<u16, NaviAction>,
     navi: Arc<NaviRuntime>,
@@ -344,7 +336,6 @@ impl NaviTracker {
         deferred_buttons.extend(navi.mode_toggle.iter().copied());
         Self {
             xhb: XhbState::new(navi.xhb_activation, navi.activators.clone()),
-            studio: false,
             event_time: Duration::ZERO,
             held_actions: HashMap::new(),
             navi,
@@ -413,10 +404,6 @@ impl NaviTracker {
         self.last_speed_side = None;
         self.first_speed_side = None;
         released
-    }
-
-    pub(super) fn studio_bound(&self, code: u16) -> bool {
-        self.studio && self.navi.studio.contains_key(&code)
     }
 
     #[cfg(test)]
@@ -601,7 +588,7 @@ impl NaviTracker {
             if !self.pressed.insert(code) {
                 return Vec::new();
             }
-            if self.navi.xhb_enabled && !self.studio_bound(code) {
+            if self.navi.xhb_enabled {
                 self.xhb.press(code, self.event_time, self.navi.tap_window);
                 // Any chord use suppresses mod button taps, including Base fall-through.
                 for modifier in self.navi.mod_buttons.clone() {
@@ -613,7 +600,7 @@ impl NaviTracker {
                     }
                 }
             }
-            if self.deferred_buttons.contains(&code) && !self.studio_bound(code) {
+            if self.deferred_buttons.contains(&code) {
                 self.combo_press(code);
                 let own = if self.navi.mod_buttons.contains(&code) {
                     None
@@ -638,7 +625,7 @@ impl NaviTracker {
                 self.combo_down.remove(&code);
                 self.combo_fired = false;
             }
-            if self.navi.xhb_enabled && !self.studio_bound(code) {
+            if self.navi.xhb_enabled {
                 self.xhb.release(code, self.event_time);
             }
             self.held_actions.remove(&code);
@@ -689,11 +676,6 @@ impl NaviTracker {
 
     /// Resolve an action and whether the active modset supplied it.
     fn action_and_source(&self, code: u16) -> (Option<NaviAction>, bool) {
-        if self.studio
-            && let Some(action) = self.navi.studio.get(&code).copied()
-        {
-            return (Some(action), false);
-        }
         if let Some(action) = self.set_action(code) {
             return (Some(action), true);
         }
@@ -706,24 +688,6 @@ impl NaviTracker {
         }
         let set = self.xhb.active()?;
         self.navi.sets[set].get(&code).copied()
-    }
-
-    /// Resolve the guide from the same parsed tables and held inputs as dispatch.
-    pub(super) fn learning_state(&self) -> niri_xmb::xhb_grid::LearningState {
-        use niri_xmb::xhb_grid::{CODES, LearningState};
-        let active = self.navi.xhb_enabled.then(|| self.xhb.active()).flatten();
-        let slots = CODES.map(|button| {
-            let code = gamepad_button_code(button).expect("grid button");
-            self.action_for(code)
-        });
-        LearningState {
-            active,
-            label: active.map_or_else(
-                || "Base".into(),
-                |index| self.navi.set_labels[index].clone(),
-            ),
-            slots,
-        }
     }
 
     /// One-step credit for a digital scroll press. A stick-source scroll

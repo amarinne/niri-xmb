@@ -40,6 +40,11 @@ In **game** mode, focusing the studio grabs the controller and sends the eight
 popup verbs to that window through `subscribe`. Other buttons and analog inputs
 have no studio action. The popup takes priority when it owns keyboard focus.
 Leaving the studio releases its game-mode grab. The mode stays unchanged.
+If the daemon is unreachable, the studio reads the pad directly using the
+saved `[gamepad.popup]` buttons and `gamepad.popup_confirm_button`. Unsaved
+edits do not change these controls. Buttons without a verb are inert.
+The studio has no separate binding table. Configs containing the removed
+`[gamepad.navi.studio]` table fail to load; remove it or initialize the config.
 
 `[gamepad.popup]` defines eight verbs: `up`, `down`, `left`, `right`, `confirm`,
 `next`, `previous`, and `close`. Each row configures both inputs, for example
@@ -71,9 +76,8 @@ one to four distinct buttons or trigger axes (`ABS_Z`, `ABS_RZ`). Configure up
 to eight entries. All activator inputs must be held, in any order. The largest
 matching entry wins; list order breaks ties. Unbound inputs use Base directly.
 The studio adds, deletes, renames, and edits entries with inline validation.
-The learning overlay shows the active entry in the existing cross grid.
 
-`gamepad.navi.xhb` keeps the shared activation and overlay settings. `hold`
+`gamepad.navi.xhb` keeps the shared activation settings. `hold`
 selects while pressed. `toggle` and `mixed` can latch single-button entries;
 composed and trigger entries are hold-only. `tap_ms` defaults to 280 and accepts
 150–500 ms. `return_after_action` clears only a latch. Old fixed set keys and

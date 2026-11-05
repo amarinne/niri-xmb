@@ -2,7 +2,6 @@
 //! an action id raw until the caller chooses a compact or long form, so the
 //! same resolved action is formatted exactly once.
 
-use super::studio::studio_fallback_text;
 use super::*;
 
 /// Short action text for a cross cell. The cell is narrower than a callout row,
@@ -146,7 +145,6 @@ pub(super) fn resolved_set_action(model: &Value, set: usize, code: &str) -> Opti
 pub(super) fn removal_label(situation: &Situation) -> &'static str {
     match situation {
         Situation::Set(_) => i18n::label_for_key("ui.buttons.set_fallback", "Use Base"),
-        Situation::Studio => i18n::label_for_key("ui.buttons.studio_fallback", "Use Base"),
         Situation::Desktop => "Nothing",
     }
 }
@@ -156,9 +154,6 @@ pub(super) fn default_removal_label(situation: &Situation) -> &'static str {
     match situation {
         Situation::Set(_) => {
             i18n::label_for_key("ui.buttons.default_set_fallback", "Default: Base")
-        }
-        Situation::Studio => {
-            i18n::label_for_key("ui.buttons.default_studio_fallback", "Default: Base")
         }
         Situation::Desktop => "Default: nothing",
     }
@@ -174,7 +169,6 @@ pub(super) fn fallback_text(
 ) -> Option<(String, String)> {
     match situation {
         Situation::Set(set) if !set_modifier(model, *set, code) => base_fallback(model, code),
-        Situation::Studio => studio_fallback_text(model, code),
         Situation::Desktop | Situation::Set(_) => None,
     }
 }
@@ -238,20 +232,20 @@ pub(super) fn stick_roles(model: &Value, _situation: &Situation, left: bool) -> 
     }
 }
 
-/// The inspector line's parts: this control's Desktop and Popup actions, each
+/// The inspector line's parts: this control's Base and Popup verb actions, each
 /// modset override.
 pub(super) fn inspector_parts(model: &Value, _template: Template, code: &str) -> Vec<String> {
     let desktop = current_action(model, &Situation::Desktop, code);
     let popup = popup::action_for_button(&model["gamepad"], code);
     let mut parts = vec![
         format!(
-            "Desktop: {}",
+            "Base: {}",
             desktop
                 .as_deref()
                 .map_or_else(|| "—".to_string(), action_label)
         ),
         format!(
-            "Popup open: {}",
+            "Popup verbs: {}",
             popup
                 .as_deref()
                 .map_or_else(|| "—".to_string(), action_label)
@@ -265,9 +259,6 @@ pub(super) fn inspector_parts(model: &Value, _template: Template, code: &str) ->
                 action_label(&action)
             ));
         }
-    }
-    if let Some(action) = current_action(model, &Situation::Studio, code) {
-        parts.push(format!("In the studio: {}", action_label(&action)));
     }
     parts
 }

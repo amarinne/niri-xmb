@@ -48,7 +48,7 @@ fn fresh(name: &str) -> Harness<'static, StudioApp> {
 /// action assigns it; close returns to the callout.
 #[test]
 fn tree_buttons_assigns_through_the_dock() {
-    let mut harness = fresh("tree_buttons");
+    let mut harness = fresh("nav_tree_buttons");
     open_by_verbs(&mut harness, Section::Controller, Some(0));
     let south = harness
         .state()
@@ -93,7 +93,7 @@ fn tree_buttons_assigns_through_the_dock() {
 /// editor: right steps once, up ten times; close restores, confirm keeps.
 #[test]
 fn tree_analog_steps_a_number_in_its_editor() {
-    let mut harness = fresh("tree_analog");
+    let mut harness = fresh("nav_tree_analog");
     open_by_verbs(&mut harness, Section::Controller, Some(1));
     let speed = field(&harness, "Speed");
     goto(&mut harness, speed);
@@ -134,7 +134,7 @@ fn tree_analog_steps_a_number_in_its_editor() {
 /// Diagnostics is read-only: verbs reach its live card and scroll to it.
 #[test]
 fn tree_diagnostics_reaches_the_live_card() {
-    let mut harness = fresh("tree_diagnostics");
+    let mut harness = fresh("nav_tree_diagnostics");
     open_by_verbs(&mut harness, Section::Controller, Some(2));
     let card = node_labelled(&harness, "Diagnostics", |node| {
         matches!(node.kind, NodeKind::Group { .. })
@@ -150,7 +150,7 @@ fn tree_diagnostics_reaches_the_live_card() {
 /// Device: the Preset combo through its list popover.
 #[test]
 fn tree_device_picks_from_a_list() {
-    let mut harness = fresh("tree_device");
+    let mut harness = fresh("nav_tree_device");
     open_by_verbs(&mut harness, Section::Controller, Some(3));
     let preset = field(&harness, "Preset");
     goto(&mut harness, preset);
@@ -198,7 +198,7 @@ fn tree_flydigi_types_a_name_on_screen() {
 /// Popup: one edit on every tab, switching tabs with next and previous.
 #[test]
 fn tree_popup_edits_every_tab() {
-    let mut harness = fresh("tree_popup");
+    let mut harness = fresh("nav_tree_popup");
     open_by_verbs(&mut harness, Section::Popup, Some(0));
 
     // Panel & Placements: the Outputs segment.
@@ -263,7 +263,7 @@ fn tree_popup_edits_every_tab() {
 /// Keyboard: the key filter through the on-screen keyboard.
 #[test]
 fn tree_keyboard_filters_on_screen() {
-    let mut harness = fresh("tree_keyboard");
+    let mut harness = fresh("nav_tree_keyboard");
     open_by_verbs(&mut harness, Section::Keyboard, None);
     goto_stop(&mut harness, 0);
     assert!(
@@ -283,7 +283,7 @@ fn tree_keyboard_filters_on_screen() {
 /// actions, and Undo there reverts an edit.
 #[test]
 fn tree_actions_bar_undoes_an_edit() {
-    let mut harness = fresh("tree_actions");
+    let mut harness = fresh("nav_tree_actions");
     open_by_verbs(&mut harness, Section::Controller, Some(3));
     let enabled = field(&harness, "Enabled");
     goto(&mut harness, enabled);

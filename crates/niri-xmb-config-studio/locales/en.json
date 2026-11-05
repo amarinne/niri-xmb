@@ -334,14 +334,6 @@
       "description": "Use the configured modset activators.",
       "label": "Enable modsets"
     },
-    "gamepad.navi.xhb.overlay": {
-      "description": "Show the active modset and its effective bindings in the existing cross grid.",
-      "label": "Show learning overlay"
-    },
-    "gamepad.navi.xhb.overlay_always": {
-      "description": "Show Base between activations in Desktop mode. Hidden while the popup is open. Requires the learning overlay.",
-      "label": "Show between activations"
-    },
     "gamepad.navi.xhb.return_after_action": {
       "description": "Clear a latch after an action from the active modset. Physically held activators stay active.",
       "label": "Clear latch after action"
@@ -674,10 +666,6 @@
       "description": "Remove this modset binding to use Base.",
       "label": "Default: Base"
     },
-    "ui.buttons.default_studio_fallback": {
-      "description": "No built-in studio key exists for this button; removing the binding falls back to Base.",
-      "label": "Default: Base"
-    },
     "ui.buttons.falls_back_to": {
       "description": "Shows the Base action when this modset has no binding.",
       "label": "Falls back to: {action} ({source})"
@@ -690,21 +678,13 @@
       "description": "In Game mode the pad controls the game and these bindings are off; press the same combo again for Desktop mode.",
       "label": "Press {toggle} together to switch mode"
     },
-    "ui.buttons.grid_help": {
-      "description": "Slots show the action that fires, including Base fall-through.",
-      "label": "Drag actions from the dock into a slot. Dim labels inherit Base bindings."
-    },
     "ui.buttons.layout": {
       "description": "Button glyph family used by the page: auto follows the connected pad, or pin a family. Stored in gamepad.hints.",
       "label": "Layout"
     },
     "ui.buttons.reset_all": {
-      "description": "Replace bindings, modsets, and press-together combos with daemon defaults. Keep activation and overlay settings.",
+      "description": "Replace bindings, modsets, and press-together combos with daemon defaults. Keep activation settings.",
       "label": "Reset all"
-    },
-    "ui.buttons.reset_studio": {
-      "description": "Remove the studio table so every button uses the built-in studio keys.",
-      "label": "Reset to defaults"
     },
     "ui.buttons.search": {
       "description": "Filter the action list by name.",
@@ -719,16 +699,12 @@
       "label": "Use Base"
     },
     "ui.buttons.show_defaults": {
-      "description": "List bindings, modsets, and combos that differ from the daemon defaults.",
-      "label": "Show"
+      "description": "Show Layout, Lines, and bindings that differ from the daemon defaults.",
+      "label": "Display"
     },
     "ui.buttons.show_lines": {
       "description": "Draw a line from each button row to its button on the controller, and from each modifier button to the pages it opens.",
       "label": "Lines"
-    },
-    "ui.buttons.studio_fallback": {
-      "description": "Remove this studio binding so the Base action acts again.",
-      "label": "Use Base"
     },
     "ui.card.animation": {
       "description": "Popup animation durations and opening scale.",
@@ -1450,13 +1426,45 @@
       "description": "How popup navigation and dragging behave.",
       "label": "Input"
     },
+    "ui.modset.activator": {
+      "description": "This input activates the selected modset.",
+      "label": "Activator"
+    },
+    "ui.modset.activator_pull": {
+      "description": "Pull this trigger to activate the selected modset.",
+      "label": "Activator · pull"
+    },
     "ui.modset.add": {
       "description": "Add a modset with a unique name and an unused activator. Up to eight entries.",
       "label": "+ Modset"
     },
+    "ui.modset.cancel": {
+      "description": "Keep the modset and its bindings.",
+      "label": "Cancel"
+    },
+    "ui.modset.confirm_delete": {
+      "description": "Remove the selected modset and its bindings.",
+      "label": "Delete"
+    },
     "ui.modset.delete": {
       "description": "Remove the selected modset and its bindings.",
       "label": "Delete modset"
+    },
+    "ui.modset.delete_confirm": {
+      "description": "Deletion requires confirmation.",
+      "label": "Delete this modset and its bindings?"
+    },
+    "ui.modset.hold_only": {
+      "description": "Composed and trigger-axis activators stay active while held.",
+      "label": "hold only"
+    },
+    "ui.modset.layers": {
+      "description": "Base and modsets in config order.",
+      "label": "Layers"
+    },
+    "ui.modset.settings": {
+      "description": "Edit activation, name, and activator inputs.",
+      "label": "Layer settings"
     },
     "ui.preset.precise": {
       "description": "Trigger preset: very gentle early response for fine speed control, still reaching full pull.",
@@ -1477,18 +1485,6 @@
     "ui.trigger.shape": {
       "description": "Trigger response shaping presets. + Point edits the graph freely; the named presets set ready-made point sets.",
       "label": "Shape"
-    },
-    "ui.xhb.overlay_always_disabled_hint": {
-      "description": "The between-activations view is part of the learning overlay.",
-      "label": "Turn on Show learning overlay first."
-    },
-    "ui.xhb.overlay_always_note": {
-      "description": "The between-activations view never covers games or the open popup.",
-      "label": "Desktop mode only. Hidden while the popup is open."
-    },
-    "ui.xhb.overlay_disabled_hint": {
-      "description": "The overlay only works while modsets are enabled.",
-      "label": "Turn on Enable modsets first."
     }
   }
 }

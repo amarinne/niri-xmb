@@ -69,16 +69,6 @@ pub static CATALOG: &[Entry] = &[
         "Evdev names or codes separated by commas. Confirm and Close accept auto to follow Confirm button."
     ),
     e!(
-        "gamepad.navi.xhb.overlay",
-        "Show learning overlay",
-        "Show the active modset and its effective bindings in the existing cross grid."
-    ),
-    e!(
-        "gamepad.navi.xhb.overlay_always",
-        "Show between activations",
-        "Show Base between activations in Desktop mode. Hidden while the popup is open. Requires the learning overlay."
-    ),
-    e!(
         "gamepad.navi.xhb.activation",
         "Activation",
         "Single-button activation: hold, toggle on a clean tap, or mixed. Composed and trigger activators are hold-only."
@@ -655,6 +645,46 @@ pub static CATALOG: &[Entry] = &[
         "Delete modset",
         "Remove the selected modset and its bindings."
     ),
+    e!(
+        "ui.modset.layers",
+        "Layers",
+        "Base and modsets in config order."
+    ),
+    e!(
+        "ui.modset.settings",
+        "Layer settings",
+        "Edit activation, name, and activator inputs."
+    ),
+    e!(
+        "ui.modset.delete_confirm",
+        "Delete this modset and its bindings?",
+        "Deletion requires confirmation."
+    ),
+    e!(
+        "ui.modset.cancel",
+        "Cancel",
+        "Keep the modset and its bindings."
+    ),
+    e!(
+        "ui.modset.confirm_delete",
+        "Delete",
+        "Remove the selected modset and its bindings."
+    ),
+    e!(
+        "ui.modset.activator",
+        "Activator",
+        "This input activates the selected modset."
+    ),
+    e!(
+        "ui.modset.activator_pull",
+        "Activator · pull",
+        "Pull this trigger to activate the selected modset."
+    ),
+    e!(
+        "ui.modset.hold_only",
+        "hold only",
+        "Composed and trigger-axis activators stay active while held."
+    ),
     // -- Modsets -----------------------------------------------------------------------
     e!(
         "gamepad.navi.modset.*.activator",
@@ -837,8 +867,8 @@ pub static CATALOG: &[Entry] = &[
     ),
     e!(
         "ui.buttons.show_defaults",
-        "Show",
-        "List bindings, modsets, and combos that differ from the daemon defaults."
+        "Display",
+        "Show Layout, Lines, and bindings that differ from the daemon defaults."
     ),
     e!(
         "ui.buttons.show_lines",
@@ -848,7 +878,7 @@ pub static CATALOG: &[Entry] = &[
     e!(
         "ui.buttons.reset_all",
         "Reset all",
-        "Replace bindings, modsets, and press-together combos with daemon defaults. Keep activation and overlay settings."
+        "Replace bindings, modsets, and press-together combos with daemon defaults. Keep activation settings."
     ),
     e!(
         "ui.buttons.layout",
@@ -886,44 +916,9 @@ pub static CATALOG: &[Entry] = &[
         "Remove this modset binding to use Base."
     ),
     e!(
-        "ui.buttons.studio_fallback",
-        "Use Base",
-        "Remove this studio binding so the Base action acts again."
-    ),
-    e!(
-        "ui.buttons.default_studio_fallback",
-        "Default: Base",
-        "No built-in studio key exists for this button; removing the binding falls back to Base."
-    ),
-    e!(
-        "ui.buttons.reset_studio",
-        "Reset to defaults",
-        "Remove the studio table so every button uses the built-in studio keys."
-    ),
-    e!(
         "ui.buttons.falls_back_to",
         "Falls back to: {action} ({source})",
         "Shows the Base action when this modset has no binding."
-    ),
-    e!(
-        "ui.buttons.grid_help",
-        "Drag actions from the dock into a slot. Dim labels inherit Base bindings.",
-        "Slots show the action that fires, including Base fall-through."
-    ),
-    e!(
-        "ui.xhb.overlay_disabled_hint",
-        "Turn on Enable modsets first.",
-        "The overlay only works while modsets are enabled."
-    ),
-    e!(
-        "ui.xhb.overlay_always_disabled_hint",
-        "Turn on Show learning overlay first.",
-        "The between-activations view is part of the learning overlay."
-    ),
-    e!(
-        "ui.xhb.overlay_always_note",
-        "Desktop mode only. Hidden while the popup is open.",
-        "The between-activations view never covers games or the open popup."
     ),
     // -- Sections, cards, headings ---------------------------------------------------------
     e!(
@@ -2072,7 +2067,6 @@ mod tests {
             "gamepad.navi.xhb",
             "gamepad.navi.modset",
             "gamepad.navi.modset.",
-            "gamepad.navi.studio",
             "gamepad.navi.modset.0.bindings",
             "gamepad.navi.pointer",
             "gamepad.navi.pointer.trigger_points",

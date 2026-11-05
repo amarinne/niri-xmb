@@ -369,7 +369,6 @@ fn toggle_latches_switches_and_unlatches_without_changing_base_taps() {
     tracker.update_at(&key(KeyCode::BTN_TL, 1), at(1000));
     tracker.update_at(&key(KeyCode::BTN_TL, 0), at(1010));
     assert_eq!(tracker.xhb.active(), Some(0));
-    assert_eq!(tracker.learning_state().active, Some(0));
     assert_eq!(
         tracker.update_at(&key(KeyCode::BTN_SOUTH, 1), at(1020)),
         keyboard(KeyCode::KEY_A, true)
@@ -391,7 +390,6 @@ fn toggle_latches_switches_and_unlatches_without_changing_base_taps() {
     tracker.update_at(&key(KeyCode::BTN_TR, 1), at(1070));
     tracker.update_at(&key(KeyCode::BTN_TR, 0), at(1080));
     assert_eq!(tracker.xhb.active(), None);
-    assert_eq!(tracker.learning_state().active, None);
     assert_eq!(
         tracker.update_at(&key(KeyCode::BTN_SOUTH, 1), at(1090)),
         vec![GamepadEvent::PointerButton {
@@ -426,7 +424,6 @@ fn mixed_short_tap_latches_but_long_press_does_not() {
     tracker.update_at(&key(KeyCode::BTN_TL, 1), at(1500));
     tracker.update_at(&key(KeyCode::BTN_TL, 0), at(1510));
     assert_eq!(tracker.xhb.active(), Some(0));
-    assert_eq!(tracker.learning_state().active, Some(0));
     tracker.update_at(&key(KeyCode::BTN_TL, 1), at(1520));
     tracker.update_at(&key(KeyCode::BTN_TL, 0), at(1530));
     assert_eq!(tracker.xhb.active(), None);
@@ -527,90 +524,40 @@ fn return_after_action_waits_for_a_deferred_tap_and_keeps_a_consumed_combo() {
 }
 
 #[test]
-fn learning_active_slots_match_dispatch_with_modsets_pedals_and_reset() {
-    use niri_xmb::xhb_grid::CODES;
-    for events in [
-        vec![(KeyCode::BTN_TL, 1)],
-        vec![(KeyCode::BTN_TR, 1)],
-        vec![(KeyCode::BTN_TL, 1), (KeyCode::BTN_TR, 1)],
-        vec![(KeyCode::BTN_TR, 1), (KeyCode::BTN_TL, 1)],
+fn modsets_and_pedals_dispatch_then_reset_to_base() {
+    for (events, expected) in [
+        (vec![KeyCode::BTN_TL], KeyCode::KEY_A),
+        (vec![KeyCode::BTN_TR], KeyCode::KEY_B),
+        (vec![KeyCode::BTN_TL, KeyCode::BTN_TR], KeyCode::KEY_E),
+        (vec![KeyCode::BTN_TR, KeyCode::BTN_TL], KeyCode::KEY_E),
     ] {
         let mut tracker = navi_tracker_from(configured());
-        for (code, value) in events {
-            tracker.update(&key(code, value));
+        for code in events {
+            tracker.update(&key(code, 1));
         }
         for pedals in [false, true] {
             if pedals {
                 tracker.update(&abs(AbsoluteAxisCode::ABS_Z, 255));
                 tracker.update(&abs(AbsoluteAxisCode::ABS_RZ, 255));
             }
-            let state = tracker.learning_state();
-            assert!(state.active.is_some());
-            for (index, code) in CODES.into_iter().enumerate() {
-                let code = gamepad_button_code(code).unwrap();
-                assert_eq!(
-                    state.slots[index],
-                    tracker.action_for(code),
-                    "{} {code}",
-                    state.label
-                );
-            }
+            let expected = if pedals { KeyCode::KEY_G } else { expected };
+            assert_eq!(
+                tracker.update(&key(KeyCode::BTN_SOUTH, 1)),
+                keyboard(expected, true)
+            );
+            assert_eq!(
+                tracker.update(&key(KeyCode::BTN_SOUTH, 0)),
+                keyboard(expected, false)
+            );
         }
         tracker.reset();
-        assert_eq!(tracker.learning_state().active, None);
-    }
-}
-
-#[test]
-#[ignore = "headless learning-overlay renders from the input tracker; run explicitly"]
-fn render_learning_png() {
-    let dir = std::env::var("LEARNING_SHOT_DIR").expect("LEARNING_SHOT_DIR");
-    std::fs::create_dir_all(&dir).unwrap();
-    let mut renderer = niri_xmb::learning::LearningRenderer::default();
-    for (name, events) in [
-        ("idle", vec![]),
-        ("single", vec![(KeyCode::BTN_TL, 1)]),
-        (
-            "custom",
-            vec![(KeyCode::BTN_WEST, 1), (KeyCode::BTN_NORTH, 1)],
-        ),
-        ("composed", vec![(KeyCode::BTN_TL, 1), (KeyCode::BTN_TR, 1)]),
-        (
-            "reverse-composed",
-            vec![(KeyCode::BTN_TR, 1), (KeyCode::BTN_TL, 1)],
-        ),
-    ] {
-        let config = if name == "custom" {
-            crate::config::Config::from_toml_str(
-                include_str!("../../tests/fixtures/modsets-custom.toml"),
-                std::path::Path::new("."),
-            )
-            .unwrap()
-            .gamepad
-        } else {
-            GamepadConfig::default()
-        };
-        let mut tracker = navi_tracker_from(config);
-        for (code, value) in events {
-            tracker.update(&key(code, value));
-        }
-        let state = tracker.learning_state();
-        renderer
-            .render(1440, 900, 1, &state)
-            .unwrap()
-            .save_png(format!("{dir}/overlay-{name}.png"))
-            .unwrap();
-        if name == "single" {
-            renderer
-                .render(900, 700, 1, &state)
-                .unwrap()
-                .save_png(format!("{dir}/overlay-single-900.png"))
-                .unwrap();
-            renderer
-                .render(900, 700, 2, &state)
-                .unwrap()
-                .save_png(format!("{dir}/overlay-single-scale2.png"))
-                .unwrap();
-        }
+        assert_eq!(tracker.xhb.active(), None);
+        assert_eq!(
+            tracker.update(&key(KeyCode::BTN_SOUTH, 1)),
+            vec![GamepadEvent::PointerButton {
+                button: KeyCode::BTN_LEFT.0,
+                pressed: true,
+            }]
+        );
     }
 }

@@ -509,6 +509,7 @@ impl StudioApp {
         self.model = result["config"].clone();
         self.loaded = self.model.clone();
         self.verb_keys = verbs::VerbKeys::from_saved(&self.loaded);
+        self.takeover.set_saved_config(&self.loaded);
         self.history_undo.clear();
         self.history_redo.clear();
         self.history_cursor = self.model.clone();
@@ -912,6 +913,7 @@ impl StudioApp {
             // Navigation follows the file on disk, even when edits made
             // during the save keep the model dirty.
             self.verb_keys = verbs::VerbKeys::from_saved(&result.model);
+            self.takeover.set_saved_config(&result.model);
             self.sha256 = result.result["sha256"]
                 .as_str()
                 .unwrap_or(&self.sha256)
@@ -1177,12 +1179,8 @@ impl StudioApp {
             self.apply_verb(ctx, verb, verbs::VerbSource::Keyboard);
         }
         for input in pad {
-            match input {
-                verbs::PadInput::Verb(verb) => self.apply_verb(ctx, verb, verbs::VerbSource::Pad),
-                verbs::PadInput::Menu => self.toggle_menu(),
-                verbs::PadInput::Keyboard if browse && !self.show_menu => self.toggle_editor(),
-                verbs::PadInput::Keyboard => {}
-            }
+            let verbs::PadInput::Verb(verb) = input;
+            self.apply_verb(ctx, verb, verbs::VerbSource::Pad);
         }
         // Native focus moves during the build, before this pass runs, so a
         // post-build consume cannot stop it. On frames where the tree acted,
@@ -1230,7 +1228,7 @@ impl StudioApp {
         if daemon_live && !self.takeover.is_active() {
             return Vec::new();
         }
-        let configured: Vec<String> = get_path(&self.model, "gamepad.devices")
+        let configured: Vec<String> = get_path(&self.loaded, "gamepad.devices")
             .and_then(Value::as_array)
             .map(|devices| {
                 devices
@@ -1240,7 +1238,7 @@ impl StudioApp {
                     .collect()
             })
             .unwrap_or_default();
-        let preset = get_path(&self.model, "gamepad.preset")
+        let preset = get_path(&self.loaded, "gamepad.preset")
             .and_then(|value| serde_json::from_value::<GamepadPreset>(value.clone()).ok())
             .unwrap_or_default();
         self.takeover

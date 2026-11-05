@@ -52,7 +52,7 @@ impl DaemonState {
         serde_json::json!({
             "visible": !self.panel.outputs().is_empty(),
             "mode": popup_mode_name(self.panel.mode()),
-            // Live pressed buttons, axes, and discovery diagnostics for the Config Studio overlay.
+            // Live pressed buttons, axes, and discovery diagnostics for the Config Studio.
             // The shared serializer keeps one-shot status and pushed stream frames identical.
             "gamepad": gamepad::gamepad_status_json(gamepad.as_ref()),
             "selection": selection_visual(&self.selection, &self.snapshot).map(|visual| {
@@ -195,7 +195,6 @@ mod tests {
                 default_controls: false,
                 hints: crate::config::GamepadHints::Auto,
                 hints_resolved: crate::config::GamepadHints::Xbox,
-                studio_effective: std::collections::BTreeMap::new(),
                 active_device: Some("/dev/input/event10".into()),
                 readers: Vec::new(),
                 preset: crate::config::GamepadPreset::Auto,
@@ -211,7 +210,6 @@ mod tests {
                 }],
                 live: vec![gamepad::GamepadDeviceLive {
                     path: "/dev/input/event10".into(),
-                    learning: None,
                     buttons: [evdev::KeyCode::BTN_SOUTH.0].into_iter().collect(),
                     axes: [(evdev::AbsoluteAxisCode::ABS_Z.0, 0.5)]
                         .into_iter()

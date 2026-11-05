@@ -211,7 +211,7 @@ fn callout_labels_describe_each_situation() {
     assert!(a.dimmed);
     let lb = callout_view(Template::Xbox, &model, &hold, "BTN_TL");
     assert_eq!(lb.badge.as_deref(), Some("Activator"));
-    assert_eq!(lb.detail, "Base tap when unused");
+    assert_eq!(lb.detail, "hold");
 }
 
 #[test]
@@ -342,86 +342,6 @@ fn picker_lists_only_actions_valid_in_that_situation() {
 }
 
 #[test]
-fn studio_tab_comes_last_and_edits_its_own_table() {
-    let model = default_model();
-    let visible = visible_situations(&model);
-    assert_eq!(visible.last(), Some(&Situation::Studio));
-    assert_eq!(
-        Situation::Studio.binding_path("BTN_SOUTH"),
-        "gamepad.navi.studio.bindings.BTN_SOUTH"
-    );
-    assert_eq!(removal_label(&Situation::Studio), "Use Base");
-    assert_eq!(default_removal_label(&Situation::Studio), "Default: Base");
-}
-
-#[test]
-fn studio_default_choice_writes_the_builtin_key_or_removes() {
-    let mut model = default_model();
-    // A code with a built-in key gets that key written explicitly, so the
-    // surrounding sparse table keeps inheriting Base.
-    apply_picker_choice(
-        &mut model,
-        &Situation::Studio,
-        "BTN_SOUTH",
-        PickerChoice::Default,
-    );
-    assert_eq!(
-        model["gamepad"]["navi"]["studio"]["bindings"]["BTN_SOUTH"],
-        json!("key.enter")
-    );
-    // A code without one is removed and inherits Base.
-    model["gamepad"]["navi"]["studio"]["bindings"]["BTN_TL2"] = json!("key.q");
-    apply_picker_choice(
-        &mut model,
-        &Situation::Studio,
-        "BTN_TL2",
-        PickerChoice::Default,
-    );
-    assert!(
-        model["gamepad"]["navi"]["studio"]["bindings"]
-            .get("BTN_TL2")
-            .is_none()
-    );
-}
-
-#[test]
-fn studio_changes_diff_and_revert_through_the_defaults_panel() {
-    let mut model = default_model();
-    model["gamepad"]["navi"]["studio"]["bindings"]["BTN_SOUTH"] = json!("key.space");
-    let changes = default_changes(Template::Xbox, &model);
-    let change = changes
-        .iter()
-        .find(|change| change.kind == ChangeKind::Studio)
-        .expect("studio edit lists as a change");
-    assert_eq!(change.label, "A · In the studio");
-    assert_eq!(change.current, "Space");
-    assert_eq!(change.default, "Enter");
-    revert_change(&mut model, change);
-    assert_eq!(
-        model["gamepad"]["navi"]["studio"]["bindings"]["BTN_SOUTH"],
-        json!("key.enter")
-    );
-    assert!(
-        default_changes(Template::Xbox, &model)
-            .iter()
-            .all(|change| change.kind != ChangeKind::Studio)
-    );
-}
-
-#[test]
-fn reset_all_drops_the_studio_table_back_to_builtins() {
-    let mut model = default_model();
-    model["gamepad"]["navi"]["studio"]["bindings"]["BTN_SOUTH"] = json!("key.space");
-    reset_bindings_model(&mut model);
-    assert!(model["gamepad"]["navi"]["studio"].is_null());
-    assert!(
-        default_changes(Template::Xbox, &model)
-            .iter()
-            .all(|change| change.kind != ChangeKind::Studio)
-    );
-}
-
-#[test]
 fn add_seeds_are_valid_and_never_placeholders() {
     let model = default_model();
     let mut seeded = model.clone();
@@ -533,11 +453,11 @@ fn inspector_lists_modset_overrides() {
     model["gamepad"]["navi"]["modset"][3]["bindings"]["BTN_SOUTH"] = json!("key.q");
     let parts = inspector_parts(&model, Template::Xbox, "BTN_SOUTH");
     assert!(
-        parts.iter().any(|part| part == "Desktop: Left click"),
+        parts.iter().any(|part| part == "Base: Left click"),
         "{parts:?}"
     );
     assert!(
-        parts.iter().any(|part| part == "Popup open: Activate"),
+        parts.iter().any(|part| part == "Popup verbs: Activate"),
         "{parts:?}"
     );
     assert!(
@@ -822,7 +742,7 @@ fn dock_and_callouts_keep_their_rects_when_selection_changes() {
     assert_eq!(empty.dock, combo.dock);
     assert_eq!(empty.callouts, combo.callouts);
 
-    // The selected modset has one grid and keeps the dock usable below it.
+    // The selected modset keeps the same drawing and dock.
     harness.state_mut().buttons.situation = Situation::Set(2);
     harness
         .state_mut()
@@ -831,11 +751,7 @@ fn dock_and_callouts_keep_their_rects_when_selection_changes() {
     harness.step();
     let set = page_rects(&harness.ctx);
     assert!(set.dock.is_some());
-    assert!(
-        set.callouts
-            .iter()
-            .any(|(name, _)| name == "xhb:2:BTN_DPAD_UP")
-    );
+    assert!(set.callouts.iter().any(|(name, _)| name == "BTN_DPAD_UP"));
 }
 
 #[test]
@@ -1348,7 +1264,7 @@ fn drag_and_drop_assigns_in_set_view() {
         Some("key.w")
     );
     assert_eq!(harness.state().model["gamepad"]["navi"]["bindings"], before);
-    // The selected grid has one pair of crosses. Copy an inherited Base
+    // The selected drawing has one pair of crosses. Copy an inherited Base
     // action between slots without writing to a different modset.
     harness.state_mut().model["gamepad"]["navi"]["modset"][3]["bindings"]
         .as_object_mut()
@@ -1356,8 +1272,8 @@ fn drag_and_drop_assigns_in_set_view() {
         .remove("BTN_DPAD_UP");
     harness.step();
     let rects = page_rects(&harness.ctx);
-    let source = page_center(&rects, "xhb:3:BTN_DPAD_UP");
-    let target = page_center(&rects, "xhb:3:BTN_EAST");
+    let source = page_center(&rects, "BTN_DPAD_UP");
+    let target = page_center(&rects, "BTN_EAST");
     drag(&mut harness, source, target);
     assert_eq!(
         current_action(&harness.state().model, &situation, "BTN_EAST").as_deref(),
@@ -1860,40 +1776,23 @@ fn enter_on_nothing_clears_the_binding() {
     );
 }
 
-/// Verbs from pointer mode to grid slot `index`.
-fn focus_grid_slot(harness: &mut Harness<StudioApp>, index: usize) {
-    goto(harness, ItemGroup::Grid.item_id(index));
-}
-
 #[test]
-fn enter_on_grid_slot_opens_its_dock() {
+fn enter_on_layer_callout_opens_its_layer_dock() {
     let Some(mut harness) = studio_harness([1440.0, 1020.0], EXAMPLE_CONFIG) else {
         return;
     };
     open_bindings(&mut harness);
     harness.state_mut().buttons.situation = Situation::Set(0);
     harness.step();
-    let (set, code) = harness
-        .state()
-        .buttons
-        .grid_items
-        .first()
-        .cloned()
-        .map_or_else(
-            || panic!("the L set shows grid slots"),
-            |(set, code, _)| (set, code),
-        );
-    assert_eq!(set, Some(0));
-    focus_grid_slot(&mut harness, 0);
-    harness.key_press(egui::Key::Enter);
-    harness.step();
+    let code = harness.state().buttons.callout_rects[0].0.clone();
+    goto(&mut harness, ItemGroup::Callouts.item_id(0));
+    key(&mut harness, egui::Key::Enter);
     assert_eq!(
         harness.state().buttons.dock_target(),
         Some(&DockTarget::Button {
             code,
-            situation: Situation::Set(0),
-        }),
-        "Enter edits the focused slot, like a click"
+            situation: Situation::Set(0)
+        })
     );
 }
 
@@ -1976,7 +1875,9 @@ fn dock_region_follows_the_search_filter() {
     let (index, action) = items
         .iter()
         .enumerate()
-        .find(|(_, (key, _))| key != "nothing" && key != "default")
+        .find(|(_, (key, _))| {
+            !["nothing", "default", "search", "reset", "close"].contains(&key.as_str())
+        })
         .map(|(index, (key, _))| (index, key.clone()))
         .expect("the filter leaves a scroll action");
     focus_dock_item(&mut harness, index);
@@ -2046,4 +1947,12 @@ fn popup_confirm_setting_diff_revert_and_reset_follow_defaults() {
     reset_bindings_model(&mut model);
     assert_eq!(model["gamepad"]["popup_confirm_button"], "cross");
     assert!(default_changes(Template::Xbox, &model).is_empty());
+}
+
+#[test]
+fn buttons_situations_are_base_and_modsets() {
+    let model = default_model();
+    let mut expected = vec![Situation::Desktop];
+    expected.extend((0..modset_count(&model)).map(Situation::Set));
+    assert_eq!(visible_situations(&model), expected);
 }

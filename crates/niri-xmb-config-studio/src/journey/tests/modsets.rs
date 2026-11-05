@@ -29,20 +29,22 @@ fn replace(harness: &mut Harness<StudioApp>, name: &str, text: &str) {
         harness.key_press(egui::Key::Backspace);
         harness.step();
     }
-    if name == "activator" {
-        for character in text.chars() {
-            type_text(harness, &character.to_string());
-        }
-    } else {
-        type_text(harness, text);
-    }
+    type_text(harness, text);
     harness.key_press(egui::Key::Escape);
     harness.step();
     harness.step();
 }
 
+// Pad verbs reach the control; one confirm runs it, through the actual
+// daemon verb frame boundary.
+fn activate(harness: &mut Harness<StudioApp>, name: &str) {
+    let stop = input_stop(harness, name);
+    goto_stop(harness, stop);
+    press_verb(harness, Verb::Confirm);
+}
+
 #[test]
-fn modset_add_edit_validate_save_reload_delete_verbs_only() {
+fn modset_add_edit_validate_save_reload_delete_keys_only() {
     let config = journey_config("modset_crud");
     let mut harness = require_harness([1440., 1060.], config.clone());
     open_controller_tab(&mut harness, ControllerTab::Bindings);
@@ -50,37 +52,35 @@ fn modset_add_edit_validate_save_reload_delete_verbs_only() {
         .as_array()
         .unwrap()
         .len();
-    let plus = plus_modset(&harness);
-    engine_goto(&mut harness, Region::Situations, plus, 20);
-    key(&mut harness, egui::Key::Enter);
+    engine_goto(&mut harness, Region::Situations, before + 1, 20);
+    press_verb(&mut harness, Verb::Confirm);
     assert_eq!(harness.state().buttons.situation, Situation::Set(before));
     assert!(
         harness.state().field_errors.is_empty(),
         "Add seeds a valid entry"
     );
+    activate(&mut harness, "settings");
     replace(&mut harness, "name", "Custom navigation");
-    replace(&mut harness, "activator", "ABS_X");
+    let seed = journey_value(&harness, &format!("gamepad.navi.modset.{before}.activator"));
+    // Chips compose inputs; there is no free-text field to enter ABS_X.
     assert!(
-        harness
-            .state()
-            .field_error(&format!("gamepad.navi.modset.{before}.activator"))
-            .is_some()
+        !page_rects(&harness.ctx)
+            .picks
+            .iter()
+            .any(|(key, _)| key == "modset:activator:ABS_X")
     );
-    let original = std::fs::read_to_string(&config).unwrap();
-    harness.state_mut().save(false);
-    assert!(!harness.state().save_in_flight);
-    assert_eq!(std::fs::read_to_string(&config).unwrap(), original);
-    replace(
-        &mut harness,
-        "activator",
-        "BTN_TRIGGER_HAPPY1, ABS_Z, BTN_TRIGGER_HAPPY2",
+    activate(&mut harness, "activator:ABS_Z");
+    let mut expected = seed.as_array().unwrap().clone();
+    expected.push(serde_json::json!("ABS_Z"));
+    assert_eq!(
+        journey_value(&harness, &format!("gamepad.navi.modset.{before}.activator")),
+        serde_json::json!(expected)
     );
     assert!(
         harness.state().field_errors.is_empty(),
         "{:?}",
         harness.state().field_errors
     );
-    // The real save worker patches only the disposable journey config.
     harness.state_mut().save(false);
     poll_frames(&mut harness, 400, |harness| !harness.state().save_in_flight);
     assert!(
@@ -96,12 +96,31 @@ fn modset_add_edit_validate_save_reload_delete_verbs_only() {
     );
     assert_eq!(
         journey_value(&harness, &format!("gamepad.navi.modset.{before}.activator")),
-        serde_json::json!(["BTN_TRIGGER_HAPPY1", "ABS_Z", "BTN_TRIGGER_HAPPY2"])
+        serde_json::json!(expected)
     );
-    engine_goto(&mut harness, Region::Situations, before + 1, 20);
-    key(&mut harness, egui::Key::Enter);
-    let delete = input_stop(&harness, "delete");
-    activate(&mut harness, delete);
+    if harness.state().buttons.situation != Situation::Set(before) {
+        engine_goto(&mut harness, Region::Situations, before + 1, 20);
+        press_verb(&mut harness, Verb::Confirm);
+    }
+    // Delete opens a confirmation; Cancel preserves the saved layer.
+    activate(&mut harness, "delete");
+    assert_eq!(
+        journey_value(&harness, "gamepad.navi.modset")
+            .as_array()
+            .unwrap()
+            .len(),
+        before + 1
+    );
+    activate(&mut harness, "cancel");
+    assert_eq!(
+        journey_value(&harness, "gamepad.navi.modset")
+            .as_array()
+            .unwrap()
+            .len(),
+        before + 1
+    );
+    activate(&mut harness, "delete");
+    activate(&mut harness, "confirm-delete");
     assert_eq!(
         journey_value(&harness, "gamepad.navi.modset")
             .as_array()
@@ -109,5 +128,43 @@ fn modset_add_edit_validate_save_reload_delete_verbs_only() {
             .len(),
         before
     );
+    assert_eq!(harness.state().buttons.situation, Situation::Desktop);
+}
+
+#[test]
+fn modset_chips_toggle_base_and_callout_confirm_targets_layer() {
+    let config = journey_config("modset_layer_dock");
+    let mut harness = require_harness([1440., 1060.], config);
+    open_controller_tab(&mut harness, ControllerTab::Bindings);
+    let base = page_rects(&harness.ctx).callouts;
+    engine_goto(&mut harness, Region::Situations, 1, 20);
+    press_verb(&mut harness, Verb::Confirm);
+    assert_eq!(harness.state().buttons.situation, Situation::Set(0));
+    let layer = page_rects(&harness.ctx).callouts;
+    for code in ["BTN_TL2", "BTN_TR2", "BTN_DPAD_UP", "BTN_SOUTH"] {
+        let find = |rows: &Vec<(String, egui::Rect)>| {
+            rows.iter().find(|(name, _)| name == code).unwrap().1
+        };
+        assert_eq!(find(&base), find(&layer), "same layout for {code}");
+    }
+    let index = harness
+        .state()
+        .buttons
+        .callout_rects
+        .iter()
+        .position(|(code, _)| code == "BTN_SOUTH")
+        .unwrap();
+    engine_goto(&mut harness, Region::Callouts, index, 30);
+    press_verb(&mut harness, Verb::Confirm);
+    assert_eq!(
+        harness.state().buttons.dock_target(),
+        Some(&DockTarget::Button {
+            code: "BTN_SOUTH".into(),
+            situation: Situation::Set(0)
+        })
+    );
+    press_verb(&mut harness, Verb::Close);
+    engine_goto(&mut harness, Region::Situations, 1, 20);
+    press_verb(&mut harness, Verb::Confirm);
     assert_eq!(harness.state().buttons.situation, Situation::Desktop);
 }

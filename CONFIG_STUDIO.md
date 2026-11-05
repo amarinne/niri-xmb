@@ -61,13 +61,13 @@ entry appears as **niri-xmb Config**.
   selects **Buttons**, **Analog**, **Diagnostics**, or **Device Settings** and
   stays in the same place on every tab. A segmented switch always shows
   **Base** (`gamepad.navi.bindings`),
-  each configured modset (`gamepad.navi.modset`), and **In the studio**.
+  and each configured modset (`gamepad.navi.modset`).
   **+ Modset** adds a unique name and an unused single-input activator.
   Every entry can be renamed or deleted. Activator inputs accept comma-separated
   buttons and `ABS_Z` / `ABS_RZ`. Each entry allows one to four distinct inputs;
   the list allows eight entries. Names and activator sets must be unique.
   Errors appear beside the input in daemon wording and block Save.
-  Base and In the studio keep the controller drawing and dock. Above 820 px the
+  Base keeps the controller drawing and dock. Above 820 px the
   controller drawing sits between mirrored callout columns: trigger, bumper,
   D-pad cross group, L stick, and L3 on the left; trigger, bumper, face cross
   group, R stick, and R3 on the right. Share, PS/Home, and Options sit in one
@@ -110,7 +110,7 @@ entry appears as **niri-xmb Config**.
   A second click on the control, **Close**, or Esc closes the dock.
   Its inspector lists Desktop, Popup, and modset bindings.
 - **Modset settings** edits enablement, activation, clear-latch behavior,
-  the tap window, and overlay visibility under `gamepad.navi.xhb`.
+  and the tap window under `gamepad.navi.xhb`.
   Hold selects while held. Toggle latches an unused single-button tap.
   Mixed latches only a clean tap within `tap_ms` (150–500 ms, default 280).
   Composed and trigger activators are hold-only. **Clear latch after action**
@@ -120,15 +120,14 @@ entry appears as **niri-xmb Config**.
   Each selected modset uses the existing D-pad and face-button cross grid.
   Click a slot to open the dock, or drag actions between slots and the dock.
   Extra buttons remain below the grid. Dim labels show Base fallback.
-  The daemon learning overlay shows the current modset with the same grid.
   Composed labels join single-input entry names, or use activator names when
   no complete set of component entries exists.
-  **In the studio** still edits the legacy studio table. That table no longer
-  affects daemon input. In navi mode, the studio uses Base and modsets like any
-  desktop window. In game mode, it receives the configured popup verbs through
-  the daemon stream. The popup takes priority while it owns keyboard focus.
-  Slice S4 removes the legacy table, `studio_effective` status, this card, and
-  `Situation::Studio`.
+  In navi mode, the studio uses Base and modsets like any desktop window.
+  In game mode, it receives the configured popup verbs through the daemon
+  stream. The popup takes priority while it owns keyboard focus. The studio
+  has no separate binding table, controls card, or situation tab. When the
+  daemon is unreachable, the studio reads the pad using the saved popup
+  buttons and confirm setting. Buttons without a verb are inert.
 - **Press together** sits above the situation switch. It edits the open-popup combo and the game/desktop toggle as
   two-input pairs, seeded with valid inputs and guarded against the same pair;
   the shared **Trigger counts as held at** slider writes
@@ -136,7 +135,7 @@ entry appears as **niri-xmb Config**.
   N changes** against the built-in defaults, **Show** lists each changed
   binding, modset list, or combo with **Revert**, **Reset all** restores every
   binding, modset, and combo in one undo step while keeping the
-  modset enable, timing, and overlay settings, and **Layout** edits
+  modset enable and timing settings, and **Layout** edits
   `gamepad.hints`: Auto follows the connected pad, or pins Xbox, PlayStation,
   or Nintendo glyphs.
 - The dock lists actions as plain-language buttons. Open combo and mode toggle

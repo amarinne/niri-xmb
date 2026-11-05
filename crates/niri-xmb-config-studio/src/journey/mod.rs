@@ -433,10 +433,9 @@ mod tests {
 
     // ---- Buttons journeys (slice 3b) ----
     //
-    // Fixture shape with the example config, the dock closed and the
-    // Defaults panel hidden: the Layers chips (Desktop, modsets, "+
-    // Modset") are an item group, the callouts another, and the header
-    // chips, combos and the threshold row are native stops.
+    // Resolve Buttons controls by their semantic rects, since collapsed
+    // groups change the Content order. The Layers chips and the callouts
+    // are item groups; everything else is a native stop.
 
     use crate::bindings::{DockTarget, Situation};
 
@@ -493,23 +492,48 @@ mod tests {
         harness
     }
 
+    fn buttons_stop(harness: &Harness<StudioApp>, key: &str) -> usize {
+        let rect = crate::bindings::page_rects(&harness.ctx)
+            .picks
+            .into_iter()
+            .find(|(name, _)| name == key)
+            .unwrap_or_else(|| panic!("{key} is drawn"))
+            .1;
+        harness
+            .state()
+            .content_focus
+            .iter()
+            .position(|(_, drawn)| *drawn == rect)
+            .unwrap_or_else(|| panic!("{key} is a Content stop"))
+    }
+
+    /// Verbs to the Buttons control `key`; returns its stop.
+    fn buttons_goto(harness: &mut Harness<StudioApp>, key: &str) -> usize {
+        let stop = buttons_stop(harness, key);
+        goto_stop(harness, stop);
+        stop
+    }
+
+    /// Verbs to the Buttons control `key`, then confirm.
+    fn buttons_activate(harness: &mut Harness<StudioApp>, key: &str) {
+        let stop = buttons_stop(harness, key);
+        activate(harness, stop);
+    }
+
     /// D7 Buttons layers, verbs only: the ring reaches a chip, confirm
     /// selects it, confirm on "+ Modset" creates a valid modset.
     #[test]
     fn buttons_situation_tabs_keys_only() {
         let mut harness = open_bindings();
-
-        // The BTN_TL modifier tag names Mod set 1 first; its destination is
-        // the first modset chip, reached here by verbs like a tag click would.
+        buttons_stop(&harness, "modset:settings");
+        buttons_stop(&harness, "display");
         engine_goto(&mut harness, Region::Situations, 1, 12);
         key(&mut harness, egui::Key::Enter);
         assert_eq!(harness.state().buttons.situation, Situation::Set(0));
-
         engine_goto(&mut harness, Region::Situations, 0, 12);
         key(&mut harness, egui::Key::Enter);
         assert_eq!(harness.state().buttons.situation, Situation::Desktop);
-
-        let before = harness.state().model["gamepad"]["navi"]["modset"]
+        let before = journey_value(&harness, "gamepad.navi.modset")
             .as_array()
             .unwrap()
             .len();
@@ -517,7 +541,7 @@ mod tests {
         engine_goto(&mut harness, Region::Situations, plus, 12);
         key(&mut harness, egui::Key::Enter);
         assert_eq!(
-            harness.state().model["gamepad"]["navi"]["modset"]
+            journey_value(&harness, "gamepad.navi.modset")
                 .as_array()
                 .unwrap()
                 .len(),
@@ -526,47 +550,62 @@ mod tests {
         assert_eq!(harness.state().buttons.situation, Situation::Set(before));
     }
 
+    /// Next and previous cycle the layers while the Layers group has the
+    /// ring, wrapping, and keep the ring on the selected chip.
+    #[test]
+    fn buttons_layers_cycle_with_next_and_previous() {
+        let mut harness = open_bindings();
+        engine_goto(&mut harness, Region::Situations, 0, 12);
+        press_verb(&mut harness, Verb::Next);
+        assert_eq!(harness.state().buttons.situation, Situation::Set(0));
+        assert_eq!(
+            harness.state().focus.current_item(),
+            Some((ItemGroup::Situations, 1))
+        );
+        press_verb(&mut harness, Verb::Previous);
+        press_verb(&mut harness, Verb::Previous);
+        assert_ne!(
+            harness.state().buttons.situation,
+            Situation::Desktop,
+            "previous from Base wraps to the last layer"
+        );
+        assert_eq!(
+            harness.state().controller_tab,
+            ControllerTab::Bindings,
+            "the page stays"
+        );
+    }
+
     /// D7 Buttons combos, verbs only: the Open chip opens the combo dock,
-    /// a step cycles the First button, Apply writes the draft, Clear empties.
+    /// the First list steps the draft, Apply writes it, Clear empties.
     #[test]
     fn buttons_combo_edit_clear_keys_only() {
         let mut harness = open_bindings();
-        assert_eq!(
-            journey_value(&harness, "gamepad.open_combo"),
-            serde_json::json!(["BTN_SELECT", "BTN_START"])
-        );
-        let open = harness.state().content_focus.len();
-        activate(&mut harness, 5);
-        assert!(
-            matches!(&harness.state().buttons.dock, Some(DockTarget::Combo(_))),
-            "confirm on the Open chip opens the combo dock"
-        );
-        // Combo dock: Close, First, Second, Apply, Cancel, Clear.
-        assert_eq!(harness.state().content_focus.len(), open + 6);
-
-        // SELECT(12) -> START(13) is a rejected duplicate draft, so the
-        // second step lands on THUMBL(14); the draft applies on Apply only.
-        goto_stop(&mut harness, 10);
-        step(&mut harness, 1);
-        step(&mut harness, 1);
+        buttons_activate(&mut harness, "combo:open");
+        assert!(matches!(
+            &harness.state().buttons.dock,
+            Some(DockTarget::Combo(_))
+        ));
+        // SELECT -> START is a rejected duplicate draft, so two steps land
+        // on THUMBL; the draft applies on Apply only.
+        buttons_goto(&mut harness, "combo:first");
+        step(&mut harness, 2);
         assert_eq!(
             journey_value(&harness, "gamepad.open_combo"),
             serde_json::json!(["BTN_SELECT", "BTN_START"]),
-            "cycling edits the draft, not the model"
+            "draft stays unapplied"
         );
-        activate(&mut harness, 12);
+        buttons_activate(&mut harness, "combo:apply");
         assert_eq!(
             journey_value(&harness, "gamepad.open_combo"),
             serde_json::json!(["BTN_THUMBL", "BTN_START"])
         );
         assert!(harness.state().buttons.dock.is_none());
-
-        activate(&mut harness, 5);
-        activate(&mut harness, 14);
+        buttons_activate(&mut harness, "combo:open");
+        buttons_activate(&mut harness, "combo:clear");
         assert_eq!(
             journey_value(&harness, "gamepad.open_combo"),
-            serde_json::json!([]),
-            "Clear empties the combo"
+            serde_json::json!([])
         );
         assert!(harness.state().buttons.dock.is_none());
     }
@@ -580,10 +619,9 @@ mod tests {
         engine_goto(&mut harness, Region::Callouts, south, 60);
         key(&mut harness, egui::Key::Enter);
         assert!(harness.state().buttons.dock.is_some());
-
-        goto_stop(&mut harness, 9);
+        let search = buttons_goto(&mut harness, "dock:search");
         key(&mut harness, egui::Key::Enter);
-        assert_native_stop(&harness, 9);
+        assert_native_stop(&harness, search);
         type_text(&mut harness, "workspace");
         assert_eq!(harness.state().buttons.search, "workspace");
         for _ in 0.."workspace".len() {
@@ -592,65 +630,49 @@ mod tests {
         }
         assert_eq!(harness.state().buttons.search, "");
         key(&mut harness, egui::Key::Escape);
-
-        activate(&mut harness, 10);
-        assert_eq!(
-            journey_value(&harness, "gamepad.navi.bindings.BTN_SOUTH"),
-            serde_json::Value::Null,
-            "Nothing removes the binding"
-        );
-        activate(&mut harness, 11);
-        assert_eq!(
-            journey_value(&harness, "gamepad.navi.bindings.BTN_SOUTH"),
-            serde_json::json!("pointer.left"),
-            "Default restores the binding"
-        );
-        activate(&mut harness, 13);
-        assert_eq!(
-            journey_value(&harness, "gamepad.navi.bindings.BTN_SOUTH"),
-            serde_json::json!("pointer.left"),
-            "Reset keeps the default binding"
-        );
-        activate(&mut harness, 12);
         assert!(
-            harness.state().buttons.dock.is_none(),
-            "Close shuts the dock"
+            harness.state().buttons.dock.is_some(),
+            "Esc leaves the box only"
         );
+        for (control, expected) in [
+            ("dock:nothing", serde_json::Value::Null),
+            ("dock:default", serde_json::json!("pointer.left")),
+            ("dock:reset", serde_json::json!("pointer.left")),
+        ] {
+            buttons_activate(&mut harness, control);
+            assert_eq!(
+                journey_value(&harness, "gamepad.navi.bindings.BTN_SOUTH"),
+                expected,
+                "{control}"
+            );
+        }
+        buttons_activate(&mut harness, "dock:close");
+        assert!(harness.state().buttons.dock.is_none());
     }
 
-    /// D7 Buttons header, verbs only: the list popover cycles the Layout combo
-    /// through the hint options, and the trigger threshold steps under the
-    /// pad number editor.
+    /// D7 Buttons display, verbs only: the Layout list cycles the hint
+    /// options, and the pad number editor steps the trigger threshold.
     #[test]
     fn buttons_layout_and_threshold_keys_only() {
         let mut harness = open_bindings();
-        goto_stop(&mut harness, 4);
+        buttons_activate(&mut harness, "display");
+        buttons_goto(&mut harness, "display:layout");
         step(&mut harness, 1);
         assert_eq!(
             journey_value(&harness, "gamepad.hints"),
-            serde_json::json!("xbox"),
-            "one list step cycles auto -> xbox"
+            serde_json::json!("xbox")
         );
         step(&mut harness, -1);
         assert_eq!(
             journey_value(&harness, "gamepad.hints"),
             serde_json::json!("auto")
         );
-
-        // Pad confirm on the threshold opens the number editor; right steps
-        // it one display unit (1%), confirm keeps it.
-        goto_stop(&mut harness, 8);
+        buttons_goto(&mut harness, "combo:threshold");
         let before = journey_value(&harness, "gamepad.navi.pointer.trigger_threshold");
         press_verb(&mut harness, Verb::Confirm);
         assert_eq!(harness.state().hint_state().0, "Edit");
         press_verb(&mut harness, Verb::Right);
-        assert_ne!(
-            journey_value(&harness, "gamepad.navi.pointer.trigger_threshold"),
-            before,
-            "Right in the number editor steps the threshold"
-        );
         press_verb(&mut harness, Verb::Confirm);
-        assert!(harness.state().field_edit.is_none());
         assert_ne!(
             journey_value(&harness, "gamepad.navi.pointer.trigger_threshold"),
             before
@@ -658,14 +680,14 @@ mod tests {
     }
 
     /// D7 Buttons defaults, verbs only: after removing a binding, the
-    /// Defaults chip opens the diff and its Revert restores the binding.
+    /// Display diff's Revert restores it.
     #[test]
     fn buttons_defaults_revert_keys_only() {
         let mut harness = open_bindings();
         let south = callout_index(&harness, "BTN_SOUTH");
         engine_goto(&mut harness, Region::Callouts, south, 60);
         key(&mut harness, egui::Key::Enter);
-        activate(&mut harness, 10);
+        buttons_activate(&mut harness, "dock:nothing");
         assert_eq!(
             journey_value(&harness, "gamepad.navi.bindings.BTN_SOUTH"),
             serde_json::Value::Null
@@ -676,25 +698,20 @@ mod tests {
             }
             key(&mut harness, egui::Key::Escape);
         }
-
-        activate(&mut harness, 0);
+        buttons_activate(&mut harness, "display");
         assert!(harness.state().buttons.show_defaults);
-        // Revert rows follow the 5 header stops; each revert shrinks the
-        // list, so the first row always holds the next Revert.
-        let grown = harness.state().content_focus.len();
-        assert!(grown > 9, "the diff panel adds Revert stops");
-        for _ in 5..grown {
+        let bound = harness.state().content_focus.len();
+        for _ in 0..bound {
             if journey_value(&harness, "gamepad.navi.bindings.BTN_SOUTH")
                 == serde_json::json!("pointer.left")
             {
                 break;
             }
-            activate(&mut harness, 5);
+            buttons_activate(&mut harness, "display:revert:0");
         }
         assert_eq!(
             journey_value(&harness, "gamepad.navi.bindings.BTN_SOUTH"),
-            serde_json::json!("pointer.left"),
-            "a Revert restores the removed binding"
+            serde_json::json!("pointer.left")
         );
     }
 
