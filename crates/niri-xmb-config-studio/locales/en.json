@@ -624,11 +624,11 @@
     },
     "ui.action.add_bar": {
       "description": "Add a built-in workspace bar.",
-      "label": "Add bar"
+      "label": "+ Add bar"
     },
     "ui.action.add_placement": {
       "description": "Add a per-output anchored popup position.",
-      "label": "Add placement"
+      "label": "+ Add placement"
     },
     "ui.action.changes": {
       "description": "Show what changed: each pending config key with its old and new value, plus buttons to open the TOML in your editor.",
@@ -800,11 +800,15 @@
     },
     "ui.flydigi.add_macro": {
       "description": "Add a macro seeded with one valid step.",
-      "label": "Add macro"
+      "label": "+ Add macro"
+    },
+    "ui.flydigi.add_mapping": {
+      "description": "Lists the named unchanged key as a mapping row; its target starts as itself.",
+      "label": "Add"
     },
     "ui.flydigi.add_step": {
       "description": "Append a 50 ms press of A; the change is checked before it applies.",
-      "label": "Add step"
+      "label": "+ Add step"
     },
     "ui.flydigi.advanced": {
       "description": "Stored bytes and firmware values that are not part of normal editing.",
@@ -926,6 +930,18 @@
       "description": "Stored curve zero byte.",
       "label": "Zero"
     },
+    "ui.flydigi.delete_macro": {
+      "description": "Confirmation for deleting a macro.",
+      "label": "Delete this macro and its steps?"
+    },
+    "ui.flydigi.delete_mapping": {
+      "description": "Confirmation for unmapping a key: target itself, turbo off.",
+      "label": "Map this key to itself?"
+    },
+    "ui.flydigi.delete_step": {
+      "description": "Confirmation for deleting a macro step.",
+      "label": "Delete this step?"
+    },
     "ui.flydigi.discard": {
       "description": "Read the selected slot again and drop the edits in this page.",
       "label": "Discard edits"
@@ -1006,13 +1022,37 @@
       "description": "Path reported by the most recent verified write.",
       "label": "Last backup"
     },
+    "ui.flydigi.led_blue": {
+      "description": "Blue byte of the selected unit, 0-255.",
+      "label": "Blue"
+    },
+    "ui.flydigi.led_copy_all": {
+      "description": "Writes the selected unit's colour to all 160 units.",
+      "label": "Copy to all units"
+    },
+    "ui.flydigi.led_green": {
+      "description": "Green byte of the selected unit, 0-255.",
+      "label": "Green"
+    },
+    "ui.flydigi.led_group": {
+      "description": "One row of ten RGB units on the controller.",
+      "label": "Group"
+    },
     "ui.flydigi.led_mode": {
       "description": "Stored lighting mode byte.",
       "label": "Mode"
     },
+    "ui.flydigi.led_red": {
+      "description": "Red byte of the selected unit, 0-255.",
+      "label": "Red"
+    },
     "ui.flydigi.led_type": {
       "description": "Stored lighting blob type byte.",
       "label": "Blob type"
+    },
+    "ui.flydigi.led_unit": {
+      "description": "One RGB unit of a lighting group.",
+      "label": "unit"
     },
     "ui.flydigi.left": {
       "description": "The left-hand item of this pair.",
@@ -1202,6 +1242,10 @@
       "description": "Stored motion open-method byte.",
       "label": "Open method"
     },
+    "ui.flydigi.output": {
+      "description": "Stored output of the selected sample, 0-255.",
+      "label": "Output"
+    },
     "ui.flydigi.per_unit": {
       "description": "Sixteen groups of ten RGB units, in blob order.",
       "label": "Per-unit colours"
@@ -1217,6 +1261,10 @@
     "ui.flydigi.profile_name": {
       "description": "Profile name stored as UTF-16 on the controller.",
       "label": "Name"
+    },
+    "ui.flydigi.pull": {
+      "description": "Fixed input position of a sample, from 0 to 100 percent.",
+      "label": "pull"
     },
     "ui.flydigi.raw_note": {
       "description": "These values are kept so a round trip preserves what the controller sent.",
@@ -1253,14 +1301,6 @@
     "ui.flydigi.release": {
       "description": "Key comes up when this macro step runs.",
       "label": "Release"
-    },
-    "ui.flydigi.remove_macro": {
-      "description": "Remove this macro from the profile.",
-      "label": "Remove macro"
-    },
-    "ui.flydigi.remove_step": {
-      "description": "Remove this step from the macro.",
-      "label": "Remove"
     },
     "ui.flydigi.reserve": {
       "description": "Reserved lighting header bytes shown as hexadecimal.",
@@ -1309,6 +1349,10 @@
     "ui.flydigi.round_type": {
       "description": "Stored stick-shape byte from the Vader 4 extension.",
       "label": "Round type"
+    },
+    "ui.flydigi.sample": {
+      "description": "The stored response sample that Output edits.",
+      "label": "Sample"
     },
     "ui.flydigi.save_disabled": {
       "description": "Make an edit or read a slot first, then confirm the write.",
@@ -1481,6 +1525,26 @@
     "ui.keyboard.search_group": {
       "description": "Search hotkeys, actions, or titles, and clear the key filter.",
       "label": "Search and filter"
+    },
+    "ui.list.cancel": {
+      "description": "Closes the confirmation and keeps the row.",
+      "label": "Cancel"
+    },
+    "ui.list.confirm_delete": {
+      "description": "Deletes the row from the list.",
+      "label": "Delete"
+    },
+    "ui.list.delete": {
+      "description": "Opens a confirmation for deleting this row.",
+      "label": "Delete"
+    },
+    "ui.list.delete_bar": {
+      "description": "Confirmation for deleting a workspace bar.",
+      "label": "Delete this bar?"
+    },
+    "ui.list.delete_placement": {
+      "description": "Confirmation for deleting a popup placement.",
+      "label": "Delete this placement?"
     },
     "ui.modset.activator": {
       "description": "This input activates the selected modset.",
