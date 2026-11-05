@@ -1,11 +1,9 @@
 //! D8 on-screen keyboard for free text.
 //!
-//! A pad has no physical keyboard, so pad confirm on a free-text stop opens
-//! this modal (F9 opens it from the keyboard). It owns the verbs while open,
-//! like the F10 menu. Each key edits the field at once, the same way a native
+//! A pad has no physical keyboard, so pad confirm on a free-text field opens
+//! this modal. It owns the verbs while open, like the main menu. Each key edits the field at once, the same way a native
 //! text box does, so validation shows under the field while typing.
 
-use crate::focus::{FocusPosition, FocusRegion};
 use crate::*;
 use eframe::egui;
 use egui::{Align2, Stroke, Vec2};
@@ -82,17 +80,15 @@ pub(crate) struct OskState {
 impl StudioApp {
     /// The target of the focused Content stop, when it is a free-text box.
     fn osk_target_at_focus(&self) -> Option<OskTarget> {
-        let Some(FocusPosition(FocusRegion::Content, index)) = self.focus.current() else {
-            return None;
-        };
+        let index = self.focused_stop()?;
         self.text_stops
             .iter()
             .find(|(stop, _)| *stop == index)
             .map(|(_, target)| target.clone())
     }
 
-    /// F9: open the keyboard on the focused text stop, the colour editor on
-    /// a colour stop, or close whichever is open.
+    /// D9 fallback twin of pad confirm on a text or colour field: open the
+    /// matching editor, or close whichever is open.
     pub(crate) fn toggle_editor(&mut self) {
         if self.osk.take().is_some() || self.colour_edit.take().is_some() {
             return;

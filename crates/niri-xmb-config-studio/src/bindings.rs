@@ -3,7 +3,7 @@
 //! opens the dock, where the valid actions for that situation are listed.
 
 use crate::controller::{HINT_OPTIONS, Template, requested_hints};
-use crate::focus::{FocusPosition, FocusRegion, paint_focus_ring};
+use crate::focus::{ItemGroup, paint_focus_ring};
 use crate::live::GamepadLiveView;
 use crate::model::{
     defaults, get_path, remove_map_key, set_json_path, set_map_value, template_model,
@@ -604,7 +604,7 @@ fn button_face_label(template: Template, code: &str) -> &'static str {
 }
 
 /// The printed shape name, for tooltips only.
-fn button_full_name(template: Template, code: &str) -> &'static str {
+pub(crate) fn button_full_name(template: Template, code: &str) -> &'static str {
     match (template, code) {
         (Template::Ds4, "BTN_NORTH") => "Triangle",
         (Template::Ds4, "BTN_EAST") => "Circle",
@@ -1068,21 +1068,7 @@ impl StudioApp {
         self.buttons_dock(ui);
         self.dock_focus_pass(ui);
         ui.add_space(4.0);
-        // Consumed, not just pressed: Esc backs out one level per press, so a
-        // dock close must not also leave keyboard mode.
-        // The open menu stands above the dock in the ladder and keeps Esc.
-        if self.buttons.dock.is_some()
-            && !self.show_menu
-            && ui
-                .ctx()
-                .input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
-        {
-            let was_button = matches!(self.buttons.dock, Some(DockTarget::Button { .. }));
-            self.buttons.close_dock();
-            if was_button {
-                self.deselect_control();
-            }
-        }
+        // Close (any close input) shuts the dock in the verb ladder.
         // The ghost follows the pointer while a button or action is dragged,
         // so the drag is visible on every side of the page.
         let drag_label = if let Some(action) = egui::DragAndDrop::payload::<DragAction>(ui.ctx()) {
@@ -1292,12 +1278,16 @@ impl StudioApp {
             &marks,
         );
         let plus_rect = rects.get(situations.len()).copied();
-        self.buttons.tab_rects = situations.iter().cloned().zip(rects).collect();
+        self.buttons.tab_rects = situations.iter().cloned().zip(rects.iter().copied()).collect();
         // Enter on the trailing tab creates a valid modset.
-        self.focus
-            .register(FocusRegion::Situations, situations.len() + 1);
+        let items: Vec<(Rect, String)> = labels
+            .iter()
+            .zip(&rects)
+            .map(|(label, rect)| (*rect, label.to_string()))
+            .collect();
+        self.focus.register_items(ItemGroup::Situations, None, &items);
         for (item, situation) in situations.iter().enumerate() {
-            if self.focus.focused(FocusRegion::Situations, item)
+            if self.focus.item_focused(ItemGroup::Situations, item)
                 && let Some((_, rect)) = self
                     .buttons
                     .tab_rects
@@ -1310,7 +1300,7 @@ impl StudioApp {
         }
         if self
             .focus
-            .focused(FocusRegion::Situations, situations.len())
+            .item_focused(ItemGroup::Situations, situations.len())
             && let Some(rect) = plus_rect
         {
             paint_focus_ring(ui, rect);
@@ -1320,7 +1310,7 @@ impl StudioApp {
                 self.add_modset();
                 self.follow_dock_to_situation();
             } else {
-                self.focus.focus(FocusRegion::Situations, index);
+                self.focus.sync_item(ItemGroup::Situations, index);
                 self.activate_situation_tab(index);
             }
         }

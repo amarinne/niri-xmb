@@ -1,6 +1,6 @@
 //! Command bar, navigation, actions, and section layout.
 
-use crate::focus::{FocusPosition, FocusRegion, paint_focus_ring};
+use crate::focus::{Chrome, NodeKind, paint_focus_ring, section_id};
 use crate::live::StudioInputState;
 use crate::*;
 use eframe::egui;
@@ -34,7 +34,7 @@ fn restart_daemon_label(running: bool) -> &'static str {
 
 impl StudioApp {
     pub(crate) fn command_bar(&mut self, ctx: &egui::Context) {
-        egui::TopBottomPanel::top("command-bar")
+        let bar = egui::TopBottomPanel::top("command-bar")
             .frame(
                 egui::Frame::new()
                     .fill(PANEL)
@@ -81,6 +81,8 @@ impl StudioApp {
                     });
                 }
             });
+        let rect = bar.response.rect;
+        self.focus.register_chrome(Chrome::Toolbar, rect);
     }
 
     /// Bottom bar, shown only when the window is too narrow for the sidebar.
@@ -89,7 +91,7 @@ impl StudioApp {
         if wide {
             return;
         }
-        egui::TopBottomPanel::bottom("action-bar")
+        let bar = egui::TopBottomPanel::bottom("action-bar")
             .frame(
                 egui::Frame::new()
                     .fill(PANEL)
@@ -106,13 +108,15 @@ impl StudioApp {
                     self.restart_control(ui, 70.0);
                 });
             });
+        self.focus
+            .register_chrome(Chrome::Actions, bar.response.rect);
     }
 
     /// Sidebar footer: status line, undo/redo + Changes, one Manual / Hot save
     /// switch, and the Save button only while saving is manual. Pinned to the
     /// bottom of the rail so the content area keeps its height.
     fn sidebar_actions(&mut self, ui: &mut Ui) {
-        egui::Frame::new()
+        let actions = egui::Frame::new()
             .fill(CARD)
             .stroke(Stroke::new(1.0_f32, BORDER))
             .corner_radius(8.0)
@@ -134,6 +138,8 @@ impl StudioApp {
                     self.restart_control(ui, width);
                 });
             });
+        self.focus
+            .register_chrome(Chrome::Actions, actions.response.rect);
     }
 
     /// Status line: pending count, invalid-field count, or "All saved",
@@ -276,7 +282,7 @@ impl StudioApp {
         }
     }
 
-    /// F10 main menu rows with their enablement. Labels and enablement mirror
+    /// Main menu rows with their enablement. Labels and enablement mirror
     /// the sidebar controls exactly, so the menu never offers what a button
     /// would refuse.
     fn menu_items(&self) -> Vec<(String, bool)> {
@@ -341,7 +347,7 @@ impl StudioApp {
         self.show_menu = false;
     }
 
-    /// The F10 main menu. It floats over the content; a click outside closes
+    /// The main menu (close at the rail). It floats over the content; a click outside closes
     /// it, using last frame's rect so the opening click never counts.
     pub(crate) fn main_menu(&mut self, ctx: &egui::Context) {
         if !self.show_menu {
@@ -401,16 +407,32 @@ impl StudioApp {
         }
     }
 
-    /// Hint bar state: the input mode plus key/verb pairs. Keys are the
-    /// first saved keyboard key of each verb. Pure over app state so
-    /// headless probes assert it without rendering.
+    /// Hint bar state: the level name plus input/meaning pairs. Inputs are
+    /// each verb's first configured input from the last source: pad glyphs
+    /// after a pad verb, key names after a keyboard verb. Pure over app
+    /// state so headless probes assert it without rendering.
     pub(crate) fn hint_state(&self) -> (String, Vec<(String, String)>) {
-        use crate::verbs::Verb;
+        use crate::focus::{FieldKind, ItemGroup, Level, NodeKind};
+        use crate::verbs::{FieldEditKind, Verb, VerbSource};
         let keys = &self.verb_keys;
+        let pad = self.last_source == VerbSource::Pad;
+        let label = |verb: Verb| {
+            if pad {
+                keys.pad_label(verb, self.template)
+            } else {
+                keys.label(verb)
+            }
+        };
+        let pair = |a: Verb, b: Verb| format!("{}/{}", label(a), label(b));
         let hint = |key: String, verb: &str| (key, verb.to_string());
-        let moves = keys.directions_label();
-        let confirm = keys.label(Verb::Confirm);
-        let close = keys.label(Verb::Close);
+        let moves = if pad {
+            keys.pad_directions_label(self.template)
+        } else {
+            keys.directions_label()
+        };
+        let confirm = label(Verb::Confirm);
+        let close = label(Verb::Close);
+        let pages = pair(Verb::Previous, Verb::Next);
         if self.show_menu {
             return (
                 "Menu".to_string(),
@@ -425,14 +447,8 @@ impl StudioApp {
             return (
                 "Colour".to_string(),
                 vec![
-                    hint(
-                        format!("{}/{}", keys.label(Verb::Up), keys.label(Verb::Down)),
-                        "row",
-                    ),
-                    hint(
-                        format!("{}/{}", keys.label(Verb::Left), keys.label(Verb::Right)),
-                        "change",
-                    ),
+                    hint(pair(Verb::Up, Verb::Down), "row"),
+                    hint(pair(Verb::Left, Verb::Right), "change"),
                     hint(confirm, "pick swatch"),
                     hint(close, "done"),
                 ],
@@ -448,48 +464,80 @@ impl StudioApp {
                 ],
             );
         }
-        // Native focus wins over a suspended engine: while editing, Tab
-        // chains fields and Esc leaves the field, whatever the engine holds.
-        // Both are egui's own keys, not verb keys.
+        if let Some(edit) = &self.field_edit {
+            return match edit.kind {
+                FieldEditKind::Number => (
+                    "Edit".to_string(),
+                    vec![
+                        hint(pair(Verb::Left, Verb::Right), "step"),
+                        hint(pair(Verb::Down, Verb::Up), "step x10"),
+                        hint(confirm, "done"),
+                        hint(close, "cancel"),
+                    ],
+                ),
+                FieldEditKind::Choice => (
+                    "List".to_string(),
+                    vec![
+                        hint(pair(Verb::Up, Verb::Down), "move"),
+                        hint(confirm, "pick"),
+                        hint(close, "cancel"),
+                    ],
+                ),
+            };
+        }
+        // Native focus wins: while editing, keys type and close leaves.
         if self.native_focused {
-            return (
-                "Focus".to_string(),
-                vec![hint("Tab".into(), "next"), hint("Esc".into(), "release")],
-            );
+            return ("Editing".to_string(), vec![hint(close, "done")]);
         }
-        if let Some(FocusPosition(region, _)) = self.focus.current() {
-            let (mode, verb) = match region {
-                FocusRegion::NavRail => ("Sections", "switch"),
-                FocusRegion::ControllerTabs => ("Tabs", "switch"),
-                FocusRegion::Situations => ("Situations", "switch"),
-                FocusRegion::Callouts => ("Buttons", "edit"),
-                FocusRegion::Grid => ("Grid", "edit"),
-                FocusRegion::Dock => ("Dock", "assign"),
-                FocusRegion::Content => ("Content", "edit"),
-            };
-            let back = if self.buttons.dock_target().is_some() {
-                "close dock"
-            } else {
-                "pointer"
-            };
+        let Some(node) = self.focus.current() else {
             return (
-                mode.to_string(),
-                vec![
-                    hint(moves, "move"),
-                    hint(confirm, verb),
-                    hint(keys.label(Verb::Next), "next region"),
-                    hint(close, back),
-                ],
+                "Pointer".to_string(),
+                vec![hint(moves, "show focus"), hint(close, "menu")],
             );
+        };
+        let has_pages = self.section.pages().len() > 1;
+        let (mode, act, back) = match (&node.kind, node.level()) {
+            (NodeKind::Section(_), _) => ("Sections", "open", "menu"),
+            (NodeKind::Page(_), _) => ("Pages", "open", "back"),
+            (NodeKind::Group { collapsed: true, .. }, _) => ("Groups", "expand", "back"),
+            (_, Level::Group) => ("Groups", "open", "back"),
+            (NodeKind::Item(group, _), _) => (
+                "Field",
+                match group {
+                    ItemGroup::Situations => "select",
+                    ItemGroup::Callouts | ItemGroup::Grid => "edit",
+                    ItemGroup::Dock => "assign",
+                },
+                if *group == ItemGroup::Dock {
+                    "close dock"
+                } else {
+                    "back"
+                },
+            ),
+            (NodeKind::Field(kind), _) => (
+                "Field",
+                match kind {
+                    FieldKind::Action => "run",
+                    FieldKind::Toggle => "flip",
+                    FieldKind::Choice => "list",
+                    FieldKind::Number => "edit",
+                    FieldKind::Text => "type",
+                    FieldKind::Colour => "colour",
+                },
+                "back",
+            ),
+            _ => ("Field", "run", "back"),
+        };
+        let mut hints = vec![hint(moves, "move")];
+        if node.field_kind() == Some(FieldKind::Choice) {
+            hints.push(hint(pair(Verb::Left, Verb::Right), "change"));
         }
-        (
-            "Pointer".to_string(),
-            vec![
-                hint(keys.label(Verb::Next), "keyboard"),
-                hint(close, "menu"),
-                hint("F10".into(), "menu"),
-            ],
-        )
+        hints.push(hint(confirm, act));
+        hints.push(hint(close, back));
+        if has_pages {
+            hints.push(hint(pages, "page"));
+        }
+        (mode.to_string(), hints)
     }
 
     /// Slim bar under everything: the input mode plus keycap hints. Key
@@ -669,15 +717,14 @@ impl StudioApp {
                 });
                 ui.label(RichText::new("Config studio").size(10.5).color(TEXT_DIM));
                 ui.add_space(14.0);
-                self.focus
-                    .register(FocusRegion::NavRail, Section::ALL.len());
                 for (index, (section, label)) in Section::ALL.into_iter().enumerate() {
                     let response = nav_item(ui, self.section == section, label);
-                    if self.focus.focused(FocusRegion::NavRail, index) {
+                    self.focus.register_section(index, response.rect, label);
+                    if self.focus.focused(section_id(index)) {
                         paint_focus_ring(ui, response.rect);
                     }
                     if response.clicked() {
-                        self.focus.focus(FocusRegion::NavRail, index);
+                        self.focus.sync(section_id(index));
                         self.select_section(section);
                     }
                     ui.add_space(2.0);
@@ -707,15 +754,14 @@ impl StudioApp {
             )
             .show(ctx, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    self.focus
-                        .register(FocusRegion::NavRail, Section::ALL.len());
                     for (index, (section, label)) in Section::ALL.into_iter().enumerate() {
                         let response = ui.selectable_label(self.section == section, label);
-                        if self.focus.focused(FocusRegion::NavRail, index) {
+                        self.focus.register_section(index, response.rect, label);
+                        if self.focus.focused(section_id(index)) {
                             paint_focus_ring(ui, response.rect);
                         }
                         if response.clicked() {
-                            self.focus.focus(FocusRegion::NavRail, index);
+                            self.focus.sync(section_id(index));
                             self.select_section(section);
                         }
                     }
@@ -827,6 +873,7 @@ impl StudioApp {
                     .inner_margin(egui::Margin::same(14)),
             )
             .show(ctx, |ui| {
+                self.breadcrumb_line(ui);
                 self.error_banner(ui);
                 self.input_banner(ui);
                 // Page keys scroll the content: no text edit in the studio
@@ -866,48 +913,56 @@ impl StudioApp {
                             Section::Keyboard => self.keyboard_section(ui),
                         }
                         ui.add_space(24.0);
-                        // The engine's content stop scrolls into view and
-                        // rings, unless native focus owns the screen (editing
-                        // shows the widget's own focus instead). Chrome stops
-                        // are already collected (their panels build first) but
-                        // join `content_focus` after this panel; they ring
-                        // from `chrome_stops` and never scroll, living
-                        // outside the scroll area.
-                        if let Some(FocusPosition(FocusRegion::Content, index)) =
-                            self.focus.current()
-                        {
-                            // Chrome stops trail the page stops; they ring
-                            // from `chrome_stops` and never scroll, living
-                            // outside the scroll area.
-                            let page_len = self.content_focus.len();
-                            let stop = self
-                                .content_focus
-                                .get(index)
-                                .map(|(_, rect)| (true, *rect))
-                                .or_else(|| {
-                                    self.chrome_stops
-                                        .get(index.wrapping_sub(page_len))
-                                        .map(|(_, rect)| (false, *rect))
-                                });
-                            if let Some((in_page, rect)) = stop {
-                                if in_page {
-                                    ui.scroll_to_rect(rect, None);
-                                }
-                                if !self.native_focused {
-                                    paint_focus_ring(ui, rect);
-                                }
-                            }
-                        }
+                        // Page groups and fields ring here, clipped to the
+                        // page, and scroll into view when the ring moves.
+                        // Native focus shows the widget's own focus instead.
+                        // Rail, chrome and item rings paint where they draw.
+                        self.paint_page_ring(ui);
                     });
                 self.content_scroll_id = Some(output.id);
                 self.content_visible_height = output.inner_rect.height();
                 self.content_scroll_max =
                     (output.content_size.y - output.inner_rect.height()).max(0.0);
-                // Chrome stops join `content_focus` after this panel; the
-                // engine counts them now so Tab and arrows can reach them.
-                let content_total = self.content_focus.len() + self.chrome_stops.len();
-                self.focus.register(FocusRegion::Content, content_total);
             });
+    }
+
+    /// The breadcrumb over the page: where the verbs act. It stays above
+    /// the scroll area, so it never scrolls away.
+    fn breadcrumb_line(&self, ui: &mut Ui) {
+        let active = self.focus.is_active();
+        ui.label(
+            RichText::new(self.breadcrumb())
+                .size(11.0)
+                .color(if active { TEXT_MUTED } else { TEXT_DIM }),
+        );
+        ui.add_space(6.0);
+    }
+
+    /// Ring the focused page group or field and keep it in view.
+    fn paint_page_ring(&self, ui: &mut Ui) {
+        let Some(node) = self.focus.current() else {
+            return;
+        };
+        let page_node = match &node.kind {
+            NodeKind::Group { .. } => true,
+            NodeKind::Field(_) => node
+                .parent
+                .and_then(|parent| self.focus.node(parent))
+                .is_none_or(|parent| !matches!(parent.kind, NodeKind::Chrome(_))),
+            _ => false,
+        };
+        if !page_node || self.native_focused {
+            return;
+        }
+        if !self.focus.position_unchanged() {
+            // A tall card scrolls to its top, a field to itself.
+            let target = egui::Rect::from_min_size(
+                node.rect.min,
+                egui::vec2(node.rect.width(), node.rect.height().min(80.0)),
+            );
+            ui.scroll_to_rect(target, None);
+        }
+        paint_focus_ring(ui, node.rect);
     }
 
     pub(crate) fn section_header(&self, ui: &mut Ui) {

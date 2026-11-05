@@ -29,6 +29,7 @@ mod sections;
 mod single_instance;
 mod style;
 mod takeover;
+mod tree;
 mod ui;
 mod validation;
 mod verbs;
@@ -272,12 +273,13 @@ struct StudioApp {
     ui_epoch: u64,
     /// FlyDigi device page; talks to the controller over USB on a worker thread.
     flydigi: flydigi::Page,
-    /// D6 keyboard-mode engine: Tab cycles regions, arrows move within one.
+    /// Navigation tree and focus path, driven by the eight verbs.
     focus: focus::FocusEngine,
     /// Whether an egui-native widget held focus after the content build, so
     /// keyboard mode can tell a text edit that owns keys from pointer mode.
     native_focused: bool,
-    /// F10 main menu: Save & Restart, Undo, Redo, Restart daemon, Changes.
+    /// Main menu (close at the rail): Save & Restart, Undo, Redo, Restart
+    /// daemon, Changes.
     show_menu: bool,
     /// Selected menu row. Always an enabled one; arrows skip disabled rows.
     menu_index: usize,
@@ -318,6 +320,16 @@ struct StudioApp {
     /// Pad verbs that act as their default key on the focused native
     /// widget; queued into the next frame before the content builds.
     native_replay: Vec<egui::Event>,
+    /// Events replayed into this frame, so the nav pass never reads them
+    /// as keyboard verbs.
+    replayed: Vec<egui::Event>,
+    /// A field that confirm clicks through native focus this frame; the
+    /// nav pass releases the focus afterwards.
+    click_pending: Option<Id>,
+    /// The open step editor of a Number or Choice field.
+    field_edit: Option<verbs::FieldEdit>,
+    /// Where the last verb came from, for the hint bar glyphs.
+    last_source: verbs::VerbSource,
 }
 
 impl StudioApp {
@@ -405,6 +417,10 @@ impl StudioApp {
             verb_keys: verbs::VerbKeys::default(),
             nav_frame: verbs::NavFrame::default(),
             native_replay: Vec::new(),
+            replayed: Vec::new(),
+            click_pending: None,
+            field_edit: None,
+            last_source: verbs::VerbSource::Keyboard,
         };
         app.live_thread = Some(spawn_live(
             cc.egui_ctx.clone(),
@@ -1075,16 +1091,11 @@ fn model_theme(model: &Value) -> Option<String> {
 }
 
 impl StudioApp {
-    /// D6 keyboard mode, driven by the popup's eight verbs. Keyboard verbs
-    /// come from the keys the saved `[gamepad.popup]` table binds (defaults:
-    /// arrows, Enter, Tab, Shift+Tab, Esc); pad verbs come from the daemon's
-    /// `verb` frames and the D9 fallback. Next/previous cycle regions,
-    /// directions move within the region, confirm activates, close backs
-    /// out one level and opens the main menu from the void. Confirm from the
-    /// keyboard on a content stop hands native focus to that widget
-    /// (editing): the engine keeps its position but stops steering, and
-    /// keys stay native so typing never loses characters. F10 toggles the
-    /// modal main menu, which owns the verbs while open.
+    /// The nav pass, driven by the popup's eight verbs. Keyboard verbs come
+    /// from the saved `[gamepad.popup]` keys; pad verbs come from the
+    /// daemon's `verb` frames and the D9 fallback. While a native widget
+    /// edits text, keys stay native so typing never loses characters, and
+    /// only a close key that never types (Esc, a function key) acts.
     fn handle_nav_keys(
         &mut self,
         ctx: &egui::Context,
@@ -1092,29 +1103,39 @@ impl StudioApp {
         popup_before: bool,
         pad: Vec<verbs::PadInput>,
     ) {
+        crate::focus::clear_steps(ctx);
         // begin_pass already cleared native focus when this frame carries
         // Esc, so the close ladder reads last frame's state: that is the
         // one that knows editing was underway.
         let editing_last_frame = self.native_focused;
         self.native_focused = ctx.memory(|memory| memory.focused().is_some());
-        // Browse (engine steers) versus editing (native owns keys): the gate
-        // reads pre-build focus, because this frame's own Tab already moved
-        // native focus during the build. While editing the engine keeps its
-        // position but freezes, and keys stay unconsumed so Tab chains
-        // through fields, arrows move the cursor, Enter activates natively,
-        // and Esc leaves the field. F10 always toggles the menu.
-        let browse = !native_before;
+        // Browse (the tree steers) versus editing (native owns keys): the
+        // gate reads pre-build focus. A confirm click holds native focus for
+        // one frame only and stays in browse.
+        let clicking = self.click_pending.take();
+        let browse = !native_before || clicking.is_some();
         self.nav_frame = verbs::NavFrame {
             browse,
-            active: self.focus.is_active(),
-            editing: editing_last_frame,
+            editing: editing_last_frame && clicking.is_none(),
             popup_before,
             acted: false,
             requested: false,
         };
-        let acting = self.show_menu || self.osk.is_some() || self.colour_edit.is_some() || browse;
+        let acting = self.show_menu
+            || self.osk.is_some()
+            || self.colour_edit.is_some()
+            || self.field_edit.is_some()
+            || browse;
         let keys = &self.verb_keys;
-        let (pressed, f10, f9) = ctx.input_mut(|input| {
+        let replayed = std::mem::take(&mut self.replayed);
+        let pressed = ctx.input_mut(|input| {
+            // Replayed keys reach their widget during the build; they are
+            // not keyboard verbs.
+            for event in replayed.iter().rev() {
+                if let Some(position) = input.events.iter().rposition(|e| e == event) {
+                    input.events.remove(position);
+                }
+            }
             // Each event carries the modifiers held at press time, so a
             // Shift+Tab whose Shift was already released still reads as
             // previous. Acting frames consume the verb keys; while typing
@@ -1142,18 +1163,12 @@ impl StudioApp {
                 }
                 true
             });
-            let f10 = input.consume_key(Modifiers::NONE, Key::F10);
-            // F9 belongs to the keyboard only while the engine or the
-            // keyboard itself owns keys; a native text edit keeps its own.
-            let f9 = acting && input.consume_key(Modifiers::NONE, Key::F9);
-            (pressed, f10, f9)
+            pressed
         });
-        if f10 {
-            self.toggle_menu();
-        }
-        if f9 && !self.show_menu {
-            self.toggle_editor();
-            self.nav_frame.acted = true;
+        if let Some(id) = clicking
+            && ctx.memory(|memory| memory.has_focus(id))
+        {
+            ctx.memory_mut(|memory| memory.surrender_focus(id));
         }
         for verb in pressed {
             self.apply_verb(ctx, verb, verbs::VerbSource::Keyboard);
@@ -1167,63 +1182,23 @@ impl StudioApp {
             }
         }
         // Native focus moves during the build, before this pass runs, so a
-        // post-build consume cannot stop it. On frames where the engine
-        // acted, surrender whatever native focus the same key grabbed: the
-        // engine owns the screen. Editing, menu and click frames never act,
-        // so their native focus stands, and a frame that just requested
-        // focus keeps its handoff.
+        // post-build consume cannot stop it. On frames where the tree acted,
+        // surrender whatever native focus the same key grabbed: the ring
+        // owns the screen. A frame that just requested focus keeps it.
         if self.nav_frame.acted
             && !self.nav_frame.requested
             && let Some(id) = ctx.memory(|memory| memory.focused())
         {
             ctx.memory_mut(|memory| memory.surrender_focus(id));
         }
-        // A click that synced no registered item hands control to the pointer.
+        // A click that synced no registered node hands control to the pointer.
         if ctx.input(|input| input.pointer.any_click()) && self.focus.position_unchanged() {
             self.focus.clear();
+            self.field_edit = None;
         }
     }
 
-    /// Run the focused item. Content stops return their widget id so the
-    /// caller can hand native focus to it; every other region acts directly.
-    fn activate_focused(&mut self) -> Option<Id> {
-        match self.focus.current() {
-            Some(focus::FocusPosition(focus::FocusRegion::Situations, index)) => {
-                self.activate_situation_tab(index);
-                None
-            }
-            Some(focus::FocusPosition(focus::FocusRegion::NavRail, index)) => {
-                if let Some((section, _)) = Section::ALL.get(index) {
-                    self.select_section(*section);
-                }
-                None
-            }
-            Some(focus::FocusPosition(focus::FocusRegion::ControllerTabs, index)) => {
-                if let Some(tab) = ControllerTab::ALL.get(index) {
-                    self.select_controller_tab(*tab);
-                }
-                None
-            }
-            Some(focus::FocusPosition(focus::FocusRegion::Callouts, index)) => {
-                self.activate_callout(index);
-                None
-            }
-            Some(focus::FocusPosition(focus::FocusRegion::Dock, index)) => {
-                self.activate_dock_item(index);
-                None
-            }
-            Some(focus::FocusPosition(focus::FocusRegion::Grid, index)) => {
-                self.activate_grid_slot(index);
-                None
-            }
-            Some(focus::FocusPosition(focus::FocusRegion::Content, index)) => {
-                self.content_focus.get(index).map(|(id, _)| *id)
-            }
-            None => None,
-        }
-    }
-
-    /// Switch sidebar sections from a click or Enter, clearing transient UI.
+    /// Switch sidebar sections from a click or confirm, clearing transient UI.
     fn select_section(&mut self, section: Section) {
         if self.section != section {
             self.section = section;
@@ -1231,23 +1206,11 @@ impl StudioApp {
         }
     }
 
-    /// Record one native widget stop for the Content region, in build
-    /// order. Shared fields record themselves; page-inline widgets call
-    /// this with their response.
+    /// Record one native widget stop, in build order. Shared fields record
+    /// themselves; page-inline widgets call this with their response. The
+    /// tree adopts each stop into the card that holds it.
     fn note_content(&mut self, response: &egui::Response) {
         self.content_focus.push((response.id, response.rect));
-    }
-
-    /// Enter: run the focused item, or enter keyboard mode from the void.
-    /// Returns a native focus request for content stops; the caller applies
-    /// it so the pad path shares the handoff.
-    fn nav_confirm(&mut self) -> Option<Id> {
-        if self.focus.current().is_some() {
-            self.activate_focused()
-        } else {
-            self.focus.ensure();
-            None
-        }
     }
 
     /// Drive the D9 fallback pad once per frame. The daemon owns pads while
@@ -1300,9 +1263,12 @@ impl eframe::App for StudioApp {
         // Pad verbs replayed as keys reach the focused widget as it builds.
         if !self.native_replay.is_empty() {
             let replay = std::mem::take(&mut self.native_replay);
-            ctx.input_mut(|input| input.events.extend(replay));
+            ctx.input_mut(|input| input.events.extend(replay.iter().cloned()));
+            self.replayed = replay;
         }
         self.focus.begin();
+        focus::begin_marks(ctx);
+        self.focus.set_content_root(self.content_root_id());
         self.poll_save();
         self.poll_restart();
         // Capture command-handler and harness edits before derived state is read.
@@ -1342,11 +1308,14 @@ impl eframe::App for StudioApp {
             self.text_stops
                 .push((self.content_focus.len(), osk::OskTarget::ConfigPath));
         }
+        let page_len = self.content_focus.len();
         self.content_focus.extend(chrome);
         self.main_menu(ctx);
         self.osk_window(ctx);
         self.colour_window(ctx);
+        self.register_tree(ctx, page_len);
         self.focus.end();
+        self.paint_chrome_ring(ctx);
         let mut pad = self.take_pad_verbs(ctx);
         pad.extend(
             self.poll_takeover(ctx)

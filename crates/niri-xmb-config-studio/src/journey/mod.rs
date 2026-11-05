@@ -63,6 +63,120 @@ pub(crate) fn press_verb(harness: &mut Harness<StudioApp>, verb: crate::verbs::V
     harness.step();
 }
 
+/// The native stop the ring sits on, as an index into `content_focus`.
+pub(crate) fn focused_stop(harness: &Harness<StudioApp>) -> Option<usize> {
+    harness.state().focused_stop()
+}
+
+/// The id of native stop `stop` this frame.
+pub(crate) fn stop_id(harness: &Harness<StudioApp>, stop: usize) -> egui::Id {
+    harness
+        .state()
+        .content_focus
+        .get(stop)
+        .map(|(id, _)| *id)
+        .unwrap_or_else(|| panic!("content stop {stop} exists"))
+}
+
+/// The first registered node with this label, matching `pick`.
+pub(crate) fn node_labelled(
+    harness: &Harness<StudioApp>,
+    label: &str,
+    pick: impl Fn(&crate::focus::NavNode) -> bool,
+) -> egui::Id {
+    harness
+        .state()
+        .focus
+        .nodes()
+        .iter()
+        .find(|node| node.label == label && pick(node))
+        .map(|node| node.id)
+        .unwrap_or_else(|| panic!("a node labelled {label:?} is registered"))
+}
+
+/// Drive verbs, and only verbs, until the ring sits on `target`. The
+/// planner picks each verb from the tree: close while deeper than the
+/// target's branch, confirm to enter the target's ancestor, and the
+/// direction toward the target among siblings. It never steps a Choice
+/// field sideways. Every press goes through `press_verb`.
+pub(crate) fn goto(harness: &mut Harness<StudioApp>, target: egui::Id) {
+    use crate::focus::FieldKind;
+    use crate::verbs::Verb;
+    let mut blocked: Vec<(Vec<egui::Id>, Verb)> = Vec::new();
+    for _ in 0..240 {
+        let (path, chain, from, to, choice) = {
+            let focus = &harness.state().focus;
+            let path = focus.path().to_vec();
+            if path.last() == Some(&target) {
+                return;
+            }
+            let chain = focus.chain(target);
+            assert!(!chain.is_empty(), "goto target {target:?} is not in the tree");
+            let current = focus.current();
+            let choice = current.and_then(|node| node.field_kind()) == Some(FieldKind::Choice);
+            let k = path.iter().zip(&chain).take_while(|(a, b)| a == b).count();
+            let to = chain
+                .get(k)
+                .and_then(|id| focus.node(*id))
+                .map(|node| node.rect);
+            (path, chain, current.map(|node| node.rect), to, choice)
+        };
+        let k = path.iter().zip(&chain).take_while(|(a, b)| a == b).count();
+        let verb = if path.is_empty() {
+            Verb::Down
+        } else if path.len() > k + 1 || (path.len() == k + 1 && k + 1 > chain.len()) {
+            Verb::Close
+        } else if path.len() == k {
+            Verb::Confirm
+        } else {
+            let (from, to) = (from.expect("current"), to.expect("sibling"));
+            let vertical = if to.center().y > from.center().y {
+                Verb::Down
+            } else {
+                Verb::Up
+            };
+            let horizontal = if to.center().x > from.center().x {
+                Verb::Right
+            } else {
+                Verb::Left
+            };
+            let same_row = from.y_range().intersects(to.y_range());
+            let order = if same_row && !choice {
+                [horizontal, vertical, Verb::Down, Verb::Up]
+            } else if choice {
+                [vertical, Verb::Down, Verb::Up, vertical]
+            } else {
+                [vertical, horizontal, Verb::Down, Verb::Up]
+            };
+            *order
+                .iter()
+                .find(|verb| !blocked.contains(&(path.clone(), **verb)))
+                .unwrap_or(&order[0])
+        };
+        press_verb(harness, verb);
+        if harness.state().focus.path() == path.as_slice() {
+            blocked.push((path, verb));
+        }
+    }
+    panic!(
+        "verbs never reached {target:?}; path {:?}",
+        harness.state().focus.path()
+    );
+}
+
+/// `goto` the native stop `stop`.
+pub(crate) fn goto_stop(harness: &mut Harness<StudioApp>, stop: usize) {
+    let id = stop_id(harness, stop);
+    goto(harness, id);
+}
+
+/// Press one keyboard key and let the frame after it settle.
+pub(crate) fn key(harness: &mut Harness<StudioApp>, key: egui::Key) {
+    harness.key_press(key);
+    harness.step();
+    harness.step();
+}
+
 fn open_controller_tab(harness: &mut Harness<StudioApp>, tab: ControllerTab) {
     let app = harness.state_mut();
     app.section = Section::Controller;

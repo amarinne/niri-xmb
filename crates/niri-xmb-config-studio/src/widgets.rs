@@ -297,6 +297,8 @@ pub(super) fn collapsible_frame<R: Default>(
 ) -> R {
     let width = ui.available_width();
     let margin = frame.inner_margin.sum().x;
+    // The card is a navigation Group: fields drawn inside it belong to it.
+    let group = crate::focus::open_group(ui, id, title, is_collapsed(ui, id));
     let response = frame.show(ui, |ui| {
         ui.set_width((width - margin).max(0.0));
         if collapsible_header(ui, id, title) {
@@ -308,7 +310,16 @@ pub(super) fn collapsible_frame<R: Default>(
             R::default()
         }
     });
+    crate::focus::close_group(ui, group, response.response.rect);
     response.inner
+}
+
+/// Expand a collapsed card, for confirm on its Group.
+pub(crate) fn expand_section(ctx: &egui::Context, id: &str) {
+    ctx.data_mut(|data| {
+        data.get_temp_mut_or_default::<BTreeMap<String, bool>>(collapse_state_id())
+            .insert(id.to_string(), false);
+    });
 }
 
 /// A card in the shared [`card_frame`] with a stable collapsible section id.
@@ -454,7 +465,7 @@ pub(super) fn field_row_tracked<R>(
     let label_width = stable_label_width(ui);
     let spacing = ui.spacing().item_spacing.x;
     let remaining = (ui.available_width() - label_width - spacing).max(64.0);
-    ui.horizontal(|ui| {
+    let row = ui.horizontal(|ui| {
         let label_response = right_label(ui, label_width, label);
         if let Some(hover) = i18n::hover_for(path, label) {
             label_response.on_hover_text(hover);
@@ -467,8 +478,10 @@ pub(super) fn field_row_tracked<R>(
             add(ui)
         })
         .inner
-    })
-    .inner
+    });
+    // The row label names the fields in the breadcrumb.
+    crate::focus::mark_row(ui, row.response.rect, label);
+    row.inner
 }
 
 /// Numeric types the numeric editors drive. Each keeps the text the user
@@ -800,6 +813,16 @@ fn numeric_editor_with_suffix<T: NumericValue>(
             *text = snap_to_step(T::from_f64(slider_value), spec).editor_text();
         }
         let response = numeric_text_box(ui, text, value_width);
+        // The pad number editor steps the value; the box accepts the whole
+        // daemon range, so the step does too.
+        crate::focus::mark_kind(ui, response.id, crate::focus::FieldKind::Number);
+        let step = crate::focus::take_step(ui, response.id);
+        if step != 0 {
+            let current = T::parse(text).map_or(*daemon.start(), |value| value.to_f64());
+            let next = current + f64::from(step) * spec.step;
+            *text = snap_to_step(T::from_f64(next.clamp(*daemon.start(), *daemon.end())), spec)
+                .editor_text();
+        }
         paint_invalid_border(
             ui,
             response.rect,
@@ -861,9 +884,14 @@ pub(super) fn numeric_slider_tracked<T: NumericValue>(
                 .show_value(false),
         );
         let slider_changed = slider.changed();
+        crate::focus::mark_kind(ui, slider.id, crate::focus::FieldKind::Number);
+        let step = crate::focus::take_step(ui, slider.id);
         slider_response = Some(slider);
         if slider_changed {
             shown = slider_value;
+        }
+        if step != 0 {
+            shown = (shown + f64::from(step) * spec.step).clamp(*daemon.start(), *daemon.end());
         }
         // Right-to-left layout makes the drag value right-align its digits,
         // matching the text box in `numeric_editor`.
@@ -1138,6 +1166,7 @@ impl StudioApp {
             };
             if enabled {
                 slots.push((response.id, response.rect));
+                crate::focus::mark_kind(ui, response.id, crate::focus::FieldKind::Toggle);
             }
             response.changed()
         });
@@ -1187,8 +1216,12 @@ impl StudioApp {
 /// `ui.make_persistent_id`).
 pub(crate) fn combo_arrow_step(ui: &mut Ui, id_salt: impl std::hash::Hash) -> i32 {
     let button_id = ui.make_persistent_id(egui::Id::new(id_salt));
-    if !ui.memory(|memory| memory.has_focus(button_id)) {
-        return 0;
+    // Every combo is a Choice field: confirm opens its list popover and the
+    // nav pass steps it through the registry, with the popover kept open.
+    crate::focus::mark_kind(ui, button_id, crate::focus::FieldKind::Choice);
+    let nav = crate::focus::take_step(ui, button_id).signum();
+    if nav != 0 || !ui.memory(|memory| memory.has_focus(button_id)) {
+        return nav;
     }
     // begin_pass moves native focus from raw events before this build runs,
     // so only the focus filter (not a consume) keeps the arrows here. Tab

@@ -47,11 +47,7 @@ impl StudioApp {
     /// The colour path of the focused Content stop, when it is a colour box
     /// or its swatch button.
     pub(crate) fn colour_target_at_focus(&self) -> Option<String> {
-        let Some(crate::focus::FocusPosition(crate::focus::FocusRegion::Content, index)) =
-            self.focus.current()
-        else {
-            return None;
-        };
+        let index = self.focused_stop()?;
         self.colour_stops
             .iter()
             .find(|(stop, _)| *stop == index)

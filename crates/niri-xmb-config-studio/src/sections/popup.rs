@@ -169,11 +169,19 @@ impl StudioApp {
     fn popup_tabs_panel(&mut self, ui: &mut Ui) {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
-            for tab in PopupTab::ALL {
+            let section = self.section.index();
+            for (index, tab) in PopupTab::ALL.into_iter().enumerate() {
                 let selected = self.popup_tab == tab;
                 let response = ui.selectable_label(selected, tab.label());
-                self.content_focus.push((response.id, response.rect));
+                // The tabs are the Popup section's pages.
+                self.focus
+                    .register_page(section, index, response.rect, tab.label());
+                let page = crate::focus::page_id(section, index);
+                if self.focus.focused(page) {
+                    crate::focus::paint_focus_ring(ui, response.rect);
+                }
                 if response.clicked() {
+                    self.focus.sync(page);
                     self.popup_tab = tab;
                 }
             }
