@@ -754,10 +754,18 @@ mod tests {
         type_text(harness, text);
     }
 
-    /// Verbs to the numeric box at `stop`, then keyboard confirm to type.
+    /// Verbs to the box at `stop`, then keyboard confirm to type. A worker
+    /// event can relayout the page and drop the new focus, so confirm is
+    /// retried a few times before the assertion.
     fn edit_stop(harness: &mut Harness<StudioApp>, stop: usize) {
-        goto_stop(harness, stop);
-        key(harness, egui::Key::Enter);
+        for _ in 0..3 {
+            goto_stop(harness, stop);
+            key(harness, egui::Key::Enter);
+            let expected = harness.state().content_focus.get(stop).map(|(id, _)| *id);
+            if expected.is_some() && harness.ctx.memory(|memory| memory.focused()) == expected {
+                return;
+            }
+        }
         assert_native_stop(harness, stop);
     }
 
