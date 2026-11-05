@@ -1,6 +1,6 @@
 //! Pointer stability, verb reveal, and validation geometry regressions.
 use super::*;
-use crate::bindings::{Situation, page_rects};
+use crate::bindings::{ButtonsPanel, Situation, page_rects};
 use crate::focus::NodeKind;
 
 fn offset(harness: &Harness<StudioApp>) -> f32 {
@@ -47,6 +47,138 @@ fn place_in_view(harness: &mut Harness<StudioApp>, rect: egui::Rect) {
     state.store(&harness.ctx, id);
     harness.step();
     harness.step();
+}
+
+#[test]
+fn buttons_toolbar_toggles_are_exclusive_and_keep_toolbar_and_drawing_still() {
+    let mut harness = require_harness([1440.0, 1060.0], journey_config("layout_panels"));
+    open_controller_tab(&mut harness, ControllerTab::Bindings);
+    harness.state_mut().buttons.situation = Situation::Set(0);
+    harness.step();
+    harness.step();
+    let before = page_rects(&harness.ctx);
+    let toolbar = before.toolbar.expect("toolbar rect");
+    let drawing = before.drawing.expect("drawing rect");
+    for key in ["modset:settings", "modset:press-together", "display"] {
+        assert!(
+            before.picks.iter().any(|(name, _)| name == key),
+            "toolbar toggle {key} is drawn"
+        );
+    }
+    assert_eq!(harness.state().buttons.panel, None, "no panel by default");
+
+    let click = |harness: &mut Harness<StudioApp>, key: &str| {
+        let rect = page_rects(&harness.ctx)
+            .picks
+            .into_iter()
+            .find(|(name, _)| name == key)
+            .unwrap_or_else(|| panic!("{key} is drawn"))
+            .1;
+        pointer(harness, rect.center(), true);
+        let rects = page_rects(&harness.ctx);
+        assert_eq!(rects.toolbar, Some(toolbar), "{key}: toolbar stays put");
+        assert_eq!(rects.drawing, Some(drawing), "{key}: drawing stays put");
+    };
+
+    click(&mut harness, "modset:settings");
+    assert_eq!(
+        harness.state().buttons.panel,
+        Some(ButtonsPanel::LayerSettings)
+    );
+    assert!(
+        page_rects(&harness.ctx)
+            .picks
+            .iter()
+            .any(|(name, _)| name == "modset:delete"),
+        "Layer settings content is open"
+    );
+
+    click(&mut harness, "modset:press-together");
+    assert_eq!(
+        harness.state().buttons.panel,
+        Some(ButtonsPanel::PressTogether)
+    );
+    assert!(
+        !page_rects(&harness.ctx)
+            .picks
+            .iter()
+            .any(|(name, _)| name == "modset:delete"),
+        "opening one panel closes the other"
+    );
+    assert!(
+        page_rects(&harness.ctx)
+            .picks
+            .iter()
+            .any(|(name, _)| name == "combo:threshold"),
+        "Press together content is open"
+    );
+
+    click(&mut harness, "display");
+    assert_eq!(harness.state().buttons.panel, Some(ButtonsPanel::Display));
+    assert!(
+        !page_rects(&harness.ctx)
+            .picks
+            .iter()
+            .any(|(name, _)| name == "combo:threshold"),
+        "Display replaces Press together"
+    );
+    assert!(
+        page_rects(&harness.ctx)
+            .picks
+            .iter()
+            .any(|(name, _)| name == "display:layout"),
+        "Display content is open"
+    );
+
+    click(&mut harness, "display");
+    assert_eq!(harness.state().buttons.panel, None, "toggle closes it");
+}
+
+#[test]
+fn verbs_reach_each_toolbar_toggle_and_the_open_panel() {
+    let mut harness = require_harness([1440.0, 1060.0], journey_config("layout_panel_verbs"));
+    open_controller_tab(&mut harness, ControllerTab::Bindings);
+    harness.state_mut().buttons.situation = Situation::Set(0);
+    harness.step();
+
+    buttons_activate(&mut harness, "modset:settings");
+    assert_eq!(
+        harness.state().buttons.panel,
+        Some(ButtonsPanel::LayerSettings)
+    );
+    let enable = node_labelled(&harness, "Enable modsets", |node| {
+        matches!(node.kind, NodeKind::Field(_))
+    });
+    goto(&mut harness, enable);
+    assert_eq!(
+        harness.state().focus.current().map(|node| node.id),
+        Some(enable)
+    );
+
+    buttons_activate(&mut harness, "modset:press-together");
+    assert_eq!(
+        harness.state().buttons.panel,
+        Some(ButtonsPanel::PressTogether)
+    );
+    let threshold = node_labelled(&harness, "Trigger counts as held at", |node| {
+        matches!(node.kind, NodeKind::Field(_))
+    });
+    goto(&mut harness, threshold);
+    assert_eq!(
+        harness.state().focus.current().map(|node| node.id),
+        Some(threshold)
+    );
+
+    buttons_activate(&mut harness, "display");
+    assert_eq!(harness.state().buttons.panel, Some(ButtonsPanel::Display));
+    let layout = node_labelled(&harness, "Layout", |node| {
+        matches!(node.kind, NodeKind::Field(_))
+    });
+    goto(&mut harness, layout);
+    assert_eq!(
+        harness.state().focus.current().map(|node| node.id),
+        Some(layout)
+    );
 }
 
 #[test]
@@ -161,9 +293,8 @@ fn modset_daemon_warning_and_page_banners_preserve_every_control_rect() {
     let mut harness = require_harness([1440.0, 1200.0], journey_config("layout_warning"));
     open_controller_tab(&mut harness, ControllerTab::Bindings);
     harness.state_mut().buttons.situation = Situation::Set(0);
-    crate::widgets::expand_section(&harness.ctx, "buttons-layer-settings");
     harness.step();
-    // Use the real disclosure so the test follows its current persistent key.
+    // The toolbar toggle opens the Layer settings panel.
     if let Some((_, rect)) = page_rects(&harness.ctx)
         .picks
         .iter()

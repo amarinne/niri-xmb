@@ -96,7 +96,11 @@ pub(crate) fn node_labelled(
 /// The shortest verb sequence from the current path to `target` in this
 /// frame's tree, found by running the real engine on copies. Confirm only
 /// enters containers, so the plan changes no value.
-fn plan(focus: &crate::focus::FocusEngine, target: egui::Id) -> Option<Vec<crate::verbs::Verb>> {
+fn plan(
+    focus: &crate::focus::FocusEngine,
+    target: egui::Id,
+    allow_close: bool,
+) -> Option<Vec<crate::verbs::Verb>> {
     use crate::focus::{Dir, NodeKind};
     use crate::verbs::Verb;
     use std::collections::{HashSet, VecDeque};
@@ -121,14 +125,10 @@ fn plan(focus: &crate::focus::FocusEngine, target: egui::Id) -> Option<Vec<crate
             matches!(node.kind, NodeKind::Section(_) | NodeKind::Page(_))
                 && chain.contains(&node.id)
         });
-        for verb in [
-            Verb::Up,
-            Verb::Down,
-            Verb::Left,
-            Verb::Right,
-            Verb::Confirm,
-            Verb::Close,
-        ] {
+        for verb in [Verb::Up, Verb::Down, Verb::Left, Verb::Right, Verb::Confirm]
+            .into_iter()
+            .chain(allow_close.then_some(Verb::Close))
+        {
             let mut next = state.clone();
             let moved = match verb {
                 Verb::Up | Verb::Down | Verb::Left | Verb::Right if on_branch => false,
@@ -191,7 +191,7 @@ pub(crate) fn goto_with(
         let verb = if focus.path().is_empty() {
             Verb::Down
         } else {
-            match plan(focus, target) {
+            match plan(focus, target, harness.state().buttons.dock.is_none()) {
                 Some(verbs) => verbs[0],
                 None => break,
             }
@@ -242,7 +242,12 @@ pub(crate) fn step(harness: &mut Harness<StudioApp>, delta: i32) {
     key(harness, egui::Key::Enter);
     assert!(
         harness.state().field_edit.is_some(),
-        "confirm opens the list"
+        "confirm opens the list; ring on {:?}",
+        harness.state().focus.current().map(|node| (
+            node.label.clone(),
+            node.kind.clone(),
+            node.rect
+        ))
     );
     let arrow = if delta > 0 {
         egui::Key::ArrowDown
@@ -452,9 +457,24 @@ mod tests {
 
     /// Verbs to the Buttons control `key`; returns its stop.
     fn buttons_goto(harness: &mut Harness<StudioApp>, key: &str) -> usize {
-        let stop = buttons_stop(harness, key);
-        goto_stop(harness, stop);
-        stop
+        // Re-resolve the drawn rect every frame: opening a panel or the dock
+        // can shift the Content order between verbs.
+        goto_with(harness, |harness| {
+            let rect = crate::bindings::page_rects(&harness.ctx)
+                .picks
+                .into_iter()
+                .find(|(name, _)| name == key)
+                .unwrap_or_else(|| panic!("{key} is drawn"))
+                .1;
+            harness
+                .state()
+                .content_focus
+                .iter()
+                .find(|(_, drawn)| *drawn == rect)
+                .map(|(id, _)| *id)
+                .unwrap_or_else(|| panic!("{key} is a Content stop"))
+        });
+        buttons_stop(harness, key)
     }
 
     /// Verbs to the Buttons control `key`, then confirm.
@@ -524,6 +544,7 @@ mod tests {
     #[test]
     fn buttons_combo_edit_clear_keys_only() {
         let mut harness = open_bindings();
+        buttons_activate(&mut harness, "modset:press-together");
         buttons_activate(&mut harness, "combo:open");
         assert!(matches!(
             &harness.state().buttons.dock,
@@ -610,6 +631,7 @@ mod tests {
             journey_value(&harness, "gamepad.hints"),
             serde_json::json!("auto")
         );
+        buttons_activate(&mut harness, "modset:press-together");
         buttons_goto(&mut harness, "combo:threshold");
         let before = journey_value(&harness, "gamepad.navi.pointer.trigger_threshold");
         press_verb(&mut harness, Verb::Confirm);
@@ -642,7 +664,10 @@ mod tests {
             key(&mut harness, egui::Key::Escape);
         }
         buttons_activate(&mut harness, "display");
-        assert!(harness.state().buttons.show_defaults);
+        assert_eq!(
+            harness.state().buttons.panel,
+            Some(crate::bindings::ButtonsPanel::Display)
+        );
         let bound = harness.state().content_focus.len();
         for _ in 0..bound {
             if journey_value(&harness, "gamepad.navi.bindings.BTN_SOUTH")

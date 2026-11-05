@@ -172,9 +172,18 @@ and combo members defer their unused Base action until release and emit a tap.
 Keys, pointer buttons, and digital motion keep their press-time action across
 modset changes. Deferred combo members can use a modset action on unused release.
 
-The Buttons page has a Layers row with Base, each modset in config order,
-and + Modset. Each chip shows activator inputs and the daemon's modset label.
-Selecting the active modset chip returns to Base. New entries start valid.
+The Buttons page has one fixed-height toolbar directly above the drawing.
+On its left are Layers, Base and each modset in config order, and + Modset.
+Each chip shows activator inputs and the daemon's modset label. Selecting the
+active modset chip returns to Base. New entries start valid. The chip's hover
+text names its layer and activation, so no separate status line sits below
+the row.
+
+The toolbar's right side holds three panel toggles: Layer settings, Press
+together, and Display · N changes. At most one panel is open, none opens by
+default, and opening one closes another. The open panel fills the page width
+directly below the drawing, with the same left edge and label column. The
+toolbar and drawing keep their rects when a panel opens.
 
 Every layer uses the same controller drawing. Overrides use the accent colour.
 Unbound inputs show their Base actions dimmed with “(Base)”. Activator buttons
@@ -184,12 +193,14 @@ directly, without inheriting their component layers. Selecting a callout opens
 the binding dock for the selected layer.
 
 The selected layer shows hold, toggle, or mixed activation. Composed and
-trigger-axis activators show hold only. The collapsed Layer settings group
-contains enable, activation, tap window, clear latch, name, activator chips,
-and Delete. Delete requires confirmation. Activator chips select one to four
-valid inputs. The daemon validator prevents invalid changes and supplies
-messages on the field through hover cards. Field errors block Save. The Display chip opens
-Layout, Lines, defaults, and reset controls.
+trigger-axis activators show hold only. Layer settings contains enable,
+activation, tap window, clear latch, name, activator chips, and Delete for
+the selected modset. Delete requires confirmation. Activator chips select one
+to four valid inputs. Press together edits the Open popup and Game / Desktop
+combos and the shared Trigger counts as held at slider. Display holds Layout,
+Lines, Reset all, and the default diff with Revert. The daemon validator
+prevents invalid changes and supplies messages on the field through hover
+cards. Field errors block Save.
 
 Popup → Inputs edits the verbs used by the popup and the focused studio in
 game mode. The studio has no separate binding table, card, or situation tab.
