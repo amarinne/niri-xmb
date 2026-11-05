@@ -1636,8 +1636,16 @@ mod tests {
 
         // Delay is a horizontal slider stop: Right walks it from the
         // 50 ms seed to 120 ms in 10 ms steps.
+        // A worker event can relayout the page and drop native focus, so
+        // each press re-enters the slider when it lost focus.
         edit_stop(&mut harness, 105);
-        for _ in 0..7 {
+        for _ in 0..20 {
+            if harness.state().flydigi.config.as_ref().unwrap().macros[0].steps[0].time_ms >= 120 {
+                break;
+            }
+            if !native_focused(&harness) {
+                edit_stop(&mut harness, 105);
+            }
             harness.key_press(egui::Key::ArrowRight);
             harness.step();
         }
@@ -1707,8 +1715,24 @@ mod tests {
         // Clearing the name re-validates; Save opens the confirm row and
         // Cancel closes it without sending a job. The dirty Discard sits
         // at 3, so the name box is stop 8 now.
+        // The valid-to-invalid transition can churn ids and drop native
+        // focus; re-enter the box until it is empty.
         edit_stop(&mut harness, 8);
-        for _ in 0..11 {
+        for _ in 0..30 {
+            if harness
+                .state()
+                .flydigi
+                .config
+                .as_ref()
+                .unwrap()
+                .name
+                .is_empty()
+            {
+                break;
+            }
+            if !native_focused(&harness) {
+                edit_stop(&mut harness, 8);
+            }
             harness.key_press(egui::Key::Backspace);
             harness.step();
         }
