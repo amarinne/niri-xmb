@@ -8,6 +8,7 @@ pub mod studio_field_activation;
 pub mod studio_glyph;
 pub mod studio_numeric_widget;
 pub mod studio_pointer_only;
+pub mod ux_copy;
 pub mod ux_inline_warning;
 pub mod ux_label_rationale;
 pub mod ux_palette_literal;

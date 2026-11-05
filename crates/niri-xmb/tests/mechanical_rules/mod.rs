@@ -39,6 +39,7 @@ fn all() -> &'static [Rule] {
         rules::ux_scroll_write::RULE,
         rules::ux_palette_literal::RULE,
         rules::ux_label_rationale::RULE,
+        rules::ux_copy::RULE,
     ]
 }
 
