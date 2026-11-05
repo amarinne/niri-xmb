@@ -13,6 +13,8 @@ mod bindings;
 mod changes;
 mod colour_editor;
 mod controller;
+#[cfg(test)]
+mod copy_lint;
 mod curves;
 mod flydigi;
 mod focus;

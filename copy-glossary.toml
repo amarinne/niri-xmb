@@ -1,0 +1,44 @@
+# One term per concept (`UX_RULES.md` UX-R-042, UX-R-053).
+#
+# The copy lints reject a listed term as written (case-sensitive), so a
+# lowercase grammar use ("a button", "is set") is not a term. A page that
+# needs a new concept adds a `[[concept]]` table here first; `allowed` is
+# documentation for the page worker, `rejected` is what the lint fails on.
+schema = 1
+
+[case]
+# Words that stay lowercase inside a Title Case label, except at the edges.
+small_words = [
+    "a", "an", "and", "at", "by", "for", "in", "of", "on", "or", "the", "to", "vs",
+]
+# Acronyms and brands written with their own capitalisation.
+brands = [
+    "D-pad", "LT", "RT", "RGB", "LED", "FlyDigi", "PlayStation", "Mod", "X", "Y", "A",
+    "B", "L1", "R1", "L2", "R2", "L3", "R3", "ISO", "XKB", "USB", "SOCD", "HDR", "DPI",
+]
+# Rejected terms that also collide with ordinary grammar. These match only
+# as written; every other rejected term matches case-insensitively.
+case_sensitive = ["Set", "A button"]
+
+[[concept]]
+id = "modset"
+# A modset is the shoulder-set concept (`UX-R-031`).
+allowed = ["Modset", "Modsets"]
+rejected = ["Layer", "Layers", "Set", "Mod set", "Shoulder set", "Bank"]
+
+[[concept]]
+id = "activator"
+allowed = ["Activator", "Activators"]
+rejected = ["Modset input", "Modifier"]
+
+[[concept]]
+id = "accel-decel"
+# The config keys are the owner's words: `prio_accel`, `decel_floor`.
+allowed = ["Accel", "Decel"]
+rejected = ["Boost", "Brake"]
+
+[[concept]]
+id = "pad-buttons"
+# PlayStation names (`UX-R-014`, `UX-R-053`).
+allowed = ["Cross", "Circle", "Square", "Triangle", "L1", "R1", "L2", "R2", "L3", "R3", "D-pad"]
+rejected = ["X button", "A button", "B button", "Y button"]

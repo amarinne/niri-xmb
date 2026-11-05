@@ -1,0 +1,157 @@
+# UX-R-051 label-length exceptions.
+#
+# The copy lint caps a catalog label at 24 characters. Each entry needs the
+# key and a reason; a listed key whose label is 24 characters or shorter
+# fails the lint, so the list only shrinks. Prefer dropping the entry and
+# shortening the label; add one only when the longer text is the whole note.
+
+schema = 1
+
+[[allow]]
+key = "gamepad.navi.pointer.trigger_threshold"
+reason = "One character over; names the threshold setting exactly. Rewrite decides (COPY-2b)."
+
+[[allow]]
+key = "ui.modset.delete_confirm"
+reason = "Dialog question; dialog copy is review-owned by UX-R-049."
+
+[[allow]]
+key = "ui.buttons.game_mode_off"
+reason = "Existing banner sentence; the UX-R-047 rewrite splits it."
+
+[[allow]]
+key = "ui.buttons.game_mode_only"
+reason = "Existing banner sentence; the UX-R-047 rewrite splits it."
+
+[[allow]]
+key = "ui.buttons.select_control"
+reason = "Existing empty-state sentence; the UX-R-047 rewrite shortens it."
+
+[[allow]]
+key = "ui.buttons.falls_back_to"
+reason = "Status line with two placeholders, not a control label."
+
+[[allow]]
+key = "ui.flydigi.hint"
+reason = "Existing FlyDigi note used as a label; the FlyDigi rewrite (COPY-2b) moves or shortens it."
+
+[[allow]]
+key = "ui.flydigi.no_controller"
+reason = "Existing FlyDigi note used as a label; the FlyDigi rewrite (COPY-2b) moves or shortens it."
+
+[[allow]]
+key = "ui.flydigi.refresh_hover"
+reason = "Existing FlyDigi note used as a label; the FlyDigi rewrite (COPY-2b) moves or shortens it."
+
+[[allow]]
+key = "ui.flydigi.read_slot_hover"
+reason = "Existing FlyDigi note used as a label; the FlyDigi rewrite (COPY-2b) moves or shortens it."
+
+[[allow]]
+key = "ui.flydigi.save_hover"
+reason = "Existing FlyDigi note used as a label; the FlyDigi rewrite (COPY-2b) moves or shortens it."
+
+[[allow]]
+key = "ui.flydigi.save_disabled"
+reason = "Existing FlyDigi note used as a label; the FlyDigi rewrite (COPY-2b) moves or shortens it."
+
+[[allow]]
+key = "ui.flydigi.discard_hover"
+reason = "Existing FlyDigi note used as a label; the FlyDigi rewrite (COPY-2b) moves or shortens it."
+
+[[allow]]
+key = "ui.flydigi.hot_save_hover"
+reason = "Existing FlyDigi note used as a label; the FlyDigi rewrite (COPY-2b) moves or shortens it."
+
+[[allow]]
+key = "ui.flydigi.active_slot_hover"
+reason = "Existing FlyDigi note used as a label; the FlyDigi rewrite (COPY-2b) moves or shortens it."
+
+[[allow]]
+key = "ui.flydigi.connect_hover"
+reason = "Existing FlyDigi note used as a label; the FlyDigi rewrite (COPY-2b) moves or shortens it."
+
+[[allow]]
+key = "ui.flydigi.read_to_load"
+reason = "Existing FlyDigi note used as a label; the FlyDigi rewrite (COPY-2b) moves or shortens it."
+
+[[allow]]
+key = "ui.flydigi.stored"
+reason = "Existing FlyDigi note used as a label; the FlyDigi rewrite (COPY-2b) moves or shortens it."
+
+[[allow]]
+key = "ui.flydigi.slot_switch_blocked"
+reason = "Existing FlyDigi note used as a label; the FlyDigi rewrite (COPY-2b) moves or shortens it."
+
+[[allow]]
+key = "ui.flydigi.write_backup"
+reason = "Existing FlyDigi note used as a label; the FlyDigi rewrite (COPY-2b) moves or shortens it."
+
+[[allow]]
+key = "ui.flydigi.changes_from_stored"
+reason = "Existing FlyDigi note used as a label; the FlyDigi rewrite (COPY-2b) moves or shortens it."
+
+[[allow]]
+key = "ui.flydigi.change_from_stored"
+reason = "Existing FlyDigi note used as a label; the FlyDigi rewrite (COPY-2b) moves or shortens it."
+
+[[allow]]
+key = "ui.flydigi.matches"
+reason = "Existing FlyDigi note used as a label; the FlyDigi rewrite (COPY-2b) moves or shortens it."
+
+[[allow]]
+key = "ui.flydigi.chip_hover"
+reason = "Existing FlyDigi note used as a label; the FlyDigi rewrite (COPY-2b) moves or shortens it."
+
+[[allow]]
+key = "ui.flydigi.turbo_rate_hover"
+reason = "Existing FlyDigi note used as a label; the FlyDigi rewrite (COPY-2b) moves or shortens it."
+
+[[allow]]
+key = "ui.flydigi.raw_note"
+reason = "Existing FlyDigi note used as a label; the FlyDigi rewrite (COPY-2b) moves or shortens it."
+
+[[allow]]
+key = "ui.flydigi.response_hover"
+reason = "Existing FlyDigi note used as a label; the FlyDigi rewrite (COPY-2b) moves or shortens it."
+
+[[allow]]
+key = "ui.flydigi.name_hover"
+reason = "Existing FlyDigi note used as a label; the FlyDigi rewrite (COPY-2b) moves or shortens it."
+
+[[allow]]
+key = "ui.flydigi.name_warning"
+reason = "Existing FlyDigi note used as a label; the FlyDigi rewrite (COPY-2b) moves or shortens it."
+
+[[allow]]
+key = "ui.flydigi.delete_macro"
+reason = "Existing FlyDigi note used as a label; the FlyDigi rewrite (COPY-2b) moves or shortens it."
+
+[[allow]]
+key = "ui.flydigi.no_macros"
+reason = "Existing FlyDigi note used as a label; the FlyDigi rewrite (COPY-2b) moves or shortens it."
+
+[[allow]]
+key = "ui.flydigi.macro_limit"
+reason = "Existing FlyDigi note used as a label; the FlyDigi rewrite (COPY-2b) moves or shortens it."
+
+[[allow]]
+key = "ui.flydigi.lighting_separate"
+reason = "Existing FlyDigi note used as a label; the FlyDigi rewrite (COPY-2b) moves or shortens it."
+
+[[allow]]
+key = "ui.flydigi.lighting_missing"
+reason = "Existing FlyDigi note used as a label; the FlyDigi rewrite (COPY-2b) moves or shortens it."
+
+[[allow]]
+key = "ui.flydigi.all_units_hover"
+reason = "Existing FlyDigi note used as a label; the FlyDigi rewrite (COPY-2b) moves or shortens it."
+
+[[allow]]
+key = "ui.flydigi.backup_note"
+reason = "Existing FlyDigi note used as a label; the FlyDigi rewrite (COPY-2b) moves or shortens it."
+
+[[allow]]
+key = "ui.flydigi.no_backup"
+reason = "Existing FlyDigi note used as a label; the FlyDigi rewrite (COPY-2b) moves or shortens it."
+
