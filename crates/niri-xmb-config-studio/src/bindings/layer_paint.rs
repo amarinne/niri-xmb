@@ -51,7 +51,13 @@ impl StudioApp {
                 Rect::from_min_max(rect.min, rect.max - Vec2::new(28., 0.))
             };
             let label = if xhb::selected_activator(&self.model, index, code) {
-                i18n::label_for_key("ui.modset.activator", "Activator").to_string()
+                format!(
+                    "{}\n{}",
+                    i18n::label_for_key("ui.modset.activator", "Activator"),
+                    view.raw
+                        .as_deref()
+                        .map_or_else(|| view.main.clone(), action_cell_label)
+                )
             } else if view.dimmed {
                 format!(
                     "{} (Base)",

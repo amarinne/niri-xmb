@@ -45,7 +45,12 @@ impl StudioApp {
             .collect::<Vec<_>>();
         // Keep hand-written evdev inputs visible and removable too.
         for input in &set.activator {
-            if !inputs.contains(input) {
+            if !inputs.iter().any(|option| {
+                option == input
+                    || niri_xmb::config::gamepad_modset_input(input).is_ok_and(|parsed| {
+                        niri_xmb::config::gamepad_modset_input(option).ok() == Some(parsed)
+                    })
+            }) {
                 inputs.push(input.clone());
             }
         }
