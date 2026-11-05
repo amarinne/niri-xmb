@@ -1582,6 +1582,10 @@
       "description": "Base and modsets in config order.",
       "label": "Layers"
     },
+    "ui.modset.press_together": {
+      "description": "Edit the Open popup and Game / Desktop combos and the trigger threshold.",
+      "label": "Press together"
+    },
     "ui.modset.settings": {
       "description": "Edit activation, name, and activator inputs.",
       "label": "Layer settings"

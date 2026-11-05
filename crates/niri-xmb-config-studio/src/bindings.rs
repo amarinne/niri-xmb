@@ -3,7 +3,7 @@
 //! opens the dock, where the valid actions for that situation are listed.
 
 use crate::controller::{HINT_OPTIONS, Template, requested_hints};
-use crate::focus::{ItemGroup, paint_focus_ring};
+use crate::focus::{ItemGroup, close_group, open_group, paint_focus_ring};
 use crate::live::GamepadLiveView;
 use crate::model::{
     defaults, get_path, remove_map_key, set_json_path, set_map_value, template_model,
@@ -211,6 +211,40 @@ const DOCK_MAX_WIDTH: f32 = 1360.0;
 /// never needs to grow.
 const DOCK_VISUAL_HEIGHT: f32 = 128.0;
 
+/// The one optional panel under the drawing. At most one is open, and the
+/// toolbar remembers the choice for the session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ButtonsPanel {
+    LayerSettings,
+    PressTogether,
+    Display,
+}
+
+impl ButtonsPanel {
+    pub(super) const fn title(self) -> &'static str {
+        match self {
+            Self::LayerSettings => "Layer settings",
+            Self::PressTogether => "Press together",
+            Self::Display => "Display",
+        }
+    }
+
+    /// Page-rect key of the toolbar toggle, so headless probes can find it.
+    pub(super) const fn pick_key(self) -> &'static str {
+        match self {
+            Self::LayerSettings => "modset:settings",
+            Self::PressTogether => "modset:press-together",
+            Self::Display => "display",
+        }
+    }
+}
+
+/// The toolbar keeps one height whatever panel is open.
+const TOOLBAR_HEIGHT: f32 = 30.0;
+/// Below this page width the toolbar wraps into two rows instead of widening
+/// the page past the dock's compact layout.
+const TOOLBAR_WIDE_MIN: f32 = 820.0;
+
 /// The situation the callouts and picker show.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Situation {
@@ -286,7 +320,8 @@ pub(crate) struct PageState {
     pub(crate) situation: Situation,
     pub(crate) dock: Option<DockTarget>,
     pub(crate) search: String,
-    pub(crate) show_defaults: bool,
+    /// The open settings panel, remembered for this session.
+    pub(crate) panel: Option<ButtonsPanel>,
     /// Draw the link lines. Loaded from the studio preferences on the first
     /// frame; `lines_loaded` keeps a headless render from being overwritten.
     pub(crate) show_lines: bool,
@@ -317,7 +352,6 @@ pub(crate) struct PageState {
     /// Explored action already synced to the engine, so arrows never fight a
     /// click that happened frames ago.
     explored_synced: Option<String>,
-    layer_settings_open: bool,
     delete_layer: Option<usize>,
     /// The combo dock's First/Second draft. Frame-locals would rebuild it
     /// from the model every frame and eat picks before Apply runs.
@@ -364,8 +398,13 @@ impl PageState {
     }
 
     #[cfg(test)]
-    pub(crate) fn open_layer_settings(&mut self) {
-        self.layer_settings_open = true;
+    pub(crate) fn open_panel(&mut self, panel: ButtonsPanel) {
+        self.panel = Some(panel);
+    }
+
+    /// Click a toolbar toggle: opening a panel closes the other one.
+    fn toggle_panel(&mut self, panel: ButtonsPanel) {
+        self.panel = (self.panel != Some(panel)).then_some(panel);
     }
 
     pub(crate) fn close_dock(&mut self) {
@@ -394,6 +433,12 @@ impl PageState {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct PageRects {
     pub dock: Option<Rect>,
+    /// The Layers/toggle row above the drawing.
+    pub toolbar: Option<Rect>,
+    /// The controller drawing block.
+    pub drawing: Option<Rect>,
+    /// The open settings panel below the drawing.
+    pub panel: Option<Rect>,
     /// Page height above the dock and the viewport height, as last measured.
     pub fit: Option<(f32, f32)>,
     /// Content height and visible height of the dock's own scroll area.
@@ -451,6 +496,36 @@ fn record_pick_rect(ctx: &egui::Context, name: &str, rect: Rect) {
             .get_temp::<PageRects>(egui::Id::new(PAGE_RECTS_KEY))
             .unwrap_or_default();
         rects.picks.push((name.to_string(), rect));
+        data.insert_temp(egui::Id::new(PAGE_RECTS_KEY), rects);
+    });
+}
+
+fn record_toolbar_rect(ctx: &egui::Context, rect: Rect) {
+    ctx.data_mut(|data| {
+        let mut rects = data
+            .get_temp::<PageRects>(egui::Id::new(PAGE_RECTS_KEY))
+            .unwrap_or_default();
+        rects.toolbar = Some(rect);
+        data.insert_temp(egui::Id::new(PAGE_RECTS_KEY), rects);
+    });
+}
+
+fn record_drawing_rect(ctx: &egui::Context, rect: Rect) {
+    ctx.data_mut(|data| {
+        let mut rects = data
+            .get_temp::<PageRects>(egui::Id::new(PAGE_RECTS_KEY))
+            .unwrap_or_default();
+        rects.drawing = Some(rect);
+        data.insert_temp(egui::Id::new(PAGE_RECTS_KEY), rects);
+    });
+}
+
+fn record_panel_rect(ctx: &egui::Context, rect: Rect) {
+    ctx.data_mut(|data| {
+        let mut rects = data
+            .get_temp::<PageRects>(egui::Id::new(PAGE_RECTS_KEY))
+            .unwrap_or_default();
+        rects.panel = Some(rect);
         data.insert_temp(egui::Id::new(PAGE_RECTS_KEY), rects);
     });
 }
@@ -1039,12 +1114,10 @@ impl StudioApp {
         }
         self.buttons
             .refresh_changes(self.template, self.model_revision, &self.model);
-        self.situation_switch(ui);
+        self.buttons_toolbar(ui);
         self.buttons_stage(ui, live);
         self.callouts_focus_pass(ui);
-        self.layer_settings(ui);
-        self.press_together_row(ui);
-        self.buttons_header(ui);
+        self.buttons_panel(ui);
         if let Some(code) = crate::widgets::take_tag_click(ui.ctx()) {
             self.open_modifier_page(&code);
         }
@@ -1073,22 +1146,31 @@ impl StudioApp {
         }
     }
 
-    fn buttons_header(&mut self, ui: &mut Ui) {
-        let count = self.buttons.changes.len();
-        let noun = if count == 1 { "change" } else { "changes" };
-        let display_label = i18n::label_for_key("ui.buttons.show_defaults", "Display");
-        let title = format!("{display_label} · {count} {noun}");
-        let display =
-            crate::widgets::chip_button_sized(ui, &title, self.buttons.show_defaults, 132.0);
-        self.note_content(&display);
-        record_pick_rect(ui.ctx(), "display", display.rect);
-        if display.clicked() {
-            self.buttons.show_defaults = !self.buttons.show_defaults;
-        }
-        if !self.buttons.show_defaults {
+    /// The one panel under the drawing. The toolbar owns the choice, so this
+    /// body only draws the open panel: same left edge, same label column.
+    fn buttons_panel(&mut self, ui: &mut Ui) {
+        let Some(panel) = self.buttons.panel else {
             return;
-        }
-        ui.horizontal(|ui| {
+        };
+        let group = open_group(ui, "buttons-panel", panel.title(), false);
+        let width = ui.available_width();
+        let frame = card_frame().inner_margin(egui::Margin::symmetric(12, 9));
+        let margin = frame.inner_margin.sum().x;
+        let response = frame.show(ui, |ui| {
+            ui.set_width((width - margin).max(0.0));
+            match panel {
+                ButtonsPanel::LayerSettings => self.layer_settings_body(ui),
+                ButtonsPanel::PressTogether => self.press_together_body(ui),
+                ButtonsPanel::Display => self.display_panel(ui),
+            }
+        });
+        close_group(ui, group, response.response.rect);
+        record_panel_rect(ui.ctx(), response.response.rect);
+        ui.add_space(8.0);
+    }
+
+    fn display_panel(&mut self, ui: &mut Ui) {
+        ui.horizontal_wrapped(|ui| {
             let reset_all = tt(ui.button("Reset all"), "ui.buttons.reset_all");
             self.note_content(&reset_all);
             if reset_all.clicked() {
@@ -1109,47 +1191,39 @@ impl StudioApp {
                 self.buttons.show_lines = !self.buttons.show_lines;
                 crate::prefs::store_show_lines(self.buttons.show_lines);
             }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let current = requested_hints(&self.model);
-                let selected_label = HINT_OPTIONS
-                    .iter()
-                    .find(|(value, _)| *value == current)
-                    .map(|(_, label)| *label)
-                    .unwrap_or("Auto");
-                let step = combo_arrow_step(ui, "buttons-layout");
-                if step != 0 {
-                    let position = HINT_OPTIONS
-                        .iter()
-                        .position(|(value, _)| *value == current)
-                        .unwrap_or(0);
-                    let next = (position as isize + step as isize)
-                        .rem_euclid(HINT_OPTIONS.len() as isize)
-                        as usize;
-                    self.set_hints(HINT_OPTIONS[next].0);
-                }
-                let layout = ComboBox::from_id_salt("buttons-layout")
-                    .width(92.0)
-                    .selected_text(RichText::new(selected_label).size(10.5))
-                    .show_ui(ui, |ui| {
-                        for (value, label) in HINT_OPTIONS {
-                            if ui.selectable_label(current == value, label).clicked() {
-                                self.set_hints(value);
-                            }
-                        }
-                    });
-                self.note_content(&layout.response);
-                record_pick_rect(ui.ctx(), "display:layout", layout.response.rect);
-                ui.label(
-                    RichText::new(i18n::label_for_key("ui.buttons.layout", "Layout"))
-                        .size(10.5)
-                        .color(TEXT_MUTED),
-                );
-            });
         });
-        if self.buttons.show_defaults {
-            self.defaults_panel(ui);
-        }
-        ui.add_space(2.0);
+        crate::widgets::field_row_path(ui, Some("gamepad.hints"), "Layout", |ui| {
+            let current = requested_hints(&self.model);
+            let selected_label = HINT_OPTIONS
+                .iter()
+                .find(|(value, _)| *value == current)
+                .map(|(_, label)| *label)
+                .unwrap_or("Auto");
+            let step = combo_arrow_step(ui, "buttons-layout");
+            if step != 0 {
+                let position = HINT_OPTIONS
+                    .iter()
+                    .position(|(value, _)| *value == current)
+                    .unwrap_or(0);
+                let next = (position as isize + step as isize)
+                    .rem_euclid(HINT_OPTIONS.len() as isize) as usize;
+                self.set_hints(HINT_OPTIONS[next].0);
+            }
+            let layout = ComboBox::from_id_salt("buttons-layout")
+                .width(92.0)
+                .selected_text(RichText::new(selected_label).size(10.5))
+                .show_ui(ui, |ui| {
+                    for (value, label) in HINT_OPTIONS {
+                        if ui.selectable_label(current == value, label).clicked() {
+                            self.set_hints(value);
+                        }
+                    }
+                });
+            self.note_content(&layout.response);
+            record_pick_rect(ui.ctx(), "display:layout", layout.response.rect);
+            false
+        });
+        self.defaults_panel(ui);
     }
 
     /// What the mode-toggle combo does, for its chip tooltip.
@@ -1176,47 +1250,45 @@ impl StudioApp {
     fn defaults_panel(&mut self, ui: &mut Ui) {
         let changes = self.buttons.changes.clone();
         let mut revert = None;
-        let frame = card_frame().inner_margin(egui::Margin::symmetric(10, 8));
-        frame.show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            if changes.is_empty() {
+        if changes.is_empty() {
+            ui.label(
+                RichText::new("All bindings, modsets, and combos match the defaults.")
+                    .size(10.5)
+                    .color(TEXT_MUTED),
+            );
+            return;
+        }
+        ui.add_space(2.0);
+        for (index, change) in changes.iter().enumerate() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(&change.label).size(10.5).strong());
                 ui.label(
-                    RichText::new("All bindings, modsets, and combos match the defaults.")
-                        .size(10.5)
-                        .color(TEXT_MUTED),
+                    RichText::new(&change.current)
+                        .size(10.0)
+                        .color(TEXT_MUTED)
+                        .strikethrough(),
                 );
-                return;
-            }
-            for (index, change) in changes.iter().enumerate() {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(&change.label).size(10.5).strong());
-                    ui.label(
-                        RichText::new(&change.current)
-                            .size(10.0)
-                            .color(TEXT_MUTED)
-                            .strikethrough(),
-                    );
-                    ui.label(RichText::new("->").size(10.0).color(TEXT_DIM));
-                    ui.label(RichText::new(&change.default).size(10.0).color(OK));
-                    let revert_button = ui.small_button("Revert");
-                    self.note_content(&revert_button);
-                    record_pick_rect(
-                        ui.ctx(),
-                        &format!("display:revert:{index}"),
-                        revert_button.rect,
-                    );
-                    if revert_button.clicked() {
-                        revert = Some(index);
-                    }
-                });
-            }
-        });
+                ui.label(RichText::new("->").size(10.0).color(TEXT_DIM));
+                ui.label(RichText::new(&change.default).size(10.0).color(OK));
+                let revert_button = ui.small_button("Revert");
+                self.note_content(&revert_button);
+                record_pick_rect(
+                    ui.ctx(),
+                    &format!("display:revert:{index}"),
+                    revert_button.rect,
+                );
+                if revert_button.clicked() {
+                    revert = Some(index);
+                }
+            });
+        }
         if let Some(index) = revert {
             revert_change(&mut self.model, &changes[index]);
         }
     }
 
     fn buttons_stage(&mut self, ui: &mut Ui, live: &GamepadLiveView) {
+        let origin = ui.cursor().min;
         let width = ui.available_width();
         if width >= 820.0 {
             let gap = 10.0;
@@ -1273,6 +1345,10 @@ impl StudioApp {
                 self.right_column(&mut columns[1]);
             });
         }
+        record_drawing_rect(
+            ui.ctx(),
+            Rect::from_min_max(origin, Pos2::new(origin.x + width, ui.cursor().top())),
+        );
     }
 
     /// Left column, top to bottom: trigger, bumper, D-pad group, L stick, L3,
@@ -1852,7 +1928,7 @@ impl StudioApp {
         }
     }
 
-    fn press_together_row(&mut self, ui: &mut Ui) {
+    fn press_together_body(&mut self, ui: &mut Ui) {
         let open = codes(&self.model["gamepad"]["open_combo"]);
         let toggle = codes(&self.model["gamepad"]["mode"]["toggle"]);
         let full = !open.is_empty() && !toggle.is_empty();
@@ -1861,15 +1937,10 @@ impl StudioApp {
         let mut threshold = self.model["gamepad"]["navi"]["pointer"]["trigger_threshold"]
             .as_f64()
             .unwrap_or(defaults::trigger_threshold());
-        let mut threshold_changed = false;
         let mode_note = self.mode_note();
+        // The chips row and the threshold share the panel's width; the
+        // threshold label uses the shared field label column below.
         ui.horizontal_wrapped(|ui| {
-            ui.label(
-                RichText::new("Press together")
-                    .size(11.0)
-                    .strong()
-                    .color(TEXT_MUTED),
-            );
             for (kind, codes) in [(ComboKind::Open, &open), (ComboKind::Toggle, &toggle)] {
                 let text = if codes.is_empty() {
                     format!("{} · not set", kind.label())
@@ -1904,21 +1975,16 @@ impl StudioApp {
             if full {
                 crate::widgets::warn_hover(ui, add_button.rect, "Both combos are set");
             }
-            ui.separator();
-            ui.label(
-                RichText::new(i18n::label_for_path(
-                    "gamepad.navi.pointer.trigger_threshold",
-                    "Trigger counts as held at",
-                ))
-                .size(10.5)
-                .color(TEXT_MUTED),
-            );
-            let (slider_changed, slider) =
-                numeric_slider_tracked(ui, &mut threshold, TRIGGER_THRESHOLD_SPEC);
-            threshold_changed = slider_changed;
-            self.note_content(&slider);
-            record_pick_rect(ui.ctx(), "combo:threshold", slider.rect);
         });
+        ui.add_space(2.0);
+        let (threshold_changed, slider) = crate::widgets::field_row_tracked(
+            ui,
+            Some("gamepad.navi.pointer.trigger_threshold"),
+            "Trigger counts as held at",
+            |ui| numeric_slider_tracked(ui, &mut threshold, TRIGGER_THRESHOLD_SPEC),
+        );
+        self.note_content(&slider);
+        record_pick_rect(ui.ctx(), "combo:threshold", slider.rect);
         if threshold_changed {
             set_json_path(
                 &mut self.model,
