@@ -1132,6 +1132,7 @@ mod tests {
     mod popup_lists;
     mod popup_verbs;
     mod tree;
+    mod ux_lint;
     mod verbs;
 
     // ---- Keyboard journeys (slice 3f) ----

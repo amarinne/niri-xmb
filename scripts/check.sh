@@ -82,7 +82,8 @@ else
     cargo clippy --workspace --all-targets --all-features -- -D warnings ||
         fail 'step 2 (cargo clippy --workspace --all-targets --all-features -- -D warnings).'
 
-    step '3/7 cargo test'
+    # Includes the mechanical rules and the UX lint (UX_RULES.md).
+    step '3/7 cargo test (mechanical rules and UX lint included)'
     # A private runtime dir keeps the studio journeys away from a live daemon
     # socket, whose "daemon running" banner changes layouts and stop counts.
     test_runtime=$(mktemp -d)

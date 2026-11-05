@@ -35,6 +35,11 @@ const SCROLL_WRITES: &[&str] = &[
 /// `(file under the studio src/, function, what drives it)`.
 pub const ALLOWED_SITES: &[(&str, &str, &str)] = &[
     (
+        "focus.rs",
+        "reveal_focus",
+        "the ring moved by a verb scrolls into view when it is outside the viewport",
+    ),
+    (
         "ui.rs",
         "paint_page_ring",
         "the ring moved by a verb or key scrolls into view",
