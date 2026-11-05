@@ -120,9 +120,13 @@ pub(crate) fn key_combo(
         .width(input_width(ui).clamp(80.0, 170.0))
         .selected_text(current)
         .show_ui(ui, |ui| {
-            for (index, name) in KEY_NAMES.iter().enumerate() {
+            for index in 0..KEY_NAMES.len() {
                 let option = index as u8;
-                if ui.selectable_label(*value == option, *name).clicked() && *value != option {
+                if ui
+                    .selectable_label(*value == option, crate::flydigi::labels::key_name(option))
+                    .clicked()
+                    && *value != option
+                {
                     *value = option;
                     changed = true;
                 }
@@ -215,16 +219,23 @@ pub(crate) fn target_combo(
                     .size(9.5)
                     .color(TEXT_DIM),
             );
-            for (id, name) in KEY_NAMES.iter().enumerate() {
+            for id in 0..KEY_NAMES.len() {
                 let option = KeyTarget::Button(id as u8);
-                if ui.selectable_label(*target == option, *name).clicked() && *target != option {
+                if ui
+                    .selectable_label(
+                        *target == option,
+                        crate::flydigi::labels::key_name(id as u8),
+                    )
+                    .clicked()
+                    && *target != option
+                {
                     *target = option;
                     changed = true;
                 }
             }
             ui.separator();
             ui.label(
-                RichText::new(t("ui.flydigi.group_joystick", "Joystick targets"))
+                RichText::new(t("ui.flydigi.group_joystick", "Joystick Targets"))
                     .size(9.5)
                     .color(TEXT_DIM),
             );
@@ -311,27 +322,12 @@ pub(crate) fn advanced<R: Default>(ui: &mut Ui, id: &str, add: impl FnOnce(&mut 
     collapsible_frame(ui, frame, id, t("ui.flydigi.advanced", "Advanced"), add)
 }
 
-pub(crate) fn raw_note(ui: &mut Ui) {
-    ui.label(
-        RichText::new(t(
-            "ui.flydigi.raw_note",
-            "Stored firmware bytes; their physical scale is not documented.",
-        ))
-        .size(10.0)
-        .color(TEXT_DIM),
-    );
-}
-
 /// Response curve painted from its stored samples. The horizontal axis is the
 /// sample index, the vertical axis the stored 0-255 output. The `selected`
 /// sample gets a ring.
 pub(crate) fn curve_preview(ui: &mut Ui, points: &[u8], selected: usize) {
     let width = ui.available_width().min(330.0);
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 96.0), Sense::hover());
-    response.on_hover_text(t(
-        "ui.flydigi.response_hover",
-        "Stored response samples, left to right, from 0 to 255 output.",
-    ));
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 96.0), Sense::hover());
     let painter = ui.painter_at(rect);
     painter.rect(
         rect,

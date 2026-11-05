@@ -3,7 +3,7 @@
 //! bytes live under Advanced.
 
 use crate::flydigi::fields::note_stop;
-use crate::flydigi::fields::{advanced, byte_row, curve_preview, raw_note};
+use crate::flydigi::fields::{advanced, byte_row, curve_preview};
 use crate::flydigi::{ContentStops, Page, SECTION_STICKS, SECTION_TRIGGERS, t};
 use crate::sections::list;
 use crate::widgets::{
@@ -24,17 +24,17 @@ impl Page {
         section_card_keyed(
             ui,
             SECTION_STICKS,
-            t("ui.flydigi.section.sticks", "Stick response"),
+            t("ui.flydigi.section.sticks", "Stick Response"),
             |ui| {
                 responsive_group_columns_min(&mut (), ui, 2, 2, 320.0, |_, ui, side| {
                     let (label, stick) = if side == 0 {
                         (
-                            t("ui.flydigi.left_stick", "Left stick"),
+                            t("ui.flydigi.left_stick", "Left Stick"),
                             &mut config.sticks.left,
                         )
                     } else {
                         (
-                            t("ui.flydigi.right_stick", "Right stick"),
+                            t("ui.flydigi.right_stick", "Right Stick"),
                             &mut config.sticks.right,
                         )
                     };
@@ -49,18 +49,17 @@ impl Page {
                     );
                     ui.add_space(4.0);
                     advanced(ui, &format!("flydigi.stick-advanced-{side}"), |ui| {
-                        raw_note(ui);
                         legacy_curve_rows(stops, ui, &mut stick.curve);
                         byte_row(
                             stops,
                             ui,
-                            t("ui.flydigi.round_type", "Round type"),
+                            t("ui.flydigi.round_type", "Round Type"),
                             &mut stick.round_type,
                         );
                         byte_row(
                             stops,
                             ui,
-                            t("ui.flydigi.edge", "Stick edge"),
+                            t("ui.flydigi.edge", "Stick Edge"),
                             &mut stick.edge,
                         );
                     });
@@ -79,7 +78,7 @@ impl Page {
         section_card_keyed(
             ui,
             SECTION_TRIGGERS,
-            t("ui.flydigi.section.triggers", "Trigger response"),
+            t("ui.flydigi.section.triggers", "Trigger Response"),
             |ui| {
                 responsive_group_columns_min(&mut (), ui, 2, 2, 340.0, |_, ui, side| {
                     let (label, trigger) = if side == 0 {
@@ -98,16 +97,15 @@ impl Page {
                     );
                     ui.add_space(4.0);
                     advanced(ui, &format!("flydigi.trigger-advanced-{side}"), |ui| {
-                        raw_note(ui);
                         ui.label(
-                            RichText::new(t("ui.flydigi.response_raw", "Response bytes"))
+                            RichText::new(t("ui.flydigi.response_raw", "Response Bytes"))
                                 .size(10.5)
                                 .color(TEXT_DIM),
                         );
                         legacy_curve_rows(stops, ui, &mut trigger.curve.curve);
                         ui.add_space(4.0);
                         ui.label(
-                            RichText::new(t("ui.flydigi.auto_trigger", "Auto trigger"))
+                            RichText::new(t("ui.flydigi.auto_trigger", "Auto Trigger"))
                                 .size(10.5)
                                 .color(TEXT_DIM),
                         );
@@ -116,13 +114,13 @@ impl Page {
                         byte_row(
                             stops,
                             ui,
-                            t("ui.flydigi.auto_vibration", "Vibration type"),
+                            t("ui.flydigi.auto_vibration", "Vibration Type"),
                             &mut auto.vibration_type,
                         );
                         byte_row(
                             stops,
                             ui,
-                            t("ui.flydigi.auto_filter", "Minimum filter"),
+                            t("ui.flydigi.auto_filter", "Minimum Filter"),
                             &mut auto.min_filter,
                         );
                         byte_row(
@@ -134,20 +132,20 @@ impl Page {
                         byte_row(
                             stops,
                             ui,
-                            t("ui.flydigi.auto_border", "Mixed border"),
+                            t("ui.flydigi.auto_border", "Mixed Border"),
                             &mut auto.mixed_border,
                         );
                         ui.add_space(4.0);
                         trigger_motor_rows(
                             stops,
                             ui,
-                            t("ui.flydigi.motor_line", "Line motor"),
+                            t("ui.flydigi.motor_line", "Line Motor"),
                             &mut trigger.motor.line,
                         );
                         trigger_motor_rows(
                             stops,
                             ui,
-                            t("ui.flydigi.motor_micro", "Micro motor"),
+                            t("ui.flydigi.motor_micro", "Micro Motor"),
                             &mut trigger.motor.micro,
                         );
                     });
@@ -181,7 +179,7 @@ fn curve_points(
                 "{} {} · {} {}%",
                 t("ui.flydigi.point", "Point"),
                 index + 1,
-                t("ui.flydigi.pull", "pull"),
+                t("ui.flydigi.pull", "Pull"),
                 pull(index)
             )
         };
@@ -218,7 +216,7 @@ fn legacy_curve_rows(stops: &mut ContentStops, ui: &mut egui::Ui, curve: &mut Cu
     byte_row(
         stops,
         ui,
-        t("ui.flydigi.curve_type", "Curve type"),
+        t("ui.flydigi.curve_type", "Curve Type"),
         &mut curve.type_,
     );
     byte_row(
@@ -264,7 +262,7 @@ fn trigger_motor_rows(
     byte_row(
         stops,
         ui,
-        t("ui.flydigi.motor_type", "Motor type"),
+        t("ui.flydigi.motor_type", "Motor Type"),
         &mut motor.type_,
     );
     byte_row(
@@ -288,7 +286,7 @@ fn trigger_motor_rows(
     byte_row(
         stops,
         ui,
-        t("ui.flydigi.motor_vibr", "Vibration limit"),
+        t("ui.flydigi.motor_vibr", "Vibration Limit"),
         &mut motor.vibr_limit,
     );
     byte_row(
@@ -300,7 +298,7 @@ fn trigger_motor_rows(
     byte_row(
         stops,
         ui,
-        t("ui.flydigi.motor_time", "Time limit"),
+        t("ui.flydigi.motor_time", "Time Limit"),
         &mut motor.time_limit,
     );
 }

@@ -1,7 +1,7 @@
 //! Slot profile card: stored name, version, and the legacy wheel bytes.
 
 use crate::flydigi::fields::{advanced, byte_row, note_stop};
-use crate::flydigi::labels::{name_needs_cleaning, sanitize_profile_name, slot_label};
+use crate::flydigi::labels::{name_needs_cleaning, sanitize_profile_name};
 use crate::flydigi::{Page, SECTION_PROFILE, t};
 use crate::widgets::{input_width, section_card_keyed};
 use crate::{TEXT_DIM, TEXT_MUTED};
@@ -14,12 +14,11 @@ impl Page {
         let Some(config) = self.config.as_mut() else {
             return;
         };
-        let selected = self.selected;
         let stops = &mut self.content_stops;
         section_card_keyed(
             ui,
             SECTION_PROFILE,
-            t("ui.flydigi.section.profile", "Slot profile"),
+            t("ui.flydigi.section.profile", "Slot Profile"),
             |ui| {
                 let needs_cleaning = name_needs_cleaning(&config.name);
                 ui.horizontal_wrapped(|ui| {
@@ -35,7 +34,7 @@ impl Page {
                         // The raw value stays in the model until Clear/Use
                         // printable is clicked.
                         let mut preview = sanitize_profile_name(&config.name)
-                            .unwrap_or_else(|| t("ui.flydigi.unnamed", "unnamed").to_string());
+                            .unwrap_or_else(|| t("ui.flydigi.unnamed", "Unnamed").to_string());
                         let preview_box = ui.add(
                             egui::TextEdit::singleline(&mut preview)
                                 .desired_width(width)
@@ -53,11 +52,7 @@ impl Page {
                         RichText::new(format!("{units}/{NAME_MAX_UTF16_UNITS}"))
                             .size(10.0)
                             .color(TEXT_DIM),
-                    )
-                    .on_hover_text(t(
-                        "ui.flydigi.name_hover",
-                        "Stored as UTF-16; the controller accepts at most 10 units.",
-                    ));
+                    );
                 });
                 let name_rect = stops.last().map_or(ui.min_rect(), |(_, rect)| *rect);
                 if config.name.encode_utf16().count() > NAME_MAX_UTF16_UNITS {
@@ -74,7 +69,7 @@ impl Page {
                     let cleaned = sanitize_profile_name(&config.name);
                     let clean_button = ui.add_enabled(
                         needs_cleaning,
-                        egui::Button::new(t("ui.flydigi.use_printable", "Use printable name"))
+                        egui::Button::new(t("ui.flydigi.use_printable", "Use Printable Name"))
                             .small(),
                     );
                     if needs_cleaning {
@@ -82,47 +77,31 @@ impl Page {
                         crate::widgets::warn_hover(
                             ui,
                             name_rect,
-                            t(
-                                "ui.flydigi.name_warning",
-                                "The stored name has characters the studio cannot draw.",
-                            ),
+                            t("ui.flydigi.name_warning", "Unsupported Characters"),
                         );
                     }
                     if clean_button.clicked() {
                         config.name = cleaned.unwrap_or_default();
                     }
                 });
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        RichText::new(format!(
-                            "{} {}.{} · {}",
-                            t("ui.flydigi.version", "Version"),
-                            config.version[1],
-                            config.version[0],
-                            slot_label(selected, &config.name)
-                        ))
-                        .size(10.0)
-                        .color(TEXT_DIM),
-                    );
-                });
                 ui.add_space(4.0);
                 advanced(ui, "flydigi.profile-advanced", |ui| {
                     byte_row(
                         stops,
                         ui,
-                        t("ui.flydigi.wheel_type", "Wheel (lunpan) type"),
+                        t("ui.flydigi.wheel_type", "Wheel (Lunpan) Type"),
                         &mut config.lunpan.type_,
                     );
                     byte_row(
                         stops,
                         ui,
-                        t("ui.flydigi.wheel_reverse", "Wheel (lunpan) reverse"),
+                        t("ui.flydigi.wheel_reverse", "Wheel (Lunpan) Reverse"),
                         &mut config.lunpan.rev,
                     );
                     byte_row(
                         stops,
                         ui,
-                        t("ui.flydigi.stored_byte", "Stored byte"),
+                        t("ui.flydigi.stored_byte", "Stored Byte"),
                         &mut config.random,
                     );
                 });

@@ -3,10 +3,10 @@
 
 use crate::flydigi::fields::{RATE_SPEC, note_stop, target_combo, turbo_type_combo};
 use crate::flydigi::labels::{KEY_GROUPS, key_name, target_label, turbo_type_name};
-use crate::flydigi::{ContentStops, Page, SECTION_MAPPING, t};
+use crate::flydigi::{ContentStops, Page, SECTION_MAPPING, t, with_tip};
 use crate::sections::list;
 use crate::widgets::{chip_button, responsive_group_columns_min, section_card_keyed};
-use crate::{ACCENT, TEXT, TEXT_DIM, TEXT_MUTED};
+use crate::{TEXT, TEXT_DIM, TEXT_MUTED};
 use eframe::egui;
 use egui::{Align2, Color32, FontId, RichText, Sense, Ui, Vec2};
 use niri_xmb::flydigi::config::{ControllerConfig, KeyMapping, KeyTarget};
@@ -47,7 +47,7 @@ impl Page {
         section_card_keyed(
             ui,
             SECTION_MAPPING,
-            t("ui.flydigi.section.mapping", "Key mapping"),
+            t("ui.flydigi.section.mapping", "Key Mapping"),
             |ui| {
                 let changes = baseline.map_or(0, |baseline| {
                     config
@@ -59,33 +59,17 @@ impl Page {
                 });
                 let mut revert_all = false;
                 ui.horizontal_wrapped(|ui| {
-                    let text = if changes == 0 {
-                        t(
-                            "ui.flydigi.matches",
-                            "Matches the slot's stored profile",
-                        )
-                        .to_string()
-                    } else if changes == 1 {
-                        format!(
-                            "1 {}",
-                            t(
-                                "ui.flydigi.change_from_stored",
-                                "change from the slot's stored profile",
-                            )
-                        )
-                    } else {
-                        format!(
-                            "{changes} {}",
-                            t(
-                                "ui.flydigi.changes_from_stored",
-                                "changes from the slot's stored profile",
-                            )
-                        )
-                    };
-                    let _ = chip_button(ui, &text, changes > 0);
                     if changes > 0 {
-                        let revert_button =
-                            ui.button(t("ui.flydigi.revert_all", "Revert all"));
+                        let text = if changes == 1 {
+                            format!("1 {}", t("ui.flydigi.change_from_stored", "Unsaved Change"))
+                        } else {
+                            format!(
+                                "{changes} {}",
+                                t("ui.flydigi.changes_from_stored", "Unsaved Changes")
+                            )
+                        };
+                        let _ = chip_button(ui, &text, true);
+                        let revert_button = ui.button(t("ui.flydigi.revert_all", "Revert All"));
                         note_stop(stops, &revert_button);
                         if revert_button.clicked() {
                             revert_all = true;
@@ -93,16 +77,11 @@ impl Page {
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let label = if *show_identity {
-                            t("ui.flydigi.hide_unchanged", "Hide unchanged keys")
+                            t("ui.flydigi.hide_unchanged", "Hide Unchanged Keys")
                         } else {
-                            t("ui.flydigi.show_unchanged", "Show unchanged keys")
+                            t("ui.flydigi.show_unchanged", "Show Unchanged Keys")
                         };
-                        let toggle = ui
-                            .selectable_label(*show_identity, label)
-                            .on_hover_text(t(
-                                "ui.flydigi.chip_hover",
-                                "Click to show or hide keys that still use their stored identity mapping.",
-                            ));
+                        let toggle = ui.selectable_label(*show_identity, label);
                         note_stop(stops, &toggle);
                         if toggle.clicked() {
                             *show_identity = !*show_identity;
@@ -123,24 +102,11 @@ impl Page {
                     330.0,
                     |_, ui, group_index| {
                         let group = &KEY_GROUPS[group_index];
-                        let notable = group
-                            .keys
-                            .iter()
-                            .filter(|index| is_notable(config, baseline, **index))
-                            .count();
                         ui.label(
                             RichText::new(group.heading())
                                 .size(11.5)
                                 .strong()
                                 .color(TEXT),
-                        );
-                        ui.label(
-                            RichText::new(format!(
-                                "{notable} {}",
-                                t("ui.flydigi.mapped", "mapped")
-                            ))
-                            .size(9.5)
-                            .color(TEXT_DIM),
                         );
                         ui.add_space(2.0);
                         let mut remove = None;
@@ -195,7 +161,7 @@ impl Page {
                                 let response = ui.small_button(format!(
                                     "{} {}",
                                     identity.len(),
-                                    t("ui.flydigi.unchanged", "unchanged")
+                                    t("ui.flydigi.unchanged", "Unchanged")
                                 ));
                                 note_stop(stops, &response);
                                 if response.clicked() {
@@ -273,8 +239,6 @@ fn key_row_fields(
             key.turbo = if key.turbo > 0 { 0 } else { TURBO_SEED };
         }
         if changed {
-            let (rect, _) = ui.allocate_exact_size(Vec2::splat(6.0), Sense::hover());
-            ui.painter().circle_filled(rect.center(), 2.5, ACCENT);
             let revert = ui
                 .small_button(t("ui.flydigi.revert", "Revert"))
                 .on_hover_text(stored_tooltip(stored));
@@ -293,21 +257,18 @@ fn key_row_fields(
         ui,
         stops,
         &row,
-        t("ui.flydigi.delete_mapping", "Map this key to itself?"),
+        t("ui.flydigi.delete_mapping", "Map This Key to Itself?"),
     );
     if key.turbo > 0 {
         let key = &mut config.keys[index];
         ui.horizontal(|ui| {
             ui.add_space(12.0);
             let rate_label = ui.label(
-                RichText::new(t("ui.flydigi.turbo_rate", "Turbo rate"))
+                RichText::new(t("ui.flydigi.turbo_rate", "Turbo Rate"))
                     .size(10.0)
                     .color(TEXT_MUTED),
             );
-            rate_label.on_hover_text(t(
-                "ui.flydigi.turbo_rate_hover",
-                "Stored burst value, 1-255. Zero turns turbo off; the firmware rate scale is not documented.",
-            ));
+            with_tip(rate_label, "ui.flydigi.turbo_rate");
             let mut rate = u64::from(key.turbo);
             let (rate_changed, rate_slider) =
                 crate::widgets::numeric_slider_tracked(ui, &mut rate, RATE_SPEC);
@@ -318,15 +279,11 @@ fn key_row_fields(
         });
         ui.horizontal(|ui| {
             ui.add_space(12.0);
-            let type_label = ui.label(
-                RichText::new(t("ui.flydigi.turbo_type", "Turbo type"))
+            ui.label(
+                RichText::new(t("ui.flydigi.turbo_type", "Turbo Type"))
                     .size(10.0)
                     .color(TEXT_MUTED),
             );
-            type_label.on_hover_text(t(
-                "ui.flydigi.turbo_type",
-                "Stored turbo mode byte; type 1 is the value Space Station writes.",
-            ));
             turbo_type_combo(stops, ui, index, &mut key.turbo_type);
         });
     }
@@ -342,7 +299,7 @@ fn stored_tooltip(stored: Option<&KeyMapping>) -> String {
             stored.turbo,
             turbo_type_name(stored.turbo_type)
         ),
-        None => t("ui.flydigi.no_stored", "No stored value").to_string(),
+        None => t("ui.flydigi.no_stored", "No Stored Value").to_string(),
     }
 }
 

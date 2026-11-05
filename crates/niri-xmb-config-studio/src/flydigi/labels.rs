@@ -3,7 +3,7 @@
 //! The controller stores UTF-16 names that may contain characters the studio
 //! font cannot draw (CJK, control bytes, fill bytes). Slot tabs and status
 //! rows run every stored name through [`sanitize_profile_name`] and fall back
-//! to "unnamed"; they never paint the raw bytes.
+//! to "Unnamed"; they never paint the raw bytes.
 
 use niri_xmb::flydigi::config::{JOY_TARGETS, KEY_NAMES, KeyTarget};
 
@@ -34,29 +34,60 @@ pub(crate) fn sanitize_profile_name(name: &str) -> Option<String> {
     (!cleaned.is_empty()).then_some(cleaned)
 }
 
-/// Slot tab label: "Slot 2 · unnamed" for a name the font cannot draw.
+/// Slot tab label: "Slot 2 · Unnamed" for a name the font cannot draw.
 pub(crate) fn slot_label(slot: usize, stored_name: &str) -> String {
     let name = sanitize_profile_name(stored_name)
-        .unwrap_or_else(|| t("ui.flydigi.unnamed", "unnamed").to_string());
+        .unwrap_or_else(|| t("ui.flydigi.unnamed", "Unnamed").to_string());
     format!("Slot {} · {name}", slot + 1)
 }
 
-/// Reason a stored name is shown as "unnamed", for a field warning.
+/// Reason a stored name is shown as "Unnamed", for a field warning.
 pub(crate) fn name_needs_cleaning(name: &str) -> bool {
     !name.is_empty() && sanitize_profile_name(name).as_deref() != Some(name.trim())
+}
+
+/// Studio name of a stored key id (`UX-R-053`): the vendor table uses the
+/// Xbox lettering and abbreviations; the owner reads PlayStation names.
+fn display_key_name(name: &str) -> String {
+    match name {
+        "UP" => "Up".to_string(),
+        "RIGHT" => "Right".to_string(),
+        "DOWN" => "Down".to_string(),
+        "LEFT" => "Left".to_string(),
+        "A" => "Cross".to_string(),
+        "B" => "Circle".to_string(),
+        "X" => "Square".to_string(),
+        "Y" => "Triangle".to_string(),
+        "LB" => "L1".to_string(),
+        "RB" => "R1".to_string(),
+        "LT" => "L2".to_string(),
+        "RT" => "R2".to_string(),
+        "THUMBL" => "L3".to_string(),
+        "THUMBR" => "R3".to_string(),
+        "SELECT" => "Select".to_string(),
+        "START" => "Start".to_string(),
+        "HOME" => "Home".to_string(),
+        "BACK" => "Back".to_string(),
+        "MENU" => "Menu".to_string(),
+        other if other.starts_with("KEY") => other
+            .strip_prefix("KEY")
+            .and_then(|rest| rest.parse::<u8>().ok())
+            .map_or_else(|| other.to_string(), |number| format!("Key {number}")),
+        other => other.to_string(),
+    }
 }
 
 pub(crate) fn key_name(id: u8) -> String {
     KEY_NAMES
         .get(id as usize)
-        .map(|name| (*name).to_string())
+        .map(|name| display_key_name(name))
         .unwrap_or_else(|| format!("ID {id}"))
 }
 
 pub(crate) fn target_label(target: KeyTarget) -> String {
     match target {
         KeyTarget::Identity => "Identity".to_string(),
-        KeyTarget::KeyboardMouse => "Keyboard / mouse".to_string(),
+        KeyTarget::KeyboardMouse => "Keyboard / Mouse".to_string(),
         KeyTarget::Button(id) => key_name(id),
         KeyTarget::Joy(id) => JOY_TARGETS
             .iter()
@@ -77,7 +108,7 @@ const TURBO_TYPE_DEFAULT: u8 = 1;
 /// Name of a stored turbo type; only type 1 has a documented name.
 pub(crate) fn turbo_type_name(value: u8) -> String {
     match value {
-        TURBO_TYPE_DEFAULT => "Space Station default (1)".to_string(),
+        TURBO_TYPE_DEFAULT => "Space Station Default (1)".to_string(),
         other => format!("Type {other}"),
     }
 }
@@ -145,14 +176,14 @@ mod tests {
     fn unprintable_names_become_clean_labels() {
         // A captured Chinese profile name: the studio font draws tofu for it.
         assert_eq!(sanitize_profile_name("枪战游戏配置"), None);
-        assert_eq!(slot_label(1, "枪战游戏配置"), "Slot 2 · unnamed");
+        assert_eq!(slot_label(1, "枪战游戏配置"), "Slot 2 · Unnamed");
         // Control bytes and fill bytes never reach the tab.
         assert_eq!(
             sanitize_profile_name("ff\u{0}14\u{1}\u{ff}"),
             Some("ff14".to_string())
         );
         assert_eq!(sanitize_profile_name("\u{0}\u{1}\u{2}"), None);
-        assert_eq!(slot_label(0, ""), "Slot 1 · unnamed");
+        assert_eq!(slot_label(0, ""), "Slot 1 · Unnamed");
         assert_eq!(sanitize_profile_name("   "), None);
     }
 
@@ -178,12 +209,17 @@ mod tests {
     #[test]
     fn target_labels_are_readable() {
         assert_eq!(target_label(KeyTarget::Identity), "Identity");
-        assert_eq!(target_label(KeyTarget::KeyboardMouse), "Keyboard / mouse");
-        assert_eq!(target_label(KeyTarget::Button(4)), "A");
+        assert_eq!(target_label(KeyTarget::KeyboardMouse), "Keyboard / Mouse");
+        assert_eq!(target_label(KeyTarget::Button(4)), "Cross");
+        assert_eq!(target_label(KeyTarget::Button(5)), "Circle");
+        assert_eq!(target_label(KeyTarget::Button(7)), "Square");
+        assert_eq!(target_label(KeyTarget::Button(8)), "Triangle");
+        assert_eq!(target_label(KeyTarget::Button(10)), "L1");
+        assert_eq!(target_label(KeyTarget::Button(14)), "L3");
         assert_eq!(target_label(KeyTarget::Joy(161)), "Joystick JU");
         assert_eq!(target_label(KeyTarget::Unknown(99)), "Unknown ID 99");
         assert_eq!(macro_trigger_label(1), "Mode 1");
-        assert_eq!(turbo_type_name(1), "Space Station default (1)");
+        assert_eq!(turbo_type_name(1), "Space Station Default (1)");
         assert_eq!(turbo_type_name(0), "Type 0");
         assert_eq!(turbo_type_name(200), "Type 200");
     }

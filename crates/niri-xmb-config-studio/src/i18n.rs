@@ -262,17 +262,17 @@ mod tests {
     }
 
     #[test]
-    fn flydigi_stick_edge_label_resolves_to_its_own_hover() {
+    fn flydigi_stick_edge_label_resolves_to_its_own_entry() {
         // The FlyDigi row has no config path, so its hover falls back to the
         // first catalog label. "Edge" also names the bar's screen edge, so
         // the label must stay unique.
         let entry = entry_for_path("ui.flydigi.edge").expect("ui.flydigi.edge");
-        assert_eq!(entry.label, "Stick edge");
+        assert_eq!(entry.label, "Stick Edge");
         assert_eq!(
-            entry_for_label("Stick edge").map(|entry| entry.key),
+            entry_for_label("Stick Edge").map(|entry| entry.key),
             Some("ui.flydigi.edge")
         );
-        assert_eq!(hover_for(None, "Stick edge"), entry.tip.map(|tip| tip.text));
+        assert_eq!(hover_for(None, "Stick Edge"), None);
     }
 
     #[test]
