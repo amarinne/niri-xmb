@@ -234,29 +234,18 @@ impl StudioApp {
             if reload.clicked() {
                 self.reload_keymap();
             }
-            let mut stats = format!(
+            let stats = format!(
                 "{} binds · {mapped_keys} mapped keys · {extra_keys} extra keys · {} files",
                 self.keymap.effective_count(),
                 self.keymap.files.len()
             );
-            if duplicates > 0 {
-                stats.push_str(&format!(" · {duplicates} duplicate"));
-            }
-            if !self.keymap.errors.is_empty() {
-                stats.push_str(&format!(" · {} errors", self.keymap.errors.len()));
-            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if let Some(error) = self.keymap.errors.first() {
-                    ui.label(RichText::new("config error").size(10.0).color(ERROR))
-                        .on_hover_text(error);
-                } else {
-                    ui.label(
-                        RichText::new(&stats)
-                            .monospace()
-                            .size(10.0)
-                            .color(if duplicates > 0 { WARN } else { TEXT_DIM }),
-                    );
+                let status = ui.label(RichText::new(&stats).monospace().size(10.0).color(TEXT_DIM));
+                let mut warnings = self.keymap.errors.clone();
+                if duplicates > 0 {
+                    warnings.push(format!("{duplicates} duplicate bindings"));
                 }
+                crate::widgets::warn_hover(ui, status.rect, warnings.join("\n"));
             });
         });
     }
@@ -301,7 +290,6 @@ impl StudioApp {
     ) -> (Option<&'static str>, Vec<(egui::Id, Rect)>) {
         let legend_h = keyboard_legend_height(ui.available_size());
         let unit = cell / 4.0;
-        let gap = (unit * 0.18).clamp(1.0, 2.8);
         let board_size = keyboard_board_size(cell);
         let (outer, _) = ui.allocate_exact_size(
             Vec2::new(
@@ -336,11 +324,8 @@ impl StudioApp {
                 let rows = keymap::TALL_KEYS
                     .iter()
                     .find(|(key, _)| key == id)
-                    .map_or(1.0_f32, |(_, rows)| *rows as f32);
-                let cap = Rect::from_min_size(
-                    Pos2::new(x + gap * 0.5, y + gap * 0.5),
-                    Vec2::new(cap_width - gap, rows * cell - gap),
-                );
+                    .map_or(1, |(_, rows)| *rows);
+                let cap = crate::widgets::key_cap(Pos2::new(x, y), cell, *units, rows);
                 let binds = index.get(id).map(Vec::as_slice).unwrap_or_default();
                 let bound = binds.len();
                 let is_pressed = pressed.contains(id);
@@ -549,9 +534,11 @@ fn keymap_list(
                 let row = ui.vertical(|ui| {
                     let open = keymap_row(ui, bind, index, hotkey_w, action_w, source_w);
                     stops.push((open.id, open.rect));
-                    if focus.focused(open.id) && !focus.position_unchanged() {
-                        ui.scroll_to_rect(open.rect, None);
-                    }
+                    crate::focus::reveal_focus(
+                        ui,
+                        open.rect,
+                        focus.focused(open.id) && focus.scroll_pending(),
+                    );
                     crate::focus::mark_row(
                         ui,
                         Rect::from_min_max(
@@ -675,7 +662,7 @@ fn keymap_row(
                             TEXT_DIM
                         }),
                 );
-                let mut hover = format!(
+                let hover = format!(
                     "{}\n{}\n{}\n{}",
                     bind.hotkey_text(),
                     bind.action_text(),
@@ -683,9 +670,13 @@ fn keymap_row(
                     bind.file.display()
                 );
                 if bind.duplicate {
-                    hover.push_str("\nNiri refuses to start when one binds block repeats a key");
+                    crate::widgets::warn_hover(
+                        ui,
+                        hotkey.rect,
+                        "Niri refuses to start when one binds block repeats a key",
+                    );
                 } else if bind.shadowed {
-                    hover.push_str("\nA later bind replaces this one");
+                    crate::widgets::warn_hover(ui, hotkey.rect, "A later bind replaces this one");
                 }
                 action.on_hover_text(&hover);
                 detail.on_hover_text(&hover);

@@ -648,25 +648,53 @@ impl StudioApp {
 
     fn show_field_error(&self, ui: &mut Ui, path: &str) {
         if let Some(message) = self.field_error(path) {
-            ui.label(RichText::new(message).size(10.0).color(ERROR));
+            crate::widgets::warn_hover(
+                ui,
+                self.content_focus
+                    .last()
+                    .map_or(ui.min_rect(), |(_, rect)| *rect),
+                message,
+            );
         }
     }
 
     fn show_exact_field_error(&self, ui: &mut Ui, path: &str) {
         if let Some(error) = self.field_errors.iter().find(|error| error.path == path) {
-            ui.label(RichText::new(&error.message).size(10.0).color(ERROR));
+            crate::widgets::warn_hover(
+                ui,
+                self.content_focus
+                    .last()
+                    .map_or(ui.min_rect(), |(_, rect)| *rect),
+                &error.message,
+            );
         }
     }
 
     fn show_errors_for_prefix(&self, ui: &mut Ui, path: &str) {
         for error in &self.field_errors {
             if error.path == path || error.path.starts_with(&format!("{path}.")) {
-                ui.label(RichText::new(&error.message).size(10.0).color(ERROR));
+                let rect = error
+                    .path
+                    .strip_prefix(&format!("{path}."))
+                    .filter(|_| path.ends_with(".bindings"))
+                    .and_then(|code| {
+                        bindings::page_rects(ui.ctx())
+                            .callouts
+                            .into_iter()
+                            .find(|(name, _)| name == code)
+                            .map(|(_, rect)| rect)
+                    })
+                    .unwrap_or_else(|| {
+                        self.content_focus
+                            .last()
+                            .map_or(ui.min_rect(), |(_, rect)| *rect)
+                    });
+                crate::widgets::warn_hover(ui, rect, &error.message);
             }
         }
     }
 
-    /// Gate saving on inline errors so the daemon validator remains a
+    /// Gate saving on field errors so the daemon validator remains a
     /// backstop, not the first place a bad field is reported.
     fn inline_error(&mut self) -> Option<String> {
         self.refresh_validation();

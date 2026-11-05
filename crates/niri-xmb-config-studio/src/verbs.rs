@@ -358,6 +358,7 @@ impl StudioApp {
             return;
         }
         if verb == Verb::Close {
+            self.focus.request_scroll();
             self.verb_close(ctx);
         } else if self.show_menu {
             match verb {

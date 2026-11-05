@@ -11,8 +11,7 @@ use crate::model::{
 };
 use crate::widgets::{
     NumericSpec, SectionId, Unit, collapsible_frame, combo_arrow_step, conflict_banner,
-    field_row_path, paint_invalid_border, responsive_group_columns, responsive_group_columns_min,
-    source_selector,
+    field_row_path, responsive_group_columns, responsive_group_columns_min, source_selector,
 };
 use crate::{
     ACCENT, BORDER, FIELD_BG, OK, SourcePrompt, StudioApp, TEXT, TEXT_DIM, TEXT_MUTED, WARN,
@@ -353,8 +352,7 @@ impl StudioApp {
     fn conflict_marked(ui: &mut Ui, hint: Option<String>, add: impl FnOnce(&mut Ui)) {
         let response = ui.scope(add).response;
         if let Some(hint) = hint {
-            paint_invalid_border(ui, response.rect, true);
-            response.on_hover_text(hint);
+            crate::widgets::warn_hover(ui, response.rect, hint);
         }
     }
 
@@ -388,9 +386,7 @@ impl StudioApp {
     /// beside the map, so this card no longer needs its own tab strip.
     pub(super) fn analog_tab(&mut self, ui: &mut Ui, view: &GamepadLiveView) -> Option<Rect> {
         let synced = self.sync_row(ui);
-        if self.source_prompt_ui(ui) {
-            ui.add_space(4.0);
-        }
+        self.source_prompt_ui(ui);
         let mut target = None;
         responsive_group_columns(self, ui, 2, 2, |app, ui, group| {
             let consumer = [Consumer::Pointer, Consumer::Scroll][group];
@@ -745,7 +741,7 @@ impl StudioApp {
     /// power curve of one consumer. Both pedals of that consumer share them.
     fn pull_shape_fields(&mut self, ui: &mut Ui, consumer: Consumer) {
         if let Some(error) = self.trigger_points_error(consumer) {
-            ui.colored_label(crate::ERROR, error);
+            crate::widgets::warn_hover(ui, ui.min_rect(), error);
         }
         self.point_inspector(ui, consumer);
         ui.add_space(4.0);

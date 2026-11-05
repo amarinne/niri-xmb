@@ -286,12 +286,13 @@ impl StudioApp {
                 self.buttons.delete_layer = Some(index);
             }
             if self.buttons.delete_layer == Some(index) {
-                ui.label(i18n::label_for_key(
+                let question = i18n::label_for_key(
                     "ui.modset.delete_confirm",
                     "Delete this modset and its bindings?",
-                ));
+                );
                 ui.horizontal(|ui| {
                     let cancel = ui.button(i18n::label_for_key("ui.modset.cancel", "Cancel"));
+                    crate::widgets::warn_hover(ui, cancel.rect, question);
                     self.note_content(&cancel);
                     // The confirmation opens on its safe choice.
                     if opened {
@@ -304,6 +305,7 @@ impl StudioApp {
                     let confirm =
                         ui.button(i18n::label_for_key("ui.modset.confirm_delete", "Delete"));
                     self.note_content(&confirm);
+                    crate::widgets::warn_hover(ui, confirm.rect, question);
                     record_pick_rect(ui.ctx(), "modset:confirm-delete", confirm.rect);
                     if confirm.clicked() {
                         if let Some(sets) = self.model["gamepad"]["navi"]["modset"].as_array_mut() {

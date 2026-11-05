@@ -9,7 +9,7 @@ use crate::widgets::{
     NumericSpec, Unit, combo_arrow_step, field_row_tracked, numeric_slider_tracked,
 };
 use crate::{
-    ACCENT, BORDER, ERROR, FIELD_BG, OK, StudioApp, TEXT_DIM, TEXT_MUTED, WARN, paint_handle, tt,
+    ACCENT, BORDER, FIELD_BG, OK, StudioApp, TEXT_DIM, TEXT_MUTED, WARN, paint_handle, tt,
 };
 use eframe::egui;
 use egui::{Align2, Color32, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
@@ -271,12 +271,17 @@ impl StudioApp {
                         let fits = points
                             .first()
                             .is_none_or(|(pull, _)| pull - deadzone >= 0.10 && full - pull >= 0.05);
-                        let option = ui
-                            .add_enabled(
-                                fits,
-                                egui::Button::selectable(current == Some(index), *label),
-                            )
-                            .on_disabled_hover_text("Lower the pull deadzone to use this preset");
+                        let option = ui.add_enabled(
+                            fits,
+                            egui::Button::selectable(current == Some(index), *label),
+                        );
+                        if !fits && option.contains_pointer() {
+                            crate::widgets::warn_hover(
+                                ui,
+                                option.rect,
+                                "Lower the pull deadzone to use this preset",
+                            );
+                        }
                         if tt(option, key).clicked() {
                             chosen = Some(index);
                         }
@@ -765,13 +770,16 @@ impl StudioApp {
         );
 
         let point_error = self.trigger_points_error(consumer);
-        let border_color = if point_error.is_some() { ERROR } else { BORDER };
+        let border_color = BORDER;
         painter.rect_stroke(
             plot,
             5.0,
             Stroke::new(1.0_f32, border_color),
             StrokeKind::Inside,
         );
+        if let Some(error) = point_error {
+            crate::widgets::warn_hover(ui, plot, error);
+        }
         let plot_response = ui.interact(
             plot,
             ui.id().with((accel_path, "plot-points")),

@@ -1,0 +1,395 @@
+//! Pointer stability, verb reveal, and validation geometry regressions.
+use super::*;
+use crate::bindings::{Situation, page_rects};
+use crate::focus::NodeKind;
+
+fn offset(harness: &Harness<StudioApp>) -> f32 {
+    egui::scroll_area::State::load(&harness.ctx, harness.state().content_scroll_id.unwrap())
+        .unwrap()
+        .offset
+        .y
+}
+
+fn viewport(harness: &Harness<StudioApp>) -> egui::Rect {
+    harness.ctx.data(|data| {
+        data.get_temp(harness.state().content_scroll_id.unwrap().with("viewport"))
+            .unwrap()
+    })
+}
+
+fn pointer(harness: &mut Harness<StudioApp>, pos: egui::Pos2, click: bool) {
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::PointerMoved(pos));
+    harness.step();
+    if click {
+        for pressed in [true, false] {
+            harness.input_mut().events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            harness.step();
+        }
+    }
+    for _ in 0..4 {
+        harness.step();
+    }
+}
+
+fn place_in_view(harness: &mut Harness<StudioApp>, rect: egui::Rect) {
+    let id = harness.state().content_scroll_id.unwrap();
+    let mut state = egui::scroll_area::State::load(&harness.ctx, id).unwrap();
+    state.offset.y = (offset(harness) + rect.bottom() - viewport(harness).bottom() + 36.0)
+        .clamp(0.0, harness.state().content_scroll_max);
+    state.store(&harness.ctx, id);
+    harness.step();
+    harness.step();
+}
+
+#[test]
+fn pointer_callout_dock_key_and_layer_do_not_scroll_the_page() {
+    let mut harness = require_harness([1440.0, 600.0], journey_config("layout_pointer"));
+    open_controller_tab(&mut harness, ControllerTab::Bindings);
+    let callout = page_rects(&harness.ctx)
+        .callouts
+        .into_iter()
+        .find(|(code, _)| code == "BTN_START")
+        .unwrap()
+        .1;
+    place_in_view(&mut harness, callout);
+    let callout = page_rects(&harness.ctx)
+        .callouts
+        .into_iter()
+        .find(|(code, _)| code == "BTN_START")
+        .unwrap()
+        .1;
+    let before = offset(&harness);
+    pointer(&mut harness, callout.center(), false);
+    assert_eq!(offset(&harness), before, "hover keeps the viewport");
+    pointer(&mut harness, callout.center(), true);
+    assert!(
+        harness.state().buttons.dock.is_some(),
+        "click opens the dock"
+    );
+    assert_eq!(
+        offset(&harness),
+        before,
+        "opening a dock below the fold stays put"
+    );
+
+    let key = page_rects(&harness.ctx)
+        .picks
+        .into_iter()
+        .find(|(key, _)| key == "dock:key.a")
+        .unwrap()
+        .1;
+    place_in_view(&mut harness, key);
+    let key = page_rects(&harness.ctx)
+        .picks
+        .into_iter()
+        .find(|(key, _)| key == "dock:key.a")
+        .unwrap()
+        .1;
+    let before = offset(&harness);
+    pointer(&mut harness, key.center(), true);
+    assert_eq!(
+        offset(&harness),
+        before,
+        "dock key click keeps the viewport"
+    );
+
+    let layer = page_rects(&harness.ctx)
+        .picks
+        .into_iter()
+        .find(|(key, _)| key == "layer:1")
+        .unwrap()
+        .1;
+    place_in_view(&mut harness, layer);
+    let layer = page_rects(&harness.ctx)
+        .picks
+        .into_iter()
+        .find(|(key, _)| key == "layer:1")
+        .unwrap()
+        .1;
+    let before = offset(&harness);
+    pointer(&mut harness, layer.center(), true);
+    assert_eq!(offset(&harness), before, "layer click keeps the viewport");
+}
+
+#[test]
+fn verb_to_offscreen_field_reveals_it_and_visible_moves_stay_put() {
+    let mut harness = require_harness([1440.0, 500.0], journey_config("layout_verb"));
+    open_controller_tab(&mut harness, ControllerTab::Device);
+    let target = harness
+        .state()
+        .focus
+        .nodes()
+        .iter()
+        .filter(|node| matches!(node.kind, NodeKind::Field(_)))
+        .filter(|node| {
+            !harness.state().focus.chain(node.id).iter().any(|id| {
+                harness
+                    .state()
+                    .focus
+                    .node(*id)
+                    .is_some_and(|n| matches!(n.kind, NodeKind::Chrome(_)))
+            })
+        })
+        .max_by(|a, b| a.rect.bottom().total_cmp(&b.rect.bottom()))
+        .unwrap()
+        .id;
+    assert!(!viewport(&harness).contains_rect(harness.state().focus.node(target).unwrap().rect));
+    goto(&mut harness, target);
+    harness.step();
+    harness.step();
+    assert!(offset(&harness) > 0.0);
+    assert!(viewport(&harness).contains_rect(harness.state().focus.node(target).unwrap().rect));
+    let before = offset(&harness);
+    press_verb(&mut harness, Verb::Right);
+    assert_eq!(
+        offset(&harness),
+        before,
+        "a visible or blocked focus move stays put"
+    );
+}
+
+#[test]
+fn modset_daemon_warning_and_page_banners_preserve_every_control_rect() {
+    let mut harness = require_harness([1440.0, 1200.0], journey_config("layout_warning"));
+    open_controller_tab(&mut harness, ControllerTab::Bindings);
+    harness.state_mut().buttons.situation = Situation::Set(0);
+    crate::widgets::expand_section(&harness.ctx, "buttons-layer-settings");
+    harness.step();
+    // Use the real disclosure so the test follows its current persistent key.
+    if let Some((_, rect)) = page_rects(&harness.ctx)
+        .picks
+        .iter()
+        .find(|(key, _)| key == "modset:settings")
+    {
+        let rect = *rect;
+        pointer(&mut harness, rect.center(), true);
+    }
+    assert!(
+        page_rects(&harness.ctx)
+            .picks
+            .iter()
+            .any(|(name, _)| name == "modset:delete"),
+        "layer settings are open"
+    );
+    // Editing a binding on an activator uses the daemon's exact validation message.
+    crate::model::set_json_path(
+        &mut harness.state_mut().model,
+        "gamepad.navi.modset.0.bindings.BTN_TL",
+        serde_json::json!("key.enter"),
+    );
+    harness.step();
+    harness.step();
+    assert!(
+        harness
+            .state()
+            .field_errors
+            .iter()
+            .any(|error| error.message.contains("mod buttons keep their Base tap")),
+        "{:?}",
+        harness.state().field_errors
+    );
+    let warned = page_rects(&harness.ctx);
+    let warned_native = harness.state().content_focus.clone();
+    // Same model without the message: the warning alone must not move anything.
+    let errors = std::mem::take(&mut harness.state_mut().field_errors);
+    harness.step();
+    harness.step();
+    assert!(
+        harness.state().field_errors.is_empty(),
+        "the comparison frame carries no warning"
+    );
+    let controls = page_rects(&harness.ctx);
+    assert_eq!(
+        controls.picks, warned.picks,
+        "every recorded control keeps its rect"
+    );
+    assert_eq!(controls.dock, warned.dock);
+    assert_eq!(controls.callouts, warned.callouts);
+    for (id, rect) in warned_native {
+        let after = harness
+            .state()
+            .content_focus
+            .iter()
+            .find(|(next, _)| *next == id)
+            .unwrap_or_else(|| panic!("native control {id:?} remains registered"))
+            .1;
+        assert_eq!(rect, after, "native control {id:?} stays put");
+    }
+    harness.state_mut().field_errors = errors;
+    let before = harness.state().content_focus.clone();
+    harness.state_mut().error = "Test save failure".into();
+    harness.state().live.lock().unwrap().stream_alive = true;
+    harness.state().live.lock().unwrap().status = serde_json::json!({"gamepad":{"enabled": false}});
+    harness.step();
+    harness.step();
+    for (id, rect) in before {
+        let after = harness
+            .state()
+            .content_focus
+            .iter()
+            .find(|(next, _)| *next == id)
+            .unwrap()
+            .1;
+        assert_eq!(rect, after, "page banners keep control {id:?} in place");
+    }
+    assert!(
+        harness.state_mut().inline_error().is_some(),
+        "Save remains blocked"
+    );
+}
+
+#[test]
+fn dock_keyboard_uses_square_keys_and_fits_at_both_owner_widths() {
+    for width in [1440.0, 2000.0] {
+        let mut harness = require_harness(
+            [width, 1100.0],
+            journey_config(&format!("layout_keys_{width}")),
+        );
+        open_controller_tab(&mut harness, ControllerTab::Bindings);
+        harness
+            .state_mut()
+            .buttons
+            .open_dock_code("BTN_SOUTH", Situation::Desktop);
+        harness.step();
+        harness.step();
+        let rects = page_rects(&harness.ctx);
+        let dock = rects.dock.unwrap();
+        let board = rects
+            .picks
+            .iter()
+            .find(|(key, _)| key == "keyboard-board")
+            .unwrap()
+            .1;
+        assert!(board.left() >= dock.left() && board.right() <= dock.right());
+        let key = rects
+            .picks
+            .iter()
+            .find(|(key, _)| key == "dock:key.a")
+            .unwrap()
+            .1;
+        assert!((key.width() - key.height()).abs() < 0.1, "{width}: {key:?}");
+    }
+}
+
+#[test]
+fn pointer_on_partially_visible_text_field_does_not_reveal_its_cursor() {
+    let mut harness = require_harness([1440.0, 500.0], journey_config("layout_pointer_text"));
+    open_controller_tab(&mut harness, ControllerTab::Bindings);
+    harness.state_mut().buttons.situation = Situation::Set(0);
+    let settings = page_rects(&harness.ctx)
+        .picks
+        .into_iter()
+        .find(|(key, _)| key == "modset:settings")
+        .unwrap()
+        .1;
+    place_in_view(&mut harness, settings);
+    let settings = page_rects(&harness.ctx)
+        .picks
+        .into_iter()
+        .find(|(key, _)| key == "modset:settings")
+        .unwrap()
+        .1;
+    pointer(&mut harness, settings.center(), true);
+    let id = analog::field(&harness, "Modset name");
+    let rect = harness.state().focus.node(id).unwrap().rect;
+    let scroll = harness.state().content_scroll_id.unwrap();
+    let mut state = egui::scroll_area::State::load(&harness.ctx, scroll).unwrap();
+    state.offset.y = (offset(&harness) + rect.top() - viewport(&harness).bottom() + 5.0)
+        .clamp(0.0, harness.state().content_scroll_max);
+    state.store(&harness.ctx, scroll);
+    harness.step();
+    harness.step();
+    let rect = harness.state().focus.node(id).unwrap().rect;
+    let visible = rect.intersect(viewport(&harness));
+    assert!(visible.height() > 0.0 && visible.height() < rect.height());
+    let before = offset(&harness);
+    pointer(&mut harness, visible.center(), true);
+    assert_eq!(
+        offset(&harness),
+        before,
+        "native cursor scrolling cannot move a pointer click"
+    );
+}
+
+#[test]
+fn pointer_actions_keep_buttons_theme_and_flydigi_viewports_at_both_widths() {
+    for (width, height) in [(1440.0, 920.0), (2000.0, 1100.0)] {
+        let mut harness = require_harness(
+            [width, height],
+            journey_config(&format!("layout_pages_{width}")),
+        );
+        open_controller_tab(&mut harness, ControllerTab::Bindings);
+        let callout = page_rects(&harness.ctx)
+            .callouts
+            .into_iter()
+            .find(|(code, _)| code == "BTN_START")
+            .unwrap()
+            .1;
+        let before = offset(&harness);
+        pointer(&mut harness, callout.center(), true);
+        assert!(harness.state().buttons.dock.is_some());
+        assert_eq!(offset(&harness), before, "{width}: drawing click");
+
+        harness.state_mut().section = Section::Popup;
+        harness.state_mut().popup_tab = PopupTab::Theme;
+        harness.step();
+        harness.step();
+        let id = analog::field(&harness, "Urgent indicator");
+        let index = harness
+            .state()
+            .content_focus
+            .iter()
+            .position(|(field, _)| *field == id)
+            .unwrap();
+        let id = harness.state().content_focus[index + 2].0;
+        let rect = harness.state().focus.node(id).unwrap().rect;
+        place_in_view(&mut harness, rect);
+        let rect = harness.state().focus.node(id).unwrap().rect;
+        let before = offset(&harness);
+        pointer(&mut harness, rect.center(), true);
+        assert_eq!(
+            journey_value(&harness, "style.urgent_indicator"),
+            serde_json::json!("glow"),
+            "pointer activates the segmented choice"
+        );
+        assert_eq!(
+            offset(&harness),
+            before,
+            "{width}: Popup Theme choice click"
+        );
+        egui::Popup::close_all(&harness.ctx);
+
+        harness.state_mut().section = Section::FlyDigi;
+        harness.state_mut().flydigi = crate::flydigi::Page::fixture(FixtureOptions {
+            state: FixtureState::Dirty,
+            slot: 0,
+            focus: Some("all".into()),
+        });
+        harness.step();
+        harness.step();
+        let save = harness.state().content_focus[2].1;
+        place_in_view(&mut harness, save);
+        let save = harness.state().content_focus[2].1;
+        let before = offset(&harness);
+        let fields_before = harness.state().content_focus.len();
+        pointer(&mut harness, save.center(), true);
+        assert_eq!(
+            harness.state().content_focus.len(),
+            fields_before + 2,
+            "click adds the Confirm write and Cancel controls"
+        );
+        assert_eq!(
+            offset(&harness),
+            before,
+            "{width}: FlyDigi action and confirmation"
+        );
+    }
+}

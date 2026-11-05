@@ -113,11 +113,6 @@ impl StudioApp {
             let visible = rects.dock.is_some_and(|dock| dock.intersects(*rect));
             if visible {
                 paint_focus_ring(ui, *rect);
-                if !self.focus.position_unchanged() {
-                    ui.ctx().data_mut(|data| {
-                        data.insert_temp(egui::Id::new(DOCK_FOCUS_SCROLL_KEY), Some(*rect));
-                    });
-                }
             }
         }
     }

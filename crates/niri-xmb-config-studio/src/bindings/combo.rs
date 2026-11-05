@@ -86,9 +86,13 @@ impl StudioApp {
         });
         let error = combo_draft_error(&first, &second, &other);
         if let Some(error) = &error {
-            ui.label(RichText::new(error).size(10.0).color(WARN));
-        } else {
-            ui.add_space(14.0);
+            crate::widgets::warn_hover(
+                ui,
+                self.content_focus
+                    .last()
+                    .map_or(ui.min_rect(), |(_, rect)| *rect),
+                error,
+            );
         }
         ui.horizontal(|ui| {
             let apply_button = ui.add_enabled(error.is_none(), egui::Button::new("Apply"));
@@ -182,15 +186,21 @@ fn combo_button_menu(
         .show_ui(ui, |ui| {
             for (code, label) in BUTTONS {
                 if blocked(code) {
-                    ui.add_enabled(
+                    let response = ui.add_enabled(
                         false,
                         egui::Button::new(
                             RichText::new(format!("{code}   {label}"))
                                 .monospace()
                                 .size(10.5),
                         ),
-                    )
-                    .on_disabled_hover_text("The other combo already uses this pair");
+                    );
+                    if response.contains_pointer() {
+                        crate::widgets::warn_hover(
+                            ui,
+                            response.rect,
+                            "The other combo already uses this pair",
+                        );
+                    }
                 } else if ui
                     .selectable_label(
                         *code == current,

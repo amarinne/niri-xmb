@@ -16,7 +16,7 @@ use crate::focus::{page_id, paint_focus_ring};
 use crate::live::{GamepadLiveView, LiveState};
 use crate::widgets::{SectionId, icons, section_card_keyed};
 use crate::{
-    ACCENT, BORDER, ERROR, FIELD_BG, OK, StudioApp, TEXT_DIM, TEXT_MUTED, WARN, card_frame,
+    ACCENT, BORDER, FIELD_BG, OK, StudioApp, TEXT_DIM, TEXT_MUTED, WARN, card_frame,
     draw_cursor_icon,
 };
 use eframe::egui;
@@ -262,17 +262,13 @@ impl StudioApp {
                 .color(TEXT_DIM),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if let Some(error) = live.status["error"].as_str() {
-                    ui.label(RichText::new(error).size(9.5).color(ERROR));
-                } else if !live.error.is_empty() {
-                    ui.label(RichText::new(&live.error).size(9.5).color(ERROR));
-                } else {
-                    ui.label(
-                        RichText::new("click button to inspect & map")
-                            .size(9.0)
-                            .color(TEXT_DIM),
-                    );
-                }
+                let hint = ui.label(
+                    RichText::new("click button to inspect & map")
+                        .size(9.0)
+                        .color(TEXT_DIM),
+                );
+                let error = live.status["error"].as_str().unwrap_or(&live.error);
+                crate::widgets::warn_hover(ui, hint.rect, error);
             });
         });
     }
