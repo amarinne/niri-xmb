@@ -96,6 +96,19 @@ impl StudioApp {
         let (page, chrome) = self.content_focus.split_at(split);
         self.focus.register_fields(page, false, &marks);
         self.focus.register_fields(chrome, true, &marks);
+        if let Some(id) = self
+            .focus
+            .current()
+            .and_then(|node| self.focus.replacement_field(node.id))
+            && !self.focus.focused(id)
+        {
+            self.focus.sync(id);
+        }
+        if let Some(edit) = &mut self.field_edit
+            && let Some(id) = self.focus.replacement_field(edit.id)
+        {
+            edit.id = id;
+        }
     }
 
     /// Index of the focused native stop in `content_focus`.

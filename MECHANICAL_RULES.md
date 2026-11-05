@@ -19,7 +19,7 @@ cargo test -p niri-xmb --bin niri-xmb drop_transaction::ordering
 | --- | --- |
 | `studio-numeric-widget` | Studio code outside `widgets.rs` does not build a bespoke `DragValue`. Numeric boxes use the shared widgets so every box shows its unit with the same alignment. |
 | `studio-glyph` | String literals in the studio do not contain glyphs the studio font lacks (`☷ ✓ ✕ →`). |
-| `studio-pointer-only` | Studio code uses right-click, middle-click, double-click and drag gestures only in the files listed in `KEYBOARD_TWINS` (`rules/studio_pointer_only.rs`). Each entry names the keyboard path that does the same action. A new gesture elsewhere fails the run. |
+| `studio-pointer-only` | Studio code uses right-click, middle-click, double-click and drag gestures only in the files listed in `KEYBOARD_TWINS` (`rules/studio_pointer_only.rs`). Each entry names the keyboard path that does the same action. Curve graph drags and double/right click have a function-scoped allowance for their numeric, add, and delete twins; other curve functions remain checked. A new gesture elsewhere fails the run. |
 | `studio-field-activation` | A studio stop registered from a widget that senses no click (a `Slider`, `Sense::drag()`, or `Sense::hover()`) records its field kind with `mark_kind` in the same function, so confirm opens its editor. The journey `every_registered_field_has_a_non_pointer_activation` checks the same at runtime on every page. |
 | `core-ambient-clock` | Core state and planning code does not read `Instant::now` or `SystemTime::now`; the event loop passes `now` in. |
 

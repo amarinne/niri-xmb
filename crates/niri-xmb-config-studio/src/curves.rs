@@ -1,5 +1,8 @@
 //! Trigger curve shaping, presets, graphs and the point inspector.
 
+mod points;
+use points::{point_seed, pull_before};
+
 use crate::live::GamepadLiveView;
 use crate::model::{Consumer, defaults, get_path, set_json_path};
 use crate::widgets::{
@@ -39,42 +42,14 @@ impl StudioApp {
     }
 
     pub(crate) fn trigger_points_error(&self, consumer: Consumer) -> Option<String> {
-        let deadzone = get_path(&self.model, &shape_path(consumer, "deadzone"))
-            .and_then(Value::as_f64)
-            .unwrap_or_else(defaults::trigger_deadzone) as f32;
-        let full = self.pull_full(consumer);
-        let points = self.trigger_points(consumer);
-        if points.len() > 5 {
-            return Some("At most five points".to_string());
-        }
-        let mut previous_pull = deadzone;
-        let mut previous_output = 0.0_f32;
-        for (index, point) in points.iter().enumerate() {
-            if !point.pull.is_finite() || !point.output.is_finite() {
-                return Some(format!("Point {} has a non-finite value", index + 1));
-            }
-            if point.pull <= deadzone || point.pull >= full {
-                return Some(format!(
-                    "Point {} pull must be inside the trigger",
-                    index + 1
-                ));
-            }
-            if point.pull - previous_pull < 0.10 {
-                return Some(format!(
-                    "Point {} must be at least 10% after the previous point",
-                    index + 1
-                ));
-            }
-            if point.output < previous_output || !(0.0..=1.0).contains(&point.output) {
-                return Some(format!(
-                    "Point {} shape must stay between 0% and 100% and not decrease",
-                    index + 1
-                ));
-            }
-            previous_pull = point.pull;
-            previous_output = point.output;
-        }
-        None
+        let key = match consumer {
+            Consumer::Pointer => &shape_path(Consumer::Pointer, ""),
+            Consumer::Scroll => &shape_path(Consumer::Scroll, ""),
+        };
+        self.field_errors
+            .iter()
+            .find(|error| error.path.starts_with(key))
+            .map(|error| error.message.clone())
     }
 
     /// The first invalid shape of any consumer, scroll's marked.
@@ -153,7 +128,7 @@ impl StudioApp {
         }
     }
 
-    fn add_trigger_point(&mut self, consumer: Consumer) {
+    pub(crate) fn add_trigger_point(&mut self, consumer: Consumer) {
         let points = self.trigger_points(consumer);
         if points.len() >= 5 {
             return;
@@ -165,16 +140,7 @@ impl StudioApp {
         let curve = get_path(&self.model, &shape_path(consumer, "curve"))
             .and_then(Value::as_f64)
             .unwrap_or_else(defaults::trigger_curve) as f32;
-        let Some(pull) = [0.50_f32, 0.60, 0.40, 0.70, 0.30, 0.80]
-            .into_iter()
-            .find(|pull| {
-                *pull > deadzone + 0.10
-                    && *pull < full - 0.05
-                    && points
-                        .iter()
-                        .all(|point| (point.pull - *pull).abs() >= 0.10)
-            })
-        else {
+        let Some(pull) = point_seed(&points, deadzone, full) else {
             return;
         };
         let output = trigger_shape(pull, deadzone, full, curve, &points);
@@ -194,10 +160,10 @@ impl StudioApp {
         let full = self.pull_full(consumer);
         let max = points
             .first()
-            .map(|point| (point.pull - 0.10).max(0.0))
+            .map(|point| pull_before(point.pull).max(0.0))
             .unwrap_or(0.9)
             .min(0.9)
-            .min((full - 0.10).max(0.0));
+            .min((full - 0.10001).max(0.0));
         let mut value = get_path(&self.model, &shape_path(consumer, "deadzone"))
             .and_then(Value::as_f64)
             .unwrap_or_else(defaults::trigger_deadzone);
@@ -223,9 +189,7 @@ impl StudioApp {
                 json!(value),
             );
         }
-        if value > max as f64 {
-            ui.colored_label(ERROR, "deadzone is too close to the first point");
-        }
+        self.show_field_error(ui, &deadzone_path);
     }
 
     /// Pull cap: the pull at or above which the trigger counts as 100%, for
@@ -240,7 +204,7 @@ impl StudioApp {
             .trigger_points(consumer)
             .last()
             .map_or(0.0, |point| f64::from(point.pull) + 0.02);
-        let min = (deadzone + 0.10).max(last).clamp(0.5, 1.0);
+        let min = (deadzone + 0.10001).max(last).clamp(0.5, 1.0);
         let mut value = get_path(&self.model, &path)
             .and_then(Value::as_f64)
             .unwrap_or_else(defaults::trigger_full_pull);
@@ -258,11 +222,13 @@ impl StudioApp {
         if changed {
             set_json_path(&mut self.model, &path, json!(value));
         }
+        self.show_field_error(ui, &path);
     }
 
     pub(crate) fn trigger_presets(&mut self, ui: &mut Ui, consumer: Consumer) {
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Shape").size(10.0).color(TEXT_DIM));
+            let shape = ui.label(RichText::new("Shape").size(10.0).color(TEXT_DIM));
+            crate::focus::mark_row(ui, shape.rect, "Shape");
             let deadzone = get_path(&self.model, &shape_path(consumer, "deadzone"))
                 .and_then(Value::as_f64)
                 .unwrap_or_else(defaults::trigger_deadzone) as f32;
@@ -320,34 +286,33 @@ impl StudioApp {
             if let Some(index) = chosen {
                 self.apply_trigger_preset(consumer, index);
             }
-            let add_point = ui.small_button("+ Point");
+            let add_point = ui.small_button(crate::i18n::label_for_key("ui.curve.add", "+ Point"));
             self.note_content(&add_point);
+            crate::focus::mark_row(
+                ui,
+                Rect::from_min_max(
+                    add_point.rect.left_top() - Vec2::new(1.0, 0.0),
+                    add_point.rect.left_bottom(),
+                ),
+                "+ Point",
+            );
             if add_point.clicked() {
                 self.add_trigger_point(consumer);
             }
             let convert = tt(ui.small_button("Edit as points"), "ui.action.convert_curve");
             self.note_content(&convert);
+            crate::focus::mark_row(
+                ui,
+                Rect::from_min_max(
+                    convert.rect.left_top() - Vec2::new(1.0, 0.0),
+                    convert.rect.left_bottom(),
+                ),
+                "Edit as points",
+            );
             if convert.clicked() {
-                let deadzone = get_path(&self.model, &shape_path(consumer, "deadzone"))
-                    .and_then(Value::as_f64)
-                    .unwrap_or_else(defaults::trigger_deadzone)
-                    as f32;
-                let curve = get_path(&self.model, &shape_path(consumer, "curve"))
-                    .and_then(Value::as_f64)
-                    .unwrap_or_else(defaults::trigger_curve) as f32;
-                let points = [0.25_f32, 0.50, 0.75]
-                    .into_iter()
-                    .map(|pull| CurvePoint {
-                        pull,
-                        output: trigger_shape(pull, deadzone, full, curve, &[]),
-                    })
-                    .collect::<Vec<_>>();
-                self.set_trigger_points(consumer, &points);
-            }
-            let clear = ui.small_button("Clear");
-            self.note_content(&clear);
-            if clear.clicked() {
-                self.set_trigger_points(consumer, &[]);
+                for _ in self.trigger_points(consumer).len()..3 {
+                    self.add_trigger_point(consumer);
+                }
             }
         });
     }
@@ -364,145 +329,6 @@ impl StudioApp {
             set_json_path(&mut self.model, &shape_path(consumer, "curve"), json!(1.0));
         }
         self.set_trigger_points(consumer, &points);
-    }
-
-    pub(crate) fn point_inspector(&mut self, ui: &mut Ui, consumer: Consumer) {
-        let points = self.trigger_points(consumer);
-        let Some((owner, index)) = self.selected_point else {
-            return;
-        };
-        if owner != consumer {
-            return;
-        }
-        if index >= points.len() {
-            self.selected_point = None;
-            return;
-        }
-        let start = ui.cursor().min;
-        let invalid = self.trigger_points_error(consumer);
-        let point = points[index];
-        let deadzone = get_path(&self.model, &shape_path(consumer, "deadzone"))
-            .and_then(Value::as_f64)
-            .unwrap_or_else(defaults::trigger_deadzone) as f32;
-        let curve = get_path(&self.model, &shape_path(consumer, "curve"))
-            .and_then(Value::as_f64)
-            .unwrap_or_else(defaults::trigger_curve) as f32;
-        let full = self.pull_full(consumer);
-        let shape = trigger_shape(point.pull, deadzone, full, curve, &points);
-        let accel_path = match consumer {
-            Consumer::Pointer => "gamepad.navi.pointer.accel",
-            Consumer::Scroll => "gamepad.navi.pointer.scroll_accel",
-        };
-        let accel_defaults = match consumer {
-            Consumer::Pointer => defaults::pointer_accel(),
-            Consumer::Scroll => defaults::scroll_accel(),
-        };
-        let read = |key: &str, default: f32| {
-            get_path(&self.model, &format!("{accel_path}.{key}"))
-                .and_then(Value::as_f64)
-                .map_or(default, |value| value as f32)
-        };
-        let floor = read("decel_floor", accel_defaults.decel_floor).clamp(0.0, 1.0);
-        let cap = read("boost_cap", accel_defaults.boost_cap).clamp(1.0, 100.0);
-        ui.separator();
-        let mut delete = false;
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(format!("Point {}", index + 1)).strong());
-            let delete_button = ui.small_button("Delete point");
-            self.note_content(&delete_button);
-            delete = delete_button.clicked();
-        });
-        if delete {
-            let mut next = points.clone();
-            next.remove(index);
-            self.set_trigger_points(consumer, &next);
-            self.selected_point = None;
-            return;
-        }
-        let mut pull = point.pull as f64;
-        let mut output = point.output as f64;
-        let (pull_changed, pull_slider) = field_row_tracked(ui, None, "Pull", |ui| {
-            // A shape point may sit anywhere between the deadzone and the pull
-            // cap, so its bar is the whole valid envelope (documented edge
-            // case); a narrower bar would hide where the point can go.
-            numeric_slider_tracked(
-                ui,
-                &mut pull,
-                NumericSpec::new(
-                    f64::from(deadzone + 0.001) * 100.0,
-                    f64::from(full - 0.001) * 100.0,
-                    f64::from(deadzone + 0.001) * 100.0..=f64::from(full - 0.001) * 100.0,
-                    0.5,
-                    Unit::Percent,
-                ),
-            )
-        });
-        self.note_content(&pull_slider);
-        let (output_changed, output_slider) = field_row_tracked(ui, None, "Shape", |ui| {
-            numeric_slider_tracked(
-                ui,
-                &mut output,
-                // Output spans 0-100% of the shaped pull, which is its full
-                // meaningful range (documented edge case).
-                NumericSpec::new(0.0, 100.0, 0.0..=100.0, 0.5, Unit::Percent),
-            )
-        });
-        self.note_content(&output_slider);
-        if pull_changed || output_changed {
-            let mut next = points.clone();
-            let previous_pull = index
-                .checked_sub(1)
-                .map(|previous| next[previous].pull)
-                .unwrap_or(deadzone + 0.001);
-            let next_pull = next
-                .get(index + 1)
-                .map(|next| next.pull)
-                .unwrap_or(full - 0.001);
-            let previous_output = index
-                .checked_sub(1)
-                .map(|previous| next[previous].output)
-                .unwrap_or(0.0);
-            let next_output = next.get(index + 1).map(|next| next.output).unwrap_or(1.0);
-            let min_pull = previous_pull + 0.10;
-            let max_pull = next_pull - 0.10;
-            if min_pull <= max_pull {
-                next[index].pull = (pull as f32).clamp(min_pull, max_pull);
-            }
-            next[index].output = (output as f32).clamp(previous_output, next_output);
-            self.set_trigger_points(consumer, &next);
-        }
-        ui.label(
-            RichText::new(format!(
-                "Pull {:.0}% -> shape {:.0}%",
-                point.pull * 100.0,
-                shape * 100.0
-            ))
-            .monospace()
-            .size(10.0)
-            .color(TEXT_MUTED),
-        );
-        let (decel, accel) = (decel_multiplier(floor, shape), cap.powf(shape));
-        ui.label(
-            RichText::new(format!(
-                "{}: {} {:.2}× ({:.0}%) · {} {:.2}× ({:.0}%)",
-                consumer.label(),
-                trigger_axis_label(&self.trigger_axis("decel_axis")),
-                decel,
-                decel * 100.0,
-                trigger_axis_label(&self.trigger_axis("accel_axis")),
-                accel,
-                accel * 100.0,
-            ))
-            .monospace()
-            .size(10.0)
-            .color(TEXT_MUTED),
-        );
-        if let Some(error) = invalid {
-            let rect = Rect::from_min_max(start, ui.min_rect().max).expand(3.0);
-            ui.painter()
-                .rect_stroke(rect, 5.0, Stroke::new(1.5_f32, ERROR), StrokeKind::Inside);
-            ui.colored_label(ERROR, error);
-        }
     }
 
     /// Shared multiplier scale so the pointer and scroll pedal graphs compare.
@@ -797,10 +623,10 @@ impl StudioApp {
         {
             let max_deadzone = points
                 .first()
-                .map(|point| (point.pull - 0.10).max(0.0))
+                .map(|point| pull_before(point.pull).max(0.0))
                 .unwrap_or(0.9)
                 .min(0.9)
-                .min((full - 0.10).max(0.0));
+                .min((full - 0.10001).max(0.0));
             let value = ((position.x - plot.min.x) / plot.width()).clamp(0.0, max_deadzone);
             set_json_path(
                 &mut self.model,
@@ -1050,9 +876,8 @@ impl StudioApp {
             self.selected_point = Some((consumer, index));
         }
         if let Some(index) = remove_point {
-            next_points.remove(index);
-            self.set_trigger_points(consumer, &next_points);
-            self.selected_point = None;
+            self.selected_point = Some((consumer, index));
+            self.open_curve_delete(ui.ctx(), consumer, index);
         } else if move_point {
             self.set_trigger_points(consumer, &next_points);
         }

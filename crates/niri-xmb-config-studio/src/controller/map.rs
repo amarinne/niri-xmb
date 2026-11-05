@@ -5,7 +5,7 @@ use super::hotspots::{Hotspot, HotspotShape, Template, requested_hints, template
 use crate::bindings::BUTTONS;
 use crate::live::{GamepadLiveView, LiveState, axes_list};
 use crate::model::set_json_path;
-use crate::widgets::{DragAction, DragButton, responsive_group_columns};
+use crate::widgets::{DragAction, DragButton};
 use crate::{ACCENT, BORDER, FIELD_BG, StudioApp, TEXT, TEXT_DIM, TEXT_MUTED, metric_chip};
 use eframe::egui;
 use egui::{
@@ -707,43 +707,6 @@ impl StudioApp {
             diagnostics_label(ui, "Axes & triggers");
             axes_list(ui, view);
         }
-    }
-
-    pub(super) fn device_fields(&mut self, ui: &mut Ui) {
-        self.show_exact_field_error(ui, "gamepad");
-        responsive_group_columns(self, ui, 2, 2, |app, ui, group| {
-            if group == 0 {
-                app.device_input(ui);
-            } else {
-                app.device_mode(ui);
-            }
-        });
-    }
-
-    fn device_input(&mut self, ui: &mut Ui) {
-        self.bool_field(ui, "gamepad.enabled", "Enabled");
-        self.combo_field(
-            ui,
-            "gamepad.preset",
-            "Preset",
-            &["none", "auto", "xbox", "ds4", "flydigi"],
-        );
-        self.list_field(ui, "gamepad.devices", "Devices");
-    }
-
-    fn device_mode(&mut self, ui: &mut Ui) {
-        self.combo_field(
-            ui,
-            "gamepad.mode.default",
-            "Default mode",
-            &["game", "navi"],
-        );
-        self.bool_field(ui, "gamepad.mode.grab_in_navi", "Grab in navi");
-        self.bool_field(
-            ui,
-            "gamepad.mode.reset_on_disconnect",
-            "Reset on disconnect",
-        );
     }
 }
 

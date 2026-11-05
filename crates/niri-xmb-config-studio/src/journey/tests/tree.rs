@@ -270,7 +270,7 @@ fn tree_keyboard_filters_on_screen() {
         harness
             .state()
             .breadcrumb()
-            .starts_with(&crumb(&["Keyboard", "Keymap"]))
+            .starts_with(&crumb(&["Keyboard", "Search and filter"]))
     );
     press_verb(&mut harness, Verb::Confirm);
     assert!(harness.state().osk.is_some());

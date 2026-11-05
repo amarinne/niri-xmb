@@ -27,6 +27,8 @@
 //! `nav:N` for the rail, `tabs:N` for a page tab, `call:N` for the Nth
 //! button callout in draw order, `dock:N` for the Nth dock item with
 //! `SHOT_DOCK` open, or `content:N` for the Nth native stop),
+//! `SHOT_FIELD` (focus a registered field by its label),
+//! `SHOT_CURVE_POINT` (seed a valid Pointer point before focusing),
 //! `SHOT_VERBS` (pad verbs from pointer mode, comma separated, such as
 //! `down,confirm,confirm,confirm`),
 //! `SHOT_MENU` (any value: open the main menu),
@@ -378,6 +380,14 @@ fn render_studio_png() {
         ));
         harness.ctx.data_mut(|data| data.insert_temp(id, synced));
     }
+    if std::env::var_os("SHOT_CURVE_POINT").is_some() {
+        harness
+            .state_mut()
+            .add_trigger_point(crate::model::Consumer::Pointer);
+        if std::env::var("SHOT_SYNC").as_deref() != Ok("0") {
+            copy_pointer_response_to_scroll(&mut harness.state_mut().model);
+        }
+    }
     if let Ok(activation) = std::env::var("SHOT_XHB_ACTIVATION") {
         assert!(["hold", "toggle", "mixed"].contains(&activation.as_str()));
         harness.state_mut().model["gamepad"]["navi"]["xhb"]["activation"] =
@@ -442,6 +452,13 @@ fn render_studio_png() {
     // Pad verbs, comma separated, from pointer mode: for example
     // `down,confirm,confirm,confirm` shows the breadcrumb and hint bar of a
     // field.
+    if let Ok(label) = std::env::var("SHOT_FIELD") {
+        let id = crate::journey::node_labelled(&harness, &label, |node| {
+            matches!(node.kind, crate::focus::NodeKind::Field(_))
+        });
+        crate::journey::goto(&mut harness, id);
+        assert_eq!(harness.state().focus.current().unwrap().label, label);
+    }
     if let Ok(verbs) = std::env::var("SHOT_VERBS") {
         for name in verbs.split(',').filter(|name| !name.is_empty()) {
             let verb = crate::verbs::Verb::parse(name.trim())
@@ -519,6 +536,30 @@ fn render_studio_png() {
     for _ in 0..3 {
         harness.step();
         thread::sleep(std::time::Duration::from_millis(20));
+    }
+    if std::env::var_os("SHOT_FIELD").is_some() {
+        // A delayed input banner can move the target after the worker wait.
+        // Capture only after the scroll offset has affected a painted frame.
+        let visible = |harness: &Harness<StudioApp>| {
+            let app = harness.state();
+            let viewport = harness
+                .ctx
+                .data_mut(|data| {
+                    data.get_temp::<egui::Rect>(app.content_scroll_id.unwrap().with("viewport"))
+                })
+                .unwrap();
+            viewport.contains_rect(app.focus.current().unwrap().rect)
+        };
+        for _ in 0..8 {
+            if visible(&harness) {
+                break;
+            }
+            harness.step();
+        }
+        assert!(
+            visible(&harness),
+            "SHOT_FIELD must be visible in the capture"
+        );
     }
     let image = harness.render().expect("render");
     image.save(&out).expect("save png");

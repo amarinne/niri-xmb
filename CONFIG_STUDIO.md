@@ -141,12 +141,22 @@ entry appears as **niri-xmb Config**.
 - The dock lists actions as plain-language buttons. Open combo and mode toggle
   use the shared input picker. Modset activators use a comma-separated text field.
   The hover ring and selection highlight use the drawing control ids.
-- **Trigger Lab:** the graphs and point inspector live in the left Analog
-  Response panel; the **Acceleration** group (cursor + wheel icons) holds the
-  shared brake/boost axis pickers, presets, pull deadzone, shape curve, speed
-  SOCD, and the point list. The meter shows the configured
-  brake and boost pulls, their multipliers, and the net multiplier for the
-  selected consumer.
+- **Trigger curves:** each curve in the Acceleration area has its own group.
+  With Sync on, Pointer and Scroll share the Pointer curve. With Sync off,
+  each consumer has its own curve. Point selects any interior point; its
+  final + Point entry adds a valid point in an available gap. Pull and Output
+  edit percentages within the neighboring points' bounds. Delete point opens
+  on Cancel; close cancels, and choosing Delete removes the point. Zero
+  interior points uses Shape curve again. Pull deadzone, Pull cap, and Shape
+  curve stay reachable. Mouse dragging edits the same values.
+- **Device Settings:** Input holds Enabled, Preset, and Layout. Devices is a
+  list of path groups with independent selection toggles. Automatic discovery
+  clears the path selection. + Device path seeds an unused absolute event
+  path, and each selected path has a text field. Rescue and defaults holds
+  the rescue toggle and startup and disconnect behavior.
+- **Diagnostics:** Live state shows controller buttons and axes. Confirm into
+  the group, then use up and down on Scroll live state. Close leaves that
+  field. Discovery contains Enabled, Preset, and detected device paths.
 - **Acceleration graphs:** each graph plots trigger pull (0–100%) against
   speed multiplier with a ×1.0 neutral line, shades the pull deadzone, labels
   the configured brake/boost inputs directly on each curve, and marks the live
@@ -181,14 +191,13 @@ entry appears as **niri-xmb Config**.
 - **Controller:** the current layout with live pressed-button highlights,
   trigger bars, and each control's Desktop and Popup binding plus the modsets that activate or rebind it. Live state comes from `gamepad.live` in
   `niri-xmb status` and the pushed gamepad frames.
-- **Keyboard:** the full Niri keybind map read from `~/.config/niri/config.kdl`
-  and its includes. The full-size ANSI board (104 keys: main block,
-  navigation cluster, and numpad, square caps) scales to the available
-  width and sits beside an aligned Hotkey / Action / Source table; it stacks
-  below 1080 points and scrolls sideways below its minimum size. Bound keys are tinted, keys held in
-  the studio light up, clicking a key filters the list, and overridden or
-  duplicate binds are flagged. The search box filters by hotkey, action, or
-  overlay title.
+- **Keyboard:** Search and filter, Results, and Key drawing are separate
+  groups. Search filters hotkeys, actions, or titles; pad confirm opens the
+  on-screen keyboard. Results is a list of binding groups. Each hotkey button
+  opens its full action and source path. The bindings remain read-only. The
+  full-size ANSI drawing scales beside the results above 1080 points and
+  stacks below that width. Confirm on a key filters the list. Bound keys are
+  tinted, held keys light up, and duplicate or overridden binds are flagged.
 - The top command bar holds the config path and Load. The sidebar footer (a
   bottom bar in narrow windows) holds save status, Undo/Redo, Changes, the
   Manual/Hot save switch, and the Save & Restart button in Manual mode.

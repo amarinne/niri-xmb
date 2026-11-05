@@ -354,6 +354,9 @@ impl StudioApp {
     /// the verbs; otherwise they drive the navigation tree.
     pub(crate) fn apply_verb(&mut self, ctx: &egui::Context, verb: Verb, source: VerbSource) {
         self.last_source = source;
+        if self.curve_delete_verb(ctx, verb) {
+            return;
+        }
         if verb == Verb::Close {
             self.verb_close(ctx);
         } else if self.show_menu {
@@ -391,7 +394,9 @@ impl StudioApp {
             }
         } else {
             self.nav_frame.acted = true;
-            self.tree_verb(ctx, verb, source);
+            if !self.diagnostics_scroll_verb(ctx, verb) {
+                self.tree_verb(ctx, verb, source);
+            }
         }
     }
 
