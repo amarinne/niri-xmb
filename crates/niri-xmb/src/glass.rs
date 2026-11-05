@@ -100,6 +100,10 @@ impl Glass {
         self.light_ink = Some(light);
         self.key = None;
     }
+    /// Record the compositor-backend choice so it persists like a captured one.
+    pub fn remember_ink(&mut self, light: bool) {
+        self.light_ink = Some(light);
+    }
     pub fn clear_pixels(&mut self) {
         self.key = None;
         self.tile = None;
