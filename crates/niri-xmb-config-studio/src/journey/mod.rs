@@ -1127,6 +1127,7 @@ mod tests {
     mod devices;
     mod flydigi;
     mod keyboard;
+    mod layout;
     mod modsets;
     mod osk;
     mod popup_lists;

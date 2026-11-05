@@ -49,6 +49,11 @@ macro_rules! e {
 /// config path (dynamic segments written `*`), then `ui.*` entries.
 pub static CATALOG: &[Entry] = &[
     e!(
+        "ui.source_change",
+        "Source change",
+        "Choose whether to replace conflicting bindings."
+    ),
+    e!(
         "gamepad.popup_confirm_button",
         "Confirm button",
         "Cross (Xbox A) or Circle (Xbox B) confirms on every layout. auto uses this button for Confirm and the other for Close. Explicit per-verb button lists override this setting."

@@ -427,40 +427,20 @@ pub(super) fn keyboard_rows() -> Vec<Vec<DockKey>> {
     rows
 }
 
-/// Width the keyboard needs for every printed cap label to stay at 9pt.
-fn keyboard_min_width(ui: &Ui, rows: &[Vec<DockKey>]) -> f32 {
-    const PAD: f32 = 4.0;
-    const GAP: f32 = 2.0;
-    let columns = rows
-        .iter()
-        .map(|row| row.iter().map(|key| key.units as f32).sum::<f32>())
-        .fold(0.0_f32, f32::max);
-    let painter = ui.painter();
-    let mut unit = 0.0_f32;
-    for key in rows.iter().flatten().filter(|key| !key.label.is_empty()) {
-        let label = painter
-            .layout_no_wrap(key.label.clone(), egui::FontId::proportional(9.0), TEXT)
-            .size()
-            .x;
-        unit = unit.max((label + GAP + 4.0) / key.units.max(1) as f32);
-    }
-    unit * columns + PAD * 2.0 + 12.0
+/// The dock uses the same square 1u geometry as the Keyboard page.
+fn keyboard_min_width(_ui: &Ui, rows: &[Vec<DockKey>]) -> f32 {
+    keyboard_columns(rows) * 16.0 + 20.0
 }
 
-/// The Keys group as a miniature ANSI board, scaled to the dock row. Labels
-/// keep at least 9pt; a narrow dock scrolls the board sideways instead.
+fn keyboard_columns(rows: &[Vec<DockKey>]) -> f32 {
+    rows.iter()
+        .map(|row| row.iter().map(|key| f32::from(key.units) / 4.0).sum())
+        .fold(0.0_f32, f32::max)
+}
+
 fn keyboard_visual(ui: &mut Ui, width: f32, current: &str) -> Option<DockPick> {
     let rows = keyboard_rows();
-    let min_width = keyboard_min_width(ui, &rows);
-    if width + 0.5 < min_width {
-        return egui::ScrollArea::horizontal()
-            .id_salt("dock-keyboard-scroll")
-            .max_height(DOCK_VISUAL_HEIGHT + 14.0)
-            .show(ui, |ui| keyboard_visual_rows(ui, min_width, current, &rows))
-            .inner;
-    }
-    // Keys keep their shape: a wide dock does not stretch the board.
-    keyboard_visual_rows(ui, width.min(min_width * 1.12), current, &rows)
+    keyboard_visual_rows(ui, width.min(keyboard_min_width(ui, &rows)), current, &rows)
 }
 
 fn keyboard_visual_rows(
@@ -470,8 +450,10 @@ fn keyboard_visual_rows(
     rows: &[Vec<DockKey>],
 ) -> Option<DockPick> {
     const PAD: f32 = 4.0;
-    const GAP: f32 = 2.0;
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, DOCK_VISUAL_HEIGHT), Sense::hover());
+    let columns = keyboard_columns(rows);
+    let cell = ((width - 20.0) / columns.max(1.0)).max(1.0);
+    let height = rows.len() as f32 * cell + 34.0;
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
     panel_box(ui, rect, "KEYBOARD");
     record_pick_rect(ui.ctx(), "keyboard-board", rect);
     let board = Rect::from_min_max(
@@ -486,13 +468,8 @@ fn keyboard_visual_rows(
         Stroke::new(1.0_f32, BORDER),
         StrokeKind::Inside,
     );
-    let columns = rows
-        .iter()
-        .map(|row| row.iter().map(|key| key.units as f32).sum::<f32>())
-        .fold(0.0_f32, f32::max);
-    let row_count = rows.len() as f32;
-    let unit = (board.width() - PAD * 2.0) / columns.max(1.0);
-    let cell = (board.height() - PAD * 2.0) / row_count.max(1.0);
+    let columns = columns * 4.0;
+    let unit = cell / 4.0;
     let mut picked = None;
     for (row_index, row) in rows.iter().enumerate() {
         let row_units: f32 = row.iter().map(|key| key.units as f32).sum();
@@ -504,18 +481,12 @@ fn keyboard_visual_rows(
                 x += cap_width;
                 continue;
             }
-            let cap = Rect::from_min_size(
-                Pos2::new(x + GAP * 0.5, y + GAP * 0.5),
-                Vec2::new(
-                    (cap_width - GAP).max(1.0),
-                    (key.tall as f32 * cell - GAP).max(1.0),
-                ),
-            );
+            let cap = crate::widgets::key_cap(Pos2::new(x, y), cell, key.units, key.tall);
             match key.action {
                 Some(action) => {
                     let font = (cell * 0.38)
                         .min((cap.width() - 4.0) / (key.label.chars().count().max(1) as f32 * 0.62))
-                        .clamp(9.0, 11.0);
+                        .clamp(6.0, 11.0);
                     merge_pick(
                         &mut picked,
                         zone_pick(
@@ -523,7 +494,13 @@ fn keyboard_visual_rows(
                             &format!("{}-{row_index}", key.id),
                             cap,
                             action,
-                            Mark::Text(&key.label),
+                            match key.id {
+                                "up" => Mark::Arrow(Arrow::Up),
+                                "down" => Mark::Arrow(Arrow::Down),
+                                "left" => Mark::Arrow(Arrow::Left),
+                                "right" => Mark::Arrow(Arrow::Right),
+                                _ => Mark::Text(&key.label),
+                            },
                             current,
                             PickStyle {
                                 font,
@@ -548,7 +525,7 @@ fn keyboard_visual_rows(
                                 (cap.width() - 4.0)
                                     / (key.label.chars().count().max(1) as f32 * 0.62),
                             )
-                            .clamp(9.0, 10.0);
+                            .clamp(6.0, 10.0);
                         painter.text(
                             cap.center(),
                             egui::Align2::CENTER_CENTER,

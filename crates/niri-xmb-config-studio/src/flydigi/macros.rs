@@ -7,7 +7,7 @@ use crate::flydigi::labels::macro_trigger_label;
 use crate::flydigi::{ContentStops, Page, SECTION_MACROS, t};
 use crate::sections::list;
 use crate::widgets::{combo_arrow_step, section_card_keyed};
-use crate::{ERROR, TEXT, TEXT_DIM, TEXT_MUTED, card_frame};
+use crate::{TEXT, TEXT_DIM, TEXT_MUTED, card_frame};
 use eframe::egui;
 use egui::{ComboBox, RichText};
 use niri_xmb::flydigi::config::{MACRO_LIMIT, Macro, MacroStep};
@@ -197,15 +197,20 @@ impl Page {
                 }
                 ui.horizontal_wrapped(|ui| {
                     let at_limit = config.macros.len() >= MACRO_LIMIT;
-                    let add = ui
-                        .add_enabled(
-                            !at_limit,
-                            egui::Button::new(t("ui.flydigi.add_macro", "+ Add macro")),
-                        )
-                        .on_disabled_hover_text(t(
-                            "ui.flydigi.macro_limit",
-                            "A profile can hold at most 5 macros.",
-                        ));
+                    let add = ui.add_enabled(
+                        !at_limit,
+                        egui::Button::new(t("ui.flydigi.add_macro", "+ Add macro")),
+                    );
+                    if at_limit && add.contains_pointer() {
+                        crate::widgets::warn_hover(
+                            ui,
+                            add.rect,
+                            t(
+                                "ui.flydigi.macro_limit",
+                                "A profile can hold at most 5 macros.",
+                            ),
+                        );
+                    }
                     note_stop(stops, &add);
                     if add.clicked() {
                         let mut trial = config.clone();
@@ -233,8 +238,7 @@ impl Page {
                     }
                 });
                 if let Some(error) = error {
-                    ui.add_space(3.0);
-                    ui.add(egui::Label::new(RichText::new(error).size(10.0).color(ERROR)).wrap());
+                    crate::widgets::warn_hover(ui, ui.min_rect(), error);
                 }
             },
         );

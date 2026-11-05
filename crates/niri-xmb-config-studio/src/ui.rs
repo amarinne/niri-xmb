@@ -628,12 +628,8 @@ impl StudioApp {
                 if rows.is_empty() {
                     ui.label(RichText::new("Nothing to save.").color(TEXT_DIM));
                 } else {
-                    let (text, color) = if self.error.is_empty() {
-                        ("Valid, ready to save".to_string(), OK)
-                    } else {
-                        (self.error.lines().next().unwrap_or("").to_string(), ERROR)
-                    };
-                    ui.add(egui::Label::new(RichText::new(text).size(10.5).color(color)).wrap());
+                    let status = ui.label(RichText::new("Validation").size(10.5).color(TEXT_DIM));
+                    crate::widgets::warn_hover(ui, status.rect, &self.error);
                     ui.add_space(4.0);
                     ScrollArea::vertical()
                         .id_salt("patch-paths")
@@ -781,35 +777,32 @@ impl StudioApp {
     }
 
     fn error_banner(&mut self, ui: &mut Ui) {
-        if self.error.is_empty() {
-            return;
+        let has_error = !self.error.is_empty();
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(20.0, 14.0), Sense::hover());
+        let response = ui.interact(
+            rect,
+            ui.id().with("error-status"),
+            if has_error {
+                Sense::click()
+            } else {
+                Sense::hover()
+            },
+        );
+        if has_error {
+            ui.painter().text(
+                rect.center(),
+                Align2::CENTER_CENTER,
+                "!",
+                egui::FontId::proportional(12.0),
+                ERROR,
+            );
+            crate::focus::mark_kind(ui, response.id, crate::focus::FieldKind::Action);
+            self.chrome_stops.push((response.id, response.rect));
         }
-        egui::Frame::new()
-            .fill(Color32::from_rgb(44, 25, 28))
-            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(94, 44, 50)))
-            .corner_radius(8.0)
-            .inner_margin(egui::Margin::same(10))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Error").strong().color(ERROR));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let dismiss = tt(ui.small_button("Dismiss"), "ui.action.dismiss");
-                        // Chrome, not page: a banner stop at index 0 would
-                        // shift every page stop while an error is showing.
-                        self.chrome_stops.push((dismiss.id, dismiss.rect));
-                        if dismiss.clicked() {
-                            self.error.clear();
-                        }
-                    });
-                });
-                ui.label(
-                    RichText::new(&self.error)
-                        .size(11.5)
-                        .color(Color32::from_rgb(240, 190, 190)),
-                );
-            });
-        ui.add_space(8.0);
+        crate::widgets::warn_hover(ui, response.rect, &self.error);
+        if response.clicked() {
+            self.error.clear();
+        }
     }
 
     /// D9 banner: names why pad input cannot reach the studio. Skips the
@@ -820,10 +813,10 @@ impl StudioApp {
             .lock()
             .map(|live| live.studio_input_state())
             .unwrap_or(StudioInputState::Ok);
-        if state == StudioInputState::Ok {
-            return;
-        }
-        if state == StudioInputState::DaemonDown && (self.save_in_flight || self.restart_in_flight)
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(20.0, 14.0), Sense::hover());
+        if state == StudioInputState::Ok
+            || (state == StudioInputState::DaemonDown
+                && (self.save_in_flight || self.restart_in_flight))
         {
             return;
         }
@@ -856,24 +849,20 @@ impl StudioApp {
                 "A controller is connected, but the daemon opened no reader for it.".to_string()
             }
         };
-        egui::Frame::new()
-            .fill(Color32::from_rgb(44, 36, 22))
-            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(94, 74, 40)))
-            .corner_radius(8.0)
-            .inner_margin(egui::Margin::same(10))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(RichText::new(title).strong().color(WARN));
-                ui.label(
-                    RichText::new(body)
-                        .size(11.5)
-                        .color(Color32::from_rgb(240, 214, 170)),
-                );
-            });
-        ui.add_space(8.0);
+        ui.painter().text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            "!",
+            egui::FontId::proportional(12.0),
+            WARN,
+        );
+        crate::widgets::warn_hover(ui, rect, format!("{title}\n{body}"));
     }
 
     pub(crate) fn content(&mut self, ctx: &egui::Context) {
+        if ctx.input(|input| input.pointer.any_pressed() || input.pointer.any_click()) {
+            self.focus.cancel_scroll();
+        }
         self.content_focus.clear();
         self.text_stops.clear();
         self.colour_stops.clear();
@@ -895,9 +884,21 @@ impl StudioApp {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 ui.scope(|ui| {
                     ui.spacing_mut().item_spacing.y = spacing;
+                    let header_top = ui.cursor().top();
                     self.breadcrumb_line(ui);
-                    self.error_banner(ui);
-                    self.input_banner(ui);
+                    let status_rect = egui::Rect::from_min_size(
+                        egui::pos2(ui.max_rect().right() - 48.0, header_top),
+                        Vec2::new(48.0, 14.0),
+                    );
+                    let mut status = ui.new_child(
+                        egui::UiBuilder::new()
+                            .id_salt("page-status")
+                            .max_rect(status_rect)
+                            .layout(Layout::right_to_left(Align::Center)),
+                    );
+                    self.error_banner(&mut status);
+                    self.input_banner(&mut status);
+                    ui.add_space(6.0);
                 });
                 ui.spacing_mut().item_spacing.y = spacing;
                 // Page keys scroll the content: no text edit in the studio
@@ -913,9 +914,24 @@ impl StudioApp {
                     } else {
                         0.0
                     }
-                });
-                let output = ScrollArea::vertical()
-                    .id_salt("section-scroll")
+                }) + ctx
+                    .data_mut(|data| data.remove_temp::<f32>(egui::Id::new("studio-verb-scroll")))
+                    .unwrap_or(0.0);
+                let mut area = ScrollArea::vertical().id_salt("section-scroll");
+                if scroll_delta != 0.0
+                    && let Some(id) = self.content_scroll_id
+                {
+                    // Page keys and Diagnostics verbs scroll the content; this is
+                    // one of the two allowed scroll sites (see UX_RULES).
+                    let offset = egui::scroll_area::State::load(ctx, id)
+                        .unwrap_or_default()
+                        .offset
+                        .y;
+                    area = area.vertical_scroll_offset(
+                        (offset - scroll_delta).clamp(0.0, self.content_scroll_max),
+                    );
+                }
+                let output = area
                     .scroll_source(egui::containers::scroll_area::ScrollSource {
                         drag: false,
                         ..Default::default()
@@ -923,9 +939,6 @@ impl StudioApp {
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        if scroll_delta != 0.0 {
-                            ui.scroll_with_delta(egui::Vec2::new(0.0, scroll_delta));
-                        }
                         match self.section {
                             Section::Controller => self.controller_section(ui),
                             Section::FlyDigi => {
@@ -950,6 +963,9 @@ impl StudioApp {
                 ctx.data_mut(|data| {
                     data.insert_temp(output.id.with("viewport"), output.inner_rect)
                 });
+                if self.focus.scroll_pending() {
+                    self.focus.cancel_scroll();
+                }
                 self.content_scroll_id = Some(output.id);
                 self.content_visible_height = output.inner_rect.height();
                 self.content_scroll_max =
@@ -966,7 +982,6 @@ impl StudioApp {
                 .size(11.0)
                 .color(if active { TEXT_MUTED } else { TEXT_DIM }),
         );
-        ui.add_space(6.0);
     }
 
     /// Ring the focused page group or field and keep it in view.
@@ -975,7 +990,7 @@ impl StudioApp {
             return;
         };
         let page_node = match &node.kind {
-            NodeKind::Group { .. } => true,
+            NodeKind::Group { .. } | NodeKind::Items(_) | NodeKind::Item(_, _) => true,
             NodeKind::Field(_) => node
                 .parent
                 .and_then(|parent| self.focus.node(parent))
@@ -985,14 +1000,6 @@ impl StudioApp {
         if !page_node || self.native_focused {
             return;
         }
-        // Verbs run after the build. Compare painted nodes here: begin()
-        // already snapshots the new path before this function can draw it.
-        let painted = egui::Id::new("studio-page-ring-painted");
-        let changed = ui.ctx().data_mut(|data| {
-            let previous = data.get_temp::<egui::Id>(painted);
-            data.insert_temp(painted, node.id);
-            previous != Some(node.id)
-        });
         // Native field rects are from this build; the tree still contains
         // last frame's geometry until register_tree runs after content.
         let rect = self
@@ -1000,16 +1007,19 @@ impl StudioApp {
             .iter()
             .find(|(id, _)| *id == node.id)
             .map_or(node.rect, |(_, rect)| *rect);
-        if changed || self.field_edit.is_some() {
-            // An open editor stays visible when a delayed banner moves it.
-            // A tall card scrolls to its top, a field to itself.
-            let target = egui::Rect::from_min_size(
-                rect.min,
-                egui::vec2(rect.width(), rect.height().min(80.0)),
-            );
-            ui.scroll_to_rect_animation(target, None, egui::style::ScrollAnimation::none());
+        let target = if self
+            .focus
+            .path()
+            .contains(&crate::focus::ItemGroup::Dock.id())
+        {
+            crate::bindings::page_rects(ui.ctx()).dock.unwrap_or(rect)
+        } else {
+            rect
+        };
+        crate::focus::reveal_focus(ui, target, self.focus.scroll_pending());
+        if matches!(node.kind, NodeKind::Group { .. } | NodeKind::Field(_)) {
+            paint_focus_ring(ui, rect);
         }
-        paint_focus_ring(ui, rect);
     }
 
     pub(crate) fn section_header(&self, ui: &mut Ui) {

@@ -35,6 +35,35 @@ pub(super) use callouts::{
     stacked_callout, take_tag_click,
 };
 
+/// Mark an existing field without allocating layout space or changing widget ids.
+/// All validation, warning, and conflict messages use this hover surface.
+pub(crate) fn warn_hover(ui: &Ui, rect: Rect, message: impl AsRef<str>) {
+    let message = message.as_ref();
+    if message.is_empty() || !rect.is_positive() {
+        return;
+    }
+    ui.painter().rect_stroke(
+        rect.expand(1.0),
+        3.0,
+        Stroke::new(1.0_f32, ERROR),
+        StrokeKind::Outside,
+    );
+    ui.interact(rect, ui.id().with(("warning", message)), Sense::hover())
+        .on_hover_text(message);
+}
+
+/// Geometry shared by the key drawing and the dock. One ordinary key is 4 units.
+pub(crate) fn key_cap(origin: Pos2, cell: f32, units: u8, rows: u8) -> Rect {
+    let gap = (cell / 4.0 * 0.18).clamp(1.0, 2.8);
+    Rect::from_min_size(
+        origin + Vec2::splat(gap * 0.5),
+        Vec2::new(
+            (f32::from(units) * cell / 4.0 - gap).max(1.0),
+            (f32::from(rows) * cell - gap).max(1.0),
+        ),
+    )
+}
+
 /// Stable ids for the collapsible sections. Keys are persisted in
 /// `$XDG_STATE_HOME/niri-xmb/config-studio.json`, so they must not change
 /// when a card is renamed or moved.
@@ -375,17 +404,18 @@ pub(super) fn source_selector(
                         }
                     }
                 })
-                .response
-                .on_disabled_hover_text("Desktop map only"),
+                .response,
         );
     });
     // The frame always builds the combo; the fallback never runs.
     let response = response.unwrap_or_else(|| ui.allocate_response(Vec2::ZERO, Sense::hover()));
+    if !enabled && response.contains_pointer() {
+        warn_hover(ui, response.rect, "Desktop map only");
+    }
     (chosen, response)
 }
 
-/// Inline conflict banner: cause, the concrete keys a fix touches, and at
-/// most a short row of actions. Returns the clicked action index.
+/// Source-change confirmation stays above the page. Explanations live on its buttons.
 pub(super) fn conflict_banner(
     ui: &mut Ui,
     title: &str,
@@ -393,44 +423,29 @@ pub(super) fn conflict_banner(
     keys: &[String],
     actions: &[&str],
 ) -> (Option<usize>, Vec<egui::Response>) {
-    let color = WARN;
     let mut clicked = None;
     let mut responses = Vec::new();
-    egui::Frame::new()
-        .fill(egui::Color32::from_rgba_unmultiplied(
-            color.r(),
-            color.g(),
-            color.b(),
-            22,
-        ))
-        .stroke(Stroke::new(1.0_f32, color))
-        .corner_radius(6.0)
-        .inner_margin(egui::Margin::same(8))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
+    egui::Window::new(i18n::label_for_key("ui.source_change", "Source change"))
+        .id(ui.id().with("source-change"))
+        .collapsible(false)
+        .resizable(false)
+        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        .show(ui.ctx(), |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new(title).size(11.0).strong().color(color));
-            });
-            ui.label(RichText::new(details).size(10.5).color(crate::TEXT));
-            if !keys.is_empty() {
-                ui.label(
-                    RichText::new(keys.join("  ·  "))
-                        .monospace()
-                        .size(9.0)
-                        .color(crate::TEXT_DIM),
-                );
-            }
-            ui.horizontal_wrapped(|ui| {
                 for (index, action) in actions.iter().enumerate() {
                     let button = ui.small_button(*action);
-                    responses.push(button.clone());
+                    warn_hover(
+                        ui,
+                        button.rect,
+                        format!("{title}\n{details}\n{}", keys.join("\n")),
+                    );
                     if button.clicked() {
                         clicked = Some(index);
                     }
+                    responses.push(button);
                 }
             });
         });
-    ui.add_space(6.0);
     (clicked, responses)
 }
 
@@ -816,11 +831,13 @@ fn numeric_editor_with_suffix<T: NumericValue>(
             )
             .editor_text();
         }
-        paint_invalid_border(
-            ui,
-            response.rect,
-            !is_intermediate_numeric(text) && parsed.is_none(),
-        );
+        if !is_intermediate_numeric(text) && parsed.is_none() {
+            warn_hover(
+                ui,
+                response.rect,
+                format!("Enter a value from {} to {}", daemon.start(), daemon.end()),
+            );
+        }
         text_response = Some(response);
         suffix(ui);
     });
@@ -837,17 +854,6 @@ fn numeric_text_box(ui: &mut Ui, text: &mut String, width: f32) -> egui::Respons
         [width, 20.0],
         egui::TextEdit::singleline(text).horizontal_align(egui::Align::RIGHT),
     )
-}
-
-pub(super) fn paint_invalid_border(ui: &mut Ui, rect: Rect, invalid: bool) {
-    if invalid {
-        ui.painter().rect_stroke(
-            rect.expand(1.0),
-            3.0,
-            Stroke::new(1.0_f32, ERROR),
-            StrokeKind::Outside,
-        );
-    }
 }
 
 /// Slider plus drag value for a value that is always valid, plus the slider
@@ -1445,10 +1451,19 @@ pub(super) struct DragAction(pub String);
 
 /// A compact pill used for combo chips and the defaults counter.
 pub(super) fn chip_button(ui: &mut Ui, text: &str, accent: bool) -> egui::Response {
+    chip_button_sized(ui, text, accent, 0.0)
+}
+
+pub(super) fn chip_button_sized(
+    ui: &mut Ui,
+    text: &str,
+    accent: bool,
+    width: f32,
+) -> egui::Response {
     let galley = ui
         .painter()
         .layout_no_wrap(text.to_string(), FontId::proportional(10.5), TEXT);
-    let size = galley.size() + Vec2::new(18.0, 6.0);
+    let size = (galley.size() + Vec2::new(18.0, 6.0)).max(Vec2::new(width, 0.0));
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let stroke = if accent {
         Stroke::new(1.2_f32, ACCENT)

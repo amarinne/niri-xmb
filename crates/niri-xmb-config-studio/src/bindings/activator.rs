@@ -54,7 +54,6 @@ impl StudioApp {
                 inputs.push(input.clone());
             }
         }
-        let mut blocked = None;
         crate::widgets::field_row_path(ui, Some(&path), "Activator inputs", |ui| {
             ui.horizontal_wrapped(|ui| {
                 for input in inputs {
@@ -89,18 +88,14 @@ impl StudioApp {
                         }
                         Err(error) => {
                             if response.contains_pointer() {
-                                blocked = Some(error.clone());
+                                crate::widgets::warn_hover(ui, response.rect, error);
                             }
-                            response.on_disabled_hover_text(error);
                         }
                     }
                 }
             });
             false
         });
-        if let Some(error) = blocked {
-            ui.label(RichText::new(error).size(10.).color(WARN));
-        }
         self.show_field_error(ui, &path);
     }
 }

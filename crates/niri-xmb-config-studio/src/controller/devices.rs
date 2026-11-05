@@ -195,11 +195,10 @@ impl StudioApp {
             Verb::Down => 80.0,
             _ => return false,
         };
-        if let Some(id) = self.content_scroll_id {
-            let mut state = egui::scroll_area::State::load(ctx, id).unwrap_or_default();
-            state.offset.y = (state.offset.y + delta).clamp(0.0, self.content_scroll_max);
-            state.store(ctx, id);
-        }
+        // The content area applies explicit scroll commands on the next build.
+        ctx.data_mut(|data| {
+            *data.get_temp_mut_or_default::<f32>(egui::Id::new("studio-verb-scroll")) -= delta;
+        });
         true
     }
 }
