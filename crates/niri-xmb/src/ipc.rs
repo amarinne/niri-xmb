@@ -8,7 +8,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::Duration;
 
@@ -132,6 +132,38 @@ pub fn socket_path() -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(format!("/run/user/{}", unsafe { libc::geteuid() })));
     runtime.join("niri-xmb.sock")
+}
+
+/// The version this binary reports, matching `niri-xmb --version`.
+pub fn daemon_version() -> &'static str {
+    env!("CARGO_PKG_VERSION")
+}
+
+/// A content hash of the running executable, used to tell two daemons built
+/// from different sources apart when they share a version number.
+///
+/// The value is computed once and cached. Callers that may outlive an install
+/// (the daemon) read it at startup so a later in-place replacement cannot
+/// rewrite the identity of the process that is already running.
+pub fn daemon_build_id() -> &'static str {
+    const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+    const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+
+    static BUILD_ID: OnceLock<String> = OnceLock::new();
+    BUILD_ID.get_or_init(|| {
+        let Ok(executable) = std::env::current_exe() else {
+            return "unknown".into();
+        };
+        let Ok(bytes) = std::fs::read(executable) else {
+            return "unknown".into();
+        };
+        let mut hash = FNV_OFFSET;
+        for byte in bytes {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(FNV_PRIME);
+        }
+        format!("{hash:016x}")
+    })
 }
 
 pub fn serve_with_subscriptions(
@@ -734,6 +766,18 @@ mod tests {
             parse_command("focus-window nope"),
             Err("error: invalid focus-window command\n".into())
         );
+    }
+
+    #[test]
+    fn daemon_identity_reports_the_crate_version_and_a_build_hash() {
+        assert_eq!(daemon_version(), env!("CARGO_PKG_VERSION"));
+        let build_id = daemon_build_id();
+        assert_eq!(build_id.len(), 16, "build id is a 64-bit hash");
+        assert!(
+            build_id.chars().all(|digit| digit.is_ascii_hexdigit()),
+            "build id must be hex, got {build_id}"
+        );
+        assert_eq!(build_id, daemon_build_id(), "build id is cached");
     }
 
     #[test]
