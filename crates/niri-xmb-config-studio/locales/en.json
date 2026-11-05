@@ -4,1615 +4,2018 @@
   "messages": {
     "animation.emphasis_ms": {
       "description": "Hover and selection emphasis duration, in milliseconds.",
-      "label": "Selection emphasis"
+      "label": "Selection emphasis",
+      "reason": "legacy"
     },
     "animation.enabled": {
       "description": "Animate popup open, close, and movement.",
-      "label": "Enabled"
+      "label": "Enabled",
+      "reason": "legacy"
     },
     "animation.open_scale": {
       "description": "Scale the popup starts from when opening, shown in x. 0.94 starts at 94%; 1 disables the zoom.",
-      "label": "Open scale"
+      "label": "Open scale",
+      "reason": "legacy"
     },
     "animation.panel_ms": {
       "description": "Panel open and close duration, in milliseconds.",
-      "label": "Panel transition"
+      "label": "Panel transition",
+      "reason": "legacy"
     },
     "animation.scroll_ms": {
       "description": "Popup scroll duration, in milliseconds.",
-      "label": "Canvas scroll"
+      "label": "Canvas scroll",
+      "reason": "legacy"
     },
     "bars.*.align": {
       "description": "Alignment of the bar contents along its edge: start, center, or end.",
-      "label": "Align"
+      "label": "Align",
+      "reason": "legacy"
     },
     "bars.*.allow_column_join": {
       "description": "Treat drops nearest a window as joining its column instead of inserting left or right.",
-      "label": "Column join"
+      "label": "Column join",
+      "reason": "legacy"
     },
     "bars.*.edge": {
       "description": "Screen edge the bar attaches to: top, bottom, left, or right.",
-      "label": "Edge"
+      "label": "Edge",
+      "reason": "legacy"
     },
     "bars.*.height": {
       "description": "Bar height in logical pixels.",
-      "label": "Height"
+      "label": "Height",
+      "reason": "legacy"
     },
     "bars.*.hide_empty_workspaces": {
       "description": "Hide workspaces with no windows, except the active one.",
-      "label": "Hide empty"
+      "label": "Hide empty",
+      "reason": "legacy"
     },
     "bars.*.margin": {
       "description": "Distance in logical pixels from the screen edge.",
-      "label": "Margin"
+      "label": "Margin",
+      "reason": "legacy"
     },
     "bars.*.offset": {
       "description": "Shift along the edge in logical pixels, after alignment and margin.",
-      "label": "Offset"
+      "label": "Offset",
+      "reason": "legacy"
     },
     "bars.*.output": {
       "description": "Niri output name this bar sits on, e.g. DP-1. Empty uses the focused output.",
-      "label": "Output"
+      "label": "Output",
+      "reason": "legacy"
     },
     "bars.*.scroll_repeat_ms": {
       "description": "Minimum milliseconds between wheel-triggered workspace switches. Higher stops one scroll flick skipping several workspaces.",
-      "label": "Wheel repeat"
+      "label": "Wheel repeat",
+      "reason": "legacy"
     },
     "bars.*.scroll_reverse": {
       "description": "Reverse the wheel direction for workspace switching.",
-      "label": "Reverse wheel"
+      "label": "Reverse wheel",
+      "reason": "legacy"
     },
     "bars.*.scroll_to_switch": {
       "description": "Mouse wheel over the bar switches workspaces.",
-      "label": "Wheel switches"
+      "label": "Wheel switches",
+      "reason": "legacy"
     },
     "bars.*.scroll_wrap": {
       "description": "Wheel switching wraps from the last workspace back to the first, and vice versa.",
-      "label": "Wheel wraps"
+      "label": "Wheel wraps",
+      "reason": "legacy"
     },
     "bars.*.show_active_indicator": {
       "description": "Mark the active window with an indicator dot.",
-      "label": "Active indicator"
+      "label": "Active indicator",
+      "reason": "legacy"
     },
     "bars.*.show_capsule": {
       "description": "Draw a capsule (pill) background behind the active workspace indicator.",
-      "label": "Capsule"
+      "label": "Capsule",
+      "reason": "legacy"
     },
     "bars.*.show_workspace_labels": {
       "description": "Show workspace name labels in the bar.",
-      "label": "Workspace labels"
+      "label": "Workspace labels",
+      "reason": "legacy"
     },
     "bars.*.width": {
       "description": "Bar width in logical pixels.",
-      "label": "Width"
+      "label": "Width",
+      "reason": "legacy"
     },
     "bars_enabled": {
       "description": "Master switch for the built-in workspace bars. The Noctalia dock plugin is separate and unaffected.",
-      "label": "Enabled"
+      "label": "Enabled",
+      "reason": "legacy"
     },
     "behavior.close_on_drop": {
       "description": "Close the popup after a drag-and-drop completes.",
-      "label": "Drop"
+      "label": "Drop",
+      "reason": "legacy"
     },
     "behavior.close_on_escape": {
       "description": "Close the popup with Escape (and the gamepad close action).",
-      "label": "Escape"
+      "label": "Escape",
+      "reason": "legacy"
     },
     "behavior.close_on_external_focus_change": {
       "description": "Close the popup when Niri focus changes for a reason outside the popup itself.",
-      "label": "External focus"
+      "label": "External focus",
+      "reason": "legacy"
     },
     "behavior.close_on_outside_click": {
       "description": "Close the manual popup when a click lands outside it. When off, outside clicks pass through without closing.",
-      "label": "Outside click"
+      "label": "Outside click",
+      "reason": "legacy"
     },
     "behavior.close_on_window_click": {
       "description": "Close the popup when a window inside it is clicked.",
-      "label": "Window click"
+      "label": "Window click",
+      "reason": "legacy"
     },
     "behavior.close_on_workspace_click": {
       "description": "Close the popup when a workspace inside it is clicked.",
-      "label": "Workspace click"
+      "label": "Workspace click",
+      "reason": "legacy"
     },
     "behavior.drag_threshold": {
       "description": "Pointer travel in logical pixels before a press counts as a drag instead of a click.",
-      "label": "Drag threshold"
+      "label": "Drag threshold",
+      "reason": "legacy"
     },
     "behavior.empty_drop_floats": {
       "description": "Dropping a window onto empty popup space makes it floating instead of tiled.",
-      "label": "Empty drop floats"
+      "label": "Empty drop floats",
+      "reason": "legacy"
     },
     "behavior.floating_drop_tiles": {
       "description": "Dropping a floating window onto the popup tiles it instead of keeping it floating.",
-      "label": "Floating drop tiles"
+      "label": "Floating drop tiles",
+      "reason": "legacy"
     },
     "behavior.focus_after_drop": {
       "description": "Focus the dropped window after a drop completes.",
-      "label": "Focus after drop"
+      "label": "Focus after drop",
+      "reason": "legacy"
     },
     "behavior.move_popup": {
       "description": "Allow moving the manual popup by pressing and holding its border.",
-      "label": "Border drag"
+      "label": "Border drag",
+      "reason": "legacy"
     },
     "behavior.navigation": {
       "description": "deferred: move a selection in the popup and apply it only on confirm. live: move Niri focus with every step, alt-tab style.",
-      "label": "Navigation"
+      "label": "Navigation",
+      "reason": "legacy"
     },
     "behavior.popup_grab_region": {
       "description": "Border inset in logical pixels that starts a popup-move press when Border drag is on.",
-      "label": "Grab region"
+      "label": "Grab region",
+      "reason": "legacy"
     },
     "behavior.replay_outside_click": {
       "description": "Replay a captured outside click to what is underneath after the popup closes, so the click still lands.",
-      "label": "Replay outside"
+      "label": "Replay outside",
+      "reason": "legacy"
     },
     "behavior.snap_cursor_after_drop": {
       "description": "Move the pointer onto the dropped window after a drop, so it stays under the cursor.",
-      "label": "Snap cursor after drop"
+      "label": "Snap cursor after drop",
+      "reason": "legacy"
     },
     "gamepad.devices": {
       "description": "Select evdev device paths to read. Automatic discovery clears the selection and finds gamepad event nodes by their capabilities.",
-      "label": "Devices"
+      "label": "Devices",
+      "reason": "legacy"
     },
     "gamepad.enabled": {
       "description": "Master switch for gamepad input. Off: the daemon ignores controllers entirely.",
-      "label": "Enabled"
+      "label": "Enabled",
+      "reason": "legacy"
     },
     "gamepad.hints": {
       "description": "Button glyph family shown in the studio: auto follows the connected pad, or pin xbox, playstation, or nintendo.",
-      "label": "Layout"
+      "label": "Layout",
+      "reason": "legacy"
     },
     "gamepad.mode.default": {
       "description": "Mode at startup: game (input passes through to games) or navi (controller drives the desktop).",
-      "label": "Default mode"
+      "label": "Default mode",
+      "reason": "legacy"
     },
     "gamepad.mode.grab_in_navi": {
       "description": "Grab the controller exclusively in navi mode so games do not also receive the input.",
-      "label": "Grab in navi"
+      "label": "Grab in navi",
+      "reason": "legacy"
     },
     "gamepad.mode.reset_on_disconnect": {
       "description": "Return to game mode when the last controller disconnects.",
-      "label": "Reset on disconnect"
+      "label": "Reset on disconnect",
+      "reason": "legacy"
     },
     "gamepad.mode.toggle": {
       "description": "Buttons held together (at least two) to switch between game and navi mode. Empty disables the toggle.",
-      "label": "Mode toggle"
+      "label": "Mode toggle",
+      "reason": "legacy"
     },
     "gamepad.navi.modset.*.activator": {
       "description": "One to four distinct buttons or ABS_Z / ABS_RZ axes. Largest matching activator wins; list order breaks ties.",
-      "label": "Activator inputs"
+      "label": "Activator inputs",
+      "reason": "legacy"
     },
     "gamepad.navi.modset.*.name": {
       "description": "A non-empty unique name. Composed labels join single-input modset names.",
-      "label": "Modset name"
+      "label": "Modset name",
+      "reason": "legacy"
     },
     "gamepad.navi.pointer.accel.boost_cap": {
       "description": "Pointer speed multiplier at full gas. 1 keeps baseline speed; values above 1 speed the pointer up. Range 1–100, shown in x.",
-      "label": "Full accel"
+      "label": "Full accel",
+      "reason": "legacy"
     },
     "gamepad.navi.pointer.accel.decel_floor": {
       "description": "Pointer speed multiplier at full brake. 0 stops the pointer; 1 keeps baseline speed. Range 0–1, shown in x.",
-      "label": "Full decel"
+      "label": "Full decel",
+      "reason": "legacy"
     },
     "gamepad.navi.pointer.accel.enabled": {
       "description": "Let the triggers modulate pointer speed: LT decelerates, RT accelerates.",
-      "label": "Enabled"
+      "label": "Enabled",
+      "reason": "legacy"
     },
     "gamepad.navi.pointer.accel.smoothing_ms": {
       "description": "How fast the pointer speed multiplier eases toward its target, in milliseconds. Higher is smoother and laggier; 0 is instant.",
-      "label": "Smoothing"
+      "label": "Smoothing",
+      "reason": "legacy"
     },
     "gamepad.navi.pointer.accel_axis": {
       "description": "Input that accelerates pointer and scroll speed: an analog trigger (ABS_Z left, ABS_RZ right) or any button, which acts as a binary 0/1 pedal. Smoothing ramps a button press. Must differ from the decel input.",
-      "label": "Accel input"
+      "label": "Accel input",
+      "reason": "legacy"
     },
     "gamepad.navi.pointer.curve": {
       "description": "Pointer response exponent applied after the deadzone. 1.0 is linear; higher keeps small tilts slower for precision and reaches full speed only near full tilt; lower reacts faster early.",
-      "label": "Curve"
+      "label": "Curve",
+      "reason": "legacy"
     },
     "gamepad.navi.pointer.deadzone": {
       "description": "Stick tilt below this percentage is ignored, so a resting or drifting stick does not move the pointer. Higher needs a bigger push to start.",
-      "label": "Deadzone"
+      "label": "Deadzone",
+      "reason": "legacy"
     },
     "gamepad.navi.pointer.decel_axis": {
       "description": "Input that decelerates pointer and scroll speed: an analog trigger (ABS_Z left, ABS_RZ right) or any button, which acts as a binary 0/1 pedal. Smoothing ramps a button press. Must differ from the accel input.",
-      "label": "Decel input"
+      "label": "Decel input",
+      "reason": "legacy"
     },
     "gamepad.navi.pointer.enabled": {
       "description": "Use an analog stick to move the desktop pointer in navi mode.",
-      "label": "Enabled"
+      "label": "Enabled",
+      "reason": "legacy"
     },
     "gamepad.navi.pointer.invert_x": {
       "description": "Flip horizontal pointer movement: push the stick left to move the pointer right, and vice versa.",
-      "label": "Invert X"
+      "label": "Invert X",
+      "reason": "legacy"
     },
     "gamepad.navi.pointer.invert_y": {
       "description": "Flip vertical pointer movement: push the stick up to move the pointer down, and vice versa.",
-      "label": "Invert Y"
+      "label": "Invert Y",
+      "reason": "legacy"
     },
     "gamepad.navi.pointer.max_step": {
       "description": "Largest pointer movement emitted in a single frame, in logical pixels. Caps bursts and lag spikes; 0 disables the cap.",
-      "label": "Max step"
+      "label": "Max step",
+      "reason": "legacy"
     },
     "gamepad.navi.pointer.scroll_accel.boost_cap": {
       "description": "Scroll speed multiplier at full gas. 1 keeps baseline speed; values above 1 speed scrolling up. Range 1–100, shown in x.",
-      "label": "Full accel"
+      "label": "Full accel",
+      "reason": "legacy"
     },
     "gamepad.navi.pointer.scroll_accel.decel_floor": {
       "description": "Scroll speed multiplier at full brake. 0 stops scrolling; 1 keeps baseline speed. Range 0–1, shown in x.",
-      "label": "Full decel"
+      "label": "Full decel",
+      "reason": "legacy"
     },
     "gamepad.navi.pointer.scroll_accel.enabled": {
       "description": "Let the triggers modulate scroll speed: LT decelerates, RT accelerates.",
-      "label": "Enabled"
+      "label": "Enabled",
+      "reason": "legacy"
     },
     "gamepad.navi.pointer.scroll_accel.smoothing_ms": {
       "description": "How fast the scroll speed multiplier eases toward its target, in milliseconds. Higher is smoother and laggier; 0 is instant.",
-      "label": "Smoothing"
+      "label": "Smoothing",
+      "reason": "legacy"
     },
     "gamepad.navi.pointer.scroll_curve": {
       "description": "Scroll response exponent applied after the deadzone. 1.0 is linear; higher keeps small tilts slower.",
-      "label": "Curve"
+      "label": "Curve",
+      "reason": "legacy"
     },
     "gamepad.navi.pointer.scroll_deadzone": {
       "description": "Stick tilt below this percentage is ignored for scrolling, so a resting stick does not scroll. Higher needs a bigger push to start.",
-      "label": "Scroll deadzone"
+      "label": "Scroll deadzone",
+      "reason": "legacy"
     },
     "gamepad.navi.pointer.scroll_enabled": {
       "description": "Enable scrolling via the analog scroll stick or scroll buttons in navi mode.",
-      "label": "Scroll enabled"
+      "label": "Scroll enabled",
+      "reason": "legacy"
     },
     "gamepad.navi.pointer.scroll_invert_x": {
       "description": "Invert horizontal scrolling: push the stick left to scroll right, and vice versa.",
-      "label": "Invert X"
+      "label": "Invert X",
+      "reason": "legacy"
     },
     "gamepad.navi.pointer.scroll_invert_y": {
       "description": "Invert scroll direction: push the stick up to scroll down, and vice versa.",
-      "label": "Invert Y"
+      "label": "Invert Y",
+      "reason": "legacy"
     },
     "gamepad.navi.pointer.scroll_source": {
       "description": "What drives scrolling: the left stick, the right stick, or the D-pad. The daemon ignores the other input.",
-      "label": "Source"
+      "label": "Source",
+      "reason": "legacy"
     },
     "gamepad.navi.pointer.scroll_speed": {
       "description": "Scroll rate in wheel steps per second at full stick deflection.",
-      "label": "Full-stick speed"
+      "label": "Full-stick speed",
+      "reason": "legacy"
     },
     "gamepad.navi.pointer.scroll_stick": {
       "description": "Which analog stick scrolls, left or right. Pick the stick not used for pointer motion.",
-      "label": "Scroll stick"
+      "label": "Scroll stick",
+      "reason": "legacy"
     },
     "gamepad.navi.pointer.scroll_trigger_curve": {
       "description": "Scroll's trigger response exponent when no custom points are set. 1.0 is linear; higher stays slower until a deeper pull.",
-      "label": "Shape curve"
+      "label": "Shape curve",
+      "reason": "legacy"
     },
     "gamepad.navi.pointer.scroll_trigger_deadzone": {
       "description": "Initial analog-trigger travel ignored before LT/RT scroll-speed modulation starts, as a percentage of full pull. Scroll's own; Sync copies the pointer's.",
-      "label": "Pull deadzone"
+      "label": "Pull deadzone",
+      "reason": "legacy"
     },
     "gamepad.navi.pointer.scroll_trigger_full_pull": {
       "description": "Scroll's trigger pull at or above this counts as fully pulled (100%), for triggers that cannot reach full travel. Must be above the pull deadzone and every shape point.",
-      "label": "Pull cap"
+      "label": "Pull cap",
+      "reason": "legacy"
     },
     "gamepad.navi.pointer.source": {
       "description": "What drives pointer motion: the left stick, the right stick, or the D-pad. The daemon ignores the other input.",
-      "label": "Source"
+      "label": "Source",
+      "reason": "legacy"
     },
     "gamepad.navi.pointer.speed": {
       "description": "Pointer speed in logical pixels per second at full stick deflection, before trigger speed modulation.",
-      "label": "Speed"
+      "label": "Speed",
+      "reason": "legacy"
     },
     "gamepad.navi.pointer.speed_socd": {
       "description": "How simultaneous LT decel and RT accel resolve (SOCD): last/first pressed wins, both cancel, both multiply, or decel/accel wins. Affects speed only, not bindings or modsets.",
-      "label": "Speed SOCD"
+      "label": "Speed SOCD",
+      "reason": "legacy"
     },
     "gamepad.navi.pointer.stick": {
       "description": "Which analog stick moves the pointer, left or right. The other stick can scroll.",
-      "label": "Stick"
+      "label": "Stick",
+      "reason": "legacy"
     },
     "gamepad.navi.pointer.trigger_curve": {
       "description": "Trigger response exponent when no custom points are set. 1.0 is linear; higher stays slower until a deeper pull.",
-      "label": "Shape curve"
+      "label": "Shape curve",
+      "reason": "legacy"
     },
     "gamepad.navi.pointer.trigger_deadzone": {
       "description": "Initial analog-trigger travel ignored before LT/RT speed modulation starts, as a percentage of full pull.",
-      "label": "Pull deadzone"
+      "label": "Pull deadzone",
+      "reason": "legacy"
     },
     "gamepad.navi.pointer.trigger_full_pull": {
       "description": "Trigger pull at or above this counts as fully pulled (100%), for triggers that cannot reach full travel. Must be above the pull deadzone and every shape point.",
-      "label": "Pull cap"
+      "label": "Pull cap",
+      "reason": "legacy"
     },
     "gamepad.navi.pointer.trigger_threshold": {
       "description": "Trigger pull, in percent, at which a trigger input counts as held for modset activation.",
-      "label": "Trigger counts as held at"
+      "label": "Trigger counts as held at",
+      "reason": "legacy"
     },
     "gamepad.navi.xhb.activation": {
       "description": "Single-button activation: hold, toggle on a clean tap, or mixed. Composed and trigger activators are hold-only.",
-      "label": "Activation"
+      "label": "Activation",
+      "reason": "legacy"
     },
     "gamepad.navi.xhb.enabled": {
       "description": "Use the configured modset activators.",
-      "label": "Enable modsets"
+      "label": "Enable modsets",
+      "reason": "legacy"
     },
     "gamepad.navi.xhb.return_after_action": {
       "description": "Clear a latch after an action from the active modset. Physically held activators stay active.",
-      "label": "Clear latch after action"
+      "label": "Clear latch after action",
+      "reason": "legacy"
     },
     "gamepad.navi.xhb.tap_ms": {
       "description": "Maximum clean tap duration for Mixed activation (150-500 ms). Toggle has no tap duration limit.",
-      "label": "Tap window"
+      "label": "Tap window",
+      "reason": "legacy"
     },
     "gamepad.open_combo": {
       "description": "Buttons held together (at least two) to open the XMB popup. Empty disables the combo.",
-      "label": "Open combo"
+      "label": "Open combo",
+      "reason": "legacy"
     },
     "gamepad.popup.*": {
       "description": "Inputs used by this verb while the manual popup is open.",
-      "label": "Popup verb"
+      "label": "Popup verb",
+      "reason": "legacy"
     },
     "gamepad.popup.*.buttons": {
       "description": "Evdev names or codes separated by commas. Confirm and Close accept auto to follow Confirm button.",
-      "label": "Gamepad buttons"
+      "label": "Gamepad buttons",
+      "reason": "legacy"
     },
     "gamepad.popup.*.keys": {
       "description": "One to eight XKB names separated by commas. ASCII letters ignore case. ISO_Left_Tab is Shift+Tab.",
-      "label": "Keyboard keys"
+      "label": "Keyboard keys",
+      "reason": "legacy"
     },
     "gamepad.popup_confirm_button": {
       "description": "Cross (Xbox A) or Circle (Xbox B) confirms on every layout. auto uses this button for Confirm and the other for Close. Explicit per-verb button lists override this setting.",
-      "label": "Confirm button"
+      "label": "Confirm button",
+      "reason": "legacy"
     },
     "gamepad.preset": {
       "description": "Device normalization: none, auto, xbox, ds4, or flydigi. Does not change popup bindings.",
-      "label": "Preset"
+      "label": "Preset",
+      "reason": "legacy"
     },
     "gamepad.rescue_combo": {
       "description": "Hold both stick buttons for 10 seconds to stop controller capture.",
-      "label": "Rescue combo"
+      "label": "Rescue combo",
+      "reason": "legacy"
     },
     "peek.arm_grace_ms": {
       "description": "How long peek stays click-through after appearing, in milliseconds.",
-      "label": "Arm grace"
+      "label": "Arm grace",
+      "reason": "legacy"
     },
     "peek.demote_ms": {
       "description": "How long peek lingers after the pointer leaves it, in milliseconds.",
-      "label": "Demote linger"
+      "label": "Demote linger",
+      "reason": "legacy"
     },
     "peek.duration_ms": {
       "description": "How long peek lingers after the last focus change, in milliseconds.",
-      "label": "Peek linger"
+      "label": "Peek linger",
+      "reason": "legacy"
     },
     "peek.enabled": {
       "description": "Show the passive peek overlay while navigating with Niri keybinds. It mirrors focus, takes no input, and hides when navigation stops.",
-      "label": "Enabled"
+      "label": "Enabled",
+      "reason": "legacy"
     },
     "peek.move_popup": {
       "description": "Allow moving an armed peek by its border. Off keeps peek passive.",
-      "label": "Border move"
+      "label": "Border move",
+      "reason": "legacy"
     },
     "peek.pointer_promote": {
       "description": "Let the pointer take peek over: moving onto it holds it open and clicking turns it into a full manual session. Off keeps peek click-through.",
-      "label": "Pointer promote"
+      "label": "Pointer promote",
+      "reason": "legacy"
     },
     "popup.canvas_height": {
       "description": "Height of each output canvas in logical pixels; active only when Outputs is Combined.",
-      "label": "Canvas height"
+      "label": "Canvas height",
+      "reason": "legacy"
     },
     "popup.canvas_width": {
       "description": "Width of each output canvas in logical pixels; active only when Outputs is Combined.",
-      "label": "Canvas width"
+      "label": "Canvas width",
+      "reason": "legacy"
     },
     "popup.fixed_x": {
       "description": "Horizontal position in logical pixels when Position is fixed.",
-      "label": "Fixed X"
+      "label": "Fixed X",
+      "reason": "legacy"
     },
     "popup.fixed_y": {
       "description": "Vertical position in logical pixels when Position is fixed.",
-      "label": "Fixed Y"
+      "label": "Fixed Y",
+      "reason": "legacy"
     },
     "popup.follow_delay_ms": {
       "description": "Delay in milliseconds before a follow_active surface moves to the newly active output.",
-      "label": "Follow delay"
+      "label": "Follow delay",
+      "reason": "legacy"
     },
     "popup.height": {
       "description": "Popup height in logical pixels, or a percentage such as 80%.",
-      "label": "Height"
+      "label": "Height",
+      "reason": "legacy"
     },
     "popup.outputs": {
       "description": "Which monitors the popup covers: focused only, all separately, or all combined into one canvas.",
-      "label": "Outputs"
+      "label": "Outputs",
+      "reason": "legacy"
     },
     "popup.placements.*.margin": {
       "description": "Distance in logical pixels from the anchored edge.",
-      "label": "Margin"
+      "label": "Margin",
+      "reason": "legacy"
     },
     "popup.placements.*.output": {
       "description": "Niri output name this placement applies to, e.g. DP-1. Empty matches any output.",
-      "label": "Output"
+      "label": "Output",
+      "reason": "legacy"
     },
     "popup.placements.*.x": {
       "description": "Horizontal anchoring for this placement: left, center, or right.",
-      "label": "X"
+      "label": "X",
+      "reason": "legacy"
     },
     "popup.placements.*.y": {
       "description": "Vertical anchoring for this placement: top, center, or bottom.",
-      "label": "Y"
+      "label": "Y",
+      "reason": "legacy"
     },
     "popup.position": {
       "description": "Where the popup appears: at the cursor, at fixed coordinates, centered, or anchored to an edge placement.",
-      "label": "Position"
+      "label": "Position",
+      "reason": "legacy"
     },
     "popup.show_labels": {
       "description": "Overlay the output name in the corner of each monitor canvas.",
-      "label": "Labels"
+      "label": "Labels",
+      "reason": "legacy"
     },
     "popup.show_titles": {
       "description": "Show window titles in the popup.",
-      "label": "Titles"
+      "label": "Titles",
+      "reason": "legacy"
     },
     "popup.surface_mode": {
       "description": "fixed: one surface. follow_active: the surface follows the active output. mirror: mirrored surfaces per output.",
-      "label": "Surface"
+      "label": "Surface",
+      "reason": "legacy"
     },
     "popup.width": {
       "description": "Width of the popup panel in logical pixels, or a percentage such as 80%.",
-      "label": "Panel width"
+      "label": "Panel width",
+      "reason": "legacy"
     },
     "style.accent": {
       "description": "Accent color for selection and active indicators.",
-      "label": "Accent"
+      "label": "Accent",
+      "reason": "legacy"
     },
     "style.background": {
       "description": "Popup background color (hex, e.g. #101216).",
-      "label": "Background"
+      "label": "Background",
+      "reason": "legacy"
     },
     "style.background_angle": {
       "description": "Direction of a linear panel gradient in degrees; 180 is top to bottom and 90 is left to right.",
-      "label": "Angle"
+      "label": "Angle",
+      "reason": "legacy"
     },
     "style.background_end": {
       "description": "Second color of the popup background gradient.",
-      "label": "Background end"
+      "label": "Background end",
+      "reason": "legacy"
     },
     "style.background_mode": {
       "description": "Panel background: flat, a linear gradient, or a radial gradient.",
-      "label": "Panel fill"
+      "label": "Panel fill",
+      "reason": "legacy"
     },
     "style.border": {
       "description": "Panel and tile border color.",
-      "label": "Border"
+      "label": "Border",
+      "reason": "legacy"
     },
     "style.border_soft": {
       "description": "Subtler border color used inside tiles.",
-      "label": "Soft border"
+      "label": "Soft border",
+      "reason": "legacy"
     },
     "style.border_width": {
       "description": "Border thickness in logical pixels.",
-      "label": "Border width"
+      "label": "Border width",
+      "reason": "legacy"
     },
     "style.canvas_gap": {
       "description": "Gap between output canvases in logical pixels when Outputs is combined.",
-      "label": "Canvas gap"
+      "label": "Canvas gap",
+      "reason": "legacy"
     },
     "style.column_gap": {
       "description": "Gap between window columns in logical pixels.",
-      "label": "Column gap"
+      "label": "Column gap",
+      "reason": "legacy"
     },
     "style.dim_alpha": {
       "description": "Opacity of the dimmed backdrop behind the popup, in percent. 0 is transparent, 100 is solid.",
-      "label": "Dim alpha"
+      "label": "Dim alpha",
+      "reason": "legacy"
     },
     "style.empty_dot_radius": {
       "description": "Radius of the dot marking an empty workspace, in logical pixels.",
-      "label": "Empty dot"
+      "label": "Empty dot",
+      "reason": "legacy"
     },
     "style.floating_backing": {
       "description": "Backing color behind floating windows in the popup.",
-      "label": "Floating backing"
+      "label": "Floating backing",
+      "reason": "legacy"
     },
     "style.gap": {
       "description": "General gap between popup elements in logical pixels.",
-      "label": "Gap"
+      "label": "Gap",
+      "reason": "legacy"
     },
     "style.icon_outline": {
       "description": "Draw an outline around the window icon under the pointer.",
-      "label": "Icon outline"
+      "label": "Icon outline",
+      "reason": "legacy"
     },
     "style.icon_size": {
       "description": "Window icon size in logical pixels for unfocused workspaces.",
-      "label": "Icon size"
+      "label": "Icon size",
+      "reason": "legacy"
     },
     "style.icon_size_focused": {
       "description": "Window icon size in logical pixels for the focused workspace.",
-      "label": "Focused icon size"
+      "label": "Focused icon size",
+      "reason": "legacy"
     },
     "style.label_font_size": {
       "description": "Workspace label font size in logical pixels.",
-      "label": "Label size"
+      "label": "Label size",
+      "reason": "legacy"
     },
     "style.muted": {
       "description": "Secondary, de-emphasized text color.",
-      "label": "Muted"
+      "label": "Muted",
+      "reason": "legacy"
     },
     "style.panel_padding": {
       "description": "Inner padding of the popup panel in logical pixels.",
-      "label": "Panel padding"
+      "label": "Panel padding",
+      "reason": "legacy"
     },
     "style.panel_radius": {
       "description": "Corner radius of the popup panel in logical pixels.",
-      "label": "Panel radius"
+      "label": "Panel radius",
+      "reason": "legacy"
     },
     "style.radius": {
       "description": "Corner radius of tiles and small elements in logical pixels.",
-      "label": "Small radius"
+      "label": "Small radius",
+      "reason": "legacy"
     },
     "style.row_gap": {
       "description": "Gap between workspace rows in logical pixels.",
-      "label": "Row gap"
+      "label": "Row gap",
+      "reason": "legacy"
     },
     "style.selection_border": {
       "description": "Border color of the selected tile.",
-      "label": "Selection"
+      "label": "Selection",
+      "reason": "legacy"
     },
     "style.shadow": {
       "description": "Popup drop-shadow color, usually with alpha.",
-      "label": "Shadow"
+      "label": "Shadow",
+      "reason": "legacy"
     },
     "style.shadow_offset": {
       "description": "Vertical drop-shadow offset in logical pixels. Negative moves the shadow up.",
-      "label": "Shadow offset"
+      "label": "Shadow offset",
+      "reason": "legacy"
     },
     "style.shadow_spread": {
       "description": "Drop-shadow blur/spread radius in logical pixels.",
-      "label": "Shadow spread"
+      "label": "Shadow spread",
+      "reason": "legacy"
     },
     "style.stack_gap": {
       "description": "Gap between stacked windows in a column, in logical pixels.",
-      "label": "Stack gap"
+      "label": "Stack gap",
+      "reason": "legacy"
     },
     "style.surface": {
       "description": "Workspace and window tile background color.",
-      "label": "Surface"
+      "label": "Surface",
+      "reason": "legacy"
     },
     "style.surface_hover": {
       "description": "Tile background color under the pointer.",
-      "label": "Surface hover"
+      "label": "Surface hover",
+      "reason": "legacy"
     },
     "style.text": {
       "description": "Primary label text color.",
-      "label": "Text"
+      "label": "Text",
+      "reason": "legacy"
     },
     "style.title_font_size": {
       "description": "Window title font size in logical pixels.",
-      "label": "Title size"
+      "label": "Title size",
+      "reason": "legacy"
     },
     "style.urgent": {
       "description": "Colour used for urgent (attention-demanding) workspaces.",
-      "label": "Urgent"
+      "label": "Urgent",
+      "reason": "legacy"
     },
     "style.urgent_badge_radius": {
       "description": "Urgent badge radius in logical pixels (Urgent indicator: badge).",
-      "label": "Urgent badge"
+      "label": "Urgent badge",
+      "reason": "legacy"
     },
     "style.urgent_glow_alpha": {
       "description": "Urgent glow opacity in percent.",
-      "label": "Urgent alpha"
+      "label": "Urgent alpha",
+      "reason": "legacy"
     },
     "style.urgent_glow_spread": {
       "description": "Urgent glow spread radius in logical pixels (Urgent indicator: glow).",
-      "label": "Urgent spread"
+      "label": "Urgent spread",
+      "reason": "legacy"
     },
     "style.urgent_indicator": {
       "description": "How a workspace demanding attention is marked: none, a ring, a glow, or a badge.",
-      "label": "Urgent indicator"
+      "label": "Urgent indicator",
+      "reason": "legacy"
     },
     "style.urgent_ring_padding": {
       "description": "Gap between a tile and its urgent ring, in logical pixels.",
-      "label": "Urgent padding"
+      "label": "Urgent padding",
+      "reason": "legacy"
     },
     "style.urgent_ring_width": {
       "description": "Urgent ring thickness in logical pixels (Urgent indicator: ring).",
-      "label": "Urgent ring"
+      "label": "Urgent ring",
+      "reason": "legacy"
     },
     "style.workspace_hover_outline": {
       "description": "Draw an outline around the workspace row under the pointer.",
-      "label": "Workspace hover outline"
+      "label": "Workspace hover outline",
+      "reason": "legacy"
     },
     "theme": {
       "description": "Theme file edited by this page. Its [style] values override the config's own, so a field it sets is written to this file.",
-      "label": "Theme file"
+      "label": "Theme file",
+      "reason": "legacy"
     },
     "ui.action.add_bar": {
       "description": "Add a built-in workspace bar.",
-      "label": "+ Add bar"
+      "label": "+ Add bar",
+      "reason": "legacy"
     },
     "ui.action.add_placement": {
       "description": "Add a per-output anchored popup position.",
-      "label": "+ Add placement"
+      "label": "+ Add placement",
+      "reason": "legacy"
     },
     "ui.action.changes": {
       "description": "Show what changed: each pending config key with its old and new value, plus buttons to open the TOML in your editor.",
-      "label": "Changes"
+      "label": "Changes",
+      "reason": "legacy"
     },
     "ui.action.convert_curve": {
       "description": "Add up to three interior points within the current pull bounds. Delete every point to use the power curve again.",
-      "label": "Edit as points"
+      "label": "Edit as points",
+      "reason": "legacy"
     },
     "ui.action.dismiss": {
       "description": "Hide this error message. The error itself is not fixed by dismissing it.",
-      "label": "Dismiss"
+      "label": "Dismiss",
+      "reason": "legacy"
     },
     "ui.action.linear": {
       "description": "Reset the trigger response to a straight line (curve 1.0, no custom points).",
-      "label": "Linear"
+      "label": "Linear",
+      "reason": "legacy"
     },
     "ui.action.load": {
       "description": "Load the TOML file at the path above, discarding the in-memory model.",
-      "label": "Load"
+      "label": "Load",
+      "reason": "legacy"
     },
     "ui.action.new_theme": {
       "description": "Create a new valid theme file beside the config with seeded defaults and select it.",
-      "label": "+ New theme"
+      "label": "+ New theme",
+      "reason": "legacy"
     },
     "ui.action.reset_consumer": {
       "description": "Restore this consumer's deadzone, curve, speed, invert, and trigger speed fields to their defaults, keeping the chosen source and the trigger speed switch.",
-      "label": "Reset"
+      "label": "Reset",
+      "reason": "legacy"
     },
     "ui.action.restart_daemon": {
       "description": "Restart the daemon from the config file on disk, or start it when none is running. Pending edits are not saved first.",
-      "label": "Restart daemon"
+      "label": "Restart daemon",
+      "reason": "legacy"
     },
     "ui.action.save_restart": {
       "description": "Validate and write the config file, then restart the daemon so it takes effect.",
-      "label": "Save & Restart"
+      "label": "Save & Restart",
+      "reason": "legacy"
     },
     "ui.buttons.default_set_fallback": {
       "description": "Remove this modset binding to use Base.",
-      "label": "Default: Base"
+      "label": "Default: Base",
+      "reason": "legacy"
     },
     "ui.buttons.falls_back_to": {
       "description": "Shows the Base action when this modset has no binding.",
-      "label": "Falls back to: {action} ({source})"
+      "label": "Falls back to: {action} ({source})",
+      "reason": "legacy"
     },
     "ui.buttons.game_mode_off": {
       "description": "Set a Game / Desktop press-together combo below to let the pad switch to Game mode.",
-      "label": "No mode switch set: the pad always uses these Desktop bindings."
+      "label": "No mode switch set: the pad always uses these Desktop bindings.",
+      "reason": "legacy"
     },
     "ui.buttons.game_mode_only": {
       "description": "In Game mode the pad controls the game and these bindings are off; press the same combo again for Desktop mode.",
-      "label": "Press {toggle} together to switch mode"
+      "label": "Press {toggle} together to switch mode",
+      "reason": "legacy"
     },
     "ui.buttons.layout": {
       "description": "Button glyph family used by the page: auto follows the connected pad, or pin a family. Stored in gamepad.hints.",
-      "label": "Layout"
+      "label": "Layout",
+      "reason": "legacy"
     },
     "ui.buttons.reset_all": {
       "description": "Replace bindings, modsets, and press-together combos with daemon defaults. Keep activation settings.",
-      "label": "Reset all"
+      "label": "Reset all",
+      "reason": "legacy"
     },
     "ui.buttons.search": {
       "description": "Filter the action list by name.",
-      "label": "Search actions"
+      "label": "Search actions",
+      "reason": "legacy"
     },
     "ui.buttons.select_control": {
       "description": "Click a button or stick on the controller to edit its binding.",
-      "label": "Select a control on the drawing to see its actions."
+      "label": "Select a control on the drawing to see its actions.",
+      "reason": "legacy"
     },
     "ui.buttons.set_fallback": {
       "description": "Remove this modset binding so Base acts again.",
-      "label": "Use Base"
+      "label": "Use Base",
+      "reason": "legacy"
     },
     "ui.buttons.show_defaults": {
       "description": "Show Layout, Lines, and bindings that differ from the daemon defaults.",
-      "label": "Display"
+      "label": "Display",
+      "reason": "legacy"
     },
     "ui.buttons.show_lines": {
       "description": "Draw a line from each button row to its button on the controller, and from each modifier button to the pages it opens.",
-      "label": "Lines"
+      "label": "Lines",
+      "reason": "legacy"
     },
     "ui.card.animation": {
       "description": "Popup animation durations and opening scale.",
-      "label": "Animation"
+      "label": "Animation",
+      "reason": "legacy"
     },
     "ui.card.bars": {
       "description": "Built-in per-output workspace bars. Disabled in many setups, where the Noctalia dock plugin draws the strip instead.",
-      "label": "Bars"
+      "label": "Bars",
+      "reason": "legacy"
     },
     "ui.card.behavior": {
       "description": "Popup input, closing, and drag-and-drop behavior.",
-      "label": "Behavior"
+      "label": "Behavior",
+      "reason": "legacy"
     },
     "ui.card.panel": {
       "description": "Popup size, position, and which outputs it covers.",
-      "label": "Panel"
+      "label": "Panel",
+      "reason": "legacy"
     },
     "ui.card.peek": {
       "description": "Passive overlay shown during Niri keybind navigation.",
-      "label": "Peek"
+      "label": "Peek",
+      "reason": "legacy"
     },
     "ui.card.placements": {
       "description": "Per-output anchored positions, overriding Position for listed outputs.",
-      "label": "Placements"
+      "label": "Placements",
+      "reason": "legacy"
     },
     "ui.card.pointer": {
       "description": "Stick-driven pointer motion and scrolling in navi mode.",
-      "label": "Pointer"
+      "label": "Pointer",
+      "reason": "legacy"
     },
     "ui.card.scroll": {
       "description": "Stick or D-pad scrolling in navi mode, with its own deadzone, curve, speed, and trigger speed range.",
-      "label": "Scroll Wheel"
+      "label": "Scroll Wheel",
+      "reason": "legacy"
     },
     "ui.card.stick_response": {
       "description": "Pointer and scroll stick response: live deflection, deadzone, and curve, with the trigger-modulated pointer and scroll rates above.",
-      "label": "Stick response"
+      "label": "Stick response",
+      "reason": "legacy"
     },
     "ui.card.theme": {
       "description": "External theme file merged over the built-in style.",
-      "label": "Theme"
+      "label": "Theme",
+      "reason": "legacy"
     },
     "ui.curve.add": {
       "description": "Add a valid interior point in an available gap, up to five points.",
-      "label": "+ Point"
+      "label": "+ Point",
+      "reason": "legacy"
     },
     "ui.curve.cancel": {
       "description": "Keep the selected point.",
-      "label": "Cancel"
+      "label": "Cancel",
+      "reason": "legacy"
     },
     "ui.curve.confirm_delete": {
       "description": "Remove the selected point. Zero interior points uses the power curve.",
-      "label": "Delete"
+      "label": "Delete",
+      "reason": "legacy"
     },
     "ui.curve.delete": {
       "description": "Open the selected point deletion dialog on Cancel.",
-      "label": "Delete point"
+      "label": "Delete point",
+      "reason": "legacy"
     },
     "ui.curve.output": {
       "description": "Shaped output as a percentage, between the neighboring outputs.",
-      "label": "Output"
+      "label": "Output",
+      "reason": "legacy"
     },
     "ui.curve.point": {
       "description": "Select an interior point or add one with + Point.",
-      "label": "Point"
+      "label": "Point",
+      "reason": "legacy"
     },
     "ui.curve.pull": {
       "description": "Input pull as a percentage. Interior points stay at least 10 percentage points apart.",
-      "label": "Pull"
+      "label": "Pull",
+      "reason": "legacy"
     },
     "ui.devices.add": {
       "description": "Add an unused absolute event path, then edit it to match the device.",
-      "label": "+ Device path"
+      "label": "+ Device path",
+      "reason": "legacy"
     },
     "ui.devices.automatic": {
       "description": "Clear the device selection and discover gamepads automatically.",
-      "label": "Automatic discovery"
+      "label": "Automatic discovery",
+      "reason": "legacy"
     },
     "ui.devices.live_scroll": {
       "description": "Up and down scroll the live controller state. Close returns to the group.",
-      "label": "Scroll live state"
+      "label": "Scroll live state",
+      "reason": "legacy"
     },
     "ui.flydigi.active_slot": {
       "description": "Profile slot the controller has selected; the studio does not change it.",
-      "label": "Active slot"
+      "label": "Active slot",
+      "reason": "legacy"
     },
     "ui.flydigi.active_slot_hover": {
       "description": "Writing another slot does not switch the controller to it.",
-      "label": "The controller's own selected profile, shown as a one-based slot."
+      "label": "The controller's own selected profile, shown as a one-based slot.",
+      "reason": "legacy"
     },
     "ui.flydigi.add_macro": {
       "description": "Add a macro seeded with one valid step.",
-      "label": "+ Add macro"
+      "label": "+ Add macro",
+      "reason": "legacy"
     },
     "ui.flydigi.add_mapping": {
       "description": "Lists the named unchanged key as a mapping row; its target starts as itself.",
-      "label": "Add"
+      "label": "Add",
+      "reason": "legacy"
     },
     "ui.flydigi.add_step": {
       "description": "Append a 50 ms press of A; the change is checked before it applies.",
-      "label": "+ Add step"
+      "label": "+ Add step",
+      "reason": "legacy"
     },
     "ui.flydigi.advanced": {
       "description": "Stored bytes and firmware values that are not part of normal editing.",
-      "label": "Advanced"
+      "label": "Advanced",
+      "reason": "legacy"
     },
     "ui.flydigi.all_units": {
       "description": "One colour applied to all 160 RGB units.",
-      "label": "All units"
+      "label": "All units",
+      "reason": "legacy"
     },
     "ui.flydigi.all_units_hover": {
       "description": "Use the per-unit grid below to set one unit at a time.",
-      "label": "Picking a colour writes it to all 160 units."
+      "label": "Picking a colour writes it to all 160 units.",
+      "reason": "legacy"
     },
     "ui.flydigi.auto_border": {
       "description": "Stored auto-trigger mixed-border byte.",
-      "label": "Mixed border"
+      "label": "Mixed border",
+      "reason": "legacy"
     },
     "ui.flydigi.auto_filter": {
       "description": "Stored auto-trigger minimum-filter byte.",
-      "label": "Minimum filter"
+      "label": "Minimum filter",
+      "reason": "legacy"
     },
     "ui.flydigi.auto_mode": {
       "description": "Stored auto-trigger mode byte.",
-      "label": "Mode"
+      "label": "Mode",
+      "reason": "legacy"
     },
     "ui.flydigi.auto_trigger": {
       "description": "Stored automatic-trigger bytes for this trigger.",
-      "label": "Auto trigger"
+      "label": "Auto trigger",
+      "reason": "legacy"
     },
     "ui.flydigi.auto_vibration": {
       "description": "Stored auto-trigger vibration-type byte.",
-      "label": "Vibration type"
+      "label": "Vibration type",
+      "reason": "legacy"
     },
     "ui.flydigi.backup_folder": {
       "description": "Directory that holds one subfolder per controller write.",
-      "label": "Backup folder"
+      "label": "Backup folder",
+      "reason": "legacy"
     },
     "ui.flydigi.backup_note": {
       "description": "Backups are written by the daemon's FlyDigi writer, not by the studio.",
-      "label": "Every write stores the previous profile and lighting first, then reads both back and restores them on a mismatch."
+      "label": "Every write stores the previous profile and lighting first, then reads both back and restores them on a mismatch.",
+      "reason": "legacy"
     },
     "ui.flydigi.battery": {
       "description": "Battery percentage reported by the controller's identity reply.",
-      "label": "Battery"
+      "label": "Battery",
+      "reason": "legacy"
     },
     "ui.flydigi.brightness": {
       "description": "Stored lighting brightness byte.",
-      "label": "Brightness"
+      "label": "Brightness",
+      "reason": "legacy"
     },
     "ui.flydigi.cancel": {
       "description": "Close the confirmation row without writing anything.",
-      "label": "Cancel"
+      "label": "Cancel",
+      "reason": "legacy"
     },
     "ui.flydigi.change": {
       "description": "One physical key differs from the slot's stored mapping.",
-      "label": "key change"
+      "label": "key change",
+      "reason": "legacy"
     },
     "ui.flydigi.change_from_stored": {
       "description": "One key differs from the loaded slot.",
-      "label": "change from the slot's stored profile"
+      "label": "change from the slot's stored profile",
+      "reason": "legacy"
     },
     "ui.flydigi.changes": {
       "description": "Physical keys that differ from the slot's stored mapping.",
-      "label": "key changes"
+      "label": "key changes",
+      "reason": "legacy"
     },
     "ui.flydigi.changes_from_stored": {
       "description": "Count of keys whose target or turbo differs from the loaded slot.",
-      "label": "changes from the slot's stored profile"
+      "label": "changes from the slot's stored profile",
+      "reason": "legacy"
     },
     "ui.flydigi.chip_hover": {
       "description": "Identity keys are unchanged and keep their original button.",
-      "label": "Click to show or hide keys that still use their stored identity mapping."
+      "label": "Click to show or hide keys that still use their stored identity mapping.",
+      "reason": "legacy"
     },
     "ui.flydigi.clear_name": {
       "description": "Store an empty name, which the slot tab shows as unnamed.",
-      "label": "Clear name"
+      "label": "Clear name",
+      "reason": "legacy"
     },
     "ui.flydigi.confirm_write": {
       "description": "Write the profile and lighting to the selected controller slot.",
-      "label": "Confirm write"
+      "label": "Confirm write",
+      "reason": "legacy"
     },
     "ui.flydigi.connect_hover": {
       "description": "The byte is shown only when it is nonzero.",
-      "label": "Firmware connection-type byte; its wired/receiver mapping is not documented."
+      "label": "Firmware connection-type byte; its wired/receiver mapping is not documented.",
+      "reason": "legacy"
     },
     "ui.flydigi.connect_type": {
       "description": "Firmware connection-type byte shown only when it is nonzero.",
-      "label": "Connect type"
+      "label": "Connect type",
+      "reason": "legacy"
     },
     "ui.flydigi.connected": {
       "description": "The controller answered its identity request over USB.",
-      "label": "Connected"
+      "label": "Connected",
+      "reason": "legacy"
     },
     "ui.flydigi.curve_end": {
       "description": "Stored curve end byte.",
-      "label": "End"
+      "label": "End",
+      "reason": "legacy"
     },
     "ui.flydigi.curve_p0x": {
       "description": "First legacy curve control point, horizontal byte.",
-      "label": "Point 0 X"
+      "label": "Point 0 X",
+      "reason": "legacy"
     },
     "ui.flydigi.curve_p0y": {
       "description": "First legacy curve control point, vertical byte.",
-      "label": "Point 0 Y"
+      "label": "Point 0 Y",
+      "reason": "legacy"
     },
     "ui.flydigi.curve_p1x": {
       "description": "Second legacy curve control point, horizontal byte.",
-      "label": "Point 1 X"
+      "label": "Point 1 X",
+      "reason": "legacy"
     },
     "ui.flydigi.curve_p1y": {
       "description": "Second legacy curve control point, vertical byte.",
-      "label": "Point 1 Y"
+      "label": "Point 1 Y",
+      "reason": "legacy"
     },
     "ui.flydigi.curve_type": {
       "description": "Stored legacy curve-type byte.",
-      "label": "Curve type"
+      "label": "Curve type",
+      "reason": "legacy"
     },
     "ui.flydigi.curve_zero": {
       "description": "Stored curve zero byte.",
-      "label": "Zero"
+      "label": "Zero",
+      "reason": "legacy"
     },
     "ui.flydigi.delete_macro": {
       "description": "Confirmation for deleting a macro.",
-      "label": "Delete this macro and its steps?"
+      "label": "Delete this macro and its steps?",
+      "reason": "legacy"
     },
     "ui.flydigi.delete_mapping": {
       "description": "Confirmation for unmapping a key: target itself, turbo off.",
-      "label": "Map this key to itself?"
+      "label": "Map this key to itself?",
+      "reason": "legacy"
     },
     "ui.flydigi.delete_step": {
       "description": "Confirmation for deleting a macro step.",
-      "label": "Delete this step?"
+      "label": "Delete this step?",
+      "reason": "legacy"
     },
     "ui.flydigi.discard": {
       "description": "Read the selected slot again and drop the edits in this page.",
-      "label": "Discard edits"
+      "label": "Discard edits",
+      "reason": "legacy"
     },
     "ui.flydigi.discard_hover": {
       "description": "This is a read, so it never changes the controller.",
-      "label": "Reads the slot again; the stored controller profile is not written."
+      "label": "Reads the slot again; the stored controller profile is not written.",
+      "reason": "legacy"
     },
     "ui.flydigi.edge": {
       "description": "Stored stick-edge byte from the Vader 4 extension.",
-      "label": "Stick edge"
+      "label": "Stick edge",
+      "reason": "legacy"
     },
     "ui.flydigi.ext_key": {
       "description": "Stored extra motion key id.",
-      "label": "Extra key"
+      "label": "Extra key",
+      "reason": "legacy"
     },
     "ui.flydigi.firmware": {
       "description": "Firmware version reported by the controller's identity reply.",
-      "label": "Firmware"
+      "label": "Firmware",
+      "reason": "legacy"
     },
     "ui.flydigi.group_buttons": {
       "description": "Group heading in the mapping target picker for controller buttons.",
-      "label": "Buttons"
+      "label": "Buttons",
+      "reason": "legacy"
     },
     "ui.flydigi.group_centre": {
       "description": "Mapping group for the centre button cluster.",
-      "label": "Centre buttons"
+      "label": "Centre buttons",
+      "reason": "legacy"
     },
     "ui.flydigi.group_dpad": {
       "description": "Mapping group for the four directional pad buttons.",
-      "label": "D-pad"
+      "label": "D-pad",
+      "reason": "legacy"
     },
     "ui.flydigi.group_extra": {
       "description": "Mapping group for the remaining extra buttons.",
-      "label": "Extra buttons"
+      "label": "Extra buttons",
+      "reason": "legacy"
     },
     "ui.flydigi.group_face": {
       "description": "Mapping group for the A B X Y face buttons.",
-      "label": "Face buttons"
+      "label": "Face buttons",
+      "reason": "legacy"
     },
     "ui.flydigi.group_joystick": {
       "description": "Group heading in the target picker for virtual joystick directions.",
-      "label": "Joystick targets"
+      "label": "Joystick targets",
+      "reason": "legacy"
     },
     "ui.flydigi.group_mapping": {
       "description": "Group heading in the target picker for identity and keyboard mouse.",
-      "label": "Mapping"
+      "label": "Mapping",
+      "reason": "legacy"
     },
     "ui.flydigi.group_paddles": {
       "description": "Mapping group for the four rear paddle buttons.",
-      "label": "Paddles M1-M4"
+      "label": "Paddles M1-M4",
+      "reason": "legacy"
     },
     "ui.flydigi.group_shoulders": {
       "description": "Mapping group for the shoulder buttons and analog triggers.",
-      "label": "Shoulders and triggers"
+      "label": "Shoulders and triggers",
+      "reason": "legacy"
     },
     "ui.flydigi.group_sticks": {
       "description": "Mapping group for the two stick-click buttons.",
-      "label": "Sticks"
+      "label": "Sticks",
+      "reason": "legacy"
     },
     "ui.flydigi.hide_unchanged": {
       "description": "Hide identity rows and keep only mapped or changed keys visible.",
-      "label": "Hide unchanged keys"
+      "label": "Hide unchanged keys",
+      "reason": "legacy"
     },
     "ui.flydigi.hint": {
       "description": "Every edit stays in the studio until an explicit write is confirmed.",
-      "label": "On-device profiles, mapping, curves, macros and lighting"
+      "label": "On-device profiles, mapping, curves, macros and lighting",
+      "reason": "legacy"
     },
     "ui.flydigi.hot_save": {
       "description": "Hot save writes config.toml automatically and never writes the controller.",
-      "label": "Hot save: config only"
+      "label": "Hot save: config only",
+      "reason": "legacy"
     },
     "ui.flydigi.hot_save_hover": {
       "description": "No hot save path reaches the USB worker.",
-      "label": "Hot save applies to config.toml only; controller writes need Confirm."
+      "label": "Hot save applies to config.toml only; controller writes need Confirm.",
+      "reason": "legacy"
     },
     "ui.flydigi.last_backup": {
       "description": "Path reported by the most recent verified write.",
-      "label": "Last backup"
+      "label": "Last backup",
+      "reason": "legacy"
     },
     "ui.flydigi.led_blue": {
       "description": "Blue byte of the selected unit, 0-255.",
-      "label": "Blue"
+      "label": "Blue",
+      "reason": "legacy"
     },
     "ui.flydigi.led_copy_all": {
       "description": "Writes the selected unit's colour to all 160 units.",
-      "label": "Copy to all units"
+      "label": "Copy to all units",
+      "reason": "legacy"
     },
     "ui.flydigi.led_green": {
       "description": "Green byte of the selected unit, 0-255.",
-      "label": "Green"
+      "label": "Green",
+      "reason": "legacy"
     },
     "ui.flydigi.led_group": {
       "description": "One row of ten RGB units on the controller.",
-      "label": "Group"
+      "label": "Group",
+      "reason": "legacy"
     },
     "ui.flydigi.led_mode": {
       "description": "Stored lighting mode byte.",
-      "label": "Mode"
+      "label": "Mode",
+      "reason": "legacy"
     },
     "ui.flydigi.led_red": {
       "description": "Red byte of the selected unit, 0-255.",
-      "label": "Red"
+      "label": "Red",
+      "reason": "legacy"
     },
     "ui.flydigi.led_type": {
       "description": "Stored lighting blob type byte.",
-      "label": "Blob type"
+      "label": "Blob type",
+      "reason": "legacy"
     },
     "ui.flydigi.led_unit": {
       "description": "One RGB unit of a lighting group.",
-      "label": "unit"
+      "label": "unit",
+      "reason": "legacy"
     },
     "ui.flydigi.left": {
       "description": "The left-hand item of this pair.",
-      "label": "Left"
+      "label": "Left",
+      "reason": "legacy"
     },
     "ui.flydigi.left_motor": {
       "description": "Level bytes for the left body motor.",
-      "label": "Left motor"
+      "label": "Left motor",
+      "reason": "legacy"
     },
     "ui.flydigi.left_stick": {
       "description": "Response samples and stored curve bytes for the left stick.",
-      "label": "Left stick"
+      "label": "Left stick",
+      "reason": "legacy"
     },
     "ui.flydigi.left_trigger_motor": {
       "description": "Line and micro motor bytes for the left trigger.",
-      "label": "Left trigger motors"
+      "label": "Left trigger motors",
+      "reason": "legacy"
     },
     "ui.flydigi.lighting_missing": {
       "description": "Read the slot again to retry the lighting read.",
-      "label": "The lighting blob could not be read; saving writes the profile only."
+      "label": "The lighting blob could not be read; saving writes the profile only.",
+      "reason": "legacy"
     },
     "ui.flydigi.lighting_separate": {
       "description": "It is read and written with its own command and backup.",
-      "label": "Lighting is stored separately for this profile slot."
+      "label": "Lighting is stored separately for this profile slot.",
+      "reason": "legacy"
     },
     "ui.flydigi.loop_end": {
       "description": "Last unit in the lighting loop.",
-      "label": "Loop end"
+      "label": "Loop end",
+      "reason": "legacy"
     },
     "ui.flydigi.loop_start": {
       "description": "First unit in the lighting loop.",
-      "label": "Loop start"
+      "label": "Loop start",
+      "reason": "legacy"
     },
     "ui.flydigi.loop_time": {
       "description": "Stored loop timing byte.",
-      "label": "Loop time"
+      "label": "Loop time",
+      "reason": "legacy"
     },
     "ui.flydigi.mac": {
       "description": "Four-byte controller identifier reported by the identity reply.",
-      "label": "MAC"
+      "label": "MAC",
+      "reason": "legacy"
     },
     "ui.flydigi.macro": {
       "description": "One recorded macro assigned to a physical button.",
-      "label": "Macro"
+      "label": "Macro",
+      "reason": "legacy"
     },
     "ui.flydigi.macro_button": {
       "description": "Physical button that starts this macro.",
-      "label": "Button"
+      "label": "Button",
+      "reason": "legacy"
     },
     "ui.flydigi.macro_key": {
       "description": "Target key this macro step presses or releases.",
-      "label": "Key"
+      "label": "Key",
+      "reason": "legacy"
     },
     "ui.flydigi.macro_limit": {
       "description": "The limit comes from the profile's 540-byte macro area.",
-      "label": "A profile can hold at most 5 macros."
+      "label": "A profile can hold at most 5 macros.",
+      "reason": "legacy"
     },
     "ui.flydigi.macro_state": {
       "description": "Whether the step presses or releases the key.",
-      "label": "State"
+      "label": "State",
+      "reason": "legacy"
     },
     "ui.flydigi.macro_step": {
       "description": "One press or release inside the macro.",
-      "label": "Step"
+      "label": "Step",
+      "reason": "legacy"
     },
     "ui.flydigi.macro_time": {
       "description": "Delay before this step, stored in 10 ms units.",
-      "label": "Delay"
+      "label": "Delay",
+      "reason": "legacy"
     },
     "ui.flydigi.macro_trigger": {
       "description": "Stored macro trigger-mode byte.",
-      "label": "Trigger mode"
+      "label": "Trigger mode",
+      "reason": "legacy"
     },
     "ui.flydigi.map_type": {
       "description": "Stored motion map-type byte.",
-      "label": "Map type"
+      "label": "Map type",
+      "reason": "legacy"
     },
     "ui.flydigi.mapped": {
       "description": "Keys whose target is not the identity mapping.",
-      "label": "keys mapped"
+      "label": "keys mapped",
+      "reason": "legacy"
     },
     "ui.flydigi.matches": {
       "description": "No key differs from the loaded slot.",
-      "label": "Matches the slot's stored profile"
+      "label": "Matches the slot's stored profile",
+      "reason": "legacy"
     },
     "ui.flydigi.motion_buttons": {
       "description": "Physical keys that open or extend motion output.",
-      "label": "Activation"
+      "label": "Activation",
+      "reason": "legacy"
     },
     "ui.flydigi.motion_curve": {
       "description": "Stored six-byte motion response curve.",
-      "label": "Response curve"
+      "label": "Response curve",
+      "reason": "legacy"
     },
     "ui.flydigi.motion_mode": {
       "description": "Stored motion mode byte.",
-      "label": "Mode"
+      "label": "Mode",
+      "reason": "legacy"
     },
     "ui.flydigi.motion_zero": {
       "description": "Stored motion dead-zone byte.",
-      "label": "Zero"
+      "label": "Zero",
+      "reason": "legacy"
     },
     "ui.flydigi.motor_filter": {
       "description": "Stored motor filter byte.",
-      "label": "Filter"
+      "label": "Filter",
+      "reason": "legacy"
     },
     "ui.flydigi.motor_line": {
       "description": "Stored line-motor bytes for this trigger.",
-      "label": "Line motor"
+      "label": "Line motor",
+      "reason": "legacy"
     },
     "ui.flydigi.motor_line_short": {
       "description": "Line-motor levels for this trigger.",
-      "label": "Line"
+      "label": "Line",
+      "reason": "legacy"
     },
     "ui.flydigi.motor_max": {
       "description": "Stored maximum motor level byte.",
-      "label": "Maximum"
+      "label": "Maximum",
+      "reason": "legacy"
     },
     "ui.flydigi.motor_micro": {
       "description": "Stored micro-motor bytes for this trigger.",
-      "label": "Micro motor"
+      "label": "Micro motor",
+      "reason": "legacy"
     },
     "ui.flydigi.motor_micro_short": {
       "description": "Micro-motor levels for this trigger.",
-      "label": "Micro"
+      "label": "Micro",
+      "reason": "legacy"
     },
     "ui.flydigi.motor_min": {
       "description": "Stored minimum motor level byte.",
-      "label": "Minimum"
+      "label": "Minimum",
+      "reason": "legacy"
     },
     "ui.flydigi.motor_scale": {
       "description": "Stored motor scale byte.",
-      "label": "Scale"
+      "label": "Scale",
+      "reason": "legacy"
     },
     "ui.flydigi.motor_time": {
       "description": "Stored motor time-limit byte.",
-      "label": "Time limit"
+      "label": "Time limit",
+      "reason": "legacy"
     },
     "ui.flydigi.motor_type": {
       "description": "Stored vibration-motor type byte.",
-      "label": "Motor type"
+      "label": "Motor type",
+      "reason": "legacy"
     },
     "ui.flydigi.motor_vibr": {
       "description": "Stored motor vibration limit byte.",
-      "label": "Vibration limit"
+      "label": "Vibration limit",
+      "reason": "legacy"
     },
     "ui.flydigi.motors_enabled": {
       "description": "Switch for both body vibration motors.",
-      "label": "Body motors enabled"
+      "label": "Body motors enabled",
+      "reason": "legacy"
     },
     "ui.flydigi.name_hover": {
       "description": "Longer names are rejected before anything is written.",
-      "label": "Stored as UTF-16; the controller accepts at most 10 units."
+      "label": "Stored as UTF-16; the controller accepts at most 10 units.",
+      "reason": "legacy"
     },
     "ui.flydigi.name_warning": {
       "description": "The slot tab shows a printable fallback instead of raw bytes.",
-      "label": "The stored name has characters the studio cannot draw."
+      "label": "The stored name has characters the studio cannot draw.",
+      "reason": "legacy"
     },
     "ui.flydigi.no_backup": {
       "description": "A write confirmation reports the backup path after it succeeds.",
-      "label": "No backup from this session yet."
+      "label": "No backup from this session yet.",
+      "reason": "legacy"
     },
     "ui.flydigi.no_controller": {
       "description": "The vendor interface appears in XInput mode; close games or Steam Input that hold it.",
-      "label": "Connect the controller in XInput mode with a USB cable or its receiver."
+      "label": "Connect the controller in XInput mode with a USB cable or its receiver.",
+      "reason": "legacy"
     },
     "ui.flydigi.no_macros": {
       "description": "Add a macro to record a button sequence.",
-      "label": "No macros on this profile."
+      "label": "No macros on this profile.",
+      "reason": "legacy"
     },
     "ui.flydigi.no_steps": {
       "description": "A macro with no steps does nothing.",
-      "label": "No steps yet."
+      "label": "No steps yet.",
+      "reason": "legacy"
     },
     "ui.flydigi.no_stored": {
       "description": "The slot has not been loaded, so there is no value to restore.",
-      "label": "No stored value"
+      "label": "No stored value",
+      "reason": "legacy"
     },
     "ui.flydigi.not_connected": {
       "description": "No FlyDigi Vader 4 answered on the vendor USB interface.",
-      "label": "Not connected"
+      "label": "Not connected",
+      "reason": "legacy"
     },
     "ui.flydigi.open_key": {
       "description": "Physical key that enables motion output.",
-      "label": "Open key"
+      "label": "Open key",
+      "reason": "legacy"
     },
     "ui.flydigi.open_method": {
       "description": "Stored motion open-method byte.",
-      "label": "Open method"
+      "label": "Open method",
+      "reason": "legacy"
     },
     "ui.flydigi.output": {
       "description": "Stored output of the selected sample, 0-255.",
-      "label": "Output"
+      "label": "Output",
+      "reason": "legacy"
     },
     "ui.flydigi.per_unit": {
       "description": "Sixteen groups of ten RGB units, in blob order.",
-      "label": "Per-unit colours"
+      "label": "Per-unit colours",
+      "reason": "legacy"
     },
     "ui.flydigi.point": {
       "description": "One sampled output value of the response curve.",
-      "label": "Point"
+      "label": "Point",
+      "reason": "legacy"
     },
     "ui.flydigi.press": {
       "description": "Key goes down when this macro step runs.",
-      "label": "Press"
+      "label": "Press",
+      "reason": "legacy"
     },
     "ui.flydigi.profile_name": {
       "description": "Profile name stored as UTF-16 on the controller.",
-      "label": "Name"
+      "label": "Name",
+      "reason": "legacy"
     },
     "ui.flydigi.pull": {
       "description": "Fixed input position of a sample, from 0 to 100 percent.",
-      "label": "pull"
+      "label": "pull",
+      "reason": "legacy"
     },
     "ui.flydigi.raw_note": {
       "description": "These values are kept so a round trip preserves what the controller sent.",
-      "label": "Stored firmware bytes; their physical scale is not documented."
+      "label": "Stored firmware bytes; their physical scale is not documented.",
+      "reason": "legacy"
     },
     "ui.flydigi.read_slot": {
       "description": "Read the selected slot's profile and lighting from the controller.",
-      "label": "Read slot"
+      "label": "Read slot",
+      "reason": "legacy"
     },
     "ui.flydigi.read_slot_hover": {
       "description": "Unsaved edits are discarded; save or revert them first.",
-      "label": "Loads the selected slot and replaces the edits in this page."
+      "label": "Loads the selected slot and replaces the edits in this page.",
+      "reason": "legacy"
     },
     "ui.flydigi.read_to_load": {
       "description": "Use Read slot or click a slot tab to fetch it from the controller.",
-      "label": "Read a slot to load its profile."
+      "label": "Read a slot to load its profile.",
+      "reason": "legacy"
     },
     "ui.flydigi.reading": {
       "description": "A slot read is running on the worker thread.",
-      "label": "Reading slot"
+      "label": "Reading slot",
+      "reason": "legacy"
     },
     "ui.flydigi.refresh": {
       "description": "Read the controller identity and the four stored slot names.",
-      "label": "Refresh"
+      "label": "Refresh",
+      "reason": "legacy"
     },
     "ui.flydigi.refresh_hover": {
       "description": "Reads only; the controller configuration is not changed.",
-      "label": "Reads the identity, firmware, battery and every slot name."
+      "label": "Reads the identity, firmware, battery and every slot name.",
+      "reason": "legacy"
     },
     "ui.flydigi.refreshing": {
       "description": "The controller identity and slot names are being read.",
-      "label": "Refreshing"
+      "label": "Refreshing",
+      "reason": "legacy"
     },
     "ui.flydigi.release": {
       "description": "Key comes up when this macro step runs.",
-      "label": "Release"
+      "label": "Release",
+      "reason": "legacy"
     },
     "ui.flydigi.reserve": {
       "description": "Reserved lighting header bytes shown as hexadecimal.",
-      "label": "Reserved"
+      "label": "Reserved",
+      "reason": "legacy"
     },
     "ui.flydigi.response_hover": {
       "description": "The diagonal line is the linear reference.",
-      "label": "Stored response samples, left to right, from 0 to 255 output."
+      "label": "Stored response samples, left to right, from 0 to 255 output.",
+      "reason": "legacy"
     },
     "ui.flydigi.response_raw": {
       "description": "Legacy trigger curve bytes kept for a lossless round trip.",
-      "label": "Response bytes"
+      "label": "Response bytes",
+      "reason": "legacy"
     },
     "ui.flydigi.retry": {
       "description": "Read the controller identity and the selected slot again.",
-      "label": "Retry"
+      "label": "Retry",
+      "reason": "legacy"
     },
     "ui.flydigi.revert": {
       "description": "Restore this key's stored target, turbo rate and turbo type.",
-      "label": "Revert"
+      "label": "Revert",
+      "reason": "legacy"
     },
     "ui.flydigi.revert_all": {
       "description": "Restore every key to the loaded slot's stored mapping.",
-      "label": "Revert all"
+      "label": "Revert all",
+      "reason": "legacy"
     },
     "ui.flydigi.rgb_count": {
       "description": "Stored count of active RGB units.",
-      "label": "RGB unit count"
+      "label": "RGB unit count",
+      "reason": "legacy"
     },
     "ui.flydigi.right": {
       "description": "The right-hand item of this pair.",
-      "label": "Right"
+      "label": "Right",
+      "reason": "legacy"
     },
     "ui.flydigi.right_motor": {
       "description": "Level bytes for the right body motor.",
-      "label": "Right motor"
+      "label": "Right motor",
+      "reason": "legacy"
     },
     "ui.flydigi.right_stick": {
       "description": "Response samples and stored curve bytes for the right stick.",
-      "label": "Right stick"
+      "label": "Right stick",
+      "reason": "legacy"
     },
     "ui.flydigi.right_trigger_motor": {
       "description": "Line and micro motor bytes for the right trigger.",
-      "label": "Right trigger motors"
+      "label": "Right trigger motors",
+      "reason": "legacy"
     },
     "ui.flydigi.round_type": {
       "description": "Stored stick-shape byte from the Vader 4 extension.",
-      "label": "Round type"
+      "label": "Round type",
+      "reason": "legacy"
     },
     "ui.flydigi.sample": {
       "description": "The stored response sample that Output edits.",
-      "label": "Sample"
+      "label": "Sample",
+      "reason": "legacy"
     },
     "ui.flydigi.save_disabled": {
       "description": "Make an edit or read a slot first, then confirm the write.",
-      "label": "Save needs loaded, changed, valid edits and no running transfer."
+      "label": "Save needs loaded, changed, valid edits and no running transfer.",
+      "reason": "legacy"
     },
     "ui.flydigi.save_hover": {
       "description": "The previous profile and lighting are backed up and read back first.",
-      "label": "Opens an inline confirmation row; nothing is sent until Confirm."
+      "label": "Opens an inline confirmation row; nothing is sent until Confirm.",
+      "reason": "legacy"
     },
     "ui.flydigi.save_slot": {
       "description": "Ask to write this profile back to the selected controller slot.",
-      "label": "Save slot"
+      "label": "Save slot",
+      "reason": "legacy"
     },
     "ui.flydigi.section.backups": {
       "description": "Where the controller's previous profiles are stored.",
-      "label": "Backups"
+      "label": "Backups",
+      "reason": "legacy"
     },
     "ui.flydigi.section.lighting": {
       "description": "Per-slot LED levels and 160 RGB units.",
-      "label": "Advanced lighting"
+      "label": "Advanced lighting",
+      "reason": "legacy"
     },
     "ui.flydigi.section.macros": {
       "description": "Recorded button sequences stored with the profile.",
-      "label": "Macros"
+      "label": "Macros",
+      "reason": "legacy"
     },
     "ui.flydigi.section.mapping": {
       "description": "One target and turbo setting per physical controller key.",
-      "label": "Key mapping"
+      "label": "Key mapping",
+      "reason": "legacy"
     },
     "ui.flydigi.section.motion": {
       "description": "Motion sensitivity, activation keys and stored response bytes.",
-      "label": "Motion (gyro)"
+      "label": "Motion (gyro)",
+      "reason": "legacy"
     },
     "ui.flydigi.section.profile": {
       "description": "Stored name, format version and legacy wheel bytes for the slot.",
-      "label": "Slot profile"
+      "label": "Slot profile",
+      "reason": "legacy"
     },
     "ui.flydigi.section.sticks": {
       "description": "Nine sampled response points for each analog stick.",
-      "label": "Stick response"
+      "label": "Stick response",
+      "reason": "legacy"
     },
     "ui.flydigi.section.triggers": {
       "description": "Five sampled response points and stored trigger bytes.",
-      "label": "Trigger response"
+      "label": "Trigger response",
+      "reason": "legacy"
     },
     "ui.flydigi.section.vibration": {
       "description": "Body and trigger vibration motors.",
-      "label": "Vibration"
+      "label": "Vibration",
+      "reason": "legacy"
     },
     "ui.flydigi.sensitivity": {
       "description": "Motion response levels for each axis.",
-      "label": "Sensitivity"
+      "label": "Sensitivity",
+      "reason": "legacy"
     },
     "ui.flydigi.sensitivity_x": {
       "description": "Stored horizontal motion-sensitivity byte.",
-      "label": "Horizontal"
+      "label": "Horizontal",
+      "reason": "legacy"
     },
     "ui.flydigi.sensitivity_y": {
       "description": "Stored vertical motion-sensitivity byte.",
-      "label": "Vertical"
+      "label": "Vertical",
+      "reason": "legacy"
     },
     "ui.flydigi.show_folder": {
       "description": "Open the backup folder in the file manager.",
-      "label": "Show folder"
+      "label": "Show folder",
+      "reason": "legacy"
     },
     "ui.flydigi.show_unchanged": {
       "description": "Also show the identity keys in each mapping group.",
-      "label": "Show unchanged keys"
+      "label": "Show unchanged keys",
+      "reason": "legacy"
     },
     "ui.flydigi.slot_switch_blocked": {
       "description": "A different slot would replace the current unsaved edits.",
-      "label": "Save or discard the current slot's edits before switching slots."
+      "label": "Save or discard the current slot's edits before switching slots.",
+      "reason": "legacy"
     },
     "ui.flydigi.stored": {
       "description": "No profile or lighting field differs from the loaded slot.",
-      "label": "Matches the controller's stored profile"
+      "label": "Matches the controller's stored profile",
+      "reason": "legacy"
     },
     "ui.flydigi.stored_byte": {
       "description": "A legacy profile byte with no documented physical meaning.",
-      "label": "Stored byte"
+      "label": "Stored byte",
+      "reason": "legacy"
     },
     "ui.flydigi.stored_value": {
       "description": "Prefix for the stored value shown in a tooltip or menu.",
-      "label": "Stored"
+      "label": "Stored",
+      "reason": "legacy"
     },
     "ui.flydigi.title": {
       "description": "The controller stores four profiles; this page edits them over USB.",
-      "label": "FlyDigi Vader 4"
+      "label": "FlyDigi Vader 4",
+      "reason": "legacy"
     },
     "ui.flydigi.trigger_motors_enabled": {
       "description": "Switch for both trigger vibration motors.",
-      "label": "Trigger motors enabled"
+      "label": "Trigger motors enabled",
+      "reason": "legacy"
     },
     "ui.flydigi.turbo": {
       "description": "Enable or disable the burst repeat for this key.",
-      "label": "Turbo"
+      "label": "Turbo",
+      "reason": "legacy"
     },
     "ui.flydigi.turbo_rate": {
       "description": "Stored burst value from 1 to 255; zero turns turbo off.",
-      "label": "Turbo rate"
+      "label": "Turbo rate",
+      "reason": "legacy"
     },
     "ui.flydigi.turbo_rate_hover": {
       "description": "The box accepts any byte; the bar spans the common 1-30 range.",
-      "label": "Stored burst value, 1-255. Zero turns turbo off; the firmware rate scale is not documented."
+      "label": "Stored burst value, 1-255. Zero turns turbo off; the firmware rate scale is not documented.",
+      "reason": "legacy"
     },
     "ui.flydigi.turbo_type": {
       "description": "Stored turbo mode byte; type 1 is the value Space Station writes.",
-      "label": "Turbo type"
+      "label": "Turbo type",
+      "reason": "legacy"
     },
     "ui.flydigi.unchanged": {
       "description": "Keys that still use the identity mapping.",
-      "label": "Unchanged"
+      "label": "Unchanged",
+      "reason": "legacy"
     },
     "ui.flydigi.unnamed": {
       "description": "Fallback name for a slot whose stored name cannot be drawn.",
-      "label": "unnamed"
+      "label": "unnamed",
+      "reason": "legacy"
     },
     "ui.flydigi.unsaved": {
       "description": "The page differs from the slot's stored profile or lighting.",
-      "label": "Unsaved edits"
+      "label": "Unsaved edits",
+      "reason": "legacy"
     },
     "ui.flydigi.use_printable": {
       "description": "Replace the name with its printable ASCII characters.",
-      "label": "Use printable name"
+      "label": "Use printable name",
+      "reason": "legacy"
     },
     "ui.flydigi.version": {
       "description": "Profile format version stored in the slot.",
-      "label": "Version"
+      "label": "Version",
+      "reason": "legacy"
     },
     "ui.flydigi.wheel_reverse": {
       "description": "Legacy wheel direction byte stored in the profile.",
-      "label": "Wheel (lunpan) reverse"
+      "label": "Wheel (lunpan) reverse",
+      "reason": "legacy"
     },
     "ui.flydigi.wheel_type": {
       "description": "Legacy wheel type byte stored in the profile.",
-      "label": "Wheel (lunpan) type"
+      "label": "Wheel (lunpan) type",
+      "reason": "legacy"
     },
     "ui.flydigi.write_backup": {
       "description": "A failed readback restores the previous bytes on the controller.",
-      "label": "A backup of the current profile and lighting is stored first, then both are read back."
+      "label": "A backup of the current profile and lighting is stored first, then both are read back.",
+      "reason": "legacy"
     },
     "ui.flydigi.write_title": {
       "description": "Inline confirmation before a controller write.",
-      "label": "Write slot"
+      "label": "Write slot",
+      "reason": "legacy"
     },
     "ui.flydigi.writing": {
       "description": "A confirmed write is running on the worker thread.",
-      "label": "Writing slot"
+      "label": "Writing slot",
+      "reason": "legacy"
     },
     "ui.heading.close_when": {
       "description": "Events that close the manual popup.",
-      "label": "Close when"
+      "label": "Close when",
+      "reason": "legacy"
     },
     "ui.heading.drop_behavior": {
       "description": "What happens when a window is dropped in the popup.",
-      "label": "Drop behavior"
+      "label": "Drop behavior",
+      "reason": "legacy"
     },
     "ui.heading.input": {
       "description": "How popup navigation and dragging behave.",
-      "label": "Input"
+      "label": "Input",
+      "reason": "legacy"
     },
     "ui.keyboard.drawing_group": {
       "description": "Select a key to filter the result list.",
-      "label": "Key drawing"
+      "label": "Key drawing",
+      "reason": "legacy"
     },
     "ui.keyboard.results_group": {
       "description": "Reach a result row and confirm to show its action and source.",
-      "label": "Results"
+      "label": "Results",
+      "reason": "legacy"
     },
     "ui.keyboard.search_group": {
       "description": "Search hotkeys, actions, or titles, and clear the key filter.",
-      "label": "Search and filter"
+      "label": "Search and filter",
+      "reason": "legacy"
     },
     "ui.list.cancel": {
       "description": "Closes the confirmation and keeps the row.",
-      "label": "Cancel"
+      "label": "Cancel",
+      "reason": "legacy"
     },
     "ui.list.confirm_delete": {
       "description": "Deletes the row from the list.",
-      "label": "Delete"
+      "label": "Delete",
+      "reason": "legacy"
     },
     "ui.list.delete": {
       "description": "Opens a confirmation for deleting this row.",
-      "label": "Delete"
+      "label": "Delete",
+      "reason": "legacy"
     },
     "ui.list.delete_bar": {
       "description": "Confirmation for deleting a workspace bar.",
-      "label": "Delete this bar?"
+      "label": "Delete this bar?",
+      "reason": "legacy"
     },
     "ui.list.delete_placement": {
       "description": "Confirmation for deleting a popup placement.",
-      "label": "Delete this placement?"
+      "label": "Delete this placement?",
+      "reason": "legacy"
     },
     "ui.modset.activator": {
       "description": "This input activates the selected modset.",
-      "label": "Activator"
+      "label": "Activator",
+      "reason": "legacy"
     },
     "ui.modset.activator_pull": {
       "description": "Pull this trigger to activate the selected modset.",
-      "label": "Activator · pull"
+      "label": "Activator · pull",
+      "reason": "legacy"
     },
     "ui.modset.add": {
       "description": "Add a modset with a unique name and an unused activator. Up to eight entries.",
-      "label": "+ Modset"
+      "label": "+ Modset",
+      "reason": "legacy"
     },
     "ui.modset.cancel": {
       "description": "Keep the modset and its bindings.",
-      "label": "Cancel"
+      "label": "Cancel",
+      "reason": "legacy"
     },
     "ui.modset.confirm_delete": {
       "description": "Remove the selected modset and its bindings.",
-      "label": "Delete"
+      "label": "Delete",
+      "reason": "legacy"
     },
     "ui.modset.delete": {
       "description": "Remove the selected modset and its bindings.",
-      "label": "Delete modset"
+      "label": "Delete modset",
+      "reason": "legacy"
     },
     "ui.modset.delete_confirm": {
       "description": "Deletion requires confirmation.",
-      "label": "Delete this modset and its bindings?"
+      "label": "Delete this modset and its bindings?",
+      "reason": "legacy"
     },
     "ui.modset.hold_only": {
       "description": "Composed and trigger-axis activators stay active while held.",
-      "label": "hold only"
+      "label": "hold only",
+      "reason": "legacy"
     },
     "ui.modset.layers": {
       "description": "Base and modsets in config order.",
-      "label": "Layers"
+      "label": "Layers",
+      "reason": "legacy"
     },
     "ui.modset.press_together": {
       "description": "Edit the Open popup and Game / Desktop combos and the trigger threshold.",
-      "label": "Press together"
+      "label": "Press together",
+      "reason": "legacy"
     },
     "ui.modset.settings": {
       "description": "Edit activation, name, and activator inputs.",
-      "label": "Layer settings"
+      "label": "Layer settings",
+      "reason": "legacy"
     },
     "ui.preset.precise": {
       "description": "Trigger preset: very gentle early response for fine speed control, still reaching full pull.",
-      "label": "Precise"
+      "label": "Precise",
+      "reason": "legacy"
     },
     "ui.preset.snappy": {
       "description": "Trigger preset: stays gentle briefly, then rises fast to near-full output.",
-      "label": "Snappy"
+      "label": "Snappy",
+      "reason": "legacy"
     },
     "ui.preset.soft_start": {
       "description": "Trigger preset: gentle response early, catching up later. Two points at 35% to 10% and 65% to 40%.",
-      "label": "Soft start"
+      "label": "Soft start",
+      "reason": "legacy"
     },
     "ui.section.controller": {
       "description": "Gamepad device, pointer, bindings, and modsets.",
-      "label": "Controller"
+      "label": "Controller",
+      "reason": "legacy"
     },
     "ui.source_change": {
       "description": "Choose whether to replace conflicting bindings.",
-      "label": "Source change"
+      "label": "Source change",
+      "reason": "legacy"
     },
     "ui.trigger.shape": {
       "description": "Trigger response shaping presets. + Point edits the graph freely; the named presets set ready-made point sets.",
-      "label": "Shape"
+      "label": "Shape",
+      "reason": "legacy"
     }
   }
 }
