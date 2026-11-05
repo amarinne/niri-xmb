@@ -211,7 +211,7 @@ fn tree_popup_edits_every_tab() {
     press_verb(&mut harness, Verb::Next);
     assert_eq!(harness.state().popup_tab, PopupTab::BehaviorPeekAnimation);
     let outside = journey_value(&harness, "behavior.close_on_outside_click");
-    let toggle = field(&harness, "Outside click");
+    let toggle = field(&harness, "Outside Click");
     goto(&mut harness, toggle);
     assert_eq!(current(&harness).field_kind(), Some(FieldKind::Toggle));
     press_verb(&mut harness, Verb::Confirm);

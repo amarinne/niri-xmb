@@ -40,7 +40,7 @@ pub const KNOWN: &[(&str, usize, &str)] = &[
     ("bindings/dock.rs", 2, "COPY-2b (OWNER-2)"),
     ("bindings/xhb.rs", 1, "COPY-2b"),
     ("bindings.rs", 2, "COPY-2b"),
-    ("controller/pods.rs", 4, "COPY-2b"),
+    ("controller/pods.rs", 3, "COPY-2b"),
     ("flydigi/fields.rs", 1, "COPY-2b"),
     ("flydigi/mapping.rs", 4, "COPY-2b"),
     ("flydigi/profile.rs", 1, "COPY-2b"),

@@ -168,7 +168,7 @@ impl StudioApp {
             .and_then(Value::as_f64)
             .unwrap_or_else(defaults::trigger_deadzone);
         let (changed, slider) =
-            field_row_tracked(ui, Some(&deadzone_path), "Pull deadzone", |ui| {
+            field_row_tracked(ui, Some(&deadzone_path), "Trigger Deadzone", |ui| {
                 numeric_slider_tracked(
                     ui,
                     &mut value,
@@ -192,7 +192,7 @@ impl StudioApp {
         self.show_field_error(ui, &deadzone_path);
     }
 
-    /// Pull cap: the pull at or above which the trigger counts as 100%, for
+    /// Full pull: the pull at or above which the trigger counts as 100%, for
     /// triggers that never reach full travel. Bounded by the deadzone and the
     /// last shape point; the daemon rejects anything tighter.
     pub(crate) fn trigger_full_pull_field(&mut self, ui: &mut Ui, consumer: Consumer) {
@@ -208,7 +208,7 @@ impl StudioApp {
         let mut value = get_path(&self.model, &path)
             .and_then(Value::as_f64)
             .unwrap_or_else(defaults::trigger_full_pull);
-        let (changed, slider) = field_row_tracked(ui, Some(&path), "Pull cap", |ui| {
+        let (changed, slider) = field_row_tracked(ui, Some(&path), "Full Pull", |ui| {
             numeric_slider_tracked(
                 ui,
                 &mut value,
@@ -279,7 +279,7 @@ impl StudioApp {
                             crate::widgets::warn_hover(
                                 ui,
                                 option.rect,
-                                "Lower the pull deadzone to use this preset",
+                                "Lower the trigger deadzone to use this preset",
                             );
                         }
                         if tt(option, key).clicked() {
@@ -695,10 +695,7 @@ impl StudioApp {
             if shape_response.hovered() {
                 shape_response
                     .clone()
-                    .on_hover_cursor(egui::CursorIcon::ResizeVertical)
-                    .on_hover_text(
-                        "Response curve: 1.0 is linear; higher stays slower until deeper pull",
-                    );
+                    .on_hover_cursor(egui::CursorIcon::ResizeVertical);
             }
         }
 
@@ -735,9 +732,7 @@ impl StudioApp {
             TEXT_DIM,
         );
         if cap_response.hovered() {
-            cap_response
-                .on_hover_cursor(egui::CursorIcon::ResizeHorizontal)
-                .on_hover_text("Pull cap: pulling past this counts as 100%");
+            cap_response.on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
         }
         if lt_response.hovered() {
             lt_response
@@ -752,9 +747,7 @@ impl StudioApp {
                 .on_hover_text(format!("Full {accel_label} accel speed multiplier"));
         }
         if dz_response.hovered() {
-            dz_response
-                .on_hover_cursor(egui::CursorIcon::ResizeHorizontal)
-                .on_hover_text("Initial trigger travel ignored");
+            dz_response.on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
         }
         paint_handle(
             &painter,
@@ -943,7 +936,7 @@ type TriggerPreset = (&'static str, &'static str, &'static [(f32, f32)]);
 const TRIGGER_PRESETS: [TriggerPreset; 4] = [
     ("Linear", "ui.action.linear", &[]),
     (
-        "Soft start",
+        "Soft Start",
         "ui.preset.soft_start",
         &[(0.35, 0.10), (0.65, 0.40)],
     ),
@@ -1153,12 +1146,12 @@ mod tests {
         let deadzone =
             NumericSpec::new(0.0, 90.0, slider_typical::NAVI_DEADZONE, 1.0, Unit::Percent);
         assert!(deadzone.typical().contains(&10.0));
-        assert_slider_typical("Pull deadzone", deadzone, defaults::trigger_deadzone());
+        assert_slider_typical("Trigger Deadzone", deadzone, defaults::trigger_deadzone());
 
         // The pull cap defaults to full travel (100%), which is the top of its
         // range: the bar spans the valid envelope instead of a typical band.
         let full_pull = NumericSpec::new(30.0, 100.0, 30.0..=100.0, 1.0, Unit::Percent);
-        assert_slider_typical_edge("Pull cap", full_pull, defaults::trigger_full_pull());
+        assert_slider_typical_edge("Full Pull", full_pull, defaults::trigger_full_pull());
 
         // A shape point's output spans 0-100%, its whole meaningful range.
         let shape = NumericSpec::new(0.0, 100.0, 0.0..=100.0, 0.5, Unit::Percent);

@@ -105,45 +105,45 @@ impl StudioApp {
             "Navigation",
             &["deferred", "live"],
         );
-        self.bool_field(ui, "behavior.move_popup", "Border drag");
+        self.bool_field(ui, "behavior.move_popup", "Border Drag");
         self.numeric_field(
             ui,
             "behavior.popup_grab_region",
-            "Grab region",
+            "Grab Region",
             GRAB_REGION_SPEC,
         );
         self.numeric_field(
             ui,
             "behavior.drag_threshold",
-            "Drag threshold",
+            "Drag Threshold",
             DRAG_THRESHOLD_SPEC,
         );
     }
 
     fn behavior_close(&mut self, ui: &mut Ui) {
-        mini_heading(ui, "Close when");
-        self.bool_field(ui, "behavior.close_on_outside_click", "Outside click");
-        self.bool_field(ui, "behavior.replay_outside_click", "Replay outside");
-        self.bool_field(ui, "behavior.close_on_window_click", "Window click");
-        self.bool_field(ui, "behavior.close_on_workspace_click", "Workspace click");
+        mini_heading(ui, "Close When");
+        self.bool_field(ui, "behavior.close_on_outside_click", "Outside Click");
+        self.bool_field(ui, "behavior.replay_outside_click", "Replay Outside Click");
+        self.bool_field(ui, "behavior.close_on_window_click", "Window Click");
+        self.bool_field(ui, "behavior.close_on_workspace_click", "Workspace Click");
         self.bool_field(ui, "behavior.close_on_drop", "Drop");
         self.bool_field(
             ui,
             "behavior.close_on_external_focus_change",
-            "External focus",
+            "External Focus",
         );
         self.bool_field(ui, "behavior.close_on_escape", "Escape");
     }
 
     fn behavior_drop(&mut self, ui: &mut Ui) {
-        mini_heading(ui, "Drop behavior");
-        self.bool_field(ui, "behavior.empty_drop_floats", "Empty drop floats");
-        self.bool_field(ui, "behavior.floating_drop_tiles", "Floating drop tiles");
-        self.bool_field(ui, "behavior.focus_after_drop", "Focus after drop");
+        mini_heading(ui, "Drop Behavior");
+        self.bool_field(ui, "behavior.empty_drop_floats", "Empty Drop Floats");
+        self.bool_field(ui, "behavior.floating_drop_tiles", "Floating Drop Tiles");
+        self.bool_field(ui, "behavior.focus_after_drop", "Focus After Drop");
         self.bool_field(
             ui,
             "behavior.snap_cursor_after_drop",
-            "Snap cursor after drop",
+            "Snap Cursor After Drop",
         );
     }
 
@@ -329,14 +329,14 @@ impl StudioApp {
 
     fn peek_linger(&mut self, ui: &mut Ui) {
         self.bool_field(ui, "peek.enabled", "Enabled");
-        self.numeric_field(ui, "peek.duration_ms", "Peek linger", PEEK_DURATION_SPEC);
-        self.bool_field(ui, "peek.pointer_promote", "Pointer promote");
+        self.numeric_field(ui, "peek.duration_ms", "Peek Linger", PEEK_DURATION_SPEC);
+        self.bool_field(ui, "peek.pointer_promote", "Pointer Promote");
     }
 
     fn peek_grace(&mut self, ui: &mut Ui) {
-        self.bool_field(ui, "peek.move_popup", "Border move");
-        self.numeric_field(ui, "peek.arm_grace_ms", "Arm grace", PEEK_ARM_GRACE_SPEC);
-        self.numeric_field(ui, "peek.demote_ms", "Demote linger", PEEK_DEMOTE_SPEC);
+        self.bool_field(ui, "peek.move_popup", "Border Drag");
+        self.numeric_field(ui, "peek.arm_grace_ms", "Arm Grace", PEEK_ARM_GRACE_SPEC);
+        self.numeric_field(ui, "peek.demote_ms", "Demote Linger", PEEK_DEMOTE_SPEC);
     }
 
     fn popup_animation_fields(&mut self, ui: &mut Ui) {
@@ -351,18 +351,18 @@ impl StudioApp {
 
     fn animation_transition(&mut self, ui: &mut Ui) {
         self.bool_field(ui, "animation.enabled", "Enabled");
-        self.numeric_field(ui, "animation.panel_ms", "Panel transition", PANEL_MS_SPEC);
+        self.numeric_field(ui, "animation.panel_ms", "Panel Transition", PANEL_MS_SPEC);
         self.numeric_field(
             ui,
             "animation.emphasis_ms",
-            "Selection emphasis",
+            "Selection Emphasis",
             EMPHASIS_MS_SPEC,
         );
     }
 
     fn animation_scroll(&mut self, ui: &mut Ui) {
-        self.numeric_field(ui, "animation.scroll_ms", "Canvas scroll", SCROLL_MS_SPEC);
-        self.numeric_field(ui, "animation.open_scale", "Open scale", OPEN_SCALE_SPEC);
+        self.numeric_field(ui, "animation.scroll_ms", "Scroll", SCROLL_MS_SPEC);
+        self.numeric_field(ui, "animation.open_scale", "Open Scale", OPEN_SCALE_SPEC);
     }
 
     /// The Placements list: one row Group per placement, then "+ Add".
@@ -465,30 +465,30 @@ mod tests {
         for (path, label, spec) in [
             (
                 "behavior.popup_grab_region",
-                "Grab region",
+                "Grab Region",
                 GRAB_REGION_SPEC,
             ),
             (
                 "behavior.drag_threshold",
-                "Drag threshold",
+                "Drag Threshold",
                 DRAG_THRESHOLD_SPEC,
             ),
-            ("animation.panel_ms", "Panel transition", PANEL_MS_SPEC),
+            ("animation.panel_ms", "Panel Transition", PANEL_MS_SPEC),
             (
                 "animation.emphasis_ms",
-                "Selection emphasis",
+                "Selection Emphasis",
                 EMPHASIS_MS_SPEC,
             ),
-            ("animation.scroll_ms", "Canvas scroll", SCROLL_MS_SPEC),
-            ("animation.open_scale", "Open scale", OPEN_SCALE_SPEC),
+            ("animation.scroll_ms", "Scroll", SCROLL_MS_SPEC),
+            ("animation.open_scale", "Open Scale", OPEN_SCALE_SPEC),
         ] {
             assert_slider_typical(label, spec, default(path));
         }
         for (path, label, spec) in [
             ("popup.follow_delay_ms", "Follow delay", FOLLOW_DELAY_SPEC),
-            ("peek.duration_ms", "Peek linger", PEEK_DURATION_SPEC),
-            ("peek.arm_grace_ms", "Arm grace", PEEK_ARM_GRACE_SPEC),
-            ("peek.demote_ms", "Demote linger", PEEK_DEMOTE_SPEC),
+            ("peek.duration_ms", "Peek Linger", PEEK_DURATION_SPEC),
+            ("peek.arm_grace_ms", "Arm Grace", PEEK_ARM_GRACE_SPEC),
+            ("peek.demote_ms", "Demote Linger", PEEK_DEMOTE_SPEC),
         ] {
             assert_slider_typical(label, spec, default(path));
         }
