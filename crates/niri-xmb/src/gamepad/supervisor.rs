@@ -188,27 +188,6 @@ impl GamepadService {
         active
     }
 
-    pub fn rescue_progress(&self) -> Option<u8> {
-        self.shared
-            .live
-            .lock()
-            .ok()?
-            .values()
-            .filter_map(|state| state.rescue_progress)
-            .max()
-    }
-
-    /// All presentation consumers select the same deliberately active pad.
-    pub fn learning_state(&self) -> Option<niri_xmb::xhb_grid::LearningState> {
-        let status = self.status();
-        status
-            .live
-            .iter()
-            .find(|state| Some(&state.path) == status.active_device.as_ref())?
-            .learning
-            .clone()
-    }
-
     pub fn try_recv(&self) -> Option<GamepadEvent> {
         loop {
             let generation = self.shared.context.lock().unwrap().generation;

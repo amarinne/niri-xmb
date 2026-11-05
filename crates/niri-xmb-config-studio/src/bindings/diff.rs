@@ -136,7 +136,7 @@ pub(super) fn revert_change(model: &mut Value, change: &DefaultChange) {
 /// Replace the gamepad binding maps, modsets, and both
 /// press-together combos with the daemon defaults, and drop the studio
 /// table (an absent table is the built-in studio keys). Modset
-/// enable, timing, and overlay settings stay as they are. The caller
+/// enable and timing settings stay as they are. The caller
 /// records one history step for the whole replacement.
 pub(super) fn reset_bindings_model(model: &mut Value) {
     if let Some(navi) = model["gamepad"]["navi"].as_object_mut() {

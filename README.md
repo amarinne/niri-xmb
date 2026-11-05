@@ -71,9 +71,8 @@ one to four distinct buttons or trigger axes (`ABS_Z`, `ABS_RZ`). Configure up
 to eight entries. All activator inputs must be held, in any order. The largest
 matching entry wins; list order breaks ties. Unbound inputs use Base directly.
 The studio adds, deletes, renames, and edits entries with inline validation.
-The learning overlay shows the active entry in the existing cross grid.
 
-`gamepad.navi.xhb` keeps the shared activation and overlay settings. `hold`
+`gamepad.navi.xhb` keeps the shared activation settings. `hold`
 selects while pressed. `toggle` and `mixed` can latch single-button entries;
 composed and trigger entries are hold-only. `tap_ms` defaults to 280 and accepts
 150–500 ms. `return_after_action` clears only a latch. Old fixed set keys and

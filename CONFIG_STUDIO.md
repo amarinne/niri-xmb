@@ -110,7 +110,7 @@ entry appears as **niri-xmb Config**.
   A second click on the control, **Close**, or Esc closes the dock.
   Its inspector lists Desktop, Popup, and modset bindings.
 - **Modset settings** edits enablement, activation, clear-latch behavior,
-  the tap window, and overlay visibility under `gamepad.navi.xhb`.
+  and the tap window under `gamepad.navi.xhb`.
   Hold selects while held. Toggle latches an unused single-button tap.
   Mixed latches only a clean tap within `tap_ms` (150–500 ms, default 280).
   Composed and trigger activators are hold-only. **Clear latch after action**
@@ -120,7 +120,6 @@ entry appears as **niri-xmb Config**.
   Each selected modset uses the existing D-pad and face-button cross grid.
   Click a slot to open the dock, or drag actions between slots and the dock.
   Extra buttons remain below the grid. Dim labels show Base fallback.
-  The daemon learning overlay shows the current modset with the same grid.
   Composed labels join single-input entry names, or use activator names when
   no complete set of component entries exists.
   **In the studio** still edits the legacy studio table. That table no longer
@@ -136,7 +135,7 @@ entry appears as **niri-xmb Config**.
   N changes** against the built-in defaults, **Show** lists each changed
   binding, modset list, or combo with **Revert**, **Reset all** restores every
   binding, modset, and combo in one undo step while keeping the
-  modset enable, timing, and overlay settings, and **Layout** edits
+  modset enable and timing settings, and **Layout** edits
   `gamepad.hints`: Auto follows the connected pad, or pins Xbox, PlayStation,
   or Nintendo glyphs.
 - The dock lists actions as plain-language buttons. Open combo and mode toggle

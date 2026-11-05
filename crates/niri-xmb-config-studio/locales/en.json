@@ -334,14 +334,6 @@
       "description": "Use the configured modset activators.",
       "label": "Enable modsets"
     },
-    "gamepad.navi.xhb.overlay": {
-      "description": "Show the active modset and its effective bindings in the existing cross grid.",
-      "label": "Show learning overlay"
-    },
-    "gamepad.navi.xhb.overlay_always": {
-      "description": "Show Base between activations in Desktop mode. Hidden while the popup is open. Requires the learning overlay.",
-      "label": "Show between activations"
-    },
     "gamepad.navi.xhb.return_after_action": {
       "description": "Clear a latch after an action from the active modset. Physically held activators stay active.",
       "label": "Clear latch after action"
@@ -699,7 +691,7 @@
       "label": "Layout"
     },
     "ui.buttons.reset_all": {
-      "description": "Replace bindings, modsets, and press-together combos with daemon defaults. Keep activation and overlay settings.",
+      "description": "Replace bindings, modsets, and press-together combos with daemon defaults. Keep activation settings.",
       "label": "Reset all"
     },
     "ui.buttons.reset_studio": {
@@ -1477,18 +1469,6 @@
     "ui.trigger.shape": {
       "description": "Trigger response shaping presets. + Point edits the graph freely; the named presets set ready-made point sets.",
       "label": "Shape"
-    },
-    "ui.xhb.overlay_always_disabled_hint": {
-      "description": "The between-activations view is part of the learning overlay.",
-      "label": "Turn on Show learning overlay first."
-    },
-    "ui.xhb.overlay_always_note": {
-      "description": "The between-activations view never covers games or the open popup.",
-      "label": "Desktop mode only. Hidden while the popup is open."
-    },
-    "ui.xhb.overlay_disabled_hint": {
-      "description": "The overlay only works while modsets are enabled.",
-      "label": "Turn on Enable modsets first."
     }
   }
 }

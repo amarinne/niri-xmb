@@ -92,7 +92,6 @@ pub(super) struct NaviRuntime {
     sets: Vec<HashMap<u16, NaviAction>>,
     activators: Vec<Vec<GamepadModsetInput>>,
     mod_buttons: HashSet<u16>,
-    set_labels: Vec<String>,
     pub(super) mode_toggle: HashSet<u16>,
     pub(super) open_combo: HashSet<u16>,
     pub(super) default_mode: GamepadMode,
@@ -143,9 +142,6 @@ impl NaviRuntime {
                     Ok(GamepadModsetInput::Button(code)) => Some(code),
                     _ => None,
                 })
-                .collect(),
-            set_labels: (0..navi.modset.len())
-                .map(|index| crate::config::modset_label(&navi.modset, index))
                 .collect(),
             mode_toggle: config.mode_toggle_codes()?,
             open_combo: config.open_combo_codes()?,
@@ -706,24 +702,6 @@ impl NaviTracker {
         }
         let set = self.xhb.active()?;
         self.navi.sets[set].get(&code).copied()
-    }
-
-    /// Resolve the guide from the same parsed tables and held inputs as dispatch.
-    pub(super) fn learning_state(&self) -> niri_xmb::xhb_grid::LearningState {
-        use niri_xmb::xhb_grid::{CODES, LearningState};
-        let active = self.navi.xhb_enabled.then(|| self.xhb.active()).flatten();
-        let slots = CODES.map(|button| {
-            let code = gamepad_button_code(button).expect("grid button");
-            self.action_for(code)
-        });
-        LearningState {
-            active,
-            label: active.map_or_else(
-                || "Base".into(),
-                |index| self.navi.set_labels[index].clone(),
-            ),
-            slots,
-        }
     }
 
     /// One-step credit for a digital scroll press. A stick-source scroll

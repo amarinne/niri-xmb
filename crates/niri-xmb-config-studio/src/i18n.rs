@@ -69,16 +69,6 @@ pub static CATALOG: &[Entry] = &[
         "Evdev names or codes separated by commas. Confirm and Close accept auto to follow Confirm button."
     ),
     e!(
-        "gamepad.navi.xhb.overlay",
-        "Show learning overlay",
-        "Show the active modset and its effective bindings in the existing cross grid."
-    ),
-    e!(
-        "gamepad.navi.xhb.overlay_always",
-        "Show between activations",
-        "Show Base between activations in Desktop mode. Hidden while the popup is open. Requires the learning overlay."
-    ),
-    e!(
         "gamepad.navi.xhb.activation",
         "Activation",
         "Single-button activation: hold, toggle on a clean tap, or mixed. Composed and trigger activators are hold-only."
@@ -848,7 +838,7 @@ pub static CATALOG: &[Entry] = &[
     e!(
         "ui.buttons.reset_all",
         "Reset all",
-        "Replace bindings, modsets, and press-together combos with daemon defaults. Keep activation and overlay settings."
+        "Replace bindings, modsets, and press-together combos with daemon defaults. Keep activation settings."
     ),
     e!(
         "ui.buttons.layout",
@@ -909,21 +899,6 @@ pub static CATALOG: &[Entry] = &[
         "ui.buttons.grid_help",
         "Drag actions from the dock into a slot. Dim labels inherit Base bindings.",
         "Slots show the action that fires, including Base fall-through."
-    ),
-    e!(
-        "ui.xhb.overlay_disabled_hint",
-        "Turn on Enable modsets first.",
-        "The overlay only works while modsets are enabled."
-    ),
-    e!(
-        "ui.xhb.overlay_always_disabled_hint",
-        "Turn on Show learning overlay first.",
-        "The between-activations view is part of the learning overlay."
-    ),
-    e!(
-        "ui.xhb.overlay_always_note",
-        "Desktop mode only. Hidden while the popup is open.",
-        "The between-activations view never covers games or the open popup."
     ),
     // -- Sections, cards, headings ---------------------------------------------------------
     e!(
