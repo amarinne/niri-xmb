@@ -56,7 +56,6 @@ impl DaemonState {
                         surfaces,
                         &self.snapshot,
                         config,
-                        renderer,
                         self.panel.outputs_mut(),
                         PopupInput::FULL,
                         PopupMode::Manual,

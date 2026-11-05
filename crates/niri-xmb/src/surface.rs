@@ -6,13 +6,7 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SurfaceKind {
     Bar(usize),
-    /// Full-output popup layer. In the compositor glass backend it is the
-    /// input and drag-ghost surface; the panel is drawn by [`Self::PopupVisual`].
     Popup,
-    /// Panel-sized visual layer used by the compositor glass backend. Carries
-    /// the blur region; the number is the popup surface that owns input and hit
-    /// zones.
-    PopupVisual(usize),
 }
 
 #[derive(Debug, Clone)]

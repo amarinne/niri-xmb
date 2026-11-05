@@ -13,15 +13,6 @@ mod tests;
 
 pub use geometry::Rect;
 pub use hit::{DragVisual, HitTarget, HitZone, InsertVisual, SelectionVisual};
-pub use popup::{popup_shadow_margin, popup_visual_rect};
-
-/// Panel and panel-sized visual geometry for one popup output, in logical
-/// output coordinates.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct PopupFrame {
-    pub panel: Rect,
-    pub visual: Rect,
-}
 
 use crate::anim::{Animator, Timing};
 use crate::config::Config;
@@ -56,13 +47,6 @@ pub struct Renderer {
     /// Device pixels per logical pixel for the surface being rendered.
     /// Layout stays in logical units; this is what maps it onto the buffer.
     render_scale: f32,
-    /// Surface origin in logical output coordinates while rendering a popup,
-    /// `None` for the full-output surface.
-    popup_view: Option<(f32, f32)>,
-    /// Whether the compositor advertised `ext-background-effect-v1` blur.
-    compositor_blur: bool,
-    /// Popup surfaces whose panel is drawn by a panel-sized visual surface.
-    visual_parents: std::collections::HashSet<usize>,
     panel_input_active: bool,
     /// The window being dragged and where it would land, for the surface
     /// being rendered. Layout code reads these instead of taking another
@@ -128,9 +112,6 @@ impl Renderer {
             hovered_target: None,
             render_surface: None,
             render_scale: 1.0,
-            popup_view: None,
-            compositor_blur: false,
-            visual_parents: std::collections::HashSet::new(),
             panel_input_active: false,
             drag_source: None,
             drag_target_workspace: None,
@@ -193,14 +174,6 @@ impl Renderer {
 
     pub(super) fn secondary_ink(&self, color: crate::draw::StyleColor) -> tiny_skia::Color {
         self.glass_ink.map_or_else(|| color.get(), |ink| ink[1])
-    }
-
-    /// Set whether the compositor advertised blur. Without it the visual
-    /// surface keeps the opaque theme material.
-    pub fn set_compositor_blur(&mut self, available: bool) -> bool {
-        let changed = self.compositor_blur != available;
-        self.compositor_blur = available;
-        changed
     }
 
     /// Set whether the popup is in an input-owning mode. Returns true when a
@@ -353,24 +326,16 @@ impl Renderer {
             .iter()
             .map(|surface| surface.id)
             .collect::<std::collections::HashSet<_>>();
-        self.visual_parents = surfaces
-            .iter()
-            .filter_map(|surface| match surface.kind {
-                SurfaceKind::PopupVisual(owner) => Some(owner),
-                _ => None,
-            })
-            .collect();
         self.backdrops.retain(|output, _| {
-            surfaces.iter().any(|s| {
-                s.output == *output
-                    && matches!(s.kind, SurfaceKind::Popup | SurfaceKind::PopupVisual(_))
-            })
+            surfaces
+                .iter()
+                .any(|s| s.output == *output && s.kind == SurfaceKind::Popup)
         });
         for (output, glass) in &mut self.glass {
-            if !surfaces.iter().any(|s| {
-                s.output == *output
-                    && matches!(s.kind, SurfaceKind::Popup | SurfaceKind::PopupVisual(_))
-            }) {
+            if !surfaces
+                .iter()
+                .any(|s| s.output == *output && s.kind == SurfaceKind::Popup)
+            {
                 glass.clear_pixels();
             }
         }
@@ -429,13 +394,8 @@ impl Renderer {
         }
         let progress = match surface.kind {
             SurfaceKind::Bar(_) => 1.0,
-            SurfaceKind::Popup | SurfaceKind::PopupVisual(_) => self.anim.panel(&surface.output),
+            SurfaceKind::Popup => self.anim.panel(&surface.output),
         };
-        if matches!(surface.kind, SurfaceKind::PopupVisual(_)) && progress <= 0.004 {
-            // An invisible visual surface has no buffer yet; the input surface
-            // is mapped and owns dismissal during the opening frame.
-            return None;
-        }
         let blank = progress <= 0.004 && drag.is_none();
         if blank && !surface.needs_full_redraw && !self.blanked.insert(surface.id) {
             // Already cleared on a previous frame; nothing to upload.
@@ -468,8 +428,6 @@ impl Renderer {
         self.drag_invalid = drag.is_some_and(|drag| drag.invalid);
         let mut zones = Vec::new();
         let mut damage = None;
-        let mut zone_owner = surface.id;
-        let mut keep_zones = false;
 
         match surface.kind {
             SurfaceKind::Bar(index) => {
@@ -486,20 +444,6 @@ impl Renderer {
                     });
                 }
             }
-            SurfaceKind::Popup if self.visual_parents.contains(&surface.id) => {
-                // The compositor blur backend keeps the full-output surface as
-                // an input and drag-ghost surface only. The panel lives on the
-                // panel-sized visual surface, whose render owns the hit zones.
-                if surface.needs_full_redraw {
-                    damage = Some(DamageRect {
-                        x: 0,
-                        y: 0,
-                        width: device_width,
-                        height: device_height,
-                    });
-                }
-                keep_zones = true;
-            }
             SurfaceKind::Popup => {
                 if progress > 0.004 {
                     let panel = self.render_popup_layer(
@@ -511,7 +455,6 @@ impl Renderer {
                         selection,
                         progress,
                         &mut zones,
-                        None,
                     );
                     damage = panel.and_then(|panel| {
                         let padding =
@@ -530,52 +473,6 @@ impl Renderer {
                         )
                     });
                 }
-            }
-            SurfaceKind::PopupVisual(owner) => {
-                let view = snapshot
-                    .outputs
-                    .get(&surface.output)
-                    .map_or((0.0, 0.0), |output| {
-                        (
-                            (surface.global_x - output.x as f64) as f32,
-                            (surface.global_y - output.y as f64) as f32,
-                        )
-                    });
-                if progress > 0.004 {
-                    let panel = self.render_popup_layer(
-                        &mut pixmap,
-                        &mut state.layer,
-                        &surface.output,
-                        snapshot,
-                        config,
-                        selection,
-                        progress,
-                        &mut zones,
-                        Some(view),
-                    );
-                    damage = panel.and_then(|panel| {
-                        let padding = popup_shadow_margin(&config.style);
-                        let device_panel = Rect {
-                            x: panel.x * self.render_scale,
-                            y: panel.y * self.render_scale,
-                            width: panel.width * self.render_scale,
-                            height: panel.height * self.render_scale,
-                        };
-                        damage_for_rect(
-                            device_panel,
-                            padding * self.render_scale,
-                            device_width,
-                            device_height,
-                        )
-                    });
-                }
-                // Input events arrive on the full-output surface; hit zones
-                // must stay in that surface's coordinate space.
-                for zone in &mut zones {
-                    zone.rect.x += view.0;
-                    zone.rect.y += view.1;
-                }
-                zone_owner = owner;
             }
         }
 
@@ -598,9 +495,7 @@ impl Renderer {
         {
             damage = Some(damage.map_or(ghost, |current| current.union(ghost)));
         }
-        if !keep_zones {
-            self.hit_zones.insert(zone_owner, zones);
-        }
+        self.hit_zones.insert(surface.id, zones);
         state.canvas_damage = damage;
         state.canvas = Some(pixmap);
         state.bar_key = bar_key;
