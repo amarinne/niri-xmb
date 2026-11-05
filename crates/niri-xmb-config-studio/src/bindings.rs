@@ -1203,7 +1203,7 @@ impl StudioApp {
                 crate::prefs::store_show_lines(self.buttons.show_lines);
             }
         });
-        crate::widgets::field_row_path(ui, Some("gamepad.hints"), "Layout", |ui| {
+        crate::widgets::field_row_path(ui, Some("gamepad.button_glyphs"), "Layout", |ui| {
             let current = requested_hints(&self.model);
             let selected_label = HINT_OPTIONS
                 .iter()

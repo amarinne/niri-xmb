@@ -25,7 +25,7 @@ impl DaemonState {
             match classify_peek_pointer(&event) {
                 PeekPointer::Promote => {
                     if self.panel.mode() == PopupMode::PeekArmed
-                        && config.peek.move_popup
+                        && config.peek.border_drag
                         && matches!(event.kind, SurfaceKind::Popup)
                         && renderer.panel_grab_hit(
                             event.surface_id,
@@ -57,7 +57,8 @@ impl DaemonState {
                 PeekPointer::Disarm => {
                     if self.panel.mode() == PopupMode::PeekArmed {
                         self.panel.disarm(
-                            Instant::now() + Duration::from_millis(config.peek.demote_ms.max(1)),
+                            Instant::now()
+                                + Duration::from_millis(config.peek.pointer_leave_delay_ms.max(1)),
                         );
                         self.dirty = true;
                     }
@@ -175,9 +176,9 @@ impl DaemonState {
                         HitTarget::WorkspaceInsert { .. } | HitTarget::Canvas { .. } => {}
                         HitTarget::Panel => {
                             let can_move = self.panel.mode() == PopupMode::Manual
-                                && config.behavior.move_popup
+                                && config.behavior.border_drag
                                 || self.panel.mode() == PopupMode::PeekArmed
-                                    && config.peek.move_popup;
+                                    && config.peek.border_drag;
                             if can_move
                                 && matches!(event.kind, SurfaceKind::Popup)
                                 && renderer.panel_grab_hit(

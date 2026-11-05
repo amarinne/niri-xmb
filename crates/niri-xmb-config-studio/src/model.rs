@@ -525,8 +525,8 @@ pub(crate) mod defaults {
         f64::from(GamepadPointerConfig::default().trigger_deadzone)
     }
 
-    pub(crate) fn trigger_full_pull() -> f64 {
-        f64::from(GamepadPointerConfig::default().trigger_full_pull)
+    pub(crate) fn full_pull() -> f64 {
+        f64::from(GamepadPointerConfig::default().full_pull)
     }
 
     pub(crate) fn trigger_curve() -> f64 {
@@ -1954,7 +1954,7 @@ mod source_tests {
             seeded.contains(&"gamepad.navi.pointer.scroll_trigger_deadzone".to_string()),
             "{seeded:?}"
         );
-        assert!(seeded.contains(&"gamepad.navi.pointer.scroll_trigger_full_pull".to_string()));
+        assert!(seeded.contains(&"gamepad.navi.pointer.scroll_full_pull".to_string()));
         let template = template_model();
         assert_eq!(
             get_path(&after, "gamepad.navi.pointer.scroll_trigger_deadzone"),

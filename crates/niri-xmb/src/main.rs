@@ -627,10 +627,10 @@ impl DaemonState {
         let pointer_live = self.panel.peek().pointer_live();
         let deadline = self.trigger_peek(surfaces, config, pointer_live)?;
         self.panel.peek_mut().set_deadline(deadline);
-        if was_hidden && self.panel.mode() == PopupMode::Peek && config.peek.pointer_promote {
-            self.panel
-                .peek_mut()
-                .arm_pointer(Instant::now() + Duration::from_millis(config.peek.arm_grace_ms));
+        if was_hidden && self.panel.mode() == PopupMode::Peek && config.peek.pointer_takeover {
+            self.panel.peek_mut().arm_pointer(
+                Instant::now() + Duration::from_millis(config.peek.click_through_delay_ms),
+            );
         }
         self.dirty = true;
         Ok(())
@@ -920,7 +920,7 @@ impl DaemonState {
         // is published from the same place whichever mode asks for it.
         let panel_input_rect_wanted = match self.panel.mode() {
             PopupMode::Manual => false,
-            PopupMode::Peek | PopupMode::PeekArmed => config.peek.pointer_promote,
+            PopupMode::Peek | PopupMode::PeekArmed => config.peek.pointer_takeover,
             PopupMode::Hidden => false,
         };
 

@@ -667,12 +667,12 @@ mod tests {
         buttons_goto(&mut harness, "display:layout");
         step(&mut harness, 1);
         assert_eq!(
-            journey_value(&harness, "gamepad.hints"),
+            journey_value(&harness, "gamepad.button_glyphs"),
             serde_json::json!("xbox")
         );
         step(&mut harness, -1);
         assert_eq!(
-            journey_value(&harness, "gamepad.hints"),
+            journey_value(&harness, "gamepad.button_glyphs"),
             serde_json::json!("auto")
         );
         buttons_activate(&mut harness, "modset:press-together");

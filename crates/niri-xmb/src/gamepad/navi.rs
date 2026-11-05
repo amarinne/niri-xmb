@@ -69,11 +69,11 @@ pub(super) struct PointerRuntime {
     scroll_invert_x: bool,
     scroll_invert_y: bool,
     trigger_deadzone: f32,
-    trigger_full_pull: f32,
+    full_pull: f32,
     trigger_curve: f32,
     trigger_points: Vec<GamepadTriggerPoint>,
     scroll_trigger_deadzone: f32,
-    scroll_trigger_full_pull: f32,
+    scroll_full_pull: f32,
     scroll_trigger_curve: f32,
     scroll_trigger_points: Vec<GamepadTriggerPoint>,
     decel_input: PedalInput,
@@ -167,11 +167,11 @@ impl NaviRuntime {
                 scroll_invert_x: pointer.scroll_invert_x,
                 scroll_invert_y: pointer.scroll_invert_y,
                 trigger_deadzone: pointer.trigger_deadzone,
-                trigger_full_pull: pointer.trigger_full_pull,
+                full_pull: pointer.full_pull,
                 trigger_curve: pointer.trigger_curve,
                 trigger_points: pointer.trigger_points.clone(),
                 scroll_trigger_deadzone: pointer.scroll_trigger_deadzone,
-                scroll_trigger_full_pull: pointer.scroll_trigger_full_pull,
+                scroll_full_pull: pointer.scroll_full_pull,
                 scroll_trigger_curve: pointer.scroll_trigger_curve,
                 scroll_trigger_points: pointer.scroll_trigger_points.clone(),
                 decel_input: pedal_input(&pointer.decel_axis)?,
@@ -839,7 +839,7 @@ impl NaviTracker {
             lt,
             rt,
             trigger_deadzone,
-            self.navi.pointer.trigger_full_pull,
+            self.navi.pointer.full_pull,
             trigger_curve,
             dt,
         );
@@ -959,7 +959,7 @@ impl NaviTracker {
                 lt,
                 rt,
                 self.navi.pointer.scroll_trigger_deadzone,
-                self.navi.pointer.scroll_trigger_full_pull,
+                self.navi.pointer.scroll_full_pull,
                 self.navi.pointer.scroll_trigger_curve,
                 dt,
             );
@@ -1510,7 +1510,7 @@ mod tests {
     #[test]
     fn zero_floor_brake_stops_the_pointer_at_full_pull() {
         let mut config = GamepadConfig::default();
-        config.navi.pointer.trigger_full_pull = 0.95;
+        config.navi.pointer.full_pull = 0.95;
         let mut tracker = navi_tracker_from(config);
         tracker.pointer_accel = zero_floor_accel(0.0);
         tracker.update(&abs(AbsoluteAxisCode::ABS_X, 32767));

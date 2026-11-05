@@ -20,7 +20,7 @@ impl StudioApp {
             );
             self.combo_field(
                 ui,
-                "gamepad.hints",
+                "gamepad.button_glyphs",
                 "Button Glyphs",
                 &["auto", "xbox", "playstation", "nintendo"],
             );

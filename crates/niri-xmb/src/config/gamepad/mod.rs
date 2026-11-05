@@ -273,7 +273,7 @@ pub fn pedal_input(name: &str) -> Result<PedalInput> {
 #[serde(default, deny_unknown_fields)]
 pub struct GamepadConfig {
     pub enabled: bool,
-    pub hints: GamepadHints,
+    pub button_glyphs: GamepadHints,
     pub rescue_combo: bool,
     /// Built-in device normalization, automatic detection, or no mapping.
     pub preset: GamepadPreset,
@@ -386,7 +386,7 @@ const fn default_true() -> bool {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct GamepadPointerConfig {
     pub enabled: bool,
     #[serde(default = "default_true")]
@@ -421,7 +421,7 @@ pub struct GamepadPointerConfig {
     /// Deadzone for analog trigger speed modulation.
     pub trigger_deadzone: f32,
     /// Pull at which analog trigger speed modulation reaches full effect.
-    pub trigger_full_pull: f32,
+    pub full_pull: f32,
     /// Response exponent for trigger speed modulation.
     pub trigger_curve: f32,
     /// Optional bounded piecewise-linear response points. Empty uses
@@ -430,7 +430,7 @@ pub struct GamepadPointerConfig {
     /// Deadzone for analog trigger scroll-speed modulation.
     pub scroll_trigger_deadzone: f32,
     /// Pull at which analog trigger scroll-speed modulation reaches full effect.
-    pub scroll_trigger_full_pull: f32,
+    pub scroll_full_pull: f32,
     /// Response exponent for trigger scroll-speed modulation.
     pub scroll_trigger_curve: f32,
     /// Optional bounded piecewise-linear response points for scroll speed.
@@ -476,11 +476,11 @@ impl Default for GamepadPointerConfig {
             scroll_invert_y: false,
             trigger_threshold: 0.5,
             trigger_deadzone: 0.10,
-            trigger_full_pull: 1.0,
+            full_pull: 1.0,
             trigger_curve: 4.0,
             trigger_points: Vec::new(),
             scroll_trigger_deadzone: 0.10,
-            scroll_trigger_full_pull: 1.0,
+            scroll_full_pull: 1.0,
             scroll_trigger_curve: 4.0,
             scroll_trigger_points: Vec::new(),
             decel_axis: default_decel_axis(),
@@ -570,7 +570,7 @@ impl Default for GamepadConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            hints: GamepadHints::Auto,
+            button_glyphs: GamepadHints::Auto,
             rescue_combo: true,
             preset: GamepadPreset::default(),
             devices: Vec::new(),
@@ -624,7 +624,7 @@ impl GamepadConfig {
             enabled: self.enabled,
             devices: self.devices.clone(),
             preset: self.preset,
-            hints: self.hints,
+            button_glyphs: self.button_glyphs,
             rescue_combo: self.rescue_combo,
             ..Self::default()
         }
@@ -701,17 +701,19 @@ impl GamepadNaviConfig {
         }
         errors.extend(validate_trigger_shape(
             pointer.trigger_deadzone,
-            pointer.trigger_full_pull,
+            pointer.full_pull,
             pointer.trigger_curve,
             &pointer.trigger_points,
             "gamepad.navi.pointer.trigger",
+            "gamepad.navi.pointer.full_pull",
         ));
         errors.extend(validate_trigger_shape(
             pointer.scroll_trigger_deadzone,
-            pointer.scroll_trigger_full_pull,
+            pointer.scroll_full_pull,
             pointer.scroll_trigger_curve,
             &pointer.scroll_trigger_points,
             "gamepad.navi.pointer.scroll_trigger",
+            "gamepad.navi.pointer.scroll_full_pull",
         ));
         for (name, accel) in [
             ("accel", &pointer.accel),
@@ -772,10 +774,10 @@ fn validate_trigger_shape(
     curve: f32,
     points: &[GamepadTriggerPoint],
     label: &str,
+    full_pull_key: &str,
 ) -> Vec<String> {
     let mut errors = Vec::new();
     let deadzone_key = format!("{label}_deadzone");
-    let full_pull_key = format!("{label}_full_pull");
     let curve_key = format!("{label}_curve");
     let points_key = format!("{label}_points");
     if !(0.0..=0.9).contains(&deadzone) {

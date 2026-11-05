@@ -16,10 +16,10 @@ Features:
 - Noctalia taskbar integration
 - persistent daemon for fast panel startup
 
-Popup movement is off by default. Enable `behavior.move_popup` to press and
+Popup movement is off by default. Enable `behavior.border_drag` to press and
 hold the configured border region, then move the pointer after the normal
 `behavior.drag_threshold`. The offset lasts for the current session only;
-`peek.move_popup` is a separate opt-in for an armed peek overlay.
+`peek.border_drag` is a separate opt-in for an armed peek overlay.
 
 Gamepad input is enabled by default. The `[gamepad]` table selects a built-in
 `xbox`, `ds4`, or `flydigi` mapping preset (or `auto` detection). Flydigi
@@ -71,11 +71,13 @@ back to the power curve. `speed_socd` resolves simultaneous LT/RT speed inputs:
 `last`, `first`, `cancel` (neither), `multiply`, `prio_decel`, or `prio_accel`.
 Trigger bindings and modsets are unaffected.
 
-`gamepad.navi.modset` is a list of named binding maps. Each `activator` contains
+`gamepad.navi.modset` is a list of binding maps. Each `activator` contains
 one to four distinct buttons or trigger axes (`ABS_Z`, `ABS_RZ`). Configure up
 to eight entries. All activator inputs must be held, in any order. The largest
-matching entry wins; list order breaks ties. Unbound inputs use Base directly.
-The studio adds, deletes, renames, and edits entries with inline validation.
+matching entry wins; list order breaks ties. An optional `name` wins over the
+derived button labels; new entries are named after the button they take (`LB`,
+`LB+RB`). Unbound inputs use Base directly. The studio adds, deletes, renames,
+and edits entries with inline validation.
 
 `gamepad.navi.xhb` keeps the shared activation settings. `hold`
 selects while pressed. `toggle` and `mixed` can latch single-button entries;

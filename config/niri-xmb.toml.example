@@ -95,21 +95,21 @@ enabled = true          # automatically show on matching Niri focus changes
 duration_ms = 2000      # linger time, 0-60000 milliseconds
 # Peek only follows Niri focused-workspace changes. Window focus, dialogs, and
 # pointer crossings do not show it.
-# With pointer_promote the panel rectangle takes pointer input while the overlay
+# With pointer_takeover the panel rectangle takes pointer input while the overlay
 # is up: moving onto it holds it open, and clicking it becomes a full manual
 # session in place. The keyboard is never taken, so navigation keybinds keep
 # working while the pointer rests on it.
-pointer_promote = true  # let the pointer grab the overlay instead of passing through
-arm_grace_ms = 500      # click-through grace, 0-60000 milliseconds
-demote_ms = 1500        # pointer-leave linger, 0-60000 milliseconds
-move_popup = true       # allow border movement while an armed peek is active
+pointer_takeover = true # let the pointer grab the overlay instead of passing through
+click_through_delay_ms = 500 # click-through grace, 0-60000 milliseconds
+pointer_leave_delay_ms = 1500 # pointer-leave linger, 0-60000 milliseconds
+border_drag = true      # allow border movement while an armed peek is active
 
 [behavior]
 # "deferred": arrows stage a selection, Enter or a click applies it.
 # "live":     arrows move Niri's focus immediately, alt-tab style.
 navigation = "live"
 drag_threshold = 5.0         # drag distance, 0-8192 logical pixels
-move_popup = true             # allow pressing and holding the popup border to move it
+border_drag = true            # allow pressing and holding the popup border to move it
 popup_grab_region = 96.0      # border inset in logical pixels used for popup movement
 empty_drop_floats = false    # drop on empty map space creates floating windows
 floating_drop_tiles = false  # dropping a floating window on icons tiles it
@@ -130,15 +130,15 @@ close_on_escape = true       # Escape closes the popup
 # /dev/input needs access: install the project udev uaccess rule
 # (udev/60-niri-xmb-gamepad.rules) or use the "input" group.
 #
-# preset selects device mapping and event normalization only. hints selects
-# controller labels. Popup inputs do not
+# preset selects device mapping and event normalization only. button_glyphs
+# selects controller labels. Popup inputs do not
 # depend on the preset. D-pad hat axes use the BTN_DPAD_* bindings.
 # open_combo holds at least two unique button names/codes together; empty
 # disables it. The completing press opens the popup instead of running that
 # button's action, and repeats are suppressed until a combo button is released.
 [gamepad]
 enabled = true
-hints = "auto" # auto, xbox, playstation, nintendo
+button_glyphs = "auto" # auto, xbox, playstation, nintendo
 rescue_combo = true # Hold L3 + R3 for 10 seconds to restore default controls.
 preset = "auto"
 devices = []
@@ -200,7 +200,7 @@ scroll_invert_x = false
 scroll_invert_y = false
 trigger_threshold = 0.5   # shared pull point for ABS_Z/ABS_RZ modset activators
 trigger_deadzone = 0.10   # analog trigger speed curve
-trigger_full_pull = 1.0   # pull treated as fully pressed by the speed curve
+full_pull = 1.0           # pull treated as fully pressed by the speed curve
 trigger_curve = 4.0       # fallback when trigger_points is empty
 speed_socd = "last" # last|first|cancel|multiply|prio_decel|prio_accel
 # Which analog trigger input decelerates and which accelerates pointer/scroll speed.
@@ -218,7 +218,7 @@ accel_axis = "ABS_RZ"
 #   { pull = 0.75, output = 0.68 },
 # ]
 scroll_trigger_deadzone = 0.10  # analog trigger scroll-speed curve
-scroll_trigger_full_pull = 1.0  # pull treated as fully pressed by the scroll curve
+scroll_full_pull = 1.0          # pull treated as fully pressed by the scroll curve
 scroll_trigger_curve = 4.0      # fallback when scroll_trigger_points is empty
 # scroll_trigger_points = [
 #   { pull = 0.25, output = 0.12 },
@@ -272,7 +272,7 @@ return_after_action = false # Clear a latch after a modset binding. Held activat
 # An unbound button uses Base, without trying another modset.
 # Composed and trigger activators are hold-only. Order does not matter.
 [[gamepad.navi.modset]]
-name = "Mod set 1"
+name = "LB"
 activator = ["BTN_TL"] # The default is the left shoulder button.
 [gamepad.navi.modset.bindings]
 BTN_DPAD_LEFT = "niri.focus-workspace-prev"
@@ -281,7 +281,7 @@ BTN_DPAD_UP = "niri.focus-window-prev"
 BTN_DPAD_DOWN = "niri.focus-window-next"
 
 [[gamepad.navi.modset]]
-name = "Mod set 2"
+name = "RB"
 activator = ["BTN_TR"] # The default is the right shoulder button.
 [gamepad.navi.modset.bindings]
 BTN_DPAD_LEFT = "niri.move-window-workspace-prev"
@@ -291,7 +291,7 @@ BTN_DPAD_DOWN = "niri.move-column-right"
 
 # Keep monitor actions first when both composed activators match.
 [[gamepad.navi.modset]]
-name = "Monitors"
+name = "LT Pull+RT Pull"
 activator = ["ABS_Z", "ABS_RZ"]
 [gamepad.navi.modset.bindings]
 BTN_DPAD_LEFT = "niri.focus-monitor-prev"
@@ -301,7 +301,7 @@ BTN_DPAD_DOWN = "niri.move-window-monitor-next"
 BTN_SOUTH = "niri.focus-monitor-next"
 
 [[gamepad.navi.modset]]
-name = "Combined" # The visible label joins the single-input modset names.
+name = "LB+RB" # Defaults to the activator labels when omitted.
 activator = ["BTN_TL", "BTN_TR"]
 [gamepad.navi.modset.bindings]
 BTN_DPAD_LEFT = "niri.move-window-workspace-prev"

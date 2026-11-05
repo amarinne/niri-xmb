@@ -199,7 +199,7 @@ fn event_boundary_game_studio_routes_all_configured_verbs_and_grabs() {
         for confirm in [PopupConfirmButton::Cross, PopupConfirmButton::Circle] {
             for explicit in [false, true] {
                 let mut config = GamepadConfig {
-                    hints,
+                    button_glyphs: hints,
                     popup_confirm_button: confirm,
                     ..GamepadConfig::default()
                 };

@@ -379,7 +379,7 @@ fn gamepad_trigger_points_validate() {
 fn gamepad_trigger_shape_defaults_match_and_scroll_shape_validates() {
     let pointer = GamepadPointerConfig::default();
     assert_eq!(pointer.scroll_trigger_deadzone, pointer.trigger_deadzone);
-    assert_eq!(pointer.scroll_trigger_full_pull, pointer.trigger_full_pull);
+    assert_eq!(pointer.scroll_full_pull, pointer.full_pull);
     assert_eq!(pointer.scroll_trigger_curve, pointer.trigger_curve);
     assert_eq!(pointer.scroll_trigger_points, pointer.trigger_points);
 
@@ -392,7 +392,7 @@ fn gamepad_trigger_shape_defaults_match_and_scroll_shape_validates() {
                     preset = "auto"
                     [gamepad.navi.pointer]
                     scroll_trigger_deadzone = {deadzone}
-                    scroll_trigger_full_pull = {full_pull}
+                    scroll_full_pull = {full_pull}
                     scroll_trigger_curve = {curve}
                     "#
             ),
@@ -403,22 +403,19 @@ fn gamepad_trigger_shape_defaults_match_and_scroll_shape_validates() {
             config.gamepad.navi.pointer.scroll_trigger_deadzone,
             deadzone
         );
-        assert_eq!(
-            config.gamepad.navi.pointer.scroll_trigger_full_pull,
-            full_pull
-        );
+        assert_eq!(config.gamepad.navi.pointer.scroll_full_pull, full_pull);
         assert_eq!(config.gamepad.navi.pointer.scroll_trigger_curve, curve);
     }
 
     for (field, value) in [
-        ("trigger_full_pull", "0.49"),
-        ("trigger_full_pull", "0.18"),
-        ("trigger_full_pull", "1.01"),
+        ("full_pull", "0.49"),
+        ("full_pull", "0.18"),
+        ("full_pull", "1.01"),
         ("scroll_trigger_deadzone", "-0.01"),
         ("scroll_trigger_deadzone", "0.91"),
-        ("scroll_trigger_full_pull", "0.49"),
-        ("scroll_trigger_full_pull", "0.18"),
-        ("scroll_trigger_full_pull", "1.01"),
+        ("scroll_full_pull", "0.49"),
+        ("scroll_full_pull", "0.18"),
+        ("scroll_full_pull", "1.01"),
         ("scroll_trigger_curve", "0.04"),
         ("scroll_trigger_curve", "5.01"),
     ] {
@@ -737,9 +734,9 @@ fn controller_studio_enabled_compatibility_matrix() {
 #[test]
 fn hints_and_rescue_defaults_round_trip_without_touching_user_bindings() {
     for hints in ["auto", "xbox", "playstation", "nintendo"] {
-        let config: Config = toml::from_str(&format!("[gamepad]\nhints = '{hints}'\nrescue_combo = false\n[gamepad.navi.bindings]\nBTN_SOUTH = 'key.f8'")).unwrap();
+        let config: Config = toml::from_str(&format!("[gamepad]\nbutton_glyphs = '{hints}'\nrescue_combo = false\n[gamepad.navi.bindings]\nBTN_SOUTH = 'key.f8'")).unwrap();
         let json = serde_json::to_value(&config).unwrap();
-        assert_eq!(json["gamepad"]["hints"], hints);
+        assert_eq!(json["gamepad"]["button_glyphs"], hints);
         assert!(!config.gamepad.rescue_combo);
         assert_eq!(config.gamepad.navi.bindings["BTN_SOUTH"], "key.f8");
         assert!(!toml::to_string(&config).unwrap().contains("hints_resolved"));

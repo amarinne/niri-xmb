@@ -28,53 +28,58 @@ pub(super) fn default_set_action(model: &Value, index: usize, code: &str) -> Opt
         .cloned()
 }
 
-pub(super) fn new_modset_seed(model: &Value) -> Option<Value> {
+pub(super) fn new_modset_seed(model: &Value, template: Template) -> Option<Value> {
     if modset_count(model) >= MODSET_MAX_COUNT {
         return None;
     }
-    let names: BTreeSet<_> = model["gamepad"]["navi"]["modset"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|set| set["name"].as_str().map(str::trim))
+    let names: BTreeSet<_> = (0..modset_count(model))
+        .map(|index| set_label(model, index))
         .collect();
-    let name = (1..)
-        .map(|number| format!("Modset {number}"))
-        .find(|name| !names.contains(name.as_str()))?;
     let input = BUTTONS
         .iter()
         .map(|(code, _)| *code)
         .chain(MODSET_AXES.iter().copied())
         .find(|input| {
-            !model["gamepad"]["navi"]["modset"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .any(|set| {
-                    codes(&set["activator"]).len() == 1
-                        && codes(&set["activator"]).iter().any(|existing| {
-                            niri_xmb::config::gamepad_modset_input(existing).ok()
-                                == niri_xmb::config::gamepad_modset_input(input).ok()
-                        })
-                        || set["bindings"].as_object().is_some_and(|bindings| {
-                            bindings.keys().any(|button| {
-                                niri_xmb::config::gamepad_modset_input(button).ok()
+            !names.contains(&input_label(template, input))
+                && !model["gamepad"]["navi"]["modset"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|set| {
+                        codes(&set["activator"]).len() == 1
+                            && codes(&set["activator"]).iter().any(|existing| {
+                                niri_xmb::config::gamepad_modset_input(existing).ok()
                                     == niri_xmb::config::gamepad_modset_input(input).ok()
                             })
-                        })
-                })
+                            || set["bindings"].as_object().is_some_and(|bindings| {
+                                bindings.keys().any(|button| {
+                                    niri_xmb::config::gamepad_modset_input(button).ok()
+                                        == niri_xmb::config::gamepad_modset_input(input).ok()
+                                })
+                            })
+                    })
         })?;
+    let name = input_label(template, input);
     Some(json!({"name": name, "activator": [input], "bindings": {}}))
 }
 
-/// Chip text follows the daemon label for composed entries.
+/// Chip text names the inputs once when the label is the derived activator
+/// label, and shows both when the user gave the modset its own name.
 pub(super) fn layer_label(template: Template, model: &Value, index: usize) -> String {
-    let inputs = codes(&model["gamepad"]["navi"]["modset"][index]["activator"])
-        .iter()
+    let inputs = model["gamepad"]["navi"]["modset"][index]["activator"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
         .map(|input| input_label(template, input))
         .collect::<Vec<_>>()
         .join("+");
-    format!("{inputs} · {}", set_label(model, index))
+    let name = set_label(model, index);
+    if name == inputs {
+        inputs
+    } else {
+        format!("{inputs} · {name}")
+    }
 }
 
 pub(super) fn input_label(template: Template, input: &str) -> String {
@@ -135,7 +140,7 @@ impl StudioApp {
     }
 
     pub(super) fn add_modset(&mut self) {
-        if let Some(seed) = new_modset_seed(&self.model) {
+        if let Some(seed) = new_modset_seed(&self.model, self.template) {
             let index = modset_count(&self.model);
             if let Some(sets) = self.model["gamepad"]["navi"]["modset"].as_array_mut() {
                 sets.push(seed);
@@ -229,7 +234,7 @@ impl StudioApp {
                 self.activate_situation_tab(index);
             }
         }
-        let can_add = new_modset_seed(&self.model).is_some();
+        let can_add = new_modset_seed(&self.model, self.template).is_some();
         let response = ui.add_enabled(
             can_add,
             egui::Button::new(i18n::label_for_key("ui.modset.add", "Add Modset")),

@@ -557,12 +557,12 @@ impl StudioApp {
     pub(crate) fn set_hints(&mut self, hints: &str) {
         set_json_path(
             &mut self.model,
-            "gamepad.hints",
+            "gamepad.button_glyphs",
             serde_json::Value::String(hints.to_string()),
         );
     }
 
-    /// Resolve the drawing template from the edited `gamepad.hints` plus the
+    /// Resolve the drawing template from the edited `gamepad.button_glyphs` plus the
     /// daemon's live `hints_resolved`. Runs every frame before the controller
     /// page draws, so an auto Layout tracks pad swaps without moving the
     /// selection's button code.

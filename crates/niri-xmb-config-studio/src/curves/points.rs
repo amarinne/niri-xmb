@@ -334,7 +334,7 @@ mod tests {
                 points.sort_by(|a, b| a.pull.total_cmp(&b.pull));
                 let mut config = niri_xmb::config::Config::default();
                 config.gamepad.navi.pointer.trigger_deadzone = deadzone;
-                config.gamepad.navi.pointer.trigger_full_pull = full;
+                config.gamepad.navi.pointer.full_pull = full;
                 config.gamepad.navi.pointer.trigger_points = points
                     .iter()
                     .map(|point| niri_xmb::config::GamepadTriggerPoint {

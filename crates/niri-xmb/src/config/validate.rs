@@ -134,8 +134,14 @@ impl Config {
 
         for (field, value) in [
             ("peek.duration_ms", self.peek.duration_ms),
-            ("peek.arm_grace_ms", self.peek.arm_grace_ms),
-            ("peek.demote_ms", self.peek.demote_ms),
+            (
+                "peek.click_through_delay_ms",
+                self.peek.click_through_delay_ms,
+            ),
+            (
+                "peek.pointer_leave_delay_ms",
+                self.peek.pointer_leave_delay_ms,
+            ),
         ] {
             collect(
                 &mut errors,

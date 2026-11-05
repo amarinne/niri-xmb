@@ -362,7 +362,7 @@ impl StudioApp {
         }
     }
 
-    /// `Controller › Buttons › Layers › Mod set 1`: the shown section and
+    /// `Controller › Buttons › Layers › LB`: the shown section and
     /// page, then the focused path below the page.
     pub(crate) fn breadcrumb(&self) -> String {
         let mut parts = vec![Section::ALL[self.section.index()].1.to_string()];

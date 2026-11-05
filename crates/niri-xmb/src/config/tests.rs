@@ -976,14 +976,14 @@ fn slider_typical_ranges_centre_their_daemon_defaults() {
             config.peek.duration_ms as f64,
         ),
         (
-            "peek.arm_grace_ms",
+            "peek.click_through_delay_ms",
             typical::PEEK_ARM_GRACE,
-            config.peek.arm_grace_ms as f64,
+            config.peek.click_through_delay_ms as f64,
         ),
         (
-            "peek.demote_ms",
+            "peek.pointer_leave_delay_ms",
             typical::PEEK_DEMOTE,
-            config.peek.demote_ms as f64,
+            config.peek.pointer_leave_delay_ms as f64,
         ),
         (
             "animation.panel_ms",
@@ -1086,5 +1086,41 @@ fn slider_typical_ranges_centre_their_daemon_defaults() {
             "{name}: default {default} sits at {:.0}% of {typical:?}",
             fraction * 100.0
         );
+    }
+}
+
+#[test]
+fn renamed_keys_are_rejected_as_unknown_fields_and_new_keys_load() {
+    for (table, old, new, value) in [
+        ("peek", "pointer_promote", "pointer_takeover", "true"),
+        ("peek", "arm_grace_ms", "click_through_delay_ms", "500"),
+        ("peek", "demote_ms", "pointer_leave_delay_ms", "1500"),
+        ("peek", "move_popup", "border_drag", "true"),
+        ("behavior", "move_popup", "border_drag", "true"),
+        ("gamepad", "hints", "button_glyphs", "'auto'"),
+        (
+            "gamepad.navi.pointer",
+            "trigger_full_pull",
+            "full_pull",
+            "0.9",
+        ),
+        (
+            "gamepad.navi.pointer",
+            "scroll_trigger_full_pull",
+            "scroll_full_pull",
+            "0.9",
+        ),
+    ] {
+        let old_source = format!("[{table}]\n{old} = {value}\n");
+        let error = format!(
+            "{:#}",
+            Config::from_toml_str(&old_source, Path::new(".")).unwrap_err()
+        );
+        assert!(
+            error.contains(&format!("unknown field `{old}`")),
+            "{table}.{old}: {error}"
+        );
+        let new_source = format!("[{table}]\n{new} = {value}\n");
+        Config::from_toml_str(&new_source, Path::new(".")).expect("new key loads");
     }
 }

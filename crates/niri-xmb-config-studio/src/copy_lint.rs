@@ -162,11 +162,6 @@ const LABEL_KEY_EXCEPTIONS: &[KeyException] = &[
         reason: "Different wording; the page rewrite decides (COPY-2b).",
     },
     KeyException {
-        key: "gamepad.hints",
-        label: "Button Glyphs",
-        reason: "The key is unreadable in words; rename candidate gamepad.button_glyphs.",
-    },
-    KeyException {
         key: "gamepad.mode.default",
         label: "Default mode",
         reason: "Adds context the key leaves implicit.",
@@ -217,14 +212,9 @@ const LABEL_KEY_EXCEPTIONS: &[KeyException] = &[
         reason: "Drops words the card or page already names.",
     },
     KeyException {
-        key: "gamepad.navi.pointer.trigger_full_pull",
+        key: "gamepad.navi.pointer.scroll_full_pull",
         label: "Full Pull",
-        reason: "Names the full-pull point; key rename proposed.",
-    },
-    KeyException {
-        key: "gamepad.navi.pointer.scroll_trigger_full_pull",
-        label: "Full Pull",
-        reason: "Names the full-pull point; key rename proposed.",
+        reason: "The Scroll card already names the section.",
     },
     KeyException {
         key: "gamepad.navi.pointer.scroll_trigger_deadzone",
@@ -277,11 +267,6 @@ const LABEL_KEY_EXCEPTIONS: &[KeyException] = &[
         reason: "Drops the ms suffix; the box shows the unit.",
     },
     KeyException {
-        key: "behavior.move_popup",
-        label: "Border Drag",
-        reason: "Names the gesture; key rename proposed.",
-    },
-    KeyException {
         key: "behavior.popup_grab_region",
         label: "Grab Region",
         reason: "Drops words the page already names.",
@@ -317,6 +302,11 @@ const LABEL_KEY_EXCEPTIONS: &[KeyException] = &[
         reason: "Drops words the card or page already names.",
     },
     KeyException {
+        key: "peek.click_through_delay_ms",
+        label: "Click Through Delay",
+        reason: "Drops the ms suffix; the box shows the unit.",
+    },
+    KeyException {
         key: "popup.follow_delay_ms",
         label: "Follow Delay",
         reason: "The key's _ms is a unit; the numeric widget shows ms (UX-R-050).",
@@ -327,18 +317,8 @@ const LABEL_KEY_EXCEPTIONS: &[KeyException] = &[
         reason: "Drops the ms suffix; the box shows the unit.",
     },
     KeyException {
-        key: "peek.move_popup",
-        label: "Border Drag",
-        reason: "Names the gesture; key rename proposed.",
-    },
-    KeyException {
-        key: "peek.arm_grace_ms",
-        label: "Arm Grace",
-        reason: "Drops the ms suffix; the box shows the unit.",
-    },
-    KeyException {
-        key: "peek.demote_ms",
-        label: "Demote Linger",
+        key: "peek.pointer_leave_delay_ms",
+        label: "Pointer Leave Delay",
         reason: "Drops the ms suffix; the box shows the unit.",
     },
     KeyException {

@@ -463,7 +463,7 @@ pub(crate) enum Template {
     Switch,
 }
 
-/// Layout switch options as (`gamepad.hints` value, label).
+/// Layout switch options as (`gamepad.button_glyphs` value, label).
 pub(crate) const HINT_OPTIONS: [(&str, &str); 4] = [
     ("auto", "Auto"),
     ("xbox", "Xbox"),
@@ -474,7 +474,7 @@ pub(crate) const HINT_OPTIONS: [(&str, &str); 4] = [
 /// Requested glyph family from the edited model. Missing or unknown reads
 /// as auto; daemon validation still rejects an unknown stored value.
 pub(crate) fn requested_hints(model: &Value) -> &'static str {
-    match get_path(model, "gamepad.hints").and_then(Value::as_str) {
+    match get_path(model, "gamepad.button_glyphs").and_then(Value::as_str) {
         Some("xbox") => "xbox",
         Some("playstation") => "playstation",
         Some("nintendo") => "nintendo",
@@ -1024,14 +1024,14 @@ mod tests {
         assert_eq!(requested_hints(&json!({"gamepad": {}})), "auto");
         for value in ["auto", "xbox", "playstation", "nintendo"] {
             assert_eq!(
-                requested_hints(&json!({"gamepad": {"hints": value}})),
+                requested_hints(&json!({"gamepad": {"button_glyphs": value}})),
                 value
             );
         }
         // A hand-edited unknown value reads as auto; daemon validation
         // still rejects it at save.
         assert_eq!(
-            requested_hints(&json!({"gamepad": {"hints": "ps"}})),
+            requested_hints(&json!({"gamepad": {"button_glyphs": "ps"}})),
             "auto"
         );
     }

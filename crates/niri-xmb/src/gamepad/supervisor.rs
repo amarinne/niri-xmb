@@ -105,7 +105,7 @@ impl GamepadService {
         let shared = GamepadShared {
             stop,
             context,
-            hints: config.hints,
+            hints: config.button_glyphs,
             readers: Arc::new(Mutex::new(HashMap::new())),
             preset,
             open_combo,
@@ -467,10 +467,10 @@ fn start_reader(
     let thread_path = path.to_path_buf();
     let tx = tx.clone();
     let mut config_owned = config.clone();
-    config_owned.hints = if config.hints == GamepadHints::Auto {
+    config_owned.button_glyphs = if config.button_glyphs == GamepadHints::Auto {
         hints
     } else {
-        config.hints
+        config.button_glyphs
     };
     let handle = thread::Builder::new()
         .name("niri-xmb-gamepad".into())
