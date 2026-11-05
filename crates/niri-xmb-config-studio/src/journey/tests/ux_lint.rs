@@ -18,6 +18,9 @@ use super::*;
 use crate::focus::{NavNode, NodeKind};
 use std::collections::HashMap;
 
+/// Node rects by id, with the node's label.
+type Rects = HashMap<egui::Id, (String, egui::Rect)>;
+
 /// Window sizes: the journeys' default and a smaller laptop window.
 const SIZES: [[f32; 2]; 2] = [[1440.0, 920.0], [1100.0, 760.0]];
 
@@ -296,7 +299,7 @@ fn ux_tab_strip_and_chrome_stay_put() {
             (Section::Controller, ControllerTab::ALL.len()),
             (Section::Popup, PopupTab::ALL.len()),
         ] {
-            let mut first: Option<(String, HashMap<egui::Id, (String, egui::Rect)>)> = None;
+            let mut first: Option<(String, Rects)> = None;
             for tab in 0..tabs {
                 open_page(&mut harness, section, Some(tab));
                 let name = page_name(section, Some(tab));
@@ -307,7 +310,7 @@ fn ux_tab_strip_and_chrome_stay_put() {
                     .iter()
                     .map(|node| (node.id, node))
                     .collect();
-                let mut fixed: HashMap<egui::Id, (String, egui::Rect)> = nodes
+                let mut fixed: Rects = nodes
                     .values()
                     .filter(|node| !is_page_node(&nodes, node))
                     .map(|node| (node.id, (node_label(node), node.rect)))
@@ -546,7 +549,7 @@ fn ux_warning_keeps_layout() {
             .position(|tab| *tab == PopupTab::BehaviorPeekAnimation)
             .expect("Behavior tab");
         open_page(&mut harness, Section::Popup, Some(tab));
-        let rects = |harness: &Harness<StudioApp>| -> HashMap<egui::Id, (String, egui::Rect)> {
+        let rects = |harness: &Harness<StudioApp>| -> Rects {
             harness
                 .state()
                 .focus
