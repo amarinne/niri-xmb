@@ -473,7 +473,7 @@ fn pointer_actions_keep_buttons_theme_and_flydigi_viewports_at_both_widths() {
         harness.state_mut().popup_tab = PopupTab::Theme;
         harness.step();
         harness.step();
-        let id = analog::field(&harness, "Urgent indicator");
+        let id = analog::field(&harness, "Indicator");
         let index = harness
             .state()
             .content_focus

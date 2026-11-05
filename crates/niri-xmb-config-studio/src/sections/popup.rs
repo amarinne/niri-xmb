@@ -7,8 +7,8 @@ use crate::widgets::{
 };
 use crate::{
     ANIMATION_SLIDER_MAX_MS, ANIMATION_SLIDER_MIN_MS, ANIMATION_SLIDER_STEP_MS, PopupTab,
-    StudioApp, TEXT_DIM, TEXT_MUTED, TIMING_SLIDER_MAX_MS, TIMING_SLIDER_MIN_MS,
-    TIMING_SLIDER_STEP_MS, card, i18n, mini_heading, tt, validation,
+    StudioApp, TEXT_MUTED, TIMING_SLIDER_MAX_MS, TIMING_SLIDER_MIN_MS, TIMING_SLIDER_STEP_MS, card,
+    i18n, mini_heading, tt, validation,
 };
 use eframe::egui;
 use egui::{Align, Layout, RichText, Ui, Vec2};
@@ -236,11 +236,11 @@ impl StudioApp {
             .is_some_and(|outputs| outputs == "combined");
         responsive_group_columns(self, ui, 2, 2, |app, ui, group| {
             if group == 0 {
-                mini_heading(ui, "Panel surface");
+                mini_heading(ui, "Panel Surface");
                 app.panel_surface(ui);
                 app.panel_timing(ui);
             } else {
-                mini_heading(ui, "Placement and canvas");
+                mini_heading(ui, "Placement and Canvas");
                 app.panel_placement(ui, combined);
                 app.panel_labels(ui);
             }
@@ -257,7 +257,7 @@ impl StudioApp {
         self.segmented_field(
             ui,
             "popup.surface_mode",
-            "Surface",
+            "Surface Mode",
             &["fixed", "follow_active", "mirror"],
         );
         self.segmented_field(
@@ -266,12 +266,7 @@ impl StudioApp {
             "Position",
             &["cursor", "fixed", "center", "anchored"],
         );
-        self.length_field(
-            ui,
-            "popup.width",
-            ConfigLengthKind::Dimension,
-            "Panel width",
-        );
+        self.length_field(ui, "popup.width", ConfigLengthKind::Dimension, "Width");
         self.length_field(ui, "popup.height", ConfigLengthKind::Dimension, "Height");
     }
 
@@ -279,40 +274,31 @@ impl StudioApp {
         self.numeric_field(
             ui,
             "popup.follow_delay_ms",
-            "Follow delay",
+            "Follow Delay",
             FOLLOW_DELAY_SPEC,
         );
     }
 
     fn panel_labels(&mut self, ui: &mut Ui) {
-        self.bool_field(ui, "popup.show_labels", "Labels");
-        self.bool_field(ui, "popup.show_titles", "Titles");
+        self.bool_field(ui, "popup.show_labels", "Show Labels");
+        self.bool_field(ui, "popup.show_titles", "Show Titles");
     }
 
     fn panel_placement(&mut self, ui: &mut Ui, combined: bool) {
         self.length_field(ui, "popup.fixed_x", ConfigLengthKind::Offset, "Fixed X");
         self.length_field(ui, "popup.fixed_y", ConfigLengthKind::Offset, "Fixed Y");
-        ui.label(
-            RichText::new(if combined {
-                "Combined output canvas"
-            } else {
-                "Combined output canvas (inactive for focused/all)"
-            })
-            .size(10.0)
-            .color(TEXT_DIM),
-        );
         ui.add_enabled_ui(combined, |ui| {
             self.length_field(
                 ui,
                 "popup.canvas_width",
                 ConfigLengthKind::Dimension,
-                "Canvas width",
+                "Canvas Width",
             );
             self.length_field(
                 ui,
                 "popup.canvas_height",
                 ConfigLengthKind::Dimension,
-                "Canvas height",
+                "Canvas Height",
             );
         });
     }
@@ -401,7 +387,7 @@ impl StudioApp {
                     ui,
                     &mut self.content_focus,
                     &base,
-                    i18n::label_for_key("ui.list.delete_placement", "Delete this placement?"),
+                    i18n::label_for_key("ui.list.delete_placement", "Delete This Placement?"),
                 ) {
                     remove = Some(index);
                 }
@@ -429,7 +415,7 @@ impl StudioApp {
             items.remove(index);
         }
         ui.add_space(6.0);
-        let add = tt(ui.button("+ Add placement"), "ui.action.add_placement");
+        let add = tt(ui.button("+ Add Placement"), "ui.action.add_placement");
         self.content_focus.push((add.id, add.rect));
         if add.clicked() {
             let seed = self.output_seed("popup.placements");

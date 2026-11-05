@@ -483,7 +483,7 @@ fn urgent_indicator_click_keeps_scroll_offset() {
             .position(|tab| *tab == PopupTab::Theme)
             .expect("Theme tab");
         open_page(&mut harness, Section::Popup, Some(tab));
-        let field = analog::field(&harness, "Urgent indicator");
+        let field = analog::field(&harness, "Indicator");
         let index = harness
             .state()
             .content_focus
