@@ -36,7 +36,6 @@ fn require_harness(size: [f32; 2], config: PathBuf) -> Harness<'static, StudioAp
     );
     let mut harness = Harness::builder()
         .with_size(size)
-        .wgpu()
         .build_eframe(|cc| StudioApp::new(cc, config, niri));
     harness.step();
     harness

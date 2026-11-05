@@ -455,7 +455,6 @@ mod headless_layout_tests {
         Some(
             Harness::builder()
                 .with_size([1440.0, 920.0])
-                .wgpu()
                 .build_eframe(|cc| StudioApp::new(cc, config, niri)),
         )
     }
