@@ -1210,10 +1210,7 @@ impl StudioApp {
                 self.activate_dock_item(index);
                 None
             }
-            Some(focus::FocusPosition(focus::FocusRegion::Grid, index)) => {
-                self.activate_grid_slot(index);
-                None
-            }
+            Some(focus::FocusPosition(focus::FocusRegion::Grid, _)) => None,
             Some(focus::FocusPosition(focus::FocusRegion::Content, index)) => {
                 self.content_focus.get(index).map(|(id, _)| *id)
             }

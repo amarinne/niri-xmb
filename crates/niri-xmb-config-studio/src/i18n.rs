@@ -645,6 +645,46 @@ pub static CATALOG: &[Entry] = &[
         "Delete modset",
         "Remove the selected modset and its bindings."
     ),
+    e!(
+        "ui.modset.layers",
+        "Layers",
+        "Base and modsets in config order."
+    ),
+    e!(
+        "ui.modset.settings",
+        "Layer settings",
+        "Edit activation, name, and activator inputs."
+    ),
+    e!(
+        "ui.modset.delete_confirm",
+        "Delete this modset and its bindings?",
+        "Deletion requires confirmation."
+    ),
+    e!(
+        "ui.modset.cancel",
+        "Cancel",
+        "Keep the modset and its bindings."
+    ),
+    e!(
+        "ui.modset.confirm_delete",
+        "Delete",
+        "Remove the selected modset and its bindings."
+    ),
+    e!(
+        "ui.modset.activator",
+        "Activator",
+        "This input activates the selected modset."
+    ),
+    e!(
+        "ui.modset.activator_pull",
+        "Activator · pull",
+        "Pull this trigger to activate the selected modset."
+    ),
+    e!(
+        "ui.modset.hold_only",
+        "hold only",
+        "Composed and trigger-axis activators stay active while held."
+    ),
     // -- Modsets -----------------------------------------------------------------------
     e!(
         "gamepad.navi.modset.*.activator",
@@ -827,8 +867,8 @@ pub static CATALOG: &[Entry] = &[
     ),
     e!(
         "ui.buttons.show_defaults",
-        "Show",
-        "List bindings, modsets, and combos that differ from the daemon defaults."
+        "Display",
+        "Show Layout, Lines, and bindings that differ from the daemon defaults."
     ),
     e!(
         "ui.buttons.show_lines",
@@ -879,11 +919,6 @@ pub static CATALOG: &[Entry] = &[
         "ui.buttons.falls_back_to",
         "Falls back to: {action} ({source})",
         "Shows the Base action when this modset has no binding."
-    ),
-    e!(
-        "ui.buttons.grid_help",
-        "Drag actions from the dock into a slot. Dim labels inherit Base bindings.",
-        "Slots show the action that fires, including Base fall-through."
     ),
     // -- Sections, cards, headings ---------------------------------------------------------
     e!(
