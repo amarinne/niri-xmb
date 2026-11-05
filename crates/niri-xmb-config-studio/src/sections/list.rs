@@ -18,8 +18,6 @@ pub(crate) type Stops = Vec<(Id, Rect)>;
 #[derive(Clone, Debug)]
 struct OpenDelete {
     key: String,
-    /// The Delete button, where the ring returns on Cancel.
-    delete: Id,
     /// The pass that last drew the confirmation.
     pass: u64,
     /// Put the ring on Cancel the next time the confirmation draws.
@@ -28,6 +26,18 @@ struct OpenDelete {
 
 fn open_id() -> Id {
     Id::new("studio-list-delete")
+}
+
+fn return_id() -> Id {
+    Id::new("studio-list-return")
+}
+
+/// Cancel returns the ring to the Delete of row `key` when it next draws.
+/// The row key, not the button's id, is kept: an id can change between the
+/// click and the cancel.
+fn return_to_delete(ctx: &egui::Context, key: &str) {
+    ctx.data_mut(|data| data.insert_temp(return_id(), key.to_string()));
+    ctx.request_repaint();
 }
 
 fn focus_id() -> Id {
@@ -101,13 +111,21 @@ pub(crate) fn delete_button(ui: &mut Ui, stops: &mut Stops, key: &str) {
     let delete = ui.small_button(text);
     name(ui, &delete, text);
     stops.push((delete.id, delete.rect));
+    let ctx = ui.ctx().clone();
+    if ctx
+        .data(|data| data.get_temp::<String>(return_id()))
+        .as_deref()
+        == Some(key)
+    {
+        ctx.data_mut(|data| data.remove::<String>(return_id()));
+        request_focus(&ctx, delete.id);
+    }
     if delete.clicked() {
         let open = open_delete(ui.ctx()).is_some_and(|open| open.key == key);
         set_open(
             ui.ctx(),
             (!open).then(|| OpenDelete {
                 key: key.to_string(),
-                delete: delete.id,
                 pass: ui.ctx().cumulative_pass_nr(),
                 focus_cancel: true,
             }),
@@ -138,7 +156,7 @@ pub(crate) fn delete_confirm(ui: &mut Ui, stops: &mut Stops, key: &str, question
         }
         open.pass = ui.ctx().cumulative_pass_nr();
         if cancel.clicked() {
-            request_focus(ui.ctx(), open.delete);
+            return_to_delete(ui.ctx(), key);
             set_open(ui.ctx(), None);
         } else if delete.clicked() {
             confirmed = true;
@@ -150,13 +168,19 @@ pub(crate) fn delete_confirm(ui: &mut Ui, stops: &mut Stops, key: &str, question
     confirmed
 }
 
-/// Close while a confirmation shows: cancel it. Returns the Delete button
-/// the ring goes back to, or `None` when no confirmation is on screen.
-pub(crate) fn cancel_delete(ctx: &egui::Context) -> Option<Id> {
-    let open = open_delete(ctx)?;
+/// Close while a confirmation shows: cancel it, and the ring returns to its
+/// Delete. `false` when no confirmation is on screen.
+pub(crate) fn cancel_delete(ctx: &egui::Context) -> bool {
+    let Some(open) = open_delete(ctx) else {
+        return false;
+    };
     set_open(ctx, None);
     // A confirmation whose row is gone no longer draws: it holds no close.
-    (open.pass + 2 >= ctx.cumulative_pass_nr()).then_some(open.delete)
+    let shown = open.pass + 2 >= ctx.cumulative_pass_nr();
+    if shown {
+        return_to_delete(ctx, &open.key);
+    }
+    shown
 }
 
 /// Whether row `key` shows its confirmation.

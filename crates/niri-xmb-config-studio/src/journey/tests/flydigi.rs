@@ -307,3 +307,23 @@ fn flydigi_led_edit_cancels_by_verbs() {
     assert!(harness.state().field_edit.is_none());
     assert_eq!(led(&harness), before, "close restores the lighting");
 }
+
+/// A banner above the page (here the error banner; the daemon-down input
+/// banner behaves the same) must not change page ids: the ring and a
+/// pending Delete keep pointing at the same widgets.
+#[test]
+fn banner_above_the_page_keeps_page_ids() {
+    let mut harness = open_by_verbs();
+    let macros = card(&harness, "Macros");
+    goto_field(&mut harness, macros, |fields| fields.first());
+    let before = ring(&harness);
+    harness.state_mut().error = "banner".to_string();
+    harness.step();
+    harness.step();
+    assert_eq!(
+        field_of(&harness, macros, |fields| fields.first()),
+        before,
+        "the field keeps its id under a new banner"
+    );
+    assert_eq!(ring(&harness), before, "the ring stays on it");
+}
