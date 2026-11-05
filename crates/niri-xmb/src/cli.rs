@@ -106,9 +106,6 @@ enum Command {
         background: Option<PathBuf>,
         #[arg(long)]
         out: PathBuf,
-        /// Render at a HiDPI buffer scale, matching the output.
-        #[arg(long, default_value_t = 1)]
-        scale: u32,
     },
     /// Compare popup frame cost with glass off, cached, and rebuilt every frame.
     BenchPopup {
@@ -118,9 +115,6 @@ enum Command {
         background: PathBuf,
         #[arg(long, default_value_t = 30)]
         iterations: u32,
-        /// Render at a HiDPI buffer scale, matching the output.
-        #[arg(long, default_value_t = 1)]
-        scale: u32,
     },
     /// Stream daemon state as NDJSON frames until interrupted.
     Subscribe,
@@ -217,19 +211,17 @@ pub fn run() -> Result<()> {
             snapshot,
             background,
             out,
-            scale,
         } => {
             let config = Config::load(&cli.config.unwrap_or_else(Config::default_path))?;
-            crate::render_cli::render(&config, &snapshot, background.as_deref(), &out, scale)
+            crate::render_cli::render(&config, &snapshot, background.as_deref(), &out)
         }
         Command::BenchPopup {
             snapshot,
             background,
             iterations,
-            scale,
         } => {
             let config = Config::load(&cli.config.unwrap_or_else(Config::default_path))?;
-            crate::render_cli::bench(&config, &snapshot, &background, iterations, scale)
+            crate::render_cli::bench(&config, &snapshot, &background, iterations)
         }
         Command::Restart => {
             restart_daemon(cli.config.unwrap_or_else(Config::default_path), cli.verbose)

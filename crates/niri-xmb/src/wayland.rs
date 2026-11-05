@@ -1,6 +1,6 @@
 //! Multi-output wlr-layer-shell surfaces for the niri-xmb bar and popup.
 
-pub(crate) mod backdrop;
+mod backdrop;
 mod panels;
 
 use crate::config::{Align, BarConfig, Edge};

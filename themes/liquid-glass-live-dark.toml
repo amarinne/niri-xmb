@@ -1,11 +1,6 @@
 # Dark optical popup material. Requires the optional Niri backdrop extension.
-# Smoked glass that keeps the backdrop's hue instead of crushing it to black.
 [style]
 glass_enabled = true
 glass_mode = "dark"
 glass_light_tint = 1.0
 glass_dark_tint = 1.0
-glass_blur = 18.0
-glass_saturation = 1.1
-glass_lens = false
-glass_refresh_hz = 10.0

@@ -48,33 +48,14 @@ fn draw_panel_chrome(
         scale,
     );
     if let Some(tile) = glass {
-        // The tile is built at a bounded internal resolution; map it onto the
-        // panel's device rect. Nearest-neighbour is cheap and the blur hides
-        // the pixel edges.
-        let (px, py) = (panel.x * scale, panel.y * scale);
-        let pw = (panel.width * scale).max(1.0);
-        let ph = (panel.height * scale).max(1.0);
-        let sx = pw / tile.width().max(1) as f32;
-        let sy = ph / tile.height().max(1) as f32;
-        let shader = tiny_skia::Pattern::new(
+        pixmap.draw_pixmap(
+            (panel.x * scale).round() as i32,
+            (panel.y * scale).round() as i32,
             tile.as_ref(),
-            tiny_skia::SpreadMode::Pad,
-            FilterQuality::Nearest,
-            1.0,
-            Transform::from_row(sx, 0.0, 0.0, sy, px, py),
+            &PixmapPaint::default(),
+            Transform::identity(),
+            None,
         );
-        if let Some(rect) = tiny_skia::Rect::from_xywh(px, py, pw, ph) {
-            pixmap.fill_rect(
-                rect,
-                &tiny_skia::Paint {
-                    shader,
-                    anti_alias: false,
-                    ..Default::default()
-                },
-                Transform::identity(),
-                None,
-            );
-        }
     } else {
         match config.style.background_mode {
             BackgroundMode::Flat => fill_rounded_fill(

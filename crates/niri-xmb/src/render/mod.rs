@@ -366,6 +366,28 @@ impl Renderer {
         let scale = surface.scale_factor.max(1) as u32;
         self.render_scale = scale as f32;
         let (device_width, device_height) = (width * scale, height * scale);
+        if surface.kind == SurfaceKind::Popup
+            && let Some(backdrop) = self.backdrops.get_mut(&surface.output)
+            && (backdrop.pixels.width() != device_width
+                || backdrop.pixels.height() != device_height)
+        {
+            let mut resized = Pixmap::new(device_width, device_height)?;
+            resized.draw_pixmap(
+                0,
+                0,
+                backdrop.pixels.as_ref().as_ref(),
+                &tiny_skia::PixmapPaint {
+                    quality: tiny_skia::FilterQuality::Bilinear,
+                    ..Default::default()
+                },
+                tiny_skia::Transform::from_scale(
+                    device_width as f32 / backdrop.pixels.width() as f32,
+                    device_height as f32 / backdrop.pixels.height() as f32,
+                ),
+                None,
+            );
+            backdrop.pixels = std::sync::Arc::new(resized);
+        }
         let bar_key = matches!(surface.kind, SurfaceKind::Bar(_)).then(|| BarRenderKey {
             generation: snapshot.generation,
             width,
