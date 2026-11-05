@@ -1,0 +1,7 @@
+# Optical popup material. Requires the optional Niri backdrop extension.
+# Existing layout, focus rings, icon colours, and urgency colours remain.
+[style]
+glass_enabled = true
+glass_mode = "light"
+glass_light_tint = 1.0
+glass_dark_tint = 1.0

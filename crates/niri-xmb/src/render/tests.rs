@@ -691,3 +691,90 @@ fn truncation_keeps_the_longest_prefix_that_fits() {
     );
     assert!(clipped.chars().count() < label.chars().count());
 }
+
+#[test]
+fn optical_material_keeps_geometry_and_updates_from_the_backdrop() {
+    let snapshot = snapshot();
+    let surface = popup_surface();
+    let mut config = still_config();
+    let mut renderer = Renderer::new();
+    settle(&mut renderer, &snapshot, &config);
+    renderer
+        .render(&surface, &snapshot, &config, None, None)
+        .unwrap();
+    let before: Vec<_> = renderer
+        .hit_zones(surface.id)
+        .iter()
+        .map(|z| (z.rect.x, z.rect.y, z.rect.width, z.rect.height))
+        .collect();
+    config.style.glass_enabled = true;
+    let mut bg = Pixmap::new(surface.width, surface.height).unwrap();
+    bg.fill(tiny_skia::Color::from_rgba8(30, 60, 100, 255));
+    renderer.set_backdrop(
+        surface.output.clone(),
+        crate::glass::Backdrop {
+            pixels: std::sync::Arc::new(bg),
+            revision: 1,
+        },
+    );
+    let first = renderer
+        .render(&surface, &snapshot, &config, None, None)
+        .unwrap()
+        .pixels
+        .to_vec();
+    let after: Vec<_> = renderer
+        .hit_zones(surface.id)
+        .iter()
+        .map(|z| (z.rect.x, z.rect.y, z.rect.width, z.rect.height))
+        .collect();
+    assert_eq!(before, after);
+    let mut bg = Pixmap::new(surface.width, surface.height).unwrap();
+    bg.fill(tiny_skia::Color::from_rgba8(180, 160, 140, 255));
+    renderer.set_backdrop(
+        surface.output.clone(),
+        crate::glass::Backdrop {
+            pixels: std::sync::Arc::new(bg),
+            revision: 2,
+        },
+    );
+    let second = renderer
+        .render(&surface, &snapshot, &config, None, None)
+        .unwrap()
+        .pixels
+        .to_vec();
+    assert_ne!(first, second);
+    renderer.clear_backdrops();
+    assert!(renderer.backdrops.is_empty());
+}
+
+#[test]
+fn bar_render_keeps_popup_backdrop_and_capture_loss_requests_fallback() {
+    let mut renderer = Renderer::new();
+    let pixels = std::sync::Arc::new(Pixmap::new(1920, 1080).unwrap());
+    renderer.set_backdrop(
+        "eDP-1".into(),
+        crate::glass::Backdrop {
+            pixels,
+            revision: 1,
+        },
+    );
+    let surface = SurfaceInfo {
+        id: 1234,
+        kind: SurfaceKind::Bar(0),
+        output: "eDP-1".into(),
+        global_x: 0.0,
+        global_y: 0.0,
+        width: 1920,
+        height: 48,
+        configured: true,
+        frame_ready: true,
+        needs_full_redraw: true,
+        scale_factor: 1,
+    };
+    let mut config = Config::default();
+    config.bars.push(BarConfig::default());
+    renderer.render(&surface, &snapshot(), &config, None, None);
+    assert_eq!(renderer.backdrops["eDP-1"].pixels.height(), 1080);
+    assert!(renderer.clear_backdrops());
+    assert!(!renderer.clear_backdrops());
+}

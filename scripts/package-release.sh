@@ -25,6 +25,8 @@ install -Dm644 themes/dank.toml "$stage/themes/dank.toml"
 install -Dm644 themes/noctalia.toml "$stage/themes/noctalia.toml"
 install -Dm644 themes/material-3-expressive.toml "$stage/themes/material-3-expressive.toml"
 install -Dm644 themes/liquid-glass.toml "$stage/themes/liquid-glass.toml"
+install -Dm644 themes/liquid-glass-live.toml "$stage/themes/liquid-glass-live.toml"
+install -Dm644 themes/liquid-glass-live-dark.toml "$stage/themes/liquid-glass-live-dark.toml"
 install -Dm644 niri-xmb.service "$stage/niri-xmb.service"
 install -Dm644 udev/60-niri-xmb-gamepad.rules \
     "$stage/udev/60-niri-xmb-gamepad.rules"
