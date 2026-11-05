@@ -37,7 +37,7 @@ pub struct GamepadStatus {
     pub open_combo: bool,
     pub devices: usize,
     pub connected: Vec<GamepadDeviceStatus>,
-    /// Per-device button and axis state for live overlays, sorted by path.
+    /// Per-device button and axis state for diagnostics, sorted by path.
     pub live: Vec<GamepadDeviceLive>,
     /// Additive automatic-discovery diagnostics.
     pub discovery: Option<GamepadDiscoveryStatus>,
@@ -75,7 +75,6 @@ pub struct GamepadDeviceLive {
     /// Absolute axis code to a normalized value: -1..1 for sticks and hats,
     /// 0..1 for triggers.
     pub axes: BTreeMap<u16, f32>,
-    pub learning: Option<niri_xmb::xhb_grid::LearningState>,
 }
 
 /// Live button and axis state owned by one reader thread.
@@ -85,8 +84,6 @@ pub(super) struct GamepadLive {
     axes: BTreeMap<u16, f32>,
     pub(super) last_input: Option<Instant>,
     deliberate_since: Option<Instant>,
-    pub(super) rescue_progress: Option<u8>,
-    pub(super) learning: Option<niri_xmb::xhb_grid::LearningState>,
 }
 
 impl GamepadLive {
@@ -154,7 +151,6 @@ impl GamepadLive {
     pub(super) fn clear(&mut self) {
         self.buttons.clear();
         self.axes.clear();
-        self.learning = None;
     }
 }
 
@@ -225,7 +221,6 @@ pub fn gamepad_status_json(status: Option<&GamepadStatus>) -> serde_json::Value 
         "live": status.map(|status| {
             status.live.iter().map(|device| serde_json::json!({
                 "path": device.path,
-                "active_set": device.learning.as_ref().map(|state| state.label.as_str()),
                 "buttons": device.buttons.iter().map(|code| {
                     format!("{:?}", evdev::KeyCode(*code))
                 }).collect::<Vec<_>>(),
@@ -295,7 +290,6 @@ pub(super) fn build_status(shared: &GamepadShared) -> GamepadStatus {
                         path: path.clone(),
                         buttons: state.buttons.clone(),
                         axes: state.axes.clone(),
-                        learning: state.learning.clone(),
                     })
                     .collect();
                 entries.sort_by(|a, b| a.path.cmp(&b.path));
@@ -396,20 +390,6 @@ mod tests {
         // Explicit-path setups where display == node still retain.
         let explicit = vec![event_node.clone()];
         assert!(live_session_is_active(&event_node, &explicit));
-    }
-
-    #[test]
-    fn live_clear_removes_learning_state() {
-        let mut live = GamepadLive {
-            learning: Some(niri_xmb::xhb_grid::LearningState {
-                active: Some(0),
-                label: "Custom".into(),
-                slots: [None; 8],
-            }),
-            ..Default::default()
-        };
-        live.clear();
-        assert_eq!(live.learning, None);
     }
 
     #[test]

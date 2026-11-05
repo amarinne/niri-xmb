@@ -805,3 +805,30 @@ fn hints_and_rescue_defaults_round_trip_without_touching_user_bindings() {
     }
     assert!(GamepadConfig::default().rescue_combo);
 }
+
+#[test]
+fn removed_xhb_settings_are_rejected_as_unknown_fields() {
+    for field in ["overlay", "overlay_always"] {
+        for enabled in [false, true] {
+            let source = format!("[gamepad.navi.xhb]\n{field} = {enabled}\n");
+            let error = format!(
+                "{:#}",
+                Config::from_toml_str(&source, std::path::Path::new(".")).unwrap_err()
+            );
+            assert!(
+                error.contains(&format!("unknown field `{field}`")),
+                "{error}"
+            );
+        }
+        let mut value = serde_json::to_value(Config::default()).unwrap();
+        value["gamepad"]["navi"]["xhb"][field] = true.into();
+        let error = format!(
+            "{:#}",
+            Config::from_json_value(&value, std::path::Path::new(".")).unwrap_err()
+        );
+        assert!(
+            error.contains(&format!("unknown field `{field}`")),
+            "{error}"
+        );
+    }
+}

@@ -169,12 +169,6 @@ impl StudioApp {
                     .color(TEXT_DIM),
                 );
                 self.bool_field(ui, "gamepad.navi.xhb.enabled", "Enable modsets");
-                self.bool_field(ui, "gamepad.navi.xhb.overlay", "Show learning overlay");
-                self.bool_field(
-                    ui,
-                    "gamepad.navi.xhb.overlay_always",
-                    "Show between activations",
-                );
                 self.segmented_field(
                     ui,
                     "gamepad.navi.xhb.activation",

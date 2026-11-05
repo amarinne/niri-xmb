@@ -180,16 +180,6 @@ Base and In the studio retain the controller drawing. The In the studio card
 still edits the legacy studio table, which no longer affects daemon input.
 Slice S4 removes that table, card, and `Situation::Studio`. Popup → Inputs edits verbs.
 
-The passive learning overlay uses the same cross grid and shows the current
-modset's effective bindings. Composed labels join the names of single-input
-component entries. If any component has no such entry, the label uses the
-activator input names. No composed entry has a special config key.
-`overlay` defaults to true and `overlay_always` defaults to false. The latter
-shows Base between activations in Desktop mode. The guide never accepts input.
-Game mode, an open popup, and the last controller disconnect hide it.
-Per-device status exposes `active_set`. An active modset wins across devices;
-device path order breaks ties.
-
 Trigger speed pedals remain active independently of modset selection. Popup
 verbs, the open combo, and the Game/Desktop toggle retain their precedence.
 `enabled = false` disables all modset selection and preserves the stored list.
@@ -308,8 +298,7 @@ existing coalescing rules.
 
 `niri-xmb gamepad default-controls on|off|status` controls a runtime recovery
 map. It uses built-in bindings, combos, mode toggle, and analog tuning without
-rewriting the config. Holding L3 + R3 for ten seconds toggles recovery, with a
-countdown on the learning surface after three seconds. Set
+rewriting the config. Holding L3 + R3 for ten seconds toggles recovery. Set
 `gamepad.rescue_combo = false` to disable the gesture. Recovery forces navi
 mode and ends when disabled or when the daemon restarts.
 

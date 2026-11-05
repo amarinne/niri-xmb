@@ -7,7 +7,6 @@
 # Output:
 #   studio/*.png     config studio, through render_studio_png
 #   popup/*.png      popup panel per style and state, through tests/ui_shots.rs
-#   learning/*.png   modset learning overlay, through render_learning_png
 #   contact-*.png    one contact sheet per group (needs ImageMagick `montage`)
 #   manifest.json    every shot with its group, variables, size, and sha256
 #   logs/*.log       one log per render job
@@ -109,9 +108,8 @@ test_exe() {
         <<<"$build_json" | tail -n 1
 }
 STUDIO_EXE="$(test_exe niri-xmb-config-studio bin)"
-DAEMON_EXE="$(test_exe niri-xmb bin)"
 POPUP_EXE="$(test_exe ui_shots test)"
-for exe in "$STUDIO_EXE" "$DAEMON_EXE" "$POPUP_EXE"; do
+for exe in "$STUDIO_EXE" "$POPUP_EXE"; do
     [ -x "$exe" ] || {
         printf 'Missing test executable: %s\n' "${exe:-<none>}" >&2
         exit 1
@@ -119,9 +117,9 @@ for exe in "$STUDIO_EXE" "$DAEMON_EXE" "$POPUP_EXE"; do
 done
 
 step "2/5 render shots into ${OUT#"$ROOT_DIR"/} ($JOBS jobs)"
-rm -rf "$OUT/studio" "$OUT/popup" "$OUT/learning" "$OUT/logs" "$OUT/.runtime" "$OUT/.jobs"
+rm -rf "$OUT/studio" "$OUT/popup" "$OUT/logs" "$OUT/.runtime" "$OUT/.jobs"
 rm -f "$OUT"/contact-*.png "$OUT/manifest.json"
-mkdir -p "$OUT/studio" "$OUT/popup" "$OUT/learning" "$OUT/logs" "$OUT/.jobs"
+mkdir -p "$OUT/studio" "$OUT/popup" "$OUT/logs" "$OUT/.jobs"
 mkdir -m 700 "$OUT/.runtime"
 
 # Run one test executable from its crate directory, as `cargo test` does.
@@ -155,7 +153,6 @@ if [ -n "$LIVE_CONFIG" ] && [ -f "$LIVE_CONFIG" ]; then
     live_used="$LIVE_CONFIG"
 fi
 spawn popup crates/niri-xmb "$POPUP_EXE" render_popup_matrix_png "${popup_env[@]}"
-spawn learning crates/niri-xmb "$DAEMON_EXE" render_learning_png LEARNING_SHOT_DIR="$OUT/learning"
 
 : >"$OUT/.jobs/studio.tsv"
 for entry in "${STUDIO_SHOTS[@]}"; do
@@ -203,8 +200,6 @@ if command -v montage >/dev/null 2>&1; then
         done
     done
     sheet popup "${#popup_states[@]}x" 320x "${popup_pngs[@]}"
-    mapfile -t learning_pngs < <(find "$OUT/learning" -name '*.png' | sort)
-    sheet learning 3x 480x "${learning_pngs[@]}"
 else
     printf 'WARNING: ImageMagick montage not found; skipping contact sheets.\n' >&2
 fi
@@ -230,9 +225,6 @@ shot_entry() {
     done <"$OUT/.jobs/studio.tsv"
     find "$OUT/popup" -name '*.png' | sort | while read -r path; do
         shot_entry popup "$path" '{}'
-    done
-    find "$OUT/learning" -name '*.png' | sort | while read -r path; do
-        shot_entry learning "$path" '{}'
     done
 } >"$OUT/.jobs/shots.jsonl"
 head_sha="$(git rev-parse HEAD)"

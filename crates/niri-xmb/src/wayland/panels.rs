@@ -1,17 +1,7 @@
-//! Shared lifecycle for independent popup and passive learning surfaces.
+//! Popup surface lifecycle.
 use super::*;
 
 impl SurfaceManager {
-    pub fn learning_visible_on(&self, output: &str) -> bool {
-        self.state.surfaces.iter().any(|surface| {
-            surface.kind == SurfaceKind::Learning && surface.output == output && surface.visible
-        })
-    }
-
-    pub fn show_learning(&mut self, outputs: &[String]) -> Result<()> {
-        self.show_panel_surfaces(SurfaceKind::Learning, outputs, PopupInput::NONE, false)
-    }
-
     pub(super) fn show_panel_surfaces(
         &mut self,
         kind: SurfaceKind,
@@ -108,11 +98,7 @@ impl WaylandState {
             qh,
             surface,
             Layer::Overlay,
-            Some(if entry.kind == SurfaceKind::Learning {
-                "niri-xmb-learning"
-            } else {
-                "niri-xmb-popup"
-            }),
+            Some("niri-xmb-popup"),
             Some(&output),
         );
         layer_surface.set_anchor(Anchor::all());

@@ -16,7 +16,6 @@ pub mod surface;
 pub mod text;
 pub mod wire;
 
-pub mod learning;
 pub mod xhb_grid;
 
 /// Pad discovery and preset identity shared with the daemon binary.

@@ -281,8 +281,6 @@ enabled = true
 activation = "hold" # Single-button entries: hold, toggle, or mixed.
 tap_ms = 280 # Clean tap window in Mixed mode; valid range: 150-500 ms.
 return_after_action = false # Clear a latch after a modset binding. Held activators stay active.
-overlay = true # Show the currently active modset's effective bindings.
-overlay_always = false # Show Base between activations in Desktop mode.
 
 # At most 8 entries; each activator has 1-4 distinct buttons or trigger axes.
 # The largest matching activator wins. List order breaks equal-size ties.

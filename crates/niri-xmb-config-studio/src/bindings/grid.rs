@@ -1,4 +1,4 @@
-//! Square cross-hotbar slots share their order with the passive runtime guide.
+//! Square cross-hotbar slots for editing a selected modset.
 use super::*;
 use crate::widgets::DragButton;
 use niri_xmb::xhb_grid::{CODES, POSITIONS, WIDTH};
