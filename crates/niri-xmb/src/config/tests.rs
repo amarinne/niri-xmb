@@ -1088,3 +1088,37 @@ fn slider_typical_ranges_centre_their_daemon_defaults() {
         );
     }
 }
+
+#[test]
+fn optical_themes_validate_and_preserve_geometry_and_focus() {
+    for source in [
+        include_str!("../../../../themes/liquid-glass-live.toml"),
+        include_str!("../../../../themes/liquid-glass-live-dark.toml"),
+    ] {
+        let config = load_source("theme = \"theme.toml\"", Some(source)).unwrap();
+        assert!(config.style.glass_enabled);
+        let defaults = StyleConfig::default();
+        assert_eq!(config.style.panel_radius, defaults.panel_radius);
+        assert_eq!(config.style.accent, defaults.accent);
+        assert_eq!(config.style.urgent, defaults.urgent);
+        assert_eq!(config.style.selection_border, defaults.selection_border);
+    }
+    for value in [-0.01, 1.51, f32::NAN, f32::INFINITY] {
+        let mut config = Config::default();
+        config.style.glass_light_tint = value;
+        assert!(
+            config
+                .validate_all()
+                .iter()
+                .any(|e| e.starts_with("style.glass_light_tint"))
+        );
+        config.style.glass_light_tint = 1.0;
+        config.style.glass_dark_tint = value;
+        assert!(
+            config
+                .validate_all()
+                .iter()
+                .any(|e| e.starts_with("style.glass_dark_tint"))
+        );
+    }
+}
