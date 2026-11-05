@@ -127,33 +127,37 @@ impl StudioApp {
         for verb in PopupVerb::ALL {
             let name = verb.name();
             ui.push_id(("popup-verb", name), |ui| {
-                ui.horizontal_top(|ui| {
-                    ui.add_sized([80.0, 24.0], egui::Label::new(name));
-                    for (field, width) in [("keys", 150.0), ("buttons", buttons_width)] {
-                        ui.allocate_ui_with_layout(
-                            Vec2::new(width, 0.0),
-                            Layout::top_down(Align::Min),
-                            |ui| {
-                                self.popup_input(ui, name, field, width);
-                                let path = format!("gamepad.popup.{name}.{field}");
-                                self.show_field_error(ui, &path);
-                                if field == "keys" {
-                                    self.studio_key_warning(ui, &path);
-                                }
-                            },
-                        );
-                    }
-                    let reset = ui.add_sized([70.0, 24.0], egui::Button::new("Default"));
-                    self.note_content(&reset);
-                    record_pick_rect(ui.ctx(), &format!("popup:{name}:default"), reset.rect);
-                    if reset.clicked() {
-                        let path = format!("gamepad.popup.{name}");
-                        set_json_path(
-                            &mut self.model,
-                            &path,
-                            get_path(template_model(), &path).unwrap().clone(),
-                        );
-                    }
+                // Each verb row is a Group: keys, buttons, Default.
+                let key = format!("popup.inputs.{name}");
+                crate::sections::list::row_group(ui, &key, name, |ui| {
+                    ui.horizontal_top(|ui| {
+                        ui.add_sized([80.0, 24.0], egui::Label::new(name));
+                        for (field, width) in [("keys", 150.0), ("buttons", buttons_width)] {
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(width, 0.0),
+                                Layout::top_down(Align::Min),
+                                |ui| {
+                                    self.popup_input(ui, name, field, width);
+                                    let path = format!("gamepad.popup.{name}.{field}");
+                                    self.show_field_error(ui, &path);
+                                    if field == "keys" {
+                                        self.studio_key_warning(ui, &path);
+                                    }
+                                },
+                            );
+                        }
+                        let reset = ui.add_sized([70.0, 24.0], egui::Button::new("Default"));
+                        self.note_content(&reset);
+                        record_pick_rect(ui.ctx(), &format!("popup:{name}:default"), reset.rect);
+                        if reset.clicked() {
+                            let path = format!("gamepad.popup.{name}");
+                            set_json_path(
+                                &mut self.model,
+                                &path,
+                                get_path(template_model(), &path).unwrap().clone(),
+                            );
+                        }
+                    })
                 });
             });
         }

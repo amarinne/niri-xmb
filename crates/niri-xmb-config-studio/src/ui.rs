@@ -924,6 +924,9 @@ impl StudioApp {
                             Section::Keyboard => self.keyboard_section(ui),
                         }
                         ui.add_space(24.0);
+                        if let Some(id) = crate::sections::list::take_focus_request(ui.ctx()) {
+                            self.focus.sync_later(id);
+                        }
                         // Page groups and fields ring here, clipped to the
                         // page, and scroll into view when the ring moves.
                         // Native focus shows the widget's own focus instead.

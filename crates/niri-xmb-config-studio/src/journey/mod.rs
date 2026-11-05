@@ -1194,6 +1194,7 @@ mod tests {
     // D8 journeys (on-screen keyboard, pickers) live in tests/osk.rs.
     mod modsets;
     mod osk;
+    mod popup_lists;
     mod popup_verbs;
     mod tree;
     mod verbs;
@@ -1355,8 +1356,9 @@ mod tests {
         );
         leave_editing(&mut harness);
 
-        // Add placement grows the card by one 11-stop row; Delete
-        // removes exactly that row.
+        // Add placement grows the card by one 11-stop row; Delete opens
+        // its confirmation (Cancel 49, Delete 50), which removes exactly
+        // that row.
         activate(&mut harness, 48);
         harness.step();
         assert_eq!(
@@ -1368,6 +1370,10 @@ mod tests {
         assert_eq!(harness.state().content_focus.len(), 69);
         leave_editing(&mut harness);
         activate(&mut harness, 48);
+        harness.step();
+        assert_eq!(harness.state().content_focus.len(), 71);
+        leave_editing(&mut harness);
+        activate(&mut harness, 50);
         harness.step();
         assert_eq!(
             harness.state().model["popup"]["placements"]
@@ -1550,7 +1556,12 @@ mod tests {
         );
         leave_editing(&mut harness);
 
+        // Delete opens its confirmation: Cancel 3, Delete 4.
         activate(&mut harness, 2);
+        harness.step();
+        assert_eq!(harness.state().content_focus.len(), 32);
+        leave_editing(&mut harness);
+        activate(&mut harness, 4);
         harness.step();
         assert_eq!(
             harness.state().model["bars"].as_array().map_or(0, Vec::len),
