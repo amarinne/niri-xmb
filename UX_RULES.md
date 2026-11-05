@@ -37,6 +37,12 @@ controller-studio and UI hill-climb plans of 2026-11-04 in the same
 | UX-R-007 | Keep every element inside its card and inside the page width at every window size. | "the keyboard is too wide"; "its also getting out of bound. sliders take too much space" | state UXF-1, 2026-11-05; UX-35, 2026-10-31; CS-V4-5 and GS-02, 2026-10-29/30 | runtime | `ux_nothing_wider_than_the_page` |
 | UX-R-023 | Do not float popovers over the pad drawing. Open one docked editor below the drawing with a reserved height, so the page does not shift when the selection changes. | "these popups are too obstructive ... maybe put a dedicated section below the pad for selected menu" | state UX-73, 2026-11-02 | review | — |
 
+### Adaptive layout (owner, 2026-11-06)
+
+| ID | Rule | Owner's words | Source | Kind | Enforced by |
+| --- | --- | --- | --- | --- | --- |
+| UX-R-054 | Keep one studio layout authored for a 1920-point-wide window. Scale the whole UI to the window with a fit zoom of width/1920, clamped to 0.8-1.5, snapped to 0.05 with hysteresis, and keep Ctrl+plus/minus/0 as a persisted multiplier. Run the UX lint and journeys at the four canonical logical sizes. | "we would like a way to handle adaptive layout without worrying about multiple zooms. use current 1980p as baseline default" | owner, 2026-11-06 | runtime | `ux_lint` at 1920x1080, 3000x1400, 1100x800, and 900x600; `ux_buttons_toolbar_has_no_overlapping_picks` |
+
 ### Controller and keyboard operation
 
 | ID | Rule | Owner's words | Source | Kind | Enforced by |
@@ -159,3 +165,4 @@ each changed page.
 - [ ] UX-R-030, UX-R-031: A new input feature keeps the model small and uses modset terms.
 - [ ] UX-R-032, UX-R-033, UX-R-034: Pad behaviour and controller writes match the rules (needs a live pad).
 - [ ] UX-R-035 to UX-R-053: Read new copy against the copy rules. A new label needs no hover text unless it carries one of the four facts.
+- [ ] UX-R-054: New layout code is authored in baseline points, not screenshot pixels. A width breakpoint below 1536 logical px has a reason to exist, and the page passes the four canonical lint sizes.

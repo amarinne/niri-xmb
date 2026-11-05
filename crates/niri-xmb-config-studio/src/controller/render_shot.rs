@@ -7,8 +7,9 @@
 //! ```
 //!
 //! Optional variables: `SHOT_CONFIG` (default: the example config),
-//! `SHOT_W`/`SHOT_H` (window size, default 1440x920), `SHOT_PPP` (scale),
-//! `SHOT_ZOOM` (UI zoom factor, replacing the default studio zoom),
+//! `SHOT_W`/`SHOT_H` (logical window size, default 1440x920; the studio's
+//! fit zoom turns it into the authored point width), `SHOT_PPP` (scale),
+//! `SHOT_ZOOM` (manual zoom multiplier on top of the fit),
 //! `SHOT_TAB` (bindings | analog | pedals | diagnostics | device),
 //! `SHOT_SEL` (control id such as `L STICK` or `RT`), `SHOT_TEMPLATE`
 //! (xbox | ds4 | switch), `SHOT_SECTION` (controller | flydigi | popup |
@@ -165,8 +166,6 @@ fn render_controller_tabs_png() {
         .wgpu()
         .build_eframe(|cc| StudioApp::new(cc, config, niri_xmb));
     harness.step();
-    harness.ctx.set_zoom_factor(1.2);
-    harness.step();
     {
         let app = harness.state_mut();
         app.section = Section::Controller;
@@ -221,13 +220,11 @@ fn render_studio_png() {
         .with_pixels_per_point(env_or("SHOT_PPP", "1").parse().expect("SHOT_PPP"))
         .wgpu()
         .build_eframe(|cc| StudioApp::new(cc, config, niri_xmb));
-    // Step once so the app initialises its own zoom, then apply the shot zoom;
-    // setting it before the first step is overwritten by that initialisation.
+    // Step once so the app settles its fit zoom, then apply the manual
+    // multiplier; the next frame applies fit zoom times that value.
     harness.step();
     if let Ok(zoom) = std::env::var("SHOT_ZOOM") {
-        harness
-            .ctx
-            .set_zoom_factor(zoom.parse().expect("SHOT_ZOOM"));
+        harness.state_mut().user_zoom = zoom.parse().expect("SHOT_ZOOM");
         harness.step();
     }
     let app = harness.state_mut();

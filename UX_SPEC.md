@@ -542,6 +542,25 @@ popup verb table, including `auto` and `gamepad.popup_confirm_button`. Buttons
 without a verb are inert. The removed `[gamepad.navi.studio]` table is rejected
 as an unknown field; remove it or initialize the config.
 
+### Adaptive layout
+
+The studio has one layout, authored for a 1920-point-wide window. The window
+width in logical pixels chooses a fit zoom of `width / 1920`, clamped to
+0.8-1.5 and snapped to 0.05 steps. The zoom holds until the raw value moves
+more than half a step, so dragging a window edge does not shimmer.
+The layout therefore sees 1920 points between 1536 and 2880 logical px, less
+than 1920 only below 1536 px, and no more than 2000 points above 2880 px where
+the 1.5 cap applies.
+Ctrl+plus, Ctrl+minus, and Ctrl+0 change a manual multiplier on top of the fit
+zoom in 0.1 steps; the studio remembers it between runs.
+The window minimum is 900x600 logical pixels.
+Authors lay out in baseline points and never copy pixel widths from a
+screenshot. A width breakpoint below 1920 points only runs when the fit zoom
+is at its floor or the manual multiplier is above 1.
+The lint, journeys, and review renders use four canonical logical sizes:
+1920x1080 (zoom 1.0), 3000x1400 (1.5 cap, 2000 points), 1100x800 (0.8 floor,
+1375 points), and 900x600 (0.8 floor, 1125 points).
+
 ### Stable page layout and scrolling
 
 Pointer clicks, hover, toggles, and opening an editor or dialog must keep the page scroll position.

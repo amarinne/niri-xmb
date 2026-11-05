@@ -28,15 +28,32 @@ fn journey_config(name: &str) -> PathBuf {
 /// Build a harness, failing — never skipping — when the daemon binary is
 /// missing. Every D7 journey uses this so `cargo test` without a prior
 /// `cargo build -p niri-xmb` goes red instead of silently passing.
-fn require_harness(size: [f32; 2], config: PathBuf) -> Harness<'static, StudioApp> {
+///
+/// `logical_size` is the window in logical pixels. The studio's fit zoom
+/// turns it into the authored point width, exactly as a real window does.
+fn require_harness(logical_size: [f32; 2], config: PathBuf) -> Harness<'static, StudioApp> {
+    require_harness_with_zoom(logical_size, 1.0, config)
+}
+
+/// A harness whose manual zoom multiplier is not 1.0, for journeys that need
+/// a point width outside the default fit range.
+fn require_harness_with_zoom(
+    logical_size: [f32; 2],
+    user_zoom: f32,
+    config: PathBuf,
+) -> Harness<'static, StudioApp> {
     let niri = daemon_binary();
     assert!(
         niri.is_file(),
         "journey needs target/debug/niri-xmb: run cargo build -p niri-xmb first"
     );
     let mut harness = Harness::builder()
-        .with_size(size)
+        .with_size(logical_size)
         .build_eframe(|cc| StudioApp::new(cc, config, niri));
+    harness.state_mut().user_zoom = user_zoom;
+    harness
+        .ctx
+        .set_zoom_factor(crate::layout_scale::fit_zoom(logical_size[0]) * user_zoom);
     harness.step();
     harness
 }
@@ -1997,7 +2014,9 @@ mod tests {
     #[test]
     fn chrome_narrow_action_bar_keys_only() {
         let config = journey_config("chrome_narrow");
-        let mut harness = require_harness([640.0, 920.0], config);
+        // The 700-point narrow layout sits below the 900-logical-px minimum
+        // window at the default fit; a 2.0 manual multiplier reaches it.
+        let mut harness = require_harness_with_zoom([900.0, 920.0], 2.0, config);
         open_controller_tab(&mut harness, ControllerTab::Analog);
         assert_eq!(harness.state().content_focus.len(), 39);
         let page = 39 - 9;

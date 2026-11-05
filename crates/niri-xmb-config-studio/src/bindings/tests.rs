@@ -608,6 +608,10 @@ fn narrow_dock_stacks_the_keyboard_under_the_mouse() {
     let Some(mut harness) = studio_harness([700.0, 1020.0], EXAMPLE_CONFIG) else {
         return;
     };
+    // 700 logical px is under the fit floor: a 1.5 manual multiplier keeps
+    // the 583-point dock width this narrow-layout case needs.
+    harness.state_mut().user_zoom = 1.5;
+    harness.step();
     open_bindings(&mut harness);
     harness
         .state_mut()
