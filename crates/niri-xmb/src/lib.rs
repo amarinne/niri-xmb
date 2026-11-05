@@ -8,7 +8,6 @@ pub mod anim;
 pub mod config;
 pub mod draw;
 pub mod flydigi;
-pub mod glass;
 pub mod icons;
 pub mod model;
 pub mod preview;

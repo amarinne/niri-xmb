@@ -779,31 +779,6 @@ pub static CATALOG: &[Entry] = &[
         "Popup background color (hex, e.g. #101216)."
     ),
     e!(
-        "style.glass_enabled",
-        "Liquid glass",
-        "Apply the glass material to the popup. Live refraction requires the Niri backdrop extension."
-    ),
-    e!(
-        "style.glass_mode",
-        "Glass mode",
-        "Auto and light modes choose ink from the background. Dark mode always uses light ink."
-    ),
-    e!(
-        "style.glass_light_tint",
-        "Light tint",
-        "Scale the light glass tint from 0 to 1.5."
-    ),
-    e!(
-        "style.glass_dark_tint",
-        "Dark tint",
-        "Scale the dark glass tint from 0 to 1.5."
-    ),
-    e!(
-        "style.glass_reduce_transparency",
-        "Reduce transparency",
-        "Use an opaque surface without capture, blur, or refraction."
-    ),
-    e!(
         "style.background_mode",
         "Panel fill",
         "Panel background: flat, a linear gradient, or a radial gradient."

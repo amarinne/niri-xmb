@@ -67,15 +67,6 @@ impl PreviewState {
                 while let Ok(next) = request_rx.try_recv() {
                     request = next;
                 }
-                if request.config.style.glass_enabled {
-                    for (name, output) in &request.snapshot.outputs {
-                        renderer.set_sample_backdrop(
-                            name,
-                            output.width.max(1) as u32,
-                            output.height.max(1) as u32,
-                        );
-                    }
-                }
                 renderer.set_input_active(request.input_active);
                 renderer.set_pointer(request.pointer);
                 let frame = renderer.render(

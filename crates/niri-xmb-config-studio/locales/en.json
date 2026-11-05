@@ -514,26 +514,6 @@
       "description": "General gap between popup elements in logical pixels.",
       "label": "Gap"
     },
-    "style.glass_dark_tint": {
-      "description": "Scale the dark glass tint from 0 to 1.5.",
-      "label": "Dark tint"
-    },
-    "style.glass_enabled": {
-      "description": "Apply the glass material to the popup. Live refraction requires the Niri backdrop extension.",
-      "label": "Liquid glass"
-    },
-    "style.glass_light_tint": {
-      "description": "Scale the light glass tint from 0 to 1.5.",
-      "label": "Light tint"
-    },
-    "style.glass_mode": {
-      "description": "Auto and light modes choose ink from the background. Dark mode always uses light ink.",
-      "label": "Glass mode"
-    },
-    "style.glass_reduce_transparency": {
-      "description": "Use an opaque surface without capture, blur, or refraction.",
-      "label": "Reduce transparency"
-    },
     "style.icon_outline": {
       "description": "Draw an outline around the window icon under the pointer.",
       "label": "Icon outline"
