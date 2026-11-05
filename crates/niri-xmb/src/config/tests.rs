@@ -1090,6 +1090,36 @@ fn slider_typical_ranges_centre_their_daemon_defaults() {
 }
 
 #[test]
+fn glass_backend_defaults_to_the_compositor_and_rejects_unknown_values() {
+    assert_eq!(
+        Config::default().style.glass_backend,
+        GlassBackend::Compositor
+    );
+    let client = Config::from_toml_str("[style]\nglass_backend = \"client\"", Path::new("."))
+        .expect("client backend is valid");
+    assert_eq!(client.style.glass_backend, GlassBackend::Client);
+    let error = Config::from_toml_str("[style]\nglass_backend = \"gpu\"", Path::new("."))
+        .expect_err("unknown backend must fail");
+    assert!(
+        format!("{error:#}").contains("glass_backend"),
+        "error names the key: {error:#}"
+    );
+}
+
+#[test]
+fn compositor_glass_requires_the_compositor_backend_and_transparency() {
+    let mut style = StyleConfig::default();
+    assert!(!style.compositor_glass(), "glass is off by default");
+    style.glass_enabled = true;
+    assert!(style.compositor_glass());
+    style.glass_backend = GlassBackend::Client;
+    assert!(!style.compositor_glass());
+    style.glass_backend = GlassBackend::Compositor;
+    style.glass_reduce_transparency = true;
+    assert!(!style.compositor_glass());
+}
+
+#[test]
 fn optical_themes_validate_and_preserve_geometry_and_focus() {
     for source in [
         include_str!("../../../../themes/liquid-glass-live.toml"),
