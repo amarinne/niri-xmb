@@ -933,6 +933,10 @@ impl StudioApp {
                         // Rail, chrome and item rings paint where they draw.
                         self.paint_page_ring(ui);
                     });
+                #[cfg(test)]
+                ctx.data_mut(|data| {
+                    data.insert_temp(output.id.with("viewport"), output.inner_rect)
+                });
                 self.content_scroll_id = Some(output.id);
                 self.content_visible_height = output.inner_rect.height();
                 self.content_scroll_max =
@@ -968,15 +972,31 @@ impl StudioApp {
         if !page_node || self.native_focused {
             return;
         }
-        if !self.focus.position_unchanged() {
+        // Verbs run after the build. Compare painted nodes here: begin()
+        // already snapshots the new path before this function can draw it.
+        let painted = egui::Id::new("studio-page-ring-painted");
+        let changed = ui.ctx().data_mut(|data| {
+            let previous = data.get_temp::<egui::Id>(painted);
+            data.insert_temp(painted, node.id);
+            previous != Some(node.id)
+        });
+        // Native field rects are from this build; the tree still contains
+        // last frame's geometry until register_tree runs after content.
+        let rect = self
+            .content_focus
+            .iter()
+            .find(|(id, _)| *id == node.id)
+            .map_or(node.rect, |(_, rect)| *rect);
+        if changed || self.field_edit.is_some() {
+            // An open editor stays visible when a delayed banner moves it.
             // A tall card scrolls to its top, a field to itself.
             let target = egui::Rect::from_min_size(
-                node.rect.min,
-                egui::vec2(node.rect.width(), node.rect.height().min(80.0)),
+                rect.min,
+                egui::vec2(rect.width(), rect.height().min(80.0)),
             );
-            ui.scroll_to_rect(target, None);
+            ui.scroll_to_rect_animation(target, None, egui::style::ScrollAnimation::none());
         }
-        paint_focus_ring(ui, node.rect);
+        paint_focus_ring(ui, rect);
     }
 
     pub(crate) fn section_header(&self, ui: &mut Ui) {

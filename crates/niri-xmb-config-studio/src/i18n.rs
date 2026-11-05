@@ -105,9 +105,14 @@ pub static CATALOG: &[Entry] = &[
         "Button glyph family shown in the studio: auto follows the connected pad, or pin xbox, playstation, or nintendo."
     ),
     e!(
+        "gamepad.rescue_combo",
+        "Rescue combo",
+        "Hold both stick buttons for 10 seconds to stop controller capture."
+    ),
+    e!(
         "gamepad.devices",
         "Devices",
-        "evdev device paths to read, comma-separated. Empty: auto-discover gamepad event nodes under /dev/input by their capabilities."
+        "Select evdev device paths to read. Automatic discovery clears the selection and finds gamepad event nodes by their capabilities."
     ),
     e!(
         "gamepad.open_combo",
@@ -220,6 +225,67 @@ pub static CATALOG: &[Entry] = &[
         "gamepad.navi.pointer.scroll_curve",
         "Curve",
         "Scroll response exponent applied after the deadzone. 1.0 is linear; higher keeps small tilts slower."
+    ),
+    e!(
+        "ui.curve.point",
+        "Point",
+        "Select an interior point or add one with + Point."
+    ),
+    e!(
+        "ui.curve.pull",
+        "Pull",
+        "Input pull as a percentage. Interior points stay at least 10 percentage points apart."
+    ),
+    e!(
+        "ui.curve.output",
+        "Output",
+        "Shaped output as a percentage, between the neighboring outputs."
+    ),
+    e!(
+        "ui.curve.add",
+        "+ Point",
+        "Add a valid interior point in an available gap, up to five points."
+    ),
+    e!(
+        "ui.curve.delete",
+        "Delete point",
+        "Open the selected point deletion dialog on Cancel."
+    ),
+    e!("ui.curve.cancel", "Cancel", "Keep the selected point."),
+    e!(
+        "ui.curve.confirm_delete",
+        "Delete",
+        "Remove the selected point. Zero interior points uses the power curve."
+    ),
+    e!(
+        "ui.keyboard.search_group",
+        "Search and filter",
+        "Search hotkeys, actions, or titles, and clear the key filter."
+    ),
+    e!(
+        "ui.keyboard.results_group",
+        "Results",
+        "Reach a result row and confirm to show its action and source."
+    ),
+    e!(
+        "ui.keyboard.drawing_group",
+        "Key drawing",
+        "Select a key to filter the result list."
+    ),
+    e!(
+        "ui.devices.automatic",
+        "Automatic discovery",
+        "Clear the device selection and discover gamepads automatically."
+    ),
+    e!(
+        "ui.devices.add",
+        "+ Device path",
+        "Add an unused absolute event path, then edit it to match the device."
+    ),
+    e!(
+        "ui.devices.live_scroll",
+        "Scroll live state",
+        "Up and down scroll the live controller state. Close returns to the group."
     ),
     // -- Trigger Lab ----------------------------------------------------------
     e!(
@@ -1045,7 +1111,7 @@ pub static CATALOG: &[Entry] = &[
     e!(
         "ui.action.convert_curve",
         "Edit as points",
-        "Turn the smooth Shape curve into three draggable points (at 25%, 50% and 75% pull) that keep its current shape, so you can bend it by hand. Clear goes back to the curve."
+        "Add up to three interior points within the current pull bounds. Delete every point to use the power curve again."
     ),
     e!(
         "ui.trigger.shape",
@@ -2070,6 +2136,7 @@ mod tests {
             "gamepad.navi.modset.0.bindings",
             "gamepad.navi.pointer",
             "gamepad.navi.pointer.trigger_points",
+            "gamepad.navi.pointer.scroll_trigger_points",
             "gamepad.navi.pointer.trigger_deadzone",
             "gamepad.navi.pointer.accel",
             "gamepad.navi.pointer.scroll_accel",
