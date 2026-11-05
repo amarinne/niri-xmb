@@ -200,7 +200,10 @@ impl StudioApp {
                 .id(id)
                 .desired_width(width),
         );
-        let response = response.on_hover_text(i18n::hover_for(Some(&path), field).unwrap_or(field));
+        let response = match i18n::hover_for(Some(&path), field) {
+            Some(hover) => response.on_hover_text(hover),
+            None => response,
+        };
         self.note_content(&response);
         record_pick_rect(ui.ctx(), &format!("popup:{verb}:{field}"), response.rect);
         self.text_stops.push((
