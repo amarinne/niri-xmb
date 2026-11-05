@@ -327,10 +327,6 @@ glass_mode = "auto" # auto, light, or dark
 glass_light_tint = 1.0 # 0.0..1.5; 0 leaves the blur, rim, and shadow
 glass_dark_tint = 1.0 # 0.0..1.5
 glass_reduce_transparency = false # Disable capture and use an opaque material.
-glass_blur = 12.0 # 0..64; backdrop blur radius in logical pixels
-glass_saturation = 1.2 # 0..3; keep near 1 so the glass does not stain
-glass_lens = false # Opt into the refracted rim; noisy on sharp content
-glass_refresh_hz = 12.0 # 0..120; cap backdrop tile rebuilds, 0 = every frame
 background = "#f21b2530"       # popup gradient, top stop
 background_end = "#f20d1117"   # popup gradient, bottom stop
 background_mode = "radial"       # flat, linear, or radial

@@ -1,11 +1,5 @@
 //! Optical popup material shared by the daemon and the studio preview.
 //! Backdrops contain only compositor-approved pixels, never a popup frame.
-//!
-//! Cost model: the backdrop is captured and downsampled off the render path,
-//! the panel tile is built at a bounded internal resolution, and rebuilds are
-//! throttled so a moving desktop cannot rebuild a tile every frame. The tile
-//! is cached across frames and drawn with nearest-neighbour scaling; the blur
-//! hides the lower resolution.
 use crate::config::{GlassMode, StyleConfig};
 use crate::render::Rect;
 use std::sync::Arc;
@@ -16,8 +10,6 @@ use tiny_skia::{Pixmap, PremultipliedColorU8};
 pub struct Backdrop {
     pub pixels: Arc<Pixmap>,
     pub revision: u64,
-    /// Backdrop pixels per output logical pixel.
-    pub resolution: f32,
 }
 
 #[derive(Default)]
@@ -30,44 +22,6 @@ pub struct Glass {
     target: Option<Material>,
     animated: bool,
     stats: Stats,
-    last_build: Option<Instant>,
-    interval: Duration,
-}
-
-#[derive(PartialEq)]
-struct CacheKey {
-    rect: [u32; 4],
-    radius: u32,
-    scale: u32,
-    revision: u64,
-    mode: GlassMode,
-    tint: [u32; 2],
-    solid: bool,
-    blur: u32,
-    saturation: u32,
-    lens: bool,
-}
-
-impl CacheKey {
-    /// A refresh with identical geometry and settings only changes the frame.
-    fn same_but_revision(&self, other: &Self) -> bool {
-        self.rect == other.rect
-            && self.radius == other.radius
-            && self.scale == other.scale
-            && self.mode == other.mode
-            && self.tint == other.tint
-            && self.solid == other.solid
-            && self.blur == other.blur
-            && self.saturation == other.saturation
-            && self.lens == other.lens
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
-struct Scene {
-    luminance: f32,
-    texture: f32,
-    chroma: f32,
 }
 
 /// Tile-rebuild cost, the only per-frame work glass adds on a cache miss.
@@ -87,6 +41,24 @@ impl Stats {
             self.total.as_secs_f64() * 1e6 / self.builds as f64
         }
     }
+}
+
+#[derive(PartialEq)]
+struct CacheKey {
+    rect: [u32; 4],
+    radius: u32,
+    scale: u32,
+    revision: u64,
+    mode: GlassMode,
+    tint: [u32; 2],
+    solid: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Scene {
+    luminance: f32,
+    texture: f32,
+    chroma: f32,
 }
 
 impl Glass {
@@ -144,11 +116,6 @@ impl Glass {
     ) -> Option<&Pixmap> {
         let backdrop = backdrop.filter(|_| !style.glass_reduce_transparency);
         let solid = backdrop.is_none();
-        self.interval = if style.glass_refresh_hz > 0.0 {
-            Duration::from_secs_f32(1.0 / style.glass_refresh_hz.min(120.0))
-        } else {
-            Duration::ZERO
-        };
         let key = CacheKey {
             rect: [
                 rect.x.to_bits(),
@@ -165,22 +132,8 @@ impl Glass {
                 style.glass_dark_tint.to_bits(),
             ],
             solid,
-            blur: style.glass_blur.to_bits(),
-            saturation: style.glass_saturation.to_bits(),
-            lens: style.glass_lens,
         };
         if self.key.as_ref() != Some(&key) {
-            // A new backdrop frame is the common case while the desktop moves.
-            // Coalesce those: reuse the previous tile until the interval ends.
-            if let Some(previous) = &self.key
-                && previous.same_but_revision(&key)
-                && self.tile.is_some()
-                && self
-                    .last_build
-                    .is_some_and(|at| at.elapsed() < self.interval)
-            {
-                return self.tile.as_ref();
-            }
             let started = Instant::now();
             let scene = backdrop.map_or(
                 Scene {
@@ -188,15 +141,14 @@ impl Glass {
                     texture: 1.0,
                     chroma: 0.0,
                 },
-                |b| sample_scene(&b.pixels, rect, b.resolution),
+                |b| sample_scene(&b.pixels, rect, scale),
             );
             let light_ink = match style.glass_mode {
-                // Forced modes pick one readable pairing: dark ink on white
-                // frosted glass, or light ink on smoked glass.
                 GlassMode::Dark => true,
-                GlassMode::Light => false,
-                GlassMode::Auto if backdrop.is_none() => false,
-                GlassMode::Auto => match self.light_ink {
+                GlassMode::Light | GlassMode::Auto if backdrop.is_none() => {
+                    style.glass_mode != GlassMode::Light
+                }
+                GlassMode::Light | GlassMode::Auto => match self.light_ink {
                     Some(true) => scene.luminance < 0.55,
                     Some(false) => scene.luminance < 0.45,
                     None => scene.luminance < 0.5,
@@ -227,11 +179,9 @@ impl Glass {
             let target = Material {
                 light_ink,
                 dark_theme: style.glass_mode == GlassMode::Dark,
-                alpha: alpha.clamp(0.04, 0.60),
+                alpha,
                 tint,
-                saturation: style.glass_saturation * (1.0 - 0.5 * scene.chroma).max(0.6),
-                blur: style.glass_blur,
-                table: contrast_table(light_ink, tint),
+                chroma: scene.chroma,
                 solid,
             };
             let current = self.material.get_or_insert(target);
@@ -241,38 +191,23 @@ impl Glass {
             }
             current.light_ink = light_ink;
             current.dark_theme = target.dark_theme;
-            current.saturation = target.saturation;
-            current.table = target.table;
+            current.chroma = scene.chroma;
             self.target = Some(target);
-            let tile_scale = tile_scale(rect, scale);
             let geometry = [
                 rect.width.to_bits(),
                 rect.height.to_bits(),
                 style.panel_radius.to_bits(),
-                tile_scale.to_bits(),
-                style.glass_lens as u32,
+                scale.to_bits(),
             ];
             if self
                 .lens
                 .as_ref()
                 .is_none_or(|lens| lens.geometry != geometry)
             {
-                self.lens = Some(Lens::new(
-                    rect,
-                    tile_scale,
-                    style.panel_radius,
-                    style.glass_lens,
-                ));
+                self.lens = Some(Lens::new(rect, scale, style.panel_radius));
             }
-            self.tile = make_tile(
-                rect,
-                tile_scale,
-                backdrop,
-                *current,
-                self.lens.as_ref().expect("lens just built"),
-            );
+            self.tile = make_tile(rect, scale, backdrop, *current, self.lens.as_ref().unwrap());
             self.key = Some(key);
-            self.last_build = Some(started);
             self.stats.builds += 1;
             self.stats.last = started.elapsed();
             self.stats.total += self.stats.last;
@@ -304,17 +239,6 @@ impl Glass {
     }
 }
 
-/// Bound the tile to roughly this many pixels so a rebuild stays cheap.
-const TILE_PIXELS: f32 = 36_000.0;
-
-fn tile_scale(rect: Rect, scale: f32) -> f32 {
-    let device = (rect.width * scale).max(1.0) * (rect.height * scale).max(1.0);
-    if device <= TILE_PIXELS {
-        return scale;
-    }
-    (scale * (TILE_PIXELS / device).sqrt()).max(scale * 0.2)
-}
-
 fn sample(pixels: &Pixmap, x: f32, y: f32) -> [f32; 3] {
     let x = x.clamp(0.0, pixels.width().saturating_sub(1) as f32);
     let y = y.clamp(0.0, pixels.height().saturating_sub(1) as f32);
@@ -342,15 +266,15 @@ fn sample(pixels: &Pixmap, x: f32, y: f32) -> [f32; 3] {
 fn luminance(c: [f32; 3]) -> f32 {
     0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]
 }
-fn sample_scene(pixels: &Pixmap, rect: Rect, resolution: f32) -> Scene {
+fn sample_scene(pixels: &Pixmap, rect: Rect, scale: f32) -> Scene {
     let mut values = Vec::with_capacity(15);
     let mut chroma = 0.0;
     for row in 0..3 {
         for col in 0..5 {
             let c = sample(
                 pixels,
-                (rect.x + rect.width * (col as f32 + 0.5) / 5.0) * resolution,
-                (rect.y + rect.height * (row as f32 + 0.5) / 3.0) * resolution,
+                (rect.x + rect.width * (col as f32 + 0.5) / 5.0) * scale,
+                (rect.y + rect.height * (row as f32 + 0.5) / 3.0) * scale,
             );
             values.push(luminance(c));
             chroma += c.into_iter().fold(0.0, f32::max) - c.into_iter().fold(1.0, f32::min);
@@ -370,12 +294,8 @@ struct Material {
     dark_theme: bool,
     alpha: f32,
     tint: f32,
-    saturation: f32,
-    blur: f32,
+    chroma: f32,
     solid: bool,
-    /// Minimum opacity per source-luma bucket that keeps the secondary ink at
-    /// WCAG AA. Precomputed once per material so the pixel loop stays cheap.
-    table: [f32; 16],
 }
 
 /// Signed rounded-rectangle distance and inward normal, matching panel corners.
@@ -402,14 +322,15 @@ fn rim(x: f32, y: f32, w: f32, h: f32, r: f32) -> (f32, [f32; 2]) {
 struct LensPoint {
     coverage: f32,
     offset: [f32; 2],
+    split: f32,
     light: f32,
 }
 struct Lens {
-    geometry: [u32; 5],
+    geometry: [u32; 4],
     points: Vec<LensPoint>,
 }
 impl Lens {
-    fn new(rect: Rect, scale: f32, radius: f32, refraction: bool) -> Self {
+    fn new(rect: Rect, scale: f32, radius: f32) -> Self {
         let w = (rect.width * scale).ceil().max(1.0) as u32;
         let h = (rect.height * scale).ceil().max(1.0) as u32;
         let width = 44.0f32.min(rect.width.min(rect.height) / 3.5).max(4.0);
@@ -419,23 +340,27 @@ impl Lens {
                 let lx = (x as f32 + 0.5) / scale;
                 let ly = (y as f32 + 0.5) / scale;
                 let (d, n) = rim(lx, ly, rect.width, rect.height, radius);
-                // Linear falloff: no powf in the tiling hot path.
-                let falloff = (1.0 - d / width).clamp(0.0, 1.0);
-                let displacement = if refraction && rect.width.min(rect.height) >= 32.0 {
-                    width * falloff * falloff * 0.6
-                } else {
+                let displacement = if rect.width.min(rect.height) < 32.0 {
                     0.0
+                } else {
+                    1.1 * width * (1.0 - d / width).clamp(0.0, 1.0).powf(2.6)
                 };
-                let rim_light = (1.0 - d.max(0.0) / (width * 0.35)).clamp(0.0, 1.0)
+                let rim_light = (-d.max(0.0) / 1.1).exp()
                     * (0.45 + 0.55 * ((n[0] + n[1]) * std::f32::consts::FRAC_1_SQRT_2).abs())
                         .clamp(0.0, 1.0);
-                let inner_light = (1.0 - (d - 2.0).abs() / 2.5).clamp(0.0, 1.0) * 0.05;
-                let glow =
-                    ((1.0 - lx / rect.width).max(0.0) * (1.0 - ly / rect.height).max(0.0)) * 0.05;
+                let inner_light = (-((d - 3.0) / 2.0).powi(2)).exp() * 0.1;
+                let glow = ((1.0 - lx / rect.width).max(0.0) * (1.0 - ly / rect.height).max(0.0))
+                    .powi(3)
+                    * 0.12;
                 points.push(LensPoint {
                     coverage: (d * scale + 0.5).clamp(0.0, 1.0),
                     offset: n.map(|v| v * displacement * scale),
-                    light: rim_light * 0.35 + inner_light + glow,
+                    split: if n[0].abs() > 0.05 && n[1].abs() > 0.05 {
+                        0.06
+                    } else {
+                        0.15
+                    },
+                    light: rim_light * 0.8 + inner_light + glow,
                 });
             }
         }
@@ -445,13 +370,11 @@ impl Lens {
                 rect.height.to_bits(),
                 radius.to_bits(),
                 scale.to_bits(),
-                refraction as u32,
             ],
             points,
         }
     }
 }
-
 fn make_tile(
     rect: Rect,
     scale: f32,
@@ -462,10 +385,10 @@ fn make_tile(
     let w = (rect.width * scale).ceil().max(1.0) as u32;
     let h = (rect.height * scale).ceil().max(1.0) as u32;
     let mut tile = Pixmap::new(w, h)?;
-    let lens_on = lens.points.iter().any(|point| point.offset != [0.0, 0.0]);
-    let source = backdrop
+    // Blur the source before the lens, so refraction stays crisp at the rim.
+    let blurred = backdrop
         .filter(|_| !material.solid)
-        .map(|b| blurred_crop(b, rect, scale, w, h, material.blur));
+        .map(|b| blur_crop(&b.pixels, rect, scale));
     for y in 0..h {
         for x in 0..w {
             let point = lens.points[(y * w + x) as usize];
@@ -473,24 +396,35 @@ fn make_tile(
             if coverage == 0.0 {
                 continue;
             }
-            let mut c = if let Some(ref source) = source {
-                if lens_on {
+            let mut c = if let Some(ref source) = blurred {
+                std::array::from_fn(|channel| {
+                    let multiplier = 1.0 + (1.0 - channel as f32) * point.split;
                     sample(
                         source,
-                        x as f32 + point.offset[0],
-                        y as f32 + point.offset[1],
-                    )
-                } else {
-                    pixel(source, x, y)
-                }
+                        x as f32 + point.offset[0] * multiplier,
+                        y as f32 + point.offset[1] * multiplier,
+                    )[channel]
+                })
             } else if material.light_ink {
                 [20.0 / 255.0, 20.0 / 255.0, 24.0 / 255.0]
             } else {
                 [0.97; 3]
             };
+            let saturation = if material.dark_theme {
+                1.6
+            } else if material.light_ink {
+                1.7
+            } else {
+                1.8
+            } * (1.0 - 0.75 * material.chroma).max(0.45);
+            let brightness = if material.light_ink {
+                1.0 - (if material.dark_theme { 0.2 } else { 0.15 }) * material.tint.min(1.0)
+            } else {
+                1.0 + 0.06 * material.tint.min(1.0)
+            };
             let grey = luminance(c);
             for v in &mut c {
-                *v = ((grey + (*v - grey) * material.saturation) * 1.01).clamp(0.0, 1.0);
+                *v = ((grey + (*v - grey) * saturation) * brightness).clamp(0.0, 1.0);
             }
             let tint = if material.light_ink {
                 [20.0 / 255.0, 20.0 / 255.0, 24.0 / 255.0]
@@ -498,60 +432,34 @@ fn make_tile(
                 [1.0; 3]
             };
             let mut alpha = if material.solid { 1.0 } else { material.alpha };
-            if material.tint > 0.0 {
-                // Interpolate the table: 16 hard buckets would show as
-                // contour bands across a smooth backdrop.
-                let level = (luminance(c) * 15.0).clamp(0.0, 15.0);
-                let low = level.floor() as usize;
-                let high = (low + 1).min(15);
-                let t = level - low as f32;
-                let need = material.table[low] * (1.0 - t) + material.table[high] * t;
-                alpha = alpha.max(need);
+            // Meet WCAG AA against every pixel, including busy imagery between samples.
+            while material.tint > 0.0
+                && contrast(
+                    mix(
+                        mix(c, tint, alpha),
+                        [1.0; 3],
+                        point.light * if material.light_ink { 0.33 } else { 1.0 },
+                    ),
+                    material.light_ink,
+                ) < 4.6
+                && alpha < 1.0
+            {
+                alpha = (alpha + 0.025).min(1.0);
             }
             c = mix(c, tint, alpha);
             let light = point.light * if material.light_ink { 0.33 } else { 1.0 };
             c = mix(c, [1.0; 3], light);
-            // Ordered dither breaks 8-bit banding in the smooth blur gradient.
-            const BAYER: [f32; 16] = [
-                0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0,
-                5.0,
-            ];
-            let dither = (BAYER[((y & 3) * 4 + (x & 3)) as usize] / 16.0 - 0.5) / 255.0;
             let a = (coverage * 255.0).round() as u8;
-            let c = c.map(|v| (v + dither).clamp(0.0, 1.0));
-            tile.pixels_mut()[(y * w + x) as usize] = pixel_color(a, c)?;
+            tile.pixels_mut()[(y * w + x) as usize] = PremultipliedColorU8::from_rgba(
+                (c[0] * a as f32).round() as u8,
+                (c[1] * a as f32).round() as u8,
+                (c[2] * a as f32).round() as u8,
+                a,
+            )?;
         }
     }
     Some(tile)
 }
-
-fn pixel(source: &Pixmap, x: u32, y: u32) -> [f32; 3] {
-    let p = source.pixels()[(y * source.width() + x) as usize];
-    // Backdrop captures are opaque; skip the demultiply divide.
-    [
-        p.red() as f32 / 255.0,
-        p.green() as f32 / 255.0,
-        p.blue() as f32 / 255.0,
-    ]
-}
-
-/// Nearest-neighbour source read for the crop builder. The following box blur
-/// removes the sample grid, so paying for bilinear here is wasted work.
-fn nearest(source: &Pixmap, x: f32, y: f32) -> [f32; 3] {
-    let x = (x.round() as i64).clamp(0, source.width() as i64 - 1) as u32;
-    let y = (y.round() as i64).clamp(0, source.height() as i64 - 1) as u32;
-    pixel(source, x, y)
-}
-
-fn pixel_color(a: u8, c: [f32; 3]) -> Option<PremultipliedColorU8> {
-    PremultipliedColorU8::from_rgba(
-        (c[0] * a as f32).round() as u8,
-        (c[1] * a as f32).round() as u8,
-        (c[2] * a as f32).round() as u8,
-        a,
-    )
-}
-
 fn mix(a: [f32; 3], b: [f32; 3], alpha: f32) -> [f32; 3] {
     std::array::from_fn(|i| a[i] * (1.0 - alpha) + b[i] * alpha)
 }
@@ -574,114 +482,72 @@ fn relative_luminance(c: [f32; 3]) -> f32 {
     0.2126 * linear(c[0]) + 0.7152 * linear(c[1]) + 0.0722 * linear(c[2])
 }
 fn contrast(c: [f32; 3], light_ink: bool) -> f32 {
-    // Primary ink: titles, icons, times, progress.
-    let ink = if light_ink { [0.94; 3] } else { [0.11; 3] };
+    // Use the least contrasting secondary ink; primary ink has more contrast.
+    let ink = if light_ink { [0.76; 3] } else { [0.30; 3] };
     let a = relative_luminance(c);
     let b = relative_luminance(ink);
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
-/// Minimum opacity per source-luma bucket that keeps WCAG AA for the
-/// secondary ink. Built once per material; the pixel loop only table-looks-up.
-fn contrast_table(light_ink: bool, tint: f32) -> [f32; 16] {
-    let target = if light_ink {
-        [20.0 / 255.0, 20.0 / 255.0, 24.0 / 255.0]
-    } else {
-        [1.0; 3]
-    };
-    // The tint scale caps density too, so a lighter preset stays lighter.
-    let max = 0.62 * tint.clamp(0.4, 1.0);
-    // Account for the strongest rim highlight, which lifts light text
-    // toward the glass and is the worst case for contrast.
-    let light = if light_ink { 0.15 } else { 0.0 };
-    std::array::from_fn(|bucket| {
-        let source = (bucket as f32 + 0.5) / 16.0;
-        let mut alpha = 0.04;
-        while alpha < max
-            && contrast(
-                mix(mix([source; 3], target, alpha), [1.0; 3], light),
-                light_ink,
-            ) < 4.5
-        {
-            alpha += 0.02;
-        }
-        alpha
-    })
-}
-
-/// Build a blurred panel-sized crop at the tile resolution: sample the
-/// downsampled backdrop once, then run a cheap separable box blur.
-fn blurred_crop(backdrop: &Backdrop, rect: Rect, scale: f32, w: u32, h: u32, blur: f32) -> Pixmap {
-    let mut small = Vec::with_capacity((w * h) as usize);
-    for y in 0..h {
-        let sy = (rect.y + (y as f32 + 0.5) / scale) * backdrop.resolution;
-        for x in 0..w {
-            let sx = (rect.x + (x as f32 + 0.5) / scale) * backdrop.resolution;
-            small.push(nearest(&backdrop.pixels, sx, sy));
-        }
-    }
-    // Blur radius is in tile pixels so it shrinks with the tile resolution.
-    let radius = ((blur * scale).round() as usize).max(1);
-    box_blur(&mut small, w as usize, h as usize, radius);
-    let mut result = Pixmap::new(w, h).expect("tile dimensions already allocated");
-    for (index, c) in small.iter().enumerate() {
-        result.pixels_mut()[index] = PremultipliedColorU8::from_rgba(
-            (c[0] * 255.0).clamp(0.0, 255.0) as u8,
-            (c[1] * 255.0).clamp(0.0, 255.0) as u8,
-            (c[2] * 255.0).clamp(0.0, 255.0) as u8,
-            255,
-        )
-        .unwrap();
-    }
-    result
-}
-
-/// In-place separable moving box blur with clamped edges.
-fn box_blur(pixels: &mut [[f32; 3]], w: usize, h: usize, radius: usize) {
-    if radius == 0 || w == 0 || h == 0 {
-        return;
-    }
+/// Separable moving box filter; allocations and work are limited to the panel.
+fn blur_crop(source: &Pixmap, rect: Rect, scale: f32) -> Pixmap {
+    let w = (rect.width * scale).ceil().max(1.0) as u32;
+    let h = (rect.height * scale).ceil().max(1.0) as u32;
+    let radius = (2.0 * scale).round().max(1.0) as i32;
+    let mut result = Pixmap::new(w, h).expect("panel dimensions already allocated");
+    let mut rows = vec![[0.0f32; 3]; (w * (h + 2 * radius as u32)) as usize];
     let count = (radius * 2 + 1) as f32;
-    let mut line = vec![[0.0f32; 3]; w.max(h)];
-    for y in 0..h {
-        for x in 0..w {
-            line[x] = pixels[y * w + x];
+    for y in -radius..h as i32 + radius {
+        let mut sum = [0.0; 3];
+        for x in -radius..=radius {
+            let c = sample(source, rect.x * scale + x as f32, rect.y * scale + y as f32);
+            for i in 0..3 {
+                sum[i] += c[i];
+            }
         }
-        blur_line(&mut line[..w], radius, count);
-        for x in 0..w {
-            pixels[y * w + x] = line[x];
+        for x in 0..w as i32 {
+            rows[((y + radius) as u32 * w + x as u32) as usize] = sum.map(|v| v / count);
+            let a = sample(
+                source,
+                rect.x * scale + (x - radius) as f32,
+                rect.y * scale + y as f32,
+            );
+            let b = sample(
+                source,
+                rect.x * scale + (x + radius + 1) as f32,
+                rect.y * scale + y as f32,
+            );
+            for i in 0..3 {
+                sum[i] += b[i] - a[i];
+            }
         }
     }
     for x in 0..w {
+        let mut sum = [0.0; 3];
+        for y in 0..=2 * radius as u32 {
+            let c = rows[(y * w + x) as usize];
+            for i in 0..3 {
+                sum[i] += c[i];
+            }
+        }
         for y in 0..h {
-            line[y] = pixels[y * w + x];
-        }
-        blur_line(&mut line[..h], radius, count);
-        for y in 0..h {
-            pixels[y * w + x] = line[y];
-        }
-    }
-}
-
-fn blur_line(line: &mut [[f32; 3]], radius: usize, count: f32) {
-    let len = line.len();
-    let mut out = vec![[0.0f32; 3]; len];
-    let mut sum = [0.0f32; 3];
-    for step in -(radius as isize)..=radius as isize {
-        let i = step.clamp(0, len as isize - 1) as usize;
-        for c in 0..3 {
-            sum[c] += line[i][c];
+            result.pixels_mut()[(y * w + x) as usize] = PremultipliedColorU8::from_rgba(
+                (sum[0] / count * 255.0).clamp(0.0, 255.0) as u8,
+                (sum[1] / count * 255.0).clamp(0.0, 255.0) as u8,
+                (sum[2] / count * 255.0).clamp(0.0, 255.0) as u8,
+                255,
+            )
+            .unwrap();
+            if y + 1 < h {
+                let a = rows[(y * w + x) as usize];
+                let b = rows[((y + 2 * radius as u32 + 1) * w + x) as usize];
+                for i in 0..3 {
+                    sum[i] += b[i] - a[i];
+                }
+            }
         }
     }
-    for (i, slot) in out.iter_mut().enumerate() {
-        *slot = sum.map(|v| v / count);
-        let drop = (i as isize - radius as isize).clamp(0, len as isize - 1) as usize;
-        let add = (i as isize + radius as isize + 1).clamp(0, len as isize - 1) as usize;
-        for c in 0..3 {
-            sum[c] += line[add][c] - line[drop][c];
-        }
-    }
-    line.copy_from_slice(&out);
+    result
 }
 
 #[cfg(test)]
@@ -695,25 +561,18 @@ mod tests {
             height: 80.0,
         }
     }
-    fn style() -> StyleConfig {
-        StyleConfig {
-            glass_refresh_hz: 0.0,
-            ..Default::default()
-        }
-    }
     fn backdrop(value: u8, revision: u64) -> Backdrop {
         let mut pixels = Pixmap::new(140, 120).unwrap();
         pixels.fill(tiny_skia::Color::from_rgba8(value, value, value, 255));
         Backdrop {
             pixels: Arc::new(pixels),
             revision,
-            resolution: 1.0,
         }
     }
     #[test]
     fn adapts_with_hysteresis_and_a_new_background_revision() {
         let mut glass = Glass::default();
-        let style = style();
+        let style = StyleConfig::default();
         glass.render(rect(), 1.0, &style, Some(&backdrop(90, 1)));
         assert!(glass.light_ink());
         glass.render(rect(), 1.0, &style, Some(&backdrop(132, 2)));
@@ -730,7 +589,7 @@ mod tests {
         let mut glass = Glass::default();
         let style = StyleConfig {
             glass_mode: GlassMode::Dark,
-            ..style()
+            ..Default::default()
         };
         let tile = glass.render(rect(), 1.0, &style, None).unwrap();
         assert_eq!(tile.pixel(50, 40).unwrap().alpha(), 255);
@@ -750,57 +609,11 @@ mod tests {
         assert!(rim(0.0, 0.0, 100.0, 80.0, 16.0).0 < 0.0);
     }
     #[test]
-    fn default_material_has_no_refraction_artifacts() {
-        // Regression: the shipped preset must keep the center flat and the rim
-        // free of chromatic fringes. A sharp busy source is the worst case.
-        let mut pixels = Pixmap::new(140, 120).unwrap();
-        for y in 0..120 {
-            for x in 0..140 {
-                let v = if (x / 5 + y / 3) % 2 == 0 { 250 } else { 8 };
-                pixels.pixels_mut()[(y * 140 + x) as usize] =
-                    PremultipliedColorU8::from_rgba(v, v, v, 255).unwrap();
-            }
-        }
-        let backdrop = Backdrop {
-            pixels: Arc::new(pixels),
-            revision: 1,
-            resolution: 1.0,
-        };
-        let style = StyleConfig {
-            glass_mode: GlassMode::Dark,
-            ..style()
-        };
-        let mut glass = Glass::default();
-        let tile = glass.render(rect(), 1.0, &style, Some(&backdrop)).unwrap();
-        // No channel may run ahead of another anywhere: refraction is off.
-        for y in 2..78 {
-            for x in 2..98 {
-                let p = tile.pixel(x, y).unwrap();
-                // The tint is slightly cool; anything beyond that is a split.
-                assert!(
-                    p.red().abs_diff(p.blue()) <= 4,
-                    "rim dispersion at {x},{y}: {p:?}"
-                );
-            }
-        }
-        assert_eq!(
-            glass
-                .lens
-                .as_ref()
-                .unwrap()
-                .points
-                .iter()
-                .map(|point| point.offset)
-                .collect::<Vec<_>>(),
-            vec![[0.0, 0.0]; 100 * 80]
-        );
-    }
-    #[test]
     fn filters_live_pixels_and_reduced_transparency_discards_them() {
         let mut glass = Glass::default();
         let mut style = StyleConfig {
             glass_mode: GlassMode::Dark,
-            ..style()
+            ..Default::default()
         };
         let a = glass
             .render(rect(), 1.0, &style, Some(&backdrop(0, 1)))
@@ -849,14 +662,7 @@ mod tests {
         assert_eq!(scene.texture, 1.0);
     }
     #[test]
-    fn moving_a_panel_reuses_its_lens_and_throttles_backdrop_frames() {
-        let mut glass = Glass::default();
-        let style = StyleConfig {
-            glass_mode: GlassMode::Dark,
-            glass_dark_tint: 0.0,
-            ..style()
-        };
-        let mut backdrop = backdrop(80, 1);
+    fn live_rim_splits_channels_and_reuses_geometry() {
         let mut pixels = Pixmap::new(140, 120).unwrap();
         for y in 0..120 {
             for x in 0..140 {
@@ -865,8 +671,24 @@ mod tests {
                     PremultipliedColorU8::from_rgba(v, v, v, 255).unwrap();
             }
         }
-        backdrop.pixels = Arc::new(pixels);
-        glass.render(rect(), 1.0, &style, Some(&backdrop));
+        let mut backdrop = Backdrop {
+            pixels: Arc::new(pixels),
+            revision: 1,
+        };
+        let style = StyleConfig {
+            glass_mode: GlassMode::Dark,
+            glass_dark_tint: 0.0,
+            ..Default::default()
+        };
+        let mut glass = Glass::default();
+        let tile = glass.render(rect(), 1.0, &style, Some(&backdrop)).unwrap();
+        let edge = tile.pixel(2, 40).unwrap();
+        let center = tile.pixel(50, 40).unwrap();
+        assert!(
+            edge.red() > edge.blue() + 3,
+            "rim has RGB dispersion: {edge:?}"
+        );
+        assert_eq!(center.red(), center.blue(), "flat center has no dispersion");
         let geometry = glass.lens.as_ref().unwrap().points.as_ptr();
         backdrop.revision += 1;
         glass.render(Rect { x: 12.0, ..rect() }, 1.0, &style, Some(&backdrop));
@@ -875,25 +697,6 @@ mod tests {
             glass.lens.as_ref().unwrap().points.as_ptr(),
             "moving a panel reuses its lens"
         );
-        // Throttled at 12 Hz by default: an immediate revision reuses the tile.
-        let default = StyleConfig {
-            glass_mode: GlassMode::Dark,
-            ..Default::default()
-        };
-        let mut throttled = Glass::default();
-        let first = throttled
-            .render(rect(), 1.0, &default, Some(&backdrop))
-            .unwrap()
-            .pixel(50, 40)
-            .unwrap();
-        backdrop.revision += 1;
-        let second = throttled
-            .render(rect(), 1.0, &default, Some(&backdrop))
-            .unwrap()
-            .pixel(50, 40)
-            .unwrap();
-        assert_eq!(first, second);
-        assert_eq!(throttled.stats().builds, 1);
     }
     #[test]
     fn default_tint_keeps_both_ink_steps_readable_on_busy_scenes() {
@@ -913,21 +716,18 @@ mod tests {
             let backdrop = Backdrop {
                 pixels: Arc::new(pixels),
                 revision: 1,
-                resolution: 1.0,
             };
             let mut glass = Glass::default();
             let style = StyleConfig {
                 glass_mode: mode,
-                ..style()
+                ..Default::default()
             };
             glass.render(rect(), 1.0, &style, Some(&backdrop));
-            // The blur smooths the checker; contrast is checked on the tile the
-            // text actually sits on, not on single source pixels.
             for y in 12..68 {
                 for x in 12..88 {
                     let c = sample(glass.tile.as_ref().unwrap(), x as f32, y as f32);
                     assert!(
-                        contrast(c, glass.light_ink()) >= 4.4,
+                        contrast(c, glass.light_ink()) >= 4.5,
                         "{mode:?} text at {x},{y}: {c:?}"
                     );
                 }
@@ -941,7 +741,7 @@ mod tests {
         glass.advance(0.0, true);
         let mut style = StyleConfig {
             glass_mode: GlassMode::Dark,
-            ..style()
+            ..Default::default()
         };
         let backdrop = backdrop(40, 1);
         glass.render(rect(), 1.0, &style, Some(&backdrop));

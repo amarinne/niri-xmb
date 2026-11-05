@@ -708,9 +708,6 @@ fn optical_material_keeps_geometry_and_updates_from_the_backdrop() {
         .map(|z| (z.rect.x, z.rect.y, z.rect.width, z.rect.height))
         .collect();
     config.style.glass_enabled = true;
-    // Rebuild on every revision so the frame comparison is deterministic;
-    // coalescing itself is covered by the glass tests.
-    config.style.glass_refresh_hz = 0.0;
     let mut bg = Pixmap::new(surface.width, surface.height).unwrap();
     bg.fill(tiny_skia::Color::from_rgba8(30, 60, 100, 255));
     renderer.set_backdrop(
@@ -718,7 +715,6 @@ fn optical_material_keeps_geometry_and_updates_from_the_backdrop() {
         crate::glass::Backdrop {
             pixels: std::sync::Arc::new(bg),
             revision: 1,
-            resolution: 1.0,
         },
     );
     let first = renderer
@@ -739,7 +735,6 @@ fn optical_material_keeps_geometry_and_updates_from_the_backdrop() {
         crate::glass::Backdrop {
             pixels: std::sync::Arc::new(bg),
             revision: 2,
-            resolution: 1.0,
         },
     );
     let second = renderer
@@ -761,7 +756,6 @@ fn bar_render_keeps_popup_backdrop_and_capture_loss_requests_fallback() {
         crate::glass::Backdrop {
             pixels,
             revision: 1,
-            resolution: 1.0,
         },
     );
     let surface = SurfaceInfo {
