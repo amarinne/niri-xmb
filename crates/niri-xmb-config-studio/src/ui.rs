@@ -884,9 +884,22 @@ impl StudioApp {
                     .inner_margin(egui::Margin::same(14)),
             )
             .show(ctx, |ui| {
-                self.breadcrumb_line(ui);
-                self.error_banner(ui);
-                self.input_banner(ui);
+                // One scope for the lines above the page. egui salts a child
+                // Ui's ids with the count of widgets drawn before it, so a
+                // banner that appears or leaves would otherwise change every
+                // page id: native focus, the ring path, and widget state
+                // would be lost. The scope always counts as one widget. Its
+                // content already ends with the breadcrumb's space, so the
+                // scope adds no item spacing after it.
+                let spacing = ui.spacing().item_spacing.y;
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.scope(|ui| {
+                    ui.spacing_mut().item_spacing.y = spacing;
+                    self.breadcrumb_line(ui);
+                    self.error_banner(ui);
+                    self.input_banner(ui);
+                });
+                ui.spacing_mut().item_spacing.y = spacing;
                 // Page keys scroll the content: no text edit in the studio
                 // uses them, so they always mean scroll.
                 let page = (self.content_visible_height - 64.0).max(120.0);
