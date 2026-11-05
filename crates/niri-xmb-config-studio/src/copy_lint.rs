@@ -102,7 +102,8 @@ fn label_length_allow() -> &'static [AllowEntry] {
         let doc: toml::Value = toml::from_str(LABEL_ALLOW_TOML).expect("copy-allow.toml parses");
         doc.get("allow")
             .and_then(toml::Value::as_array)
-            .expect("copy-allow.toml has [[allow]] tables")
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
             .iter()
             .map(|table| AllowEntry {
                 key: table
@@ -132,32 +133,32 @@ struct KeyException {
 const LABEL_KEY_EXCEPTIONS: &[KeyException] = &[
     KeyException {
         key: "gamepad.popup_confirm_button",
-        label: "Confirm button",
+        label: "Confirm Button",
         reason: "Drops words the card or page already names.",
     },
     KeyException {
         key: "gamepad.popup.*.keys",
-        label: "Keyboard keys",
+        label: "Keyboard Keys",
         reason: "Adds context the key leaves implicit.",
     },
     KeyException {
         key: "gamepad.popup.*.buttons",
-        label: "Gamepad buttons",
+        label: "Gamepad Buttons",
         reason: "Adds context the key leaves implicit.",
     },
     KeyException {
         key: "gamepad.navi.xhb.return_after_action",
-        label: "Clear latch after action",
+        label: "Clear Latch After Action",
         reason: "Different wording; the page rewrite decides (COPY-2b).",
     },
     KeyException {
         key: "gamepad.navi.xhb.enabled",
-        label: "Enable modsets",
+        label: "Enable Modsets",
         reason: "Different wording; the page rewrite decides (COPY-2b).",
     },
     KeyException {
         key: "gamepad.navi.xhb.tap_ms",
-        label: "Tap window",
+        label: "Tap Window",
         reason: "Different wording; the page rewrite decides (COPY-2b).",
     },
     KeyException {
@@ -172,7 +173,7 @@ const LABEL_KEY_EXCEPTIONS: &[KeyException] = &[
     },
     KeyException {
         key: "gamepad.mode.toggle",
-        label: "Mode toggle",
+        label: "Mode Toggle",
         reason: "Adds context the key leaves implicit.",
     },
     KeyException {
@@ -377,12 +378,12 @@ const LABEL_KEY_EXCEPTIONS: &[KeyException] = &[
     },
     KeyException {
         key: "gamepad.navi.modset.*.activator",
-        label: "Activator inputs",
+        label: "Activator Inputs",
         reason: "Adds context the key leaves implicit.",
     },
     KeyException {
         key: "gamepad.navi.modset.*.name",
-        label: "Modset name",
+        label: "Modset Name",
         reason: "Adds context the key leaves implicit.",
     },
     KeyException {
@@ -444,18 +445,18 @@ const LEGACY_TIP_BUDGET: &[(&str, usize, &str)] = &[
     ("bars", 0, "COPY-2b"),
     ("bars_enabled", 0, "COPY-2b"),
     ("behavior", 0, "COPY-2b"),
-    ("gamepad", 12, "COPY-2b"),
+    ("gamepad", 0, "COPY-2b"),
     ("peek", 0, "COPY-2b"),
     ("popup", 0, "COPY-2b"),
     ("style", 0, "COPY-2b"),
     ("theme", 0, "COPY-2b"),
     ("ui.action", 0, "COPY-2b"),
-    ("ui.buttons", 11, "COPY-2b"),
+    ("ui.buttons", 0, "COPY-2b"),
     ("ui.card", 0, "COPY-2b"),
     ("ui.curve", 0, "COPY-2b"),
     ("ui.heading", 0, "COPY-2b"),
     ("ui.list", 0, "COPY-2b"),
-    ("ui.modset", 11, "COPY-2b"),
+    ("ui.modset", 0, "COPY-2b"),
     ("ui.preset", 0, "COPY-2b"),
     ("ui.trigger", 0, "COPY-2b"),
 ];
@@ -468,18 +469,18 @@ const LEGACY_TIP_SHAPE_BUDGET: &[(&str, usize, &str)] = &[
     ("bars", 0, "COPY-2b"),
     ("bars_enabled", 0, "COPY-2b"),
     ("behavior", 0, "COPY-2b"),
-    ("gamepad", 32, "COPY-2b"),
+    ("gamepad", 0, "COPY-2b"),
     ("peek", 0, "COPY-2b"),
     ("popup", 0, "COPY-2b"),
     ("style", 0, "COPY-2b"),
     ("theme", 0, "COPY-2b"),
     ("ui.action", 0, "COPY-2b"),
-    ("ui.buttons", 20, "COPY-2b"),
+    ("ui.buttons", 0, "COPY-2b"),
     ("ui.card", 0, "COPY-2b"),
     ("ui.curve", 0, "COPY-2b"),
     ("ui.heading", 0, "COPY-2b"),
     ("ui.list", 0, "COPY-2b"),
-    ("ui.modset", 14, "COPY-2b"),
+    ("ui.modset", 0, "COPY-2b"),
     ("ui.preset", 0, "COPY-2b"),
     ("ui.trigger", 0, "COPY-2b"),
 ];
@@ -489,41 +490,24 @@ const CASE_BUDGET: &[(&str, usize, &str)] = &[
     ("animation", 0, "COPY-2b"),
     ("bars", 0, "COPY-2b"),
     ("behavior", 0, "COPY-2b"),
-    ("gamepad", 13, "COPY-2b"),
+    ("gamepad", 2, "COPY-2b"),
     ("peek", 0, "COPY-2b"),
     ("popup", 0, "COPY-2b"),
     ("style", 0, "COPY-2b"),
     ("theme", 0, "COPY-2b"),
     ("ui.action", 0, "COPY-2b"),
-    ("ui.buttons", 6, "COPY-2b"),
+    ("ui.buttons", 0, "COPY-2b"),
     ("ui.card", 0, "COPY-2b"),
     ("ui.curve", 0, "COPY-2b"),
     ("ui.heading", 0, "COPY-2b"),
     ("ui.list", 0, "COPY-2b"),
-    ("ui.modset", 6, "COPY-2b"),
+    ("ui.modset", 0, "COPY-2b"),
     ("ui.preset", 0, "COPY-2b"),
 ];
 
 /// Current catalog hits of a rejected glossary term. Remove the entry with
 /// the page rewrite; a key that no longer hits fails.
-const GLOSSARY_EXCEPTIONS: &[(&str, &str)] = &[
-    (
-        "ui.modset.settings",
-        "Existing label; the Buttons page rewrite renames it (COPY-2b).",
-    ),
-    (
-        "ui.modset.layers",
-        "Existing label; the Buttons page rewrite renames it (COPY-2b).",
-    ),
-    (
-        "ui.buttons.show_lines",
-        "Legacy tip says \"modifier button\"; the Buttons rewrite uses Activator (COPY-2b).",
-    ),
-    (
-        "ui.buttons.game_mode_off",
-        "Legacy tip starts with the verb \"Set\"; the banner rewrite removes it (COPY-2b).",
-    ),
-];
+const GLOSSARY_EXCEPTIONS: &[(&str, &str)] = &[];
 
 /// Raw identifiers that are the content, not decoration (UX-R-045). The
 /// Diagnostics page shows codes on purpose.
@@ -531,10 +515,7 @@ const RAW_IDENTIFIER_ALLOW_PREFIXES: &[&str] = &["ui.diagnostics."];
 
 /// Current tips that still name an evdev identifier outside Diagnostics.
 /// Remove the entry with the tip rewrite.
-const RAW_IDENTIFIER_EXCEPTIONS: &[(&str, &str)] = &[(
-    "gamepad.navi.modset.*.activator",
-    "Legacy tip names ABS_Z and ABS_RZ; rewrite pending (COPY-2b).",
-)];
+const RAW_IDENTIFIER_EXCEPTIONS: &[(&str, &str)] = &[];
 
 /// Current catalog texts with a banned pattern (UX-R-048).
 const BANNED_EXCEPTIONS: &[(&str, &str)] = &[];

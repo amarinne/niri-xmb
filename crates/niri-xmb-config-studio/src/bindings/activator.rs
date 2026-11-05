@@ -54,7 +54,7 @@ impl StudioApp {
                 inputs.push(input.clone());
             }
         }
-        crate::widgets::field_row_path(ui, Some(&path), "Activator inputs", |ui| {
+        crate::widgets::field_row_path(ui, Some(&path), "Activator Inputs", |ui| {
             ui.horizontal_wrapped(|ui| {
                 for input in inputs {
                     let parsed = niri_xmb::config::gamepad_modset_input(&input).ok();
@@ -82,15 +82,10 @@ impl StudioApp {
                     {
                         set_json_path(&mut self.model, &path, json!(value));
                     }
-                    match candidate {
-                        Ok(_) => {
-                            response.on_hover_text(&input);
-                        }
-                        Err(error) => {
-                            if response.contains_pointer() {
-                                crate::widgets::warn_hover(ui, response.rect, error);
-                            }
-                        }
+                    if let Err(error) = candidate
+                        && response.contains_pointer()
+                    {
+                        crate::widgets::warn_hover(ui, response.rect, error);
                     }
                 }
             });

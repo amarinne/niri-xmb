@@ -105,19 +105,19 @@ impl MouseZone {
     /// Full hover name, so every painted mark also says where it sits.
     fn description(self) -> &'static str {
         match self {
-            Self::Left => "M1 left button",
-            Self::Right => "M2 right button",
-            Self::Middle => "M3 wheel click",
-            Self::Back => "M4 back button",
-            Self::Forward => "M5 forward button",
-            Self::WheelUp => "Scroll up",
-            Self::WheelDown => "Scroll down",
-            Self::ScrollLeft => "Scroll left",
-            Self::ScrollRight => "Scroll right",
-            Self::MoveUp => "Move pointer up",
-            Self::MoveDown => "Move pointer down",
-            Self::MoveLeft => "Move pointer left",
-            Self::MoveRight => "Move pointer right",
+            Self::Left => "M1 Left Button",
+            Self::Right => "M2 Right Button",
+            Self::Middle => "M3 Wheel Click",
+            Self::Back => "M4 Back Button",
+            Self::Forward => "M5 Forward Button",
+            Self::WheelUp => "Scroll Up",
+            Self::WheelDown => "Scroll Down",
+            Self::ScrollLeft => "Scroll Left",
+            Self::ScrollRight => "Scroll Right",
+            Self::MoveUp => "Move Pointer Up",
+            Self::MoveDown => "Move Pointer Down",
+            Self::MoveLeft => "Move Pointer Left",
+            Self::MoveRight => "Move Pointer Right",
         }
     }
 
@@ -333,8 +333,8 @@ mod tests {
                 "{zone:?} repeats its action in {tip:?}"
             );
         }
-        assert_eq!(MouseZone::ScrollLeft.tooltip(), "Scroll left");
-        assert_eq!(MouseZone::Left.tooltip(), "M1 left button · Left click");
+        assert_eq!(MouseZone::ScrollLeft.tooltip(), "Scroll Left");
+        assert_eq!(MouseZone::Left.tooltip(), "M1 Left Button · Left Click");
     }
 
     #[test]

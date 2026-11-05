@@ -409,9 +409,9 @@ mod tests {
         key(harness, egui::Key::Enter);
     }
 
-    /// The "+ Modset" chip's index in the Layers group.
+    /// The "Add Modset" chip's index in the Modsets group.
     fn plus_modset(harness: &Harness<StudioApp>) -> usize {
-        let id = node_labelled(harness, "+ Modset", |node| {
+        let id = node_labelled(harness, "Add Modset", |node| {
             matches!(
                 node.kind,
                 crate::focus::NodeKind::Item(ItemGroup::Situations, _)
@@ -484,7 +484,7 @@ mod tests {
     }
 
     /// D7 Buttons layers, verbs only: the ring reaches a chip, confirm
-    /// selects it, confirm on "+ Modset" creates a valid modset.
+    /// selects it, confirm on "Add Modset" creates a valid modset.
     #[test]
     fn buttons_situation_tabs_keys_only() {
         let mut harness = open_bindings();
@@ -612,6 +612,50 @@ mod tests {
         }
         buttons_activate(&mut harness, "dock:close");
         assert!(harness.state().buttons.dock.is_none());
+    }
+
+    /// A changed callout offers Reset as a Callouts field; confirming it
+    /// restores the default for the shown situation.
+    #[test]
+    fn buttons_changed_callout_reset_keys_only() {
+        let mut harness = open_bindings();
+        let expected =
+            crate::model::template_model()["gamepad"]["navi"]["bindings"]["BTN_TL"].clone();
+        harness.state_mut().model["gamepad"]["navi"]["bindings"]["BTN_TL"] =
+            serde_json::json!("pointer.right");
+        harness.state_mut().mark_edited();
+        harness.step();
+        harness.step();
+        let reset = harness
+            .state()
+            .focus
+            .nodes()
+            .iter()
+            .find(|node| {
+                node.label.starts_with("Reset ")
+                    && matches!(
+                        node.kind,
+                        crate::focus::NodeKind::Item(ItemGroup::Callouts, _)
+                    )
+            })
+            .map(|node| node.id)
+            .expect("a changed callout offers Reset");
+        goto(&mut harness, reset);
+        key(&mut harness, egui::Key::Enter);
+        assert_eq!(
+            journey_value(&harness, "gamepad.navi.bindings.BTN_TL"),
+            expected,
+            "Reset restores the daemon default"
+        );
+        assert!(
+            harness
+                .state()
+                .buttons
+                .callout_resets
+                .iter()
+                .all(|(code, _)| code != "BTN_TL"),
+            "the Reset field disappears once the control matches the default"
+        );
     }
 
     /// D7 Buttons display, verbs only: the Layout list cycles the hint

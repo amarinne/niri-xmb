@@ -53,11 +53,7 @@ impl StudioApp {
                 ui.label(RichText::new(text).size(10.0).color(TEXT));
                 ui.label(RichText::new("·").size(9.5).color(TEXT_DIM));
             }
-            ui.label(RichText::new(face).size(10.5).strong().color(ACCENT))
-                .on_hover_text(format!(
-                    "{}  ({code})",
-                    button_full_name(self.template, code)
-                ));
+            ui.label(RichText::new(face).size(10.5).strong().color(ACCENT));
             for part in &parts {
                 ui.label(RichText::new(part).size(9.5).color(TEXT_MUTED));
             }
@@ -218,10 +214,11 @@ fn paint_pick(
             );
         }
     }
-    let response = response.clone().on_hover_text(format!(
-        "{}\nClick: show where it is used. Right-click: set it. Drag onto a button: set it there.",
-        style.tooltip
-    ));
+    let response = if style.tooltip.is_empty() {
+        response.clone()
+    } else {
+        response.clone().on_hover_text(style.tooltip)
+    };
     if dropped.is_some() {
         dropped
     } else if response.secondary_clicked() {
@@ -253,7 +250,7 @@ fn chip_pick(
             font: 9.0,
             boxed: true,
             radius: 3.0,
-            tooltip: &action_label(action),
+            tooltip: "",
         },
     )
 }
@@ -278,7 +275,7 @@ fn icon_chip_pick(
             font: 9.0,
             boxed: true,
             radius: 3.0,
-            tooltip: &action_label(action),
+            tooltip: "",
         },
     )
 }
@@ -506,7 +503,7 @@ fn keyboard_visual_rows(
                                 font,
                                 boxed: true,
                                 radius: 2.0,
-                                tooltip: &action_label(action),
+                                tooltip: "",
                             },
                         ),
                     );
@@ -619,8 +616,8 @@ fn desktop_visual(ui: &mut Ui, current: &str) -> Option<DockPick> {
         ),
     ];
     let side: [(&str, &str, &str); 2] = [
-        ("Popup", "xmb.open", "Open popup"),
-        ("Other", "niri.close-window", "Close window"),
+        ("Popup", "xmb.open", "Open Popup"),
+        ("Other", "niri.close-window", "Close Window"),
     ];
     let row_width = |actions: &[&str]| {
         actions

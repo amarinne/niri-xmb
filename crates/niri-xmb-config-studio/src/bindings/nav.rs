@@ -49,12 +49,21 @@ impl StudioApp {
     /// Register the callouts drawn this frame, sync a click to its index, and
     /// ring the focused one. Runs after the stage so the order is complete.
     pub(super) fn callouts_focus_pass(&mut self, ui: &mut Ui) {
-        let items: Vec<(Rect, String)> = self
+        let normal = self.buttons.callout_rects.len();
+        let mut items: Vec<(Rect, String)> = self
             .buttons
             .callout_rects
             .iter()
             .map(|(code, rect)| (*rect, button_face_label(self.template, code).to_string()))
             .collect();
+        // A changed control offers Reset as its own tree field, after the
+        // callout it belongs to, so pad verbs can restore the default.
+        items.extend(self.buttons.callout_resets.iter().map(|(code, rect)| {
+            (
+                *rect,
+                format!("Reset {}", button_face_label(self.template, code)),
+            )
+        }));
         self.focus.register_items(ItemGroup::Callouts, None, &items);
         if let Some(code) = self.buttons.callout_clicked.clone()
             && let Some(index) = self
@@ -65,17 +74,32 @@ impl StudioApp {
         {
             self.focus.sync_item(ItemGroup::Callouts, index);
         }
-        for (index, (_, rect)) in self.buttons.callout_rects.iter().enumerate() {
-            if self.focus.item_focused(ItemGroup::Callouts, index) {
+        if let Some((ItemGroup::Callouts, index)) = self.focus.current_item() {
+            if let Some((_, rect)) = self.buttons.callout_rects.get(index) {
                 paint_focus_ring(ui, *rect);
-                break;
+            } else if let Some((_, rect)) = self
+                .buttons
+                .callout_resets
+                .get(index.saturating_sub(normal))
+            {
+                paint_focus_ring(ui, *rect);
             }
         }
     }
 
-    /// Open or close the dock for the callout at `index`, like a click.
+    /// Open or close the dock for the callout at `index`, like a click. A
+    /// Reset field restores the shown situation's default instead.
     pub(crate) fn activate_callout(&mut self, index: usize) {
-        if let Some((code, _)) = self.buttons.callout_rects.get(index) {
+        let normal = self.buttons.callout_rects.len();
+        if let Some((code, _)) = self
+            .buttons
+            .callout_resets
+            .get(index.saturating_sub(normal))
+            .filter(|_| index >= normal)
+        {
+            let code = code.clone();
+            self.reset_code_in_situation(&code);
+        } else if let Some((code, _)) = self.buttons.callout_rects.get(index) {
             let code = code.clone();
             self.handle_code_click(&code);
         }
