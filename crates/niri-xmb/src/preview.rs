@@ -86,6 +86,7 @@ pub struct PopupPreview {
     zones: Vec<PreviewZone>,
     hover: Option<PreviewTarget>,
     sample_backdrops: HashMap<String, (u32, u32)>,
+    scale: u32,
 }
 
 impl Default for PopupPreview {
@@ -104,7 +105,13 @@ impl PopupPreview {
             zones: Vec::new(),
             hover: None,
             sample_backdrops: HashMap::new(),
+            scale: 1,
         }
+    }
+
+    /// Render at a HiDPI buffer scale; the daemon gets this from the output.
+    pub fn set_scale(&mut self, scale: u32) {
+        self.scale = scale.max(1);
     }
 
     /// A deterministic image for optical-material review when no desktop is captured.
@@ -136,6 +143,7 @@ impl PopupPreview {
             crate::glass::Backdrop {
                 pixels: std::sync::Arc::new(pixels),
                 revision: 1,
+                resolution: 1.0,
             },
         );
         self.sample_backdrops
@@ -170,8 +178,8 @@ impl PopupPreview {
             Some((x, y)) => {
                 self.renderer.update_hover(
                     self.surface_id,
-                    (x + self.crop_x) as f64,
-                    (y + self.crop_y) as f64,
+                    ((x + self.crop_x) / self.scale as f32) as f64,
+                    ((y + self.crop_y) / self.scale as f32) as f64,
                 );
             }
             None => {
@@ -255,7 +263,7 @@ impl PopupPreview {
             configured: true,
             frame_ready: true,
             needs_full_redraw: false,
-            scale_factor: 1,
+            scale_factor: self.scale as i32,
         };
         let pixels = {
             let frame = self
@@ -271,14 +279,17 @@ impl PopupPreview {
             .rect;
         let padding =
             (still.style.shadow_spread + still.style.shadow_offset.abs() + 4.0).clamp(0.0, 64.0);
-        let x0 = (panel.x - padding).floor().clamp(0.0, width as f32);
-        let y0 = (panel.y - padding).floor().clamp(0.0, height as f32);
-        let x1 = (panel.x + panel.width + padding)
+        // Zones and geometry are logical; the bitmap is device pixels.
+        let scale = self.scale as f32;
+        let (width, height) = (width as f32 * scale, height as f32 * scale);
+        let x0 = ((panel.x - padding) * scale).floor().clamp(0.0, width);
+        let y0 = ((panel.y - padding) * scale).floor().clamp(0.0, height);
+        let x1 = ((panel.x + panel.width + padding) * scale)
             .ceil()
-            .clamp(0.0, width as f32);
-        let y1 = (panel.y + panel.height + padding)
+            .clamp(0.0, width);
+        let y1 = ((panel.y + panel.height + padding) * scale)
             .ceil()
-            .clamp(0.0, height as f32);
+            .clamp(0.0, height);
         let crop_width = (x1 - x0).max(1.0) as u32;
         let crop_height = (y1 - y0).max(1.0) as u32;
         self.crop_x = x0;
@@ -293,10 +304,16 @@ impl PopupPreview {
 
         let mut cropped = Vec::new();
         for zone in zones {
-            let x0z = zone.rect.x.max(x0);
-            let y0z = zone.rect.y.max(y0);
-            let x1z = (zone.rect.x + zone.rect.width).min(x1);
-            let y1z = (zone.rect.y + zone.rect.height).min(y1);
+            let (zx, zy, zw, zh) = (
+                zone.rect.x * scale,
+                zone.rect.y * scale,
+                zone.rect.width * scale,
+                zone.rect.height * scale,
+            );
+            let x0z = zx.max(x0);
+            let y0z = zy.max(y0);
+            let x1z = (zx + zw).min(x1);
+            let y1z = (zy + zh).min(y1);
             if x1z <= x0z || y1z <= y0z {
                 continue;
             }

@@ -1,7 +1,12 @@
 # Optical popup material. Requires the optional Niri backdrop extension.
 # Existing layout, focus rings, icon colours, and urgency colours remain.
+# Clean default: frosted tint, adaptive ink, no refraction rim.
 [style]
 glass_enabled = true
-glass_mode = "light"
+glass_mode = "auto"
 glass_light_tint = 1.0
 glass_dark_tint = 1.0
+glass_blur = 14.0
+glass_saturation = 1.15
+glass_lens = false
+glass_refresh_hz = 10.0
