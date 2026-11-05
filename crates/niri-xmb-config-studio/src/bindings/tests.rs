@@ -26,7 +26,6 @@ fn studio_harness(
     }
     let mut harness = Harness::builder()
         .with_size(size)
-        .wgpu()
         .build_eframe(|cc| StudioApp::new(cc, config.as_ref().to_path_buf(), niri));
     harness.step();
     Some(harness)
