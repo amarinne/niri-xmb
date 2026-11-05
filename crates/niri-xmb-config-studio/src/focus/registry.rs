@@ -31,6 +31,7 @@ pub(crate) struct GroupMark {
 pub(crate) struct FrameMarks {
     pub groups: Vec<GroupMark>,
     scope: Vec<NodeId>,
+    /// Row label rects and texts.
     pub rows: Vec<(Rect, String)>,
     pub kinds: HashMap<Id, FieldKind>,
 }
@@ -87,7 +88,7 @@ pub(crate) fn close_group(ui: &Ui, id: NodeId, rect: Rect) {
     });
 }
 
-/// Name the fields drawn inside `rect`.
+/// Name the fields drawn right of the label at `rect`, on its line.
 pub(crate) fn mark_row(ui: &Ui, rect: Rect, label: &str) {
     if label.is_empty() {
         return;

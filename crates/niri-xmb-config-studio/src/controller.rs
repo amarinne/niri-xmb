@@ -567,7 +567,7 @@ mod headless_layout_tests {
         };
         harness.step();
         harness.state_mut().section = Section::Controller;
-        harness.state_mut().controller_tab = ControllerTab::Bindings;
+        harness.state_mut().controller_tab = ControllerTab::Device;
         harness.step();
         let (mode, hints) = harness.state().hint_state();
         assert_eq!(mode, "Pointer");

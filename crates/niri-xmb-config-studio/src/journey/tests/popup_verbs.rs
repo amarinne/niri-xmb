@@ -26,10 +26,7 @@ fn popup_stop(harness: &Harness<StudioApp>, name: &str) -> usize {
 
 fn replace_popup_text(harness: &mut Harness<StudioApp>, name: &str, text: &str) {
     let stop = popup_stop(harness, name);
-    engine_goto(harness, FocusRegion::Content, stop, 80);
-    harness.key_press(egui::Key::Enter);
-    harness.step();
-    assert_native_stop(harness, stop);
+    edit_stop(harness, stop);
     for _ in 0..35 {
         harness.key_press(egui::Key::Backspace);
         harness.step();
@@ -41,17 +38,15 @@ fn replace_popup_text(harness: &mut Harness<StudioApp>, name: &str, text: &str) 
 }
 
 #[test]
-fn popup_verbs_both_inputs_validation_and_default_keys_only() {
+fn popup_verbs_both_inputs_validation_and_default_verbs_only() {
     let mut harness = open_popup(PopupTab::PanelPlacements);
-    engine_goto(&mut harness, FocusRegion::Content, 5, 80);
-    harness.key_press(egui::Key::Enter);
-    harness.step();
-    harness.key_press(egui::Key::Space);
-    harness.step();
+    // The Inputs tab is a page of the Popup section: verbs reach its tab.
+    goto(
+        &mut harness,
+        crate::focus::page_id(Section::Popup.index(), 4),
+    );
     assert_eq!(harness.state().popup_tab, PopupTab::Inputs);
-    assert_eq!(harness.state().content_focus.len(), 41);
-    harness.key_press(egui::Key::Escape);
-    harness.step();
+    assert_eq!(harness.state().content_focus.len(), 36);
     for verb in niri_xmb::config::PopupVerb::ALL {
         for field in ["keys", "buttons", "default"] {
             popup_stop(&harness, &format!("popup:{}:{field}", verb.name()));
@@ -109,12 +104,7 @@ fn popup_verbs_both_inputs_validation_and_default_keys_only() {
     );
 
     let stop = popup_stop(&harness, "popup:up:default");
-    engine_goto(&mut harness, FocusRegion::Content, stop, 80);
-    harness.key_press(egui::Key::Enter);
-    harness.step();
-    assert_native_stop(&harness, stop);
-    harness.key_press(egui::Key::Enter);
-    harness.step();
+    activate(&mut harness, stop);
     harness.step();
     assert_eq!(
         journey_value(&harness, "gamepad.popup.up"),
@@ -148,12 +138,11 @@ fn popup_verb_controls_fit_a_compact_window() {
 }
 
 #[test]
-fn popup_inputs_osk_keeps_list_model_keys_only() {
+fn popup_inputs_osk_keeps_list_model_verbs_only() {
     let mut harness = open_popup(PopupTab::Inputs);
     let stop = popup_stop(&harness, "popup:up:keys");
-    engine_goto(&mut harness, FocusRegion::Content, stop, 80);
-    harness.key_press(egui::Key::F9);
-    harness.step();
+    goto_stop(&mut harness, stop);
+    press_verb(&mut harness, Verb::Confirm);
     assert!(harness.state().osk.is_some());
     // From q, reach the comma on the last character row.
     for _ in 0..2 {
@@ -196,9 +185,8 @@ fn popup_inputs_osk_keeps_list_model_keys_only() {
     assert!(harness.state().field_errors.is_empty());
 
     let stop = popup_stop(&harness, "popup:up:buttons");
-    engine_goto(&mut harness, FocusRegion::Content, stop, 80);
-    harness.key_press(egui::Key::F9);
-    harness.step();
+    goto_stop(&mut harness, stop);
+    press_verb(&mut harness, Verb::Confirm);
     assert!(harness.state().osk.is_some());
     harness.key_press(egui::Key::Enter);
     harness.step();
@@ -215,26 +203,19 @@ fn popup_inputs_osk_keeps_list_model_keys_only() {
 }
 
 #[test]
-fn popup_confirm_button_toggle_and_revert_keys_only() {
+fn popup_confirm_button_toggle_and_revert_verbs_only() {
     let mut harness = open_popup(PopupTab::Inputs);
     assert_eq!(
         journey_value(&harness, "gamepad.popup_confirm_button"),
         serde_json::json!("cross")
     );
-    engine_goto(&mut harness, FocusRegion::Content, 7, 80);
-    harness.key_press(egui::Key::Enter);
-    harness.step();
-    assert_native_stop(&harness, 7);
-    harness.key_press(egui::Key::Space);
-    harness.step();
+    activate(&mut harness, 2);
     assert_eq!(
         journey_value(&harness, "gamepad.popup_confirm_button"),
         serde_json::json!("circle")
     );
     assert!(harness.state().field_errors.is_empty());
     assert_eq!(popup_action(&harness, 0x131), PopupVerb::Confirm);
-    harness.key_press(egui::Key::Escape);
-    harness.step();
     // Undo and redo preserve the new setting through the ordinary history boundary.
     press_chrome(&mut harness, 9, 2);
     assert_eq!(

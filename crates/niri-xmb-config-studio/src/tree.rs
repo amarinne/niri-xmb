@@ -85,6 +85,15 @@ impl StudioApp {
                 marks.kinds.insert(*id, FieldKind::Colour);
             }
         }
+        // Any egui text box is a Text field, also where its caller records
+        // no on-screen keyboard target: confirm must start typing, not click.
+        for (id, _) in &self.content_focus {
+            if !marks.kinds.contains_key(id)
+                && egui::text_edit::TextEditState::load(ctx, *id).is_some()
+            {
+                marks.kinds.insert(*id, FieldKind::Text);
+            }
+        }
         let split = page_len.min(self.content_focus.len());
         let (page, chrome) = self.content_focus.split_at(split);
         self.focus.register_fields(page, false, &marks);
@@ -355,5 +364,4 @@ impl StudioApp {
         }
         parts.join(CRUMB)
     }
-
 }

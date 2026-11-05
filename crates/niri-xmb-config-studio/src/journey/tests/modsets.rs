@@ -24,10 +24,7 @@ fn input_stop(harness: &Harness<StudioApp>, name: &str) -> usize {
 
 fn replace(harness: &mut Harness<StudioApp>, name: &str, text: &str) {
     let stop = input_stop(harness, name);
-    engine_goto(harness, FocusRegion::Content, stop, 80);
-    harness.key_press(egui::Key::Enter);
-    harness.step();
-    assert_native_stop(harness, stop);
+    edit_stop(harness, stop);
     for _ in 0..40 {
         harness.key_press(egui::Key::Backspace);
         harness.step();
@@ -45,7 +42,7 @@ fn replace(harness: &mut Harness<StudioApp>, name: &str, text: &str) {
 }
 
 #[test]
-fn modset_add_edit_validate_save_reload_delete_keys_only() {
+fn modset_add_edit_validate_save_reload_delete_verbs_only() {
     let config = journey_config("modset_crud");
     let mut harness = require_harness([1440., 1060.], config.clone());
     open_controller_tab(&mut harness, ControllerTab::Bindings);
@@ -53,10 +50,9 @@ fn modset_add_edit_validate_save_reload_delete_keys_only() {
         .as_array()
         .unwrap()
         .len();
-    engine_goto(&mut harness, FocusRegion::Situations, before + 2, 20);
-    harness.key_press(egui::Key::Enter);
-    harness.step();
-    harness.step();
+    let plus = plus_modset(&harness);
+    engine_goto(&mut harness, Region::Situations, plus, 20);
+    key(&mut harness, egui::Key::Enter);
     assert_eq!(harness.state().buttons.situation, Situation::Set(before));
     assert!(
         harness.state().field_errors.is_empty(),
@@ -102,15 +98,10 @@ fn modset_add_edit_validate_save_reload_delete_keys_only() {
         journey_value(&harness, &format!("gamepad.navi.modset.{before}.activator")),
         serde_json::json!(["BTN_TRIGGER_HAPPY1", "ABS_Z", "BTN_TRIGGER_HAPPY2"])
     );
-    engine_goto(&mut harness, FocusRegion::Situations, before + 1, 20);
-    harness.key_press(egui::Key::Enter);
-    harness.step();
+    engine_goto(&mut harness, Region::Situations, before + 1, 20);
+    key(&mut harness, egui::Key::Enter);
     let delete = input_stop(&harness, "delete");
-    engine_goto(&mut harness, FocusRegion::Content, delete, 80);
-    harness.key_press(egui::Key::Enter);
-    harness.step();
-    harness.key_press(egui::Key::Space);
-    harness.step();
+    activate(&mut harness, delete);
     assert_eq!(
         journey_value(&harness, "gamepad.navi.modset")
             .as_array()

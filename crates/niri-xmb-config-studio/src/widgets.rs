@@ -465,8 +465,10 @@ pub(super) fn field_row_tracked<R>(
     let label_width = stable_label_width(ui);
     let spacing = ui.spacing().item_spacing.x;
     let remaining = (ui.available_width() - label_width - spacing).max(64.0);
-    let row = ui.horizontal(|ui| {
+    ui.horizontal(|ui| {
         let label_response = right_label(ui, label_width, label);
+        // The row label names the fields after it in the breadcrumb.
+        crate::focus::mark_row(ui, label_response.rect, label);
         if let Some(hover) = i18n::hover_for(path, label) {
             label_response.on_hover_text(hover);
         }
@@ -478,10 +480,8 @@ pub(super) fn field_row_tracked<R>(
             add(ui)
         })
         .inner
-    });
-    // The row label names the fields in the breadcrumb.
-    crate::focus::mark_row(ui, row.response.rect, label);
-    row.inner
+    })
+    .inner
 }
 
 /// Numeric types the numeric editors drive. Each keeps the text the user
