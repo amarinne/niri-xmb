@@ -320,17 +320,6 @@ impl StudioApp {
                     NumericSpec::new(0.0, 1.5, 0.5..=1.5, 0.01, Unit::X),
                 );
                 self.bool_field(ui, "style.glass_reduce_transparency", "Reduce transparency");
-                if !get_path(&self.model, "style.glass_reduce_transparency")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false)
-                {
-                    self.segmented_field(
-                        ui,
-                        "style.glass_backend",
-                        "Glass backend",
-                        &["compositor", "client"],
-                    );
-                }
             }
             self.background_mode_field(ui);
             self.color_field(ui, "style.background", "Background");
