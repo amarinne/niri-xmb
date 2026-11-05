@@ -1,5 +1,6 @@
 //! Multi-output wlr-layer-shell surfaces for the niri-xmb bar and popup.
 
+mod backdrop;
 mod panels;
 
 use crate::config::{Align, BarConfig, Edge};
@@ -463,6 +464,7 @@ impl SurfaceManager {
         }
 
         let state = WaylandState {
+            captures: backdrop::Captures::bind(&globals, &qh),
             registry: RegistryState::new(&globals),
             compositor,
             output_state: OutputState::new(&globals, &qh),
@@ -1087,6 +1089,7 @@ fn apply_input_region(
 }
 
 struct WaylandState {
+    captures: Option<backdrop::Captures>,
     registry: RegistryState,
     compositor: CompositorState,
     output_state: OutputState,
@@ -1139,6 +1142,9 @@ impl WaylandState {
                     || previous.height != height
                     || previous.scale_factor != info.scale_factor)
         });
+        if resources_changed && let Some(captures) = &mut self.captures {
+            captures.invalidate(&name);
+        }
         for surface in &mut self.surfaces {
             if surface.output == name {
                 surface.output_x = x;

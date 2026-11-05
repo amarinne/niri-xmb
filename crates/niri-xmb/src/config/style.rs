@@ -23,9 +23,26 @@ pub enum BackgroundMode {
     Radial,
 }
 
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum GlassMode {
+    #[default]
+    Auto,
+    Light,
+    Dark,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct StyleConfig {
+    /// Apply the optical material to the popup only.
+    pub glass_enabled: bool,
+    pub glass_mode: GlassMode,
+    /// Scale the light and dark material tints independently.
+    pub glass_light_tint: f32,
+    pub glass_dark_tint: f32,
+    /// Use an opaque material without backdrop capture or refraction.
+    pub glass_reduce_transparency: bool,
     pub background: StyleColor,
     /// Bottom stop of the popup's vertical background gradient. Set equal to
     /// `background` for a flat panel.
@@ -110,6 +127,11 @@ pub struct StyleConfig {
 impl Default for StyleConfig {
     fn default() -> Self {
         Self {
+            glass_enabled: false,
+            glass_mode: GlassMode::Auto,
+            glass_light_tint: 1.0,
+            glass_dark_tint: 1.0,
+            glass_reduce_transparency: false,
             background: StyleColor::parse("#f21b2530").expect("built-in colour"),
             background_end: StyleColor::parse("#f20d1117").expect("built-in colour"),
             background_mode: BackgroundMode::Radial,
@@ -188,6 +210,8 @@ impl StyleConfig {
             );
         }
         for result in [
+            validate_range("style.glass_light_tint", self.glass_light_tint, 0.0, 1.5),
+            validate_range("style.glass_dark_tint", self.glass_dark_tint, 0.0, 1.5),
             validate_range(
                 "style.shadow_offset",
                 self.shadow_offset,

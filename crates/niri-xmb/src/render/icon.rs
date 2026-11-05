@@ -122,7 +122,7 @@ impl Renderer {
                 .unwrap_or('?')
                 .to_uppercase()
                 .to_string();
-            let mut text_color = config.style.text.get();
+            let mut text_color = self.ink(config.style.text);
             text_color.set_alpha(text_color.alpha() * alpha);
             let font_size = rect.height * 0.55;
             let text_width = self.text.measure(&fallback, font_size);
