@@ -101,6 +101,20 @@ pub(super) struct InputGate {
 }
 
 impl InputGate {
+    /// Held buttons that are members of `among`.
+    pub fn held_among(&self, among: &HashSet<u16>) -> Vec<u16> {
+        self.down
+            .iter()
+            .copied()
+            .filter(|code| among.contains(code))
+            .collect()
+    }
+
+    /// Let a button that was blocked by a transition keep acting as held.
+    pub fn unblock(&mut self, code: u16) {
+        self.blocked.remove(&code);
+    }
+
     pub fn transition(&mut self) {
         self.blocked = self.down.clone();
         self.blocked_axes = self

@@ -79,6 +79,21 @@ impl PadMapper {
             return Vec::new();
         }
         let released = self.tracker.reset();
+        // Opening or closing the popup in navi mode is not a break in the
+        // chord: a modset activator that is held stays held, so L1 + X can
+        // toggle the popup again and again.
+        let popup_flip =
+            |target: Option<VerbTarget>| matches!(target, None | Some(VerbTarget::Popup));
+        let keeps_chord = self.context.mode() == GamepadMode::Navi
+            && context.mode() == GamepadMode::Navi
+            && self.context.default_controls == context.default_controls
+            && popup_flip(self.context.verb_target())
+            && popup_flip(context.verb_target());
+        let carried = if keeps_chord {
+            self.gate.held_among(self.tracker_runtime_mod_buttons())
+        } else {
+            Vec::new()
+        };
         self.gate.transition();
         self.context = context;
         let runtime = if self.context.default_controls {
@@ -87,10 +102,23 @@ impl PadMapper {
             &self.configured
         };
         self.tracker = NaviTracker::new(runtime.clone(), self.ranges.clone());
+        for code in carried {
+            self.gate.unblock(code);
+            self.tracker.carry_held(code);
+        }
         self.popup.reset();
         self.popup = HatTracker::new(runtime.open_combo.clone(), runtime.mode_toggle.clone());
         self.mode_combo = ComboTracker::new(runtime.mode_toggle.clone());
         released
+    }
+
+    fn tracker_runtime_mod_buttons(&self) -> &std::collections::HashSet<u16> {
+        let runtime = if self.context.default_controls {
+            &self.defaults
+        } else {
+            &self.configured
+        };
+        runtime.mod_buttons()
     }
 
     pub fn rescue_feed(&mut self, event: &InputEvent, now: Instant) {
@@ -139,12 +167,28 @@ impl PadMapper {
                 self.tracker.update_at(event, timestamp);
             }
             // The popup keeps its input table, but a toggle binding still
-            // closes it. When the same input is also a popup verb, the verb
-            // wins: the toggle is not emitted for that event.
-            let toggle_binding = popup
-                && !analog
-                && self.context.mode() == GamepadMode::Navi
-                && !popup_owns_event(event, bindings);
+            // closes it. The tracker keeps seeing buttons while the popup is
+            // open so a held modset activator stays held, and only its toggle
+            // output is kept. A toggle on a button of the held modset wins over
+            // a popup verb on the same button: holding the activator keeps its
+            // binds in force, so L1 + X toggles again and again. A Base toggle
+            // on a button that is also a popup verb leaves the verb in charge.
+            let navi = popup && !analog && self.context.mode() == GamepadMode::Navi;
+            let modset_toggle = navi
+                && event.event_type() == EventType::KEY
+                && self.tracker.modset_action(event.code()) == Some(NaviAction::XmbToggle);
+            let toggles = if navi {
+                self.tracker
+                    .update_at(event, timestamp)
+                    .into_iter()
+                    .filter(|event| matches!(event, GamepadEvent::Navi(NaviAction::XmbToggle)))
+                    .collect::<Vec<_>>()
+            } else {
+                Vec::new()
+            };
+            if modset_toggle {
+                return (false, toggles);
+            }
             let mut events = self
                 .popup
                 .update(event, bindings)
@@ -159,13 +203,8 @@ impl PadMapper {
                     _ => None,
                 })
                 .collect::<Vec<_>>();
-            if toggle_binding {
-                events.extend(
-                    self.tracker
-                        .update_at(event, timestamp)
-                        .into_iter()
-                        .filter(|event| matches!(event, GamepadEvent::Navi(NaviAction::XmbToggle))),
-                );
+            if navi && !popup_owns_event(event, bindings) {
+                events.extend(toggles);
             }
             return (false, events);
         }

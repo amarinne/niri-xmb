@@ -83,6 +83,13 @@ pub(super) struct PointerRuntime {
     scroll_accel: AccelRuntime,
 }
 
+impl NaviRuntime {
+    /// Buttons that act as modset activators or combo members.
+    pub(super) fn mod_buttons(&self) -> &HashSet<u16> {
+        &self.mod_buttons
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct NaviRuntime {
     xhb_enabled: bool,
@@ -680,6 +687,17 @@ impl NaviTracker {
             return (Some(action), true);
         }
         (self.navi.bindings.get(&code).copied(), false)
+    }
+
+    /// Treat `code` as already held, without emitting anything: a modset
+    /// activator that stays down across a popup open or close.
+    pub(super) fn carry_held(&mut self, code: u16) {
+        let _ = self.button_events(code, true);
+    }
+
+    /// The action the currently held modset binds to `code`, if any.
+    pub(super) fn modset_action(&self, code: u16) -> Option<NaviAction> {
+        self.set_action(code)
     }
 
     fn set_action(&self, code: u16) -> Option<NaviAction> {
