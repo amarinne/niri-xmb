@@ -312,14 +312,23 @@ fn restart_target(user_unit_active: bool) -> RestartTarget {
     }
 }
 
+/// The unit owns the daemon while it runs and also while it is failed (for
+/// example after the start limit): a failed unit must be reset and started,
+/// never bypassed with a daemon that systemd does not know about.
 fn user_unit_active(unit: &str) -> bool {
-    ProcessCommand::new("systemctl")
-        .args(["--user", "is-active", "--quiet", unit])
-        .status()
-        .is_ok_and(|status| status.success())
+    ["is-active", "is-failed"].iter().any(|query| {
+        ProcessCommand::new("systemctl")
+            .args(["--user", query, "--quiet", unit])
+            .status()
+            .is_ok_and(|status| status.success())
+    })
 }
 
 fn restart_user_unit() -> Result<()> {
+    // A unit that hit the start limit refuses `restart` until it is reset.
+    let _ = ProcessCommand::new("systemctl")
+        .args(["--user", "reset-failed", SYSTEMD_UNIT])
+        .status();
     let output = ProcessCommand::new("systemctl")
         .args(["--user", "restart", SYSTEMD_UNIT])
         .output()
