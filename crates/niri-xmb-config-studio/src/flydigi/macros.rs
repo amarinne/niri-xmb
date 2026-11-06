@@ -248,7 +248,7 @@ fn macro_trigger_picker(stops: &mut ContentStops, ui: &mut egui::Ui, index: usiz
         super::fields::mark_edit(ui.ctx());
     }
     ui.label(
-        RichText::new(t("ui.flydigi.macro_trigger", "Trigger Mode"))
+        RichText::new(t("ui.flydigi.macro_trigger", "Trigger Type"))
             .size(9.5)
             .color(TEXT_DIM),
     );
