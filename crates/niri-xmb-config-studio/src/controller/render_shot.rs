@@ -31,10 +31,10 @@
 //! button callout in draw order, `dock:N` for the Nth dock item with
 //! `SHOT_DOCK` open, or `content:N` for the Nth native stop),
 //! `SHOT_FIELD` (focus a registered field by its label),
-//! `SHOT_DIRTY_CALLOUT` (button code to edit away from its default, showing
-//! the changed dot and Reset),
-//! `SHOT_HOVER_CALLOUT` (button code whose callout the pointer hovers, so a
-//! changed control paints its Reset pill),
+//! `SHOT_DIRTY_CALLOUT` (button code to edit away from its default, so the
+//! header refresh icon is enabled),
+//! `SHOT_HOVER_CALLOUT` (button code whose callout the pointer hovers),
+//! `SHOT_TRASH` (button code to right-click, showing the floating trash),
 //! `SHOT_CURVE_POINT` (seed a valid Pointer point before focusing),
 //! `SHOT_VERBS` (pad verbs from pointer mode, comma separated, such as
 //! `down,confirm,confirm,confirm`),
@@ -585,6 +585,33 @@ fn render_studio_png() {
     // renders have no live preview worker to wait for.
     if harness.state().section != Section::FlyDigi {
         thread::sleep(std::time::Duration::from_secs(10));
+    }
+    if let Ok(code) = std::env::var("SHOT_TRASH") {
+        let rect = harness
+            .state()
+            .buttons
+            .callout_rects
+            .iter()
+            .rev()
+            .find(|(name, _)| name == &code)
+            .map(|(_, rect)| *rect)
+            .unwrap_or_else(|| panic!("{code} has no callout rect"));
+        let pos = rect.center();
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::PointerMoved(pos));
+        harness.step();
+        for pressed in [true, false] {
+            harness.input_mut().events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Secondary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            harness.step();
+        }
+        harness.step();
     }
     if let Ok(code) = std::env::var("SHOT_HOVER_CALLOUT") {
         let rect = harness

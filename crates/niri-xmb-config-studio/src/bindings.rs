@@ -11,7 +11,7 @@ use crate::model::{
 use crate::widgets::{
     Callout, CalloutOutcome, CellMark, CrossCell, CrossGroup, DragAction, DragButton, NumericSpec,
     PickerChoice, Unit, callout_row, chip_button, clear_drag_chip, combo_arrow_step, cross_group,
-    drag_chip, numeric_slider_tracked, stacked_callout,
+    drag_chip, numeric_slider_tracked, released_payload, stacked_callout,
 };
 use crate::{ACCENT, BORDER, OK, StudioApp, TEXT, TEXT_DIM, TEXT_MUTED, card_frame, i18n, tt};
 
@@ -210,6 +210,155 @@ const DOCK_MAX_WIDTH: f32 = 1360.0;
 /// groups, one error line, and the inspector fill the rest, so the dock
 /// never needs to grow.
 const DOCK_VISUAL_HEIGHT: f32 = 128.0;
+/// The dock header is one fixed row of fixed slots. None of these widths
+/// depend on the selected control, its situation, or its default.
+const DOCK_HEADER_HEIGHT: f32 = 24.0;
+const DOCK_TITLE_WIDTH: f32 = 156.0;
+const DOCK_TITLE_MIN_WIDTH: f32 = 96.0;
+const DOCK_SEARCH_MAX_WIDTH: f32 = 200.0;
+const DOCK_SEARCH_MIN_WIDTH: f32 = 90.0;
+const DOCK_ICON_SIZE: f32 = 24.0;
+const DOCK_HEADER_GAP: f32 = 6.0;
+const DOCK_ICON_GAP: f32 = 4.0;
+const DOCK_CLOSE_WIDTH: f32 = 54.0;
+const DOCK_RESET_WIDTH: f32 = 122.0;
+
+/// Fixed positions of the dock header slots inside its row.
+struct DockHeaderSlots {
+    title: Rect,
+    search: Rect,
+    trash: Rect,
+    refresh: Rect,
+    reset: Rect,
+    close: Rect,
+}
+
+fn dock_header_slots(row: Rect) -> DockHeaderSlots {
+    let title_width = (row.width() * 0.16).clamp(DOCK_TITLE_MIN_WIDTH, DOCK_TITLE_WIDTH);
+    let title = Rect::from_min_size(row.min, Vec2::new(title_width, row.height()));
+    let close = Rect::from_min_size(
+        Pos2::new(row.right() - DOCK_CLOSE_WIDTH, row.top()),
+        Vec2::new(DOCK_CLOSE_WIDTH, row.height()),
+    );
+    let reset = Rect::from_min_size(
+        Pos2::new(close.left() - DOCK_HEADER_GAP - DOCK_RESET_WIDTH, row.top()),
+        Vec2::new(DOCK_RESET_WIDTH, row.height()),
+    );
+    let search_left = title.right() + DOCK_HEADER_GAP;
+    let icons_width = DOCK_ICON_SIZE * 2.0 + DOCK_ICON_GAP;
+    let search_width = (reset.left() - DOCK_HEADER_GAP - icons_width - search_left)
+        .clamp(DOCK_SEARCH_MIN_WIDTH, DOCK_SEARCH_MAX_WIDTH);
+    let search = Rect::from_min_size(
+        Pos2::new(search_left, row.top()),
+        Vec2::new(search_width, row.height()),
+    );
+    let trash = Rect::from_min_size(
+        Pos2::new(search.right() + DOCK_HEADER_GAP, row.top()),
+        Vec2::splat(DOCK_ICON_SIZE),
+    );
+    let refresh = Rect::from_min_size(
+        Pos2::new(trash.right() + DOCK_ICON_GAP, row.top()),
+        Vec2::splat(DOCK_ICON_SIZE),
+    );
+    DockHeaderSlots {
+        title,
+        search,
+        trash,
+        refresh,
+        reset,
+        close,
+    }
+}
+
+/// Paint the fixed title slot: a face mark for face buttons, then the one
+/// elided line `face · situation`. The slot never grows with the names.
+fn paint_dock_title(ui: &Ui, rect: Rect, template: Template, code: &str, situation: &str) {
+    let mut left = rect.left() + 2.0;
+    let face = matches!(code, "BTN_NORTH" | "BTN_EAST" | "BTN_SOUTH" | "BTN_WEST");
+    if face {
+        let center = Pos2::new(left + 7.0, rect.center().y);
+        face_mark(template, code).paint(ui.painter(), center, 13.0, TEXT);
+        left += 19.0;
+    }
+    // The painted mark already names a face button, so the text never repeats
+    // it. Other controls keep their word plus the situation.
+    let text = if face {
+        situation.to_string()
+    } else {
+        format!("{} · {situation}", button_face_label(template, code))
+    };
+    let galley = crate::widgets::elided_galley(
+        ui.painter(),
+        &text,
+        egui::FontId::proportional(11.5),
+        TEXT,
+        (rect.right() - 2.0 - left).max(1.0),
+    );
+    ui.painter().galley(
+        Pos2::new(left, rect.center().y - galley.size().y * 0.5),
+        galley,
+        TEXT,
+    );
+}
+
+/// The fixed search slot: a plain text field, disabled for modset activators
+/// whose dock assigns no action.
+fn dock_search_field(ui: &mut Ui, rect: Rect, text: &mut String, enabled: bool) -> egui::Response {
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(Layout::centered_and_justified(egui::Direction::TopDown)),
+    );
+    child.add_enabled(
+        enabled,
+        egui::TextEdit::singleline(text)
+            .hint_text(i18n::label_for_key("ui.buttons.search", "Search Actions"))
+            .desired_width(rect.width()),
+    )
+}
+
+/// A fixed square icon button: background, painted icon, and the accessible
+/// name the focus tree and pad hints read.
+struct DockIconButton {
+    response: egui::Response,
+    /// True only when the button is enabled and was clicked this frame.
+    activated: bool,
+}
+
+fn dock_icon_button(
+    ui: &mut Ui,
+    rect: Rect,
+    key: &str,
+    enabled: bool,
+    label: &str,
+    icon: fn(&egui::Painter, Rect, egui::Color32),
+) -> DockIconButton {
+    let response = ui.interact(rect, ui.id().with(("dock-icon", key)), Sense::click());
+    let hovered = enabled && response.hovered();
+    let fill = if hovered {
+        crate::style::WIDGET_HOVERED_BG
+    } else {
+        crate::style::WIDGET_INACTIVE_BG
+    };
+    let stroke = if hovered {
+        Stroke::new(1.0_f32, ACCENT)
+    } else {
+        Stroke::new(1.0_f32, BORDER)
+    };
+    ui.painter()
+        .rect(rect, 4.0, fill, stroke, StrokeKind::Inside);
+    icon(
+        &ui.painter_at(rect),
+        rect.shrink(5.0),
+        if enabled { TEXT } else { TEXT_DIM },
+    );
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
+    crate::focus::mark_label(ui, response.id, label);
+    DockIconButton {
+        activated: enabled && response.clicked(),
+        response,
+    }
+}
 
 /// The one optional panel under the drawing. At most one is open, and the
 /// toolbar remembers the choice for the session.
@@ -360,6 +509,11 @@ pub(crate) struct PageState {
     /// The combo dock's First/Second draft. Frame-locals would rebuild it
     /// from the model every frame and eat picks before Apply runs.
     combo_draft: Option<ComboDraft>,
+    /// Right-clicked callout: the code and its row rect. The floating trash
+    /// button clears that binding; it never takes layout space.
+    pub(crate) trash_overlay: Option<(String, Rect)>,
+    /// Rect of the floating trash button in the last frame.
+    pub(crate) trash_rect: Option<Rect>,
 }
 
 /// First/Second draft for one combo dock target.
@@ -417,6 +571,17 @@ impl PageState {
         self.explored = None;
     }
 
+    /// Show the floating trash button beside a callout.
+    pub(crate) fn open_trash(&mut self, code: &str, anchor: Rect) {
+        self.trash_overlay = Some((code.to_string(), anchor));
+        self.trash_rect = None;
+    }
+
+    pub(crate) fn close_trash(&mut self) {
+        self.trash_overlay = None;
+        self.trash_rect = None;
+    }
+
     pub(crate) fn dock_target(&self) -> Option<&DockTarget> {
         self.dock.as_ref()
     }
@@ -449,6 +614,10 @@ pub(crate) struct PageRects {
     pub dock_scroll: Option<(f32, f32)>,
     pub callouts: Vec<(String, Rect)>,
     pub picks: Vec<(String, Rect)>,
+    /// Accessible names for picks that are painted icons instead of text.
+    pub pick_labels: Vec<(String, String)>,
+    /// Cross-cell response ids, so a probe can prove a cell opens no tooltip.
+    pub cell_ids: Vec<(String, egui::Id)>,
 }
 
 const PAGE_RECTS_KEY: &str = "niri-xmb-studio-buttons-page-rects";
@@ -500,6 +669,30 @@ fn record_pick_rect(ctx: &egui::Context, name: &str, rect: Rect) {
             .get_temp::<PageRects>(egui::Id::new(PAGE_RECTS_KEY))
             .unwrap_or_default();
         rects.picks.push((name.to_string(), rect));
+        data.insert_temp(egui::Id::new(PAGE_RECTS_KEY), rects);
+    });
+}
+
+/// Record the words a painted icon button stands for, so the focus tree and
+/// pad hints read a name instead of the icon key.
+fn record_cell_id(ctx: &egui::Context, code: &str, id: egui::Id) {
+    ctx.data_mut(|data| {
+        let mut rects = data
+            .get_temp::<PageRects>(egui::Id::new(PAGE_RECTS_KEY))
+            .unwrap_or_default();
+        rects.cell_ids.push((code.to_string(), id));
+        data.insert_temp(egui::Id::new(PAGE_RECTS_KEY), rects);
+    });
+}
+
+fn record_pick_label(ctx: &egui::Context, name: &str, label: &str) {
+    ctx.data_mut(|data| {
+        let mut rects = data
+            .get_temp::<PageRects>(egui::Id::new(PAGE_RECTS_KEY))
+            .unwrap_or_default();
+        rects
+            .pick_labels
+            .push((name.to_string(), label.to_string()));
         data.insert_temp(egui::Id::new(PAGE_RECTS_KEY), rects);
     });
 }
@@ -678,6 +871,12 @@ pub(crate) fn button_full_name(template: Template, code: &str) -> &'static str {
     }
 }
 
+/// The label on the ghost while a button callout is dragged. One name only:
+/// the layout already tells the shape apart, and the ghost never repeats it.
+pub(crate) fn binding_drag_label(template: Template, code: &str) -> String {
+    button_full_name(template, code).to_string()
+}
+
 /// Painted face mark for one button in the selected layout. DualShock uses
 /// vector shapes because the studio font has no △ ○ ✕ □ glyphs; the other
 /// layouts print their letters.
@@ -809,7 +1008,6 @@ pub(crate) struct CalloutView {
     pub raw: Option<String>,
     pub detail: String,
     pub badge: Option<String>,
-    pub changed: bool,
     pub dimmed: bool,
     pub accent: bool,
     pub tooltip: String,
@@ -823,7 +1021,6 @@ pub(crate) fn callout_view(
 ) -> CalloutView {
     let face = button_face_label(template, code).to_string();
     let now = current_action(model, situation, code);
-    let was = default_action_for(model, situation, code);
     let mut view = CalloutView {
         code: code.to_string(),
         face: face.clone(),
@@ -831,7 +1028,6 @@ pub(crate) fn callout_view(
         raw: now.clone(),
         detail: String::new(),
         badge: None,
-        changed: now != was,
         dimmed: now.is_none(),
         accent: false,
         tooltip: String::new(),
@@ -871,9 +1067,6 @@ pub(crate) fn callout_view(
 pub(crate) struct CrossCellView {
     pub code: &'static str,
     pub action: String,
-    /// Full action and printed name, for the cell tooltip.
-    pub tooltip: String,
-    pub changed: bool,
     pub dimmed: bool,
 }
 
@@ -892,27 +1085,12 @@ fn cross_cell(
     code: &'static str,
 ) -> CrossCellView {
     let view = callout_view(template, model, situation, code);
-    let face = button_full_name(template, code);
-    let tooltip = if view.main == "—" {
-        format!("{face}\nNo Action")
-    } else {
-        format!("{face}\n{}", view.main)
-    };
-    let mut tooltip = tooltip;
-    for part in [&view.detail, &view.tooltip] {
-        if !part.is_empty() {
-            tooltip.push('\n');
-            tooltip.push_str(part);
-        }
-    }
     CrossCellView {
         code,
         action: view
             .raw
             .as_deref()
             .map_or_else(|| view.main.clone(), action_cell_label),
-        tooltip,
-        changed: view.changed,
         dimmed: view.dimmed,
     }
 }
@@ -1086,6 +1264,35 @@ fn apply_picker_choice(model: &mut Value, situation: &Situation, code: &str, cho
     }
 }
 
+/// Swap the assignments of two buttons in the shown situation. Both writes
+/// land in one frame, so history records one undo step. Modset activators are
+/// not assignments in a layer and are left out.
+fn swap_bindings(model: &mut Value, situation: &Situation, from: &str, to: &str) -> bool {
+    if from == to || from.is_empty() || to.is_empty() {
+        return false;
+    }
+    if let Situation::Set(set) = situation
+        && (set_modifier(model, *set, from) || set_modifier(model, *set, to))
+    {
+        return false;
+    }
+    let action = |code: &str| match situation {
+        Situation::Desktop => current_action(model, situation, code),
+        Situation::Set(set) => resolved_set_action(model, *set, code),
+    };
+    let from_action = action(from);
+    let to_action = action(to);
+    if from_action == to_action {
+        return false;
+    }
+    let path = situation.binding_path(to);
+    let (table, _) = path.rsplit_once('.').expect("binding paths end in a code");
+    let table = table.to_string();
+    set_or_remove(model, &table, from, to_action.as_deref());
+    set_or_remove(model, &table, to, from_action.as_deref());
+    true
+}
+
 /// Select the controller hotspot that carries `code`, if the layout has one.
 fn select_code_for(app: &mut StudioApp, code: &str) {
     if let Some(control) = app
@@ -1116,6 +1323,7 @@ impl StudioApp {
     pub(super) fn buttons_page(&mut self, ui: &mut Ui, live: &GamepadLiveView) {
         begin_page_rects(ui.ctx());
         begin_hover_frame(ui.ctx());
+        self.tick_trash_overlay(ui);
         self.buttons.callout_rects.clear();
         self.buttons.callout_clicked = None;
         if !self.buttons.lines_loaded {
@@ -1126,6 +1334,7 @@ impl StudioApp {
             .refresh_changes(self.template, self.model_revision, &self.model);
         self.buttons_toolbar(ui);
         self.buttons_stage(ui, live);
+        self.callout_trash_overlay(ui);
         self.callouts_focus_pass(ui);
         self.buttons_panel(ui);
         if let Some(code) = crate::widgets::take_tag_click(ui.ctx()) {
@@ -1141,11 +1350,7 @@ impl StudioApp {
         let drag_label = if let Some(action) = egui::DragAndDrop::payload::<DragAction>(ui.ctx()) {
             Some(action_label(&action.0))
         } else if let Some(button) = egui::DragAndDrop::payload::<DragButton>(ui.ctx()) {
-            Some(format!(
-                "{} · {}",
-                button_face_label(self.template, &button.0),
-                button_full_name(self.template, &button.0)
-            ))
+            Some(binding_drag_label(self.template, &button.0))
         } else {
             None
         };
@@ -1392,7 +1597,6 @@ impl StudioApp {
             raw: None,
             detail: roles.detail,
             badge: None,
-            changed: false,
             dimmed: roles.dimmed,
             accent: false,
             tooltip: format!("{face}\n{}", roles.tooltip),
@@ -1432,7 +1636,6 @@ impl StudioApp {
                 main: &view.main,
                 detail: &view.detail,
                 badge: view.badge.as_deref(),
-                changed: view.changed,
                 dimmed: view.dimmed,
                 accent: view.accent,
                 modifier,
@@ -1452,7 +1655,17 @@ impl StudioApp {
         self.buttons
             .callout_rects
             .push((code.to_string(), outcome.response.rect));
-        if let Some(action) = outcome.response.dnd_release_payload::<DragAction>() {
+        if let Some(button) = released_payload::<DragButton>(ctx, &outcome.response) {
+            // A button dropped on another callout swaps the two assignments
+            // in the shown situation; both writes share one history step.
+            let situation = self.buttons.situation.clone();
+            if swap_bindings(&mut self.model, &situation, &button.0, code) {
+                select_code_for(self, code);
+                self.buttons.retarget_dock(code, &situation);
+            }
+            return;
+        }
+        if let Some(action) = released_payload::<DragAction>(ctx, &outcome.response) {
             // An action dropped on this callout is assigned to its button.
             let action = action.0.clone();
             let situation = self.buttons.situation.clone();
@@ -1465,6 +1678,12 @@ impl StudioApp {
             select_code_for(self, code);
             let situation = self.buttons.situation.clone();
             self.buttons.retarget_dock(code, &situation);
+            return;
+        }
+        if outcome.response.secondary_clicked() {
+            if !code.is_empty() {
+                self.buttons.open_trash(code, outcome.response.rect);
+            }
             return;
         }
         if outcome.response.clicked() {
@@ -1556,8 +1775,6 @@ impl StudioApp {
             code: view.cells[index].code,
             mark: marks[index],
             action: &view.cells[index].action,
-            tooltip: &view.cells[index].tooltip,
-            changed: view.cells[index].changed,
             dimmed: view.cells[index].dimmed,
             selected: selected == Some(view.cells[index].code),
         });
@@ -1588,11 +1805,18 @@ impl StudioApp {
         self.paint_layer_cross(ui, &outcome.cell_rects, codes, mirrored);
         for (index, rect) in outcome.cell_rects.iter().enumerate() {
             record_callout_rect(ui.ctx(), view.cells[index].code, *rect);
+            record_cell_id(ui.ctx(), view.cells[index].code, outcome.cell_ids[index]);
             self.buttons
                 .callout_rects
                 .push((codes[index].to_string(), *rect));
         }
-        if let Some((index, action)) = outcome.dropped {
+        if let Some((index, button)) = outcome.button_dropped {
+            let situation = self.buttons.situation.clone();
+            if swap_bindings(&mut self.model, &situation, &button, codes[index]) {
+                select_code_for(self, codes[index]);
+                self.buttons.retarget_dock(codes[index], &situation);
+            }
+        } else if let Some((index, action)) = outcome.dropped {
             let situation = self.buttons.situation.clone();
             apply_picker_choice(
                 &mut self.model,
@@ -1602,6 +1826,9 @@ impl StudioApp {
             );
             select_code_for(self, codes[index]);
             self.buttons.retarget_dock(codes[index], &situation);
+        } else if let Some(index) = outcome.secondary_clicked {
+            self.buttons
+                .open_trash(codes[index], outcome.cell_rects[index]);
         } else if let Some(index) = outcome.clicked {
             self.buttons.callout_clicked = Some(codes[index].to_string());
             self.handle_code_click(codes[index]);
@@ -1640,7 +1867,6 @@ impl StudioApp {
                         main: &main,
                         detail: &view.detail,
                         badge: view.badge.as_deref(),
-                        changed: view.changed,
                         dimmed: view.dimmed,
                         accent: view.accent,
                         modifier: None,
@@ -1759,8 +1985,77 @@ impl StudioApp {
         record_dock_scroll(ui.ctx(), scroll.content_size.y, scroll.inner_rect.height());
     }
 
+    /// Close the floating trash button on Esc or on a click outside it. A
+    /// click on the button itself is handled when the overlay is drawn.
+    fn tick_trash_overlay(&mut self, ui: &mut Ui) {
+        if self.buttons.trash_overlay.is_none() {
+            self.buttons.trash_rect = None;
+            return;
+        }
+        let escape = ui
+            .ctx()
+            .input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        if escape {
+            self.buttons.close_trash();
+            return;
+        }
+        let outside = ui.ctx().input(|input| input.pointer.any_click())
+            && ui.ctx().pointer_interact_pos().is_some_and(|pos| {
+                !self
+                    .buttons
+                    .trash_rect
+                    .is_some_and(|rect| rect.contains(pos))
+            });
+        if outside {
+            self.buttons.close_trash();
+        }
+    }
+
+    /// The floating trash button beside a right-clicked callout. It sits on a
+    /// foreground layer and takes no layout space, so no row moves.
+    fn callout_trash_overlay(&mut self, ui: &mut Ui) {
+        let Some((code, stored)) = self.buttons.trash_overlay.clone() else {
+            return;
+        };
+        let anchor = self
+            .buttons
+            .callout_rects
+            .iter()
+            .rev()
+            .find(|(name, _)| name == &code)
+            .map(|(_, rect)| *rect)
+            .unwrap_or(stored);
+        let size = Vec2::splat(22.0);
+        let rect = Rect::from_min_size(
+            Pos2::new(anchor.right() + 4.0, anchor.center().y - size.y * 0.5),
+            size,
+        );
+        self.buttons.trash_rect = Some(rect);
+        let response = egui::Area::new(egui::Id::new("callout-trash-overlay"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(rect.min)
+            .show(ui.ctx(), |ui| {
+                ui.set_min_size(size);
+                let response = ui.add(egui::Button::new("").min_size(size));
+                crate::widgets::icons::paint_trash(
+                    &ui.painter_at(response.rect),
+                    response.rect.shrink(4.0),
+                    TEXT,
+                );
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Remove Binding")
+                });
+                response
+            })
+            .inner;
+        if response.clicked() {
+            let situation = self.buttons.situation.clone();
+            apply_picker_choice(&mut self.model, &situation, &code, PickerChoice::Nothing);
+            self.buttons.close_trash();
+        }
+    }
+
     fn dock_button(&mut self, ui: &mut Ui, code: &str, situation: &Situation) {
-        let face = button_face_label(self.template, code);
         let mut close = false;
         let mut reset = false;
         let selects_sets =
@@ -1768,68 +2063,95 @@ impl StudioApp {
         let current = current_action(&self.model, situation, code);
         let default = default_action_for(&self.model, situation, code);
         let mut choice = None;
-        // One header row: the control, the search box and the three standing
-        // choices on the left, Reset and Close on the right.
-        ui.horizontal(|ui| {
-            let is_face = matches!(code, "BTN_NORTH" | "BTN_EAST" | "BTN_SOUTH" | "BTN_WEST");
-            if is_face {
-                // One painted mark only: the printed face letter would repeat
-                // the mark for Xbox and Switch layouts.
-                let (mark_rect, _) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
-                face_mark(self.template, code).paint(ui.painter(), mark_rect.center(), 13.0, TEXT);
-            } else {
-                ui.label(RichText::new(face).size(12.0).strong());
-            }
-            ui.label(
-                RichText::new(situation.label(self.template, &self.model))
-                    .size(10.0)
-                    .color(TEXT_MUTED),
-            );
-            if !selects_sets {
-                let search = ui.add(
-                    egui::TextEdit::singleline(&mut self.buttons.search)
-                        .hint_text(i18n::label_for_key("ui.buttons.search", "Search Actions"))
-                        .desired_width(180.0),
-                );
-                self.buttons.search_rect = Some(search.rect);
-                self.text_stops
-                    .push((self.content_focus.len(), crate::osk::OskTarget::DockSearch));
-                self.note_content(&search);
-                record_pick_rect(ui.ctx(), "dock:search", search.rect);
-                let nothing = ui.button(removal_label(situation));
-                record_pick_rect(ui.ctx(), "dock:nothing", nothing.rect);
-                self.note_content(&nothing);
-                if nothing.clicked() {
-                    choice = Some(PickerChoice::Nothing);
-                }
-                let default_text = default.as_deref().map_or_else(
-                    || default_removal_label(situation).to_string(),
-                    |action| format!("Default: {}", action_label(action)),
-                );
-                let default_button = ui.button(RichText::new(default_text).size(10.5));
-                record_pick_rect(ui.ctx(), "dock:default", default_button.rect);
-                self.note_content(&default_button);
-                if default_button.clicked() {
-                    choice = Some(PickerChoice::Default);
-                }
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let close_button = ui.small_button("Close");
-                self.note_content(&close_button);
-                record_pick_rect(ui.ctx(), "dock:close", close_button.rect);
-                if close_button.clicked() {
-                    close = true;
-                }
-                if !selects_sets {
-                    let reset_button = ui.small_button(format!("Reset {face} to Defaults"));
-                    self.note_content(&reset_button);
-                    record_pick_rect(ui.ctx(), "dock:reset", reset_button.rect);
-                    if reset_button.clicked() {
-                        reset = true;
-                    }
-                }
-            });
-        });
+        // One header row of fixed slots: title, search, trash, refresh, then
+        // Reset and Close at the right edge. Every slot sits at the same
+        // position for every selected control and every default value, so
+        // changing the selection never shifts the row.
+        let (header, _) = ui.allocate_exact_size(
+            Vec2::new(ui.available_width(), DOCK_HEADER_HEIGHT),
+            Sense::hover(),
+        );
+        let slots = dock_header_slots(header);
+        paint_dock_title(
+            ui,
+            slots.title,
+            self.template,
+            code,
+            &situation.label(self.template, &self.model),
+        );
+        record_pick_rect(ui.ctx(), "dock:title", slots.title);
+        let search = dock_search_field(ui, slots.search, &mut self.buttons.search, !selects_sets);
+        self.buttons.search_rect = Some(search.rect);
+        if !selects_sets {
+            self.text_stops
+                .push((self.content_focus.len(), crate::osk::OskTarget::DockSearch));
+        }
+        self.note_content(&search);
+        record_pick_rect(ui.ctx(), "dock:search", search.rect);
+        let removal = removal_label(situation);
+        let trash = dock_icon_button(
+            ui,
+            slots.trash,
+            "nothing",
+            !selects_sets && current.is_some(),
+            removal,
+            crate::widgets::icons::paint_trash,
+        );
+        record_pick_label(ui.ctx(), "dock:nothing", removal);
+        record_pick_rect(ui.ctx(), "dock:nothing", trash.response.rect);
+        self.note_content(&trash.response);
+        if trash.activated {
+            choice = Some(PickerChoice::Nothing);
+        }
+        let default_text = default.as_deref().map_or_else(
+            || default_removal_label(situation).to_string(),
+            |action| format!("Default: {}", action_label(action)),
+        );
+        let refresh = dock_icon_button(
+            ui,
+            slots.refresh,
+            "default",
+            !selects_sets && current != default,
+            &default_text,
+            crate::widgets::icons::paint_refresh,
+        );
+        let refresh_hover = refresh.response.clone().on_hover_text(&default_text);
+        record_pick_label(ui.ctx(), "dock:default", &default_text);
+        record_pick_rect(ui.ctx(), "dock:default", refresh.response.rect);
+        self.note_content(&refresh_hover);
+        if refresh.activated {
+            choice = Some(PickerChoice::Default);
+        }
+        let close_button = egui::Button::new("Close").min_size(slots.close.size());
+        let close_button = ui
+            .scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(slots.close)
+                    .layout(Layout::centered_and_justified(egui::Direction::TopDown)),
+                |ui| ui.add(close_button),
+            )
+            .inner;
+        self.note_content(&close_button);
+        record_pick_rect(ui.ctx(), "dock:close", close_button.rect);
+        if close_button.clicked() {
+            close = true;
+        }
+        let reset_button = egui::Button::new("Reset to Defaults")
+            .min_size(slots.reset.size())
+            .wrap_mode(egui::TextWrapMode::Truncate);
+        let reset_button = ui
+            .scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(slots.reset)
+                    .layout(Layout::centered_and_justified(egui::Direction::TopDown)),
+                |ui| ui.add_enabled(!selects_sets, reset_button),
+            )
+            .inner;
+        self.note_content(&reset_button);
+        record_pick_rect(ui.ctx(), "dock:reset", reset_button.rect);
+        if reset_button.clicked() {
+            reset = true;
+        }
         ui.add_space(2.0);
         if selects_sets {
             ui.label("Selects modsets; edit its Base tap");
