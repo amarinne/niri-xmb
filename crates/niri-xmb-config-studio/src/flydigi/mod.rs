@@ -7,6 +7,7 @@
 //! Reads happen when the page is first opened and from Refresh / Read slot.
 
 mod curves;
+mod derived;
 mod fields;
 pub(crate) mod labels;
 mod lighting;
@@ -21,7 +22,7 @@ use eframe::egui;
 use niri_xmb::flydigi::cli::{read_led_stable, read_stable, write_led, write_slot};
 use niri_xmb::flydigi::config::{ControllerConfig, PROFILE_SLOTS};
 use niri_xmb::flydigi::led::LedConfigV2;
-use niri_xmb::flydigi::protocol::FlydigiTransport;
+use niri_xmb::flydigi::protocol::{ConfigReader, FlydigiTransport};
 use std::collections::BTreeMap;
 use std::sync::mpsc::{self, Receiver, Sender};
 
@@ -83,23 +84,36 @@ pub(crate) struct SaveReport {
 
 #[derive(Debug)]
 enum Job {
-    Refresh,
-    Load(usize),
-    Save {
+    Refresh(u64),
+    Load {
+        id: u64,
         slot: usize,
-        config: Box<ControllerConfig>,
+    },
+    Save {
+        id: u64,
+        slot: usize,
+        config: Option<Box<ControllerConfig>>,
         led: Option<Box<LedConfigV2>>,
     },
 }
 
 enum Event {
-    Summary(Result<Summary, String>),
-    Loaded {
+    Summary {
+        id: u64,
+        result: Result<Summary, String>,
+    },
+    Profile {
+        id: u64,
         slot: usize,
-        config: Result<Box<ControllerConfig>, String>,
-        led: Result<Box<LedConfigV2>, String>,
+        result: Result<Box<ControllerConfig>, String>,
+    },
+    Lighting {
+        id: u64,
+        slot: usize,
+        result: Result<Box<LedConfigV2>, String>,
     },
     Saved {
+        id: u64,
         slot: usize,
         result: Result<SaveReport, String>,
     },
@@ -152,65 +166,57 @@ impl Notice {
 /// stub that never touches usbfs.
 pub(crate) trait Source: Send + 'static {
     fn summary(&mut self) -> Result<Summary, String>;
-    fn load(
-        &mut self,
-        slot: usize,
-    ) -> (
-        Result<ControllerConfig, String>,
-        Result<LedConfigV2, String>,
-    );
+    fn load_profile(&mut self, slot: usize) -> Result<ControllerConfig, String>;
+    fn load_lighting(&mut self, slot: usize) -> Result<LedConfigV2, String>;
+    fn cancel_load(&mut self) {}
     fn save(
         &mut self,
         slot: usize,
-        config: &ControllerConfig,
+        config: Option<&ControllerConfig>,
         led: Option<&LedConfigV2>,
     ) -> Result<SaveReport, String>;
 }
 
-struct UsbSource;
+#[derive(Default)]
+struct UsbSource {
+    transport: Option<FlydigiTransport>,
+}
 
 impl Source for UsbSource {
     fn summary(&mut self) -> Result<Summary, String> {
         refresh()
     }
 
-    fn load(
-        &mut self,
-        slot: usize,
-    ) -> (
-        Result<ControllerConfig, String>,
-        Result<LedConfigV2, String>,
-    ) {
-        match FlydigiTransport::open() {
-            Ok(mut transport) => {
-                let config = read_stable(&mut transport, slot as u8)
-                    .map_err(|error| format!("{error:#}"))
-                    .and_then(|blob| {
-                        ControllerConfig::parse(&blob).map_err(|error| format!("{error:#}"))
-                    });
-                let led = read_led_stable(&mut transport, slot as u8)
-                    .map_err(|error| format!("{error:#}"))
-                    .and_then(|blob| {
-                        LedConfigV2::parse(&blob).map_err(|error| format!("{error:#}"))
-                    });
-                (config, led)
-            }
-            Err(error) => (
-                Err(format!("{error:#}")),
-                Err("controller unavailable".to_string()),
-            ),
-        }
+    fn load_profile(&mut self, slot: usize) -> Result<ControllerConfig, String> {
+        self.transport = None;
+        let mut transport = FlydigiTransport::open().map_err(|error| format!("{error:#}"))?;
+        let result = read_profile(&mut transport, slot);
+        self.transport = Some(transport);
+        result
+    }
+
+    fn load_lighting(&mut self, slot: usize) -> Result<LedConfigV2, String> {
+        let Some(mut transport) = self.transport.take() else {
+            return Err("Controller unavailable".to_string());
+        };
+        read_lighting(&mut transport, slot)
+    }
+
+    fn cancel_load(&mut self) {
+        self.transport = None;
     }
 
     fn save(
         &mut self,
         slot: usize,
-        config: &ControllerConfig,
+        config: Option<&ControllerConfig>,
         led: Option<&LedConfigV2>,
     ) -> Result<SaveReport, String> {
         let mut transport = FlydigiTransport::open().map_err(|error| format!("{error:#}"))?;
-        write_slot(&mut transport, slot, config, true, Some(config.raw()))
-            .map_err(|error| format!("{error:#}"))?;
+        if let Some(config) = config {
+            write_slot(&mut transport, slot, config, true, Some(config.raw()))
+                .map_err(|error| format!("{error:#}"))?;
+        }
         let mut message = format!("Slot {} saved and verified", slot + 1);
         let mut backup = None;
         if let Some(led) = led {
@@ -223,21 +229,46 @@ impl Source for UsbSource {
     }
 }
 
-fn worker(mut source: Box<dyn Source>, jobs: Receiver<Job>, events: Sender<Event>) {
+fn worker(
+    mut source: Box<dyn Source>,
+    jobs: Receiver<Job>,
+    events: Sender<Event>,
+    latest: std::sync::Arc<std::sync::atomic::AtomicU64>,
+) {
     while let Ok(job) = jobs.recv() {
         let event = match job {
-            Job::Refresh => Event::Summary(source.summary()),
-            Job::Load(slot) => {
-                let (config, led) = source.load(slot);
-                Event::Loaded {
+            Job::Refresh(id) => Event::Summary {
+                id,
+                result: source.summary(),
+            },
+            Job::Load { id, slot } => {
+                if id != latest.load(std::sync::atomic::Ordering::Relaxed) {
+                    continue;
+                }
+                let result = source.load_profile(slot).map(Box::new);
+                let failed = result.is_err();
+                if events.send(Event::Profile { id, slot, result }).is_err() {
+                    break;
+                }
+                if failed || id != latest.load(std::sync::atomic::Ordering::Relaxed) {
+                    source.cancel_load();
+                    continue;
+                }
+                Event::Lighting {
+                    id,
                     slot,
-                    config: config.map(Box::new),
-                    led: led.map(Box::new),
+                    result: source.load_lighting(slot).map(Box::new),
                 }
             }
-            Job::Save { slot, config, led } => Event::Saved {
+            Job::Save {
+                id,
                 slot,
-                result: source.save(slot, &config, led.as_deref()),
+                config,
+                led,
+            } => Event::Saved {
+                id,
+                slot,
+                result: source.save(slot, config.as_deref(), led.as_deref()),
             },
         };
         if events.send(event).is_err() {
@@ -257,6 +288,13 @@ pub(crate) struct Page {
     led: Option<LedConfigV2>,
     baseline_led: Option<LedConfigV2>,
     activity: Option<Activity>,
+    request_id: u64,
+    latest: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    revision: u64,
+    derived: derived::Derived,
+    started: Option<std::time::Instant>,
+    profile_loading: bool,
+    slots: [Option<Snapshot>; PROFILE_SLOTS],
     notice: Option<Notice>,
     requested_initial: bool,
     pending_write: Option<usize>,
@@ -295,6 +333,7 @@ impl Page {
     pub(crate) fn restore(&mut self, snapshot: Snapshot) {
         self.config = snapshot.config;
         self.led = snapshot.led;
+        self.invalidate();
     }
 
     #[cfg(test)]
@@ -314,15 +353,17 @@ impl Default for Page {
 
 impl Page {
     pub(crate) fn new() -> Self {
-        Self::with_source(UsbSource)
+        Self::with_source(UsbSource::default())
     }
 
     fn with_source(source: impl Source) -> Self {
         let (jobs, job_rx) = mpsc::channel::<Job>();
         let (event_tx, events) = mpsc::channel::<Event>();
+        let latest = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let worker_latest = std::sync::Arc::clone(&latest);
         std::thread::Builder::new()
             .name("flydigi-config".to_string())
-            .spawn(move || worker(Box::new(source), job_rx, event_tx))
+            .spawn(move || worker(Box::new(source), job_rx, event_tx, worker_latest))
             .ok();
         Self {
             jobs,
@@ -335,6 +376,13 @@ impl Page {
             led: None,
             baseline_led: None,
             activity: None,
+            request_id: 0,
+            latest,
+            revision: 0,
+            derived: derived::Derived::default(),
+            started: None,
+            profile_loading: false,
+            slots: std::array::from_fn(|_| None),
             notice: None,
             requested_initial: false,
             pending_write: None,
@@ -351,6 +399,7 @@ impl Page {
     pub(crate) fn show(&mut self, ui: &mut egui::Ui, hot_save: bool) {
         self.content_stops.clear();
         self.poll();
+        self.update_derived();
         if let Some(collapse) = &self.collapse {
             collapse.apply(ui.ctx());
         }
@@ -364,11 +413,16 @@ impl Page {
         self.write_bar(ui);
         self.notice(ui);
         if self.config.is_some() {
-            if matches!(self.activity, Some(Activity::Write(_))) {
+            if self.profile_loading || matches!(self.activity, Some(Activity::Write(_))) {
                 ui.add_enabled_ui(false, |ui| self.editor(ui));
             } else {
                 self.editor(ui);
             }
+        }
+        if fields::take_edits(ui.ctx()) {
+            self.invalidate();
+            self.update_derived();
+            ui.ctx().request_repaint();
         }
         if self.busy() {
             ui.ctx()
@@ -449,6 +503,10 @@ impl Page {
         if self.busy() {
             return;
         }
+        if slot != self.selected || !self.dirty() {
+            self.pending_write = None;
+            return;
+        }
         let Some(config) = &self.config else {
             self.pending_write = None;
             return;
@@ -457,13 +515,18 @@ impl Page {
             self.notice = Some(Notice::error(error));
             return;
         }
+        let config = (self.config != self.baseline_config).then(|| Box::new(config.clone()));
+        let led = (self.led != self.baseline_led)
+            .then(|| self.led.clone().map(Box::new))
+            .flatten();
         self.pending_write = None;
-        self.activity = Some(Activity::Write(slot));
+        self.begin(Activity::Write(slot));
         self.notice = None;
         let job = Job::Save {
+            id: self.request_id,
             slot,
-            config: Box::new(config.clone()),
-            led: self.led.clone().map(Box::new),
+            config,
+            led,
         };
         if self.jobs.send(job).is_err() {
             self.activity = None;
@@ -475,9 +538,9 @@ impl Page {
         if self.busy() {
             return;
         }
-        self.activity = Some(Activity::Refresh);
+        self.begin(Activity::Refresh);
         self.notice = None;
-        if self.jobs.send(Job::Refresh).is_err() {
+        if self.jobs.send(Job::Refresh(self.request_id)).is_err() {
             self.activity = None;
             self.notice = Some(Notice::error("Controller worker stopped"));
         }
@@ -487,8 +550,18 @@ impl Page {
         self.read_slot(self.selected);
     }
 
+    fn begin(&mut self, activity: Activity) {
+        self.request_id += 1;
+        self.latest
+            .store(self.request_id, std::sync::atomic::Ordering::Relaxed);
+        self.activity = Some(activity);
+        self.started = Some(std::time::Instant::now());
+    }
+
     pub(super) fn read_slot(&mut self, slot: usize) {
-        if self.busy() {
+        if slot >= PROFILE_SLOTS
+            || matches!(self.activity, Some(Activity::Write(_) | Activity::Refresh))
+        {
             return;
         }
         if self.dirty() && slot != self.selected {
@@ -498,84 +571,198 @@ impl Page {
             )));
             return;
         }
-        self.activity = Some(Activity::Read(slot));
+        self.pending_write = None;
+        if slot != self.selected {
+            self.selected = slot;
+            let snapshot = self.slots[slot].clone().unwrap_or(Snapshot {
+                config: None,
+                led: None,
+            });
+            self.restore(snapshot);
+            self.baseline_config = self.config.clone();
+            self.baseline_led = self.led.clone();
+            if self.config.is_some() {
+                // Switching to a clean cached slot needs no device round trip.
+                self.request_id += 1;
+                self.latest
+                    .store(self.request_id, std::sync::atomic::Ordering::Relaxed);
+                self.activity = None;
+                self.profile_loading = false;
+                self.started = None;
+                self.notice = None;
+                return;
+            }
+        }
+        self.slots[slot] = None;
+        self.begin(Activity::Read(slot));
+        self.profile_loading = true;
         self.notice = None;
-        if self.jobs.send(Job::Load(slot)).is_err() {
-            self.activity = None;
-            self.notice = Some(Notice::error("Controller worker stopped"));
+        if self
+            .jobs
+            .send(Job::Load {
+                id: self.request_id,
+                slot,
+            })
+            .is_err()
+        {
+            self.fail_worker("Controller worker stopped");
         }
     }
 
+    fn fail_worker(&mut self, error: &str) {
+        self.activity = None;
+        self.started = None;
+        self.profile_loading = false;
+        self.pending_write = None;
+        self.request_id += 1;
+        self.latest
+            .store(self.request_id, std::sync::atomic::Ordering::Relaxed);
+        self.notice = Some(Notice::error(error));
+    }
+
     fn poll(&mut self) {
-        while let Ok(event) = self.events.try_recv() {
+        loop {
+            let event = match self.events.try_recv() {
+                Ok(event) => event,
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    if self.busy() {
+                        self.fail_worker("Controller worker stopped");
+                    }
+                    break;
+                }
+            };
             match event {
-                Event::Summary(Ok(summary)) => {
-                    self.summary = Some(summary);
-                    self.summary_error = None;
-                    if self.activity == Some(Activity::Refresh) {
-                        self.activity = None;
-                        self.notice = None;
-                        if self.config.is_none() {
-                            self.read_selected();
-                        }
+                Event::Summary { id, result } => {
+                    if id != self.request_id || self.activity != Some(Activity::Refresh) {
+                        continue;
                     }
-                }
-                Event::Summary(Err(error)) => {
-                    self.summary = None;
-                    self.summary_error = Some(error.clone());
-                    // The status card already shows this error and the retry
-                    // button, so a second notice banner would only repeat it.
-                    self.notice = None;
-                    if self.activity == Some(Activity::Refresh) {
-                        self.activity = None;
-                    }
-                }
-                Event::Loaded { slot, config, led } => {
-                    if self.activity == Some(Activity::Read(slot)) {
-                        self.activity = None;
-                    }
-                    self.selected = slot;
-                    self.pinned_keys.clear();
-                    let mut errors = Vec::new();
-                    match config {
-                        Ok(config) => {
-                            self.baseline_config = Some(*config.clone());
-                            self.config = Some(*config);
+                    self.activity = None;
+                    self.started = None;
+                    match result {
+                        Ok(mut summary) => {
+                            // Keep names already learned from profile reads.
+                            if let Some(previous) = &self.summary {
+                                summary.slots.clone_from(&previous.slots);
+                            }
+                            let active = usize::from(summary.active).min(PROFILE_SLOTS - 1);
+                            self.slots.fill(None);
+                            self.summary = Some(summary);
+                            self.summary_error = None;
+                            self.notice = None;
+                            if self.config.is_none() {
+                                self.read_slot(active);
+                            }
                         }
                         Err(error) => {
-                            self.config = None;
-                            self.baseline_config = None;
-                            errors.push(format!("profile: {error}"));
+                            self.summary = None;
+                            self.summary_error = Some(error);
+                            self.notice = None;
                         }
                     }
-                    match led {
+                }
+                Event::Profile { id, slot, result } => {
+                    if id != self.request_id
+                        || self.activity != Some(Activity::Read(slot))
+                        || slot != self.selected
+                    {
+                        continue;
+                    }
+                    self.invalidate();
+                    self.profile_loading = false;
+                    self.pinned_keys.clear();
+                    match result {
+                        Ok(config) => {
+                            if let Some(summary) = self
+                                .summary
+                                .as_mut()
+                                .and_then(|summary| summary.slots.get_mut(slot))
+                            {
+                                summary.name.clone_from(&config.name);
+                                summary.version =
+                                    format!("{}.{}", config.version[1], config.version[0]);
+                            }
+                            self.baseline_config = Some(*config.clone());
+                            self.config = Some(*config);
+                            // Lighting from an earlier read must not be saved with this profile.
+                            self.led = None;
+                            self.baseline_led = None;
+                        }
+                        Err(error) => {
+                            self.notice = Some(Notice::error(format!("profile: {error}")))
+                        }
+                    }
+                }
+                Event::Lighting { id, slot, result } => {
+                    if id != self.request_id
+                        || self.activity != Some(Activity::Read(slot))
+                        || slot != self.selected
+                    {
+                        continue;
+                    }
+                    self.invalidate();
+                    self.activity = None;
+                    self.started = None;
+                    self.profile_loading = false;
+                    match result {
                         Ok(led) => {
                             self.baseline_led = Some(*led.clone());
                             self.led = Some(*led);
+                            self.slots[slot] = Some(Snapshot {
+                                config: self.baseline_config.clone(),
+                                led: self.baseline_led.clone(),
+                            });
                         }
                         Err(error) => {
-                            self.led = None;
-                            self.baseline_led = None;
-                            errors.push(format!("lighting: {error}"));
+                            let message = match self.notice.take() {
+                                Some(notice) => format!("{}; lighting: {error}", notice.text),
+                                None => format!("lighting: {error}"),
+                            };
+                            self.notice = Some(Notice::error(message));
                         }
                     }
-                    self.pending_write = None;
-                    if errors.is_empty() {
-                        self.notice = Some(Notice::ok(format!("Slot {} read", slot + 1)));
-                    } else {
-                        self.notice = Some(Notice::error(errors.join("; ")));
-                    }
                 }
-                Event::Saved { slot, result } => {
-                    if self.activity == Some(Activity::Write(slot)) {
-                        self.activity = None;
+                Event::Saved { id, slot, result } => {
+                    if id != self.request_id
+                        || self.activity != Some(Activity::Write(slot))
+                        || slot != self.selected
+                    {
+                        continue;
                     }
+                    self.invalidate();
+                    self.activity = None;
+                    self.started = None;
                     match result {
                         Ok(report) => {
+                            // Future backups and rollback must start from the
+                            // just-verified bytes, not the first read's raw blob.
+                            if let Some(config) = &self.config
+                                && let Ok(bytes) = config.to_bytes()
+                                && let Ok(config) = ControllerConfig::parse(&bytes)
+                            {
+                                self.config = Some(config);
+                            }
+                            if let Some(led) = &self.led
+                                && let Ok(bytes) = led.to_bytes()
+                                && let Ok(led) = LedConfigV2::parse(&bytes)
+                            {
+                                self.led = Some(led);
+                            }
                             self.baseline_config = self.config.clone();
                             self.baseline_led = self.led.clone();
+                            if let Some(config) = &self.config
+                                && let Some(summary) = self
+                                    .summary
+                                    .as_mut()
+                                    .and_then(|summary| summary.slots.get_mut(slot))
+                            {
+                                summary.name.clone_from(&config.name);
+                            }
                             if report.backup.is_some() {
                                 self.last_backup = report.backup;
+                            }
+                            if self.config.is_some() && self.led.is_some() {
+                                self.slots[slot] = Some(self.snapshot());
                             }
                             self.notice = Some(Notice::ok(report.message));
                         }
@@ -584,29 +771,47 @@ impl Page {
                 }
             }
         }
+        // A lost/blocked read cannot leave the page spinning forever. Late
+        // events carry the old request id and cannot replace newer edits.
+        if !matches!(self.activity, Some(Activity::Write(_)))
+            && self
+                .started
+                .is_some_and(|start| start.elapsed() >= std::time::Duration::from_secs(20))
+        {
+            self.fail_worker("Controller read timed out; retry the read");
+        }
     }
 }
 
 fn refresh() -> Result<Summary, String> {
     let mut transport = FlydigiTransport::open().map_err(|error| format!("{error:#}"))?;
+    read_summary(&mut transport)
+}
+
+fn read_profile(
+    transport: &mut impl ConfigReader,
+    slot: usize,
+) -> Result<ControllerConfig, String> {
+    read_stable(transport, slot as u8)
+        .and_then(|blob| ControllerConfig::parse(&blob))
+        .map_err(|error| format!("{error:#}"))
+}
+
+fn read_lighting(transport: &mut impl ConfigReader, slot: usize) -> Result<LedConfigV2, String> {
+    read_led_stable(transport, slot as u8)
+        .and_then(|blob| LedConfigV2::parse(&blob))
+        .map_err(|error| format!("{error:#}"))
+}
+
+fn read_summary(transport: &mut impl ConfigReader) -> Result<Summary, String> {
     let info = transport.identify().map_err(|error| format!("{error:#}"))?;
-    let mut slots = Vec::with_capacity(PROFILE_SLOTS);
-    for slot in 0..PROFILE_SLOTS {
-        let summary = match transport
-            .read_config(slot as u8)
-            .and_then(|blob| ControllerConfig::parse(&blob))
-        {
-            Ok(config) => SlotSummary {
-                name: config.name.clone(),
-                version: format!("{}.{}", config.version[1], config.version[0]),
-            },
-            Err(error) => SlotSummary {
-                name: format!("unreadable: {error:#}"),
-                version: String::new(),
-            },
-        };
-        slots.push(summary);
+    if usize::from(info.selected_profile) >= PROFILE_SLOTS {
+        return Err(format!(
+            "Controller reported invalid active slot {}",
+            info.selected_profile
+        ));
     }
+    let slots = vec![SlotSummary::default(); PROFILE_SLOTS];
     Ok(Summary {
         firmware: info.firmware(),
         mac: info.mac_string(),
@@ -649,13 +854,13 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// Source stub: returns the captured slot 0 data and counts save jobs.
-    struct TestSource {
+    pub(super) struct TestSource {
         saves: Arc<AtomicUsize>,
         loads: Arc<AtomicUsize>,
     }
 
     impl TestSource {
-        fn new() -> (Self, Arc<AtomicUsize>, Arc<AtomicUsize>) {
+        pub(super) fn new() -> (Self, Arc<AtomicUsize>, Arc<AtomicUsize>) {
             let saves = Arc::new(AtomicUsize::new(0));
             let loads = Arc::new(AtomicUsize::new(0));
             (
@@ -674,21 +879,19 @@ mod tests {
             fixture::summary()
         }
 
-        fn load(
-            &mut self,
-            _slot: usize,
-        ) -> (
-            Result<ControllerConfig, String>,
-            Result<LedConfigV2, String>,
-        ) {
+        fn load_profile(&mut self, slot: usize) -> Result<ControllerConfig, String> {
             self.loads.fetch_add(1, Ordering::SeqCst);
-            (fixture::config(0), fixture::led())
+            fixture::config(slot)
+        }
+
+        fn load_lighting(&mut self, _slot: usize) -> Result<LedConfigV2, String> {
+            fixture::led()
         }
 
         fn save(
             &mut self,
             slot: usize,
-            _config: &ControllerConfig,
+            _config: Option<&ControllerConfig>,
             _led: Option<&LedConfigV2>,
         ) -> Result<SaveReport, String> {
             self.saves.fetch_add(1, Ordering::SeqCst);
@@ -818,7 +1021,7 @@ mod tests {
     }
 
     #[test]
-    fn opening_the_page_loads_the_first_slot_after_identity_refresh() {
+    fn opening_the_page_loads_the_active_slot_after_identity_refresh() {
         let (mut page, saves, loads) = test_page();
         render(&mut page, false);
         for _ in 0..200 {
@@ -971,3 +1174,6 @@ mod tests {
 
 #[cfg(test)]
 mod perf;
+
+#[cfg(test)]
+mod state_tests;

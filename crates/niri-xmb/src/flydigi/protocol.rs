@@ -66,6 +66,30 @@ impl DeviceInfo {
     }
 }
 
+/// Read-only boundary shared by device reads and fixture-backed checks.
+pub trait ConfigReader {
+    /// Bound the whole stable-read operation, including packet retries.
+    fn set_read_deadline(&mut self, _deadline: Option<Instant>) {}
+    fn identify(&mut self) -> Result<DeviceInfo>;
+    fn read_config(&mut self, slot: u8) -> Result<Vec<u8>>;
+    fn read_led_config(&mut self, slot: u8) -> Result<Vec<u8>>;
+}
+
+impl ConfigReader for FlydigiTransport {
+    fn set_read_deadline(&mut self, deadline: Option<Instant>) {
+        self.read_deadline = deadline;
+    }
+    fn identify(&mut self) -> Result<DeviceInfo> {
+        FlydigiTransport::identify(self)
+    }
+    fn read_config(&mut self, slot: u8) -> Result<Vec<u8>> {
+        FlydigiTransport::read_config(self, slot)
+    }
+    fn read_led_config(&mut self, slot: u8) -> Result<Vec<u8>> {
+        FlydigiTransport::read_led_config(self, slot)
+    }
+}
+
 /// An open controller connection.
 ///
 /// Dropping this value releases the vendor interface. `nusb` reattaches the
@@ -76,6 +100,7 @@ pub struct FlydigiTransport {
     _interface: Interface,
     ep_out: Endpoint<Interrupt, Out>,
     ep_in: Endpoint<Interrupt, In>,
+    read_deadline: Option<Instant>,
 }
 
 impl FlydigiTransport {
@@ -131,18 +156,21 @@ impl FlydigiTransport {
             _interface: interface,
             ep_out,
             ep_in,
+            read_deadline: None,
         })
     }
 
     fn write_packet(&mut self, packet: &[u8; PACKET_BYTES]) -> Result<()> {
+        let timeout = remaining_timeout(self.read_deadline, REPLY_TIMEOUT)?;
         self.ep_out
-            .transfer_blocking(packet.to_vec().into(), REPLY_TIMEOUT)
+            .transfer_blocking(packet.to_vec().into(), timeout)
             .into_result()
             .map(|_| ())
             .map_err(|error| anyhow::anyhow!("USB write failed: {error}"))
     }
 
     fn read_reply(&mut self, timeout: Duration) -> Result<Option<Vec<u8>>> {
+        let timeout = remaining_timeout(self.read_deadline, timeout)?;
         let completion = self.ep_in.transfer_blocking(Buffer::new(64), timeout);
         match completion.status {
             Ok(()) => {
@@ -393,6 +421,19 @@ impl FlydigiTransport {
     }
 }
 
+fn remaining_timeout(deadline: Option<Instant>, requested: Duration) -> Result<Duration> {
+    match deadline {
+        Some(deadline) => {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                bail!("controller read timed out; nothing was written");
+            }
+            Ok(requested.min(remaining))
+        }
+        None => Ok(requested),
+    }
+}
+
 /// Receive a complete blob from the interrupt packet stream.
 fn collect_packets(
     command: u8,
@@ -418,7 +459,13 @@ fn collect_packets(
             continue;
         }
         let index = reply[2];
+        if usize::from(index) >= packet_count {
+            bail!("{description} returned invalid packet index {index}");
+        }
         packets.insert(index, reply[3..13].to_vec());
+        if packets.len() == packet_count {
+            break;
+        }
         last_packet = Instant::now();
     }
     if packets.is_empty() {
@@ -512,7 +559,9 @@ mod perf {
             let mut samples = Vec::new();
             for _ in 0..5 {
                 let mut replies =
-                    blob.chunks_exact(PACKET_DATA)
+                    blob.as_chunks::<PACKET_DATA>()
+                        .0
+                        .iter()
                         .enumerate()
                         .map(|(index, bytes)| {
                             let mut args = vec![index as u8];
@@ -549,5 +598,123 @@ mod perf {
                 samples[2], samples[0], samples[4]
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod packet_tests {
+    use super::*;
+
+    fn packets(command: u8, blob: &[u8]) -> Vec<Vec<u8>> {
+        blob.as_chunks::<PACKET_DATA>()
+            .0
+            .iter()
+            .enumerate()
+            .map(|(index, bytes)| {
+                let mut args = vec![index as u8];
+                args.extend_from_slice(bytes);
+                frame(command, &args).to_vec()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn complete_profile_and_led_return_without_a_terminal_timeout() {
+        for (command, blob) in [
+            (
+                CMD_READ_CONFIG_ACK,
+                include_bytes!("../../tests/fixtures/flydigi/slot0.bin").as_slice(),
+            ),
+            (
+                CMD_READ_LED_ACK,
+                include_bytes!("../../tests/fixtures/flydigi/led0.bin").as_slice(),
+            ),
+        ] {
+            let mut replies = packets(command, blob);
+            replies.reverse(); // Arrival order does not affect assembly.
+            replies.insert(1, replies[0].clone()); // Duplicates do not complete a blob early.
+            let mut replies = replies.into_iter();
+            let result = collect_packets(
+                command,
+                blob.len() / PACKET_DATA,
+                blob.len(),
+                "fixture",
+                |_| {
+                    Ok(Some(replies.next().expect(
+                        "must finish when every unique packet has arrived",
+                    )))
+                },
+            )
+            .unwrap();
+            assert_eq!(result, blob);
+        }
+    }
+
+    #[test]
+    fn missing_malformed_and_wrong_command_packets_never_form_a_profile() {
+        let blob = include_bytes!("../../tests/fixtures/flydigi/slot0.bin");
+        let mut replies = packets(CMD_READ_CONFIG_ACK, blob);
+        replies.remove(30);
+        replies.insert(0, vec![0xA5, CMD_READ_CONFIG_ACK, 30]);
+        replies.insert(0, frame(CMD_READ_LED_ACK, &[30; 11]).to_vec());
+        let mut replies = replies.into_iter();
+        let result = collect_packets(
+            CMD_READ_CONFIG_ACK,
+            PROFILE_PACKETS,
+            PROFILE_BYTES,
+            "fixture",
+            |timeout| {
+                if let Some(reply) = replies.next() {
+                    return Ok(Some(reply));
+                }
+                std::thread::sleep(timeout);
+                Ok(None)
+            },
+        );
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("missing config packets [30]")
+        );
+    }
+
+    #[test]
+    fn out_of_range_packet_and_disconnect_fail_without_panicking() {
+        let error = collect_packets(
+            CMD_READ_CONFIG_ACK,
+            PROFILE_PACKETS,
+            PROFILE_BYTES,
+            "fixture",
+            |_| Ok(Some(frame(CMD_READ_CONFIG_ACK, &[255; 11]).to_vec())),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("invalid packet index 255"));
+        let error = collect_packets(CMD_READ_LED_ACK, LED_PACKETS, LED_BYTES, "fixture", |_| {
+            bail!("disconnected")
+        })
+        .unwrap_err();
+        assert_eq!(error.to_string(), "disconnected");
+    }
+}
+
+#[cfg(test)]
+mod deadline_tests {
+    use super::*;
+    #[test]
+    fn read_deadline_caps_transfers_and_does_not_change_unbounded_writes() {
+        assert_eq!(
+            remaining_timeout(None, WRITE_ACK_TIMEOUT).unwrap(),
+            WRITE_ACK_TIMEOUT
+        );
+        let timeout = remaining_timeout(
+            Some(Instant::now() + Duration::from_millis(50)),
+            READ_TIMEOUT,
+        )
+        .unwrap();
+        assert!(timeout <= Duration::from_millis(50));
+        assert!(
+            remaining_timeout(Some(Instant::now() - Duration::from_secs(1)), READ_TIMEOUT).is_err()
+        );
     }
 }

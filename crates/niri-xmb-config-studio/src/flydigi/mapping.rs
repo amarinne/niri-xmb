@@ -25,6 +25,10 @@ impl Page {
     /// Number of physical keys whose target or turbo differs from the loaded
     /// slot. Used by the mapping chip and the write confirmation.
     pub(super) fn key_changes(&self) -> usize {
+        self.derived.key_changes
+    }
+
+    pub(super) fn count_key_changes(&self) -> usize {
         match (&self.config, &self.baseline_config) {
             (Some(config), Some(baseline)) => config
                 .keys
@@ -37,6 +41,7 @@ impl Page {
     }
 
     pub(super) fn mapping_card(&mut self, ui: &mut Ui) {
+        let changes = self.derived.key_changes;
         let Some(config) = self.config.as_mut() else {
             return;
         };
@@ -49,14 +54,6 @@ impl Page {
             SECTION_MAPPING,
             t("ui.flydigi.section.mapping", "Key Mapping"),
             |ui| {
-                let changes = baseline.map_or(0, |baseline| {
-                    config
-                        .keys
-                        .iter()
-                        .zip(&baseline.keys)
-                        .filter(|(current, stored)| key_changed(current, stored))
-                        .count()
-                });
                 let mut revert_all = false;
                 ui.horizontal_wrapped(|ui| {
                     if changes > 0 {
@@ -123,6 +120,7 @@ impl Page {
                             key.target = KeyTarget::Identity;
                             key.turbo = 0;
                             pinned.remove(&index);
+                            super::fields::mark_edit(ui.ctx());
                         }
                         let identity = group
                             .keys
@@ -274,6 +272,7 @@ fn key_row_fields(
                 crate::widgets::numeric_slider_tracked(ui, &mut rate, RATE_SPEC);
             note_stop(stops, &rate_slider);
             if rate_changed {
+                super::fields::mark_edit(ui.ctx());
                 key.turbo = rate.min(u64::from(u8::MAX)) as u8;
             }
         });

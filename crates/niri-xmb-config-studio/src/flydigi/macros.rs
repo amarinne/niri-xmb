@@ -14,6 +14,7 @@ use niri_xmb::flydigi::config::{MACRO_LIMIT, Macro, MacroStep};
 
 impl Page {
     pub(super) fn macros_card(&mut self, ui: &mut egui::Ui) {
+        let validation = self.derived.validation.clone();
         let Some(config) = self.config.as_mut() else {
             return;
         };
@@ -23,11 +24,7 @@ impl Page {
             SECTION_MACROS,
             t("ui.flydigi.section.macros", "Macros"),
             |ui| {
-                let mut error: Option<String> = config
-                    .to_bytes()
-                    .err()
-                    .map(|error| format!("{error:#}"))
-                    .filter(|error| error.contains("macro"));
+                let mut error = validation.filter(|error| error.contains("macro"));
                 let mut remove_macro = None;
                 let mut remove_step = None;
                 let mut add_step = None;
@@ -144,12 +141,14 @@ impl Page {
                 }
                 if let Some(index) = remove_macro {
                     config.macros.remove(index);
+                    super::fields::mark_edit(ui.ctx());
                 }
                 if let Some((macro_index, step_index)) = remove_step
                     && let Some(macro_) = config.macros.get_mut(macro_index)
                     && step_index < macro_.steps.len()
                 {
                     macro_.steps.remove(step_index);
+                    super::fields::mark_edit(ui.ctx());
                 }
                 if let Some((index, step)) = add_step {
                     let mut trial = config.clone();
@@ -211,6 +210,7 @@ impl Page {
 }
 
 fn macro_trigger_picker(stops: &mut ContentStops, ui: &mut egui::Ui, index: usize, value: &mut u8) {
+    let before = *value;
     let current = *value;
     // Arrow cycle over the popup order before the menu renders.
     let step = combo_arrow_step(ui, ("macro-trigger", index));
@@ -244,6 +244,9 @@ fn macro_trigger_picker(stops: &mut ContentStops, ui: &mut egui::Ui, index: usiz
             }
         });
     note_stop(stops, &menu.response);
+    if *value != before {
+        super::fields::mark_edit(ui.ctx());
+    }
     ui.label(
         RichText::new(t("ui.flydigi.macro_trigger", "Trigger Mode"))
             .size(9.5)
