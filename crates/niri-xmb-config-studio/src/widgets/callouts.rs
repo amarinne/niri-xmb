@@ -24,8 +24,9 @@ pub(crate) struct Callout<'a> {
     pub changed: bool,
     pub dimmed: bool,
     pub accent: bool,
-    /// The button is a modifier: pressing it opens extra pages. Its face chip
-    /// takes this colour and a pages glyph, and a click opens its first page.
+    /// The button is a modifier: pressing it opens extra pages. A pages glyph
+    /// in this colour stands where an empty action shows its dash (or leads an
+    /// assigned action); a click on it opens the first page.
     pub modifier: Option<Color32>,
     pub selected: bool,
     /// Right column rows mirror the left: face on the left (nearest the
@@ -148,12 +149,7 @@ pub(crate) fn callout_row(ui: &mut Ui, callout: &Callout<'_>) -> CalloutOutcome 
         FontId::proportional(10.5),
         face_color,
     );
-    let glyph_room = if callout.modifier.is_some() {
-        MOD_GLYPH + 4.0
-    } else {
-        0.0
-    };
-    let face_width = face_galley.size().x + 12.0 + glyph_room;
+    let face_width = face_galley.size().x + 12.0;
     let chip_height = HEIGHT - 4.0;
     let chip_y = rect.top() + 2.0;
     let face_rect = if callout.mirrored {
@@ -167,8 +163,21 @@ pub(crate) fn callout_row(ui: &mut Ui, callout: &Callout<'_>) -> CalloutOutcome 
             Vec2::new(face_width, chip_height),
         )
     };
+    // A modifier's pages glyph stands where the em dash would be, and leads
+    // an assigned action: it marks that a modset is bound to this button.
+    let empty_main = callout.main == "—";
+    let lead = match callout.modifier {
+        Some(_) if empty_main => MOD_GLYPH,
+        Some(_) => MOD_GLYPH + 4.0,
+        None => 0.0,
+    };
+    let main_text = if callout.modifier.is_some() && empty_main {
+        ""
+    } else {
+        callout.main
+    };
     let main_galley = painter.layout_no_wrap(
-        callout.main.to_string(),
+        main_text.to_string(),
         FontId::proportional(11.5),
         text_color,
     );
@@ -199,11 +208,12 @@ pub(crate) fn callout_row(ui: &mut Ui, callout: &Callout<'_>) -> CalloutOutcome 
     if show_reset {
         action_cap = (action_cap - RESET_W - 4.0).max(18.0);
     }
-    let badge_extra = if callout.badge.is_some() {
-        badge_width + 6.0
-    } else {
-        0.0
-    };
+    let badge_extra = lead
+        + if callout.badge.is_some() {
+            badge_width + 6.0
+        } else {
+            0.0
+        };
     let content_width = |main_width: f32, with_detail: bool| {
         let mut width = main_width + CHIP_PAD * 2.0 + badge_extra;
         if with_detail {
@@ -221,7 +231,7 @@ pub(crate) fn callout_row(ui: &mut Ui, callout: &Callout<'_>) -> CalloutOutcome 
     }
     if action_width > action_cap {
         let max_main = (action_cap - CHIP_PAD * 2.0 - badge_extra).max(12.0);
-        main_galley = elided_galley(&painter, callout.main, main_font, text_color, max_main);
+        main_galley = elided_galley(&painter, main_text, main_font, text_color, max_main);
         action_width = content_width(main_galley.size().x, false);
     }
     let min_action_width = 30.0_f32.min(action_cap);
@@ -239,49 +249,10 @@ pub(crate) fn callout_row(ui: &mut Ui, callout: &Callout<'_>) -> CalloutOutcome 
             Vec2::new(action_width, chip_height),
         )
     };
-    // A modifier's face chip carries its page colour and glyph and is a
-    // button of its own: a click shows the first page the button opens.
-    let tag_key = if callout.code.is_empty() {
-        callout.face
-    } else {
-        callout.code
-    };
-    let (face_fill, face_stroke) = match callout.modifier {
-        Some(color) => {
-            let tag_response = ui.interact(
-                face_rect,
-                ui.id().with(("mod-tag", tag_key)),
-                Sense::click(),
-            );
-            if tag_response.clicked() {
-                ui.ctx()
-                    .data_mut(|data| data.insert_temp(tag_click_id(), tag_key.to_string()));
-            }
-            let alpha = if tag_response.hovered() { 60 } else { 26 };
-            (
-                Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha),
-                Stroke::new(1.0_f32, color),
-            )
-        }
-        None => (face_fill, stroke),
-    };
-    painter.rect(face_rect, 4.0, face_fill, face_stroke, StrokeKind::Inside);
-    if let Some(color) = callout.modifier {
-        super::icons::paint_pages(
-            &painter,
-            Rect::from_center_size(
-                Pos2::new(
-                    face_rect.left() + 6.0 + MOD_GLYPH * 0.5,
-                    face_rect.center().y,
-                ),
-                Vec2::splat(MOD_GLYPH),
-            ),
-            color,
-        );
-    }
+    painter.rect(face_rect, 4.0, face_fill, stroke, StrokeKind::Inside);
     painter.galley(
         Pos2::new(
-            face_rect.right() - 6.0 - face_galley.size().x,
+            face_rect.center().x - face_galley.size().x * 0.5,
             face_rect.center().y - face_galley.size().y * 0.5,
         ),
         face_galley,
@@ -290,7 +261,7 @@ pub(crate) fn callout_row(ui: &mut Ui, callout: &Callout<'_>) -> CalloutOutcome 
     painter.rect(action_rect, 4.0, fill, stroke, StrokeKind::Inside);
     let action_painter = painter.with_clip_rect(action_rect.intersect(painter.clip_rect()));
     let baseline_y = |galley: &egui::Galley| action_rect.center().y - galley.size().y * 0.5;
-    if callout.mirrored {
+    let glyph_right = if callout.mirrored {
         // Nearest the face: badge, then detail, then the function text at
         // the far end.
         let mut cursor = action_rect.left() + CHIP_PAD;
@@ -332,11 +303,15 @@ pub(crate) fn callout_row(ui: &mut Ui, callout: &Callout<'_>) -> CalloutOutcome 
             main_galley.clone(),
             text_color,
         );
+        Some(action_rect.right() - CHIP_PAD - main_galley.size().x - lead + MOD_GLYPH)
     } else {
         // Function text at the far end, then detail, then the badge nearest
         // the face.
         action_painter.galley(
-            Pos2::new(action_rect.left() + CHIP_PAD, baseline_y(&main_galley)),
+            Pos2::new(
+                action_rect.left() + CHIP_PAD + lead,
+                baseline_y(&main_galley),
+            ),
             main_galley.clone(),
             text_color,
         );
@@ -372,8 +347,30 @@ pub(crate) fn callout_row(ui: &mut Ui, callout: &Callout<'_>) -> CalloutOutcome 
                 WARN,
             );
         }
-    }
-    let tag_rect = callout.modifier.map(|_| face_rect);
+        Some(action_rect.left() + CHIP_PAD + MOD_GLYPH)
+    };
+    let tag_key = if callout.code.is_empty() {
+        callout.face
+    } else {
+        callout.code
+    };
+    // The glyph is a button of its own: a click shows the first page the
+    // button opens.
+    let tag_rect = callout.modifier.zip(glyph_right).map(|(color, right)| {
+        let glyph = Rect::from_center_size(
+            Pos2::new(right - MOD_GLYPH * 0.5, action_rect.center().y),
+            Vec2::splat(MOD_GLYPH),
+        );
+        let hit = glyph.expand(3.0).intersect(action_rect);
+        let response = ui.interact(hit, ui.id().with(("mod-tag", tag_key)), Sense::click());
+        if response.clicked() {
+            ui.ctx()
+                .data_mut(|data| data.insert_temp(tag_click_id(), tag_key.to_string()));
+        }
+        let color = if response.hovered() { TEXT } else { color };
+        super::icons::paint_pages(&painter, glyph, color);
+        hit
+    });
     ui.ctx().data_mut(|data| {
         data.insert_temp(
             pod_key(if callout.code.is_empty() {

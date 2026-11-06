@@ -81,9 +81,10 @@ entry appears as **niri-xmb Config**.
   the layout's painted face mark next to the drawing, and the short action or
   `—` assigned to it. One click or drop target covers both. A cross group is about 235 pt wide and sits against the drawing, like the
   callout rows. A button that is held to open a page is a modifier: its row
-  draws its key chip in the colour of that button with a pages glyph, and each
-  page tab carries the same colour as a bar on its bottom edge. The key chip is
-  the marker, not a separate tag: a click on it shows the first of its pages. The **Lines** chip
+  keeps a plain key chip and shows a pages glyph, in the colour of that button,
+  where an empty function box would show its dash (before the action when one
+  is assigned). Each page tab carries the same colour as a bar on its bottom
+  edge. A click on the glyph shows the first of its pages. The **Lines** chip
   turns on lines from each row to its button on the drawing, and from each
   page tab to the tag of its modifier. It is a studio preference and is off by
   default. Below 820 px the drawing stacks above the two columns. Clicking a callout

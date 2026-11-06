@@ -1438,7 +1438,7 @@ fn shoulders_and_triggers_are_the_modifiers_of_their_pages() {
 }
 
 #[test]
-fn modifier_faces_are_the_tag_and_lines_follow_the_toggle() {
+fn modifier_glyph_sits_in_the_function_box_and_lines_follow_the_toggle() {
     let Some(mut harness) = studio_harness([1440.0, 1100.0], EXAMPLE_CONFIG) else {
         return;
     };
@@ -1447,10 +1447,16 @@ fn modifier_faces_are_the_tag_and_lines_follow_the_toggle() {
     let pod = |harness: &Harness<StudioApp>, code: &str| {
         crate::widgets::pod_geometry(&harness.ctx, code).unwrap_or_else(|| panic!("{code} pod"))
     };
-    // The modifier is the key chip itself, not a separate pill.
+    // The key chip stays plain like every other key; the modifier marker is
+    // the glyph inside the function box, beside the face chip, not a pill.
     for code in ["BTN_TL", "BTN_TR"] {
         let pod = pod(&harness, code);
-        assert_eq!(pod.tag, Some(pod.face), "{code}");
+        let marker = pod.tag.unwrap_or_else(|| panic!("{code} opens pages"));
+        assert!(
+            !marker.intersects(pod.face),
+            "{code}: {marker:?} {:?}",
+            pod.face
+        );
     }
     assert!(pod(&harness, "BTN_THUMBL").tag.is_none());
     // The toggle is on the page and defaults off; the lane space only
@@ -1495,17 +1501,17 @@ fn cross_groups_are_compact_and_sit_against_the_drawing() {
 }
 
 #[test]
-fn clicking_a_modifier_key_shows_its_first_page() {
+fn clicking_the_modifier_glyph_shows_its_first_page() {
     let Some(mut harness) = studio_harness([1440.0, 1100.0], EXAMPLE_CONFIG) else {
         return;
     };
     open_bindings(&mut harness);
     harness.step();
-    let key = crate::widgets::pod_geometry(&harness.ctx, "BTN_TL")
+    let glyph = crate::widgets::pod_geometry(&harness.ctx, "BTN_TL")
         .and_then(|pod| pod.tag)
         .expect("LB is a modifier");
     assert_eq!(harness.state().buttons.situation, Situation::Desktop);
-    click(&mut harness, key.center());
+    click(&mut harness, glyph.center());
     harness.step();
     assert_eq!(harness.state().buttons.situation, Situation::Set(0));
 }
