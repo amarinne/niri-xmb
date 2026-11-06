@@ -99,7 +99,7 @@ pub(crate) fn target_label(target: KeyTarget) -> String {
 }
 
 pub(crate) fn macro_trigger_label(value: u8) -> String {
-    format!("Mode {value}")
+    format!("Type {value}")
 }
 
 /// Turbo type Space Station writes for a normal burst mapping.
@@ -218,7 +218,7 @@ mod tests {
         assert_eq!(target_label(KeyTarget::Button(14)), "L3");
         assert_eq!(target_label(KeyTarget::Joy(161)), "Joystick JU");
         assert_eq!(target_label(KeyTarget::Unknown(99)), "Unknown ID 99");
-        assert_eq!(macro_trigger_label(1), "Mode 1");
+        assert_eq!(macro_trigger_label(1), "Type 1");
         assert_eq!(turbo_type_name(1), "Space Station Default (1)");
         assert_eq!(turbo_type_name(0), "Type 0");
         assert_eq!(turbo_type_name(200), "Type 200");

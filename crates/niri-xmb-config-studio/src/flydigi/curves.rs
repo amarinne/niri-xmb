@@ -24,7 +24,7 @@ impl Page {
         section_card_keyed(
             ui,
             SECTION_STICKS,
-            t("ui.flydigi.section.sticks", "Stick Response"),
+            t("ui.flydigi.section.sticks", "Stick Curve"),
             |ui| {
                 responsive_group_columns_min(&mut (), ui, 2, 2, 320.0, |_, ui, side| {
                     let (label, stick) = if side == 0 {
