@@ -148,7 +148,8 @@ controller returns something different. Backups are kept under
 
 The studio's **FlyDigi** page offers the same features: slot selection, the
 full 32-key mapping table with turbo, stick and trigger curves, motion, body and
-trigger vibration, macros, and the advanced per-unit RGB lighting blob.
+trigger vibration, macros, the basic LED block, and the advanced per-unit RGB
+lighting blob.
 
 ## Installation
 

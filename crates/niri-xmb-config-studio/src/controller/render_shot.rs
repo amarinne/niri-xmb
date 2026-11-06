@@ -18,7 +18,9 @@
 //! `SHOT_FLYDIGI_STATE` (idle | busy | disconnected | dirty | confirm),
 //! `SHOT_FLYDIGI_SLOT` (0..3), `SHOT_FLYDIGI_SECTION` (all | none | profile |
 //! mapping | sticks | triggers | motion | vibration | macros | lighting |
-//! backups; `all` expands every card and `none` collapses every card), `SHOT_SYNC` (0 | 1), `SHOT_HOT` (any value: Hot save mode), `SHOT_CHANGES` (any value: edit a few
+//! backups; `all` expands every card and `none` collapses every card),
+//! `SHOT_FLYDIGI_SCROLL` (card name such as `lighting`: align that card's top
+//! with the page viewport top), `SHOT_SYNC` (0 | 1), `SHOT_HOT` (any value: Hot save mode), `SHOT_CHANGES` (any value: edit a few
 //! keys and open the Changes popover), and
 //! `SHOT_SITUATION` (desktop | modset index),
 //! `SHOT_INPUT_STATE` (down | off | noreader: force one D9 banner state),
@@ -66,6 +68,39 @@ use std::time::Instant;
 
 fn env_or(key: &str, default: &str) -> String {
     std::env::var(key).unwrap_or_else(|_| default.to_string())
+}
+
+/// Align one FlyDigi card's top with the page viewport top. Collapsing the
+/// other cards still leaves their headers above a long card such as Lighting,
+/// so a proof shot of that card has to scroll to it.
+fn scroll_to_flydigi_card(harness: &mut Harness<StudioApp>, section: &str) {
+    use crate::focus::NodeKind;
+    let key = format!("ui.section.flydigi.{section}");
+    let top = harness
+        .state()
+        .focus
+        .nodes()
+        .iter()
+        .find_map(|node| match &node.kind {
+            NodeKind::Group { key: node_key, .. } if node_key == &key => Some(node.rect.top()),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("FlyDigi card {section:?} is not drawn"));
+    let id = harness
+        .state()
+        .content_scroll_id
+        .expect("content scroll area");
+    let viewport_top = harness
+        .ctx
+        .data(|data| data.get_temp::<egui::Rect>(id.with("viewport")))
+        .expect("viewport rect recorded")
+        .top();
+    let mut state = egui::scroll_area::State::load(&harness.ctx, id).unwrap_or_default();
+    state.offset.y =
+        (state.offset.y + top - viewport_top - 8.0).clamp(0.0, harness.state().content_scroll_max);
+    state.store(&harness.ctx, id);
+    harness.step();
+    harness.step();
 }
 
 /// Force a Layout for a shot as if the loaded file contained it: the model,
@@ -428,6 +463,9 @@ fn render_studio_png() {
     }
     for _ in 0..6 {
         harness.step();
+    }
+    if let Ok(section) = std::env::var("SHOT_FLYDIGI_SCROLL") {
+        scroll_to_flydigi_card(&mut harness, &section);
     }
     if std::env::var_os("SHOT_XHB_SETTINGS").is_some() {
         harness

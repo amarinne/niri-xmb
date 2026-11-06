@@ -65,6 +65,26 @@ pub(crate) fn byte_row_spec(
     changed
 }
 
+/// Colour row for the legacy LED block. The swatch opens the colour picker;
+/// the row records one Content stop like a numeric row.
+pub(crate) fn rgb_row(
+    stops: &mut ContentStops,
+    ui: &mut Ui,
+    label: &str,
+    rgb: &mut [u8; 3],
+) -> bool {
+    let (changed, (picker, color)) = field_row_tracked(ui, None, label, |ui| {
+        let mut color = *rgb;
+        let picker = ui.color_edit_button_srgb(&mut color);
+        (picker.changed(), (picker, color))
+    });
+    note_stop(stops, &picker);
+    if changed {
+        *rgb = color;
+    }
+    changed
+}
+
 pub(crate) fn ms_row(stops: &mut ContentStops, ui: &mut Ui, label: &str, value: &mut u16) -> bool {
     let mut wide = u64::from(*value);
     let (changed, slider) = field_row_tracked(ui, None, label, |ui| {
