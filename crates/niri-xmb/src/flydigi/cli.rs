@@ -528,10 +528,50 @@ fn list() -> Result<()> {
     Ok(())
 }
 
+/// Serialize a profile the same way `controller export` writes it.
+///
+/// The profile is encoded once first so an invalid profile cannot produce a
+/// file the importer would later reject.
+pub fn encode_profile_json(config: &ControllerConfig) -> Result<String> {
+    config.to_bytes()?;
+    Ok(serde_json::to_string_pretty(config)?)
+}
+
+/// Decode a profile file: JSON (one profile or an array) or a raw 840-byte
+/// blob. Shared by `controller import` and the studio's Import Slot action so
+/// both accept exactly the same bytes.
+pub fn decode_profile_file(bytes: &[u8], source: &str) -> Result<Vec<ControllerConfig>> {
+    let looks_json = matches!(
+        bytes.iter().find(|byte| !byte.is_ascii_whitespace()),
+        Some(b'{' | b'[')
+    );
+    if looks_json {
+        match serde_json::from_slice::<serde_json::Value>(bytes)
+            .with_context(|| format!("parse {source} as JSON"))?
+        {
+            serde_json::Value::Array(values) => values
+                .into_iter()
+                .map(|value| serde_json::from_value(value).context("parse profile entry"))
+                .collect(),
+            value => Ok(vec![
+                serde_json::from_value(value).context("parse profile")?,
+            ]),
+        }
+    } else {
+        if bytes.len() != PROFILE_BYTES {
+            bail!(
+                "{source} is {} bytes, expected a {PROFILE_BYTES}-byte raw profile or JSON",
+                bytes.len()
+            );
+        }
+        Ok(vec![ControllerConfig::parse(bytes)?])
+    }
+}
+
 fn export(slot: Option<u8>, output: Option<PathBuf>) -> Result<()> {
     let mut transport = FlydigiTransport::open()?;
     let json = match slot {
-        Some(slot) => serde_json::to_string_pretty(&read_slot(&mut transport, slot)?)?,
+        Some(slot) => encode_profile_json(&read_slot(&mut transport, slot)?)?,
         None => {
             let mut profiles = Vec::with_capacity(PROFILE_SLOTS);
             for slot in 0..PROFILE_SLOTS {
@@ -546,31 +586,7 @@ fn export(slot: Option<u8>, output: Option<PathBuf>) -> Result<()> {
 
 fn import(file: &Path, slot: Option<u8>, dry_run: bool, no_backup: bool) -> Result<()> {
     let bytes = std::fs::read(file).with_context(|| format!("read {}", file.display()))?;
-    let looks_json = matches!(
-        bytes.iter().find(|byte| !byte.is_ascii_whitespace()),
-        Some(b'{' | b'[')
-    );
-    let mut profiles: Vec<ControllerConfig> = if looks_json {
-        match serde_json::from_slice::<serde_json::Value>(&bytes)
-            .with_context(|| format!("parse {} as JSON", file.display()))?
-        {
-            serde_json::Value::Array(values) => values
-                .into_iter()
-                .map(|value| serde_json::from_value(value).context("parse profile entry"))
-                .collect::<Result<Vec<_>>>()?,
-            value => vec![serde_json::from_value(value).context("parse profile")?],
-        }
-    } else {
-        if bytes.len() != PROFILE_BYTES {
-            bail!(
-                "{} is {} bytes, expected a {}-byte raw profile or JSON",
-                file.display(),
-                bytes.len(),
-                PROFILE_BYTES
-            );
-        }
-        vec![ControllerConfig::parse(&bytes)?]
-    };
+    let mut profiles = decode_profile_file(&bytes, &file.display().to_string())?;
 
     if profiles.is_empty() {
         bail!("{} contains no profiles", file.display());
@@ -1404,6 +1420,58 @@ mod tests {
                 assert_eq!(reader.deadlines, [true, false]);
             }
         }
+    }
+
+    fn fixture(name: &str) -> Vec<u8> {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/flydigi")
+            .join(name);
+        std::fs::read(&path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()))
+    }
+
+    #[test]
+    fn profile_json_round_trips_captured_bytes() {
+        let raw = fixture("slot0.bin");
+        let config = ControllerConfig::parse(&raw).unwrap();
+        let json = encode_profile_json(&config).unwrap();
+        let decoded = decode_profile_file(json.as_bytes(), "export.json").unwrap();
+        assert_eq!(decoded.len(), 1);
+        assert_eq!(decoded[0].name, config.name);
+        // JSON has no raw bytes, so writing it keeps the target slot's
+        // unknown/padding bytes, exactly as `write_slot` rebases them.
+        let mut rebased = decoded[0].clone();
+        rebased.rebase_raw(&config);
+        assert_eq!(
+            rebased.to_bytes().unwrap(),
+            raw,
+            "a JSON export encodes back to the captured profile"
+        );
+        let array = serde_json::to_vec_pretty(&[&config, &config]).unwrap();
+        assert_eq!(
+            decode_profile_file(&array, "all.json").unwrap().len(),
+            2,
+            "an array export decodes every entry"
+        );
+    }
+
+    #[test]
+    fn profile_decode_rejects_short_and_wrong_packet_count_blobs() {
+        let short = vec![0_u8; PROFILE_BYTES - 1];
+        let error = decode_profile_file(&short, "short.bin").unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("expected a 840-byte raw profile"),
+            "{error:#}"
+        );
+
+        let mut wrong_version = fixture("slot0.bin");
+        wrong_version[2] = 83;
+        let error = decode_profile_file(&wrong_version, "f3.bin").unwrap_err();
+        assert!(
+            error.to_string().contains("unexpected packet count"),
+            "{error:#}"
+        );
     }
 
     #[test]
