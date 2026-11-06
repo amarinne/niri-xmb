@@ -117,6 +117,11 @@ impl LedConfigV2 {
     }
 
     /// Raw blob this configuration was parsed from, if any.
+    /// Update rollback bytes after verification without replacing current edits.
+    pub fn rebase_raw(&mut self, stored: &Self) {
+        self.raw.clone_from(&stored.raw);
+    }
+
     #[allow(dead_code)] // Used by the config studio, not the CLI binary.
     pub fn raw(&self) -> &[u8] {
         &self.raw
