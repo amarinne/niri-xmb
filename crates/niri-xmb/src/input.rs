@@ -621,7 +621,17 @@ impl DaemonState {
                         if popup_owns_input {
                             return Ok(());
                         }
-                        if submit_niri_command(niri_tx, NiriCommand::Navi(action)) {
+                        // Previous/next window walk the workspace's windows one
+                        // by one; Niri's own up/down only moves inside a column.
+                        let step = match action {
+                            crate::config::NaviNiriAction::FocusWindowPrev => Some(-1),
+                            crate::config::NaviNiriAction::FocusWindowNext => Some(1),
+                            _ => None,
+                        };
+                        let command = step
+                            .and_then(|delta| self.snapshot.adjacent_window(delta))
+                            .map_or(NiriCommand::Navi(action), NiriCommand::FocusWindow);
+                        if submit_niri_command(niri_tx, command) {
                             self.suppress_peek();
                         }
                     }
