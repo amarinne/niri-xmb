@@ -28,7 +28,7 @@ scroll_full_pull = 0.98
 speed_socd = "multiply"
 
 [gamepad.navi.bindings]
-BTN_NORTH = "xmb.open"
+BTN_NORTH = "xmb.toggle"
 BTN_EAST = "pointer.right"
 BTN_SOUTH = "pointer.left"
 BTN_SELECT = "key.esc"

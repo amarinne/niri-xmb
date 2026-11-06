@@ -71,7 +71,7 @@ pub(super) fn action_label(action: &str) -> String {
         "pointer.scroll-down" => "Scroll Down",
         "pointer.scroll-left" => "Scroll Left",
         "pointer.scroll-right" => "Scroll Right",
-        "xmb.open" => "Open Popup",
+        "xmb.toggle" => "Toggle Popup",
         "niri.focus-workspace-prev" => "Previous Workspace",
         "niri.focus-workspace-next" => "Next Workspace",
         "niri.focus-window-prev" => "Previous Window",

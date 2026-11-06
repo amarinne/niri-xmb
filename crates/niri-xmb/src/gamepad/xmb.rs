@@ -60,7 +60,7 @@ impl HatTracker {
         match event.event_type() {
             EventType::KEY => {
                 if self.combo_event(event.code(), event.value()) {
-                    return Some(GamepadEvent::Navi(NaviAction::XmbOpen));
+                    return Some(GamepadEvent::Navi(NaviAction::XmbToggle));
                 }
                 self.key_event(event.code(), event.value(), bindings)
                     .map(GamepadEvent::Popup)
@@ -279,7 +279,7 @@ mod tests {
         assert_eq!(tracker.update(&key(KeyCode::BTN_MODE, 1), &map), None);
         assert_eq!(
             tracker.update(&key(KeyCode::BTN_START, 1), &map),
-            Some(GamepadEvent::Navi(NaviAction::XmbOpen))
+            Some(GamepadEvent::Navi(NaviAction::XmbToggle))
         );
         assert_eq!(tracker.update(&key(KeyCode::BTN_START, 2), &map), None);
     }
@@ -292,17 +292,17 @@ mod tests {
         assert_eq!(tracker.update(&key(KeyCode::BTN_SELECT, 1), &map), None);
         assert_eq!(
             tracker.update(&key(KeyCode::BTN_START, 1), &map),
-            Some(GamepadEvent::Navi(NaviAction::XmbOpen))
+            Some(GamepadEvent::Navi(NaviAction::XmbToggle))
         );
         assert_eq!(tracker.update(&key(KeyCode::BTN_START, 0), &map), None);
         assert_eq!(
             tracker.update(&key(KeyCode::BTN_START, 1), &map),
-            Some(GamepadEvent::Navi(NaviAction::XmbOpen))
+            Some(GamepadEvent::Navi(NaviAction::XmbToggle))
         );
         assert_eq!(tracker.update(&key(KeyCode::BTN_SELECT, 0), &map), None);
         assert_eq!(
             tracker.update(&key(KeyCode::BTN_SELECT, 1), &map),
-            Some(GamepadEvent::Navi(NaviAction::XmbOpen))
+            Some(GamepadEvent::Navi(NaviAction::XmbToggle))
         );
         assert_eq!(tracker.update(&key(KeyCode::BTN_SELECT, 1), &map), None);
     }
@@ -315,7 +315,7 @@ mod tests {
         assert_eq!(tracker.update(&key(KeyCode::BTN_SELECT, 1), &map), None);
         assert_eq!(
             tracker.update(&key(KeyCode::BTN_START, 1), &map),
-            Some(GamepadEvent::Navi(NaviAction::XmbOpen)),
+            Some(GamepadEvent::Navi(NaviAction::XmbToggle)),
             "the completing press must not also cycle outputs"
         );
     }
@@ -327,7 +327,7 @@ mod tests {
         assert_eq!(tracker.update(&key(KeyCode::BTN_SELECT, 1), &map), None);
         assert_eq!(
             tracker.update(&key(KeyCode::BTN_START, 1), &map),
-            Some(GamepadEvent::Navi(NaviAction::XmbOpen))
+            Some(GamepadEvent::Navi(NaviAction::XmbToggle))
         );
         assert_eq!(tracker.update(&key(KeyCode::BTN_START, 0), &map), None);
         assert_eq!(tracker.update(&key(KeyCode::BTN_SELECT, 0), &map), None);

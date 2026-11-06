@@ -127,7 +127,8 @@ pub enum NaviAction {
     ScrollH(i8),
     Move(i16, i16),
     Niri(NaviNiriAction),
-    XmbOpen,
+    /// Open the manual popup, or close it when it is already open.
+    XmbToggle,
     /// Emit a Linux input key through the daemon's virtual keyboard device.
     Key(u16),
 }
@@ -157,7 +158,7 @@ pub fn parse_navi_action(value: &str) -> Result<NaviAction> {
         "pointer.scroll-down" => NaviAction::Scroll(1),
         "pointer.scroll-left" => NaviAction::ScrollH(-1),
         "pointer.scroll-right" => NaviAction::ScrollH(1),
-        "xmb.open" => NaviAction::XmbOpen,
+        "xmb.toggle" => NaviAction::XmbToggle,
         "niri.focus-workspace-prev" => NaviAction::Niri(NaviNiriAction::FocusWorkspacePrev),
         "niri.focus-workspace-next" => NaviAction::Niri(NaviNiriAction::FocusWorkspaceNext),
         "niri.focus-window-prev" => NaviAction::Niri(NaviNiriAction::FocusWindowPrev),
@@ -551,7 +552,7 @@ pub(super) fn default_navi_bindings() -> BTreeMap<String, String> {
         ("BTN_SOUTH", "pointer.left"),
         ("BTN_EAST", "pointer.right"),
         ("BTN_WEST", "pointer.middle"),
-        ("BTN_NORTH", "xmb.open"),
+        ("BTN_NORTH", "xmb.toggle"),
         ("BTN_SELECT", "key.esc"),
         ("BTN_START", "key.leftmeta"),
         ("BTN_TL", "pointer.back"),

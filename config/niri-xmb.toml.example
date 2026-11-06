@@ -173,8 +173,9 @@ grab_in_navi = true
 reset_on_disconnect = true
 
 # Desktop pointer and scroll. Navi bindings act only outside the manual popup;
-# while the popup is open, only [gamepad.popup] acts, with stick pointer motion and desktop keys do not
-# pass through.
+# while the popup is open, only [gamepad.popup] acts (with stick pointer
+# motion), plus a navi button bound to xmb.toggle, which closes it. A button
+# that is also a popup verb keeps the verb. Desktop keys do not pass through.
 [gamepad.navi.pointer]
 enabled = true
 # Explicit input source for pointer motion: "auto" | "stick" | "dpad".
@@ -246,7 +247,7 @@ smoothing_ms = 100
 BTN_SOUTH = "pointer.left"          # A / Cross
 BTN_EAST = "pointer.right"          # B / Circle
 BTN_WEST = "pointer.middle"         # X / Square
-BTN_NORTH = "xmb.open"              # Y / Triangle: open the manual popup
+BTN_NORTH = "xmb.toggle"            # Y / Triangle: toggle the manual popup
 BTN_SELECT = "key.esc"              # Back / Share
 BTN_START = "key.leftmeta"          # Start: desktop Super
 BTN_TL = "pointer.back"             # LB / L1
@@ -259,6 +260,9 @@ BTN_DPAD_RIGHT = "key.right"
 # Examples: key.esc, key.leftctrl, key.enter, key.space, key.a, key.f12.
 # An activator or combo member runs its own action on release when its modset
 # action was not used, so a plain tap of LB/RB still sends back/forward.
+# xmb.toggle opens the manual popup and closes it when it is already open.
+# While the popup is open its verb table wins on a button bound to both, so
+# closing from the pad needs a toggle button that is not a popup verb input.
 
 # Shared modset settings. Trigger axes use pointer.trigger_threshold.
 [gamepad.navi.xhb]

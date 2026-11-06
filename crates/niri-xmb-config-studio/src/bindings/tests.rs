@@ -50,7 +50,7 @@ fn desktop_picker_actions() -> Vec<&'static str> {
     MOUSE_ACTIONS
         .iter()
         .copied()
-        .chain(["xmb.open"])
+        .chain(["xmb.toggle"])
         .chain(DESKTOP_ACTIONS.iter().copied())
         .chain(KEY_ACTIONS.iter().copied())
         .collect()
@@ -277,7 +277,7 @@ fn reverting_one_change_restores_only_that_cell() {
     revert_change(&mut model, y);
     assert_eq!(
         model["gamepad"]["navi"]["bindings"]["BTN_NORTH"],
-        json!("xmb.open")
+        json!("xmb.toggle")
     );
     assert_eq!(
         model["gamepad"]["popup"]["confirm"]["keys"],
@@ -337,7 +337,7 @@ fn picker_lists_only_actions_valid_in_that_situation() {
             config.validate_all()
         );
     }
-    assert!(flat.contains(&"xmb.open"));
+    assert!(flat.contains(&"xmb.toggle"));
 }
 
 #[test]
@@ -438,7 +438,7 @@ fn modset_fallbacks_resolve_to_the_real_action() {
     );
     assert_eq!(
         fallback_text(&model, Template::Xbox, &set, "BTN_NORTH"),
-        Some(("Open Popup".to_string(), "Base".to_string()))
+        Some(("Toggle Popup".to_string(), "Base".to_string()))
     );
     assert_eq!(
         fallback_text(&model, Template::Xbox, &Situation::Set(0), "BTN_SOUTH"),
@@ -744,7 +744,7 @@ fn dock_columns_group_every_valid_action_by_situation() {
     expected.sort_unstable();
     sorted.sort_unstable();
     assert_eq!(sorted, expected);
-    assert!(flat.contains(&"xmb.open"));
+    assert!(flat.contains(&"xmb.toggle"));
     for (_, items) in &desktop {
         for (action, label) in items {
             assert!(!label.is_empty(), "{action} has no label");
@@ -892,7 +892,7 @@ fn dock_and_picker_chips_stay_compact() {
         dock.width() <= DOCK_MAX_WIDTH,
         "the dock must not span the page: {dock:?}"
     );
-    for action in ["xmb.open", "niri.focus-workspace-prev"] {
+    for action in ["xmb.toggle", "niri.focus-workspace-prev"] {
         let rect = rects
             .picks
             .iter()
@@ -1089,7 +1089,7 @@ fn drag_and_drop_assigns_in_both_directions() {
             image.top() + image.height() * spot.y,
         )
     };
-    let open_popup_chip = page_center(&rects, "dock:xmb.open");
+    let open_popup_chip = page_center(&rects, "dock:xmb.toggle");
     let mouse_left = page_center(&rects, "dock:pointer.left");
     let key_q = page_center(&rects, "dock:key.q");
     let key_w = page_center(&rects, "dock:key.w");
@@ -1121,7 +1121,7 @@ fn drag_and_drop_assigns_in_both_directions() {
     // painted and leaves the evidence render.
     drag_with(&mut harness, open_popup_chip, lt, |harness| {
         let preview = drag_chip_state(&harness.ctx).expect("drag preview mid-drag");
-        assert_eq!(preview.label, "Open Popup");
+        assert_eq!(preview.label, "Toggle Popup");
         harness
             .render()
             .expect("render")
@@ -1131,7 +1131,7 @@ fn drag_and_drop_assigns_in_both_directions() {
             ))
             .expect("save mid-drag render");
     });
-    assert_eq!(binding(&harness, "BTN_TL2").as_deref(), Some("xmb.open"));
+    assert_eq!(binding(&harness, "BTN_TL2").as_deref(), Some("xmb.toggle"));
     assert_eq!(
         dock_code(&harness).as_deref(),
         Some("BTN_TL2"),

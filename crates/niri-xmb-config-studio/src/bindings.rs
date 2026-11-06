@@ -160,7 +160,7 @@ const DESKTOP_GROUPS: &[(&str, &[&str])] = &[
     ("Mouse", MOUSE_ACTIONS),
     ("Keys", KEY_ACTIONS),
     ("Desktop / Niri", DESKTOP_ACTIONS),
-    ("Popup", &["xmb.open"]),
+    ("Popup", &["xmb.toggle"]),
 ];
 
 /// The trigger pull at which a held trigger counts as held. The daemon range

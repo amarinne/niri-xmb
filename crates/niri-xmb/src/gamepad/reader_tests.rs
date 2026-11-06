@@ -253,6 +253,99 @@ fn event_boundary_game_studio_routes_all_configured_verbs_and_grabs() {
 }
 
 #[test]
+fn event_boundary_popup_toggle_binding_opens_and_closes_while_open() {
+    use crate::config::NaviAction;
+    let mut config = GamepadConfig::default();
+    config
+        .navi
+        .bindings
+        .insert("BTN_TRIGGER_HAPPY1".into(), "xmb.toggle".into());
+    let mut context = PadContext::new(GamepadMode::Navi);
+    let mut mapper = PadMapper::new(&config, context.clone(), HashMap::new());
+
+    // Hidden: the binding opens the popup.
+    assert_eq!(
+        feed(&mut mapper, key(KeyCode::BTN_TRIGGER_HAPPY1, 1)),
+        vec![GamepadEvent::Navi(NaviAction::XmbToggle)]
+    );
+    feed(&mut mapper, key(KeyCode::BTN_TRIGGER_HAPPY1, 0));
+
+    // Open: the same button closes it.
+    context.focus(None, true);
+    mapper.sync(context.clone());
+    assert_eq!(
+        feed(&mut mapper, key(KeyCode::BTN_TRIGGER_HAPPY1, 1)),
+        vec![GamepadEvent::Navi(NaviAction::XmbToggle)]
+    );
+    feed(&mut mapper, key(KeyCode::BTN_TRIGGER_HAPPY1, 0));
+
+    // Closed again: it opens again.
+    context.focus(None, false);
+    mapper.sync(context.clone());
+    assert_eq!(
+        feed(&mut mapper, key(KeyCode::BTN_TRIGGER_HAPPY1, 1)),
+        vec![GamepadEvent::Navi(NaviAction::XmbToggle)]
+    );
+}
+
+#[test]
+fn event_boundary_popup_verb_wins_over_a_toggle_binding_on_the_same_button() {
+    // Default Base binds North/Triangle to the toggle, and the default popup
+    // table binds it to Confirm. Confirm must win while the popup is open.
+    let mut mapper = mapper(&GamepadConfig::default(), false, true, GamepadMode::Navi);
+    assert_eq!(
+        feed(&mut mapper, key(KeyCode::BTN_NORTH, 1)),
+        vec![GamepadEvent::Popup(PopupVerb::Confirm)]
+    );
+    assert!(feed(&mut mapper, key(KeyCode::BTN_NORTH, 0)).is_empty());
+}
+
+#[test]
+fn event_boundary_popup_target_closes_from_a_modset_toggle_binding() {
+    use crate::config::NaviAction;
+    let mut config = GamepadConfig::default();
+    config.navi.modset.push(GamepadModsetConfig {
+        name: "Popup".into(),
+        activator: vec!["BTN_THUMBL".into()],
+        bindings: [("BTN_TRIGGER_HAPPY2".into(), "xmb.toggle".into())].into(),
+    });
+    let mut mapper = mapper(&config, false, true, GamepadMode::Navi);
+    feed(&mut mapper, key(KeyCode::BTN_THUMBL, 1));
+    assert_eq!(
+        feed(&mut mapper, key(KeyCode::BTN_TRIGGER_HAPPY2, 1)),
+        vec![GamepadEvent::Navi(NaviAction::XmbToggle)]
+    );
+}
+
+#[test]
+fn event_boundary_popup_target_closes_from_a_guide_button_toggle_binding() {
+    use crate::config::NaviAction;
+    let mut config = GamepadConfig::default();
+    config
+        .navi
+        .bindings
+        .insert("BTN_MODE".into(), "xmb.toggle".into());
+    let mut mapper = mapper(&config, false, true, GamepadMode::Navi);
+    // Guide is a mode-toggle member, so its own action taps on release.
+    assert!(feed(&mut mapper, key(KeyCode::BTN_MODE, 1)).is_empty());
+    assert_eq!(
+        feed(&mut mapper, key(KeyCode::BTN_MODE, 0)),
+        vec![GamepadEvent::Navi(NaviAction::XmbToggle)]
+    );
+}
+
+#[test]
+fn event_boundary_popup_target_game_mode_does_not_route_navi_toggle() {
+    let mut config = GamepadConfig::default();
+    config
+        .navi
+        .bindings
+        .insert("BTN_TRIGGER_HAPPY1".into(), "xmb.toggle".into());
+    let mut mapper = mapper(&config, false, true, GamepadMode::Game);
+    assert!(feed(&mut mapper, key(KeyCode::BTN_TRIGGER_HAPPY1, 1)).is_empty());
+}
+
+#[test]
 fn event_boundary_game_studio_focus_exit_releases_target_and_gates_held_inputs() {
     use super::context::VerbTarget;
     let config = GamepadConfig::default();

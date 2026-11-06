@@ -127,7 +127,7 @@ fn navi_studio_keeps_desktop_open_combo_precedence() {
     );
     assert_eq!(
         mapper.feed(&key(KeyCode::BTN_START, 1), Duration::ZERO).1,
-        vec![GamepadEvent::Navi(NaviAction::XmbOpen)]
+        vec![GamepadEvent::Navi(NaviAction::XmbToggle)]
     );
     assert!(
         mapper
