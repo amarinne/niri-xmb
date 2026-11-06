@@ -230,44 +230,13 @@ impl FlydigiTransport {
     fn read_config_once(&mut self, slot: u8) -> Result<Vec<u8>> {
         self.drain_replies();
         self.write_packet(&frame(CMD_READ_CONFIG, &[slot]))?;
-        let mut packets: BTreeMap<u8, Vec<u8>> = BTreeMap::new();
-        let mut last_packet = Instant::now();
-        let deadline = last_packet + Duration::from_secs(3);
-        while Instant::now() < deadline {
-            let Some(data) = self.read_reply(READ_TIMEOUT)? else {
-                if last_packet.elapsed() >= READ_TIMEOUT {
-                    break;
-                }
-                continue;
-            };
-            let Some(reply) = find_reply(&data, CMD_READ_CONFIG_ACK) else {
-                continue;
-            };
-            if reply.len() < 13 {
-                continue;
-            }
-            let index = reply[2];
-            packets.insert(index, reply[3..13].to_vec());
-            last_packet = Instant::now();
-        }
-        if packets.is_empty() {
-            bail!("no config packets received for slot {slot}");
-        }
-        let count = *packets.keys().next_back().unwrap_or(&0) as usize + 1;
-        if count != PROFILE_PACKETS {
-            bail!("slot {slot} reported {count} config packets, expected {PROFILE_PACKETS}");
-        }
-        let missing: Vec<u8> = (0..PROFILE_PACKETS as u8)
-            .filter(|index| !packets.contains_key(index))
-            .collect();
-        if !missing.is_empty() {
-            bail!("slot {slot} is missing config packets {missing:?}");
-        }
-        let mut blob = Vec::with_capacity(PROFILE_BYTES);
-        for index in 0..PROFILE_PACKETS as u8 {
-            blob.extend_from_slice(&packets[&index]);
-        }
-        Ok(blob)
+        collect_packets(
+            CMD_READ_CONFIG_ACK,
+            PROFILE_PACKETS,
+            PROFILE_BYTES,
+            &format!("slot {slot}"),
+            |timeout| self.read_reply(timeout),
+        )
     }
 
     /// Write one profile slot. The blob must be exactly 840 bytes.
@@ -340,43 +309,13 @@ impl FlydigiTransport {
     fn read_led_once(&mut self, slot: u8) -> Result<Vec<u8>> {
         self.drain_replies();
         self.write_packet(&frame(CMD_READ_LED, &[slot]))?;
-        let mut packets: BTreeMap<u8, Vec<u8>> = BTreeMap::new();
-        let mut last_packet = Instant::now();
-        let deadline = last_packet + Duration::from_secs(3);
-        while Instant::now() < deadline {
-            let Some(data) = self.read_reply(READ_TIMEOUT)? else {
-                if last_packet.elapsed() >= READ_TIMEOUT {
-                    break;
-                }
-                continue;
-            };
-            let Some(reply) = find_reply(&data, CMD_READ_LED_ACK) else {
-                continue;
-            };
-            if reply.len() < 13 {
-                continue;
-            }
-            packets.insert(reply[2], reply[3..13].to_vec());
-            last_packet = Instant::now();
-        }
-        if packets.is_empty() {
-            bail!("no LED packets received for slot {slot}");
-        }
-        let count = *packets.keys().next_back().unwrap_or(&0) as usize + 1;
-        if count != LED_PACKETS {
-            bail!("LED config reported {count} packets, expected {LED_PACKETS}");
-        }
-        let missing: Vec<u8> = (0..LED_PACKETS as u8)
-            .filter(|index| !packets.contains_key(index))
-            .collect();
-        if !missing.is_empty() {
-            bail!("LED config is missing packets {missing:?}");
-        }
-        let mut blob = Vec::with_capacity(LED_BYTES);
-        for index in 0..LED_PACKETS as u8 {
-            blob.extend_from_slice(&packets[&index]);
-        }
-        Ok(blob)
+        collect_packets(
+            CMD_READ_LED_ACK,
+            LED_PACKETS,
+            LED_BYTES,
+            "LED config",
+            |timeout| self.read_reply(timeout),
+        )
     }
 
     /// Write the advanced LED configuration for one profile slot.
@@ -454,6 +393,54 @@ impl FlydigiTransport {
     }
 }
 
+/// Receive a complete blob from the interrupt packet stream.
+fn collect_packets(
+    command: u8,
+    packet_count: usize,
+    byte_count: usize,
+    description: &str,
+    mut read_reply: impl FnMut(Duration) -> Result<Option<Vec<u8>>>,
+) -> Result<Vec<u8>> {
+    let mut packets: BTreeMap<u8, Vec<u8>> = BTreeMap::new();
+    let mut last_packet = Instant::now();
+    let deadline = last_packet + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        let Some(data) = read_reply(READ_TIMEOUT)? else {
+            if last_packet.elapsed() >= READ_TIMEOUT {
+                break;
+            }
+            continue;
+        };
+        let Some(reply) = find_reply(&data, command) else {
+            continue;
+        };
+        if reply.len() < 13 {
+            continue;
+        }
+        let index = reply[2];
+        packets.insert(index, reply[3..13].to_vec());
+        last_packet = Instant::now();
+    }
+    if packets.is_empty() {
+        bail!("no config packets received for {description}");
+    }
+    let count = *packets.keys().next_back().unwrap_or(&0) as usize + 1;
+    if count != packet_count {
+        bail!("{description} reported {count} config packets, expected {packet_count}");
+    }
+    let missing: Vec<u8> = (0..packet_count as u8)
+        .filter(|index| !packets.contains_key(index))
+        .collect();
+    if !missing.is_empty() {
+        bail!("{description} is missing config packets {missing:?}");
+    }
+    let mut blob = Vec::with_capacity(byte_count);
+    for index in 0..packet_count as u8 {
+        blob.extend_from_slice(&packets[&index]);
+    }
+    Ok(blob)
+}
+
 /// Build a 15-byte legacy packet with a trailing checksum.
 pub fn frame(command: u8, args: &[u8]) -> [u8; PACKET_BYTES] {
     let mut packet = [0u8; PACKET_BYTES];
@@ -502,5 +489,65 @@ mod tests {
     fn startup_frame_layout_matches_reference() {
         let packet = frame(CMD_WRITE_START, &[84, 0xA0, 2]);
         assert_eq!(&packet[..5], &[0xA5, 37, 84, 0xA0, 2]);
+    }
+}
+
+#[cfg(test)]
+mod perf {
+    use super::*;
+
+    #[test]
+    #[ignore = "fixture packet performance measurement"]
+    fn measure_flydigi_packets() {
+        for (command, blob) in [
+            (
+                CMD_READ_CONFIG_ACK,
+                include_bytes!("../../tests/fixtures/flydigi/slot0.bin").as_slice(),
+            ),
+            (
+                CMD_READ_LED_ACK,
+                include_bytes!("../../tests/fixtures/flydigi/led0.bin").as_slice(),
+            ),
+        ] {
+            let mut samples = Vec::new();
+            for _ in 0..5 {
+                let mut replies =
+                    blob.chunks_exact(PACKET_DATA)
+                        .enumerate()
+                        .map(|(index, bytes)| {
+                            let mut args = vec![index as u8];
+                            args.extend_from_slice(bytes);
+                            frame(command, &args).to_vec()
+                        });
+                let mut timeouts = 0;
+                let started = Instant::now();
+                let result = collect_packets(
+                    command,
+                    blob.len() / PACKET_DATA,
+                    blob.len(),
+                    "fixture",
+                    |timeout| {
+                        if let Some(reply) = replies.next() {
+                            return Ok(Some(reply));
+                        }
+                        timeouts += 1;
+                        std::thread::sleep(timeout);
+                        Ok(None)
+                    },
+                )
+                .expect("complete fixture");
+                samples.push(started.elapsed().as_secs_f64() * 1000.0);
+                assert_eq!(result, blob);
+                println!(
+                    "command {command}: {} packets, {timeouts} terminal timeouts",
+                    blob.len() / PACKET_DATA
+                );
+            }
+            samples.sort_by(f64::total_cmp);
+            println!(
+                "command {command}: 5 samples median {:.3} ms, range {:.3}..{:.3} ms",
+                samples[2], samples[0], samples[4]
+            );
+        }
     }
 }
