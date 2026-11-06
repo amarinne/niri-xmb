@@ -37,6 +37,9 @@ pub(crate) const LEVEL_SPEC: NumericSpec<u64> =
 /// borrows already hold `config`, so `&mut Page` would not compile.
 pub(crate) fn note_stop(stops: &mut ContentStops, response: &egui::Response) {
     stops.push((response.id, response.rect));
+    if response.changed() || response.clicked() {
+        mark_edit(&response.ctx);
+    }
 }
 
 pub(crate) fn byte_row(stops: &mut ContentStops, ui: &mut Ui, label: &str, value: &mut u8) -> bool {
@@ -57,6 +60,7 @@ pub(crate) fn byte_row_spec(
     note_stop(stops, &slider);
     if changed {
         *value = wide.min(u64::from(u8::MAX)) as u8;
+        mark_edit(ui.ctx());
     }
     changed
 }
@@ -69,6 +73,7 @@ pub(crate) fn ms_row(stops: &mut ContentStops, ui: &mut Ui, label: &str, value: 
     note_stop(stops, &slider);
     if changed {
         *value = wide.min(u64::from(u16::MAX)) as u16;
+        mark_edit(ui.ctx());
     }
     changed
 }
@@ -86,6 +91,9 @@ pub(crate) fn switch_row(
         note_stop(stops, &check);
         changed = check.changed();
     });
+    if changed {
+        mark_edit(ui.ctx());
+    }
     changed
 }
 
@@ -133,6 +141,9 @@ pub(crate) fn key_combo(
             }
         });
     note_stop(stops, &menu.response);
+    if changed {
+        mark_edit(ui.ctx());
+    }
     changed
 }
 
@@ -252,6 +263,9 @@ pub(crate) fn target_combo(
             }
         });
     note_stop(stops, &menu.response);
+    if changed {
+        mark_edit(ui.ctx());
+    }
     changed
 }
 
@@ -307,6 +321,9 @@ pub(crate) fn turbo_type_combo(
             }
         });
     note_stop(stops, &menu.response);
+    if changed {
+        mark_edit(ui.ctx());
+    }
     changed
 }
 
@@ -394,4 +411,14 @@ fn paint_curve(painter: &Painter, plot: Rect, points: &[u8], selected: usize) {
             painter.circle_stroke(point, 5.0, Stroke::new(1.5_f32, crate::TEXT));
         }
     }
+}
+
+/// Widget mutations invalidate derived profile work once at the frame boundary.
+pub(super) fn mark_edit(ctx: &egui::Context) {
+    ctx.data_mut(|data| data.insert_temp(egui::Id::new("flydigi-edited"), true));
+}
+
+pub(super) fn take_edits(ctx: &egui::Context) -> bool {
+    ctx.data_mut(|data| data.remove_temp::<bool>(egui::Id::new("flydigi-edited")))
+        .unwrap_or(false)
 }

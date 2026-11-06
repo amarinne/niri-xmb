@@ -26,8 +26,8 @@ impl Page {
         // while it reads; the write jobs run after the borrow ends.
         let connected = self.summary.is_some();
         let busy = self.busy();
-        let can_save = self.can_request_save();
-        let dirty = self.dirty();
+        let can_save = self.can_request_save_cached();
+        let dirty = self.derived.dirty;
         let summary = self.summary.as_ref();
         let summary_error = self.summary_error.as_ref();
         let activity = self.activity.as_ref();
@@ -193,7 +193,6 @@ impl Page {
         }
         if retry {
             self.refresh();
-            self.read_selected();
         }
         if save && !self.request_save() {
             // `request_save` only fails when the edit state is not writable;
@@ -214,7 +213,18 @@ impl Page {
         let labels = names
             .iter()
             .enumerate()
-            .map(|(slot, name)| slot_label(slot, name))
+            .map(|(slot, name)| {
+                if self
+                    .summary
+                    .as_ref()
+                    .and_then(|summary| summary.slots.get(slot))
+                    .is_none_or(|summary| summary.version.is_empty())
+                {
+                    format!("Slot {}", slot + 1)
+                } else {
+                    slot_label(slot, name)
+                }
+            })
             .collect::<Vec<_>>();
         let selected = self.selected;
         let stops = &mut self.content_stops;
@@ -233,7 +243,10 @@ impl Page {
                     "ui.flydigi.slot_switch_blocked",
                     "Save or discard the current slot's edits before switching slots.",
                 )));
-            } else if !self.busy() {
+            } else if !matches!(
+                self.activity,
+                Some(super::Activity::Write(_) | super::Activity::Refresh)
+            ) {
                 self.read_slot(slot);
             }
         }
@@ -254,17 +267,11 @@ impl Page {
                     .color(TEXT_DIM),
                 );
             }
-            if let Some(config) = &self.config {
+            if self.config.is_some() {
                 ui.label(
                     RichText::new(format!(
                         "{} {} {}",
-                        config
-                            .keys
-                            .iter()
-                            .filter(
-                                |key| key.target != niri_xmb::flydigi::config::KeyTarget::Identity
-                            )
-                            .count(),
+                        self.derived.mapped,
                         t("ui.flydigi.mapped", "Keys Mapped"),
                         "·"
                     ))
@@ -275,7 +282,7 @@ impl Page {
             ui.label(
                 RichText::new(self.state_label())
                     .size(10.0)
-                    .color(if self.dirty() { WARN } else { TEXT_DIM }),
+                    .color(if self.derived.dirty { WARN } else { TEXT_DIM }),
             );
         });
         ui.add_space(8.0);
@@ -284,7 +291,7 @@ impl Page {
     fn state_label(&self) -> String {
         if self.config.is_none() {
             t("ui.flydigi.read_to_load", "Read a Slot to Edit").to_string()
-        } else if self.dirty() {
+        } else if self.derived.dirty {
             t("ui.flydigi.unsaved", "Unsaved Edits").to_string()
         } else {
             t("ui.flydigi.stored", "Matches Stored Profile").to_string()
