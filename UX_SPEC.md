@@ -619,7 +619,12 @@ Default. Pad confirm on a key or button list opens the on-screen keyboard.
 Segmented choices are fields; confirm picks one. Colour fields open the colour
 editor.
 
-On FlyDigi, the nine cards are groups. In Key mapping, each mapped key is a row
+On FlyDigi, the slot toolbar holds Profile File, Export Slot, and Import Slot.
+The file path is a text field, so pad confirm opens the on-screen keyboard.
+Export writes the editor's profile as JSON; Import loads a JSON profile or an
+840-byte raw blob into the editor as an unsaved edit. Only Save Slot writes.
+
+The nine cards are groups. In Key mapping, each mapped key is a row
 group with Target, Turbo, Revert when changed, Delete, and the turbo fields.
 Each key column ends with "+ Add" and the name of its next unchanged key. The
 added row maps the key to itself until a target is picked. Delete maps the key

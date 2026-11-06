@@ -811,6 +811,9 @@
     "ui.flydigi.edge": {
       "label": "Stick Edge"
     },
+    "ui.flydigi.export_slot": {
+      "label": "Export Slot"
+    },
     "ui.flydigi.ext_key": {
       "label": "Extra Key"
     },
@@ -854,6 +857,9 @@
       "description": "Never writes the controller",
       "label": "Hot Save: Config Only",
       "reason": "consequence"
+    },
+    "ui.flydigi.import_slot": {
+      "label": "Import Slot"
     },
     "ui.flydigi.last_backup": {
       "label": "Last Backup"
@@ -1035,6 +1041,9 @@
     },
     "ui.flydigi.press": {
       "label": "Press"
+    },
+    "ui.flydigi.profile_file": {
+      "label": "Profile File"
     },
     "ui.flydigi.profile_name": {
       "label": "Name"

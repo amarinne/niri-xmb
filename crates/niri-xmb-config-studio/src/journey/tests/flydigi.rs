@@ -348,6 +348,66 @@ fn flydigi_basic_led_steps_and_cancels_by_verbs() {
     );
 }
 
+/// The slot toolbar's Profile File box and file verbs are reachable by pad
+/// verbs: confirm on the box opens the keyboard, and Export Slot writes the
+/// editor's profile; Import Slot reads it back as an unsaved edit.
+#[test]
+fn flydigi_profile_file_import_export_by_verbs() {
+    let mut harness = open_by_verbs();
+    let path = std::env::temp_dir().join(format!(
+        "niri-xmb-flydigi-journey-{}.json",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&path);
+    harness
+        .state_mut()
+        .flydigi
+        .set_profile_path(path.display().to_string());
+    harness.step();
+
+    goto_with(&mut harness, |harness| {
+        node_labelled(harness, "Profile File", |node| {
+            matches!(node.kind, NodeKind::Field(FieldKind::Text))
+        })
+    });
+    press_verb(&mut harness, Verb::Confirm);
+    assert!(
+        harness.state().osk.is_some(),
+        "confirm on the path box opens the on-screen keyboard"
+    );
+    press_verb(&mut harness, Verb::Close);
+    assert!(harness.state().osk.is_none());
+
+    goto_with(&mut harness, |harness| {
+        node_labelled(harness, "Export Slot", |node| {
+            matches!(node.kind, NodeKind::Field(_))
+        })
+    });
+    press_verb(&mut harness, Verb::Confirm);
+    harness.step();
+    assert!(path.is_file(), "Export Slot writes the profile file");
+    let exported = config(&harness).name.clone();
+
+    harness.state_mut().flydigi.config.as_mut().unwrap().name = "Journey Changed".to_string();
+    goto_with(&mut harness, |harness| {
+        node_labelled(harness, "Import Slot", |node| {
+            matches!(node.kind, NodeKind::Field(_))
+        })
+    });
+    press_verb(&mut harness, Verb::Confirm);
+    harness.step();
+    assert_eq!(
+        config(&harness).name,
+        exported,
+        "Import Slot replaces the editor from the file"
+    );
+    assert!(
+        harness.state().flydigi.dirty(),
+        "import stays an unsaved edit until Save Slot"
+    );
+    let _ = std::fs::remove_file(&path);
+}
+
 /// A banner above the page (here the error banner; the daemon-down input
 /// banner behaves the same) must not change page ids: the ring and a
 /// pending Delete keep pointing at the same widgets.

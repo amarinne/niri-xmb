@@ -9,6 +9,7 @@
 mod curves;
 mod derived;
 mod fields;
+mod io;
 pub(crate) mod labels;
 mod lighting;
 mod macros;
@@ -331,6 +332,10 @@ pub(crate) struct Page {
     /// The selected sample of each response curve: left and right stick,
     /// left and right trigger.
     curve_point: [usize; 4],
+    /// File the slot toolbar exports to and imports from.
+    profile_path: String,
+    /// Last Import Slot or Export Slot failure, shown on the path box.
+    profile_error: Option<String>,
     collapse: Option<CollapsePlan>,
     /// Content-region stops recorded during `show`, in build order. The
     /// page cannot reach `StudioApp`, so `ui.rs` drains this into the
@@ -435,6 +440,8 @@ impl Page {
             pinned_keys: std::collections::BTreeSet::new(),
             led_unit: (0, 0),
             curve_point: [0; 4],
+            profile_path: io::default_profile_path(0),
+            profile_error: None,
             collapse: None,
             content_stops: Vec::new(),
         }
@@ -601,6 +608,7 @@ impl Page {
         }
         self.begin(Activity::Refresh);
         self.notice = None;
+        self.profile_error = None;
         if self.jobs.send(Job::Refresh(self.request_id)).is_err() {
             self.activity = None;
             self.notice = Some(Notice::error("Controller worker stopped"));
@@ -633,6 +641,7 @@ impl Page {
             return;
         }
         self.pending_write = None;
+        self.profile_error = None;
         if slot != self.selected {
             self.selected = slot;
             let snapshot = self.slots[slot].clone().unwrap_or(Snapshot {
