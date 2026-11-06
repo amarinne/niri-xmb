@@ -858,8 +858,17 @@
     "ui.flydigi.last_backup": {
       "label": "Last Backup"
     },
+    "ui.flydigi.led_basic_mode": {
+      "label": "Mode"
+    },
     "ui.flydigi.led_blue": {
       "label": "Blue"
+    },
+    "ui.flydigi.led_colour_0": {
+      "label": "Colour 0"
+    },
+    "ui.flydigi.led_colour_1": {
+      "label": "Colour 1"
     },
     "ui.flydigi.led_copy_all": {
       "label": "Copy to All Units"
@@ -872,6 +881,9 @@
     },
     "ui.flydigi.led_mode": {
       "label": "Mode"
+    },
+    "ui.flydigi.led_period": {
+      "label": "Period"
     },
     "ui.flydigi.led_red": {
       "label": "Red"
@@ -893,6 +905,12 @@
     },
     "ui.flydigi.left_trigger_motor": {
       "label": "Left Trigger Motors"
+    },
+    "ui.flydigi.light_scale": {
+      "label": "Light Scale"
+    },
+    "ui.flydigi.lighting_basic": {
+      "label": "Basic"
     },
     "ui.flydigi.lighting_missing": {
       "description": "Save writes the profile only",
@@ -1092,7 +1110,7 @@
       "label": "Backups"
     },
     "ui.flydigi.section.lighting": {
-      "label": "Advanced Lighting"
+      "label": "Lighting"
     },
     "ui.flydigi.section.macros": {
       "label": "Macros"

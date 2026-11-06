@@ -266,6 +266,120 @@ fn save_jobs_only_include_changed_components_and_rebase_verified_bytes() {
 }
 
 #[test]
+fn legacy_led_block_reads_the_fixture_and_a_basic_edit_writes_the_profile() {
+    let (mut page, events, jobs) = manual();
+    let led = &page.config.as_ref().unwrap().led;
+    assert_eq!(
+        (led.mode, led.period, led.light),
+        (4, 40, 160),
+        "fixture legacy LED mode, period and brightness"
+    );
+    assert_eq!(led.rgb0, [0, 0, 255]);
+    assert_eq!(led.rgb1, [0, 0, 0]);
+    assert!(!page.dirty());
+
+    {
+        let led = &mut page.config.as_mut().unwrap().led;
+        led.mode = 6;
+        led.rgb0 = [7, 8, 9];
+    }
+    assert!(page.dirty(), "a basic LED edit dirties the profile");
+
+    assert!(page.request_save());
+    page.confirm_save();
+    let Job::Save {
+        id,
+        slot,
+        config,
+        led,
+        ..
+    } = jobs.try_recv().unwrap()
+    else {
+        panic!("save");
+    };
+    assert!(
+        led.is_none(),
+        "the advanced blob did not change and must not be written"
+    );
+    let config = config.expect("a basic LED edit writes the profile");
+    assert_eq!(config.led.mode, 6);
+    assert_eq!(config.led.rgb0, [7, 8, 9]);
+    events
+        .send(Event::Saved {
+            id,
+            slot,
+            result: Ok((
+                SaveReport {
+                    message: "Saved".into(),
+                    backup: None,
+                },
+                Box::new(
+                    Snapshot {
+                        config: Some(*config),
+                        led: None,
+                    }
+                    .normalize()
+                    .unwrap(),
+                ),
+            )),
+        })
+        .unwrap();
+    page.poll();
+    assert!(!page.dirty());
+}
+
+#[test]
+fn unchanged_basic_led_block_is_not_written_with_the_advanced_blob() {
+    let (mut page, events, jobs) = manual();
+    let stored = page.config.as_ref().unwrap().led.clone();
+    page.led.as_mut().unwrap().light_scale ^= 1;
+    assert!(page.request_save());
+    page.confirm_save();
+    let Job::Save {
+        id,
+        slot,
+        config,
+        led,
+        ..
+    } = jobs.try_recv().unwrap()
+    else {
+        panic!("save");
+    };
+    assert!(
+        config.is_none(),
+        "the unchanged basic block must not be written"
+    );
+    let led = led.expect("the advanced blob write");
+    assert_eq!(
+        page.config.as_ref().unwrap().led,
+        stored,
+        "the basic block bytes stay as stored"
+    );
+    events
+        .send(Event::Saved {
+            id,
+            slot,
+            result: Ok((
+                SaveReport {
+                    message: "Saved".into(),
+                    backup: None,
+                },
+                Box::new(
+                    Snapshot {
+                        config: None,
+                        led: Some(*led),
+                    }
+                    .normalize()
+                    .unwrap(),
+                ),
+            )),
+        })
+        .unwrap();
+    page.poll();
+    assert!(!page.dirty());
+}
+
+#[test]
 fn stale_save_result_cannot_clear_new_edits_or_errors() {
     let (mut page, events, _jobs) = manual();
     page.config.as_mut().unwrap().name = "Edited".into();

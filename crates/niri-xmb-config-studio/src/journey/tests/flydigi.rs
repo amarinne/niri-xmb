@@ -123,7 +123,7 @@ fn flydigi_cards_are_groups() {
         "Motion (Gyro)",
         "Vibration",
         "Macros",
-        "Advanced Lighting",
+        "Lighting",
         "Backups",
     ] {
         let id = card(&harness, title);
@@ -306,6 +306,46 @@ fn flydigi_led_edit_cancels_by_verbs() {
     press_verb(&mut harness, Verb::Close);
     assert!(harness.state().field_edit.is_none());
     assert_eq!(led(&harness), before, "close restores the lighting");
+}
+
+/// Basic LED: the Lighting card starts with Mode, Period, Brightness and the
+/// two colours; stepping Mode edits the profile and close restores it.
+#[test]
+fn flydigi_basic_led_steps_and_cancels_by_verbs() {
+    let mut harness = open_by_verbs();
+    let lighting = card(&harness, "Lighting");
+    let labels: Vec<String> = fields(&harness, lighting)
+        .iter()
+        .map(|node| node.label.clone())
+        .filter(|label| !label.is_empty())
+        .collect();
+    assert!(
+        labels.starts_with(&[
+            "Mode".to_string(),
+            "Period".to_string(),
+            "Brightness".to_string(),
+            "Colour 0".to_string(),
+            "Colour 1".to_string(),
+        ]),
+        "basic block fields: {labels:?}"
+    );
+    let before = config(&harness).led.clone();
+    goto_field(&mut harness, lighting, |fields| {
+        fields.iter().find(|node| node.label == "Mode")
+    });
+    press_verb(&mut harness, Verb::Confirm);
+    assert!(
+        harness.state().field_edit.is_some(),
+        "the step editor opens"
+    );
+    press_verb(&mut harness, Verb::Up);
+    assert_eq!(config(&harness).led.mode, before.mode + 10);
+    press_verb(&mut harness, Verb::Close);
+    assert_eq!(
+        config(&harness).led,
+        before,
+        "close restores the basic block"
+    );
 }
 
 /// A banner above the page (here the error banner; the daemon-down input
