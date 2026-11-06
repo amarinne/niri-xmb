@@ -191,7 +191,7 @@ fn advanced_led(
         byte_row(
             stops,
             ui,
-            t("ui.flydigi.led_mode", "Mode"),
+            t("ui.flydigi.led_mode", "LED Mode"),
             &mut led.led_mode,
         );
         byte_row(

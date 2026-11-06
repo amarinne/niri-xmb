@@ -41,7 +41,7 @@ entry appears as **niri-xmb Config**.
   group.
 - **FlyDigi:** reads and writes the four on-device Vader 4 profiles. Pick a
   slot, then edit its name, the 32-key mapping table with turbo, stick and
-  trigger curves, motion/gyro, body and trigger vibration, and macros. The
+  trigger curves, motion sensing, body and trigger vibration, and macros. The
   lighting card edits the profile's basic LED block (mode, period, brightness,
   and two colours) above the slot's advanced LED blob, including all 160
   per-unit colors: a swatch selects its unit, and the selected unit's editor

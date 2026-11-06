@@ -1,4 +1,4 @@
-//! Motion (gyro) and vibration cards.
+//! Motion sensing and vibration cards.
 
 use crate::flydigi::curves::motion_curve_rows;
 use crate::flydigi::fields::{advanced, byte_row, key_combo_row, switch_row};
@@ -18,7 +18,7 @@ impl Page {
         section_card_keyed(
             ui,
             SECTION_MOTION,
-            t("ui.flydigi.section.motion", "Motion (Gyro)"),
+            t("ui.flydigi.section.motion", "Motion Sensing"),
             |ui| {
                 responsive_group_columns_min(&mut (), ui, 2, 2, 300.0, |_, ui, group| {
                     let motion = &mut config.motion;
