@@ -111,7 +111,7 @@ pub(super) fn spec_id(action: &str) -> Option<(&'static str, bool)> {
         "niri.move-column-right" => ("column-right", true),
         "niri.move-window-monitor-prev" => ("monitor-prev", true),
         "niri.move-window-monitor-next" => ("monitor-next", true),
-        "niri.toggle-overview" | "xmb.open" => ("overview", false),
+        "niri.toggle-overview" | "xmb.toggle" => ("overview", false),
         "niri.close-window" => ("close", false),
         _ => return None,
     };
@@ -313,7 +313,7 @@ mod tests {
         use eframe::egui::{self, Pos2};
         for ppp in [1.0_f32, 1.2, 1.5, 2.0] {
             for (offset_x, offset_y) in [(0.0_f32, 0.0_f32), (13.37, 7.71)] {
-                for action in super::super::DESKTOP_ACTIONS.iter().chain(&["xmb.open"]) {
+                for action in super::super::DESKTOP_ACTIONS.iter().chain(&["xmb.toggle"]) {
                     let ctx = egui::Context::default();
                     let input = egui::RawInput {
                         screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0))),

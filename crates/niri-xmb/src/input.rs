@@ -536,18 +536,20 @@ impl DaemonState {
         Ok(true)
     }
 
-    /// Opening the popup drops keys that are still held: only Popup actions
-    /// run while it is open, and a press must not stick in the focused app.
-    fn open_manual_popup(
+    /// A toggle closes a manual popup and opens it from hidden or peek.
+    fn toggle_manual_popup(
         &mut self,
         surfaces: &mut SurfaceManager,
         renderer: &mut Renderer,
         config: &Config,
         keyboard_emitter: &mut Option<KeyboardEmitter>,
     ) -> Result<bool> {
-        if !gamepad_open_allowed(self.panel.mode()) {
-            return Ok(false);
+        if popup_toggle_closes(self.panel.mode()) {
+            self.hide(surfaces)?;
+            return Ok(true);
         }
+        // Opening drops keys that are still held: only popup actions run
+        // while it is open, and a press must not stick in the focused app.
         self.show_manual_popup(surfaces, renderer, config)?;
         self.release_keys_without_popup(keyboard_emitter)?;
         Ok(true)
@@ -613,9 +615,9 @@ impl DaemonState {
                     return Ok(());
                 }
                 match action {
-                    NaviAction::XmbOpen => {
+                    NaviAction::XmbToggle => {
                         self.dirty |=
-                            self.open_manual_popup(surfaces, renderer, config, keyboard_emitter)?;
+                            self.toggle_manual_popup(surfaces, renderer, config, keyboard_emitter)?;
                     }
                     NaviAction::Niri(action) => {
                         if popup_owns_input {
@@ -808,8 +810,8 @@ fn scroll_deltas(axis: ScrollAxis, steps: i32) -> (i32, i32) {
     }
 }
 
-fn gamepad_open_allowed(mode: PopupMode) -> bool {
-    mode != PopupMode::Manual
+pub(super) fn popup_toggle_closes(mode: PopupMode) -> bool {
+    mode == PopupMode::Manual
 }
 
 /// While the manual popup owns the keyboard, drop new gamepad keys so a
@@ -1227,11 +1229,11 @@ mod tests {
     }
 
     #[test]
-    fn gamepad_open_is_ignored_when_already_manual() {
-        assert!(gamepad_open_allowed(PopupMode::Hidden));
-        assert!(gamepad_open_allowed(PopupMode::Peek));
-        assert!(gamepad_open_allowed(PopupMode::PeekArmed));
-        assert!(!gamepad_open_allowed(PopupMode::Manual));
+    fn popup_toggle_closes_only_a_manual_popup() {
+        assert!(popup_toggle_closes(PopupMode::Manual));
+        assert!(!popup_toggle_closes(PopupMode::Hidden));
+        assert!(!popup_toggle_closes(PopupMode::Peek));
+        assert!(!popup_toggle_closes(PopupMode::PeekArmed));
     }
 
     fn popup_event(event: UiEventKind) -> UiEvent {

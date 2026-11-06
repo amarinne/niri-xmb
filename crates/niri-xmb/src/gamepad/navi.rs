@@ -577,7 +577,7 @@ impl NaviTracker {
                 .into_iter()
                 .collect(),
             NaviAction::Niri(action) => vec![GamepadEvent::Navi(NaviAction::Niri(action))],
-            NaviAction::XmbOpen => vec![GamepadEvent::Navi(NaviAction::XmbOpen)],
+            NaviAction::XmbToggle => vec![GamepadEvent::Navi(NaviAction::XmbToggle)],
             // Held movement already ran from `tick` while the button was down.
             NaviAction::Move(..) => Vec::new(),
         }
@@ -659,7 +659,7 @@ impl NaviTracker {
             // A single fixed jump here made a held D-pad unusable.
             NaviAction::Move(..) => None,
             NaviAction::Niri(action) => Some(GamepadEvent::Navi(NaviAction::Niri(action))),
-            NaviAction::XmbOpen => Some(GamepadEvent::Navi(NaviAction::XmbOpen)),
+            NaviAction::XmbToggle => Some(GamepadEvent::Navi(NaviAction::XmbToggle)),
             NaviAction::Key(key_code) => {
                 self.keyboard_hold.insert(code, key_code);
                 Some(GamepadEvent::Keyboard {
@@ -1088,7 +1088,7 @@ mod tests {
     }
 
     #[test]
-    fn navi_base_maps_clicks_and_xmb_open() {
+    fn navi_base_maps_clicks_and_xmb_toggle() {
         let mut tracker = navi_tracker();
         assert_eq!(
             tracker.update(&key(KeyCode::BTN_SOUTH, 1)),
@@ -1106,7 +1106,7 @@ mod tests {
         );
         assert_eq!(
             tracker.update(&key(KeyCode::BTN_NORTH, 1)),
-            vec![GamepadEvent::Navi(NaviAction::XmbOpen)]
+            vec![GamepadEvent::Navi(NaviAction::XmbToggle)]
         );
     }
 
