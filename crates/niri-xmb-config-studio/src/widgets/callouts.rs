@@ -24,22 +24,14 @@ pub(crate) struct Callout<'a> {
     pub changed: bool,
     pub dimmed: bool,
     pub accent: bool,
-    /// The button is a modifier: pressing it opens extra pages. The row shows
-    /// a tag with the page names in the modifier's colour.
-    pub modifier: Option<ModTag<'a>>,
+    /// The button is a modifier: pressing it opens extra pages. Its face chip
+    /// takes this colour and a pages glyph, and a click opens its first page.
+    pub modifier: Option<Color32>,
     pub selected: bool,
     /// Right column rows mirror the left: face on the left (nearest the
     /// drawing), function on the right.
     pub mirrored: bool,
     pub tooltip: &'a str,
-}
-
-/// Modifier marker on a callout row: the pages the button opens and the
-/// colour that links the row to its page chips.
-#[derive(Clone, Copy)]
-pub(crate) struct ModTag<'a> {
-    pub text: &'a str,
-    pub color: Color32,
 }
 
 /// Where a callout drew its pieces last frame, for the link lines.
@@ -156,7 +148,12 @@ pub(crate) fn callout_row(ui: &mut Ui, callout: &Callout<'_>) -> CalloutOutcome 
         FontId::proportional(10.5),
         face_color,
     );
-    let face_width = face_galley.size().x + 12.0;
+    let glyph_room = if callout.modifier.is_some() {
+        MOD_GLYPH + 4.0
+    } else {
+        0.0
+    };
+    let face_width = face_galley.size().x + 12.0 + glyph_room;
     let chip_height = HEIGHT - 4.0;
     let chip_y = rect.top() + 2.0;
     let face_rect = if callout.mirrored {
@@ -242,10 +239,49 @@ pub(crate) fn callout_row(ui: &mut Ui, callout: &Callout<'_>) -> CalloutOutcome 
             Vec2::new(action_width, chip_height),
         )
     };
-    painter.rect(face_rect, 4.0, face_fill, stroke, StrokeKind::Inside);
+    // A modifier's face chip carries its page colour and glyph and is a
+    // button of its own: a click shows the first page the button opens.
+    let tag_key = if callout.code.is_empty() {
+        callout.face
+    } else {
+        callout.code
+    };
+    let (face_fill, face_stroke) = match callout.modifier {
+        Some(color) => {
+            let tag_response = ui.interact(
+                face_rect,
+                ui.id().with(("mod-tag", tag_key)),
+                Sense::click(),
+            );
+            if tag_response.clicked() {
+                ui.ctx()
+                    .data_mut(|data| data.insert_temp(tag_click_id(), tag_key.to_string()));
+            }
+            let alpha = if tag_response.hovered() { 60 } else { 26 };
+            (
+                Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha),
+                Stroke::new(1.0_f32, color),
+            )
+        }
+        None => (face_fill, stroke),
+    };
+    painter.rect(face_rect, 4.0, face_fill, face_stroke, StrokeKind::Inside);
+    if let Some(color) = callout.modifier {
+        super::icons::paint_pages(
+            &painter,
+            Rect::from_center_size(
+                Pos2::new(
+                    face_rect.left() + 6.0 + MOD_GLYPH * 0.5,
+                    face_rect.center().y,
+                ),
+                Vec2::splat(MOD_GLYPH),
+            ),
+            color,
+        );
+    }
     painter.galley(
         Pos2::new(
-            face_rect.center().x - face_galley.size().x * 0.5,
+            face_rect.right() - 6.0 - face_galley.size().x,
             face_rect.center().y - face_galley.size().y * 0.5,
         ),
         face_galley,
@@ -337,30 +373,7 @@ pub(crate) fn callout_row(ui: &mut Ui, callout: &Callout<'_>) -> CalloutOutcome 
             );
         }
     }
-    let tag_key = if callout.code.is_empty() {
-        callout.face
-    } else {
-        callout.code
-    };
-    let tag_rect = callout.modifier.and_then(|tag| {
-        let rect = mod_tag_rect(
-            &painter,
-            rect,
-            action_rect,
-            callout.mirrored,
-            show_reset,
-            tag,
-        )?;
-        // The tag is a button of its own, apart from the function box: a
-        // click shows the first page this button opens.
-        let tag_response = ui.interact(rect, ui.id().with(("mod-tag", tag_key)), Sense::click());
-        if tag_response.clicked() {
-            ui.ctx()
-                .data_mut(|data| data.insert_temp(tag_click_id(), tag_key.to_string()));
-        }
-        paint_mod_tag(&painter, rect, tag, tag_response.hovered());
-        Some(rect)
-    });
+    let tag_rect = callout.modifier.map(|_| face_rect);
     ui.ctx().data_mut(|data| {
         data.insert_temp(
             pod_key(if callout.code.is_empty() {
@@ -409,11 +422,7 @@ pub(crate) fn callout_row(ui: &mut Ui, callout: &Callout<'_>) -> CalloutOutcome 
     }
 }
 
-/// Gap between the function box and the modifier tag. The two are separate
-/// buttons, so the gap is wider than the one between face and function.
-const TAG_GAP: f32 = 12.0;
-const TAG_GLYPH: f32 = 9.0;
-const TAG_PAD: f32 = 6.0;
+const MOD_GLYPH: f32 = 9.0;
 
 /// Id of the temp value that holds the code of a clicked modifier tag.
 fn tag_click_id() -> egui::Id {
@@ -423,76 +432,6 @@ fn tag_click_id() -> egui::Id {
 /// The code of the modifier tag clicked this frame, if any.
 pub(crate) fn take_tag_click(ctx: &egui::Context) -> Option<String> {
     ctx.data_mut(|data| data.remove_temp::<String>(tag_click_id()))
-}
-
-/// Where the modifier tag goes: on the far side of the function box, in the
-/// free space of the row. `None` when the row has no room for the glyph.
-fn mod_tag_rect(
-    painter: &egui::Painter,
-    row: Rect,
-    action: Rect,
-    mirrored: bool,
-    show_reset: bool,
-    tag: ModTag<'_>,
-) -> Option<Rect> {
-    let reset_room = if show_reset { RESET_W + 4.0 } else { 0.0 };
-    let room = if mirrored {
-        row.right() - action.right() - TAG_GAP - reset_room
-    } else {
-        action.left() - TAG_GAP - row.left() - reset_room
-    };
-    let text_room = room - TAG_PAD * 2.0 - TAG_GLYPH - 4.0;
-    if text_room < 8.0 {
-        return None;
-    }
-    let galley = elided_galley(
-        painter,
-        tag.text,
-        FontId::proportional(9.5),
-        tag.color,
-        text_room,
-    );
-    let width = TAG_PAD * 2.0 + TAG_GLYPH + 4.0 + galley.size().x;
-    let min = if mirrored {
-        Pos2::new(action.right() + TAG_GAP, action.top())
-    } else {
-        Pos2::new(action.left() - TAG_GAP - width, action.top())
-    };
-    Some(Rect::from_min_size(min, Vec2::new(width, action.height())))
-}
-
-fn paint_mod_tag(painter: &egui::Painter, rect: Rect, tag: ModTag<'_>, hovered: bool) {
-    let galley = elided_galley(
-        painter,
-        tag.text,
-        FontId::proportional(9.5),
-        tag.color,
-        rect.width() - TAG_PAD * 2.0 - TAG_GLYPH - 4.0,
-    );
-    let fill_alpha = if hovered { 60 } else { 26 };
-    painter.rect(
-        rect,
-        rect.height() * 0.5,
-        Color32::from_rgba_unmultiplied(tag.color.r(), tag.color.g(), tag.color.b(), fill_alpha),
-        Stroke::new(1.0_f32, tag.color),
-        StrokeKind::Inside,
-    );
-    super::icons::paint_pages(
-        painter,
-        Rect::from_center_size(
-            Pos2::new(rect.left() + TAG_PAD + TAG_GLYPH * 0.5, rect.center().y),
-            Vec2::splat(TAG_GLYPH),
-        ),
-        tag.color,
-    );
-    painter.galley(
-        Pos2::new(
-            rect.left() + TAG_PAD + TAG_GLYPH + 4.0,
-            rect.center().y - galley.size().y * 0.5,
-        ),
-        galley,
-        tag.color,
-    );
 }
 
 /// Trim text to `max_width`, ending with ASCII dots. Long Niri names keep

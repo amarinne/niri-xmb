@@ -9,9 +9,9 @@ use crate::model::{
     defaults, get_path, remove_map_key, set_json_path, set_map_value, template_model,
 };
 use crate::widgets::{
-    Callout, CalloutOutcome, CellMark, CrossCell, CrossGroup, DragAction, DragButton, ModTag,
-    NumericSpec, PickerChoice, Unit, callout_row, chip_button, clear_drag_chip, combo_arrow_step,
-    cross_group, drag_chip, numeric_slider_tracked, stacked_callout,
+    Callout, CalloutOutcome, CellMark, CrossCell, CrossGroup, DragAction, DragButton, NumericSpec,
+    PickerChoice, Unit, callout_row, chip_button, clear_drag_chip, combo_arrow_step, cross_group,
+    drag_chip, numeric_slider_tracked, stacked_callout,
 };
 use crate::{ACCENT, BORDER, OK, StudioApp, TEXT, TEXT_DIM, TEXT_MUTED, card_frame, i18n, tt};
 
@@ -1424,10 +1424,8 @@ impl StudioApp {
 
     fn draw_callout(&self, ui: &mut Ui, view: &CalloutView, mirrored: bool) -> CalloutOutcome {
         let selected = self.selected_code().is_some_and(|code| code == view.code);
-        let tag = (!view.code.is_empty())
-            .then(|| self.modifier_tag(&view.code))
-            .flatten();
-        let color = links::modifier_color(&view.code);
+        let modifier = (!view.code.is_empty() && self.opens_pages(&view.code))
+            .then(|| links::modifier_color(&view.code));
         let outcome = callout_row(
             ui,
             &Callout {
@@ -1439,7 +1437,7 @@ impl StudioApp {
                 changed: view.changed,
                 dimmed: view.dimmed,
                 accent: view.accent,
-                modifier: tag.as_deref().map(|text| ModTag { text, color }),
+                modifier,
                 selected,
                 mirrored,
                 tooltip: &view.tooltip,

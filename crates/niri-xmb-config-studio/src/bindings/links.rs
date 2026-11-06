@@ -65,11 +65,9 @@ impl StudioApp {
         }
     }
 
-    /// Tag text for a callout row: the names of the pages the button opens,
-    /// or `None` when it opens none.
-    pub(super) fn modifier_tag(&self, code: &str) -> Option<String> {
-        let names = modifier_page_names(&self.model, self.template, code);
-        (!names.is_empty()).then(|| names.join(" · "))
+    /// Whether the button is a modifier that opens at least one modset page.
+    pub(super) fn opens_pages(&self, code: &str) -> bool {
+        !modifier_page_names(&self.model, self.template, code).is_empty()
     }
 
     /// Colours under each tab, one per modifier that opens that page.
@@ -247,18 +245,26 @@ impl StudioApp {
                     continue;
                 };
                 let Some(tag) = geometry.tag else { continue };
-                // The face chip sits at the controller side of its row: the
-                // right end in the left column, the left end in the right one.
-                let left = geometry.face.center().x > row.center().x;
+                // The modifier is the face chip at the controller side of its
+                // row: the right end in the left column, the left end in the
+                // right one. Lines arrive from the drawing side.
+                let toward_right = geometry.face.center().x > row.center().x;
                 let start_x =
                     tab.center().x + (index as f32 - (codes.len() as f32 - 1.0) * 0.5) * 3.0;
                 let lane_y = strip_bottom + 4.0 + LANE_STEP * lane as f32;
-                let gutter_x = if left {
-                    tag.left() - 10.0
-                } else {
+                let gutter_x = if toward_right {
                     tag.right() + 10.0
+                } else {
+                    tag.left() - 10.0
                 };
-                let end = Pos2::new(if left { tag.left() } else { tag.right() }, tag.center().y);
+                let end = Pos2::new(
+                    if toward_right {
+                        tag.right()
+                    } else {
+                        tag.left()
+                    },
+                    tag.center().y,
+                );
                 let color = modifier_color(code);
                 let color = Color32::from_rgba_unmultiplied(
                     color.r(),

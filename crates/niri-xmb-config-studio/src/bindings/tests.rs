@@ -1438,31 +1438,21 @@ fn shoulders_and_triggers_are_the_modifiers_of_their_pages() {
 }
 
 #[test]
-fn modifier_tags_sit_on_the_far_side_and_lines_follow_the_toggle() {
+fn modifier_faces_are_the_tag_and_lines_follow_the_toggle() {
     let Some(mut harness) = studio_harness([1440.0, 1100.0], EXAMPLE_CONFIG) else {
         return;
     };
     open_bindings(&mut harness);
     harness.step();
-    let tag = |harness: &Harness<StudioApp>, code: &str| {
+    let pod = |harness: &Harness<StudioApp>, code: &str| {
         crate::widgets::pod_geometry(&harness.ctx, code).unwrap_or_else(|| panic!("{code} pod"))
     };
-    // Left column: the face chip faces the drawing on the right, the tag
-    // sits left of the function box. The right column mirrors it.
-    let lb = tag(&harness, "BTN_TL");
-    let lb_tag = lb.tag.expect("LB opens pages, so its row carries a tag");
-    assert!(
-        lb_tag.right() < lb.face.left(),
-        "{lb_tag:?} vs {:?}",
-        lb.face
-    );
-    let rb = tag(&harness, "BTN_TR");
-    let rb_tag = rb.tag.expect("RB opens pages, so its row carries a tag");
-    assert!(
-        rb_tag.left() > rb.face.right(),
-        "{rb_tag:?} vs {:?}",
-        rb.face
-    );
+    // The modifier is the key chip itself, not a separate pill.
+    for code in ["BTN_TL", "BTN_TR"] {
+        let pod = pod(&harness, code);
+        assert_eq!(pod.tag, Some(pod.face), "{code}");
+    }
+    assert!(pod(&harness, "BTN_THUMBL").tag.is_none());
     // The toggle is on the page and defaults off; the lane space only
     // exists while the lines are on.
     assert!(!harness.state().buttons.show_lines);
@@ -1505,25 +1495,17 @@ fn cross_groups_are_compact_and_sit_against_the_drawing() {
 }
 
 #[test]
-fn clicking_a_modifier_tag_shows_its_first_page() {
+fn clicking_a_modifier_key_shows_its_first_page() {
     let Some(mut harness) = studio_harness([1440.0, 1100.0], EXAMPLE_CONFIG) else {
         return;
     };
     open_bindings(&mut harness);
     harness.step();
-    let tag = crate::widgets::pod_geometry(&harness.ctx, "BTN_TL")
+    let key = crate::widgets::pod_geometry(&harness.ctx, "BTN_TL")
         .and_then(|pod| pod.tag)
-        .expect("LB carries a modifier tag");
-    // The tag is apart from the function box: a visible gap separates them.
-    let row = page_rects(&harness.ctx)
-        .callouts
-        .iter()
-        .find(|(name, _)| name == "BTN_TL")
-        .map(|(_, rect)| *rect)
-        .expect("LB row");
-    assert!(tag.right() < row.right(), "the tag sits inside the row");
+        .expect("LB is a modifier");
     assert_eq!(harness.state().buttons.situation, Situation::Desktop);
-    click(&mut harness, tag.center());
+    click(&mut harness, key.center());
     harness.step();
     assert_eq!(harness.state().buttons.situation, Situation::Set(0));
 }

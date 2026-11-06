@@ -29,7 +29,7 @@ mod audit_tests;
 mod callouts;
 pub(crate) mod icons;
 pub(super) use callouts::{
-    Callout, CalloutOutcome, CellMark, CrossCell, CrossGroup, ModTag, callout_row, cross_group,
+    Callout, CalloutOutcome, CellMark, CrossCell, CrossGroup, callout_row, cross_group,
     pod_geometry, stacked_callout, take_tag_click,
 };
 
