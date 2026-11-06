@@ -17,7 +17,6 @@ pub(crate) struct Callout<'a> {
     pub main: &'a str,
     pub detail: &'a str,
     pub badge: Option<&'a str>,
-    pub changed: bool,
     pub dimmed: bool,
     pub accent: bool,
     /// The button is a modifier: pressing it opens extra pages. A pages glyph
@@ -59,7 +58,7 @@ pub(crate) fn callout_row(ui: &mut Ui, callout: &Callout<'_>) -> CalloutOutcome 
     if !callout.code.is_empty() {
         response.dnd_set_drag_payload(DragButton(callout.code.to_string()));
     }
-    let drop_hover = egui::DragAndDrop::payload::<DragAction>(ui.ctx()).is_some()
+    let drop_hover = drag_payload_present(ui.ctx())
         && ui
             .ctx()
             .pointer_interact_pos()
@@ -342,15 +341,6 @@ pub(crate) fn callout_row(ui: &mut Ui, callout: &Callout<'_>) -> CalloutOutcome 
             },
         );
     });
-    if callout.changed {
-        // The dot sits on the function box it describes, not at the far edge
-        // of the row.
-        painter.circle_filled(
-            Pos2::new(action_rect.right() - 5.0, action_rect.top() + 5.0),
-            2.5,
-            ACCENT,
-        );
-    }
     CalloutOutcome {
         response: if callout.tooltip.is_empty() {
             response
@@ -374,7 +364,7 @@ pub(crate) fn take_tag_click(ctx: &egui::Context) -> Option<String> {
 
 /// Trim text to `max_width`, ending with ASCII dots. Long Niri names keep
 /// their full form in the row tooltip; the painted box stays short.
-fn elided_galley(
+pub(crate) fn elided_galley(
     painter: &egui::Painter,
     text: &str,
     font: FontId,
@@ -421,7 +411,7 @@ pub(crate) fn stacked_callout(ui: &mut Ui, callout: &Callout<'_>) -> CalloutOutc
     if !callout.code.is_empty() {
         response.dnd_set_drag_payload(DragButton(callout.code.to_string()));
     }
-    let drop_hover = egui::DragAndDrop::payload::<DragAction>(ui.ctx()).is_some()
+    let drop_hover = drag_payload_present(ui.ctx())
         && ui
             .ctx()
             .pointer_interact_pos()
@@ -473,9 +463,6 @@ pub(crate) fn stacked_callout(ui: &mut Ui, callout: &Callout<'_>) -> CalloutOutc
         main,
         main_color,
     );
-    if callout.changed {
-        painter.circle_filled(Pos2::new(rect.right() - 6.0, rect.top() + 6.0), 2.5, ACCENT);
-    }
     CalloutOutcome {
         response: if callout.tooltip.is_empty() {
             response
@@ -578,8 +565,6 @@ pub(crate) struct CrossCell<'a> {
     pub code: &'a str,
     pub mark: CellMark,
     pub action: &'a str,
-    pub tooltip: &'a str,
-    pub changed: bool,
     pub dimmed: bool,
     pub selected: bool,
 }
@@ -601,13 +586,38 @@ pub(crate) struct CrossGroup<'a> {
 }
 
 /// What a cross group produced: its response, the four cell rects in
-/// visual order, the clicked cell index, and any action dropped on a cell
-/// as `(cell index, action)`.
+/// visual order, the clicked cell index, and any payload dropped on a cell.
 pub(crate) struct CrossOutcome {
     pub response: egui::Response,
     pub cell_rects: [Rect; 4],
+    pub cell_ids: [egui::Id; 4],
     pub clicked: Option<usize>,
     pub dropped: Option<(usize, String)>,
+    /// A button callout dropped on a cell; swaps the two assignments.
+    pub button_dropped: Option<(usize, String)>,
+    pub secondary_clicked: Option<usize>,
+}
+
+/// A button or an action is being dragged: both read as a drop target.
+fn drag_payload_present(ctx: &egui::Context) -> bool {
+    egui::DragAndDrop::payload::<DragAction>(ctx).is_some()
+        || egui::DragAndDrop::payload::<DragButton>(ctx).is_some()
+}
+
+/// Take a released payload of type `T`. egui's take call consumes whatever
+/// payload is held before trying to downcast it, so check the type first:
+/// otherwise probing for `DragAction` silently eats a `DragButton`.
+pub(crate) fn released_payload<T: 'static + Send + Sync>(
+    ctx: &egui::Context,
+    response: &egui::Response,
+) -> Option<std::sync::Arc<T>> {
+    if !response.contains_pointer()
+        || !ctx.input(|input| input.pointer.any_released())
+        || !egui::DragAndDrop::has_payload_of_type::<T>(ctx)
+    {
+        return None;
+    }
+    egui::DragAndDrop::take_payload::<T>(ctx)
 }
 
 /// Draw the group and report what the user did with it.
@@ -684,19 +694,25 @@ pub(crate) fn cross_group(ui: &mut Ui, group: &CrossGroup<'_>) -> CrossOutcome {
     ];
     let mut clicked = None;
     let mut dropped = None;
+    let mut button_dropped = None;
+    let mut secondary_clicked = None;
+    let mut cell_ids = [egui::Id::NULL; 4];
     for (index, (cell, cell_rect)) in group.cells.iter().zip(cell_rects.iter()).enumerate() {
         let response = ui.interact(
             *cell_rect,
             ui.id().with(("cross-cell", group.title, index)),
             Sense::click_and_drag(),
         );
+        cell_ids[index] = response.id;
         if !cell.code.is_empty() {
             response.dnd_set_drag_payload(DragButton(cell.code.to_string()));
         }
-        if let Some(action) = response.dnd_release_payload::<DragAction>() {
+        if let Some(action) = released_payload::<DragAction>(ui.ctx(), &response) {
             dropped = Some((index, action.0.clone()));
+        } else if let Some(button) = released_payload::<DragButton>(ui.ctx(), &response) {
+            button_dropped = Some((index, button.0.clone()));
         }
-        let drop_hover = egui::DragAndDrop::payload::<DragAction>(ui.ctx()).is_some()
+        let drop_hover = drag_payload_present(ui.ctx())
             && ui
                 .ctx()
                 .pointer_interact_pos()
@@ -758,13 +774,6 @@ pub(crate) fn cross_group(ui: &mut Ui, group: &CrossGroup<'_>) -> CrossOutcome {
             stroke,
             StrokeKind::Inside,
         );
-        if cell.changed {
-            cell_painter.circle_filled(
-                Pos2::new(action_rect.right() - 5.0, action_rect.top() + 5.0),
-                2.5,
-                ACCENT,
-            );
-        }
         let text_color = if cell.dimmed {
             TEXT_DIM
         } else if selected {
@@ -790,20 +799,21 @@ pub(crate) fn cross_group(ui: &mut Ui, group: &CrossGroup<'_>) -> CrossOutcome {
             galley,
             text_color,
         );
-        let response = if cell.tooltip.is_empty() {
-            response
-        } else {
-            response.on_hover_text(cell.tooltip)
-        };
         if response.clicked() {
             clicked = Some(index);
+        }
+        if response.secondary_clicked() {
+            secondary_clicked = Some(index);
         }
     }
     CrossOutcome {
         response: group_response,
         cell_rects,
+        cell_ids,
         clicked,
         dropped,
+        button_dropped,
+        secondary_clicked,
     }
 }
 

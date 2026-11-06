@@ -165,6 +165,45 @@ pub(crate) fn paint_pages(painter: &Painter, rect: Rect, color: Color32) {
     grid.fill(painter, (3.0, 3.0, 9.0, 9.0), color);
 }
 
+/// Trash bin: clear the binding.
+pub(crate) fn paint_trash(painter: &Painter, rect: Rect, color: Color32) {
+    let grid = Grid::centered(painter, rect.center(), 13.0);
+    // Lid, handle, then the body with two ribs.
+    grid.frame(painter, (2.0, 3.0, 11.0, 4.5), color);
+    grid.frame(painter, (5.0, 1.2, 8.0, 3.0), color);
+    grid.frame(painter, (3.0, 4.5, 10.0, 12.0), color);
+    grid.line(painter, (5.5, 6.0), (5.5, 10.5), color);
+    grid.line(painter, (7.5, 6.0), (7.5, 10.5), color);
+}
+
+/// Circular arrow: restore a value to its default.
+pub(crate) fn paint_refresh(painter: &Painter, rect: Rect, color: Color32) {
+    let center = rect.center();
+    let radius = (rect.width().min(rect.height()) * 0.32).max(4.0);
+    let start = -std::f32::consts::FRAC_PI_2;
+    let sweep = std::f32::consts::PI * 1.55;
+    let mut points = Vec::with_capacity(25);
+    for index in 0..=24 {
+        let angle = start + sweep * index as f32 / 24.0;
+        points.push(Pos2::new(
+            snap(painter, center.x + angle.cos() * radius),
+            snap(painter, center.y + angle.sin() * radius),
+        ));
+    }
+    let stroke = stroke(painter, color);
+    painter.add(Shape::line(points.clone(), stroke));
+    let tip = points[points.len() - 1];
+    let tangent = Vec2::new(
+        (start + sweep).cos() - (start + sweep - 0.1).cos(),
+        (start + sweep).sin() - (start + sweep - 0.1).sin(),
+    )
+    .normalized();
+    let side = Vec2::new(-tangent.y, tangent.x);
+    let back = tip - tangent * 4.5;
+    painter.line_segment([tip, back + side * 3.0], stroke);
+    painter.line_segment([tip, back - side * 3.0], stroke);
+}
+
 /// Keyboard: the Buttons tab.
 pub(crate) fn paint_keyboard(painter: &Painter, rect: Rect, color: Color32) {
     let grid = Grid::centered(painter, rect.center(), 16.0);
