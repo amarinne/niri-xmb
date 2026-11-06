@@ -88,7 +88,15 @@ impl StudioApp {
         let items = dock_focus_items(&rects);
         let entries: Vec<(Rect, String)> = items
             .iter()
-            .map(|(key, rect)| (*rect, key.to_string()))
+            .map(|(key, rect)| {
+                let label = rects
+                    .pick_labels
+                    .iter()
+                    .rev()
+                    .find(|(name, _)| name.strip_prefix("dock:") == Some(*key))
+                    .map_or_else(|| (*key).to_string(), |(_, label)| label.clone());
+                (*rect, label)
+            })
             .collect();
         self.focus
             .register_items(ItemGroup::Dock, rects.dock, &entries);

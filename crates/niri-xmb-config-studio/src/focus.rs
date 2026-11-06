@@ -15,8 +15,8 @@ mod registry;
 mod tests;
 
 pub(crate) use registry::{
-    FrameMarks, GroupMark, begin_marks, clear_steps, close_group, mark_kind, mark_row, open_group,
-    request_step, take_marks, take_step,
+    FrameMarks, GroupMark, begin_marks, clear_steps, close_group, mark_kind, mark_label, mark_row,
+    open_group, request_step, take_marks, take_step,
 };
 
 use eframe::egui::{self, Id, Rect};
@@ -416,15 +416,18 @@ impl FocusEngine {
                 continue;
             };
             // The row label nearest on the left, on the same line.
-            let label = marks
-                .rows
-                .iter()
-                .filter(|(label, _)| {
-                    label.y_range().intersects(rect.y_range()) && label.max.x <= rect.min.x + 2.0
-                })
-                .max_by(|a, b| a.0.max.x.total_cmp(&b.0.max.x))
-                .map(|(_, label)| label.clone())
-                .unwrap_or_default();
+            let label = marks.labels.get(id).cloned().unwrap_or_else(|| {
+                marks
+                    .rows
+                    .iter()
+                    .filter(|(label, _)| {
+                        label.y_range().intersects(rect.y_range())
+                            && label.max.x <= rect.min.x + 2.0
+                    })
+                    .max_by(|a, b| a.0.max.x.total_cmp(&b.0.max.x))
+                    .map(|(_, label)| label.clone())
+                    .unwrap_or_default()
+            });
             let kind = marks.kinds.get(id).copied().unwrap_or(FieldKind::Action);
             self.add(NavNode {
                 id: *id,

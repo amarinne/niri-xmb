@@ -37,7 +37,13 @@ const KEYBOARD_TWINS: &[(&str, &str)] = &[
     ),
     (
         "widgets/callouts.rs",
-        "double click on the modifier glyph: Enter on its modset chip opens the page",
+        "double click on the modifier glyph: Enter on its modset chip opens the page; \
+         right-click trash: Enter on the dock trash clears the same binding",
+    ),
+    (
+        "bindings.rs",
+        "drag-swap: pointer-only, the eight pad verbs have no pick-up/lift verb; \
+         right-click trash twin is Enter on the dock trash",
     ),
     (
         "colour_editor.rs",
