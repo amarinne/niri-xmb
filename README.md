@@ -149,7 +149,10 @@ controller returns something different. Backups are kept under
 The studio's **FlyDigi** page offers the same features: slot selection, the
 full 32-key mapping table with turbo, stick and trigger curves, motion, body and
 trigger vibration, macros, the basic LED block, and the advanced per-unit RGB
-lighting blob.
+lighting blob. **Export Slot** in the slot toolbar writes the editor's profile
+to the JSON path in **Profile File**; **Import Slot** loads that JSON (or an
+840-byte raw blob) back as an unsaved edit. Neither action touches the
+controller: only **Save Slot** writes.
 
 ## Installation
 
