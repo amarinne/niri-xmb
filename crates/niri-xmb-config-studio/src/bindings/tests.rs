@@ -2231,7 +2231,7 @@ fn swapping_inside_a_modset_keeps_base_untouched() {
     let action =
         |code: &str| current_action(&harness.state().model, &situation, code).unwrap_or_default();
     assert_eq!(action("BTN_NORTH"), "pointer.right");
-    assert_eq!(action("BTN_EAST"), "xmb.open");
+    assert_eq!(action("BTN_EAST"), "xmb.toggle");
     assert_eq!(
         harness.state().model["gamepad"]["navi"]["bindings"],
         base,
