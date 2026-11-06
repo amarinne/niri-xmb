@@ -45,6 +45,7 @@ const IDENTITY_JSON: &str = include_str!(concat!(
 pub(crate) enum FixtureState {
     Idle,
     Busy,
+    ProfileReady,
     Disconnected,
     Dirty,
     Confirm,
@@ -54,6 +55,7 @@ impl FixtureState {
     pub(crate) fn parse(value: &str) -> Self {
         match value {
             "busy" => Self::Busy,
+            "profile-ready" => Self::ProfileReady,
             "disconnected" => Self::Disconnected,
             "dirty" => Self::Dirty,
             "confirm" => Self::Confirm,
@@ -125,20 +127,18 @@ impl Source for FixtureSource {
         summary()
     }
 
-    fn load(
-        &mut self,
-        slot: usize,
-    ) -> (
-        Result<ControllerConfig, String>,
-        Result<LedConfigV2, String>,
-    ) {
-        (config(slot), led())
+    fn load_profile(&mut self, slot: usize) -> Result<ControllerConfig, String> {
+        config(slot)
+    }
+
+    fn load_lighting(&mut self, _slot: usize) -> Result<LedConfigV2, String> {
+        led()
     }
 
     fn save(
         &mut self,
         slot: usize,
-        _config: &ControllerConfig,
+        _config: Option<&ControllerConfig>,
         _led: Option<&LedConfigV2>,
     ) -> Result<SaveReport, String> {
         Ok(SaveReport {
@@ -185,6 +185,20 @@ impl Page {
                     FixtureState::Busy => {
                         page.activity = Some(Activity::Read(page.selected));
                     }
+                    FixtureState::ProfileReady => {
+                        // The active profile arrived; lighting is still pending.
+                        page.activity = Some(Activity::Read(page.selected));
+                        page.led = None;
+                        page.baseline_led = None;
+                        if let Some(summary) = &mut page.summary {
+                            summary.active = page.selected as u8;
+                            for (slot, summary) in summary.slots.iter_mut().enumerate() {
+                                if slot != page.selected {
+                                    *summary = SlotSummary::default();
+                                }
+                            }
+                        }
+                    }
                     FixtureState::Dirty => apply_sample_edits(&mut page),
                     FixtureState::Confirm => {
                         apply_sample_edits(&mut page);
@@ -198,6 +212,12 @@ impl Page {
             expand: options.focus.as_deref().and_then(section_key),
             expand_all: options.focus.as_deref() == Some("all"),
         });
+        if page.config.is_some() && page.led.is_some() {
+            page.slots[page.selected] = Some(super::Snapshot {
+                config: page.baseline_config.clone(),
+                led: page.baseline_led.clone(),
+            });
+        }
         // The fixture page never sends its opening read jobs.
         page
     }

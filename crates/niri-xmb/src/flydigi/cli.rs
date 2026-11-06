@@ -3,11 +3,11 @@
 use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::config::{ControllerConfig, KeyTarget, Macro, PROFILE_BYTES, PROFILE_SLOTS};
 use super::led::{LED_BYTES, LedConfigV2, Rgb};
-use super::protocol::FlydigiTransport;
+use super::protocol::{ConfigReader, FlydigiTransport};
 
 #[derive(Debug, Subcommand)]
 pub enum ControllerCommand {
@@ -487,7 +487,7 @@ pub fn run(args: ControllerArgs) -> Result<()> {
 
 fn status() -> Result<()> {
     let mut transport = FlydigiTransport::open()?;
-    let info = transport.identify()?;
+    let info = ConfigReader::identify(&mut transport)?;
     println!("device id: {}", info.device_id);
     println!("mac: {}", info.mac_string());
     println!("firmware: {}", info.firmware());
@@ -1112,31 +1112,45 @@ fn read_slot(transport: &mut FlydigiTransport, slot: u8) -> Result<ControllerCon
 
 /// Read a profile twice and require identical bytes. A single read can be
 /// unreliable while the controller is still committing the previous write.
-pub fn read_stable(transport: &mut FlydigiTransport, slot: u8) -> Result<Vec<u8>> {
-    let mut previous = transport.read_config(slot)?;
-    for _ in 0..4 {
-        std::thread::sleep(Duration::from_millis(120));
-        let next = transport.read_config(slot)?;
-        if next == previous {
-            return Ok(previous);
+pub fn read_stable(transport: &mut impl ConfigReader, slot: u8) -> Result<Vec<u8>> {
+    // Retry limits alone multiply into nearly a minute on incomplete streams.
+    // Keep read failures bounded without changing write or rollback timeouts.
+    transport.set_read_deadline(Some(Instant::now() + Duration::from_secs(8)));
+    let result = (|| {
+        let mut previous = transport.read_config(slot)?;
+        for _ in 0..4 {
+            std::thread::sleep(Duration::from_millis(120));
+            let next = transport.read_config(slot)?;
+            if next == previous {
+                return Ok(previous);
+            }
+            previous = next;
         }
-        previous = next;
-    }
-    bail!("profile slot {slot} did not return a stable read; nothing was written")
+        bail!("profile slot {slot} did not return a stable read; nothing was written")
+    })();
+    transport.set_read_deadline(None);
+    result
 }
 
 /// Read the advanced LED blob twice and require identical bytes.
-pub fn read_led_stable(transport: &mut FlydigiTransport, slot: u8) -> Result<Vec<u8>> {
-    let mut previous = transport.read_led_config(slot)?;
-    for _ in 0..4 {
-        std::thread::sleep(Duration::from_millis(120));
-        let next = transport.read_led_config(slot)?;
-        if next == previous {
-            return Ok(previous);
+pub fn read_led_stable(transport: &mut impl ConfigReader, slot: u8) -> Result<Vec<u8>> {
+    // Retry limits alone multiply into nearly a minute on incomplete streams.
+    // Keep read failures bounded without changing write or rollback timeouts.
+    transport.set_read_deadline(Some(Instant::now() + Duration::from_secs(8)));
+    let result = (|| {
+        let mut previous = transport.read_led_config(slot)?;
+        for _ in 0..4 {
+            std::thread::sleep(Duration::from_millis(120));
+            let next = transport.read_led_config(slot)?;
+            if next == previous {
+                return Ok(previous);
+            }
+            previous = next;
         }
-        previous = next;
-    }
-    bail!("LED slot {slot} did not return a stable read; nothing was written")
+        bail!("LED slot {slot} did not return a stable read; nothing was written")
+    })();
+    transport.set_read_deadline(None);
+    result
 }
 
 pub fn write_slot(
@@ -1174,8 +1188,8 @@ pub fn write_slot(
     transport
         .write_config(slot as u8, &blob)
         .with_context(|| format!("write profile slot {slot}"))?;
-    // The controller finishes committing shortly after the last ACK. A second
-    // identical read is required before the write counts as verified.
+    // The controller finishes committing shortly after the last ACK. Require
+    // a matching readback; retry a mismatch before restoring the backup.
     let mut readback = transport.read_config(slot as u8)?;
     if readback != blob {
         transport.settle();
@@ -1337,6 +1351,56 @@ fn hex_encode(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct BudgetReader {
+        fail: bool,
+        deadline: Option<Instant>,
+        deadlines: Vec<bool>,
+    }
+
+    impl ConfigReader for BudgetReader {
+        fn set_read_deadline(&mut self, deadline: Option<Instant>) {
+            self.deadline = deadline;
+            self.deadlines.push(deadline.is_some());
+        }
+        fn identify(&mut self) -> Result<super::super::protocol::DeviceInfo> {
+            unreachable!("read-only fake")
+        }
+        fn read_config(&mut self, _slot: u8) -> Result<Vec<u8>> {
+            assert!(self.deadline.is_some());
+            if self.fail {
+                bail!("disconnected");
+            }
+            Ok(vec![0; PROFILE_BYTES])
+        }
+        fn read_led_config(&mut self, slot: u8) -> Result<Vec<u8>> {
+            self.read_config(slot)
+        }
+    }
+
+    #[test]
+    fn stable_read_budget_is_removed_on_success_and_failure() {
+        for fail in [false, true] {
+            for led in [false, true] {
+                let mut reader = BudgetReader {
+                    fail,
+                    deadline: None,
+                    deadlines: Vec::new(),
+                };
+                let result = if led {
+                    read_led_stable(&mut reader, 0)
+                } else {
+                    read_stable(&mut reader, 0)
+                };
+                assert_eq!(result.is_err(), fail);
+                assert!(
+                    reader.deadline.is_none(),
+                    "no deadline may leak into a later write or rollback"
+                );
+                assert_eq!(reader.deadlines, [true, false]);
+            }
+        }
+    }
 
     #[test]
     fn parses_rgb_with_and_without_hash() {
