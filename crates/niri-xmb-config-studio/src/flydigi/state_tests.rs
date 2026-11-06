@@ -228,6 +228,7 @@ fn save_jobs_only_include_changed_components_and_rebase_verified_bytes() {
             slot,
             config,
             led,
+            ..
         } = jobs.try_recv().unwrap()
         else {
             panic!("save");
@@ -238,10 +239,20 @@ fn save_jobs_only_include_changed_components_and_rebase_verified_bytes() {
             .send(Event::Saved {
                 id,
                 slot,
-                result: Ok(SaveReport {
-                    message: "Saved".into(),
-                    backup: None,
-                }),
+                result: Ok((
+                    SaveReport {
+                        message: "Saved".into(),
+                        backup: None,
+                    },
+                    Box::new(
+                        Snapshot {
+                            config: config.map(|config| *config),
+                            led: led.map(|led| *led),
+                        }
+                        .normalize()
+                        .unwrap(),
+                    ),
+                )),
             })
             .unwrap();
         page.poll();
@@ -262,10 +273,16 @@ fn stale_save_result_cannot_clear_new_edits_or_errors() {
         .send(Event::Saved {
             id: 999,
             slot: 0,
-            result: Ok(SaveReport {
-                message: "Saved".into(),
-                backup: None,
-            }),
+            result: Ok((
+                SaveReport {
+                    message: "Saved".into(),
+                    backup: None,
+                },
+                Box::new(Snapshot {
+                    config: None,
+                    led: None,
+                }),
+            )),
         })
         .unwrap();
     page.poll();
@@ -340,4 +357,87 @@ fn queued_obsolete_reads_never_reach_the_source() {
     assert_eq!(loads.load(std::sync::atomic::Ordering::SeqCst), 1);
     assert_eq!(saves.load(std::sync::atomic::Ordering::SeqCst), 0);
     assert_eq!(events.try_iter().count(), 2);
+}
+
+#[test]
+fn restoring_an_editor_during_a_save_keeps_edits_and_the_actual_rollback_base() {
+    for lighting_only in [false, true] {
+        let (mut page, events, jobs) = manual();
+        let before = page.snapshot();
+        if lighting_only {
+            page.led.as_mut().unwrap().light_scale ^= 1;
+        } else {
+            page.config.as_mut().unwrap().name = "Written".into();
+        }
+        assert!(page.request_save());
+        page.confirm_save();
+        let Job::Save {
+            id,
+            slot,
+            config,
+            led,
+            original,
+        } = jobs.try_recv().unwrap()
+        else {
+            panic!("save");
+        };
+        assert_eq!(original.config.as_ref().unwrap().name, "ff14");
+        // This is the same restore boundary as cancelling a native field editor.
+        page.restore(before);
+        let written = Snapshot {
+            config: config.map(|config| *config),
+            led: led.map(|led| *led),
+        }
+        .normalize()
+        .unwrap();
+        let written_bytes = if lighting_only {
+            written.led.as_ref().unwrap().raw()
+        } else {
+            written.config.as_ref().unwrap().raw()
+        }
+        .to_vec();
+        events
+            .send(Event::Saved {
+                id,
+                slot,
+                result: Ok((
+                    SaveReport {
+                        message: "Saved".into(),
+                        backup: None,
+                    },
+                    Box::new(written),
+                )),
+            })
+            .unwrap();
+        page.poll();
+        assert_eq!(page.config.as_ref().unwrap().name, "ff14");
+        if lighting_only {
+            assert_ne!(
+                page.led.as_ref().unwrap().light_scale,
+                page.baseline_led.as_ref().unwrap().light_scale
+            );
+            assert_eq!(page.led.as_ref().unwrap().raw(), written_bytes);
+        } else {
+            assert_eq!(page.baseline_config.as_ref().unwrap().name, "Written");
+            assert_eq!(page.config.as_ref().unwrap().raw(), written_bytes);
+        }
+        assert!(
+            page.dirty(),
+            "a save reply must not mark other edits as written"
+        );
+        assert!(page.request_save());
+        page.confirm_save();
+        let Job::Save { original, .. } = jobs.try_recv().unwrap() else {
+            panic!("save");
+        };
+        let rollback = if lighting_only {
+            original.led.as_ref().unwrap().raw()
+        } else {
+            original.config.as_ref().unwrap().raw()
+        };
+        assert_eq!(
+            rollback, written_bytes,
+            "a later rollback starts from the last verified save"
+        );
+    }
 }

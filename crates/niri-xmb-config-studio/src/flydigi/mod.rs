@@ -94,6 +94,7 @@ enum Job {
         slot: usize,
         config: Option<Box<ControllerConfig>>,
         led: Option<Box<LedConfigV2>>,
+        original: Box<Snapshot>,
     },
 }
 
@@ -115,7 +116,7 @@ enum Event {
     Saved {
         id: u64,
         slot: usize,
-        result: Result<SaveReport, String>,
+        result: Result<(SaveReport, Box<Snapshot>), String>,
     },
 }
 
@@ -174,6 +175,7 @@ pub(crate) trait Source: Send + 'static {
         slot: usize,
         config: Option<&ControllerConfig>,
         led: Option<&LedConfigV2>,
+        original: &Snapshot,
     ) -> Result<SaveReport, String>;
 }
 
@@ -211,17 +213,29 @@ impl Source for UsbSource {
         slot: usize,
         config: Option<&ControllerConfig>,
         led: Option<&LedConfigV2>,
+        original: &Snapshot,
     ) -> Result<SaveReport, String> {
         let mut transport = FlydigiTransport::open().map_err(|error| format!("{error:#}"))?;
         if let Some(config) = config {
-            write_slot(&mut transport, slot, config, true, Some(config.raw()))
-                .map_err(|error| format!("{error:#}"))?;
+            write_slot(
+                &mut transport,
+                slot,
+                config,
+                true,
+                original.config.as_ref().map(|config| config.raw()),
+            )
+            .map_err(|error| format!("{error:#}"))?;
         }
         let mut message = format!("Slot {} saved and verified", slot + 1);
         let mut backup = None;
         if let Some(led) = led {
-            let path = write_led(&mut transport, slot as u8, led, Some(led.raw()))
-                .map_err(|error| format!("{error:#}"))?;
+            let path = write_led(
+                &mut transport,
+                slot as u8,
+                led,
+                original.led.as_ref().map(|led| led.raw()),
+            )
+            .map_err(|error| format!("{error:#}"))?;
             message = format!("{message}; lighting saved");
             backup = Some(path.display().to_string());
         }
@@ -265,10 +279,20 @@ fn worker(
                 slot,
                 config,
                 led,
+                original,
             } => Event::Saved {
                 id,
                 slot,
-                result: source.save(slot, config.as_deref(), led.as_deref()),
+                result: source
+                    .save(slot, config.as_deref(), led.as_deref(), &original)
+                    .and_then(|report| {
+                        let written = Snapshot {
+                            config: config.map(|config| *config),
+                            led: led.map(|led| *led),
+                        }
+                        .normalize()?;
+                        Ok((report, Box::new(written)))
+                    }),
             },
         };
         if events.send(event).is_err() {
@@ -320,6 +344,26 @@ pub(crate) struct Page {
 pub(crate) struct Snapshot {
     config: Option<ControllerConfig>,
     led: Option<LedConfigV2>,
+}
+
+impl Snapshot {
+    fn normalize(self) -> Result<Self, String> {
+        let config = self
+            .config
+            .map(|config| {
+                config
+                    .to_bytes()
+                    .and_then(|bytes| ControllerConfig::parse(&bytes))
+            })
+            .transpose()
+            .map_err(|error| format!("{error:#}"))?;
+        let led = self
+            .led
+            .map(|led| led.to_bytes().and_then(|bytes| LedConfigV2::parse(&bytes)))
+            .transpose()
+            .map_err(|error| format!("{error:#}"))?;
+        Ok(Self { config, led })
+    }
 }
 
 impl Page {
@@ -515,9 +559,22 @@ impl Page {
             self.notice = Some(Notice::error(error));
             return;
         }
-        let config = (self.config != self.baseline_config).then(|| Box::new(config.clone()));
+        let config = (self.config != self.baseline_config).then(|| {
+            let mut config = config.clone();
+            if let Some(stored) = &self.baseline_config {
+                config.rebase_raw(stored);
+            }
+            Box::new(config)
+        });
         let led = (self.led != self.baseline_led)
-            .then(|| self.led.clone().map(Box::new))
+            .then(|| {
+                self.led.clone().map(|mut led| {
+                    if let Some(stored) = &self.baseline_led {
+                        led.rebase_raw(stored);
+                    }
+                    Box::new(led)
+                })
+            })
             .flatten();
         self.pending_write = None;
         self.begin(Activity::Write(slot));
@@ -527,6 +584,10 @@ impl Page {
             slot,
             config,
             led,
+            original: Box::new(Snapshot {
+                config: self.baseline_config.clone(),
+                led: self.baseline_led.clone(),
+            }),
         };
         if self.jobs.send(job).is_err() {
             self.activity = None;
@@ -733,24 +794,23 @@ impl Page {
                     self.activity = None;
                     self.started = None;
                     match result {
-                        Ok(report) => {
-                            // Future backups and rollback must start from the
-                            // just-verified bytes, not the first read's raw blob.
-                            if let Some(config) = &self.config
-                                && let Ok(bytes) = config.to_bytes()
-                                && let Ok(config) = ControllerConfig::parse(&bytes)
-                            {
-                                self.config = Some(config);
+                        Ok((report, written)) => {
+                            // A cancelled field editor can restore earlier edits
+                            // while USB is writing. Only the submitted snapshot
+                            // becomes stored; keep any intervening UI changes.
+                            if let Some(stored) = written.config {
+                                if let Some(config) = &mut self.config {
+                                    config.rebase_raw(&stored);
+                                }
+                                self.baseline_config = Some(stored);
                             }
-                            if let Some(led) = &self.led
-                                && let Ok(bytes) = led.to_bytes()
-                                && let Ok(led) = LedConfigV2::parse(&bytes)
-                            {
-                                self.led = Some(led);
+                            if let Some(stored) = written.led {
+                                if let Some(led) = &mut self.led {
+                                    led.rebase_raw(&stored);
+                                }
+                                self.baseline_led = Some(stored);
                             }
-                            self.baseline_config = self.config.clone();
-                            self.baseline_led = self.led.clone();
-                            if let Some(config) = &self.config
+                            if let Some(config) = &self.baseline_config
                                 && let Some(summary) = self
                                     .summary
                                     .as_mut()
@@ -762,7 +822,10 @@ impl Page {
                                 self.last_backup = report.backup;
                             }
                             if self.config.is_some() && self.led.is_some() {
-                                self.slots[slot] = Some(self.snapshot());
+                                self.slots[slot] = Some(Snapshot {
+                                    config: self.baseline_config.clone(),
+                                    led: self.baseline_led.clone(),
+                                });
                             }
                             self.notice = Some(Notice::ok(report.message));
                         }
@@ -893,6 +956,7 @@ mod tests {
             slot: usize,
             _config: Option<&ControllerConfig>,
             _led: Option<&LedConfigV2>,
+            _original: &Snapshot,
         ) -> Result<SaveReport, String> {
             self.saves.fetch_add(1, Ordering::SeqCst);
             Ok(SaveReport {

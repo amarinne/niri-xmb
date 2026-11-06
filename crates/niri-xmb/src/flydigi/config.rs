@@ -726,6 +726,11 @@ impl ControllerConfig {
         Ok(out)
     }
 
+    /// Update rollback bytes after verification without replacing current edits.
+    pub fn rebase_raw(&mut self, stored: &Self) {
+        self.raw.clone_from(&stored.raw);
+    }
+
     /// Raw blob this profile was parsed from, if any.
     pub fn raw(&self) -> &[u8] {
         &self.raw

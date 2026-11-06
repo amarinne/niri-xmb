@@ -140,6 +140,7 @@ impl Source for FixtureSource {
         slot: usize,
         _config: Option<&ControllerConfig>,
         _led: Option<&LedConfigV2>,
+        _original: &super::Snapshot,
     ) -> Result<SaveReport, String> {
         Ok(SaveReport {
             message: format!(

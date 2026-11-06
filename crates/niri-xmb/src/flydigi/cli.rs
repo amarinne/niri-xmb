@@ -983,6 +983,8 @@ pub fn write_led(
         Some(blob) if blob.len() == LED_BYTES => blob.to_vec(),
         _ => read_led_stable(transport, slot)?,
     };
+    let mut config = config.clone();
+    config.rebase_raw(&LedConfigV2::parse(&original)?);
     let blob = config.to_bytes()?;
     if blob.len() != LED_BYTES {
         bail!(
@@ -1163,6 +1165,12 @@ pub fn write_slot(
     if slot >= PROFILE_SLOTS {
         bail!("profile slot {slot} is out of range");
     }
+    let original = match original {
+        Some(blob) if blob.len() == PROFILE_BYTES => blob.to_vec(),
+        _ => read_stable(transport, slot as u8)?,
+    };
+    let mut config = config.clone();
+    config.rebase_raw(&ControllerConfig::parse(&original)?);
     let blob = config.to_bytes()?;
     if blob.len() != PROFILE_BYTES {
         bail!(
@@ -1170,10 +1178,6 @@ pub fn write_slot(
             blob.len()
         );
     }
-    let original = match original {
-        Some(blob) if blob.len() == PROFILE_BYTES => blob.to_vec(),
-        _ => read_stable(transport, slot as u8)?,
-    };
     if backup {
         let path = backup_path(slot as u8);
         if let Some(parent) = path.parent() {
