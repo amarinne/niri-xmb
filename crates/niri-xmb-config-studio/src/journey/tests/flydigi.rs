@@ -118,9 +118,9 @@ fn flydigi_cards_are_groups() {
     for title in [
         "Slot Profile",
         "Key Mapping",
-        "Stick Response",
+        "Stick Curve",
         "Trigger Response",
-        "Motion (Gyro)",
+        "Motion Sensing",
         "Vibration",
         "Macros",
         "Lighting",

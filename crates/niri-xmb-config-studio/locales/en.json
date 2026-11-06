@@ -886,7 +886,7 @@
       "label": "Group"
     },
     "ui.flydigi.led_mode": {
-      "label": "Mode"
+      "label": "LED Mode"
     },
     "ui.flydigi.led_period": {
       "label": "Period"
@@ -959,7 +959,7 @@
       "reason": "constraint"
     },
     "ui.flydigi.macro_trigger": {
-      "label": "Trigger Mode"
+      "label": "Trigger Type"
     },
     "ui.flydigi.map_type": {
       "label": "Map Type"
@@ -1128,13 +1128,13 @@
       "label": "Key Mapping"
     },
     "ui.flydigi.section.motion": {
-      "label": "Motion (Gyro)"
+      "label": "Motion Sensing"
     },
     "ui.flydigi.section.profile": {
       "label": "Slot Profile"
     },
     "ui.flydigi.section.sticks": {
-      "label": "Stick Response"
+      "label": "Stick Curve"
     },
     "ui.flydigi.section.triggers": {
       "label": "Trigger Response"

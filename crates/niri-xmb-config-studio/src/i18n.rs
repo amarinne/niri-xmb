@@ -276,6 +276,26 @@ mod tests {
     }
 
     #[test]
+    fn flydigi_labels_apply_the_copy_rules() {
+        // UX-R-036 keeps the key words where a Space Station proposal
+        // renames the concept; UX-R-035 keeps "Mode" where the block
+        // heading already names it.
+        for (key, label) in [
+            ("ui.flydigi.section.sticks", "Stick Curve"),
+            ("ui.flydigi.section.motion", "Motion Sensing"),
+            ("ui.flydigi.macro_trigger", "Trigger Type"),
+            ("ui.flydigi.led_mode", "LED Mode"),
+            ("ui.flydigi.round_type", "Round Type"),
+            ("ui.flydigi.motor_vibr", "Vibration Limit"),
+            ("ui.flydigi.auto_mode", "Mode"),
+            ("ui.flydigi.motion_mode", "Mode"),
+        ] {
+            let entry = entry_for_path(key).expect(key);
+            assert_eq!(entry.label, label, "{key}");
+        }
+    }
+
+    #[test]
     fn dynamic_paths_normalize_to_catalog_keys() {
         assert_eq!(normalize_path("bars.2.output"), "bars.*.output");
         assert_eq!(
