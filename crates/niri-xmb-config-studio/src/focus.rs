@@ -47,7 +47,7 @@ impl ItemGroup {
 
     pub(crate) const fn label(self) -> &'static str {
         match self {
-            Self::Situations => "Layers",
+            Self::Situations => "Modsets",
             Self::Callouts => "Drawing",
             Self::Dock => "Dock",
         }
