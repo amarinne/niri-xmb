@@ -84,7 +84,7 @@ entry appears as **niri-xmb Config**.
   keeps a plain key chip and shows a pages glyph, in the colour of that button,
   where an empty function box would show its dash (before the action when one
   is assigned). Each page tab carries the same colour as a bar on its bottom
-  edge. A click on the glyph shows the first of its pages. The **Lines** chip
+  edge. A double click on the glyph shows the first of its pages; a single click selects the row. The **Lines** chip
   turns on lines from each row to its button on the drawing, and from each
   page tab to the tag of its modifier. It is a studio preference and is off by
   default. Below 820 px the drawing stacks above the two columns. Clicking a callout

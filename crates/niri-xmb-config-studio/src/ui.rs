@@ -32,6 +32,12 @@ fn restart_daemon_label(running: bool) -> &'static str {
     }
 }
 
+/// Id of the status line's click stop, shown while an error is pending.
+/// Global (not salted by the parent) so the sidebar and the narrow bar agree.
+pub(crate) fn status_stop_id() -> egui::Id {
+    egui::Id::new("studio-action-status")
+}
+
 impl StudioApp {
     pub(crate) fn command_bar(&mut self, ctx: &egui::Context) {
         let bar = egui::TopBottomPanel::top("command-bar")
@@ -143,16 +149,31 @@ impl StudioApp {
     }
 
     /// Status line: pending count, invalid-field count, or "All saved",
-    /// coloured to match. One text, no extra indicator.
+    /// coloured to match. A save or restart error, and a lost controller
+    /// input path, show as hover cards on this line, so every problem is in
+    /// one place beside the actions. Clicking an error clears it.
     fn action_status(&mut self, ui: &mut Ui) {
-        let (text, color) = if !self.error.is_empty() || !self.field_errors.is_empty() {
+        let has_error = !self.error.is_empty();
+        let (text, color) = if has_error || !self.field_errors.is_empty() {
             (format!("{} to fix", self.field_errors.len().max(1)), ERROR)
         } else if let n @ 1.. = self.pending_count() {
             (format!("{n} unsaved"), WARN)
         } else {
             ("All saved".to_string(), OK)
         };
-        ui.label(RichText::new(text).size(11.5).color(color));
+        ui.horizontal(|ui| {
+            let label = ui.label(RichText::new(text).size(11.5).color(color));
+            if has_error {
+                let response = ui.interact(label.rect, status_stop_id(), Sense::click());
+                crate::focus::mark_kind(ui, response.id, crate::focus::FieldKind::Action);
+                self.chrome_stops.push((response.id, response.rect));
+                crate::widgets::warn_hover(ui, response.rect, &self.error);
+                if response.clicked() {
+                    self.error.clear();
+                }
+            }
+            self.input_notice(ui);
+        });
     }
 
     fn pending_count(&mut self) -> usize {
@@ -765,44 +786,15 @@ impl StudioApp {
             });
     }
 
-    fn error_banner(&mut self, ui: &mut Ui) {
-        let has_error = !self.error.is_empty();
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(20.0, 14.0), Sense::hover());
-        let response = ui.interact(
-            rect,
-            ui.id().with("error-status"),
-            if has_error {
-                Sense::click()
-            } else {
-                Sense::hover()
-            },
-        );
-        if has_error {
-            ui.painter().text(
-                rect.center(),
-                Align2::CENTER_CENTER,
-                "!",
-                egui::FontId::proportional(12.0),
-                ERROR,
-            );
-            crate::focus::mark_kind(ui, response.id, crate::focus::FieldKind::Action);
-            self.chrome_stops.push((response.id, response.rect));
-        }
-        crate::widgets::warn_hover(ui, response.rect, &self.error);
-        if response.clicked() {
-            self.error.clear();
-        }
-    }
-
-    /// D9 banner: names why pad input cannot reach the studio. Skips the
-    /// dead-daemon note while the studio itself is restarting the daemon.
-    fn input_banner(&mut self, ui: &mut Ui) {
+    /// D9 notice: names why pad input cannot reach the studio, as a mark with
+    /// a hover card beside the status. Skips the dead-daemon note while the
+    /// studio itself is restarting the daemon.
+    fn input_notice(&mut self, ui: &mut Ui) {
         let state = self
             .live
             .lock()
             .map(|live| live.studio_input_state())
             .unwrap_or(StudioInputState::Ok);
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(20.0, 14.0), Sense::hover());
         if state == StudioInputState::Ok
             || (state == StudioInputState::DaemonDown
                 && (self.save_in_flight || self.restart_in_flight))
@@ -833,6 +825,7 @@ impl StudioApp {
                 "A controller is connected, but the daemon opened no reader for it.".to_string()
             }
         };
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(14.0, 14.0), Sense::hover());
         ui.painter().text(
             rect.center(),
             Align2::CENTER_CENTER,
@@ -868,20 +861,7 @@ impl StudioApp {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 ui.scope(|ui| {
                     ui.spacing_mut().item_spacing.y = spacing;
-                    let header_top = ui.cursor().top();
                     self.breadcrumb_line(ui);
-                    let status_rect = egui::Rect::from_min_size(
-                        egui::pos2(ui.max_rect().right() - 48.0, header_top),
-                        Vec2::new(48.0, 14.0),
-                    );
-                    let mut status = ui.new_child(
-                        egui::UiBuilder::new()
-                            .id_salt("page-status")
-                            .max_rect(status_rect)
-                            .layout(Layout::right_to_left(Align::Center)),
-                    );
-                    self.error_banner(&mut status);
-                    self.input_banner(&mut status);
                     ui.add_space(6.0);
                 });
                 ui.spacing_mut().item_spacing.y = spacing;

@@ -347,7 +347,6 @@ pub(crate) struct PageState {
     /// Reset pills on changed callouts, in draw order. They follow the
     /// callouts in the tree so pad focus can reach a Reset for the shown
     /// situation.
-    pub(crate) callout_resets: Vec<(String, Rect)>,
     /// Callout code clicked this frame, resolved to a focus index once the
     /// order above is complete.
     callout_clicked: Option<String>,
@@ -1118,7 +1117,6 @@ impl StudioApp {
         begin_page_rects(ui.ctx());
         begin_hover_frame(ui.ctx());
         self.buttons.callout_rects.clear();
-        self.buttons.callout_resets.clear();
         self.buttons.callout_clicked = None;
         if !self.buttons.lines_loaded {
             self.buttons.show_lines = crate::prefs::load_show_lines();
@@ -1454,13 +1452,6 @@ impl StudioApp {
         self.buttons
             .callout_rects
             .push((code.to_string(), outcome.response.rect));
-        if let Some(rect) = outcome.reset_rect {
-            self.buttons.callout_resets.push((code.to_string(), rect));
-        }
-        if outcome.reset {
-            self.reset_code_in_situation(code);
-            return;
-        }
         if let Some(action) = outcome.response.dnd_release_payload::<DragAction>() {
             // An action dropped on this callout is assigned to its button.
             let action = action.0.clone();
@@ -1480,28 +1471,6 @@ impl StudioApp {
             self.buttons.callout_clicked = Some(code.to_string());
             self.handle_code_click(code);
         }
-    }
-
-    /// Reset one control in the situation the page is showing. Desktop also
-    /// restores the popup verb mapping; a modset drops its override.
-    fn reset_code_in_situation(&mut self, code: &str) {
-        let situation = self.buttons.situation.clone();
-        match &situation {
-            Situation::Desktop => {
-                let default = default_action(&Situation::Desktop, code);
-                set_or_remove(
-                    &mut self.model,
-                    "gamepad.navi.bindings",
-                    code,
-                    default.as_deref(),
-                );
-                popup::reset_button(&mut self.model, code);
-            }
-            Situation::Set(_) => {
-                apply_picker_choice(&mut self.model, &situation, code, PickerChoice::Default)
-            }
-        }
-        select_code_for(self, code);
     }
 
     /// Two-click edit: a click opens the dock for that control, and a second
@@ -1622,15 +1591,8 @@ impl StudioApp {
             self.buttons
                 .callout_rects
                 .push((codes[index].to_string(), *rect));
-            if let Some(pill) = outcome.reset_rects[index] {
-                self.buttons
-                    .callout_resets
-                    .push((codes[index].to_string(), pill));
-            }
         }
-        if let Some(index) = outcome.reset {
-            self.reset_code_in_situation(codes[index]);
-        } else if let Some((index, action)) = outcome.dropped {
+        if let Some((index, action)) = outcome.dropped {
             let situation = self.buttons.situation.clone();
             apply_picker_choice(
                 &mut self.model,
@@ -1669,11 +1631,7 @@ impl StudioApp {
                     || view.face.clone(),
                     |badge| format!("{} · {badge}", view.face),
                 );
-                let main = if view.dimmed && matches!(situation, Situation::Set(_)) {
-                    format!("{} (Base)", view.main)
-                } else {
-                    view.main.clone()
-                };
+                let main = view.main.clone();
                 let outcome = stacked_callout(
                     &mut columns[index],
                     &Callout {
