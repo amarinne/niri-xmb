@@ -129,15 +129,23 @@ impl PadMapper {
             &self.bindings
         };
         if let Some(target) = self.context.verb_target() {
+            let popup = target == VerbTarget::Popup;
             // Only the popup keeps desktop analog state. Verb buttons never
             // arm desktop sets, holds, clicks, or virtual keyboard keys.
-            if target == VerbTarget::Popup
+            let analog = popup
                 && event.event_type() == EventType::ABSOLUTE
-                && super::hat::hat_axis(event.code()).is_none()
-            {
+                && super::hat::hat_axis(event.code()).is_none();
+            if analog {
                 self.tracker.update_at(event, timestamp);
             }
-            let events = self
+            // The popup keeps its input table, but a toggle binding still
+            // closes it. When the same input is also a popup verb, the verb
+            // wins: the toggle is not emitted for that event.
+            let toggle_binding = popup
+                && !analog
+                && self.context.mode() == GamepadMode::Navi
+                && !popup_owns_event(event, bindings);
+            let mut events = self
                 .popup
                 .update(event, bindings)
                 .into_iter()
@@ -150,7 +158,15 @@ impl PadMapper {
                     }
                     _ => None,
                 })
-                .collect();
+                .collect::<Vec<_>>();
+            if toggle_binding {
+                events.extend(
+                    self.tracker
+                        .update_at(event, timestamp)
+                        .into_iter()
+                        .filter(|event| matches!(event, GamepadEvent::Navi(NaviAction::XmbToggle))),
+                );
+            }
             return (false, events);
         }
         if self.context.mode() != GamepadMode::Navi {
@@ -159,9 +175,9 @@ impl PadMapper {
         let mut events = self.tracker.update_at(event, timestamp);
         // The desktop path consumes only the open combo, never popup bindings.
         if self.popup.update(event, &HashMap::new())
-            == Some(GamepadEvent::Navi(NaviAction::XmbOpen))
+            == Some(GamepadEvent::Navi(NaviAction::XmbToggle))
         {
-            events.push(GamepadEvent::Navi(NaviAction::XmbOpen));
+            events.push(GamepadEvent::Navi(NaviAction::XmbToggle));
         }
         (false, events)
     }
@@ -172,6 +188,18 @@ impl PadMapper {
         } else {
             Vec::new()
         }
+    }
+}
+
+/// Whether the popup verb table owns this input, in which case a navi toggle
+/// binding on the same button does not run while the popup is open.
+fn popup_owns_event(event: &InputEvent, bindings: &HashMap<u16, PopupVerb>) -> bool {
+    match event.event_type() {
+        EventType::KEY => bindings.contains_key(&event.code()),
+        EventType::ABSOLUTE => super::hat::hat_axis(event.code())
+            .and_then(|axis| super::hat::hat_direction(axis, event.value()))
+            .is_some_and(|index| bindings.contains_key(&super::hat::dpad_code(index))),
+        _ => false,
     }
 }
 
