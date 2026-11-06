@@ -13,7 +13,6 @@ use std::time::{Duration, Instant};
 
 impl StudioApp {
     pub(crate) fn keyboard_section(&mut self, ui: &mut Ui) {
-        self.section_header(ui);
         if self.keymap_at.elapsed() > Duration::from_secs(5) {
             self.reload_keymap();
         }

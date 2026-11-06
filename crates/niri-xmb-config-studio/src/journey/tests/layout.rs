@@ -418,7 +418,7 @@ fn dock_keyboard_uses_square_keys_and_fits_at_both_owner_widths() {
 #[test]
 fn pointer_on_partially_visible_text_field_does_not_reveal_its_cursor() {
     // A short window is the point of this test: the field must be cut off.
-    let mut harness = require_harness([BASELINE[0], 600.0], journey_config("layout_pointer_text"));
+    let mut harness = require_harness([BASELINE[0], 520.0], journey_config("layout_pointer_text"));
     open_controller_tab(&mut harness, ControllerTab::Bindings);
     harness.state_mut().buttons.situation = Situation::Set(0);
     let settings = page_rects(&harness.ctx)

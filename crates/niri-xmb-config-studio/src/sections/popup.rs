@@ -148,7 +148,6 @@ impl StudioApp {
     }
 
     pub(crate) fn popup_section(&mut self, ui: &mut Ui) {
-        self.section_header(ui);
         let width = ui.available_width();
         if width >= 960.0 {
             let preview_width = (width * 0.44).clamp(420.0, 680.0);

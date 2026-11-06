@@ -154,19 +154,16 @@ impl StudioApp {
         }
     }
 
-    /// Page title row: the section title and hint on the left, one fixed tab
-    /// strip on the right. The strip sits in this row for every tab, so it
-    /// never moves and adds no vertical space of its own.
+    /// Page tab strip at the left edge. The sidebar already names the page,
+    /// so there is no title; the strip sits in the same row for every tab, so
+    /// it never moves.
     fn controller_page_header(&mut self, ui: &mut Ui) {
         let mut tabs = [Rect::NOTHING; 4];
         ui.horizontal(|ui| {
-            ui.label(RichText::new(self.section.title()).size(20.0).strong());
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                for index in (0..ControllerTab::ALL.len()).rev() {
-                    tabs[index] = self.controller_tab_button(ui, ControllerTab::ALL[index]);
-                }
-            });
+            ui.spacing_mut().item_spacing.x = 6.0;
+            for (slot, tab) in tabs.iter_mut().zip(ControllerTab::ALL) {
+                *slot = self.controller_tab_button(ui, tab);
+            }
         });
         for (index, rect) in tabs.iter().enumerate() {
             let section = self.section.index();
@@ -515,11 +512,15 @@ mod headless_layout_tests {
         key(&mut harness, egui::Key::ArrowDown);
         assert_eq!(harness.state().menu_index, 4);
         key(&mut harness, egui::Key::ArrowDown);
+        assert_eq!(harness.state().menu_index, 5);
+        key(&mut harness, egui::Key::ArrowDown);
         assert_eq!(
             harness.state().menu_index,
             3,
             "arrows wrap over enabled items only"
         );
+        key(&mut harness, egui::Key::ArrowUp);
+        assert_eq!(harness.state().menu_index, 5);
         key(&mut harness, egui::Key::ArrowUp);
         assert_eq!(harness.state().menu_index, 4);
         key(&mut harness, egui::Key::Enter);

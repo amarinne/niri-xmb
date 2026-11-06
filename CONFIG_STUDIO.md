@@ -60,9 +60,10 @@ entry appears as **niri-xmb Config**.
   partial D-pad maps without ever mutating the file on load. Disabling a card
   collapses it to its header (icon, title, enable switch); enabling it expands
   its source, stick, and tuning options.
-- **Buttons** is one full-width card. A fixed tab strip in the page header
-  selects **Buttons**, **Analog**, **Diagnostics**, or **Device Settings** and
-  stays in the same place on every tab. A segmented switch always shows
+- **Buttons** is one full-width card. A fixed tab strip at the left edge of the
+  page (there is no page title; the sidebar names the page) selects **Buttons**,
+  **Analog**, **Diagnostics**, or **Device** and stays in the same place on
+  every tab. A segmented switch always shows
   **Base** (`gamepad.navi.bindings`),
   and each configured modset (`gamepad.navi.modset`).
   **+ Modset** adds an unused single-input activator and leaves the name empty, so it
@@ -259,8 +260,9 @@ previous, and close. The keyboard and the pad send the same verbs.
   and Popup) and keep the depth; each page keeps its own path. In the Buttons
   Layers group they cycle the layers.
 - **Breadcrumb and hints.** The page header shows the focused path, for
-  example `Controller › Buttons › Layers › LB`. The hint bar shows
-  the first input of each verb and its meaning at the current level: pad
+  example `Controller › Buttons › Layers › LB`. The key hints (a small
+  floating pill at the bottom; **Hide Key Hints** in the Esc menu turns it off)
+  show the first input of each verb and its meaning at the current level: pad
   glyphs after a pad verb, key names after a keyboard verb.
 - **Pad verbs.** In game mode, the daemon sends pad verbs to the focused
   studio as `verb` frames on the live socket (daemon slice S2). The studio
