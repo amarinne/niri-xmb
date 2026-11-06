@@ -318,6 +318,44 @@ fn event_boundary_popup_target_closes_from_a_modset_toggle_binding() {
 }
 
 #[test]
+fn event_boundary_held_modset_toggle_beats_a_popup_verb_again_and_again() {
+    use crate::config::NaviAction;
+    // The owner's bind: hold L1, press X (cross, South) to toggle the popup.
+    // South is also the popup's Confirm; with L1 held the modset bind rules,
+    // so the chord keeps toggling, like holding Mod and tapping Z.
+    let mut config = GamepadConfig::default();
+    config.navi.modset[0]
+        .bindings
+        .insert("BTN_SOUTH".into(), "xmb.toggle".into());
+    let mut context = PadContext::new(GamepadMode::Navi);
+    let mut mapper = PadMapper::new(&config, context.clone(), HashMap::new());
+    let toggle = vec![GamepadEvent::Navi(NaviAction::XmbToggle)];
+
+    feed(&mut mapper, key(KeyCode::BTN_TL, 1));
+    assert_eq!(feed(&mut mapper, key(KeyCode::BTN_SOUTH, 1)), toggle);
+    feed(&mut mapper, key(KeyCode::BTN_SOUTH, 0));
+    for popup in [true, false, true, false] {
+        context.focus(None, popup);
+        mapper.sync(context.clone());
+        assert_eq!(
+            feed(&mut mapper, key(KeyCode::BTN_SOUTH, 1)),
+            toggle,
+            "popup open: {popup}"
+        );
+        feed(&mut mapper, key(KeyCode::BTN_SOUTH, 0));
+    }
+
+    // Released activator: South is the popup's Confirm again while it is open.
+    context.focus(None, true);
+    mapper.sync(context.clone());
+    feed(&mut mapper, key(KeyCode::BTN_TL, 0));
+    assert_eq!(
+        feed(&mut mapper, key(KeyCode::BTN_SOUTH, 1)),
+        vec![GamepadEvent::Popup(PopupVerb::Confirm)]
+    );
+}
+
+#[test]
 fn event_boundary_popup_target_closes_from_a_guide_button_toggle_binding() {
     use crate::config::NaviAction;
     let mut config = GamepadConfig::default();

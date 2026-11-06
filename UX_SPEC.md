@@ -247,7 +247,9 @@ Start and Guide have no default popup verb. `xmb.toggle` belongs to the desktop:
 it opens the manual popup from hidden or peek and closes it while open. In
 navi mode a pad button bound to it also works inside the popup. A button that
 is also a popup verb input keeps that verb, so it cannot close the popup; use
-another button. `gamepad.open_combo` opens from navi mode and is empty by
+another button. A modset binding of `xmb.toggle` is stronger: while its
+activator is held (the held activator survives the popup opening or closing),
+it wins over a popup verb on the same button, so LB + X toggles repeatedly. `gamepad.open_combo` opens from navi mode and is empty by
 default.
 
 The studio's **Reset all** action replaces the popup verb, Navi, modset, and
