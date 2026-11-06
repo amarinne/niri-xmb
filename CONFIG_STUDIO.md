@@ -65,8 +65,8 @@ entry appears as **niri-xmb Config**.
   stays in the same place on every tab. A segmented switch always shows
   **Base** (`gamepad.navi.bindings`),
   and each configured modset (`gamepad.navi.modset`).
-  **+ Modset** adds an unused single-input activator and names it after that
-  button. Every entry can be renamed or deleted. Activator inputs accept
+  **+ Modset** adds an unused single-input activator and leaves the name empty, so it
+  shows that button in the current layout. Every entry can be renamed or deleted. Activator inputs accept
   comma-separated buttons and `ABS_Z` / `ABS_RZ`. Each entry allows one to four
   distinct inputs; the list allows eight entries. Explicit names and activator
   sets must be unique; an omitted name shows the activator labels.
@@ -295,7 +295,7 @@ The dock keyboard uses the Keyboard drawing's square key geometry and fits its c
   sliders span their whole valid envelope because a point may sit anywhere.
 - `+ Add bar` / `+ Add placement` seed an unused live output name (falling
   back to `eDP-1`, `HDMI-A-1`, …) and `+ Modset` seeds a valid single-input
-  modset named after its button, so new items are valid on creation instead of
+  modset with no stored name (it shows its button), so new items are valid on creation instead of
   failing at save time.
 - While any field is invalid, Save and Save & Restart are disabled and
   the action bar counts the invalid fields. Choosing `(none)` in the

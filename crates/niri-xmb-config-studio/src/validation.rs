@@ -723,7 +723,8 @@ mod tests {
     #[test]
     fn invalid_numeric_text_does_not_hide_modset_errors_or_change_daemon_wording() {
         let mut config = Config::default();
-        config.gamepad.navi.modset[1].name = config.gamepad.navi.modset[0].name.clone();
+        config.gamepad.navi.modset[0].name = "Same".into();
+        config.gamepad.navi.modset[1].name = "Same".into();
         config.gamepad.navi.modset[1].activator = vec!["ABS_X".into()];
         let messages = config.validate_all();
         let mut model = serde_json::to_value(config).unwrap();

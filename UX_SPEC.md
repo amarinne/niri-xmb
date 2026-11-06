@@ -131,7 +131,8 @@ Navi actions call Niri directly.
 Each modset has an optional `name`, an `activator` list, and a `bindings`
 table. An omitted name shows the activator's button labels: `LB`, `LT Pull`,
 or a composed `LB+RB`. A name that is set must be unique and wins over the
-derived label. Configure up to eight modsets with one to four distinct inputs each.
+derived label. The derived label is never stored: it follows the controller
+layout (`L1` on a PlayStation pad, `LB` on an Xbox pad). Configure up to eight modsets with one to four distinct inputs each.
 Inputs accept evdev button names, 16-bit button codes, and trigger axes
 `ABS_Z` or `ABS_RZ`. Other axes are invalid. No two entries can have the same
 activator set, regardless of order or button aliases. Trigger inputs count as
@@ -178,8 +179,8 @@ The Buttons page has one fixed-height toolbar directly above the drawing.
 On its left are Layers, Base and each modset in config order, and + Modset.
 Each chip shows its activator inputs once when the name is the derived
 activator label, otherwise the inputs and the name. Selecting the active
-modset chip returns to Base. New entries start valid and are named after the
-button they take. The chip's hover text names its layer and activation, so no
+modset chip returns to Base. New entries start valid and unnamed, so the chip
+shows the button they take in the current layout. The chip's hover text names its layer and activation, so no
 separate status line sits below the row.
 
 The toolbar's right side holds three panel toggles: Layer settings, Press

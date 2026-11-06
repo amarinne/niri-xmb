@@ -1,12 +1,33 @@
 //! Modset layers share the Base controller drawing and binding dock.
 use super::*;
 use egui::Color32;
-use niri_xmb::config::{GamepadModsetConfig, MODSET_MAX_COUNT, XHB_TAP_MAX_MS, XHB_TAP_MIN_MS};
+use niri_xmb::config::{MODSET_MAX_COUNT, XHB_TAP_MAX_MS, XHB_TAP_MIN_MS};
 
-pub(super) fn set_label(model: &Value, index: usize) -> String {
-    let sets: Vec<GamepadModsetConfig> =
-        serde_json::from_value(model["gamepad"]["navi"]["modset"].clone()).unwrap_or_default();
-    niri_xmb::config::modset_label(&sets, index)
+/// The modset's name: the user's own, or the activator's button labels in
+/// the current layout. A stored name equal to the derived label under any
+/// layout is old seeded data, not a user choice.
+pub(super) fn set_label(template: Template, model: &Value, index: usize) -> String {
+    explicit_name(model, index).unwrap_or_else(|| derived_label(template, model, index))
+}
+
+fn derived_label(template: Template, model: &Value, index: usize) -> String {
+    model["gamepad"]["navi"]["modset"][index]["activator"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(|input| input_label(template, input))
+        .collect::<Vec<_>>()
+        .join("+")
+}
+
+fn explicit_name(model: &Value, index: usize) -> Option<String> {
+    let name = model["gamepad"]["navi"]["modset"][index]["name"]
+        .as_str()?
+        .trim();
+    let derived = [Template::Xbox, Template::Ds4, Template::Switch]
+        .map(|template| derived_label(template, model, index));
+    (!name.is_empty() && !derived.iter().any(|label| label == name)).then(|| name.to_string())
 }
 
 pub(super) fn default_set_action(model: &Value, index: usize, code: &str) -> Option<String> {
@@ -33,7 +54,7 @@ pub(super) fn new_modset_seed(model: &Value, template: Template) -> Option<Value
         return None;
     }
     let names: BTreeSet<_> = (0..modset_count(model))
-        .map(|index| set_label(model, index))
+        .map(|index| set_label(template, model, index))
         .collect();
     let input = BUTTONS
         .iter()
@@ -59,26 +80,16 @@ pub(super) fn new_modset_seed(model: &Value, template: Template) -> Option<Value
                             })
                     })
         })?;
-    let name = input_label(template, input);
-    Some(json!({"name": name, "activator": [input], "bindings": {}}))
+    Some(json!({"activator": [input], "bindings": {}}))
 }
 
 /// Chip text names the inputs once when the label is the derived activator
 /// label, and shows both when the user gave the modset its own name.
 pub(super) fn layer_label(template: Template, model: &Value, index: usize) -> String {
-    let inputs = model["gamepad"]["navi"]["modset"][index]["activator"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .map(|input| input_label(template, input))
-        .collect::<Vec<_>>()
-        .join("+");
-    let name = set_label(model, index);
-    if name == inputs {
-        inputs
-    } else {
-        format!("{inputs} · {name}")
+    let inputs = derived_label(template, model, index);
+    match explicit_name(model, index) {
+        Some(name) => format!("{inputs} · {name}"),
+        None => inputs,
     }
 }
 
@@ -368,7 +379,13 @@ impl StudioApp {
     }
 }
 
-pub(super) fn set_callout(view: &mut CalloutView, model: &Value, set: usize, code: &str) {
+pub(super) fn set_callout(
+    view: &mut CalloutView,
+    template: Template,
+    model: &Value,
+    set: usize,
+    code: &str,
+) {
     if selected_activator(model, set, code) {
         let inputs = codes(&model["gamepad"]["navi"]["modset"][set]["activator"]);
         let axis = match code {
@@ -398,7 +415,7 @@ pub(super) fn set_callout(view: &mut CalloutView, model: &Value, set: usize, cod
     {
         view.accent = true;
         view.dimmed = false;
-        view.detail = set_label(model, set);
+        view.detail = set_label(template, model, set);
     } else {
         let action = current_action(model, &Situation::Desktop, code);
         view.main = action.as_deref().map_or_else(

@@ -255,10 +255,10 @@ pub(crate) enum Situation {
 }
 
 impl Situation {
-    fn label(&self, _template: Template, model: &Value) -> String {
+    fn label(&self, template: Template, model: &Value) -> String {
         match self {
             Self::Desktop => "Base".to_string(),
-            Self::Set(set) => xhb::set_label(model, *set),
+            Self::Set(set) => xhb::set_label(template, model, *set),
         }
     }
 
@@ -860,7 +860,7 @@ pub(crate) fn callout_view(
             view.detail = detail.join(" · ");
         }
         Situation::Set(set) => {
-            xhb::set_callout(&mut view, model, *set, code);
+            xhb::set_callout(&mut view, template, model, *set, code);
             view.raw = resolved_set_action(model, *set, code);
         }
     }
