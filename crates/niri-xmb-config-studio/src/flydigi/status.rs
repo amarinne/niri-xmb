@@ -285,7 +285,62 @@ impl Page {
                     .color(if self.derived.dirty { WARN } else { TEXT_DIM }),
             );
         });
+        self.profile_io_row(ui);
         ui.add_space(8.0);
+    }
+
+    /// Profile File plus the two slot-file verbs. Import only loads the file
+    /// into the editor; the Save Slot confirmation stays the only write path.
+    fn profile_io_row(&mut self, ui: &mut Ui) {
+        let can_io = self.can_io_profile();
+        let error = self.profile_error().map(str::to_string);
+        let path = &mut self.profile_path;
+        let stops = &mut self.content_stops;
+        let mut changed = false;
+        let mut export = false;
+        let mut import = false;
+        ui.horizontal_wrapped(|ui| {
+            let label = ui.label(
+                RichText::new(t("ui.flydigi.profile_file", "Profile File"))
+                    .size(10.5)
+                    .color(TEXT_DIM),
+            );
+            crate::focus::mark_row(ui, label.rect, t("ui.flydigi.profile_file", "Profile File"));
+            let width = (ui.available_width() - 250.0).clamp(140.0, 420.0);
+            let path_box = ui.add(
+                egui::TextEdit::singleline(path)
+                    .desired_width(width)
+                    .hint_text("~/.local/state/niri-xmb/controller-profiles/slot1.json"),
+            );
+            note_stop(stops, &path_box);
+            changed = path_box.changed();
+            if let Some(error) = error.as_deref() {
+                crate::widgets::warn_hover(ui, path_box.rect, error);
+            }
+            let export_text = t("ui.flydigi.export_slot", "Export Slot");
+            let export_button = ui.add_enabled(can_io, egui::Button::new(export_text).small());
+            name_button(ui, &export_button, export_text);
+            note_stop(stops, &export_button);
+            if export_button.clicked() {
+                export = true;
+            }
+            let import_text = t("ui.flydigi.import_slot", "Import Slot");
+            let import_button = ui.add_enabled(can_io, egui::Button::new(import_text).small());
+            name_button(ui, &import_button, import_text);
+            note_stop(stops, &import_button);
+            if import_button.clicked() {
+                import = true;
+            }
+        });
+        if changed {
+            self.clear_profile_error();
+        }
+        if export {
+            self.export_slot();
+        }
+        if import {
+            self.import_slot();
+        }
     }
 
     fn state_label(&self) -> String {
@@ -501,6 +556,16 @@ fn battery_gauge(ui: &mut Ui, percent: u8) {
         ui.spacing_mut().item_spacing.x = 0.0;
         static_unit_label(ui, Unit::Percent);
     });
+}
+
+/// Name a button field in the focus tree by its text, like the list rows do.
+fn name_button(ui: &Ui, response: &egui::Response, text: &str) {
+    let rect = response.rect;
+    crate::focus::mark_row(
+        ui,
+        egui::Rect::from_min_max(rect.left_top(), egui::pos2(rect.left(), rect.bottom())),
+        text,
+    );
 }
 
 /// Backup folder the CLI writes to; the studio only displays it.
