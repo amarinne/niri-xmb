@@ -30,7 +30,7 @@ mod callouts;
 pub(crate) mod icons;
 pub(super) use callouts::{
     Callout, CalloutOutcome, CellMark, CrossCell, CrossGroup, callout_row, cross_group,
-    pod_geometry, stacked_callout, take_tag_click,
+    elided_galley, pod_geometry, released_payload, stacked_callout, take_tag_click,
 };
 
 /// Mark an existing field without allocating layout space or changing widget ids.

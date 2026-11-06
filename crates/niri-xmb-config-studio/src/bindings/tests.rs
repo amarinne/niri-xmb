@@ -171,7 +171,6 @@ fn callout_labels_describe_each_situation() {
     assert_eq!(desktop.face, "A");
     assert_eq!(desktop.main, "Left Click");
     assert!(!desktop.dimmed);
-    assert!(!desktop.changed);
 
     // LB is a activator input in the default config: the callout keeps the tap
     // action visible, and the modifier tag names the pages it opens.
@@ -214,14 +213,13 @@ fn callout_labels_describe_each_situation() {
 }
 
 #[test]
-fn changed_buttons_carry_a_dot_only_against_the_defaults() {
+fn a_changed_binding_renders_its_action_without_a_marker() {
     let mut model = default_model();
     model["gamepad"]["navi"]["bindings"]["BTN_NORTH"] = json!("key.enter");
     let y = callout_view(Template::Xbox, &model, &Situation::Desktop, "BTN_NORTH");
-    assert!(y.changed);
     assert_eq!(y.main, "Enter");
     let x = callout_view(Template::Xbox, &model, &Situation::Desktop, "BTN_WEST");
-    assert!(!x.changed);
+    assert_eq!(x.main, "Middle Click");
 }
 
 #[test]
@@ -671,19 +669,6 @@ fn every_layout_has_the_same_dpad_and_face_cross() {
         );
         for cell in dpad.cells.iter().chain(face.cells.iter()) {
             assert!(!cell.action.is_empty(), "{} action", template.label());
-            assert!(
-                !cell.tooltip.contains(cell.code),
-                "{} tooltip shows the raw code: {}",
-                template.label(),
-                cell.tooltip
-            );
-            assert!(
-                cell.tooltip
-                    .starts_with(button_full_name(template, cell.code)),
-                "{} tooltip {}",
-                template.label(),
-                cell.tooltip
-            );
         }
     }
 
@@ -1257,7 +1242,7 @@ fn set_picker_fallback_reset_and_validation_use_daemon_contract() {
             PickerChoice::Action("key.q".into()),
         );
         let view = callout_view(Template::Xbox, &model, &situation, "BTN_SOUTH");
-        assert!(view.accent && view.changed);
+        assert!(view.accent);
         let change = default_changes(Template::Xbox, &model)
             .into_iter()
             .find(|change| change.kind == ChangeKind::Modsets)
@@ -1311,7 +1296,6 @@ fn binding_defaults_follow_the_activator_after_rename_and_reorder() {
         current_action(&model, &Situation::Set(0), "BTN_DPAD_LEFT").as_deref(),
         Some("niri.move-window-workspace-prev")
     );
-    assert!(!callout_view(Template::Xbox, &model, &Situation::Set(0), "BTN_DPAD_LEFT").changed);
 }
 
 #[test]
@@ -1594,7 +1578,7 @@ fn keyboard_fits_at(size: [f32; 2]) {
 }
 
 #[test]
-fn changed_control_shows_its_dot_and_no_reset_pill() {
+fn changed_control_shows_no_callout_marker_and_no_reset_pill() {
     let Some(mut harness) = studio_harness([1440.0, 1100.0], EXAMPLE_CONFIG) else {
         return;
     };
@@ -1609,7 +1593,7 @@ fn changed_control_shows_its_dot_and_no_reset_pill() {
         &Situation::Desktop,
         "BTN_TL",
     );
-    assert!(view.changed);
+    assert_eq!(view.main, "Right Click");
     // Reset lives in the dock only; the callouts carry no Reset field.
     assert!(
         harness
@@ -2043,4 +2027,350 @@ fn buttons_situations_are_base_and_modsets() {
     let mut expected = vec![Situation::Desktop];
     expected.extend((0..modset_count(&model)).map(Situation::Set));
     assert_eq!(visible_situations(&model), expected);
+}
+
+/// The header slots keep their rects for every selected control, default,
+/// and situation, at both review sizes.
+#[test]
+fn dock_header_slots_keep_their_rects_across_controls_and_situations() {
+    for size in [[1920.0, 1080.0], [900.0, 600.0]] {
+        let Some(mut harness) = studio_harness(size, EXAMPLE_CONFIG) else {
+            return;
+        };
+        open_bindings(&mut harness);
+        harness.state_mut().model["gamepad"]["navi"]["modset"][0]["name"] =
+            json!("A Very Long Modset Name");
+        harness.step();
+        let mut baseline: Option<[Rect; 4]> = None;
+        let cases = [
+            ("BTN_SOUTH", Situation::Desktop),
+            ("BTN_DPAD_DOWN", Situation::Desktop),
+            ("BTN_TRIGGER_HAPPY1", Situation::Desktop),
+            ("BTN_SOUTH", Situation::Set(0)),
+        ];
+        for (index, (code, situation)) in cases.into_iter().enumerate() {
+            harness.state_mut().buttons.situation = situation.clone();
+            harness
+                .state_mut()
+                .buttons
+                .open_dock_code(code, situation.clone());
+            harness.step();
+            harness.step();
+            let rects = page_rects(&harness.ctx);
+            let pick = |key: &str| {
+                rects
+                    .picks
+                    .iter()
+                    .rev()
+                    .find(|(name, _)| name == key)
+                    .map(|(_, rect)| *rect)
+                    .unwrap_or_else(|| panic!("{key} is drawn"))
+            };
+            let header = [
+                pick("dock:title"),
+                pick("dock:search"),
+                pick("dock:nothing"),
+                pick("dock:default"),
+            ];
+            assert_eq!(
+                header[2].size(),
+                Vec2::splat(DOCK_ICON_SIZE),
+                "{size:?} case {index}: trash slot"
+            );
+            assert_eq!(
+                header[3].size(),
+                Vec2::splat(DOCK_ICON_SIZE),
+                "{size:?} case {index}: refresh slot"
+            );
+            assert!(
+                header[1].width() >= DOCK_SEARCH_MIN_WIDTH - 1.0,
+                "{size:?} case {index}: search field narrower than its floor"
+            );
+            match baseline {
+                Some(base) => assert_eq!(
+                    header, base,
+                    "{size:?} case {index} {code} {situation:?} moved the header"
+                ),
+                None => baseline = Some(header),
+            }
+        }
+    }
+}
+
+/// Icon-only header buttons keep the words as their accessible names, the
+/// refresh hover states the default, and a no-op refresh writes nothing.
+#[test]
+fn dock_icon_buttons_keep_their_words_and_disabled_state() {
+    let Some(mut harness) = studio_harness([1440.0, 1020.0], EXAMPLE_CONFIG) else {
+        return;
+    };
+    open_bindings(&mut harness);
+    harness
+        .state_mut()
+        .buttons
+        .open_dock_code("BTN_SOUTH", Situation::Desktop);
+    harness.step();
+    harness.step();
+    let rects = page_rects(&harness.ctx);
+    let label = |key: &str| {
+        rects
+            .pick_labels
+            .iter()
+            .rev()
+            .find(|(name, _)| name == key)
+            .map(|(_, label)| label.clone())
+            .unwrap_or_else(|| panic!("{key} has a label"))
+    };
+    assert_eq!(label("dock:nothing"), "Nothing");
+    assert_eq!(label("dock:default"), "Default: Left Click");
+    let nodes = harness.state().focus.nodes();
+    for (key, text) in [
+        ("dock:nothing", "Nothing"),
+        ("dock:default", "Default: Left Click"),
+    ] {
+        let rect = rects
+            .picks
+            .iter()
+            .rev()
+            .find(|(name, _)| name == key)
+            .map(|(_, rect)| *rect)
+            .unwrap();
+        assert!(
+            nodes
+                .iter()
+                .any(|node| node.label == text && node.rect == rect),
+            "the focus tree misses {text:?}"
+        );
+    }
+    // South already runs its default, so the refresh icon is disabled: a
+    // click must not record a new edit.
+    let before = harness.state().model.clone();
+    let refresh = rects
+        .picks
+        .iter()
+        .rev()
+        .find(|(name, _)| name == "dock:default")
+        .map(|(_, rect)| *rect)
+        .unwrap();
+    click(&mut harness, refresh.center());
+    assert_eq!(
+        harness.state().model,
+        before,
+        "a disabled refresh wrote the model"
+    );
+    assert!(
+        harness.state().buttons.dock_target().is_some_and(
+            |target| matches!(target, DockTarget::Button { code, .. } if code == "BTN_SOUTH")
+        ),
+        "the dock stays on the edited button"
+    );
+}
+
+/// Dragging one callout onto another swaps the two assignments, and one
+/// undo restores both.
+#[test]
+fn dragging_a_callout_onto_another_swaps_them_in_one_undo_step() {
+    let Some(mut harness) = studio_harness([1440.0, 1020.0], EXAMPLE_CONFIG) else {
+        return;
+    };
+    open_bindings(&mut harness);
+    let rects = page_rects(&harness.ctx);
+    let binding = |harness: &Harness<StudioApp>, code: &str| {
+        harness.state().model["gamepad"]["navi"]["bindings"][code]
+            .as_str()
+            .map(str::to_string)
+    };
+    let north_before = binding(&harness, "BTN_NORTH");
+    let east_before = binding(&harness, "BTN_EAST");
+    assert_ne!(north_before, east_before);
+    drag(
+        &mut harness,
+        page_center(&rects, "BTN_NORTH"),
+        page_center(&rects, "BTN_EAST"),
+    );
+    assert_eq!(binding(&harness, "BTN_NORTH"), east_before);
+    assert_eq!(binding(&harness, "BTN_EAST"), north_before);
+    // One undo returns both sides: the swap is a single history step.
+    harness.input_mut().modifiers = egui::Modifiers::CTRL;
+    harness.input_mut().events.push(egui::Event::Key {
+        key: egui::Key::Z,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::CTRL,
+    });
+    harness.step();
+    harness.input_mut().modifiers = egui::Modifiers::NONE;
+    harness.step();
+    harness.step();
+    assert_eq!(binding(&harness, "BTN_NORTH"), north_before);
+    assert_eq!(binding(&harness, "BTN_EAST"), east_before);
+}
+
+/// A swap inside a modset writes only that modset's table.
+#[test]
+fn swapping_inside_a_modset_keeps_base_untouched() {
+    let Some(mut harness) = studio_harness([1440.0, 1020.0], EXAMPLE_CONFIG) else {
+        return;
+    };
+    open_bindings(&mut harness);
+    let situation = Situation::Set(0);
+    harness.state_mut().buttons.situation = situation.clone();
+    harness
+        .state_mut()
+        .buttons
+        .open_dock_code("BTN_SOUTH", situation.clone());
+    harness.step();
+    let base = harness.state().model["gamepad"]["navi"]["bindings"].clone();
+    let rects = page_rects(&harness.ctx);
+    drag(
+        &mut harness,
+        page_center(&rects, "BTN_NORTH"),
+        page_center(&rects, "BTN_EAST"),
+    );
+    let action =
+        |code: &str| current_action(&harness.state().model, &situation, code).unwrap_or_default();
+    assert_eq!(action("BTN_NORTH"), "pointer.right");
+    assert_eq!(action("BTN_EAST"), "xmb.open");
+    assert_eq!(
+        harness.state().model["gamepad"]["navi"]["bindings"],
+        base,
+        "a modset swap must not write Base"
+    );
+}
+
+/// Right-click shows the floating trash button without moving the layout;
+/// using it, Esc, or a click elsewhere closes it.
+#[test]
+fn right_click_callout_trash_clears_without_moving_the_layout() {
+    let Some(mut harness) = studio_harness([1440.0, 1020.0], EXAMPLE_CONFIG) else {
+        return;
+    };
+    open_bindings(&mut harness);
+    harness.step();
+    let before = page_rects(&harness.ctx);
+    right_click(&mut harness, page_center(&before, "BTN_NORTH"));
+    assert!(
+        harness.state().buttons.trash_overlay.is_some(),
+        "right click on a callout opens the trash"
+    );
+    let opened = page_rects(&harness.ctx);
+    assert_eq!(opened.dock, before.dock, "the dock moved");
+    assert_eq!(opened.callouts, before.callouts, "a callout moved");
+    assert_eq!(opened.picks, before.picks, "a header slot moved");
+    let trash = harness
+        .state()
+        .buttons
+        .trash_rect
+        .expect("the overlay is drawn");
+    click(&mut harness, trash.center());
+    assert_eq!(
+        harness.state().model["gamepad"]["navi"]["bindings"]["BTN_NORTH"],
+        serde_json::Value::Null
+    );
+    assert!(harness.state().buttons.trash_overlay.is_none());
+    let after = page_rects(&harness.ctx);
+    assert_eq!(after.callouts, before.callouts, "clearing moved a callout");
+    assert_eq!(after.dock, before.dock, "clearing moved the dock");
+    // The toolbar's Display toggle counts changed bindings, so its own label
+    // width legitimately follows the clear; the header slots must not.
+    assert_eq!(
+        after
+            .picks
+            .iter()
+            .filter(|(name, _)| name.starts_with("dock:"))
+            .collect::<Vec<_>>(),
+        before
+            .picks
+            .iter()
+            .filter(|(name, _)| name.starts_with("dock:"))
+            .collect::<Vec<_>>(),
+        "clearing moved a header slot"
+    );
+
+    // Esc closes the overlay without clearing.
+    right_click(&mut harness, page_center(&after, "BTN_EAST"));
+    assert!(harness.state().buttons.trash_overlay.is_some());
+    harness.key_press(egui::Key::Escape);
+    harness.step();
+    harness.step();
+    assert!(
+        harness.state().buttons.trash_overlay.is_none(),
+        "Esc keeps it"
+    );
+    assert_eq!(
+        harness.state().model["gamepad"]["navi"]["bindings"]["BTN_EAST"],
+        serde_json::json!("pointer.right"),
+        "Esc must not clear"
+    );
+
+    // A click elsewhere closes it too.
+    right_click(&mut harness, page_center(&after, "BTN_EAST"));
+    assert!(harness.state().buttons.trash_overlay.is_some());
+    click(&mut harness, egui::pos2(4.0, 4.0));
+    assert!(
+        harness.state().buttons.trash_overlay.is_none(),
+        "a click outside keeps the overlay"
+    );
+    assert_eq!(
+        harness.state().model["gamepad"]["navi"]["bindings"]["BTN_EAST"],
+        serde_json::json!("pointer.right")
+    );
+
+    // Cross-group cells show the same overlay.
+    right_click(&mut harness, page_center(&after, "BTN_DPAD_LEFT"));
+    assert!(matches!(
+        harness.state().buttons.trash_overlay.as_ref(),
+        Some((code, _)) if code == "BTN_DPAD_LEFT"
+    ));
+    harness.key_press(egui::Key::Escape);
+    harness.step();
+    harness.step();
+}
+
+/// Hovering a face or D-pad cell opens no hover card: the cell already names
+/// its button and action, and a repeated name is the reported bug.
+#[test]
+fn face_and_dpad_cells_open_no_hover_card() {
+    let Some(mut harness) = studio_harness([1440.0, 1020.0], EXAMPLE_CONFIG) else {
+        return;
+    };
+    open_bindings(&mut harness);
+    harness.step();
+    for code in DPAD.into_iter().chain(FACE) {
+        let rects = page_rects(&harness.ctx);
+        let center = rects
+            .callouts
+            .iter()
+            .rev()
+            .find(|(name, _)| name == code)
+            .map(|(_, rect)| rect.center())
+            .unwrap_or_else(|| panic!("{code} has a cell rect"));
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::PointerMoved(center));
+        harness.step();
+        harness.step();
+        let id = page_rects(&harness.ctx)
+            .cell_ids
+            .iter()
+            .rev()
+            .find(|(name, _)| name == code)
+            .map(|(_, id)| *id)
+            .unwrap_or_else(|| panic!("{code} records its response id"));
+        assert!(
+            !egui::Tooltip::was_tooltip_open_last_frame(&harness.ctx, id),
+            "{code} opened a hover card"
+        );
+    }
+}
+
+/// The drag ghost names the dragged button once.
+#[test]
+fn drag_ghost_names_each_button_once() {
+    assert_eq!(binding_drag_label(Template::Ds4, "BTN_NORTH"), "Triangle");
+    assert_eq!(binding_drag_label(Template::Ds4, "BTN_EAST"), "Circle");
+    assert_eq!(binding_drag_label(Template::Xbox, "BTN_NORTH"), "Y");
+    assert_eq!(binding_drag_label(Template::Switch, "BTN_NORTH"), "X");
 }

@@ -34,6 +34,8 @@ pub(crate) struct FrameMarks {
     /// Row label rects and texts.
     pub rows: Vec<(Rect, String)>,
     pub kinds: HashMap<Id, FieldKind>,
+    /// Exact names for fields whose painted label is not row text.
+    pub labels: HashMap<Id, String>,
 }
 
 fn marks_id() -> Id {
@@ -100,6 +102,13 @@ pub(crate) fn mark_row(ui: &Ui, rect: Rect, label: &str) {
 pub(crate) fn mark_kind(ui: &Ui, id: Id, kind: FieldKind) {
     with_marks(ui.ctx(), |marks| {
         marks.kinds.insert(id, kind);
+    });
+}
+
+/// Name a native stop whose visible text is painted instead of a row label.
+pub(crate) fn mark_label(ui: &Ui, id: Id, label: &str) {
+    with_marks(ui.ctx(), |marks| {
+        marks.labels.insert(id, label.to_string());
     });
 }
 
