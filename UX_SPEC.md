@@ -627,10 +627,11 @@ to itself and turns turbo off. Each macro is a row group that holds its
 step groups and "+ Add step"; "+ Add macro" ends the Macros card. Each stick and
 trigger curve is a group with a Sample choice and the Output of that sample.
 The controller stores a fixed number of samples, so samples are not added or
-deleted. In Advanced lighting, each of the 16 LED groups is a row of ten
-swatches. Confirm on a swatch selects that unit. The selected unit's group
-holds its colour picker, Red, Green, Blue, and Copy to all units. Close in a
-step editor restores both the profile and the lighting.
+deleted. In the Lighting card, the Basic group holds Mode, Period, Brightness,
+and two colours. Below it, each of the 16 LED groups is a row of ten swatches.
+Confirm on a swatch selects that unit. The selected unit's group holds its
+colour picker, Red, Green, Blue, and Copy to all units. Close in a step editor
+restores both the profile and the lighting.
 
 ## Config studio numeric inputs
 
