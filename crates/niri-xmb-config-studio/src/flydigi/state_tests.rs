@@ -379,6 +379,216 @@ fn unchanged_basic_led_block_is_not_written_with_the_advanced_blob() {
     assert!(!page.dirty());
 }
 
+fn temp_file(name: &str) -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("niri-xmb-fly3-{}-{name}.json", std::process::id()))
+}
+
+#[test]
+fn exported_profile_round_trips_through_import_and_stays_a_dirty_edit() {
+    let (mut page, _events, jobs) = manual();
+    let stored = fixture::config(0).expect("fixture");
+    let stored_bytes = stored.to_bytes().expect("encode fixture");
+    let path = temp_file("round-trip");
+    let _ = std::fs::remove_file(&path);
+    page.set_profile_path(path.display().to_string());
+    page.export_slot();
+    assert!(path.is_file(), "Export Slot writes the JSON file");
+    let exported = std::fs::read_to_string(&path).expect("read export");
+    let mut decoded = super::io::read_profile(&path).expect("decode export");
+    decoded.rebase_raw(&stored);
+    assert_eq!(
+        decoded.to_bytes().expect("encode export"),
+        stored_bytes,
+        "the export encodes back to the captured profile"
+    );
+    assert!(exported.contains("\"name\": \"ff14\""), "{exported}");
+
+    // Replace the editor with another slot's profile, then import slot 0.
+    page.config = fixture::config(1).ok();
+    page.invalidate();
+    page.update_derived();
+    assert!(page.dirty());
+    page.import_slot();
+    let mut imported = page.config.clone().unwrap();
+    imported.rebase_raw(&stored);
+    assert_eq!(
+        imported.to_bytes().unwrap(),
+        stored_bytes,
+        "Import Slot loads the exported profile"
+    );
+    assert!(
+        page.dirty(),
+        "import replaces the editor only; the stored slot is unchanged"
+    );
+    assert!(page.profile_error().is_none());
+    assert!(
+        jobs.try_recv().is_err(),
+        "import never queues a device write"
+    );
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn raw_blob_import_uses_the_cli_decoder() {
+    let (mut page, _events, jobs) = manual();
+    let path = temp_file("raw-blob");
+    let raw = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../niri-xmb/tests/fixtures/flydigi/slot2.bin"),
+    )
+    .expect("read slot2 fixture");
+    std::fs::write(&path, &raw).expect("write raw blob");
+    page.set_profile_path(path.display().to_string());
+    page.import_slot();
+    assert!(page.profile_error().is_none());
+    assert_eq!(
+        page.config.as_ref().unwrap().to_bytes().unwrap(),
+        raw,
+        "a raw 840-byte blob imports through the CLI decoder"
+    );
+    assert!(jobs.try_recv().is_err());
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn failed_import_keeps_the_current_edits_and_reports_the_path() {
+    let (mut page, _events, jobs) = manual();
+    page.config.as_mut().unwrap().name = "Keep Me".to_string();
+    page.invalidate();
+    page.update_derived();
+    let base = temp_file("invalid");
+    let mut cases: Vec<(&str, Vec<u8>, &str)> = vec![
+        (
+            "short",
+            vec![0; niri_xmb::flydigi::config::PROFILE_BYTES - 1],
+            "expected a 840-byte raw profile",
+        ),
+        ("json", b"{ not json".to_vec(), "as JSON"),
+    ];
+    let mut wrong_version = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../niri-xmb/tests/fixtures/flydigi/slot0.bin"),
+    )
+    .expect("read slot0 fixture");
+    wrong_version[2] = 83;
+    cases.push(("version", wrong_version, "unexpected packet count"));
+    let profile = fixture::config(0).expect("fixture");
+    cases.push((
+        "array",
+        serde_json::to_vec(&[&profile, &profile]).expect("encode array"),
+        "contains 2 profiles",
+    ));
+    let mut too_long = serde_json::to_value(&profile).expect("serialize profile");
+    too_long["name"] = serde_json::json!("a".repeat(30));
+    cases.push((
+        "unencodable",
+        serde_json::to_vec(&too_long).expect("encode profile"),
+        "profile name is too long",
+    ));
+
+    for (name, bytes, expected) in cases {
+        let path = std::path::PathBuf::from(format!("{}-{name}", base.display()));
+        std::fs::write(&path, bytes).expect("write bad file");
+        page.set_profile_path(path.display().to_string());
+        page.import_slot();
+        let error = page
+            .profile_error()
+            .unwrap_or_else(|| panic!("{name} must report"));
+        assert!(error.contains(expected), "{name}: {error}");
+        assert_eq!(
+            page.config.as_ref().unwrap().name,
+            "Keep Me",
+            "{name} must keep the current edits"
+        );
+        assert!(page.notice.is_none(), "{name} must not claim success");
+        assert!(jobs.try_recv().is_err(), "{name} must not write");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    page.set_profile_path("".to_string());
+    page.import_slot();
+    assert_eq!(page.profile_error(), Some("Enter a Profile File path"));
+}
+
+#[test]
+fn import_then_switching_slots_needs_a_save_or_discard() {
+    let (mut page, events, jobs) = manual();
+    let path = temp_file("switch");
+    let imported = fixture::config(2).expect("fixture");
+    super::io::write_profile(&path, &imported).expect("write import file");
+    page.set_profile_path(path.display().to_string());
+    page.import_slot();
+    assert!(page.dirty());
+
+    // Another slot stays out of reach while the import is unsaved.
+    page.read_slot(1);
+    assert_eq!(page.selected, 0);
+    assert!(jobs.try_recv().is_err(), "a dirty import blocks the load");
+    assert!(page.notice.as_ref().is_some_and(|notice| notice.error));
+
+    // Save the imported profile, then the switch is allowed.
+    assert!(page.request_save());
+    page.confirm_save();
+    let Job::Save {
+        id,
+        slot,
+        config,
+        led,
+        ..
+    } = jobs.try_recv().unwrap()
+    else {
+        panic!("save");
+    };
+    assert!(config.is_some(), "import changes the profile");
+    assert!(led.is_none(), "import does not touch the advanced lighting");
+    let written = Snapshot {
+        config: config.map(|config| *config),
+        led: None,
+    }
+    .normalize()
+    .unwrap();
+    let written_name = written.config.as_ref().unwrap().name.clone();
+    events
+        .send(Event::Saved {
+            id,
+            slot,
+            result: Ok((
+                SaveReport {
+                    message: "Saved".into(),
+                    backup: None,
+                },
+                Box::new(written),
+            )),
+        })
+        .unwrap();
+    page.poll();
+    assert!(!page.dirty());
+    assert_eq!(page.baseline_config.as_ref().unwrap().name, written_name);
+    page.read_slot(1);
+    assert!(
+        matches!(jobs.try_recv().unwrap(), Job::Load { slot: 1, .. }),
+        "after saving, switching slots loads the other slot"
+    );
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn export_rejects_an_invalid_profile_without_writing_a_file() {
+    let (mut page, _events, jobs) = manual();
+    page.config.as_mut().unwrap().name = "a".repeat(30);
+    let path = temp_file("invalid-export");
+    let _ = std::fs::remove_file(&path);
+    page.set_profile_path(path.display().to_string());
+    page.export_slot();
+    assert!(!path.exists(), "an invalid profile writes nothing");
+    assert!(
+        page.profile_error()
+            .expect("error")
+            .contains("profile name is too long")
+    );
+    assert!(jobs.try_recv().is_err());
+}
+
 #[test]
 fn stale_save_result_cannot_clear_new_edits_or_errors() {
     let (mut page, events, _jobs) = manual();
