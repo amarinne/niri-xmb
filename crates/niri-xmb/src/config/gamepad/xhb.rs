@@ -40,13 +40,26 @@ impl GamepadModsetConfig {
     }
 }
 
+impl GamepadModsetConfig {
+    /// The user's own name: `None` when blank or equal to the derived label,
+    /// which is recomputed from the activator and never stored.
+    pub fn explicit_name(&self) -> Option<&str> {
+        let name = self.name.trim();
+        (!name.is_empty() && name != derived_modset_name(&self.activator)).then_some(name)
+    }
+}
+
 impl Serialize for GamepadModsetConfig {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: Serializer,
     {
-        let mut state = serializer.serialize_struct("GamepadModsetConfig", 3)?;
-        state.serialize_field("name", &self.display_name())?;
+        let name = self.explicit_name();
+        let mut state = serializer
+            .serialize_struct("GamepadModsetConfig", if name.is_some() { 3 } else { 2 })?;
+        if let Some(name) = name {
+            state.serialize_field("name", name)?;
+        }
         state.serialize_field("activator", &self.activator)?;
         state.serialize_field("bindings", &self.bindings)?;
         state.end()
@@ -75,11 +88,11 @@ pub fn default_modsets() -> Vec<GamepadModsetConfig> {
         ("BTN_DPAD_DOWN", "niri.move-column-right"),
     ];
     vec![
-        entry("LB", &["BTN_TL"], &navigation),
-        entry("RB", &["BTN_TR"], &movement),
+        entry("", &["BTN_TL"], &navigation),
+        entry("", &["BTN_TR"], &movement),
         // Keep monitor actions ahead of the composed button entry on a tie.
         entry(
-            "LT Pull+RT Pull",
+            "",
             &["ABS_Z", "ABS_RZ"],
             &[
                 ("BTN_DPAD_LEFT", "niri.focus-monitor-prev"),
@@ -90,7 +103,7 @@ pub fn default_modsets() -> Vec<GamepadModsetConfig> {
             ],
         ),
         // The old equal-size fallback selected the window map.
-        entry("LB+RB", &["BTN_TL", "BTN_TR"], &movement),
+        entry("", &["BTN_TL", "BTN_TR"], &movement),
     ]
 }
 
@@ -322,15 +335,22 @@ mod tests {
         );
     }
     #[test]
-    fn omitted_names_report_the_derived_label_in_config_json() {
+    fn derived_names_are_not_stored_in_config_json() {
         let config: super::super::GamepadNaviConfig = toml::from_str(
             "modset = [{ activator = ['BTN_TL', 'BTN_TR'], bindings = { BTN_SOUTH = 'key.q' } }]",
         )
         .unwrap();
         let json = serde_json::to_value(&config).unwrap();
-        assert_eq!(json["modset"][0]["name"], "LB+RB");
+        assert!(json["modset"][0].get("name").is_none(), "{json}");
         let saved = toml::to_string(&config).unwrap();
-        assert!(saved.contains("name = \"LB+RB\""), "{saved}");
+        assert!(!saved.contains("name"), "{saved}");
+        let named: super::super::GamepadNaviConfig = toml::from_str(
+            "modset = [{ name = 'LB+RB', activator = ['BTN_TL', 'BTN_TR'] }, { name = 'Nav', activator = ['BTN_TL'] }]",
+        )
+        .unwrap();
+        let json = serde_json::to_value(&named).unwrap();
+        assert!(json["modset"][0].get("name").is_none(), "{json}");
+        assert_eq!(json["modset"][1]["name"], "Nav");
     }
     #[test]
     fn constraints_reject_alias_duplicates_axes_empty_and_oversized_entries() {
@@ -357,6 +377,8 @@ mod tests {
         let mut sets = default_modsets();
         sets.push(sets[2].clone());
         sets.last_mut().unwrap().activator.reverse();
+        sets[2].name = "Monitors".into();
+        sets.last_mut().unwrap().name = "Monitors".into();
         let errors = validate_modsets(&sets);
         assert!(
             errors

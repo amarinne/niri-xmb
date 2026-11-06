@@ -465,22 +465,34 @@ fn default_modset_chips_show_the_activator_label_once() {
 }
 
 #[test]
-fn new_modset_seed_names_the_assigned_button() {
+fn new_modset_seed_stores_no_name_and_follows_the_layout() {
     let model = default_model();
-    for template in [Template::Xbox, Template::Ds4] {
-        let seed = xhb::new_modset_seed(&model, template).expect("free input");
-        let input = seed["activator"][0].as_str().expect("one input");
-        assert_eq!(
-            seed["name"],
-            json!(xhb::input_label(template, input)),
-            "{template:?}"
-        );
+    let mut seed = xhb::new_modset_seed(&model, Template::Xbox).expect("free input");
+    assert!(seed.get("name").is_none(), "{seed}");
+    let input = seed["activator"][0]
+        .as_str()
+        .expect("one input")
+        .to_string();
+    let mut model = model;
+    model["gamepad"]["navi"]["modset"]
+        .as_array_mut()
+        .expect("modsets")
+        .push(seed.take());
+    let index = modset_count(&model) - 1;
+    // The name is the assigned button as the current layout draws it.
+    for template in [Template::Xbox, Template::Ds4, Template::Switch] {
+        let label = xhb::input_label(template, &input);
+        assert_eq!(xhb::set_label(template, &model, index), label);
+        assert_eq!(xhb::layer_label(template, &model, index), label);
     }
-    let seed = xhb::new_modset_seed(&model, Template::Ds4).expect("free input");
-    let input = seed["activator"][0].as_str().expect("one input");
-    if input == "BTN_NORTH" {
-        assert_eq!(seed["name"], json!("Triangle"));
-    }
+    // A name saved by an older build that equals the derived label under any
+    // layout is old seeded data and follows the layout too.
+    model["gamepad"]["navi"]["modset"][index]["name"] =
+        json!(xhb::input_label(Template::Xbox, &input));
+    assert_eq!(
+        xhb::set_label(Template::Ds4, &model, index),
+        xhb::input_label(Template::Ds4, &input)
+    );
     // An explicit name equal to the next free button label steers the seed
     // to another input so the new entry stays valid.
     let mut named = model.clone();

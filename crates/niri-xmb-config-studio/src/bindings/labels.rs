@@ -234,7 +234,7 @@ pub(super) fn stick_roles(model: &Value, _situation: &Situation, left: bool) -> 
 
 /// The inspector line's parts: this control's Base and Popup verb actions, each
 /// modset override.
-pub(super) fn inspector_parts(model: &Value, _template: Template, code: &str) -> Vec<String> {
+pub(super) fn inspector_parts(model: &Value, template: Template, code: &str) -> Vec<String> {
     let desktop = current_action(model, &Situation::Desktop, code);
     let popup = popup::action_for_button(&model["gamepad"], code);
     let mut parts = vec![
@@ -255,7 +255,7 @@ pub(super) fn inspector_parts(model: &Value, _template: Template, code: &str) ->
         if let Some(action) = current_action(model, &Situation::Set(set), code) {
             parts.push(format!(
                 "{}: {}",
-                xhb::set_label(model, set),
+                xhb::set_label(template, model, set),
                 action_label(&action)
             ));
         }
