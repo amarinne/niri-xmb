@@ -37,6 +37,27 @@ impl Snapshot {
             .flat_map(|output| &output.workspaces)
             .find(|workspace| workspace.id == id)
     }
+
+    /// The window `delta` steps from the focused one in reading order on its
+    /// workspace: column by column, top to bottom inside a column, floating
+    /// windows last. It wraps at both ends. `None` when nothing is focused,
+    /// the focused window is not on a known workspace, or it is the only one.
+    pub fn adjacent_window(&self, delta: i32) -> Option<u64> {
+        let focused = self.focused_window?;
+        let workspace = self
+            .outputs
+            .values()
+            .flat_map(|output| &output.workspaces)
+            .find(|workspace| workspace.windows().any(|window| window.id == focused))?;
+        let ids: Vec<u64> = workspace.windows().map(|window| window.id).collect();
+        if ids.len() < 2 {
+            return None;
+        }
+        let at = ids.iter().position(|id| *id == focused)?;
+        let len = i64::try_from(ids.len()).ok()?;
+        let next = (i64::try_from(at).ok()? + i64::from(delta)).rem_euclid(len);
+        ids.get(usize::try_from(next).ok()?).copied()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -512,6 +533,62 @@ mod tests {
         let before = state.snapshot().generation;
         assert!(state.upsert_window(layout_update));
         assert_eq!(state.snapshot().generation, before + 1);
+    }
+
+    #[test]
+    fn adjacent_window_walks_columns_then_rows_and_wraps() {
+        let mut state = NiriState::default();
+        state.replace_outputs(HashMap::from([(
+            "eDP-1".to_string(),
+            niri_ipc::Output {
+                name: "eDP-1".into(),
+                make: String::new(),
+                model: String::new(),
+                serial: None,
+                physical_size: None,
+                modes: Vec::new(),
+                current_mode: None,
+                is_custom_mode: false,
+                vrr_supported: false,
+                vrr_enabled: false,
+                logical: Some(niri_ipc::LogicalOutput {
+                    x: 0,
+                    y: 0,
+                    width: 1920,
+                    height: 1080,
+                    scale: 1.0,
+                    transform: niri_ipc::Transform::Normal,
+                }),
+            },
+        )]));
+        state.replace_workspaces(vec![Workspace {
+            id: 1,
+            idx: 1,
+            name: None,
+            output: Some("eDP-1".into()),
+            is_urgent: false,
+            is_active: true,
+            is_focused: true,
+            active_window_id: Some(10),
+        }]);
+        // Reading order: 10 (col 1), 11 and 12 (col 2, rows 1-2), 13 (col 3).
+        for (id, position) in [(10, (1, 1)), (11, (2, 1)), (12, (2, 2)), (13, (3, 1))] {
+            let mut window = test_window();
+            window.id = id;
+            window.is_focused = id == 10;
+            window.layout.pos_in_scrolling_layout = Some(position);
+            assert!(state.upsert_window(window));
+        }
+        let step = |state: &NiriState, delta| state.snapshot().adjacent_window(delta);
+        assert_eq!(step(&state, 1), Some(11));
+        assert_eq!(step(&state, -1), Some(13), "wraps to the last window");
+        state.set_focused_window(Some(11));
+        assert_eq!(step(&state, 1), Some(12), "next tile inside the column");
+        assert_eq!(step(&state, -1), Some(10));
+        state.set_focused_window(Some(12));
+        assert_eq!(step(&state, 1), Some(13), "then the next column");
+        state.set_focused_window(Some(13));
+        assert_eq!(step(&state, 1), Some(10), "wraps to the first window");
     }
 
     #[test]

@@ -660,8 +660,11 @@ fn navi_niri_action(action: NaviNiriAction) -> Action {
     match action {
         NaviNiriAction::FocusWorkspacePrev => Action::FocusWorkspaceUp {},
         NaviNiriAction::FocusWorkspaceNext => Action::FocusWorkspaceDown {},
-        NaviNiriAction::FocusWindowPrev => Action::FocusWindowUp {},
-        NaviNiriAction::FocusWindowNext => Action::FocusWindowDown {},
+        // Previous/next window walk the workspace in reading order: up in the
+        // column, then on into the neighbouring column. Plain up/down stops
+        // at the column edge, so it does nothing on one-window columns.
+        NaviNiriAction::FocusWindowPrev => Action::FocusWindowUpOrColumnLeft {},
+        NaviNiriAction::FocusWindowNext => Action::FocusWindowDownOrColumnRight {},
         NaviNiriAction::MoveWindowWorkspacePrev => Action::MoveWindowToWorkspaceUp { focus: false },
         NaviNiriAction::MoveWindowWorkspaceNext => {
             Action::MoveWindowToWorkspaceDown { focus: false }
@@ -871,6 +874,18 @@ fn execute_command<T: ActionTransport>(
 mod tests {
     use super::*;
     use std::cell::RefCell;
+
+    #[test]
+    fn previous_and_next_window_continue_into_the_neighbouring_column() {
+        assert!(matches!(
+            navi_niri_action(NaviNiriAction::FocusWindowPrev),
+            Action::FocusWindowUpOrColumnLeft {}
+        ));
+        assert!(matches!(
+            navi_niri_action(NaviNiriAction::FocusWindowNext),
+            Action::FocusWindowDownOrColumnRight {}
+        ));
+    }
 
     #[test]
     fn health_keeps_last_errors_across_reconnects() {
