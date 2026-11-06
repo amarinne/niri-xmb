@@ -122,7 +122,7 @@ to game only after no readers or candidate devices remain.
 Navi mode maps stick motion, clicks, and scroll through the Wayland virtual
 pointer. The default base bindings are left stick pointer, right stick scroll,
 South/Cross left click, East/Circle right click, West/Square middle click,
-North/Triangle open the manual popup, Select/Share send Escape, Start send
+North/Triangle toggle the manual popup, Select/Share send Escape, Start send
 Super, the shoulder buttons send pointer back/forward, and the D-pad sends arrow keys.
 Modsets under `gamepad.navi.modset` replace Base bindings while their activators
 are held. D-pad hats and `BTN_DPAD_*` events resolve the same bindings.
@@ -243,8 +243,12 @@ The popup owns buttons even while the studio is focused. Outside the popup,
 the studio receives verbs only in game mode. In navi mode, Base and modsets
 apply as they do in every desktop window.
 
-Start and Guide have no default popup verb. `xmb.open` belongs to the desktop;
-`gamepad.open_combo` opens from navi mode and is empty by default.
+Start and Guide have no default popup verb. `xmb.toggle` belongs to the desktop:
+it opens the manual popup from hidden or peek and closes it while open. In
+navi mode a pad button bound to it also works inside the popup. A button that
+is also a popup verb input keeps that verb, so it cannot close the popup; use
+another button. `gamepad.open_combo` opens from navi mode and is empty by
+default.
 
 The studio's **Reset all** action replaces the popup verb, Navi, modset, and
 press-together maps with these defaults in one undoable edit.
@@ -380,7 +384,7 @@ key events produces one action per direction.
 
 `gamepad.open_combo` lists at least two unique evdev button names or 16-bit
 codes. Holding them simultaneously on one device opens the manual popup from
-hidden or peek through the same desktop `xmb.open` path as a button binding,
+hidden or peek through the same desktop `xmb.toggle` path as a button binding,
 and does nothing when the manual popup is already open. The press that
 completes the combo does not run that button's own action, and its members do
 not tap their own actions on release. Further repeats are suppressed until one

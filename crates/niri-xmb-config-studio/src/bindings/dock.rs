@@ -616,7 +616,7 @@ fn desktop_visual(ui: &mut Ui, current: &str) -> Option<DockPick> {
         ),
     ];
     let side: [(&str, &str, &str); 2] = [
-        ("Popup", "xmb.open", "Open Popup"),
+        ("Popup", "xmb.toggle", "Toggle Popup"),
         ("Other", "niri.close-window", "Close Window"),
     ];
     let row_width = |actions: &[&str]| {
@@ -769,9 +769,9 @@ mod tests {
         let (_, column_moved) = icons::spec_id("niri.move-column-left").unwrap();
         assert!(!window_moved);
         assert!(column_moved);
-        // The popup opener shares the overview glyph.
+        // The popup toggle shares the overview glyph.
         assert_eq!(
-            icons::spec_id("xmb.open").map(|(id, _)| id),
+            icons::spec_id("xmb.toggle").map(|(id, _)| id),
             icons::spec_id("niri.toggle-overview").map(|(id, _)| id)
         );
     }

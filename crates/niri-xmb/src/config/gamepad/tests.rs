@@ -225,6 +225,25 @@ fn gamepad_navi_keyboard_actions_parse() {
 }
 
 #[test]
+fn gamepad_navi_toggle_action_replaces_the_old_open_key() {
+    assert_eq!(
+        parse_navi_action("xmb.toggle").unwrap(),
+        NaviAction::XmbToggle
+    );
+    let error = load_source(
+        r#"
+            [gamepad.navi.bindings]
+            BTN_NORTH = "xmb.open"
+            "#,
+        None,
+    )
+    .unwrap_err();
+    let error = format!("{error:#}");
+    assert!(error.contains("unknown gamepad navi action"), "{error}");
+    assert!(error.contains("xmb.open"), "{error}");
+}
+
+#[test]
 fn gamepad_navi_rejects_unknown_actions_and_modsets() {
     let error = load_source(
         r#"
