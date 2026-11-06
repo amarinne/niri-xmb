@@ -665,9 +665,12 @@ fn navi_niri_action(action: NaviNiriAction) -> Action {
         // at the column edge, so it does nothing on one-window columns.
         NaviNiriAction::FocusWindowPrev => Action::FocusWindowUpOrColumnLeft {},
         NaviNiriAction::FocusWindowNext => Action::FocusWindowDownOrColumnRight {},
-        NaviNiriAction::MoveWindowWorkspacePrev => Action::MoveWindowToWorkspaceUp { focus: false },
+        // Every move action leaves the moved window focused. Niri's workspace
+        // move already focuses the target workspace and window with `focus:
+        // true`; without it focus stays behind and the window disappears.
+        NaviNiriAction::MoveWindowWorkspacePrev => Action::MoveWindowToWorkspaceUp { focus: true },
         NaviNiriAction::MoveWindowWorkspaceNext => {
-            Action::MoveWindowToWorkspaceDown { focus: false }
+            Action::MoveWindowToWorkspaceDown { focus: true }
         }
         NaviNiriAction::MoveColumnLeft => Action::MoveColumnLeft {},
         NaviNiriAction::MoveColumnRight => Action::MoveColumnRight {},
@@ -884,6 +887,67 @@ mod tests {
         assert!(matches!(
             navi_niri_action(NaviNiriAction::FocusWindowNext),
             Action::FocusWindowDownOrColumnRight {}
+        ));
+    }
+
+    fn single_navi_action(command: NaviNiriAction) -> Action {
+        let steps = command_steps(&NiriCommand::Navi(command));
+        assert_eq!(steps.len(), 1, "a navi action is one Niri action");
+        assert_eq!(steps[0].0, ActionStep::Navi);
+        steps[0].1.clone()
+    }
+
+    /// Niri's `MoveWindowToWorkspaceUp/Down` only takes the focused window
+    /// along when `focus` is true; false leaves focus on the old workspace.
+    #[test]
+    fn moving_a_window_to_the_previous_workspace_keeps_focus_with_it() {
+        assert!(matches!(
+            single_navi_action(NaviNiriAction::MoveWindowWorkspacePrev),
+            Action::MoveWindowToWorkspaceUp { focus: true }
+        ));
+    }
+
+    #[test]
+    fn moving_a_window_to_the_next_workspace_keeps_focus_with_it() {
+        assert!(matches!(
+            single_navi_action(NaviNiriAction::MoveWindowWorkspaceNext),
+            Action::MoveWindowToWorkspaceDown { focus: true }
+        ));
+    }
+
+    /// Niri moves the active column and its focused window together, so a
+    /// column move needs no follow-up FocusWindow.
+    #[test]
+    fn moving_a_column_left_keeps_focus_with_the_moved_window() {
+        assert!(matches!(
+            single_navi_action(NaviNiriAction::MoveColumnLeft),
+            Action::MoveColumnLeft {}
+        ));
+    }
+
+    #[test]
+    fn moving_a_column_right_keeps_focus_with_the_moved_window() {
+        assert!(matches!(
+            single_navi_action(NaviNiriAction::MoveColumnRight),
+            Action::MoveColumnRight {}
+        ));
+    }
+
+    /// Niri's monitor move passes `ActivateWindow::Smart` for the focused
+    /// window and focuses the target output, so the window stays focused.
+    #[test]
+    fn moving_a_window_to_the_previous_monitor_keeps_focus_with_it() {
+        assert!(matches!(
+            single_navi_action(NaviNiriAction::MoveWindowMonitorPrev),
+            Action::MoveWindowToMonitorPrevious {}
+        ));
+    }
+
+    #[test]
+    fn moving_a_window_to_the_next_monitor_keeps_focus_with_it() {
+        assert!(matches!(
+            single_navi_action(NaviNiriAction::MoveWindowMonitorNext),
+            Action::MoveWindowToMonitorNext {}
         ));
     }
 
