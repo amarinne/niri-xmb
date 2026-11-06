@@ -180,7 +180,7 @@ fn tree_flydigi_types_a_name_on_screen() {
         .unwrap()
         .name
         .clone();
-    goto_stop(&mut harness, 7);
+    goto_stop(&mut harness, 10);
     assert_eq!(current(&harness).field_kind(), Some(FieldKind::Text));
     press_verb(&mut harness, Verb::Confirm);
     assert!(
