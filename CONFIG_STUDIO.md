@@ -47,7 +47,11 @@ entry appears as **niri-xmb Config**.
   per-unit colors: a swatch selects its unit, and the selected unit's editor
   sets it by picker or by Red, Green, and Blue numbers. Mapping rows, macros,
   and macro steps are list groups with "+ Add" and a Delete that asks first;
-  each curve has a Sample picker and the Output of that sample. Saving backs up the previous profile and lighting first,
+  each curve has a Sample picker and the Output of that sample. The slot
+  toolbar's **Profile File** path feeds **Export Slot** (writes the editor's
+  profile as JSON) and **Import Slot** (loads an exported JSON profile or an
+  840-byte raw blob as an unsaved edit). Import never writes the controller;
+  only Save Slot does. Saving backs up the previous profile and lighting first,
   verifies both read-backs, and restores the old bytes on a mismatch. USB work
   runs on a worker thread so the window never blocks while `xpad` is detached.
 - **Navi source:** `Pointer` and `Scroll Wheel` each choose one source:
