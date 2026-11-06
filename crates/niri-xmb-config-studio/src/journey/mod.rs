@@ -631,50 +631,6 @@ mod tests {
         assert!(harness.state().buttons.dock.is_none());
     }
 
-    /// A changed callout offers Reset as a Callouts field; confirming it
-    /// restores the default for the shown situation.
-    #[test]
-    fn buttons_changed_callout_reset_keys_only() {
-        let mut harness = open_bindings();
-        let expected =
-            crate::model::template_model()["gamepad"]["navi"]["bindings"]["BTN_TL"].clone();
-        harness.state_mut().model["gamepad"]["navi"]["bindings"]["BTN_TL"] =
-            serde_json::json!("pointer.right");
-        harness.state_mut().mark_edited();
-        harness.step();
-        harness.step();
-        let reset = harness
-            .state()
-            .focus
-            .nodes()
-            .iter()
-            .find(|node| {
-                node.label.starts_with("Reset ")
-                    && matches!(
-                        node.kind,
-                        crate::focus::NodeKind::Item(ItemGroup::Callouts, _)
-                    )
-            })
-            .map(|node| node.id)
-            .expect("a changed callout offers Reset");
-        goto(&mut harness, reset);
-        key(&mut harness, egui::Key::Enter);
-        assert_eq!(
-            journey_value(&harness, "gamepad.navi.bindings.BTN_TL"),
-            expected,
-            "Reset restores the daemon default"
-        );
-        assert!(
-            harness
-                .state()
-                .buttons
-                .callout_resets
-                .iter()
-                .all(|(code, _)| code != "BTN_TL"),
-            "the Reset field disappears once the control matches the default"
-        );
-    }
-
     /// D7 Buttons display, verbs only: the Layout list cycles the hint
     /// options, and the pad number editor steps the trigger threshold.
     #[test]
@@ -877,21 +833,21 @@ mod tests {
         raw
     }
 
-    /// Dismiss the global error banner by verbs. The banner trails the
-    /// Content region, so it always holds the last stop while showing.
+    /// Dismiss the global error by verbs. It shows as the action status
+    /// line ("N to fix") in the rail, which is a stop while an error shows.
     fn dismiss_error_banner(harness: &mut Harness<StudioApp>) {
         leave_editing(harness);
         assert!(
             !harness.state().error.is_empty(),
-            "a banner is showing to dismiss"
+            "an error is showing to dismiss"
         );
-        let before = harness.state().content_focus.len();
-        activate(harness, before - 1);
+        let status = crate::ui::status_stop_id();
+        goto(harness, status);
+        key(harness, egui::Key::Enter);
         assert!(
             harness.state().error.is_empty(),
-            "confirm on Dismiss clears the banner"
+            "confirm on the status line clears the error"
         );
-        assert_eq!(harness.state().content_focus.len(), before - 1);
     }
 
     /// Step the source combo the ring sits on and confirm the conflict

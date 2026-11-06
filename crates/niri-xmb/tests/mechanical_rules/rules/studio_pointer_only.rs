@@ -36,6 +36,10 @@ const KEYBOARD_TWINS: &[(&str, &str)] = &[
         "right-click assign: Enter on a dock pick assigns the item",
     ),
     (
+        "widgets/callouts.rs",
+        "double click on the modifier glyph: Enter on its modset chip opens the page",
+    ),
+    (
         "colour_editor.rs",
         "slider drags: Up/Down pick a row and Left/Right change it",
     ),

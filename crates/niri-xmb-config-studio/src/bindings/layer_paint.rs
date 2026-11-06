@@ -58,13 +58,6 @@ impl StudioApp {
                         .as_deref()
                         .map_or_else(|| view.main.clone(), action_cell_label)
                 )
-            } else if view.dimmed {
-                format!(
-                    "{} (Base)",
-                    view.raw
-                        .as_deref()
-                        .map_or_else(|| view.main.clone(), action_cell_label)
-                )
             } else {
                 view.raw
                     .as_deref()

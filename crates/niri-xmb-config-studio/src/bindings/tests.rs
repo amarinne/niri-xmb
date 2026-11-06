@@ -206,7 +206,7 @@ fn callout_labels_describe_each_situation() {
     assert!(!up.dimmed);
     let a = callout_view(Template::Xbox, &model, &hold, "BTN_SOUTH");
     assert_eq!(a.main, "Left Click");
-    assert_eq!(a.detail, "(Base)");
+    assert!(a.detail.is_empty());
     assert!(a.dimmed);
     let lb = callout_view(Template::Xbox, &model, &hold, "BTN_TL");
     assert_eq!(lb.badge.as_deref(), Some("Activator"));
@@ -960,6 +960,24 @@ fn click(harness: &mut Harness<StudioApp>, pos: egui::Pos2) {
     harness.step();
 }
 
+/// Two quick primary clicks at one point.
+fn double_click(harness: &mut Harness<StudioApp>, pos: egui::Pos2) {
+    use egui::{Event, PointerButton};
+    harness.input_mut().events.push(Event::PointerMoved(pos));
+    harness.step();
+    // Both clicks land in one frame, inside egui's double-click window.
+    for pressed in [true, false, true, false] {
+        harness.input_mut().events.push(Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+    harness.step();
+    harness.step();
+}
+
 /// Drive one pointer drag through the public egui input path. `mid` runs
 /// after the drag has moved but before the drop, so a probe can inspect the
 /// drag preview or save a mid-drag render.
@@ -1501,7 +1519,7 @@ fn cross_groups_are_compact_and_sit_against_the_drawing() {
 }
 
 #[test]
-fn clicking_the_modifier_glyph_shows_its_first_page() {
+fn double_clicking_the_modifier_glyph_shows_its_first_page() {
     let Some(mut harness) = studio_harness([1440.0, 1100.0], EXAMPLE_CONFIG) else {
         return;
     };
@@ -1512,6 +1530,13 @@ fn clicking_the_modifier_glyph_shows_its_first_page() {
         .expect("LB is a modifier");
     assert_eq!(harness.state().buttons.situation, Situation::Desktop);
     click(&mut harness, glyph.center());
+    harness.step();
+    assert_eq!(
+        harness.state().buttons.situation,
+        Situation::Desktop,
+        "one click selects the row and leaves the page alone"
+    );
+    double_click(&mut harness, glyph.center());
     harness.step();
     assert_eq!(harness.state().buttons.situation, Situation::Set(0));
 }
@@ -1569,12 +1594,11 @@ fn keyboard_fits_at(size: [f32; 2]) {
 }
 
 #[test]
-fn changed_control_offers_reset_in_the_tree() {
+fn changed_control_shows_its_dot_and_no_reset_pill() {
     let Some(mut harness) = studio_harness([1440.0, 1100.0], EXAMPLE_CONFIG) else {
         return;
     };
     open_bindings(&mut harness);
-    // Make LB differ from its default so its row carries the dot and Reset.
     harness.state_mut().model["gamepad"]["navi"]["bindings"]["BTN_TL"] =
         serde_json::json!("pointer.right");
     harness.step();
@@ -1586,31 +1610,19 @@ fn changed_control_offers_reset_in_the_tree() {
         "BTN_TL",
     );
     assert!(view.changed);
-    assert!(
-        harness
-            .state()
-            .buttons
-            .callout_resets
-            .iter()
-            .any(|(code, _)| code == "BTN_TL"),
-        "a changed callout records a Reset affordance"
-    );
-    let label = format!(
-        "Reset {}",
-        button_face_label(harness.state().template, "BTN_TL")
-    );
+    // Reset lives in the dock only; the callouts carry no Reset field.
     assert!(
         harness
             .state()
             .focus
             .nodes()
             .iter()
-            .any(|node| node.label == label
-                && matches!(
+            .all(|node| !node.label.starts_with("Reset ")
+                || !matches!(
                     node.kind,
                     crate::focus::NodeKind::Item(ItemGroup::Callouts, _)
                 )),
-        "the Reset affordance is a Callouts tree item"
+        "callouts offer no Reset item"
     );
 }
 

@@ -422,7 +422,7 @@ pub(super) fn set_callout(
             || pedal_role(model, code).unwrap_or("—").into(),
             action_label,
         );
-        view.detail = "(Base)".into();
+        view.detail.clear();
         view.dimmed = true;
     }
     if let Some(note) = layer_tooltip(model, set) {
@@ -441,7 +441,7 @@ mod tests {
         let view = callout_view(Template::Xbox, &model, &Situation::Set(3), "BTN_DPAD_UP");
         assert_eq!(view.raw.as_deref(), Some("key.up"));
         assert!(view.dimmed && !view.accent);
-        assert_eq!(view.detail, "(Base)");
+        assert!(view.detail.is_empty());
         assert!(view.tooltip.contains("Inherits Base, not its components"));
         for activation in ["hold", "toggle", "mixed"] {
             model["gamepad"]["navi"]["xhb"]["activation"] = json!(activation);
