@@ -68,6 +68,17 @@ fn write_show_lines(path: &Path, on: bool) {
     write_key(path, "show_lines", serde_json::Value::Bool(on));
 }
 
+fn read_show_hints(path: &Path) -> bool {
+    read_document(path)
+        .get("show_hints")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(true)
+}
+
+fn write_show_hints(path: &Path, on: bool) {
+    write_key(path, "show_hints", serde_json::Value::Bool(on));
+}
+
 fn read_user_zoom(path: &Path) -> f32 {
     read_document(path)
         .get("user_zoom")
@@ -125,6 +136,16 @@ pub(crate) fn load_show_lines() -> bool {
 pub(crate) fn store_show_lines(on: bool) {
     if let Some(path) = path() {
         write_show_lines(&path, on);
+    }
+}
+
+pub(crate) fn load_show_hints() -> bool {
+    path().is_none_or(|path| read_show_hints(&path))
+}
+
+pub(crate) fn store_show_hints(on: bool) {
+    if let Some(path) = path() {
+        write_show_hints(&path, on);
     }
 }
 

@@ -320,6 +320,15 @@ impl StudioApp {
             ("Redo".to_string(), !self.history_redo.is_empty()),
             (restart, !busy),
             ("Changes".to_string(), true),
+            (
+                if self.show_hints {
+                    "Hide Key Hints"
+                } else {
+                    "Show Key Hints"
+                }
+                .to_string(),
+                true,
+            ),
         ]
     }
 
@@ -356,7 +365,11 @@ impl StudioApp {
             1 => self.undo(),
             2 => self.redo(),
             3 => self.restart_daemon(),
-            _ => self.show_changes = true,
+            4 => self.show_changes = true,
+            _ => {
+                self.show_hints = !self.show_hints;
+                prefs::store_show_hints(self.show_hints);
+            }
         }
         self.show_menu = false;
     }
@@ -565,28 +578,39 @@ impl StudioApp {
         (mode.to_string(), hints)
     }
 
-    /// Slim bar under everything: the input mode plus keycap hints. Key
-    /// names are words because the studio font has no arrow glyphs.
+    /// Floating key hints: a small pill at the bottom centre with the input
+    /// mode plus keycap hints. It takes no layout space and can be turned off
+    /// in the menu. Key names are words because the studio font has no arrow
+    /// glyphs.
     pub(crate) fn hint_bar(&self, ctx: &egui::Context) {
+        if !self.show_hints {
+            return;
+        }
         let (mode, hints) = self.hint_state();
-        egui::TopBottomPanel::bottom("hint-bar")
-            .frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin {
-                left: 12,
-                right: 12,
-                top: 3,
-                bottom: 3,
-            }))
-            .show_separator_line(false)
+        egui::Area::new(egui::Id::new("hint-bar"))
+            .order(egui::Order::Foreground)
+            .anchor(Align2::CENTER_BOTTOM, [0.0, -8.0])
+            .interactable(false)
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(mode).size(10.5).strong().color(TEXT_MUTED));
-                    ui.add_space(8.0);
-                    for (key, verb) in &hints {
-                        keycap(ui, key);
-                        ui.label(RichText::new(verb).size(10.5).color(TEXT_DIM));
-                        ui.add_space(8.0);
-                    }
-                });
+                egui::Frame::new()
+                    .fill(Color32::from_rgba_unmultiplied(
+                        PANEL.r(),
+                        PANEL.g(),
+                        PANEL.b(),
+                        200,
+                    ))
+                    .corner_radius(10.0)
+                    .inner_margin(egui::Margin::symmetric(10, 3))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            ui.label(RichText::new(mode).size(10.0).color(TEXT_DIM));
+                            for (key, verb) in &hints {
+                                keycap(ui, key);
+                                ui.label(RichText::new(verb).size(10.0).color(TEXT_DIM));
+                            }
+                        });
+                    });
             });
     }
 
@@ -984,11 +1008,6 @@ impl StudioApp {
         if matches!(node.kind, NodeKind::Group { .. } | NodeKind::Field(_)) {
             paint_focus_ring(ui, rect);
         }
-    }
-
-    pub(crate) fn section_header(&self, ui: &mut Ui) {
-        ui.label(RichText::new(self.section.title()).size(20.0).strong());
-        ui.add_space(10.0);
     }
 }
 

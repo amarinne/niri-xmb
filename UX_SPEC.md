@@ -330,7 +330,8 @@ and editor. The eight verbs act the same from the keyboard and the pad:
   previous cycle the layers.
 - The ring is the only focus indicator for verbs. Pointer hover stays plain
   hover, and a click on a field moves the ring there.
-- The page header shows the breadcrumb of the focused path. The hint bar shows
+- The page header shows the breadcrumb of the focused path. The key hints, a small floating pill
+  that takes no layout space and can be hidden from the Esc menu, show
   each verb's first configured input, as a pad glyph after a pad verb or a key
   name after a keyboard verb, and its meaning at the current level.
 

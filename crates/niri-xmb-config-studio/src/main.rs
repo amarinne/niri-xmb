@@ -118,15 +118,6 @@ impl Section {
         (Self::Popup, "Popup"),
         (Self::Keyboard, "Keyboard"),
     ];
-
-    fn title(self) -> &'static str {
-        match self {
-            Self::Controller => "Controller",
-            Self::FlyDigi => "FlyDigi Vader 4",
-            Self::Popup => "Popup",
-            Self::Keyboard => "Keyboard",
-        }
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -276,6 +267,8 @@ struct StudioApp {
     /// Main menu (close at the rail): Save & Restart, Undo, Redo, Restart
     /// daemon, Changes.
     show_menu: bool,
+    /// The floating key-hint pill at the bottom; a stored preference.
+    show_hints: bool,
     /// Selected menu row. Always an enabled one; arrows skip disabled rows.
     menu_index: usize,
     /// Menu window rect last frame, so a click outside it closes the menu.
@@ -399,6 +392,7 @@ impl StudioApp {
             focus: focus::FocusEngine::default(),
             native_focused: false,
             show_menu: false,
+            show_hints: prefs::load_show_hints(),
             menu_index: 0,
             menu_rect: Rect::NOTHING,
             osk: None,
