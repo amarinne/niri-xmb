@@ -98,9 +98,12 @@ entry appears as **niri-xmb Config**.
   window height that is left below the page, from 300 to 312 pt, so a window
   with room for the page does not scroll, and the page does not shift when the
   selection changes. Its content scrolls only in a smaller window. The header
-  row shows one painted face mark and the situation, a search field, the
-  removal choice, **Default: …**, **Reset <control> to
-  defaults**, and **Close**. Below it are the valid actions: a mouse picture
+  row keeps fixed slots: one painted face mark and the situation, a search
+  field, a trash icon (**Nothing** in Base, **Use Base** in a modset), a
+  refresh icon that restores the default and states it on hover, **Reset
+  <control> to defaults**, and **Close**. The title elides and the search
+  field keeps its width, so picking another control never moves the row.
+  Below it are the valid actions: a mouse picture
   with the buttons M1 to M5 and two arrow clusters for scrolling and for
   moving the pointer, a keyboard, and the Desktop / Niri and Popup actions.
   Desktop / Niri chips draw two frames and fill the frame the action goes to:
@@ -110,11 +113,16 @@ entry appears as **niri-xmb Config**.
   snapped to whole physical pixels, so they stay crisp at any scale. The Popup group offers only `open`. Base
   A plain click on an action only explores: it rings the action and the
   inspector line lists the buttons that use it. Right-click sets the action on
-  the button the dock edits, and dragging it onto a button sets it there. The
-  page and the dock are left-aligned. The keyboard has no numeric keypad, keeps
+  the button the dock edits, and dragging it onto a button sets it there.
+  Dragging one button's callout onto another swaps their two assignments in
+  the shown situation as one undo step. Right-click a callout for a floating
+  trash button that clears it without moving the layout; it closes on use,
+  Esc, or a click elsewhere. The page and the dock are left-aligned. The
+  keyboard has no numeric keypad, keeps
   its key shape, and is shown without a scrollbar when the dock is wide enough
-  for it; otherwise it stacks under the mouse. A blue dot on a row, cell, or
-  tag means the binding differs from the default; its hover text says so.
+  for it; otherwise it stacks under the mouse. Changed bindings carry no
+  marker: the action text differs from the default and the refresh icon is
+  enabled.
   Base removal reads
   **Nothing** because it disables the input. A modset reads **Use Base**.
   **Falls back to:** names the Base action. The combo editor uses the same dock.
