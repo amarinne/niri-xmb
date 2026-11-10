@@ -33,22 +33,16 @@ Thumbs.db
 # Local archive
 .archive/
 
-# Local agent and automation state
+# Local agent tool state (guidance files such as AGENTS.md are tracked)
 .agents/
 .codex/
 .claude/
 .cursor/
 .opencode/
-AGENTS.md
-CLAUDE.md
-AI-DECLARATION.md
+.commandcode/
 
-# Local review, design, and machine-profile documents
-DESLOPPIFY.md
-INTERACTION_DESIGN.md
-STATE_STREAM_DESIGN.md
+# Machine-specific documents
 MACHINE_PROFILE.md
-HANDOVER.md
 
 # Private development deployment helper
 /scripts/deploy-dev.local.sh
