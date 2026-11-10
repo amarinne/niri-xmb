@@ -249,6 +249,31 @@ fn render_studio_png() {
             focus,
         });
     }
+    if app.section == Section::Keyboard {
+        if let Ok(query) = std::env::var("SHOT_SHORTCUT_QUERY") {
+            app.keymap_search = query;
+        }
+        if let Ok(owner) = std::env::var("SHOT_SHORTCUT_OWNER") {
+            app.shortcut_owner = Some(owner);
+        }
+        app.shortcut_context = match env_or("SHOT_SHORTCUT_CONTEXT", "").as_str() {
+            "global" => Some(crate::shortcuts::ScopeCategory::Global),
+            "app" => Some(crate::shortcuts::ScopeCategory::App),
+            "mode" => Some(crate::shortcuts::ScopeCategory::Mode),
+            "unknown" => Some(crate::shortcuts::ScopeCategory::Unknown),
+            _ => None,
+        };
+        app.shortcut_conflicts_only = std::env::var_os("SHOT_SHORTCUT_CONFLICTS").is_some();
+        if let Ok(key) = std::env::var("SHOT_SHORTCUT_KEY") {
+            app.keymap_selected = Some(key);
+        }
+        if let Ok(home) = std::env::var("SHOT_SHORTCUTS_HOME") {
+            app.shortcuts = crate::shortcuts::Inventory::build(
+                app.keymap.clone(),
+                crate::shortcuts::Paths::from_home(home),
+            );
+        }
+    }
     if app.section == Section::Popup {
         app.popup_tab = match env_or("SHOT_POPUP_TAB", "theme").as_str() {
             "panel" => PopupTab::PanelPlacements,

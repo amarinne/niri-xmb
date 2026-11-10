@@ -52,13 +52,6 @@ impl NiriBind {
             format!("{} {}", self.action, self.args.join(" "))
         }
     }
-
-    /// Full hotkey with canonical modifier spelling.
-    pub fn hotkey_text(&self) -> String {
-        let mut parts = self.modifiers.clone();
-        parts.push(trigger_label(&self.trigger));
-        parts.join("+")
-    }
 }
 
 /// Everything the dock needs from the Niri config.
