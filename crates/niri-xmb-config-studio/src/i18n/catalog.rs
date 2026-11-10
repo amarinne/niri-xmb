@@ -82,6 +82,8 @@ pub static CATALOG: &[Entry] = &[
     e!("ui.keyboard.search_group", "Search and Filter"),
     e!("ui.keyboard.results_group", "Results"),
     e!("ui.keyboard.drawing_group", "Key Drawing"),
+    e!("ui.keyboard.coverage_group", "Source Coverage"),
+    e!("ui.keyboard.conflicts_only", "Conflicts Only"),
     e!("ui.devices.automatic", "Automatic Discovery"),
     e!("ui.devices.add", "+ Device Path"),
     e!("ui.devices.live_scroll", "Scroll Readout"),

@@ -21,6 +21,8 @@ pub(crate) const OK: Color32 = Color32::from_rgb(118, 196, 146);
 pub(crate) const WARN: Color32 = Color32::from_rgb(230, 170, 70);
 pub(crate) const ERROR: Color32 = Color32::from_rgb(232, 112, 112);
 pub(crate) const WIDGET_INACTIVE_BG: Color32 = Color32::from_rgb(32, 37, 45);
+/// Filled key cap for a bound but otherwise unremarkable key.
+pub(crate) const KEY_CAP_BOUND: Color32 = Color32::from_rgb(38, 50, 70);
 pub(crate) const WIDGET_HOVERED_BG: Color32 = Color32::from_rgb(42, 49, 60);
 pub(crate) const WIDGET_ACTIVE_BG: Color32 = Color32::from_rgb(46, 56, 72);
 const SELECTION_ALPHA: u8 = 80;
