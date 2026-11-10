@@ -750,7 +750,7 @@ mod tests {
         use crate::{PopupTab, Section};
         use egui_kittest::Harness;
         use serde_json::json;
-        let niri = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/niri-xmb");
+        let niri = crate::journey::daemon_binary();
         if !niri.is_file() {
             eprintln!("skipping headless studio test: build target/debug/niri-xmb first");
             return;

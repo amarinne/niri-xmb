@@ -1029,8 +1029,7 @@ mod tests {
         size: [f32; 2],
         config: impl AsRef<std::path::Path>,
     ) -> Option<Harness<'static, StudioApp>> {
-        let niri = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/debug/niri-xmb");
+        let niri = crate::journey::daemon_binary();
         if !niri.is_file() {
             eprintln!("skipping headless studio test: build target/debug/niri-xmb first");
             return None;
