@@ -421,7 +421,7 @@ mod headless_layout_tests {
     use std::path::PathBuf;
 
     fn harness() -> Option<Harness<'static, StudioApp>> {
-        let niri = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/niri-xmb");
+        let niri = crate::journey::daemon_binary();
         if !niri.is_file() {
             eprintln!("skipping headless studio test: build target/debug/niri-xmb first");
             return None;

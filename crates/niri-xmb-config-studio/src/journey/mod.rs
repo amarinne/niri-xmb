@@ -8,8 +8,13 @@ use eframe::egui;
 use egui_kittest::Harness;
 use std::path::PathBuf;
 
-fn daemon_binary() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/niri-xmb")
+/// The debug daemon the headless tests drive. Honors `CARGO_TARGET_DIR` so a
+/// scratch target dir tests its own fresh build, not a stale root binary.
+pub(crate) fn daemon_binary() -> PathBuf {
+    std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target"))
+        .join("debug/niri-xmb")
 }
 
 /// Example config copy under `target/` so journeys that reach Save never

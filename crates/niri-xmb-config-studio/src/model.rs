@@ -2275,7 +2275,7 @@ panel_radius = 20.0
 
     #[test]
     fn saving_writes_theme_owned_fields_to_the_theme_file_only() {
-        let niri = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/niri-xmb");
+        let niri = crate::journey::daemon_binary();
         if !niri.is_file() {
             eprintln!("skipping real-schema test: build target/debug/niri-xmb first");
             return;
@@ -2335,7 +2335,7 @@ panel_radius = 20.0
     #[test]
     fn a_theme_only_save_does_not_rewrite_config_toml() {
         use std::os::unix::fs::MetadataExt;
-        let niri = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/niri-xmb");
+        let niri = crate::journey::daemon_binary();
         if !niri.is_file() {
             eprintln!("skipping real-schema test: build target/debug/niri-xmb first");
             return;
@@ -2375,7 +2375,7 @@ panel_radius = 20.0
 
     #[test]
     fn a_failed_theme_write_is_reported_and_config_is_untouched() {
-        let niri = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/niri-xmb");
+        let niri = crate::journey::daemon_binary();
         if !niri.is_file() {
             eprintln!("skipping real-schema test: build target/debug/niri-xmb first");
             return;
@@ -2420,7 +2420,7 @@ panel_radius = 20.0
 
     #[test]
     fn real_schema_accepts_a_patched_example() {
-        let niri = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/niri-xmb");
+        let niri = crate::journey::daemon_binary();
         if !niri.is_file() {
             eprintln!("skipping real-schema test: build target/debug/niri-xmb first");
             return;
