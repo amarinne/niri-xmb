@@ -11,13 +11,15 @@ fn keyboard_groups_search_on_screen_and_open_a_result_by_verbs() {
         .join("../../target/journey/s7a-keymap.kdl");
     std::fs::write(&file, "binds { Mod+Q { quit; }; }\n").unwrap();
     harness.state_mut().keymap = crate::keymap::NiriKeymap::load(&file);
+    harness.state_mut().shortcuts = crate::shortcuts::Inventory::niri_only(&harness.state().keymap);
     assert_eq!(
         harness.state().keymap.binds.len(),
         1,
         "{:?}",
         harness.state().keymap
     );
-    let expected = harness.state().keymap.binds[0].hotkey_text();
+    let expected =
+        crate::shortcuts::Chord::from_text(&harness.state().keymap.binds[0].hotkey).display_text();
     harness.state_mut().keymap_at = std::time::Instant::now();
     harness.step();
     open(&mut harness, Section::Keyboard, None);

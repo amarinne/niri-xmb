@@ -778,7 +778,7 @@ mod tests {
     /// Retype a long text stop (the command-bar path): clear past any
     /// path length, re-enter when emptying drops native focus, then type.
     fn retype_long_stop(harness: &mut Harness<StudioApp>, stop: usize, text: &str) {
-        for _ in 0..120 {
+        for _ in 0..512 {
             harness.key_press(egui::Key::Backspace);
             harness.step();
         }
@@ -1183,13 +1183,16 @@ mod tests {
     //
     // Stop map: filter text 0, clear 1 (only while the filter is
     // non-empty), selected-key chip next while a key is selected, Reload
-    // after those, then the 104 ANSI caps in draw order (escape first).
+    // after those, Owner 2, Context 3 and Conflicts Only 4, then the 104
+    // ANSI caps in draw order (escape first at 5).
 
     fn open_keyboard() -> Harness<'static, StudioApp> {
         let config = journey_config("keyboard");
         let mut harness = require_harness([1440.0, 920.0], config);
         harness.state_mut().section = Section::Keyboard;
         harness.state_mut().keymap = crate::keymap::NiriKeymap::default();
+        harness.state_mut().shortcuts =
+            crate::shortcuts::Inventory::niri_only(&harness.state().keymap);
         harness.state_mut().keymap_at = std::time::Instant::now();
         harness.step();
         harness.step();
@@ -1201,7 +1204,7 @@ mod tests {
     #[test]
     fn keyboard_toolbar_keys_only() {
         let mut harness = open_keyboard();
-        assert_eq!(harness.state().content_focus.len(), 115);
+        assert_eq!(harness.state().content_focus.len(), 118);
 
         edit_stop(&mut harness, 0);
         type_text(&mut harness, "zzz-no-such-bind-zzz");
@@ -1210,18 +1213,18 @@ mod tests {
             "zzz-no-such-bind-zzz".to_string()
         );
         harness.step();
-        assert_eq!(harness.state().content_focus.len(), 116);
+        assert_eq!(harness.state().content_focus.len(), 119);
         leave_editing(&mut harness);
 
         activate(&mut harness, 1);
         assert_eq!(harness.state().keymap_search, String::new());
         harness.step();
-        assert_eq!(harness.state().content_focus.len(), 115);
+        assert_eq!(harness.state().content_focus.len(), 118);
         leave_editing(&mut harness);
 
         activate(&mut harness, 1);
         harness.step();
-        assert!(harness.state().content_focus.len() >= 115);
+        assert!(harness.state().content_focus.len() >= 118);
     }
 
     /// D7 Keyboard board, verbs only: Space on the escape cap selects it
@@ -1230,27 +1233,27 @@ mod tests {
     #[test]
     fn keyboard_board_keys_only() {
         let mut harness = open_keyboard();
-        assert_eq!(harness.state().content_focus.len(), 115);
+        assert_eq!(harness.state().content_focus.len(), 118);
 
-        activate(&mut harness, 2);
+        activate(&mut harness, 5);
         assert_eq!(harness.state().keymap_selected, Some("escape".to_string()));
         harness.step();
-        assert_eq!(harness.state().content_focus.len(), 116);
+        assert_eq!(harness.state().content_focus.len(), 119);
         leave_editing(&mut harness);
 
         // The chip sits at 1 while no filter text is typed.
         activate(&mut harness, 1);
         assert_eq!(harness.state().keymap_selected, None);
         harness.step();
-        assert_eq!(harness.state().content_focus.len(), 115);
+        assert_eq!(harness.state().content_focus.len(), 118);
         leave_editing(&mut harness);
 
         // Selecting from the cap and pressing it again toggles off.
-        activate(&mut harness, 2);
+        activate(&mut harness, 5);
         assert_eq!(harness.state().keymap_selected, Some("escape".to_string()));
         leave_editing(&mut harness);
-        // The chip pushed the escape cap from 2 to 3.
-        activate(&mut harness, 3);
+        // The chip pushed the escape cap from 5 to 6.
+        activate(&mut harness, 6);
         assert_eq!(harness.state().keymap_selected, None);
     }
 
@@ -1801,7 +1804,11 @@ mod tests {
         edit_stop(&mut harness, path);
         retype_long_stop(&mut harness, path, &good_path);
         press_chrome(&mut harness, 9, 1);
-        assert!(harness.state().model != serde_json::Value::Null);
+        assert!(
+            harness.state().model != serde_json::Value::Null,
+            "load did not recover: {}",
+            harness.state().error
+        );
         assert!(harness.state().error.is_empty());
         assert_eq!(
             journey_value(&harness, "gamepad.navi.pointer.enabled"),
@@ -2006,7 +2013,11 @@ mod tests {
         edit_stop(&mut harness, path);
         retype_long_stop(&mut harness, path, &good);
         press_chrome(&mut harness, 9, 1);
-        assert!(harness.state().model != serde_json::Value::Null);
+        assert!(
+            harness.state().model != serde_json::Value::Null,
+            "load did not recover: {}",
+            harness.state().error
+        );
         assert!(harness.state().error.is_empty());
         assert_eq!(
             journey_value(&harness, "gamepad.navi.pointer.enabled"),
