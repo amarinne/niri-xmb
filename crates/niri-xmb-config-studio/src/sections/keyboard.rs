@@ -1,8 +1,12 @@
 //! Keyboard page body: Niri keybind table and the live key board.
 
 use crate::keymap;
+use crate::shortcuts::{self, Entry, Inventory, InventoryFilter, ScopeCategory};
 use crate::widgets::section_card_keyed;
-use crate::{ACCENT, BORDER, CARD, ERROR, FIELD_BG, StudioApp, TEXT, TEXT_DIM, TEXT_MUTED, WARN};
+use crate::{
+    ACCENT, BORDER, CARD, ERROR, FIELD_BG, KEY_CAP_BOUND, OK, StudioApp, TEXT, TEXT_DIM,
+    TEXT_MUTED, WARN,
+};
 use eframe::egui;
 use egui::{
     Align, Align2, Color32, CursorIcon, FontId, Layout, Pos2, Rect, RichText, ScrollArea, Sense,
@@ -15,7 +19,9 @@ impl StudioApp {
     pub(crate) fn keyboard_section(&mut self, ui: &mut Ui) {
         self.section_header(ui);
         if self.keymap_at.elapsed() > Duration::from_secs(5) {
-            self.reload_keymap();
+            // Keep the 5 s niri refresh, but do not rescan every installed
+            // component on a timer. Explicit Reload does the full discovery.
+            self.reload_keymap_niri();
         }
         let body = ui.available_size();
         self.keyboard_content(ui, body);
@@ -48,52 +54,49 @@ impl StudioApp {
     }
 
     fn keyboard_content(&mut self, ui: &mut Ui, body: Vec2) {
-        let mapped_keys = self
-            .keymap
-            .effective()
-            .filter_map(|bind| bind.key_id)
-            .collect::<BTreeSet<_>>()
-            .len();
-        let extra_keys = self
-            .keymap
-            .effective()
-            .filter(|bind| bind.key_id.is_none())
-            .count();
-        let duplicates = self
-            .keymap
-            .binds
-            .iter()
-            .filter(|bind| bind.duplicate)
-            .count();
         section_card_keyed(
             ui,
             "keyboard-search",
             crate::i18n::label_for_key("ui.keyboard.search_group", "Search and Filter"),
             |ui| {
-                self.keymap_toolbar(ui, mapped_keys, extra_keys, duplicates);
+                self.keymap_toolbar(ui);
+            },
+        );
+        ui.add_space(4.0);
+        section_card_keyed(
+            ui,
+            "keyboard-coverage",
+            crate::i18n::label_for_key("ui.keyboard.coverage_group", "Source Coverage"),
+            |ui| {
+                coverage_list(ui, &self.shortcuts);
             },
         );
         ui.add_space(4.0);
 
         let pressed = pressed_key_ids(ui.ctx());
-        let index = keymap_index(&self.keymap);
+        let index = shortcut_index(&self.shortcuts);
         let query = self.keymap_search.trim().to_ascii_lowercase();
         let selected = self.keymap_selected.clone();
-        let mut filtered: Vec<&keymap::NiriBind> = self
-            .keymap
-            .binds
-            .iter()
-            .filter(|bind| selected.as_deref().is_none_or(|id| bind.key_id == Some(id)))
-            .filter(|bind| query.is_empty() || keymap_matches(bind, &query))
+        let filter = InventoryFilter {
+            query: &self.keymap_search,
+            owner: self.shortcut_owner.as_deref(),
+            context: self.shortcut_context,
+            conflicts_only: self.shortcut_conflicts_only,
+        };
+        let filtered: Vec<&Entry> = self
+            .shortcuts
+            .filtered(&filter)
+            .into_iter()
+            .filter(|entry| {
+                selected
+                    .as_deref()
+                    .is_none_or(|id| entry.chord.key_id() == Some(id))
+            })
             .collect();
-        filtered.sort_by_key(|bind| bind.shadowed || bind.duplicate);
 
         let remaining = ui.available_size();
         let mut clicked = None;
         if body.x >= KEYBOARD_WIDE_MIN {
-            // Wide layout: board on the left, bind table on the right. Cap the
-            // board and reserve the table's minimum first, so the action
-            // column gets the spare width instead of truncating.
             let (map_w, list_w) = keyboard_wide_widths(body.x);
             ui.horizontal_top(|ui| {
                 ui.allocate_ui_with_layout(
@@ -112,6 +115,7 @@ impl StudioApp {
                                     &pressed,
                                     &index,
                                     &query,
+                                    &self.shortcuts,
                                 );
                                 clicked = cap;
                                 self.content_focus.extend(stops);
@@ -119,8 +123,6 @@ impl StudioApp {
                         );
                     },
                 );
-                // `add_space` already gets one item gap from the horizontal
-                // layout; the split below budgets 14 px all told.
                 ui.add_space((14.0 - ui.spacing().item_spacing.x).max(0.0));
                 ui.allocate_ui_with_layout(
                     Vec2::new(list_w, remaining.y),
@@ -137,6 +139,7 @@ impl StudioApp {
                                     &filtered,
                                     remaining.y,
                                     &self.focus,
+                                    &self.shortcuts,
                                 ));
                             },
                         );
@@ -144,8 +147,6 @@ impl StudioApp {
                 );
             });
         } else {
-            // Stacked layout: give the board its natural height so the bind
-            // table keeps the rest of the column.
             let cell = keyboard_cell(Vec2::new(remaining.x, remaining.y));
             let map_h = (KEYBOARD_ROWS * cell + 2.0 * KEYBOARD_PAD + 2.0)
                 .max(150.0)
@@ -165,6 +166,7 @@ impl StudioApp {
                                 &pressed,
                                 &index,
                                 &query,
+                                &self.shortcuts,
                             );
                             clicked = cap;
                             self.content_focus.extend(stops);
@@ -179,8 +181,13 @@ impl StudioApp {
                 "keyboard-results",
                 crate::i18n::label_for_key("ui.keyboard.results_group", "Results"),
                 |ui| {
-                    self.content_focus
-                        .extend(keymap_list(ui, &filtered, list_h, &self.focus));
+                    self.content_focus.extend(keymap_list(
+                        ui,
+                        &filtered,
+                        list_h,
+                        &self.focus,
+                        &self.shortcuts,
+                    ));
                 },
             );
         }
@@ -193,20 +200,35 @@ impl StudioApp {
         }
     }
 
-    fn keymap_toolbar(
-        &mut self,
-        ui: &mut Ui,
-        mapped_keys: usize,
-        extra_keys: usize,
-        duplicates: usize,
-    ) {
+    fn keymap_toolbar(&mut self, ui: &mut Ui) {
+        let active: Vec<&Entry> = self
+            .shortcuts
+            .entries
+            .iter()
+            .filter(|entry| entry.active_action())
+            .collect();
+        let mapped_keys = active
+            .iter()
+            .filter_map(|entry| entry.chord.key_id())
+            .collect::<BTreeSet<_>>()
+            .len();
+        let extra_keys = active
+            .iter()
+            .filter(|entry| entry.chord.key_id().is_none())
+            .count();
+        let duplicates = self
+            .keymap
+            .binds
+            .iter()
+            .filter(|bind| bind.duplicate)
+            .count();
         ui.horizontal(|ui| {
             let label = ui.label("Search");
             crate::focus::mark_row(ui, label.rect, "Search");
             let filter = ui.add(
                 egui::TextEdit::singleline(&mut self.keymap_search)
-                    .hint_text("Filter action, hotkey, or title")
-                    .desired_width(230.0),
+                    .hint_text("Filter chord, action, owner, source, or context")
+                    .desired_width(260.0),
             );
             self.text_stops.push((
                 self.content_focus.len(),
@@ -231,24 +253,106 @@ impl StudioApp {
             }
             let reload = ui
                 .button("Reload")
-                .on_hover_text("Re-reads the Niri config and its includes");
+                .on_hover_text("Re-reads every readable shortcut source");
             self.content_focus.push((reload.id, reload.rect));
             if reload.clicked() {
                 self.reload_keymap();
             }
-            let stats = format!(
-                "{} binds · {mapped_keys} mapped keys · {extra_keys} extra keys · {} files",
-                self.keymap.effective_count(),
-                self.keymap.files.len()
+        });
+        ui.horizontal_wrapped(|ui| {
+            let owners = self.shortcuts.owners();
+            let owner_label = self.shortcut_owner.as_deref().unwrap_or("All Owners");
+            let owner_response = egui::ComboBox::from_id_salt("keymap-owner-filter")
+                .width(130.0)
+                .selected_text(owner_label)
+                .show_ui(ui, |ui| {
+                    if ui
+                        .selectable_label(self.shortcut_owner.is_none(), "All Owners")
+                        .clicked()
+                    {
+                        self.shortcut_owner = None;
+                    }
+                    for owner in &owners {
+                        if ui
+                            .selectable_label(
+                                self.shortcut_owner.as_deref() == Some(owner.as_str()),
+                                owner,
+                            )
+                            .clicked()
+                        {
+                            self.shortcut_owner = Some(owner.clone());
+                        }
+                    }
+                })
+                .response;
+            self.content_focus
+                .push((owner_response.id, owner_response.rect));
+            let context_label = self
+                .shortcut_context
+                .map_or("All Contexts", ScopeCategory::label);
+            let context_response = egui::ComboBox::from_id_salt("keymap-context-filter")
+                .width(120.0)
+                .selected_text(context_label)
+                .show_ui(ui, |ui| {
+                    if ui
+                        .selectable_label(self.shortcut_context.is_none(), "All Contexts")
+                        .clicked()
+                    {
+                        self.shortcut_context = None;
+                    }
+                    for context in [
+                        ScopeCategory::Global,
+                        ScopeCategory::App,
+                        ScopeCategory::Mode,
+                        ScopeCategory::Unknown,
+                    ] {
+                        if ui
+                            .selectable_label(
+                                self.shortcut_context == Some(context),
+                                context.label(),
+                            )
+                            .clicked()
+                        {
+                            self.shortcut_context = Some(context);
+                        }
+                    }
+                })
+                .response;
+            self.content_focus
+                .push((context_response.id, context_response.rect));
+            let conflicts = ui.selectable_label(
+                self.shortcut_conflicts_only,
+                crate::i18n::label_for_key("ui.keyboard.conflicts_only", "Conflicts Only"),
             );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let status = ui.label(RichText::new(&stats).monospace().size(10.0).color(TEXT_DIM));
-                let mut warnings = self.keymap.errors.clone();
-                if duplicates > 0 {
-                    warnings.push(format!("{duplicates} duplicate bindings"));
+            self.content_focus.push((conflicts.id, conflicts.rect));
+            if conflicts.clicked() {
+                self.shortcut_conflicts_only = !self.shortcut_conflicts_only;
+            }
+            let stats = format!(
+                "{} entries · {} active · {} mapped keys · {extra_keys} extra keys · {} conflicts · {} disabled · {} sources",
+                self.shortcuts.entries.len(),
+                self.shortcuts.active_count(),
+                mapped_keys,
+                self.shortcuts.conflicts.len(),
+                self.shortcuts.disabled_count(),
+                self.shortcuts.coverage.len()
+            );
+            let status = ui.label(RichText::new(&stats).monospace().size(10.0).color(TEXT_DIM));
+            let mut warnings = self.keymap.errors.clone();
+            if duplicates > 0 {
+                warnings.push(format!("{duplicates} duplicate bindings"));
+            }
+            for coverage in &self.shortcuts.coverage {
+                if coverage.state != shortcuts::CoverageState::Complete {
+                    warnings.push(format!(
+                        "{}: {} ({})",
+                        coverage.owner,
+                        coverage.state.label(),
+                        coverage.detail
+                    ));
                 }
-                crate::widgets::warn_hover(ui, status.rect, warnings.join("\n"));
-            });
+            }
+            crate::widgets::warn_hover(ui, status.rect, warnings.join("\n"));
         });
     }
 
@@ -256,8 +360,9 @@ impl StudioApp {
         selected: Option<&str>,
         ui: &mut Ui,
         pressed: &BTreeSet<&'static str>,
-        index: &HashMap<&'static str, Vec<&keymap::NiriBind>>,
+        index: &HashMap<&'static str, Vec<&Entry>>,
         query: &str,
+        inventory: &Inventory,
     ) -> (Option<&'static str>, Vec<(egui::Id, Rect)>) {
         let avail = ui.available_size();
         let cell = keyboard_cell(avail);
@@ -273,21 +378,22 @@ impl StudioApp {
                 .show(ui, |ui| {
                     ui.set_min_width(board_size.x);
                     let (cap, rows) =
-                        Self::keyboard_board(selected, ui, pressed, index, query, cell);
+                        Self::keyboard_board(selected, ui, pressed, index, query, inventory, cell);
                     clicked = cap;
                     stops = rows;
                 });
             return (clicked, stops);
         }
-        Self::keyboard_board(selected, ui, pressed, index, query, cell)
+        Self::keyboard_board(selected, ui, pressed, index, query, inventory, cell)
     }
 
     fn keyboard_board(
         selected: Option<&str>,
         ui: &mut Ui,
         pressed: &BTreeSet<&'static str>,
-        index: &HashMap<&'static str, Vec<&keymap::NiriBind>>,
+        index: &HashMap<&'static str, Vec<&Entry>>,
         query: &str,
+        inventory: &Inventory,
         cell: f32,
     ) -> (Option<&'static str>, Vec<(egui::Id, Rect)>) {
         let legend_h = keyboard_legend_height(ui.available_size());
@@ -334,6 +440,7 @@ impl StudioApp {
                 let is_selected = selected == Some(*id);
                 let search_hit =
                     !query.is_empty() && binds.iter().any(|bind| keymap_matches(bind, query));
+                let conflicted = binds.iter().any(|bind| !bind.conflicts.is_empty());
                 let (fill, stroke) = if is_pressed {
                     (
                         Color32::from_rgba_unmultiplied(116, 162, 255, 110),
@@ -343,9 +450,11 @@ impl StudioApp {
                     (Color32::from_rgb(46, 63, 90), Stroke::new(1.4_f32, ACCENT))
                 } else if search_hit {
                     (Color32::from_rgb(64, 53, 30), Stroke::new(1.2_f32, WARN))
+                } else if conflicted {
+                    (KEY_CAP_BOUND, Stroke::new(1.2_f32, ERROR))
                 } else if bound > 0 {
                     (
-                        Color32::from_rgb(38, 50, 70),
+                        KEY_CAP_BOUND,
                         Stroke::new(1.0_f32, Color32::from_rgb(78, 112, 166)),
                     )
                 } else {
@@ -356,7 +465,9 @@ impl StudioApp {
                 };
                 painter.rect_filled(cap, 4.0, fill);
                 painter.rect_stroke(cap, 4.0, stroke, StrokeKind::Inside);
-                if bound > 1 {
+                if conflicted {
+                    painter.circle_filled(Pos2::new(cap.max.x - 4.5, cap.max.y - 4.5), 2.0, ERROR);
+                } else if bound > 1 {
                     painter.circle_filled(Pos2::new(cap.max.x - 4.5, cap.max.y - 4.5), 2.0, ACCENT);
                 }
                 let label = keymap::key_label(id);
@@ -394,18 +505,23 @@ impl StudioApp {
                         for bind in binds.iter().take(6) {
                             ui.label(
                                 RichText::new(format!(
-                                    "{}   {}",
-                                    bind.hotkey_text(),
-                                    bind.action_text()
+                                    "{}   {}   ({})",
+                                    bind.chord.display_text(),
+                                    bind.action,
+                                    bind.owner
                                 ))
                                 .monospace()
                                 .size(10.0)
-                                .color(if bind.shadowed {
-                                    TEXT_DIM
-                                } else {
+                                .color(if bind.active() {
                                     TEXT
+                                } else {
+                                    TEXT_DIM
                                 }),
                             );
+                            let conflict = inventory.conflict_text(bind);
+                            if !conflict.is_empty() {
+                                ui.label(RichText::new(conflict).size(9.5).color(TEXT_MUTED));
+                            }
                         }
                     });
                 }
@@ -417,27 +533,92 @@ impl StudioApp {
 
     fn reload_keymap(&mut self) {
         self.keymap = keymap::NiriKeymap::load_default();
+        self.shortcuts =
+            shortcuts::Inventory::build(self.keymap.clone(), shortcuts::Paths::from_env());
+        self.keymap_at = Instant::now();
+    }
+
+    fn reload_keymap_niri(&mut self) {
+        self.keymap = keymap::NiriKeymap::load_default();
+        self.shortcuts
+            .replace_niri(&self.keymap, &shortcuts::Paths::from_env());
         self.keymap_at = Instant::now();
     }
 }
 
-fn keymap_index(keymap: &keymap::NiriKeymap) -> HashMap<&'static str, Vec<&keymap::NiriBind>> {
-    let mut index: HashMap<&'static str, Vec<&keymap::NiriBind>> = HashMap::new();
-    for bind in keymap.effective() {
-        if let Some(id) = bind.key_id {
-            index.entry(id).or_default().push(bind);
+fn shortcut_index(inventory: &Inventory) -> HashMap<&'static str, Vec<&Entry>> {
+    let mut index: HashMap<&'static str, Vec<&Entry>> = HashMap::new();
+    for entry in &inventory.entries {
+        if let Some(id) = entry.chord.key_id()
+            && entry.active_action()
+        {
+            index.entry(id).or_default().push(entry);
         }
     }
     index
 }
 
-fn keymap_matches(bind: &keymap::NiriBind, query: &str) -> bool {
-    bind.hotkey_text().to_ascii_lowercase().contains(query)
-        || bind.action_text().to_ascii_lowercase().contains(query)
-        || bind
-            .title
-            .as_deref()
-            .is_some_and(|title| title.to_ascii_lowercase().contains(query))
+fn keymap_matches(entry: &Entry, query: &str) -> bool {
+    entry
+        .chord
+        .display_text()
+        .to_ascii_lowercase()
+        .contains(query)
+        || entry.chord.raw.to_ascii_lowercase().contains(query)
+        || entry.action.to_ascii_lowercase().contains(query)
+        || entry.owner.to_ascii_lowercase().contains(query)
+        || entry.scope.label().to_ascii_lowercase().contains(query)
+        || entry
+            .sources
+            .iter()
+            .any(|source| source.display().to_ascii_lowercase().contains(query))
+}
+
+fn coverage_list(ui: &mut Ui, inventory: &Inventory) {
+    let width = ui.available_width();
+    ScrollArea::vertical()
+        .id_salt("keyboard-coverage-list")
+        .max_height(140.0)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.set_width(width);
+            for coverage in &inventory.coverage {
+                let state_color = match coverage.state {
+                    shortcuts::CoverageState::Complete => OK,
+                    shortcuts::CoverageState::Partial
+                    | shortcuts::CoverageState::ManualImportNeeded => WARN,
+                    shortcuts::CoverageState::Unsupported => TEXT_DIM,
+                    shortcuts::CoverageState::Unreadable => ERROR,
+                };
+                let response = ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(coverage.state.label())
+                            .monospace()
+                            .size(9.5)
+                            .color(state_color),
+                    );
+                    ui.label(RichText::new(&coverage.owner).size(10.5).color(TEXT_MUTED));
+                    ui.label(
+                        RichText::new(format!("{} entries", coverage.entries))
+                            .size(9.5)
+                            .color(TEXT_DIM),
+                    );
+                    if coverage.state != shortcuts::CoverageState::Complete {
+                        ui.label(RichText::new(&coverage.detail).size(9.0).color(TEXT_DIM));
+                    }
+                });
+                let mut hover = coverage.detail.clone();
+                for source in &coverage.sources {
+                    hover.push('\n');
+                    hover.push_str(&source.display().to_string());
+                }
+                for evidence in &coverage.evidence {
+                    hover.push('\n');
+                    hover.push_str(evidence);
+                }
+                response.response.on_hover_text(hover);
+            }
+        });
 }
 
 /// The full-size ANSI board is 22.5 keys wide by 6 keys tall.
@@ -450,11 +631,11 @@ const KEYBOARD_PAD: f32 = 5.0;
 const KEYBOARD_MAX_KEY: f32 = 40.0;
 /// Smallest 1u key edge that still reads as a keyboard in a short layout.
 const KEYBOARD_MIN_KEY: f32 = 9.0;
-/// Width the bind table needs for its three columns beside the board.
-const KEYBOARD_LIST_MIN: f32 = 420.0;
+/// Width the bind table needs for its five columns beside the board.
+const KEYBOARD_LIST_MIN: f32 = 620.0;
 /// Widest board in the side-by-side layout. Above this the bind table gets
 /// the extra width, so its action column stops truncating.
-const KEYBOARD_BOARD_MAX: f32 = 720.0;
+const KEYBOARD_BOARD_MAX: f32 = 700.0;
 /// Below this page width the board stacks above the table: a full-size board
 /// and the table no longer both fit at a readable key size.
 const KEYBOARD_WIDE_MIN: f32 = 1080.0;
@@ -494,20 +675,21 @@ fn keyboard_cell(available: Vec2) -> f32 {
 
 fn keymap_list(
     ui: &mut Ui,
-    binds: &[&keymap::NiriBind],
+    entries: &[&Entry],
     height: f32,
     focus: &crate::focus::FocusEngine,
+    inventory: &Inventory,
 ) -> Vec<(egui::Id, Rect)> {
     let mut stops = Vec::new();
     let width = ui.available_width();
-    let source_w = (width * 0.22).clamp(110.0, 170.0);
-    let hotkey_w = (width * 0.30).clamp(120.0, 210.0);
-    let action_w = (width - hotkey_w - source_w - 18.0).max(80.0);
+    let columns = KeymapColumns::for_width(width);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
-        column_header(ui, "Hotkey", hotkey_w);
-        column_header(ui, "Action", action_w);
-        column_header(ui, "Source", source_w);
+        column_header(ui, "Chord", columns.chord);
+        column_header(ui, "Action", columns.action);
+        column_header(ui, "Owner", columns.owner);
+        column_header(ui, "Context", columns.context);
+        column_header(ui, "Source", columns.source);
     });
     ui.add_space(2.0);
     ui.separator();
@@ -517,24 +699,21 @@ fn keymap_list(
         .auto_shrink([false, false])
         .show(ui, |ui| {
             ui.set_width(width);
-            if binds.is_empty() {
+            if entries.is_empty() {
                 ui.add_space(6.0);
                 ui.label(
-                    RichText::new("No matching binds")
+                    RichText::new("No matching shortcuts")
                         .size(11.0)
                         .color(TEXT_DIM),
                 );
                 return;
             }
-            for (index, bind) in binds.iter().enumerate() {
-                let key = format!(
-                    "keyboard-result-{}-{}-{index}",
-                    bind.file.display(),
-                    bind.hotkey_text()
-                );
-                let group = crate::focus::open_group(ui, &key, &bind.hotkey_text(), false);
+            for (index, entry) in entries.iter().enumerate() {
+                let label = entry.chord.display_text();
+                let key = format!("keyboard-result-{}-{}-{index}", entry.id, label);
+                let group = crate::focus::open_group(ui, &key, &label, false);
                 let row = ui.vertical(|ui| {
-                    let open = keymap_row(ui, bind, index, hotkey_w, action_w, source_w);
+                    let open = keymap_row(ui, entry, index, columns, inventory);
                     stops.push((open.id, open.rect));
                     crate::focus::reveal_focus(
                         ui,
@@ -547,7 +726,7 @@ fn keymap_list(
                             open.rect.left_top() - Vec2::new(1.0, 0.0),
                             open.rect.left_bottom(),
                         ),
-                        &bind.hotkey_text(),
+                        &label,
                     );
                     let detail = open.id.with("detail");
                     let mut expanded = ui
@@ -559,10 +738,54 @@ fn keymap_list(
                     }
                     ui.ctx().data_mut(|data| data.insert_temp(detail, expanded));
                     if expanded {
-                        ui.label(bind.action_text());
-                        ui.label(bind.file.display().to_string());
-                        if let Some(title) = &bind.title {
-                            ui.label(title);
+                        ui.label(
+                            RichText::new(format!("Raw: {}", entry.chord.raw))
+                                .monospace()
+                                .size(10.0)
+                                .color(TEXT_DIM),
+                        );
+                        ui.label(
+                            RichText::new(format!("Canonical: {}", entry.chord.canonical_text()))
+                                .monospace()
+                                .size(10.0)
+                                .color(TEXT_DIM),
+                        );
+                        ui.label(entry.action.clone());
+                        if let Some(detail) = &entry.detail {
+                            ui.label(detail.clone());
+                        }
+                        ui.label(format!(
+                            "State: {} · {} · {}",
+                            entry.state_label(),
+                            entry.provenance.label(),
+                            entry.kind.as_str()
+                        ));
+                        for source in &entry.sources {
+                            ui.label(source.display());
+                        }
+                        for note in &entry.uncertainty {
+                            ui.label(RichText::new(note).size(10.0).color(TEXT_DIM));
+                        }
+                        let conflict = inventory.conflict_text(entry);
+                        if !conflict.is_empty() {
+                            ui.label(RichText::new(conflict).size(10.0).color(TEXT_MUTED));
+                        }
+                        if let Some(coverage) = inventory.coverage_for(&entry.component) {
+                            ui.label(
+                                RichText::new(format!(
+                                    "Coverage: {} - {}",
+                                    coverage.state.label(),
+                                    coverage.detail
+                                ))
+                                .size(10.0)
+                                .color(
+                                    if coverage.state == shortcuts::CoverageState::Complete {
+                                        OK
+                                    } else {
+                                        TEXT_MUTED
+                                    },
+                                ),
+                            );
                         }
                     }
                 });
@@ -596,13 +819,38 @@ fn column_header(ui: &mut Ui, label: &str, width: f32) {
     );
 }
 
+#[derive(Clone, Copy)]
+struct KeymapColumns {
+    chord: f32,
+    action: f32,
+    owner: f32,
+    context: f32,
+    source: f32,
+}
+
+impl KeymapColumns {
+    fn for_width(width: f32) -> Self {
+        let chord = (width * 0.22).clamp(130.0, 190.0);
+        let owner = (width * 0.13).clamp(80.0, 120.0);
+        let context = (width * 0.15).clamp(90.0, 150.0);
+        let source = (width * 0.16).clamp(90.0, 150.0);
+        let action = (width - chord - owner - context - source - 40.0).max(80.0);
+        Self {
+            chord,
+            action,
+            owner,
+            context,
+            source,
+        }
+    }
+}
+
 fn keymap_row(
     ui: &mut Ui,
-    bind: &keymap::NiriBind,
+    entry: &Entry,
     index: usize,
-    hotkey_w: f32,
-    action_w: f32,
-    source_w: f32,
+    columns: KeymapColumns,
+    inventory: &Inventory,
 ) -> egui::Response {
     let fill = if index % 2 == 1 {
         CARD
@@ -615,77 +863,130 @@ fn keymap_row(
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                let hotkey_color = if bind.duplicate {
+                let chord_color = if entry.duplicate {
                     ERROR
-                } else if bind.shadowed {
+                } else if entry.shadowed || entry.effective_enabled() == shortcuts::Enabled::No {
                     TEXT_DIM
+                } else if !entry.conflicts.is_empty() {
+                    WARN
                 } else {
                     TEXT
                 };
-                let hotkey = ui
+                let chord = ui
                     .allocate_ui_with_layout(
-                        Vec2::new(hotkey_w, 19.0),
+                        Vec2::new(columns.chord, 19.0),
                         Layout::left_to_right(Align::Center),
                         |ui| {
-                            ui.set_min_width(hotkey_w);
+                            ui.set_min_width(columns.chord);
                             ui.add(
                                 egui::Button::new(
-                                    RichText::new(bind.hotkey_text())
+                                    RichText::new(entry.chord.display_text())
                                         .monospace()
                                         .size(11.0)
-                                        .color(hotkey_color),
+                                        .color(chord_color),
                                 )
-                                // A long chord stays inside its column; the
-                                // row hover shows the full text.
                                 .truncate()
                                 .frame(false),
                             )
                         },
                     )
                     .inner;
+                let action_text = if entry.active() {
+                    entry.action.clone()
+                } else {
+                    format!("{}  ·  {}", entry.action, entry.state_label())
+                };
                 let action = text_cell(
                     ui,
-                    action_w,
+                    columns.action,
                     19.0,
-                    RichText::new(bind.action_text())
+                    RichText::new(action_text)
                         .monospace()
                         .size(11.0)
-                        .color(if bind.shadowed { TEXT_DIM } else { TEXT_MUTED }),
+                        .color(if entry.active() { TEXT_MUTED } else { TEXT_DIM }),
                 );
-                let source = bind.file.file_name().and_then(|name| name.to_str());
-                let detail = text_cell(
+                let owner = text_cell(
                     ui,
-                    source_w,
+                    columns.owner,
                     19.0,
-                    RichText::new(source.unwrap_or(""))
-                        .size(10.5)
-                        .color(if bind.duplicate {
+                    RichText::new(&entry.owner).size(10.5).color(TEXT_MUTED),
+                );
+                let context = text_cell(
+                    ui,
+                    columns.context,
+                    19.0,
+                    RichText::new(entry.scope.label())
+                        .size(10.0)
+                        .color(TEXT_DIM),
+                );
+                let source = text_cell(
+                    ui,
+                    columns.source,
+                    19.0,
+                    RichText::new(entry.source_label())
+                        .size(10.0)
+                        .color(if entry.duplicate {
                             ERROR
-                        } else if bind.shadowed {
+                        } else if entry.shadowed
+                            || entry.effective_enabled() != shortcuts::Enabled::Yes
+                        {
                             WARN
                         } else {
                             TEXT_DIM
                         }),
                 );
-                let hover = format!(
+                let mut hover = format!(
                     "{}\n{}\n{}\n{}",
-                    bind.hotkey_text(),
-                    bind.action_text(),
-                    bind.title.as_deref().unwrap_or("(no overlay title)"),
-                    bind.file.display()
+                    entry.chord.display_text(),
+                    entry.action,
+                    entry.scope.label(),
+                    entry.source_text()
                 );
-                if bind.duplicate {
+                if let Some(detail) = &entry.detail {
+                    hover.push('\n');
+                    hover.push_str(detail);
+                }
+                if entry.effective_enabled() == shortcuts::Enabled::Unknown {
+                    hover.push_str("\nEnable state not established");
+                }
+                if entry.plugin_state != shortcuts::PluginState::NotPlugin {
+                    hover.push('\n');
+                    hover.push_str(entry.plugin_state.label());
+                    hover.push_str(&format!(" (configured feature: {})", entry.enabled.label()));
+                }
+                for note in &entry.uncertainty {
+                    hover.push('\n');
+                    hover.push_str(note);
+                }
+                let conflict = inventory.conflict_text(entry);
+                if !conflict.is_empty() {
+                    hover.push('\n');
+                    hover.push_str(&conflict);
+                }
+                if entry.duplicate {
                     crate::widgets::warn_hover(
                         ui,
-                        hotkey.rect,
+                        chord.rect,
                         "Niri refuses to start when one binds block repeats a key",
                     );
-                } else if bind.shadowed {
-                    crate::widgets::warn_hover(ui, hotkey.rect, "A later bind replaces this one");
+                } else if !entry.conflicts.is_empty() {
+                    crate::widgets::warn_hover(ui, chord.rect, &conflict);
+                } else if entry.shadowed {
+                    crate::widgets::warn_hover(ui, chord.rect, "A later bind replaces this one");
+                } else if entry.plugin_state == shortcuts::PluginState::Disabled {
+                    crate::widgets::warn_hover(ui, chord.rect, "Plugin manifest is disabled");
+                } else if entry.plugin_state == shortcuts::PluginState::Unknown {
+                    crate::widgets::warn_hover(ui, chord.rect, "Plugin activation unknown");
+                } else if entry.effective_enabled() == shortcuts::Enabled::No {
+                    crate::widgets::warn_hover(ui, chord.rect, "Configured but disabled");
+                } else if entry.effective_enabled() == shortcuts::Enabled::Unknown {
+                    crate::widgets::warn_hover(ui, chord.rect, "Enable state not established");
                 }
                 action.on_hover_text(&hover);
-                detail.on_hover_text(&hover);
-                hotkey.on_hover_text(&hover)
+                owner.on_hover_text(&hover);
+                context.on_hover_text(&hover);
+                source.on_hover_text(&hover);
+                chord.on_hover_text(&hover)
             })
             .inner
         })

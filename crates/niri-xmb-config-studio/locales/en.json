@@ -1202,6 +1202,12 @@
     "ui.heading.input": {
       "label": "Input"
     },
+    "ui.keyboard.conflicts_only": {
+      "label": "Conflicts Only"
+    },
+    "ui.keyboard.coverage_group": {
+      "label": "Source Coverage"
+    },
     "ui.keyboard.drawing_group": {
       "label": "Key Drawing"
     },

@@ -29,6 +29,7 @@ mod osk;
 mod prefs;
 mod preview;
 mod sections;
+mod shortcuts;
 mod single_instance;
 mod style;
 mod takeover;
@@ -55,9 +56,9 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use style::{
-    ACCENT, BG, BORDER, CARD, CARD_RADIUS, ERROR, FIELD_BG, HANDLE_RING, NAV_BAR_RADIUS,
-    NAV_RADIUS, NAV_SELECTED, NAV_TEXT, NAV_TEXT_SELECTED, OK, PANEL, TEXT, TEXT_DIM, TEXT_MUTED,
-    WARN,
+    ACCENT, BG, BORDER, CARD, CARD_RADIUS, ERROR, FIELD_BG, HANDLE_RING, KEY_CAP_BOUND,
+    NAV_BAR_RADIUS, NAV_RADIUS, NAV_SELECTED, NAV_TEXT, NAV_TEXT_SELECTED, OK, PANEL, TEXT,
+    TEXT_DIM, TEXT_MUTED, WARN,
 };
 
 const DEFAULT_CONFIG: &str = "~/.config/niri-xmb/config.toml";
@@ -248,8 +249,14 @@ struct StudioApp {
     color_drafts: HashMap<String, (String, Instant)>,
     keymap: keymap::NiriKeymap,
     keymap_at: Instant,
+    /// Every readable shortcut source, cached until the explicit Reload
+    /// button; the 5 s page timer refreshes only the Niri/XKB slice.
+    shortcuts: shortcuts::Inventory,
     pub(crate) keymap_search: String,
     pub(crate) keymap_selected: Option<String>,
+    pub(crate) shortcut_owner: Option<String>,
+    pub(crate) shortcut_context: Option<shortcuts::ScopeCategory>,
+    pub(crate) shortcut_conflicts_only: bool,
     field_errors: Vec<validation::FieldError>,
     validated_model: Value,
     validated_model_revision: u64,
@@ -334,6 +341,8 @@ impl StudioApp {
         configure(&cc.egui_ctx);
         let (save_tx, save_rx) = mpsc::channel();
         let (restart_tx, restart_rx) = mpsc::channel();
+        let keymap = keymap::NiriKeymap::load_default();
+        let shortcuts = shortcuts::Inventory::build(keymap.clone(), shortcuts::Paths::from_env());
         let mut app = Self {
             niri_xmb: niri_xmb.clone(),
             config_path: config.display().to_string(),
@@ -381,10 +390,14 @@ impl StudioApp {
             preview: PreviewState::new(),
             numeric_text: HashMap::new(),
             color_drafts: HashMap::new(),
-            keymap: keymap::NiriKeymap::load_default(),
+            keymap,
             keymap_at: Instant::now(),
+            shortcuts,
             keymap_search: String::new(),
             keymap_selected: None,
+            shortcut_owner: None,
+            shortcut_context: None,
+            shortcut_conflicts_only: false,
             field_errors: Vec::new(),
             validated_model: Value::Null,
             validated_model_revision: u64::MAX,
@@ -1649,10 +1662,37 @@ fn color_to_hex(color: Color32) -> String {
     format!("#{a:02X}{r:02X}{g:02X}{b:02X}")
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ShortcutCommand {
+    List,
+    Export,
+    Coverage,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ShortcutFormat {
+    Human,
+    Json,
+    Tsv,
+}
+
+#[derive(Debug, PartialEq)]
+struct ShortcutArgs {
+    command: ShortcutCommand,
+    format: Option<ShortcutFormat>,
+    query: String,
+    owner: Option<String>,
+    context: Option<shortcuts::ScopeCategory>,
+    conflicts_only: bool,
+}
+
 fn main() -> Result<()> {
     if env::args().any(|arg| arg == "--print-strings") {
         print!("{}", i18n::en_template_json());
         return Ok(());
+    }
+    if env::args().nth(1).as_deref() == Some("--shortcuts") {
+        return run_shortcuts(env::args().skip(2));
     }
     let (config, niri_xmb) = parse_args()?;
     // Single instance with takeover: a new launch terminates the old studio
@@ -1688,8 +1728,10 @@ fn parse_args() -> Result<(PathBuf, PathBuf)> {
             "-h" | "--help" => {
                 println!(
                     "usage: niri-xmb-config-studio [--config PATH] [--niri-xmb PATH] [--print-strings]\n\
+                     niri-xmb-config-studio --shortcuts [list|export|coverage] [options]\n\
                      Native TOML editor. Validation and save use the niri-xmb binary.\n\
-                     --print-strings prints the English display-text template (locales/en.json) and exits."
+                     --print-strings prints the English display-text template (locales/en.json) and exits.\n\
+                     --shortcuts is a read-only inventory query/export; see --shortcuts --help."
                 );
                 std::process::exit(0);
             }
@@ -1697,6 +1739,107 @@ fn parse_args() -> Result<(PathBuf, PathBuf)> {
         }
     }
     Ok((expand_home(&config), expand_home(&niri_xmb)))
+}
+
+/// Read-only shortcut query/export. Every invocation performs a fresh
+/// discovery; no daemon, hook or persistent process is started.
+fn run_shortcuts(args: impl Iterator<Item = String>) -> Result<()> {
+    let args = parse_shortcut_args(args)?;
+    let inventory = shortcuts::Inventory::load_default();
+    let filter = shortcuts::InventoryFilter {
+        query: &args.query,
+        owner: args.owner.as_deref(),
+        context: args.context,
+        conflicts_only: args.conflicts_only,
+    };
+    let selected = inventory.filtered(&filter);
+    let format = args.format.unwrap_or(match args.command {
+        ShortcutCommand::Export => ShortcutFormat::Json,
+        _ => ShortcutFormat::Human,
+    });
+    match (args.command, format) {
+        (ShortcutCommand::Coverage, ShortcutFormat::Json) => {
+            print!("{}", inventory.export_json_for(&selected));
+        }
+        (ShortcutCommand::Coverage, _) => print!("{}", inventory.coverage_lines()),
+        (ShortcutCommand::Export, ShortcutFormat::Json) => {
+            print!("{}", inventory.export_json_for(&selected));
+        }
+        (ShortcutCommand::Export, ShortcutFormat::Tsv) => {
+            print!("{}", inventory.export_tsv_for(&selected));
+        }
+        (ShortcutCommand::Export, ShortcutFormat::Human) => {
+            print!("{}", inventory.human_list(&selected));
+        }
+        (ShortcutCommand::List, ShortcutFormat::Json) => {
+            print!("{}", inventory.export_json_for(&selected));
+        }
+        (ShortcutCommand::List, ShortcutFormat::Tsv) => {
+            print!("{}", inventory.export_tsv_for(&selected));
+        }
+        (ShortcutCommand::List, ShortcutFormat::Human) => {
+            print!("{}", inventory.human_list(&selected));
+        }
+    }
+    Ok(())
+}
+
+fn parse_shortcut_args(args: impl Iterator<Item = String>) -> Result<ShortcutArgs> {
+    let mut parsed = ShortcutArgs {
+        command: ShortcutCommand::List,
+        format: None,
+        query: String::new(),
+        owner: None,
+        context: None,
+        conflicts_only: false,
+    };
+    let mut args = args.peekable();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "list" => parsed.command = ShortcutCommand::List,
+            "export" => parsed.command = ShortcutCommand::Export,
+            "coverage" => parsed.command = ShortcutCommand::Coverage,
+            "--owner" => parsed.owner = Some(args.next().context("--owner needs a value")?),
+            "--query" => parsed.query = args.next().context("--query needs a value")?,
+            "--context" => {
+                let value = args.next().context("--context needs a value")?;
+                parsed.context = Some(match value.to_ascii_lowercase().as_str() {
+                    "global" => shortcuts::ScopeCategory::Global,
+                    "app" => shortcuts::ScopeCategory::App,
+                    "mode" => shortcuts::ScopeCategory::Mode,
+                    "unknown" => shortcuts::ScopeCategory::Unknown,
+                    other => anyhow::bail!("unknown context {other:?}"),
+                });
+            }
+            "--format" => {
+                let value = args.next().context("--format needs a value")?;
+                parsed.format = Some(match value.to_ascii_lowercase().as_str() {
+                    "human" => ShortcutFormat::Human,
+                    "json" => ShortcutFormat::Json,
+                    "tsv" => ShortcutFormat::Tsv,
+                    other => anyhow::bail!("unknown format {other:?}"),
+                });
+            }
+            "--conflicts" => parsed.conflicts_only = true,
+            "-h" | "--help" => {
+                println!(
+                    "usage: niri-xmb-config-studio --shortcuts [list|export|coverage] [options]\n\
+                     --owner NAME      only one owner\n\
+                     --context KIND    global | app | mode | unknown\n\
+                     --query TEXT      chord, action, owner, context, or source\n\
+                     --conflicts       only active conflict groups\n\
+                     --format KIND     human | json | tsv (export defaults to json)\n\
+                     Each run reloads every readable source and prints to stdout."
+                );
+                std::process::exit(0);
+            }
+            other => anyhow::bail!("unknown --shortcuts argument {other:?}"),
+        }
+    }
+    if parsed.command == ShortcutCommand::Coverage && parsed.format == Some(ShortcutFormat::Tsv) {
+        anyhow::bail!("coverage has no tsv format");
+    }
+    Ok(parsed)
 }
 
 #[cfg(test)]
