@@ -1839,8 +1839,8 @@ mod source_tests {
         let mut after = before.clone();
         reset_consumer(&mut after, Consumer::Pointer);
         let patch = compute_patch(&before, &after);
-        assert!((patch.set["gamepad.navi.pointer.curve"].as_f64().unwrap() - 3.0).abs() < 1e-6);
-        assert!((patch.set["gamepad.navi.pointer.deadzone"].as_f64().unwrap() - 0.10).abs() < 1e-6);
+        assert!((patch.set["gamepad.navi.pointer.curve"].as_f64().unwrap() - 1.8).abs() < 1e-6);
+        assert!((patch.set["gamepad.navi.pointer.deadzone"].as_f64().unwrap() - 0.05).abs() < 1e-6);
         assert!(!patch.set.contains_key("gamepad.navi.pointer.source"));
         assert_eq!(
             get_path(&after, "gamepad.navi.pointer.accel.enabled").and_then(Value::as_bool),
@@ -1852,7 +1852,7 @@ mod source_tests {
         assert!(patch.set.contains_key("gamepad.navi.pointer.max_step"));
         assert_eq!(
             get_path(&after, "gamepad.navi.pointer.curve"),
-            Some(&json!(3.0))
+            Some(&json!(f64::from(1.8_f32)))
         );
     }
 
@@ -1879,7 +1879,7 @@ mod source_tests {
         );
         assert_eq!(
             get_path(&model, "gamepad.navi.pointer.accel.decel_floor").and_then(Value::as_f64),
-            Some(f64::from(0.05_f32))
+            Some(f64::from(0.09_f32))
         );
         assert_eq!(
             get_path(&model, &unknown),

@@ -213,7 +213,7 @@ impl Default for AnimationConfig {
             panel_ms: 100.0,
             emphasis_ms: 30.0,
             scroll_ms: 110.0,
-            open_scale: 0.55,
+            open_scale: 0.7,
         }
     }
 }
@@ -258,7 +258,7 @@ impl Default for PeekConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            duration_ms: 2000,
+            duration_ms: 1550,
             pointer_takeover: true,
             border_drag: true,
             click_through_delay_ms: 500,
@@ -309,9 +309,9 @@ impl Default for BehaviorConfig {
     fn default() -> Self {
         Self {
             navigation: NavigationMode::Live,
-            drag_threshold: 5.0,
+            drag_threshold: 6.0,
             border_drag: true,
-            popup_grab_region: 96.0,
+            popup_grab_region: 400.0,
             empty_drop_floats: false,
             floating_drop_tiles: false,
             focus_after_drop: false,

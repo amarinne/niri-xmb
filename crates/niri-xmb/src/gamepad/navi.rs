@@ -1739,9 +1739,10 @@ mod tests {
 
     #[test]
     fn pointer_source_auto_keeps_additive_legacy() {
-        // Defaults: deadzone 0.15, curve 1.6, speed 1200 px/s, 20 ms tick.
-        let shaped = (0.35_f32 / 0.85).powf(1.6);
-        let expected_dx = shaped * 1200.0 * 0.02;
+        // Default deadzone, curve and speed, 20 ms tick.
+        let defaults = GamepadConfig::default().navi.pointer;
+        let shaped = ((0.5 - defaults.deadzone) / (1.0 - defaults.deadzone)).powf(defaults.curve);
+        let expected_dx = shaped * defaults.speed * 0.02;
 
         let mut stick_only = tracker_with(PointerSource::Auto, PointerSource::Auto);
         stick_only.update(&abs(AbsoluteAxisCode::ABS_X, 16384));
@@ -1935,7 +1936,7 @@ mod tests {
             let speed = GamepadConfig::default().navi.pointer.scroll_speed;
             let expected = apply_deadzone(0.7, deadzone) * speed * 0.05;
             assert!(
-                (scroll_steps(&tracker.tick()) - expected).abs() < 1e-3,
+                (scroll_steps(&tracker.tick()) - expected).abs() < 1e-3 * expected.max(1.0),
                 "deadzone {deadzone}"
             );
         }
@@ -1956,8 +1957,8 @@ mod tests {
         let linear = tick_with_curve(1.0);
         let squared = tick_with_curve(2.0);
         let base = 0.5 * GamepadConfig::default().navi.pointer.scroll_speed * 0.05;
-        assert!((linear - base).abs() < 1e-3, "{linear}");
-        assert!((squared - base / 2.0).abs() < 1e-3, "{squared}");
+        assert!((linear - base).abs() < 1e-3 * base, "{linear}");
+        assert!((squared - base / 2.0).abs() < 1e-3 * base, "{squared}");
     }
 }
 

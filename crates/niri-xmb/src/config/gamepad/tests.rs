@@ -41,9 +41,9 @@ fn gamepad_is_enabled_by_default() {
     assert!(config.gamepad.open_combo.is_empty());
     assert_eq!(config.gamepad.mode.default, GamepadMode::Game);
     assert!(config.gamepad.navi.pointer.enabled);
-    assert_eq!(config.gamepad.navi.pointer.accel.decel_floor, 0.05);
-    assert_eq!(config.gamepad.navi.pointer.accel.boost_cap, 3.0);
-    assert_eq!(config.gamepad.navi.pointer.scroll_accel.boost_cap, 3.0);
+    assert_eq!(config.gamepad.navi.pointer.accel.decel_floor, 0.09);
+    assert_eq!(config.gamepad.navi.pointer.accel.boost_cap, 4.0);
+    assert_eq!(config.gamepad.navi.pointer.scroll_accel.boost_cap, 4.0);
     assert!(config.gamepad.navi.bindings.contains_key("BTN_SOUTH"));
     assert_eq!(
         config.gamepad.navi.bindings.get("BTN_SELECT"),
@@ -58,7 +58,7 @@ fn pointer_source_defaults_to_auto() {
     let pointer = GamepadPointerConfig::default();
     assert_eq!(pointer.source, PointerSource::Auto);
     assert_eq!(pointer.scroll_source, PointerSource::Auto);
-    assert_eq!(pointer.scroll_curve, 3.0);
+    assert_eq!(pointer.scroll_curve, 1.8);
 
     let parsed = toml::from_str::<Config>("[gamepad.navi.pointer]\nenabled = true\n").unwrap();
     assert_eq!(parsed.gamepad.navi.pointer.source, PointerSource::Auto);
@@ -66,7 +66,7 @@ fn pointer_source_defaults_to_auto() {
         parsed.gamepad.navi.pointer.scroll_source,
         PointerSource::Auto
     );
-    assert_eq!(parsed.gamepad.navi.pointer.scroll_curve, 3.0);
+    assert_eq!(parsed.gamepad.navi.pointer.scroll_curve, 1.8);
 }
 
 #[test]

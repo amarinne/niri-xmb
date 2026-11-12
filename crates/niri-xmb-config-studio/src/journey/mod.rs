@@ -923,7 +923,7 @@ mod tests {
         activate(&mut harness, 4);
         assert_eq!(
             journey_value(&harness, "gamepad.navi.pointer.speed"),
-            serde_json::json!(3200.0),
+            serde_json::json!(2400.0),
             "Reset restores the daemon default speed"
         );
     }
@@ -946,7 +946,7 @@ mod tests {
         );
         assert_eq!(
             journey_value(&harness, "gamepad.navi.pointer.deadzone"),
-            serde_json::json!(0.1),
+            serde_json::json!(0.05),
             "the pointer keeps its own deadzone while unsynced"
         );
         // Clearing the box raised a banner; dismiss it by verbs so the Sync
@@ -956,7 +956,7 @@ mod tests {
         assert_eq!(harness.state().content_focus.len(), 39);
         assert_eq!(
             journey_value(&harness, "gamepad.navi.pointer.scroll_deadzone"),
-            serde_json::json!(0.1),
+            serde_json::json!(0.05),
             "Sync on copies the pointer deadzone to scroll"
         );
     }
