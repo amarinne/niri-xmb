@@ -135,6 +135,33 @@ fn global_vs_app_is_potential_and_same_app_is_direct() {
 }
 
 #[test]
+fn scoped_binds_only_conflict_inside_their_own_scope() {
+    let inventory = build(vec![
+        entry(
+            "a",
+            "One",
+            "Ctrl+C",
+            Scope::App("FFXIV".into()),
+            Enabled::Yes,
+        ),
+        entry(
+            "b",
+            "Two",
+            "Ctrl+C",
+            Scope::Mode("Launcher".into()),
+            Enabled::Yes,
+        ),
+        entry("c", "Three", "Ctrl+C", Scope::Unknown, Enabled::Yes),
+    ]);
+    assert!(inventory.conflicts.is_empty());
+    let inventory = build(vec![
+        entry("a", "One", "Ctrl+C", Scope::Unknown, Enabled::Yes),
+        entry("b", "Two", "Ctrl+C", Scope::Global, Enabled::Yes),
+    ]);
+    assert_eq!(inventory.conflicts.len(), 1);
+}
+
+#[test]
 fn different_apps_and_different_modes_are_disjoint() {
     let apps = build(vec![
         entry("a", "One", "Ctrl+H", Scope::App("A".into()), Enabled::Yes),
