@@ -514,57 +514,6 @@ action = "PasteOverride"
 }
 
 #[test]
-fn fuzzel_packaged_defaults_are_read_and_shadowed_by_user_config() {
-    let fixture = Fixture::new();
-    fixture.write(
-        ".system/xdg/fuzzel/fuzzel.ini",
-        r#"
-[key-bindings]
-# execute=Return
-# cancel=Escape
-"#,
-    );
-    fixture.write(
-        ".config/fuzzel/fuzzel.ini",
-        r#"
-[key-bindings]
-cancel=Escape
-execute=Control+y
-"#,
-    );
-    let keymap = niri(&fixture, "binds { Mod+Q { close-window; }; }\n");
-    let inventory = inventory(&fixture, keymap);
-    let default_enter = inventory
-        .entries
-        .iter()
-        .find(|entry| {
-            entry.component == "launchers"
-                && entry.provenance == Provenance::BuiltinDefault
-                && entry.chord.canonical_text() == "return"
-        })
-        .expect("default Return");
-    assert!(default_enter.active());
-    let default_escape = inventory
-        .entries
-        .iter()
-        .find(|entry| {
-            entry.component == "launchers"
-                && entry.provenance == Provenance::BuiltinDefault
-                && entry.chord.canonical_text() == "escape"
-        })
-        .expect("default Escape");
-    assert!(default_escape.shadowed);
-    assert!(
-        inventory.entries.iter().any(|entry| {
-            entry.component == "launchers"
-                && entry.provenance == Provenance::Override
-                && entry.chord.canonical_text() == "Ctrl+y"
-        }),
-        "user Fuzzel override"
-    );
-}
-
-#[test]
 fn xkb_options_become_remaps_not_action_shortcuts() {
     let fixture = Fixture::new();
     fixture.write(

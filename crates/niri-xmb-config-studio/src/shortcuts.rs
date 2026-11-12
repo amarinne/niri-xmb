@@ -1284,15 +1284,19 @@ fn entry_json(entry: &Entry) -> serde_json::Value {
     })
 }
 
+/// Only a global grab can take a key from another scope. App and mode binds
+/// live in their own windows, so two different scoped binds never collide,
+/// and an unknown-scope bind can only matter against a global one.
 fn scope_conflict(left: &Scope, right: &Scope) -> Option<ConflictKind> {
     match (left, right) {
         (Scope::Global, Scope::Global) => Some(ConflictKind::Direct),
-        (Scope::App(left), Scope::App(right)) if left == right => Some(ConflictKind::Direct),
-        (Scope::App(_), Scope::App(_)) => None,
-        (Scope::Mode(left), Scope::Mode(right)) if left == right => Some(ConflictKind::Direct),
-        (Scope::Mode(_), Scope::Mode(_)) => None,
-        (Scope::Unknown, _) | (_, Scope::Unknown) => Some(ConflictKind::Potential),
-        _ => Some(ConflictKind::Potential),
+        (Scope::App(left), Scope::App(right)) | (Scope::Mode(left), Scope::Mode(right))
+            if left == right =>
+        {
+            Some(ConflictKind::Direct)
+        }
+        (Scope::Global, _) | (_, Scope::Global) => Some(ConflictKind::Potential),
+        _ => None,
     }
 }
 
