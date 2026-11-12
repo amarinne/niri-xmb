@@ -1656,6 +1656,8 @@ fn add_editors(builder: &mut Builder, paths: &Paths) {
 
 fn add_launchers(builder: &mut Builder, paths: &Paths) {
     let walker = paths.config.join("walker/config.toml");
+    let fuzzel = paths.config.join("fuzzel/fuzzel.ini");
+    let fuzzel_defaults = paths.system.join("xdg/fuzzel/fuzzel.ini");
     let mut detected = Vec::new();
     let mut sources = Vec::new();
     let mut notes: Vec<String> = Vec::new();
@@ -1703,6 +1705,140 @@ fn add_launchers(builder: &mut Builder, paths: &Paths) {
         }
     }
 
+    let mut user_fuzzel: Vec<(String, Vec<String>)> = Vec::new();
+    if let Ok(text) = fs::read_to_string(&fuzzel) {
+        let mut in_keybindings = false;
+        for line in text.lines() {
+            let line = line.trim();
+            if line.starts_with('[') && line.ends_with(']') {
+                in_keybindings = line == "[key-bindings]";
+                continue;
+            }
+            if !in_keybindings || line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let Some((action, values)) = line.split_once('=') else {
+                continue;
+            };
+            let keys: Vec<String> = values
+                .split_whitespace()
+                .filter(|key| !key.eq_ignore_ascii_case("none"))
+                .map(str::to_string)
+                .collect();
+            if !keys.is_empty() {
+                user_fuzzel.push((action.trim().to_string(), keys));
+            }
+        }
+    }
+    let fuzzel_detected = fuzzel.is_file() || fuzzel_defaults.is_file();
+    let mut user_chords = Vec::new();
+    if fuzzel_detected {
+        detected.push("Fuzzel");
+        sources.push(fuzzel.clone());
+        if fuzzel_defaults.is_file() {
+            sources.push(fuzzel_defaults.clone());
+        }
+        for (action, keys) in &user_fuzzel {
+            for key in keys {
+                let chord = Chord::from_text(key);
+                user_chords.push(chord.clone());
+                builder.add(Entry {
+                    id: String::new(),
+                    owner: "Fuzzel".into(),
+                    component: "launchers".into(),
+                    kind: EntryKind::Action,
+                    action: humanize(action),
+                    detail: Some(format!("key-bindings.{action}")),
+                    chord,
+                    scope: Scope::Mode("Fuzzel launcher".into()),
+                    enabled: Enabled::Yes,
+                    plugin_state: PluginState::NotPlugin,
+                    shadowed: false,
+                    duplicate: false,
+                    provenance: Provenance::Override,
+                    sources: vec![SourceRef::new(
+                        &fuzzel,
+                        format!("key-bindings.{action}"),
+                        "Fuzzel INI",
+                    )],
+                    uncertainty: Vec::new(),
+                    conflicts: Vec::new(),
+                });
+            }
+        }
+        if let Ok(text) = fs::read_to_string(&fuzzel_defaults) {
+            let mut in_keybindings = false;
+            let mut default_count = 0usize;
+            for line in text.lines() {
+                let line = line.trim();
+                if line.starts_with('[') && line.ends_with(']') {
+                    in_keybindings = line == "[key-bindings]";
+                    continue;
+                }
+                if !in_keybindings {
+                    continue;
+                }
+                let Some(rest) = line.strip_prefix('#') else {
+                    continue;
+                };
+                let Some((action, values)) = rest.trim().split_once('=') else {
+                    continue;
+                };
+                let action = action.trim();
+                let scope = if action.starts_with("custom-") {
+                    Scope::Mode("Fuzzel dmenu".into())
+                } else {
+                    Scope::Mode("Fuzzel launcher".into())
+                };
+                for key in values
+                    .split_whitespace()
+                    .filter(|key| !key.eq_ignore_ascii_case("none"))
+                {
+                    default_count += 1;
+                    let chord = Chord::from_text(key);
+                    let shadowed = user_chords.iter().any(|user| user.overlaps(&chord));
+                    let mut uncertainty = vec![
+                        "Pinned Fuzzel packaged default key binding; mode conditions are not encoded"
+                            .into(),
+                    ];
+                    if shadowed {
+                        uncertainty.push("Shadowed by a matching user key-bindings entry".into());
+                    }
+                    builder.add(Entry {
+                        id: String::new(),
+                        owner: "Fuzzel".into(),
+                        component: "launchers".into(),
+                        kind: EntryKind::Action,
+                        action: humanize(action),
+                        detail: Some(format!("key-bindings.{action} default")),
+                        chord,
+                        scope: scope.clone(),
+                        enabled: Enabled::Yes,
+                        plugin_state: PluginState::NotPlugin,
+                        shadowed,
+                        duplicate: false,
+                        provenance: Provenance::BuiltinDefault,
+                        sources: vec![SourceRef::new(
+                            &fuzzel_defaults,
+                            format!("key-bindings.{action}"),
+                            "Fuzzel packaged default config",
+                        )],
+                        uncertainty,
+                        conflicts: Vec::new(),
+                    });
+                }
+            }
+            notes.push(format!(
+                "Fuzzel: {default_count} packaged default bindings parsed from {}",
+                fuzzel_defaults.display()
+            ));
+        } else {
+            notes.push(format!(
+                "Fuzzel: packaged default config {} is absent; built-in defaults are not covered",
+                fuzzel_defaults.display()
+            ));
+        }
+    }
     let state = if detected.is_empty() {
         CoverageState::Unsupported
     } else {
@@ -1712,7 +1848,7 @@ fn add_launchers(builder: &mut Builder, paths: &Paths) {
         "No supported launcher config detected".into()
     } else {
         format!(
-            "{} detected; user keybinds parsed; Walker built-in defaults remain uncovered{}",
+            "{} detected; user keybinds parsed; Fuzzel packaged defaults parsed; Walker built-in defaults remain uncovered{}",
             detected.join(", "),
             if notes.is_empty() {
                 String::new()
