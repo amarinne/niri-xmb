@@ -15,7 +15,7 @@ pub const POINTER_CURVE_MIN: f32 = 0.05;
 pub const POINTER_CURVE_MAX: f32 = 5.0;
 pub const POINTER_SPEED_MAX: f32 = 8000.0;
 pub const POINTER_MAX_STEP_MAX: f32 = 512.0;
-pub const SCROLL_SPEED_MAX: f32 = 1000.0;
+pub const SCROLL_SPEED_MAX: f32 = 8000.0;
 /// Smallest and largest multiplier at full decel.
 pub const ACCEL_DECEL_MIN: f32 = 0.0;
 pub const ACCEL_DECEL_MAX: f32 = 1.0;
@@ -47,12 +47,12 @@ pub mod slider_typical {
     use std::ops::RangeInclusive;
 
     // Style defaults live in `StyleConfig::default`.
-    /// Panel radius, default 16; up to 48 covers the rounder panels used in
+    /// Panel radius, default 32; up to 64 covers the rounder panels used in
     /// normal layouts without making the default sit near one end.
-    pub const STYLE_PANEL_RADIUS: RangeInclusive<f64> = 0.0..=48.0;
+    pub const STYLE_PANEL_RADIUS: RangeInclusive<f64> = 0.0..=64.0;
     pub const STYLE_BORDER_WIDTH: RangeInclusive<f64> = 0.0..=3.0;
-    /// Panel padding, default 6; up to 16 covers the usual generous insets.
-    pub const STYLE_PANEL_PADDING: RangeInclusive<f64> = 0.0..=16.0;
+    /// Panel padding, default 10; up to 20 covers the usual generous insets.
+    pub const STYLE_PANEL_PADDING: RangeInclusive<f64> = 0.0..=20.0;
     /// Shadow offset, default 0: centred, since a shadow can fall either way.
     pub const STYLE_SHADOW_OFFSET: RangeInclusive<f64> = -8.0..=8.0;
     pub const STYLE_SHADOW_SPREAD: RangeInclusive<f64> = 0.0..=8.0;
@@ -67,8 +67,8 @@ pub mod slider_typical {
     pub const STYLE_GAP: RangeInclusive<f64> = 0.0..=20.0;
     pub const STYLE_CANVAS_GAP: RangeInclusive<f64> = 0.0..=24.0;
     pub const STYLE_COLUMN_GAP: RangeInclusive<f64> = 0.0..=20.0;
-    pub const STYLE_STACK_GAP: RangeInclusive<f64> = 0.0..=30.0;
-    pub const STYLE_ROW_GAP: RangeInclusive<f64> = 0.0..=30.0;
+    pub const STYLE_STACK_GAP: RangeInclusive<f64> = 0.0..=32.0;
+    pub const STYLE_ROW_GAP: RangeInclusive<f64> = 0.0..=32.0;
     pub const STYLE_URGENT_RING_WIDTH: RangeInclusive<f64> = 0.0..=3.0;
     pub const STYLE_URGENT_RING_PADDING: RangeInclusive<f64> = 0.0..=8.0;
     pub const STYLE_URGENT_GLOW_SPREAD: RangeInclusive<f64> = 0.0..=16.0;
@@ -83,15 +83,15 @@ pub mod slider_typical {
     // the default and the unit shown, because the same field can be edited in
     // pixels or as a percentage of a live output.
     pub const POPUP_FOLLOW_DELAY: RangeInclusive<f64> = 0.0..=500.0;
-    pub const PEEK_DURATION: RangeInclusive<f64> = 0.0..=4000.0;
+    pub const PEEK_DURATION: RangeInclusive<f64> = 0.0..=3000.0;
     pub const PEEK_ARM_GRACE: RangeInclusive<f64> = 0.0..=1000.0;
     pub const PEEK_DEMOTE: RangeInclusive<f64> = 0.0..=3000.0;
     pub const ANIMATION_PANEL: RangeInclusive<f64> = 0.0..=200.0;
     pub const ANIMATION_EMPHASIS: RangeInclusive<f64> = 0.0..=60.0;
     pub const ANIMATION_SCROLL: RangeInclusive<f64> = 0.0..=220.0;
-    pub const ANIMATION_OPEN_SCALE: RangeInclusive<f64> = 0.1..=1.0;
-    pub const BEHAVIOR_GRAB_REGION: RangeInclusive<f64> = 0.0..=192.0;
-    pub const BEHAVIOR_DRAG_THRESHOLD: RangeInclusive<f64> = 0.0..=10.0;
+    pub const ANIMATION_OPEN_SCALE: RangeInclusive<f64> = 0.4..=1.0;
+    pub const BEHAVIOR_GRAB_REGION: RangeInclusive<f64> = 0.0..=800.0;
+    pub const BEHAVIOR_DRAG_THRESHOLD: RangeInclusive<f64> = 0.0..=12.0;
 
     // Bar defaults live in `BarConfig::default`.
     pub const BAR_WIDTH: RangeInclusive<f64> = 0.0..=840.0;
@@ -102,18 +102,18 @@ pub mod slider_typical {
 
     // Pointer and trigger defaults live in `GamepadPointerConfig` and
     // `GamepadPointerAccelConfig::default`.
-    pub const NAVI_DEADZONE: RangeInclusive<f64> = 0.0..=20.0;
-    pub const NAVI_CURVE: RangeInclusive<f64> = 1.0..=5.0;
-    pub const NAVI_TRIGGER_CURVE: RangeInclusive<f64> = 2.0..=5.0;
-    pub const NAVI_SPEED: RangeInclusive<f64> = 1600.0..=4800.0;
-    pub const NAVI_MAX_STEP: RangeInclusive<f64> = 0.0..=192.0;
-    pub const NAVI_SCROLL_SPEED: RangeInclusive<f64> = 0.0..=500.0;
-    pub const NAVI_TRIGGER_THRESHOLD: RangeInclusive<f64> = 0.0..=100.0;
-    /// Decel floor at full pull, default 0.05: a small multiplier, so the bar
+    pub const NAVI_DEADZONE: RangeInclusive<f64> = 0.0..=16.0;
+    pub const NAVI_CURVE: RangeInclusive<f64> = 1.0..=3.0;
+    pub const NAVI_TRIGGER_CURVE: RangeInclusive<f64> = 1.0..=3.0;
+    pub const NAVI_SPEED: RangeInclusive<f64> = 800.0..=4000.0;
+    pub const NAVI_MAX_STEP: RangeInclusive<f64> = 0.0..=64.0;
+    pub const NAVI_SCROLL_SPEED: RangeInclusive<f64> = 1000.0..=6000.0;
+    pub const NAVI_TRIGGER_THRESHOLD: RangeInclusive<f64> = 0.0..=60.0;
+    /// Decel floor at full pull, default 0.09: a small multiplier, so the bar
     /// spans the low end where the precision tuning lives.
-    pub const NAVI_DECEL_FLOOR: RangeInclusive<f64> = 0.0..=0.10;
-    pub const NAVI_BOOST_CAP: RangeInclusive<f64> = 1.0..=5.0;
-    pub const NAVI_SMOOTHING: RangeInclusive<f64> = 0.0..=200.0;
+    pub const NAVI_DECEL_FLOOR: RangeInclusive<f64> = 0.0..=0.20;
+    pub const NAVI_BOOST_CAP: RangeInclusive<f64> = 1.0..=7.0;
+    pub const NAVI_SMOOTHING: RangeInclusive<f64> = 0.0..=50.0;
 }
 
 pub(super) const MAX_LOGICAL_DIMENSION: f32 = MAX_LOGICAL_DIMENSION_PX as f32;

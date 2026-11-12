@@ -92,7 +92,7 @@ margin = 48.0
 # Passive overlay while navigating Niri with its own keybinds. Takes no input.
 [peek]
 enabled = true          # automatically show on matching Niri focus changes
-duration_ms = 2000      # linger time, 0-60000 milliseconds
+duration_ms = 1550      # linger time, 0-60000 milliseconds
 # Peek only follows Niri focused-workspace changes. Window focus, dialogs, and
 # pointer crossings do not show it.
 # With pointer_takeover the panel rectangle takes pointer input while the overlay
@@ -108,9 +108,9 @@ border_drag = true      # allow border movement while an armed peek is active
 # "deferred": arrows stage a selection, Enter or a click applies it.
 # "live":     arrows move Niri's focus immediately, alt-tab style.
 navigation = "live"
-drag_threshold = 5.0         # drag distance, 0-8192 logical pixels
+drag_threshold = 6.0         # drag distance, 0-8192 logical pixels
 border_drag = true            # allow pressing and holding the popup border to move it
-popup_grab_region = 96.0      # border inset in logical pixels used for popup movement
+popup_grab_region = 400.0     # border inset in logical pixels used for popup movement
 empty_drop_floats = false    # drop on empty map space creates floating windows
 floating_drop_tiles = false  # dropping a floating window on icons tiles it
 focus_after_drop = false     # focus the moved window after rearranging
@@ -186,23 +186,23 @@ source = "auto"
 # Same table for scrolling, with the scroll stick and pointer.scroll-up/down/left/right.
 scroll_source = "auto"
 stick = "left"
-deadzone = 0.10
-curve = 3.0
-speed = 3200.0
-max_step = 96.0           # pointer pixels per frame cap; 0 disables the cap
+deadzone = 0.05
+curve = 1.8
+speed = 2400.0
+max_step = 32.0           # pointer pixels per frame cap; 0 disables the cap
 invert_x = false
 invert_y = false
 scroll_stick = "right"
-scroll_deadzone = 0.10
-scroll_curve = 3.0      # 0.05-5.0; 1.0 is linear
-scroll_speed = 250.0
+scroll_deadzone = 0.05
+scroll_curve = 1.8      # 0.05-5.0; 1.0 is linear
+scroll_speed = 3000.0
 # The scroll stick's X axis scrolls horizontally; Y scrolls vertically.
 scroll_invert_x = false
 scroll_invert_y = false
-trigger_threshold = 0.5   # shared pull point for ABS_Z/ABS_RZ modset activators
+trigger_threshold = 0.3   # shared pull point for ABS_Z/ABS_RZ modset activators
 trigger_deadzone = 0.10   # analog trigger speed curve
 full_pull = 1.0           # pull treated as fully pressed by the speed curve
-trigger_curve = 4.0       # fallback when trigger_points is empty
+trigger_curve = 2.05      # fallback when trigger_points is empty
 speed_socd = "last" # last|first|cancel|multiply|prio_decel|prio_accel
 # Which analog trigger input decelerates and which accelerates pointer/scroll speed.
 # ABS_Z is the left trigger (LT), ABS_RZ the right trigger (RT). Either can also be any
@@ -220,7 +220,7 @@ accel_axis = "ABS_RZ"
 # ]
 scroll_trigger_deadzone = 0.10  # analog trigger scroll-speed curve
 scroll_full_pull = 1.0          # pull treated as fully pressed by the scroll curve
-scroll_trigger_curve = 4.0      # fallback when scroll_trigger_points is empty
+scroll_trigger_curve = 2.05     # fallback when scroll_trigger_points is empty
 # scroll_trigger_points = [
 #   { pull = 0.25, output = 0.12 },
 #   { pull = 0.50, output = 0.35 },
@@ -233,15 +233,15 @@ scroll_trigger_curve = 4.0      # fallback when scroll_trigger_points is empty
 # full stop: the factor follows the curve toward 0.01 and is exactly 0 at full pull.
 [gamepad.navi.pointer.accel]
 enabled = true
-decel_floor = 0.05
-boost_cap = 3.00
-smoothing_ms = 100
+decel_floor = 0.09
+boost_cap = 4.00
+smoothing_ms = 20
 
 [gamepad.navi.pointer.scroll_accel]
 enabled = true
-decel_floor = 0.05
-boost_cap = 3.00
-smoothing_ms = 100
+decel_floor = 0.09
+boost_cap = 4.00
+smoothing_ms = 20
 
 [gamepad.navi.bindings]
 BTN_SOUTH = "pointer.left"          # A / Cross
@@ -318,7 +318,7 @@ enabled = true      # false applies every visual change immediately
 panel_ms = 100.0    # panel transition, 0-60000 milliseconds
 emphasis_ms = 30.0  # emphasis transition, 0-60000 milliseconds
 scroll_ms = 110.0   # scroll transition, 0-60000 milliseconds
-open_scale = 0.55   # opening scale, 0.1-2.0; 1.0 disables scale
+open_scale = 0.7    # opening scale, 0.1-2.0; 1.0 disables scale
 
 # Primary popup colours and proportions. Colours are #RRGGBB or #AARRGGBB.
 # Style lengths use 0-2048 px. Font sizes use 1-512 px. Icon sizes use
@@ -349,7 +349,7 @@ workspace_hover_outline = true # outline the hovered workspace row
 icon_outline = true            # outline the hovered window icon
 
 radius = 12.0       # small elements, e.g. the urgency ring
-panel_radius = 16.0 # the popup panel itself
+panel_radius = 32.0 # the popup panel itself
 border_width = 1.5  # logical-pixel outline thickness
 icon_size = 32      # normal app icon size in logical pixels
 icon_size_focused = 40 # selected icon; emphasis by scale, not by outline
@@ -357,11 +357,11 @@ dim_alpha = 0.5        # opacity of icons outside the selected workspace
 gap = 10.0             # bar spacing
 
 # Popup proportions.
-panel_padding = 6.0    # panel edge to canvas
+panel_padding = 10.0   # panel edge to canvas
 canvas_gap = 12.0      # between one monitor's canvas and the next
 column_gap = 10.0      # added to icon_size_focused for the horizontal step
-stack_gap = 15.0       # added to icon_size inside a vertically stacked column
-row_gap = 15.0         # added to icon_size_focused for the vertical step
+stack_gap = 16.0       # added to icon_size inside a vertically stacked column
+row_gap = 16.0         # added to icon_size_focused for the vertical step
 shadow_offset = 0.0    # shadow displacement in logical pixels
 shadow_spread = 4.0    # extra size of the softer shadow pass
 empty_dot_radius = 1.0 # stands in for an empty workspace
