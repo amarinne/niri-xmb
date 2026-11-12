@@ -486,16 +486,22 @@ pub fn run(args: ControllerArgs) -> Result<()> {
 }
 
 fn status() -> Result<()> {
-    let mut transport = FlydigiTransport::open()?;
-    let info = ConfigReader::identify(&mut transport)?;
+    let (transport, info) = FlydigiTransport::open_and_identify()?;
+    let device = transport.info().clone();
     println!("device id: {}", info.device_id);
-    println!("mac: {}", info.mac_string());
+    println!("uid: {}", info.uid_string());
     println!("firmware: {}", info.firmware());
-    println!("battery: {}", info.battery);
+    println!("battery: {}", info.battery().describe());
     println!("cpu: {}", info.cpu_type);
-    println!("connect type: {}", info.connect_type);
+    println!("connect: {}", info.connect().label());
     println!("motion: {}", info.motion);
     println!("selected profile: {}", info.selected_profile);
+    println!("usb: {}", device.describe());
+    let restore = transport.release();
+    println!("input: {}", restore.message());
+    if !restore.restored() {
+        bail!("{}", restore.message());
+    }
     Ok(())
 }
 
@@ -995,10 +1001,18 @@ pub fn write_led(
     config: &LedConfigV2,
     original: Option<&[u8]>,
 ) -> Result<PathBuf> {
-    let original = match original {
-        Some(blob) if blob.len() == LED_BYTES => blob.to_vec(),
-        _ => read_led_stable(transport, slot)?,
-    };
+    // Read the stored lighting now; a cached editor baseline may be stale and
+    // must not be used to overwrite fields the editor never showed.
+    let fresh = read_led_stable(transport, slot)?;
+    if let Some(cached) = original.filter(|blob| blob.len() == LED_BYTES)
+        && cached != fresh.as_slice()
+    {
+        bail!(
+            "lighting slot {slot} changed on the controller since it was read; \
+             re-read the slot before saving (no write was made)"
+        );
+    }
+    let original = fresh;
     let mut config = config.clone();
     config.rebase_raw(&LedConfigV2::parse(&original)?);
     let blob = config.to_bytes()?;
@@ -1026,9 +1040,12 @@ pub fn write_led(
     }
     if readback != blob {
         transport.settle();
-        let _ = transport.write_led_config(slot, &original);
+        let rollback_note = match transport.write_led_config(slot, &original) {
+            Ok(()) => "re-wrote the previous lighting; verify it before playing".to_string(),
+            Err(error) => format!("restoring the previous lighting also failed: {error:#}"),
+        };
         bail!(
-            "LED config did not verify; restored the previous lighting. Backup: {}",
+            "LED config did not verify; {rollback_note}. Backup: {}",
             backup.display()
         );
     }
@@ -1181,10 +1198,19 @@ pub fn write_slot(
     if slot >= PROFILE_SLOTS {
         bail!("profile slot {slot} is out of range");
     }
-    let original = match original {
-        Some(blob) if blob.len() == PROFILE_BYTES => blob.to_vec(),
-        _ => read_stable(transport, slot as u8)?,
-    };
+    // Always read the slot as it is now. A cached editor baseline can be stale
+    // after another tool, a reconnect, or a slot switch on the controller, and
+    // rebasing against stale bytes would clobber fields the editor never showed.
+    let fresh = read_stable(transport, slot as u8)?;
+    if let Some(cached) = original.filter(|blob| blob.len() == PROFILE_BYTES)
+        && cached != fresh
+    {
+        bail!(
+            "profile slot {slot} changed on the controller since it was read; \
+             re-read the slot before saving (no write was made)"
+        );
+    }
+    let original = fresh;
     let mut config = config.clone();
     config.rebase_raw(&ControllerConfig::parse(&original)?);
     let blob = config.to_bytes()?;
@@ -1195,7 +1221,7 @@ pub fn write_slot(
         );
     }
     if backup {
-        let path = backup_path(slot as u8);
+        let path = profile_backup_path(slot as u8);
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("create backup directory {}", parent.display()))?;
@@ -1217,7 +1243,7 @@ pub fn write_slot(
     }
     if readback != blob {
         transport.settle();
-        let _ = transport.write_config(slot as u8, &original);
+        let rollback = transport.write_config(slot as u8, &original);
         let differences: Vec<String> = blob
             .iter()
             .zip(&readback)
@@ -1228,9 +1254,13 @@ pub fn write_slot(
                 format!("{offset}: wrote {written:02x} read {actual:02x}")
             })
             .collect();
+        let rollback_note = match rollback {
+            Ok(()) => "re-wrote the previous profile; verify the slot before playing".to_string(),
+            Err(error) => format!("restoring the previous profile also failed: {error:#}"),
+        };
         bail!(
             "profile slot {slot} did not verify: wrote {} bytes but read back {} bytes \
-             that differ [{}]; restored the previous profile",
+             that differ [{}]; {rollback_note}",
             blob.len(),
             readback.len(),
             differences.join(", ")
@@ -1243,7 +1273,8 @@ pub fn write_slot(
     Ok(())
 }
 
-fn backup_path(slot: u8) -> PathBuf {
+/// Where `write_slot` stores the pre-write copy of one slot.
+pub fn profile_backup_path(slot: u8) -> PathBuf {
     let state = std::env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state")))

@@ -6,8 +6,9 @@
 
 use anyhow::{Context, Result, bail};
 use nusb::transfer::{Buffer, In, Interrupt, Out, TransferError};
-use nusb::{Endpoint, Interface, MaybeFuture};
+use nusb::{DeviceInfo as UsbDeviceInfo, Endpoint, Interface, MaybeFuture};
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use super::config::{PROFILE_BYTES, PROFILE_PACKETS};
@@ -37,13 +38,83 @@ const REPLY_TIMEOUT: Duration = Duration::from_millis(500);
 const WRITE_ACK_TIMEOUT: Duration = Duration::from_millis(1000);
 const MAX_CONFIG_ATTEMPTS: usize = 3;
 const MAX_WRITE_ATTEMPTS: usize = 3;
+/// Time the kernel gets to re-bind `xpad` after the vendor interface is
+/// released. Long enough for udev to finish, short enough not to block the UI.
+const RESTORE_TIMEOUT: Duration = Duration::from_millis(1500);
+
+/// Highest charge level the legacy XInput heartbeat reports. The byte is a
+/// 0..=5 level, not a percentage; see [`Battery`].
+pub const BATTERY_MAX_LEVEL: u8 = 5;
+
+/// Transport reported by the identify reply (`connect_type`, 1 = cable).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConnectType {
+    Wired,
+    Wireless,
+    Unknown(u8),
+}
+
+impl ConnectType {
+    pub fn from_raw(raw: u8) -> Self {
+        match raw {
+            1 => Self::Wired,
+            0 => Self::Wireless,
+            other => Self::Unknown(other),
+        }
+    }
+
+    pub fn label(self) -> String {
+        match self {
+            Self::Wired => "wired".to_string(),
+            Self::Wireless => "wireless".to_string(),
+            Self::Unknown(raw) => format!("unknown ({raw})"),
+        }
+    }
+}
+
+/// Battery as the controller reports it in the identify reply.
+///
+/// The legacy XInput heartbeat packs the charging flag into the high nibble
+/// and a discrete charge level (0..=5) into the low nibble. The pad has no
+/// percent figure in any command, so a raw byte must never be printed as a
+/// percentage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Battery {
+    pub raw: u8,
+    /// Charge level 0..=5, when the low nibble is inside the documented range.
+    pub level: Option<u8>,
+    pub charging: bool,
+}
+
+impl Battery {
+    pub fn from_raw(raw: u8) -> Self {
+        let low = raw & 0x0F;
+        Self {
+            raw,
+            level: (low <= BATTERY_MAX_LEVEL).then_some(low),
+            charging: raw >> 4 == 1,
+        }
+    }
+
+    /// Human-readable state: level out of five, charging, or the raw byte.
+    pub fn describe(&self) -> String {
+        match (self.charging, self.level) {
+            (true, Some(level)) => format!("charging (level {level}/{BATTERY_MAX_LEVEL})"),
+            (true, None) => "charging".to_string(),
+            (false, Some(level)) => format!("level {level}/{BATTERY_MAX_LEVEL}"),
+            (false, None) => format!("unknown (raw 0x{:02X})", self.raw),
+        }
+    }
+}
 
 /// Identity and live status reported by command 16.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceInfo {
     pub device_id: u8,
-    pub mac: [u8; 4],
+    pub uid: [u8; 4],
+    /// BCD byte holding major.minor, for example 0x69 is firmware 6.9.
     pub firmware_major: u8,
+    /// BCD byte holding patch.build, for example 0x33 is firmware 3.3.
     pub firmware_minor: u8,
     pub battery: u8,
     pub cpu_type: u8,
@@ -53,16 +124,89 @@ pub struct DeviceInfo {
 }
 
 impl DeviceInfo {
+    /// BCD firmware as four numbers, for example `6.9.3.3`.
     pub fn firmware(&self) -> String {
-        format!("{}.{}", self.firmware_major, self.firmware_minor)
+        format!(
+            "{}.{}.{}.{}",
+            self.firmware_major >> 4,
+            self.firmware_major & 0x0F,
+            self.firmware_minor >> 4,
+            self.firmware_minor & 0x0F
+        )
     }
 
-    pub fn mac_string(&self) -> String {
-        self.mac
+    /// The four stable identity bytes the protocol calls the device UID.
+    /// They are not a MAC address and must not be labelled as one.
+    pub fn uid_string(&self) -> String {
+        self.uid
             .iter()
             .map(|byte| format!("{byte:02X}"))
             .collect::<Vec<_>>()
             .join(":")
+    }
+
+    pub fn battery(&self) -> Battery {
+        Battery::from_raw(self.battery)
+    }
+
+    pub fn connect(&self) -> ConnectType {
+        ConnectType::from_raw(self.connect_type)
+    }
+}
+
+/// USB-facing details of the controller the transport selected.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TransportInfo {
+    pub product: String,
+    pub serial: String,
+    /// USB bus-port path, for example `1-8`.
+    pub usb_path: String,
+    pub sysfs: PathBuf,
+}
+
+impl TransportInfo {
+    pub fn describe(&self) -> String {
+        let mut text = format!("{} on USB {}", self.product, self.usb_path);
+        if !self.serial.is_empty() {
+            text.push_str(&format!(" ({})", self.serial));
+        }
+        text
+    }
+}
+
+/// What happened to game input when the transport was released.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RestoreState {
+    /// The kernel driver (xpad) is bound again and its input node is back.
+    Restored,
+    /// The controller left the bus; there is nothing to restore.
+    Disconnected,
+    /// The interface was released but no kernel driver appeared in time.
+    Stalled,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestoreReport {
+    pub state: RestoreState,
+    pub waited_ms: u64,
+    pub detail: String,
+}
+
+impl RestoreReport {
+    pub fn restored(&self) -> bool {
+        self.state == RestoreState::Restored
+    }
+
+    /// A one-line result for a CLI or a page notice.
+    pub fn message(&self) -> String {
+        match self.state {
+            RestoreState::Restored => "controller input restored".to_string(),
+            RestoreState::Disconnected => "controller disconnected".to_string(),
+            RestoreState::Stalled => format!(
+                "controller input did not return after {} ms; unplug and reconnect the controller",
+                self.waited_ms
+            ),
+        }
     }
 }
 
@@ -79,8 +223,38 @@ impl ConfigReader for FlydigiTransport {
     fn set_read_deadline(&mut self, deadline: Option<Instant>) {
         self.read_deadline = deadline;
     }
+    /// Read command 16 and return the controller identity.
+    ///
+    /// The reply rides inside the 32-byte gamepad input report, so the offsets
+    /// are taken from the `0xA5` marker: device type, four UID bytes, two BCD
+    /// firmware bytes, battery, chip type, connect type, motion, active slot.
     fn identify(&mut self) -> Result<DeviceInfo> {
-        FlydigiTransport::identify(self)
+        self.drain_replies();
+        self.write_packet(&frame(CMD_IDENTIFY, &[]))?;
+        let deadline = Instant::now() + Duration::from_millis(800);
+        while Instant::now() < deadline {
+            let Some(data) = self.read_reply(REPLY_TIMEOUT)? else {
+                continue;
+            };
+            let Some(reply) = find_reply(&data, CMD_IDENTIFY) else {
+                continue;
+            };
+            if reply.len() < 14 {
+                continue;
+            }
+            return Ok(DeviceInfo {
+                device_id: reply[2],
+                uid: [reply[3], reply[4], reply[5], reply[6]],
+                firmware_minor: reply[7],
+                firmware_major: reply[8],
+                battery: reply[9],
+                cpu_type: reply[10],
+                connect_type: reply[11],
+                motion: reply[12] != 0,
+                selected_profile: reply[13],
+            });
+        }
+        bail!("the controller did not answer the identify request")
     }
     fn read_config(&mut self, slot: u8) -> Result<Vec<u8>> {
         FlydigiTransport::read_config(self, slot)
@@ -101,63 +275,163 @@ pub struct FlydigiTransport {
     ep_out: Endpoint<Interrupt, Out>,
     ep_in: Endpoint<Interrupt, In>,
     read_deadline: Option<Instant>,
+    info: TransportInfo,
+}
+
+/// One Xbox-identity device on the bus: the cable pad, the receiver, or both.
+fn flydigi_candidates() -> Result<(Vec<UsbDeviceInfo>, usize)> {
+    let devices = nusb::list_devices()
+        .wait()
+        .context("list USB devices (is usbfs available?)")?;
+    let mut candidates = Vec::new();
+    let mut other_xinput = 0usize;
+    for info in devices {
+        if info.vendor_id() != VENDOR_ID || info.product_id() != PRODUCT_ID {
+            continue;
+        }
+        if is_flydigi_identity(
+            info.manufacturer_string().unwrap_or_default(),
+            info.product_string().unwrap_or_default(),
+        ) {
+            candidates.push(info);
+        } else {
+            // Any Xbox-compatible pad shares this identity. Never detach xpad
+            // from a pad this project did not identify as a FlyDigi.
+            other_xinput += 1;
+        }
+    }
+    // Deterministic order independent of enumeration order.
+    candidates.sort_by(|a, b| a.sysfs_path().cmp(b.sysfs_path()));
+    Ok((candidates, other_xinput))
+}
+
+fn is_flydigi_identity(manufacturer: &str, product: &str) -> bool {
+    let identity = format!("{manufacturer} {product}").to_ascii_lowercase();
+    identity.contains("flydigi") || identity.contains("vader")
+}
+
+/// The cable pad and the receiver share one USB identity; only the identify
+/// reply says which transport is live. Prefer the wired one (connect type 1)
+/// so a plugged-in cable is never shadowed by a stale receiver entry.
+fn pick_candidate(connect_types: &[u8]) -> Option<usize> {
+    connect_types
+        .iter()
+        .position(|raw| *raw == 1)
+        .or((!connect_types.is_empty()).then_some(0))
+}
+
+fn open_candidate(info: &UsbDeviceInfo) -> Result<FlydigiTransport> {
+    let product = info.product_string().unwrap_or_default().to_string();
+    let serial = info.serial_number().unwrap_or_default().to_string();
+    let sysfs = info.sysfs_path().to_path_buf();
+    let usb_path = sysfs
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let device = info.open().wait().with_context(|| {
+        "open the FlyDigi USB device; install the niri-xmb FlyDigi udev rule \
+         so the active seat user gets access"
+    })?;
+    let interface = device
+        .detach_and_claim_interface(INTERFACE)
+        .wait()
+        .with_context(|| {
+            "detach xpad and claim the FlyDigi vendor interface; close games \
+             or Steam Input that may be holding the controller"
+        })?;
+    let ep_out = interface
+        .endpoint::<Interrupt, Out>(ENDPOINT_OUT)
+        .with_context(|| format!("open interrupt OUT endpoint {ENDPOINT_OUT:#04x}"))?;
+    let ep_in = interface
+        .endpoint::<Interrupt, In>(ENDPOINT_IN)
+        .with_context(|| format!("open interrupt IN endpoint {ENDPOINT_IN:#04x}"))?;
+    Ok(FlydigiTransport {
+        _device: device,
+        _interface: interface,
+        ep_out,
+        ep_in,
+        read_deadline: None,
+        info: TransportInfo {
+            product,
+            serial,
+            usb_path,
+            sysfs,
+        },
+    })
 }
 
 impl FlydigiTransport {
-    /// Open the first connected FlyDigi Vader 4.
+    /// Open the controller the user is most likely playing with.
+    ///
+    /// The cable pad and the 2.4 GHz receiver both enumerate as
+    /// `045e:028e`. Every FlyDigi candidate is probed read-only and the wired
+    /// connection wins; a receiver with no pad behind it cannot answer and is
+    /// skipped instead of aborting the whole operation.
     pub fn open() -> Result<Self> {
-        let devices = nusb::list_devices()
-            .wait()
-            .context("list USB devices (is usbfs available?)")?;
-        let mut found = None;
-        for info in devices {
-            if info.vendor_id() != VENDOR_ID || info.product_id() != PRODUCT_ID {
-                continue;
-            }
-            let product = info.product_string().unwrap_or_default();
-            let manufacturer = info.manufacturer_string().unwrap_or_default();
-            let vendor_interface = info
-                .interfaces()
-                .any(|interface| interface.class() == 0xFF && interface.subclass() == 0x5D);
-            let looks_like_flydigi = product.to_ascii_lowercase().contains("vader")
-                || product.to_ascii_lowercase().contains("flydigi")
-                || manufacturer.to_ascii_lowercase().contains("flydigi")
-                || vendor_interface;
-            if looks_like_flydigi {
-                found = Some(info);
-                break;
+        Self::open_and_identify().map(|(transport, _)| transport)
+    }
+
+    /// Open the controller and return its identify reply, using one probe.
+    pub fn open_and_identify() -> Result<(Self, DeviceInfo)> {
+        let (candidates, other_xinput) = flydigi_candidates()?;
+        if candidates.is_empty() {
+            let suffix = if other_xinput > 0 {
+                format!(
+                    "; {other_xinput} other Xbox-compatible pad(s) are present and were left alone"
+                )
+            } else {
+                String::new()
+            };
+            bail!(
+                "FlyDigi Vader 4 not found ({VENDOR_ID:04x}:{PRODUCT_ID:04x}); \
+                 connect it in XInput mode (USB cable or receiver){suffix}"
+            );
+        }
+        let mut probed = Vec::new();
+        let mut failures = Vec::new();
+        for info in candidates {
+            let product = info.product_string().unwrap_or_default().to_string();
+            match open_candidate(&info) {
+                Ok(mut transport) => match transport.identify() {
+                    Ok(identity) => {
+                        let usb_path = transport.info.usb_path.clone();
+                        drop(transport);
+                        probed.push((info, identity, usb_path));
+                    }
+                    Err(error) => failures.push(format!("{product}: {error:#}")),
+                },
+                Err(error) => failures.push(format!("{product}: {error:#}")),
             }
         }
-        let info = found.with_context(|| {
-            format!(
-                "FlyDigi Vader 4 not found ({VENDOR_ID:04x}:{PRODUCT_ID:04x}); \
-                 connect it in XInput mode (USB cable or receiver)"
-            )
-        })?;
-        let device = info.open().wait().with_context(|| {
-            "open the FlyDigi USB device; install the niri-xmb FlyDigi udev rule \
-             so the active seat user gets access"
-        })?;
-        let interface = device
-            .detach_and_claim_interface(INTERFACE)
-            .wait()
-            .with_context(|| {
-                "detach xpad and claim the FlyDigi vendor interface; close games \
-                 or Steam Input that may be holding the controller"
-            })?;
-        let ep_out = interface
-            .endpoint::<Interrupt, Out>(ENDPOINT_OUT)
-            .with_context(|| format!("open interrupt OUT endpoint {ENDPOINT_OUT:#04x}"))?;
-        let ep_in = interface
-            .endpoint::<Interrupt, In>(ENDPOINT_IN)
-            .with_context(|| format!("open interrupt IN endpoint {ENDPOINT_IN:#04x}"))?;
-        Ok(Self {
-            _device: device,
-            _interface: interface,
-            ep_out,
-            ep_in,
-            read_deadline: None,
-        })
+        if probed.is_empty() {
+            bail!(
+                "the FlyDigi controller(s) did not answer the identify request: {}",
+                failures.join("; ")
+            );
+        }
+        let connect_types: Vec<u8> = probed
+            .iter()
+            .map(|(_, info, _)| info.connect_type)
+            .collect();
+        let index = pick_candidate(&connect_types).unwrap_or(0);
+        let (info, identity, _) = probed.swap_remove(index);
+        let transport = open_candidate(&info)?;
+        Ok((transport, identity))
+    }
+
+    pub fn info(&self) -> &TransportInfo {
+        &self.info
+    }
+
+    /// Release the vendor interface and wait for game input to come back.
+    ///
+    /// Use this instead of dropping the transport when the caller can report
+    /// the result: a controller whose `xpad` binding never returns is not
+    /// usable by a game even though the configuration operation finished.
+    pub fn release(self) -> RestoreReport {
+        let interface_dir = interface_sysfs_dir(&self.info.sysfs, INTERFACE);
+        drop(self);
+        wait_for_restore(&interface_dir, RESTORE_TIMEOUT)
     }
 
     fn write_packet(&mut self, packet: &[u8; PACKET_BYTES]) -> Result<()> {
@@ -199,36 +473,6 @@ impl FlydigiTransport {
     pub fn settle(&mut self) {
         std::thread::sleep(Duration::from_millis(180));
         self.drain_replies();
-    }
-
-    /// Read command 16 and return the controller identity.
-    pub fn identify(&mut self) -> Result<DeviceInfo> {
-        self.drain_replies();
-        self.write_packet(&frame(CMD_IDENTIFY, &[]))?;
-        let deadline = Instant::now() + Duration::from_millis(800);
-        while Instant::now() < deadline {
-            let Some(data) = self.read_reply(REPLY_TIMEOUT)? else {
-                continue;
-            };
-            let Some(reply) = find_reply(&data, CMD_IDENTIFY) else {
-                continue;
-            };
-            if reply.len() < 14 {
-                continue;
-            }
-            return Ok(DeviceInfo {
-                device_id: reply[2],
-                mac: [reply[3], reply[4], reply[5], reply[6]],
-                firmware_minor: reply[7],
-                firmware_major: reply[8],
-                battery: reply[9],
-                cpu_type: reply[10],
-                connect_type: reply[11],
-                motion: reply[12] != 0,
-                selected_profile: reply[13],
-            });
-        }
-        bail!("the controller did not answer the identify request")
     }
 
     /// Read one profile slot (0..=3) as a raw 840-byte blob.
@@ -421,6 +665,65 @@ impl FlydigiTransport {
     }
 }
 
+fn interface_sysfs_dir(sysfs: &Path, interface: u8) -> PathBuf {
+    let name = sysfs
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_default();
+    sysfs.join(format!("{name}:{interface}.0"))
+}
+
+/// `None` means "not yet"; the caller keeps waiting until the deadline.
+fn probe_restore(interface_dir: &Path) -> Option<RestoreState> {
+    if !interface_dir.exists() {
+        return Some(RestoreState::Disconnected);
+    }
+    // A bound driver is not usable input until it registers its input node.
+    // Check the node rather than the driver name so a kernel that binds a
+    // different gamepad driver still counts as restored.
+    let has_input = std::fs::read_dir(interface_dir.join("input"))
+        .map(|entries| {
+            entries
+                .flatten()
+                .any(|entry| entry.file_name().to_string_lossy().starts_with("input"))
+        })
+        .unwrap_or(false);
+    has_input.then_some(RestoreState::Restored)
+}
+
+fn wait_for_restore(interface_dir: &Path, timeout: Duration) -> RestoreReport {
+    let started = Instant::now();
+    loop {
+        if let Some(state) = probe_restore(interface_dir) {
+            let waited_ms = started.elapsed().as_millis() as u64;
+            let detail = match state {
+                RestoreState::Restored => {
+                    format!("kernel driver re-bound after {waited_ms} ms")
+                }
+                RestoreState::Disconnected => "controller left the USB bus".to_string(),
+                RestoreState::Stalled => String::new(),
+            };
+            return RestoreReport {
+                state,
+                waited_ms,
+                detail,
+            };
+        }
+        if started.elapsed() >= timeout {
+            return RestoreReport {
+                state: RestoreState::Stalled,
+                waited_ms: started.elapsed().as_millis() as u64,
+                detail: format!(
+                    "no kernel driver on {} after {} ms",
+                    interface_dir.display(),
+                    timeout.as_millis()
+                ),
+            };
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
 fn remaining_timeout(deadline: Option<Instant>, requested: Duration) -> Result<Duration> {
     match deadline {
         Some(deadline) => {
@@ -536,6 +839,98 @@ mod tests {
     fn startup_frame_layout_matches_reference() {
         let packet = frame(CMD_WRITE_START, &[84, 0xA0, 2]);
         assert_eq!(&packet[..5], &[0xA5, 37, 84, 0xA0, 2]);
+    }
+
+    #[test]
+    fn battery_is_a_five_level_scale_with_a_charging_nibble() {
+        // Captured reply byte 4 is level 4 of 5, not four percent.
+        let level = Battery::from_raw(4);
+        assert_eq!(level.level, Some(4));
+        assert!(!level.charging);
+        assert_eq!(level.describe(), "level 4/5");
+
+        // High nibble 1 is the charging flag the SDK turns into level 6.
+        let charging = Battery::from_raw(0x14);
+        assert!(charging.charging);
+        assert_eq!(charging.level, Some(4));
+        assert_eq!(charging.describe(), "charging (level 4/5)");
+
+        // A value outside the documented 0..=5 scale stays unknown.
+        let unknown = Battery::from_raw(0x0F);
+        assert_eq!(unknown.level, None);
+        assert_eq!(unknown.describe(), "unknown (raw 0x0F)");
+    }
+
+    #[test]
+    fn firmware_prints_bcd_nibbles() {
+        let info = DeviceInfo {
+            device_id: 85,
+            uid: [0x8F, 0x89, 0x90, 0x38],
+            firmware_major: 0x69,
+            firmware_minor: 0x33,
+            battery: 4,
+            cpu_type: 0,
+            connect_type: 1,
+            motion: false,
+            selected_profile: 0,
+        };
+        assert_eq!(info.firmware(), "6.9.3.3");
+        assert_eq!(info.uid_string(), "8F:89:90:38");
+        assert_eq!(info.connect(), ConnectType::Wired);
+        assert_eq!(ConnectType::from_raw(0).label(), "wireless");
+        assert_eq!(
+            ConnectType::from_raw(7).label(),
+            "unknown (7)",
+            "an unknown transport is reported, not mapped to wired"
+        );
+    }
+
+    #[test]
+    fn wired_candidate_wins_over_a_receiver() {
+        assert_eq!(pick_candidate(&[0, 1]), Some(1));
+        assert_eq!(pick_candidate(&[2, 1, 0]), Some(1));
+        assert_eq!(pick_candidate(&[0]), Some(0));
+        assert_eq!(pick_candidate(&[]), None);
+    }
+
+    #[test]
+    fn non_flydigi_xbox_pads_are_never_selected() {
+        assert!(is_flydigi_identity("Flydigi", "Flydigi VADER4"));
+        assert!(is_flydigi_identity("", "VADER4"));
+        assert!(!is_flydigi_identity("Microsoft", "Xbox 360 Controller"));
+        assert!(!is_flydigi_identity("", ""));
+    }
+
+    #[test]
+    fn restore_wait_reports_restored_disconnected_and_stalled() {
+        let root = std::env::temp_dir().join(format!(
+            "niri-xmb-restore-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let interface = root.join("1-8:1.0");
+        std::fs::create_dir_all(interface.join("input/input7")).unwrap();
+
+        // A bound driver with its input node is the restored state.
+        let report = wait_for_restore(&interface, Duration::from_millis(50));
+        assert_eq!(report.state, RestoreState::Restored);
+        assert!(report.restored());
+        assert_eq!(report.message(), "controller input restored");
+
+        // Removing the whole device is a disconnect, not a stall.
+        std::fs::remove_dir_all(&root).unwrap();
+        let report = wait_for_restore(&interface, Duration::from_millis(50));
+        assert_eq!(report.state, RestoreState::Disconnected);
+        assert_eq!(report.message(), "controller disconnected");
+
+        // A released interface with no input node never reports success.
+        std::fs::create_dir_all(&interface).unwrap();
+        let report = wait_for_restore(&interface, Duration::from_millis(40));
+        assert_eq!(report.state, RestoreState::Stalled);
+        assert!(report.message().contains("did not return"));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }
 

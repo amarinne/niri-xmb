@@ -6,11 +6,13 @@
 //! returns these values.
 
 use crate::flydigi::{
-    Activity, CollapsePlan, ControllerConfig, LedConfigV2, Page, SECTION_BACKUPS, SECTION_LIGHTING,
-    SECTION_MACROS, SECTION_MAPPING, SECTION_MOTION, SECTION_PROFILE, SECTION_STICKS,
-    SECTION_TRIGGERS, SECTION_VIBRATION, SaveReport, SlotSummary, Source, Summary,
+    Activity, CollapsePlan, ControllerConfig, LedConfigV2, OpenTarget, Page, PageLoad,
+    SECTION_BACKUPS, SECTION_LIGHTING, SECTION_MACROS, SECTION_MAPPING, SECTION_MOTION,
+    SECTION_PROFILE, SECTION_STICKS, SECTION_TRIGGERS, SECTION_VIBRATION, SaveFailure, SaveReport,
+    SlotLoad, SlotSummary, Source, Summary,
 };
 use niri_xmb::flydigi::config::{KeyTarget, PROFILE_SLOTS};
+use niri_xmb::flydigi::protocol::RestoreReport;
 
 const SLOT_BLOBS: [&[u8]; PROFILE_SLOTS] = [
     include_bytes!(concat!(
@@ -112,27 +114,49 @@ pub(crate) fn summary() -> Result<Summary, String> {
     }
     Ok(Summary {
         firmware: text("firmware"),
-        mac: text("mac"),
-        battery: field("battery"),
-        connect: field("connect"),
+        uid: text("uid"),
+        battery: niri_xmb::flydigi::protocol::Battery::from_raw(field("battery")),
+        connect: niri_xmb::flydigi::protocol::ConnectType::from_raw(field("connect")),
         active: field("active"),
         slots,
+        device: text("device"),
     })
+}
+
+/// A restored input report for fixture sessions that never open USB.
+pub(crate) fn restored_input() -> RestoreReport {
+    RestoreReport {
+        state: niri_xmb::flydigi::protocol::RestoreState::Restored,
+        waited_ms: 0,
+        detail: "fixture".to_string(),
+    }
 }
 
 struct FixtureSource;
 
 impl Source for FixtureSource {
-    fn summary(&mut self) -> Result<Summary, String> {
-        summary()
+    fn open_page(&mut self, target: OpenTarget) -> Result<PageLoad, String> {
+        let summary = summary()?;
+        let slot = match target {
+            OpenTarget::Summary => None,
+            OpenTarget::Active => Some(usize::from(summary.active)),
+        };
+        let slot = slot.map(|slot| SlotLoad {
+            slot,
+            profile: config(slot),
+            lighting: led(),
+            input: restored_input(),
+        });
+        Ok(PageLoad { summary, slot })
     }
 
-    fn load_profile(&mut self, slot: usize) -> Result<ControllerConfig, String> {
-        config(slot)
-    }
-
-    fn load_lighting(&mut self, _slot: usize) -> Result<LedConfigV2, String> {
-        led()
+    fn load_slot(&mut self, slot: usize) -> Result<SlotLoad, String> {
+        Ok(SlotLoad {
+            slot,
+            profile: config(slot),
+            lighting: led(),
+            input: restored_input(),
+        })
     }
 
     fn save(
@@ -141,13 +165,14 @@ impl Source for FixtureSource {
         _config: Option<&ControllerConfig>,
         _led: Option<&LedConfigV2>,
         _original: &super::Snapshot,
-    ) -> Result<SaveReport, String> {
+    ) -> Result<SaveReport, SaveFailure> {
         Ok(SaveReport {
             message: format!(
                 "Slot {} saved and verified (fixture stub; no device write)",
                 slot + 1
             ),
             backup: None,
+            input: restored_input(),
         })
     }
 }

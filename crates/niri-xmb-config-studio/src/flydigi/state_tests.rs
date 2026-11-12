@@ -27,33 +27,48 @@ fn lighting(id: u64, slot: usize) -> Event {
         id,
         slot,
         result: fixture::led().map(Box::new),
+        input: None,
     }
 }
 
 #[test]
-fn opening_follows_active_slot_four_without_reading_other_slots() {
+fn opening_follows_active_slot_four_in_one_session() {
     let (mut page, events, jobs) = manual();
     page.config = None;
     page.baseline_config = None;
     page.refresh();
-    let Job::Refresh(id) = jobs.try_recv().unwrap() else {
+    let Job::Refresh { id, target } = jobs.try_recv().unwrap() else {
         panic!("refresh");
     };
+    assert_eq!(target, OpenTarget::Active);
     let mut summary = fixture::summary().unwrap();
     summary.active = 3;
     events
         .send(Event::Summary {
             id,
-            result: Ok(summary),
+            result: Ok(Box::new(PageLoad {
+                summary,
+                slot: Some(SlotLoad {
+                    slot: 3,
+                    profile: fixture::config(3),
+                    lighting: fixture::led(),
+                    input: fixture::restored_input(),
+                }),
+            })),
+            continues: Some(3),
         })
         .unwrap();
+    events.send(profile(id, 3)).unwrap();
+    events.send(lighting(id, 3)).unwrap();
     page.poll();
     assert_eq!(page.selected, 3);
-    assert!(matches!(
-        jobs.try_recv().unwrap(),
-        Job::Load { slot: 3, .. }
-    ));
-    assert!(jobs.try_recv().is_err());
+    assert!(page.config.is_some());
+    assert!(!page.busy());
+    assert!(page.led.is_some());
+    assert!(
+        jobs.try_recv().is_err(),
+        "the page-open session must not request a second USB open"
+    );
 }
 
 #[test]
@@ -158,6 +173,7 @@ fn busy_timeout_disconnect_errors_are_hover_notices_and_end_reads() {
                 id,
                 slot: 1,
                 result: Err(error.into()),
+                input: None,
             })
             .unwrap();
         page.poll();
@@ -243,6 +259,7 @@ fn save_jobs_only_include_changed_components_and_rebase_verified_bytes() {
                     SaveReport {
                         message: "Saved".into(),
                         backup: None,
+                        input: fixture::restored_input(),
                     },
                     Box::new(
                         Snapshot {
@@ -312,6 +329,7 @@ fn legacy_led_block_reads_the_fixture_and_a_basic_edit_writes_the_profile() {
                 SaveReport {
                     message: "Saved".into(),
                     backup: None,
+                    input: fixture::restored_input(),
                 },
                 Box::new(
                     Snapshot {
@@ -363,6 +381,7 @@ fn unchanged_basic_led_block_is_not_written_with_the_advanced_blob() {
                 SaveReport {
                     message: "Saved".into(),
                     backup: None,
+                    input: fixture::restored_input(),
                 },
                 Box::new(
                     Snapshot {
@@ -556,6 +575,7 @@ fn import_then_switching_slots_needs_a_save_or_discard() {
                 SaveReport {
                     message: "Saved".into(),
                     backup: None,
+                    input: fixture::restored_input(),
                 },
                 Box::new(written),
             )),
@@ -601,6 +621,7 @@ fn stale_save_result_cannot_clear_new_edits_or_errors() {
                 SaveReport {
                     message: "Saved".into(),
                     backup: None,
+                    input: fixture::restored_input(),
                 },
                 Box::new(Snapshot {
                     config: None,
@@ -641,7 +662,14 @@ fn failed_save_keeps_edits_and_blocks_no_later_retry() {
         .send(Event::Saved {
             id,
             slot,
-            result: Err("device busy".into()),
+            result: Err(SaveFailure {
+                error: "device busy".into(),
+                profile_written: false,
+                lighting_written: false,
+                backup: None,
+                input: None,
+                written: None,
+            }),
         })
         .unwrap();
     page.poll();
@@ -649,6 +677,111 @@ fn failed_save_keeps_edits_and_blocks_no_later_retry() {
     assert!(!page.busy());
     assert!(page.notice.as_ref().unwrap().error);
     assert!(page.request_save());
+}
+
+#[test]
+fn failed_profile_read_ends_the_spinner_without_a_lighting_event() {
+    let (mut page, events, _jobs) = manual();
+    page.read_slot(1);
+    let id = page.request_id;
+    events
+        .send(Event::Profile {
+            id,
+            slot: 1,
+            result: Err("profile read failed".into()),
+        })
+        .unwrap();
+    page.poll();
+    assert!(!page.busy());
+    assert!(!page.profile_loading);
+    assert!(page.config.is_none());
+    assert!(
+        page.notice
+            .as_ref()
+            .is_some_and(|notice| notice.error && notice.text.contains("profile read failed"))
+    );
+}
+
+#[test]
+fn refresh_with_unsaved_edits_reads_identity_only() {
+    let (mut page, _events, jobs) = manual();
+    page.config.as_mut().unwrap().name = "Edited".into();
+    page.refresh();
+    let Job::Refresh { target, .. } = jobs.try_recv().unwrap() else {
+        panic!("refresh");
+    };
+    assert_eq!(target, OpenTarget::Summary);
+}
+
+#[test]
+fn stalled_input_after_a_read_is_reported_as_an_error() {
+    let (mut page, events, _jobs) = manual();
+    page.read_slot(1);
+    let id = page.request_id;
+    events.send(profile(id, 1)).unwrap();
+    events
+        .send(Event::Lighting {
+            id,
+            slot: 1,
+            result: fixture::led().map(Box::new),
+            input: Some(RestoreReport {
+                state: niri_xmb::flydigi::protocol::RestoreState::Stalled,
+                waited_ms: 1500,
+                detail: "no driver".into(),
+            }),
+        })
+        .unwrap();
+    page.poll();
+    assert!(!page.busy());
+    assert!(page.config.is_some());
+    assert!(
+        page.notice
+            .as_ref()
+            .is_some_and(|notice| notice.error && notice.text.contains("did not return"))
+    );
+}
+
+#[test]
+fn profile_written_then_lighting_failure_keeps_only_lighting_dirty() {
+    let (mut page, events, jobs) = manual();
+    page.config.as_mut().unwrap().name = "Edited".into();
+    page.led.as_mut().unwrap().light_scale ^= 1;
+    assert!(page.request_save());
+    page.confirm_save();
+    let Job::Save {
+        id, slot, config, ..
+    } = jobs.try_recv().unwrap()
+    else {
+        panic!("save");
+    };
+    let written = Snapshot {
+        config: config.map(|config| *config),
+        led: None,
+    };
+    events
+        .send(Event::Saved {
+            id,
+            slot,
+            result: Err(SaveFailure {
+                error: "lighting: device busy".into(),
+                profile_written: true,
+                lighting_written: false,
+                backup: None,
+                input: Some(fixture::restored_input()),
+                written: Some(Box::new(written)),
+            }),
+        })
+        .unwrap();
+    page.poll();
+    assert_eq!(page.config.as_ref(), page.baseline_config.as_ref());
+    assert_ne!(page.led.as_ref(), page.baseline_led.as_ref());
+    assert!(page.dirty());
+    assert!(
+        page.notice
+            .as_ref()
+            .is_some_and(|notice| notice.error && notice.text.contains("profile saved"))
+    );
+    assert!(page.request_save(), "the lighting part can be retried");
 }
 
 #[test]
@@ -728,6 +861,7 @@ fn restoring_an_editor_during_a_save_keeps_edits_and_the_actual_rollback_base() 
                     SaveReport {
                         message: "Saved".into(),
                         backup: None,
+                        input: fixture::restored_input(),
                     },
                     Box::new(written),
                 )),

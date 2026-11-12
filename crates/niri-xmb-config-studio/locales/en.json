@@ -768,8 +768,8 @@
       "label": "Confirm Write"
     },
     "ui.flydigi.connect_type": {
-      "description": "Wired/receiver values undocumented",
-      "label": "Connect Type",
+      "description": "1 is the USB cable; 0 is the wireless receiver",
+      "label": "Connection",
       "reason": "constraint"
     },
     "ui.flydigi.connected": {
@@ -931,9 +931,6 @@
     },
     "ui.flydigi.loop_time": {
       "label": "Loop Time"
-    },
-    "ui.flydigi.mac": {
-      "label": "MAC"
     },
     "ui.flydigi.macro": {
       "label": "Macro"
@@ -1187,6 +1184,9 @@
     },
     "ui.flydigi.turbo_type": {
       "label": "Turbo Type"
+    },
+    "ui.flydigi.uid": {
+      "label": "UID"
     },
     "ui.flydigi.unchanged": {
       "label": "Unchanged"

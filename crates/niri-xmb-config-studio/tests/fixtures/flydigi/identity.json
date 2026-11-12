@@ -1,7 +1,7 @@
 {
-  "device": "Vader 4",
-  "firmware": "105.51",
-  "mac": "8F:89:90:38",
+  "device": "Flydigi VADER4 on USB 1-8 (fixture)",
+  "firmware": "6.9.3.3",
+  "uid": "8F:89:90:38",
   "battery": 4,
   "connect": 0,
   "active": 0

@@ -21,7 +21,6 @@ pub struct GamepadDiscoveryError {
 // --- Discovery -----------------------------------------------------------
 
 const BY_ID_DIR: &str = "/dev/input/by-id";
-#[cfg(test)]
 const GAMEPAD_EVENT_SUFFIXES: [&str; 2] = ["-event-joystick", "-event-gamepad"];
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -60,7 +59,6 @@ pub struct DiscoverySnapshot {
     pub scan_ms: u64,
 }
 
-#[cfg(test)]
 pub(crate) fn is_gamepad_event_name(name: &str) -> bool {
     GAMEPAD_EVENT_SUFFIXES
         .iter()
@@ -256,28 +254,91 @@ pub fn discover_automatic() -> DiscoverySnapshot {
 /// setups.
 pub fn discover_snapshot(configured: &[String]) -> DiscoverySnapshot {
     if !configured.is_empty() {
-        let candidates: Vec<DeviceCandidate> = configured
-            .iter()
-            .map(|p| {
-                let path = PathBuf::from(p.trim());
-                DeviceCandidate {
-                    node: NodeId {
-                        path: path.clone(),
-                        dev: String::new(),
-                        sysfs: PathBuf::new(),
-                    },
-                    display_path: path,
+        let mut candidates = Vec::new();
+        let mut errors = Vec::new();
+        for raw in configured {
+            let path = PathBuf::from(raw.trim());
+            if path.as_os_str().is_empty() {
+                continue;
+            }
+            if path.parent() == Some(Path::new(BY_ID_DIR)) && !path.exists() {
+                // The same pad can enumerate under a transport-derived name.
+                // Only a unique same-family match is safe to use; anything
+                // else is reported instead of silently grabbing another pad.
+                match substitute_by_id(&path) {
+                    Some(actual) => {
+                        errors.push(GamepadDiscoveryError {
+                            kind: "substituted".to_string(),
+                            path: format!("{} -> {}", path.display(), actual.display()),
+                        });
+                        candidates.push(configured_candidate(actual));
+                    }
+                    None => errors.push(GamepadDiscoveryError {
+                        kind: "configured_missing".to_string(),
+                        path: path.display().to_string(),
+                    }),
                 }
-            })
-            .collect();
+                continue;
+            }
+            candidates.push(configured_candidate(path));
+        }
+        // Two configured entries can resolve to the same node after a
+        // substitution; never start a second reader for one pad.
+        let mut seen = std::collections::BTreeSet::new();
+        candidates.retain(|candidate| seen.insert(candidate.node.path.clone()));
         return DiscoverySnapshot {
             candidates,
             rejected: 0,
-            errors: Vec::new(),
+            errors,
             scan_ms: 0,
         };
     }
     discover_automatic()
+}
+
+fn configured_candidate(path: PathBuf) -> DeviceCandidate {
+    DeviceCandidate {
+        node: NodeId {
+            path: path.clone(),
+            dev: String::new(),
+            sysfs: PathBuf::new(),
+        },
+        display_path: path,
+    }
+}
+
+fn substitute_by_id(configured: &Path) -> Option<PathBuf> {
+    substitute_by_id_in(Path::new(BY_ID_DIR), configured)
+}
+
+fn substitute_by_id_in(dir: &Path, configured: &Path) -> Option<PathBuf> {
+    if configured.parent()? != dir {
+        return None;
+    }
+    let family = by_id_family(configured.file_name()?.to_str()?)?;
+    let mut matches: Vec<PathBuf> = std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.exists())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| {
+                    is_gamepad_event_name(name)
+                        && by_id_family(name).as_deref() == Some(family.as_str())
+                })
+        })
+        .collect();
+    matches.sort();
+    (matches.len() == 1).then(|| matches.remove(0))
+}
+
+/// The first three underscore fields identify the USB device across
+/// transport-derived name changes: `usb-<manufacturer>_<product>_<variant>`.
+fn by_id_family(name: &str) -> Option<String> {
+    let parts: Vec<&str> = name.split('_').take(4).collect();
+    (parts.len() == 4).then(|| parts[..3].join("_"))
 }
 
 // --- Identity ------------------------------------------------------------
@@ -405,6 +466,39 @@ mod tests {
             .map(|candidate| candidate.display_path.as_path())
             .collect();
         assert_eq!(paths, vec![Path::new("/dev/input/event0")]);
+    }
+
+    #[test]
+    fn missing_by_id_path_uses_unique_family_substitute() {
+        let dir =
+            std::env::temp_dir().join(format!("niri-xmb-by-id-substitute-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let present = dir.join("usb-Flydigi_Flydigi_VADER4_Flydigi_VADER4-event-joystick");
+        std::fs::write(&present, b"").unwrap();
+        let configured = dir.join("usb-Flydigi_Flydigi_VADER4_Wireless-event-joystick");
+        assert_eq!(substitute_by_id_in(&dir, &configured), Some(present));
+
+        std::fs::write(
+            dir.join("usb-Flydigi_Flydigi_VADER4_Second-event-joystick"),
+            b"",
+        )
+        .unwrap();
+        assert_eq!(substitute_by_id_in(&dir, &configured), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn missing_by_id_path_without_family_match_is_reported() {
+        let missing = format!(
+            "/dev/input/by-id/usb-niri-xmb-missing-{}_x_y-event-joystick",
+            std::process::id()
+        );
+        let snapshot = discover_snapshot(std::slice::from_ref(&missing));
+        assert!(snapshot.candidates.is_empty());
+        assert_eq!(snapshot.errors.len(), 1);
+        assert_eq!(snapshot.errors[0].kind, "configured_missing");
+        assert_eq!(snapshot.errors[0].path, missing);
     }
 
     #[test]
