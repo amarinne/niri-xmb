@@ -54,9 +54,9 @@ impl super::ConfigReader for CountingReader {
         self.requests[0] += 1;
         Ok(niri_xmb::flydigi::protocol::DeviceInfo {
             device_id: 85,
-            mac: [0; 4],
-            firmware_major: 105,
-            firmware_minor: 51,
+            uid: [0; 4],
+            firmware_major: 0x69,
+            firmware_minor: 0x33,
             battery: 4,
             cpu_type: 0,
             connect_type: 0,

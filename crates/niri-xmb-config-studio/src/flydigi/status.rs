@@ -3,13 +3,12 @@
 use crate::flydigi::fields::note_stop;
 use crate::flydigi::labels::{sanitize_profile_name, slot_label};
 use crate::flydigi::{Page, SECTION_BACKUPS, t, with_tip};
-use crate::widgets::{
-    Unit, chip_button, section_card_keyed, segmented_tabs_marked, static_unit_label,
-};
+use crate::widgets::{chip_button, section_card_keyed, segmented_tabs_marked};
 use crate::{ACCENT, BORDER, ERROR, FIELD_BG, OK, TEXT_DIM, TEXT_MUTED, WARN, card_frame};
 use eframe::egui;
 use egui::{Align, Color32, Layout, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
 use niri_xmb::flydigi::config::PROFILE_SLOTS;
+use niri_xmb::flydigi::protocol::Battery;
 
 impl Page {
     pub(super) fn header(&self, ui: &mut Ui) {
@@ -27,6 +26,7 @@ impl Page {
         let connected = self.summary.is_some();
         let busy = self.busy();
         let can_save = self.can_request_save_cached();
+        let save_hint = self.save_block_reason();
         let dirty = self.derived.dirty;
         let summary = self.summary.as_ref();
         let summary_error = self.summary_error.as_ref();
@@ -84,24 +84,28 @@ impl Page {
             if let Some(summary) = summary {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(
-                        RichText::new(format!("{} {}", t("ui.flydigi.mac", "MAC"), summary.mac))
+                        RichText::new(format!("{} {}", t("ui.flydigi.uid", "UID"), summary.uid))
                             .monospace()
                             .size(9.5)
                             .color(TEXT_DIM),
                     );
-                    if summary.connect != 0 {
-                        let connect = ui.label(
-                            RichText::new(format!(
-                                "{} {}",
-                                t("ui.flydigi.connect_type", "Connect Type"),
-                                summary.connect
-                            ))
+                    let connect = ui.label(
+                        RichText::new(format!(
+                            "{} {}",
+                            t("ui.flydigi.connect_type", "Connection"),
+                            summary.connect.label()
+                        ))
+                        .monospace()
+                        .size(9.5)
+                        .color(TEXT_DIM),
+                    );
+                    let _ = with_tip(connect, "ui.flydigi.connect_type");
+                    ui.label(
+                        RichText::new(&summary.device)
                             .monospace()
                             .size(9.5)
                             .color(TEXT_DIM),
-                        );
-                        let _ = with_tip(connect, "ui.flydigi.connect_type");
-                    }
+                    );
                     if hot_save {
                         let response = chip_button(
                             ui,
@@ -159,11 +163,7 @@ impl Page {
                     "ui.flydigi.save_slot",
                 );
                 if !can_save && save_response.contains_pointer() {
-                    crate::widgets::warn_hover(
-                        ui,
-                        save_response.rect,
-                        t("ui.flydigi.save_disabled", "Make Valid Edits First"),
-                    );
+                    crate::widgets::warn_hover(ui, save_response.rect, &save_hint);
                 }
                 note_stop(stops, &save_response);
                 if save_response.clicked() {
@@ -515,14 +515,40 @@ fn connection_chip(ui: &mut Ui, connected: bool, text: &str) {
     });
 }
 
-fn battery_gauge(ui: &mut Ui, percent: u8) {
-    let percent = percent.min(100);
-    let color = if percent <= 20 {
+fn battery_gauge(ui: &mut Ui, battery: Battery) {
+    use niri_xmb::flydigi::protocol::BATTERY_MAX_LEVEL;
+    let level = battery.level.unwrap_or(0);
+    let color = if battery.charging {
+        ACCENT
+    } else if level <= 1 {
         ERROR
-    } else if percent <= 40 {
+    } else if level <= 2 {
         WARN
     } else {
         OK
+    };
+    let (text, tip) = if battery.charging {
+        (
+            "Charging".to_string(),
+            format!(
+                "Charging at level {level}/{BATTERY_MAX_LEVEL}; the controller reports no percent value"
+            ),
+        )
+    } else if let Some(level) = battery.level {
+        (
+            format!("{level}/{BATTERY_MAX_LEVEL}"),
+            format!(
+                "Discrete level {level} of {BATTERY_MAX_LEVEL}; the controller reports no percent value"
+            ),
+        )
+    } else {
+        (
+            "Unknown".to_string(),
+            format!(
+                "Raw battery byte 0x{:02X} is outside the documented 0 to 5 scale",
+                battery.raw
+            ),
+        )
     };
     ui.horizontal(|ui| {
         let (rect, _) = ui.allocate_exact_size(Vec2::new(34.0, 14.0), Sense::hover());
@@ -536,13 +562,20 @@ fn battery_gauge(ui: &mut Ui, percent: u8) {
             StrokeKind::Inside,
         );
         let inner = body.shrink(2.0);
-        let fill = inner.width() * f32::from(percent) / 100.0;
-        if fill > 0.5 {
-            painter.rect_filled(
-                egui::Rect::from_min_size(inner.min, Vec2::new(fill, inner.height())),
-                1.0,
-                color,
+        let gap = 1.5;
+        let segment = (inner.width() - gap * 4.0) / 5.0;
+        for index in 0..5 {
+            let left = inner.left() + index as f32 * (segment + gap);
+            let segment_rect = egui::Rect::from_min_size(
+                egui::pos2(left, inner.top()),
+                Vec2::new(segment, inner.height()),
             );
+            let fill = if u8::try_from(index).unwrap_or(u8::MAX) < level {
+                color
+            } else {
+                FIELD_BG
+            };
+            painter.rect_filled(segment_rect, 1.0, fill);
         }
         painter.rect_filled(
             egui::Rect::from_min_size(
@@ -552,9 +585,8 @@ fn battery_gauge(ui: &mut Ui, percent: u8) {
             1.0,
             BORDER,
         );
-        ui.label(RichText::new(format!("{percent}")).size(10.5).color(color));
-        ui.spacing_mut().item_spacing.x = 0.0;
-        static_unit_label(ui, Unit::Percent);
+        ui.label(RichText::new(text).size(10.5).color(color))
+            .on_hover_text(tip);
     });
 }
 

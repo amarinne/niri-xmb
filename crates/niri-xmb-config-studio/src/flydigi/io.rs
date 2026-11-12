@@ -104,8 +104,13 @@ impl Page {
         match write_profile(&path, &config) {
             Ok(()) => {
                 self.profile_error = None;
+                let which = if self.dirty() {
+                    "editor profile (unsaved changes)"
+                } else {
+                    "stored profile"
+                };
                 self.notice = Some(Notice::ok(format!(
-                    "Slot {} profile written to {}",
+                    "Slot {} {which} written to {}",
                     self.selected + 1,
                     path.display()
                 )));

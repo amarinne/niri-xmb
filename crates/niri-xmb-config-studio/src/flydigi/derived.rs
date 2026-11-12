@@ -40,7 +40,8 @@ impl Page {
     }
 
     pub(super) fn can_request_save_cached(&self) -> bool {
-        self.config.is_some()
+        self.summary.is_some()
+            && self.config.is_some()
             && self.derived.dirty
             && self.derived.validation.is_none()
             && self.pending_write.is_none()
