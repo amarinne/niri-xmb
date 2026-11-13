@@ -531,7 +531,8 @@ fn battery_gauge(ui: &mut Ui, battery: Battery) {
         (
             "Charging".to_string(),
             format!(
-                "Charging at level {level}/{BATTERY_MAX_LEVEL}; the controller reports no percent value"
+                "{}; the controller reports no percent value",
+                battery.describe()
             ),
         )
     } else if let Some(level) = battery.level {

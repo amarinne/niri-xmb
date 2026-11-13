@@ -15,6 +15,27 @@ fn manual() -> (Page, Sender<Event>, Receiver<Job>) {
     (page, event_tx, job_rx)
 }
 
+#[test]
+fn saved_revision_updates_the_baseline_without_creating_an_edit() {
+    let (mut page, _, _) = manual();
+    let mut config = page.config.clone().unwrap();
+    config.random = 0x1234;
+    let stored = Snapshot {
+        config: Some(config),
+        led: None,
+    }
+    .normalize()
+    .unwrap();
+    page.apply_written(stored);
+    page.invalidate();
+    assert_eq!(page.config.as_ref().unwrap().random, 0x1234);
+    assert_eq!(page.baseline_config.as_ref().unwrap().random, 0x1234);
+    assert!(
+        !page.dirty(),
+        "firmware metadata is not an unsaved user edit"
+    );
+}
+
 fn profile(id: u64, slot: usize) -> Event {
     Event::Profile {
         id,
@@ -48,6 +69,7 @@ fn opening_follows_active_slot_four_in_one_session() {
             id,
             result: Ok(Box::new(PageLoad {
                 summary,
+                input: fixture::restored_input(),
                 slot: Some(SlotLoad {
                     slot: 3,
                     profile: fixture::config(3),
@@ -260,6 +282,7 @@ fn save_jobs_only_include_changed_components_and_rebase_verified_bytes() {
                         message: "Saved".into(),
                         backup: None,
                         input: fixture::restored_input(),
+                        stored: None,
                     },
                     Box::new(
                         Snapshot {
@@ -330,6 +353,7 @@ fn legacy_led_block_reads_the_fixture_and_a_basic_edit_writes_the_profile() {
                     message: "Saved".into(),
                     backup: None,
                     input: fixture::restored_input(),
+                    stored: None,
                 },
                 Box::new(
                     Snapshot {
@@ -382,6 +406,7 @@ fn unchanged_basic_led_block_is_not_written_with_the_advanced_blob() {
                     message: "Saved".into(),
                     backup: None,
                     input: fixture::restored_input(),
+                    stored: None,
                 },
                 Box::new(
                     Snapshot {
@@ -576,6 +601,7 @@ fn import_then_switching_slots_needs_a_save_or_discard() {
                     message: "Saved".into(),
                     backup: None,
                     input: fixture::restored_input(),
+                    stored: None,
                 },
                 Box::new(written),
             )),
@@ -622,6 +648,7 @@ fn stale_save_result_cannot_clear_new_edits_or_errors() {
                     message: "Saved".into(),
                     backup: None,
                     input: fixture::restored_input(),
+                    stored: None,
                 },
                 Box::new(Snapshot {
                     config: None,
@@ -862,6 +889,7 @@ fn restoring_an_editor_during_a_save_keeps_edits_and_the_actual_rollback_base() 
                         message: "Saved".into(),
                         backup: None,
                         input: fixture::restored_input(),
+                        stored: None,
                     },
                     Box::new(written),
                 )),
@@ -898,4 +926,114 @@ fn restoring_an_editor_during_a_save_keeps_edits_and_the_actual_rollback_base() 
             "a later rollback starts from the last verified save"
         );
     }
+}
+
+#[test]
+fn status_only_refresh_reports_input_restore_failure_and_keeps_edits() {
+    let (mut page, events, jobs) = manual();
+    page.config.as_mut().unwrap().name = "Keep Edits".into();
+    page.refresh();
+    let Job::Refresh { id, target } = jobs.try_recv().unwrap() else {
+        panic!("refresh")
+    };
+    assert_eq!(target, OpenTarget::Summary);
+    let mut input = fixture::restored_input();
+    input.state = niri_xmb::flydigi::protocol::RestoreState::Stalled;
+    input.waited_ms = 1500;
+    events
+        .send(Event::Summary {
+            id,
+            result: Ok(Box::new(PageLoad {
+                summary: fixture::summary().unwrap(),
+                slot: None,
+                input,
+            })),
+            continues: None,
+        })
+        .unwrap();
+    page.poll();
+    assert!(!page.busy());
+    assert_eq!(page.config.as_ref().unwrap().name, "Keep Edits");
+    assert!(page.notice.as_ref().unwrap().error);
+    assert!(
+        page.notice
+            .as_ref()
+            .unwrap()
+            .text
+            .contains("input did not return")
+    );
+}
+
+struct FailedReadSource;
+
+fn failed_slot(slot: usize) -> SlotLoad {
+    let mut input = fixture::restored_input();
+    input.state = niri_xmb::flydigi::protocol::RestoreState::Stalled;
+    input.waited_ms = 1500;
+    SlotLoad {
+        slot,
+        profile: Err("profile read failed".into()),
+        lighting: fixture::led(),
+        input,
+    }
+}
+
+impl Source for FailedReadSource {
+    fn open_page(&mut self, _target: OpenTarget) -> Result<PageLoad, String> {
+        let slot = failed_slot(0);
+        Ok(PageLoad {
+            summary: fixture::summary()?,
+            input: slot.input.clone(),
+            slot: Some(slot),
+        })
+    }
+
+    fn load_slot(&mut self, slot: usize) -> Result<SlotLoad, String> {
+        Ok(failed_slot(slot))
+    }
+
+    fn save(
+        &mut self,
+        _slot: usize,
+        _config: Option<&ControllerConfig>,
+        _led: Option<&LedConfigV2>,
+        _original: &Snapshot,
+    ) -> Result<SaveReport, SaveFailure> {
+        panic!("a failed read must never write")
+    }
+}
+
+#[test]
+fn failed_profile_worker_reports_input_restore_on_open_and_slot_read() {
+    let (jobs, job_rx) = mpsc::channel();
+    let (events, event_rx) = mpsc::channel();
+    let latest = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(1));
+    let handle = std::thread::spawn(move || {
+        worker(Box::new(FailedReadSource), job_rx, events, latest);
+    });
+    jobs.send(Job::Refresh {
+        id: 1,
+        target: OpenTarget::Active,
+    })
+    .unwrap();
+    let timeout = std::time::Duration::from_secs(2);
+    assert!(matches!(
+        event_rx.recv_timeout(timeout).unwrap(),
+        Event::Summary { .. }
+    ));
+    for job in [None, Some(Job::Load { id: 1, slot: 0 })] {
+        if let Some(job) = job {
+            jobs.send(job).unwrap();
+        }
+        let Event::Profile {
+            result: Err(error), ..
+        } = event_rx.recv_timeout(timeout).unwrap()
+        else {
+            panic!("profile failure must be terminal")
+        };
+        assert!(error.contains("profile read failed"));
+        assert!(error.contains("input did not return"));
+    }
+    drop(jobs);
+    handle.join().unwrap();
 }

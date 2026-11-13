@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use super::config::{PROFILE_BYTES, PROFILE_PACKETS};
+use super::config::{PROFILE_BYTES, PROFILE_PACKETS, PROFILE_REVISION_OFFSET};
 use super::led::{LED_BYTES, LED_PACKETS};
 
 pub const VENDOR_ID: u16 = 0x045E;
@@ -26,12 +26,13 @@ pub const CMD_IDENTIFY: u8 = 16;
 pub const CMD_READ_CONFIG: u8 = 33;
 pub const CMD_READ_CONFIG_ACK: u8 = 34;
 pub const CMD_WRITE_START: u8 = 37;
-pub const CMD_WRITE_START_ALT: u8 = 35;
+pub const CMD_WRITE_START_ACK: u8 = 35;
 pub const CMD_WRITE_DATA: u8 = 36;
 pub const CMD_READ_LED: u8 = 38;
 pub const CMD_READ_LED_ACK: u8 = 39;
 pub const CMD_WRITE_LED_START: u8 = 42;
 pub const CMD_WRITE_LED_DATA: u8 = 41;
+const CMD_FLASH: u8 = 80;
 
 const READ_TIMEOUT: Duration = Duration::from_millis(300);
 const REPLY_TIMEOUT: Duration = Duration::from_millis(500);
@@ -91,7 +92,7 @@ impl Battery {
         let low = raw & 0x0F;
         Self {
             raw,
-            level: (low <= BATTERY_MAX_LEVEL).then_some(low),
+            level: (raw >> 4 <= 1 && low <= BATTERY_MAX_LEVEL).then_some(low),
             charging: raw >> 4 == 1,
         }
     }
@@ -394,11 +395,12 @@ impl FlydigiTransport {
             match open_candidate(&info) {
                 Ok(mut transport) => match transport.identify() {
                     Ok(identity) => {
-                        let usb_path = transport.info.usb_path.clone();
-                        drop(transport);
-                        probed.push((info, identity, usb_path));
+                        probed.push((transport, identity));
                     }
-                    Err(error) => failures.push(format!("{product}: {error:#}")),
+                    Err(error) => {
+                        let restore = transport.release();
+                        failures.push(format!("{product}: {error:#}; {}", restore.message()));
+                    }
                 },
                 Err(error) => failures.push(format!("{product}: {error:#}")),
             }
@@ -409,14 +411,21 @@ impl FlydigiTransport {
                 failures.join("; ")
             );
         }
-        let connect_types: Vec<u8> = probed
-            .iter()
-            .map(|(_, info, _)| info.connect_type)
-            .collect();
+        let connect_types: Vec<u8> = probed.iter().map(|(_, info)| info.connect_type).collect();
         let index = pick_candidate(&connect_types).unwrap_or(0);
-        let (info, identity, _) = probed.swap_remove(index);
-        let transport = open_candidate(&info)?;
-        Ok((transport, identity))
+        let selected = probed.swap_remove(index);
+        for (transport, _) in probed {
+            let restore = transport.release();
+            if !restore.restored() {
+                let selected_restore = selected.0.release();
+                bail!(
+                    "{}; selected {}",
+                    restore.message(),
+                    selected_restore.message()
+                );
+            }
+        }
+        Ok(selected)
     }
 
     pub fn info(&self) -> &TransportInfo {
@@ -477,6 +486,10 @@ impl FlydigiTransport {
 
     /// Read one profile slot (0..=3) as a raw 840-byte blob.
     pub fn read_config(&mut self, slot: u8) -> Result<Vec<u8>> {
+        self.with_slot(slot, |transport| transport.read_config_selected(slot))
+    }
+
+    fn read_config_selected(&mut self, slot: u8) -> Result<Vec<u8>> {
         if slot >= 4 {
             bail!("profile slot must be 0..=3, got {slot}");
         }
@@ -513,6 +526,21 @@ impl FlydigiTransport {
 
     /// Write one profile slot. The blob must be exactly 840 bytes.
     pub fn write_config(&mut self, slot: u8, blob: &[u8]) -> Result<()> {
+        self.with_slot(slot, |transport| {
+            transport.write_config_selected(slot, blob)
+        })
+    }
+
+    fn write_config_selected(&mut self, slot: u8, blob: &[u8]) -> Result<()> {
+        self.stage_config_selected(slot, blob)?;
+        let revision = u16::from_be_bytes([
+            blob[PROFILE_REVISION_OFFSET],
+            blob[PROFILE_REVISION_OFFSET + 1],
+        ]);
+        self.commit_flash(revision.wrapping_add(1).to_be_bytes())
+    }
+
+    fn stage_config_selected(&mut self, slot: u8, blob: &[u8]) -> Result<()> {
         if slot >= 4 {
             bail!("profile slot must be 0..=3, got {slot}");
         }
@@ -531,10 +559,8 @@ impl FlydigiTransport {
         }
 
         self.drain_replies();
-        // Start frame: [A5, 37, packetCount, 0xA0, slot]. The controller
-        // acknowledges it as chunk 0, then each data packet as chunk 1..=84.
-        let start = frame(CMD_WRITE_START, &[packets.len() as u8, 0xA0, slot]);
-        if !self.send_with_ack(&start, &[CMD_WRITE_START, CMD_WRITE_START_ALT], 0)? {
+        let start = profile_write_start(slot);
+        if !self.send_with_ack(&start, &[CMD_WRITE_START, CMD_WRITE_START_ACK], 0)? {
             bail!("controller did not acknowledge the profile write start");
         }
 
@@ -550,12 +576,15 @@ impl FlydigiTransport {
                 bail!("controller did not acknowledge config packet {index}");
             }
         }
-        self.settle();
         Ok(())
     }
 
     /// Read the advanced LED configuration for one profile slot.
     pub fn read_led_config(&mut self, slot: u8) -> Result<Vec<u8>> {
+        self.with_slot(slot, |transport| transport.read_led_selected(slot))
+    }
+
+    fn read_led_selected(&mut self, slot: u8) -> Result<Vec<u8>> {
         if slot >= 4 {
             bail!("LED slot must be 0..=3, got {slot}");
         }
@@ -592,6 +621,10 @@ impl FlydigiTransport {
 
     /// Write the advanced LED configuration for one profile slot.
     pub fn write_led_config(&mut self, slot: u8, blob: &[u8]) -> Result<()> {
+        self.with_slot(slot, |transport| transport.write_led_selected(slot, blob))
+    }
+
+    fn write_led_selected(&mut self, slot: u8, blob: &[u8]) -> Result<()> {
         if slot >= 4 {
             bail!("LED slot must be 0..=3, got {slot}");
         }
@@ -608,9 +641,17 @@ impl FlydigiTransport {
                 packets.len()
             );
         }
+        let profile = self.read_config_selected(slot)?;
+        let revision = u16::from_be_bytes([
+            profile[PROFILE_REVISION_OFFSET],
+            profile[PROFILE_REVISION_OFFSET + 1],
+        ]);
+        // Full lighting writes do not erase old flash bits. Start a full slot
+        // transfer with its unchanged profile, then send lighting before save.
+        // Writing lighting alone was observed to store old & requested bytes.
+        self.stage_config_selected(slot, &profile)?;
         self.drain_replies();
-        // LED start frame: [A5, 42, slot, packetCount].
-        let start = frame(CMD_WRITE_LED_START, &[slot, packets.len() as u8]);
+        let start = led_write_start(slot);
         if !self.send_with_ack(&start, &[CMD_WRITE_LED_START], 0)? {
             bail!("controller did not acknowledge the LED write start");
         }
@@ -626,8 +667,70 @@ impl FlydigiTransport {
                 bail!("controller did not acknowledge LED packet {index}");
             }
         }
+        self.commit_flash(revision.wrapping_add(1).to_be_bytes())
+    }
+
+    fn commit_flash(&mut self, random_id: [u8; 2]) -> Result<()> {
+        // Data acknowledgements only confirm staging. Flash save uses the next
+        // revision as its token; readback determines the stored revision.
+        self.write_packet(&frame(CMD_FLASH, &[3, random_id[0], random_id[1]]))?;
+        let reply = self
+            .wait_for_ack(&[CMD_FLASH], 3)?
+            .context("controller did not acknowledge flash save; persistence is unknown")?;
+        if reply.get(2) != Some(&3) || reply.get(3) != Some(&1) {
+            bail!("controller rejected flash save; persistence is unknown");
+        }
+        // Space Station waits 500 ms before checking a save. Switching slots
+        // immediately after the acknowledgement can reload the previous data.
+        std::thread::sleep(Duration::from_millis(500));
         self.settle();
         Ok(())
+    }
+
+    fn switch_slot(&mut self, slot: u8) -> Result<()> {
+        self.drain_replies();
+        self.write_packet(&frame(CMD_FLASH, &[5, slot]))?;
+        let reply = self
+            .wait_for_ack(&[CMD_FLASH], 5)?
+            .context("controller did not acknowledge the active slot change")?;
+        if reply.get(2) != Some(&5) {
+            bail!("controller returned an unrelated slot-change reply");
+        }
+        self.settle();
+        if self.identify()?.selected_profile != slot {
+            bail!("controller did not select slot {slot}; reply {reply:02X?}");
+        }
+        Ok(())
+    }
+
+    fn with_slot<T>(
+        &mut self,
+        slot: u8,
+        operation: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
+        if slot >= 4 {
+            bail!("profile slot must be 0..=3, got {slot}");
+        }
+        let active = self.identify()?.selected_profile;
+        if active >= 4 {
+            bail!("controller reported invalid active slot {active}; nothing was written");
+        }
+        if active == slot {
+            return operation(self);
+        }
+        let result = self.switch_slot(slot).and_then(|()| operation(self));
+        let deadline = self.read_deadline.take();
+        let restored = self.switch_slot(active);
+        self.read_deadline = deadline;
+        if let Err(error) = restored {
+            let detail = result
+                .as_ref()
+                .err()
+                .map(|error| format!("; operation failed: {error:#}"))
+                .unwrap_or_default();
+            bail!("restoring active slot {active} failed: {error:#}{detail}");
+        }
+        result
     }
 
     fn send_with_ack(
@@ -665,12 +768,22 @@ impl FlydigiTransport {
     }
 }
 
+fn profile_write_start(slot: u8) -> [u8; PACKET_BYTES] {
+    frame(CMD_WRITE_START, &[PROFILE_PACKETS as u8, 0xA0, slot])
+}
+
+fn led_write_start(slot: u8) -> [u8; PACKET_BYTES] {
+    frame(CMD_WRITE_LED_START, &[slot, LED_PACKETS as u8])
+}
+
 fn interface_sysfs_dir(sysfs: &Path, interface: u8) -> PathBuf {
     let name = sysfs
         .file_name()
         .map(|name| name.to_string_lossy().to_string())
         .unwrap_or_default();
-    sysfs.join(format!("{name}:{interface}.0"))
+    // Sysfs names interfaces as device:configuration.interface. The legacy
+    // Xbox-compatible controller exposes configuration 1, interface 0.
+    sysfs.join(format!("{name}:1.{interface}"))
 }
 
 /// `None` means "not yet"; the caller keeps waiting until the deadline.
@@ -836,9 +949,16 @@ mod tests {
     }
 
     #[test]
-    fn startup_frame_layout_matches_reference() {
-        let packet = frame(CMD_WRITE_START, &[84, 0xA0, 2]);
-        assert_eq!(&packet[..5], &[0xA5, 37, 84, 0xA0, 2]);
+    fn profile_and_lighting_starts_use_their_distinct_layouts() {
+        // Full profile and lighting transfers have different starts.
+        for slot in 0..4 {
+            let profile = profile_write_start(slot);
+            assert_eq!(&profile[..5], &[0xA5, 37, 84, 0xA0, slot]);
+            assert_eq!(profile[14], 0xBE + slot);
+            let led = led_write_start(slot);
+            assert_eq!(&led[..4], &[0xA5, 42, slot, 50]);
+            assert_eq!(led[14], 1 + slot);
+        }
     }
 
     #[test]
@@ -859,6 +979,8 @@ mod tests {
         let unknown = Battery::from_raw(0x0F);
         assert_eq!(unknown.level, None);
         assert_eq!(unknown.describe(), "unknown (raw 0x0F)");
+        assert_eq!(Battery::from_raw(0x24).level, None);
+        assert_eq!(Battery::from_raw(0x24).describe(), "unknown (raw 0x24)");
     }
 
     #[test]
@@ -899,6 +1021,14 @@ mod tests {
         assert!(is_flydigi_identity("", "VADER4"));
         assert!(!is_flydigi_identity("Microsoft", "Xbox 360 Controller"));
         assert!(!is_flydigi_identity("", ""));
+    }
+
+    #[test]
+    fn restore_uses_configuration_then_interface_in_sysfs_path() {
+        assert_eq!(
+            interface_sysfs_dir(Path::new("/sys/bus/usb/devices/1-8"), 0),
+            Path::new("/sys/bus/usb/devices/1-8/1-8:1.0")
+        );
     }
 
     #[test]

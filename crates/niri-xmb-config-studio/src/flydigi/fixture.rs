@@ -147,7 +147,11 @@ impl Source for FixtureSource {
             lighting: led(),
             input: restored_input(),
         });
-        Ok(PageLoad { summary, slot })
+        Ok(PageLoad {
+            summary,
+            slot,
+            input: restored_input(),
+        })
     }
 
     fn load_slot(&mut self, slot: usize) -> Result<SlotLoad, String> {
@@ -173,6 +177,7 @@ impl Source for FixtureSource {
             ),
             backup: None,
             input: restored_input(),
+            stored: None,
         })
     }
 }
