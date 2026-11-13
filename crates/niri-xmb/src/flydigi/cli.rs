@@ -5,7 +5,9 @@ use clap::{Args, Subcommand};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use super::config::{ControllerConfig, KeyTarget, Macro, PROFILE_BYTES, PROFILE_SLOTS};
+use super::config::{
+    ControllerConfig, KeyTarget, Macro, PROFILE_BYTES, PROFILE_REVISION_OFFSET, PROFILE_SLOTS,
+};
 use super::led::{LED_BYTES, LedConfigV2, Rgb};
 use super::protocol::{ConfigReader, FlydigiTransport};
 
@@ -1030,6 +1032,9 @@ pub fn write_led(
     std::fs::write(&backup, &original)
         .with_context(|| format!("write backup {}", backup.display()))?;
 
+    if blob == original {
+        return Ok(backup);
+    }
     transport.write_led_config(slot, &blob)?;
     // One matching read is strong evidence; only a mismatch needs a second
     // read and a rollback.
@@ -1039,13 +1044,24 @@ pub fn write_led(
         readback = transport.read_led_config(slot)?;
     }
     if readback != blob {
+        let differences: Vec<String> = blob
+            .iter()
+            .zip(&readback)
+            .enumerate()
+            .filter(|(_, (written, actual))| written != actual)
+            .take(12)
+            .map(|(offset, (written, actual))| {
+                format!("{offset}: wrote {written:02x} read {actual:02x}")
+            })
+            .collect();
         transport.settle();
         let rollback_note = match transport.write_led_config(slot, &original) {
             Ok(()) => "re-wrote the previous lighting; verify it before playing".to_string(),
             Err(error) => format!("restoring the previous lighting also failed: {error:#}"),
         };
         bail!(
-            "LED config did not verify; {rollback_note}. Backup: {}",
+            "LED config did not verify [{}]; {rollback_note}. Backup: {}",
+            differences.join(", "),
             backup.display()
         );
     }
@@ -1093,19 +1109,6 @@ fn restore(directory: &Path, only_slot: Option<u8>) -> Result<()> {
     let mut transport = FlydigiTransport::open()?;
     let slots: Vec<u8> = only_slot.map_or_else(|| (0..PROFILE_SLOTS as u8).collect(), |s| vec![s]);
     for slot in &slots {
-        let path = directory.join(format!("slot{slot}.bin"));
-        let blob = std::fs::read(&path).with_context(|| format!("read {}", path.display()))?;
-        if blob.len() != PROFILE_BYTES {
-            bail!(
-                "{} is {} bytes, expected {PROFILE_BYTES}",
-                path.display(),
-                blob.len()
-            );
-        }
-        let config = ControllerConfig::parse(&blob)?;
-        write_slot(&mut transport, *slot as usize, &config, true, None)?;
-    }
-    for slot in &slots {
         let Some(path) = led_restore_path(directory, *slot) else {
             continue;
         };
@@ -1120,6 +1123,24 @@ fn restore(directory: &Path, only_slot: Option<u8>) -> Result<()> {
         let config = LedConfigV2::parse(&blob)?;
         write_led(&mut transport, *slot, &config, None)?;
         println!("LED slot {slot}: restored and verified");
+    }
+    for slot in &slots {
+        let path = directory.join(format!("slot{slot}.bin"));
+        let mut blob = std::fs::read(&path).with_context(|| format!("read {}", path.display()))?;
+        if blob.len() != PROFILE_BYTES {
+            bail!(
+                "{} is {} bytes, expected {PROFILE_BYTES}",
+                path.display(),
+                blob.len()
+            );
+        }
+        ControllerConfig::parse(&blob)?;
+        let original = read_stable(&mut transport, *slot)?;
+        let revision = ControllerConfig::parse(&original)?.random.wrapping_add(1);
+        let offset = super::config::PROFILE_REVISION_OFFSET;
+        blob[offset..offset + 2].copy_from_slice(&revision.to_be_bytes());
+        write_profile_blob(&mut transport, usize::from(*slot), &blob, &original, true)?;
+        println!("slot {slot}: restored and verified");
     }
     Ok(())
 }
@@ -1213,6 +1234,7 @@ pub fn write_slot(
     let original = fresh;
     let mut config = config.clone();
     config.rebase_raw(&ControllerConfig::parse(&original)?);
+    config.random = config.random.wrapping_add(1);
     let blob = config.to_bytes()?;
     if blob.len() != PROFILE_BYTES {
         bail!(
@@ -1220,30 +1242,49 @@ pub fn write_slot(
             blob.len()
         );
     }
+    write_profile_blob(transport, slot, &blob, &original, backup)?;
+    println!(
+        "slot {slot}: written and verified ({})",
+        config.display_name()
+    );
+    Ok(())
+}
+
+/// Share verification and rollback without normalizing raw recovery padding.
+fn write_profile_blob(
+    transport: &mut FlydigiTransport,
+    slot: usize,
+    blob: &[u8],
+    original: &[u8],
+    backup: bool,
+) -> Result<()> {
+    if blob == original {
+        return Ok(());
+    }
     if backup {
         let path = profile_backup_path(slot as u8);
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("create backup directory {}", parent.display()))?;
         }
-        std::fs::write(&path, &original)
+        std::fs::write(&path, original)
             .with_context(|| format!("write backup {}", path.display()))?;
         eprintln!("backup: {}", path.display());
     }
 
     transport
-        .write_config(slot as u8, &blob)
+        .write_config(slot as u8, blob)
         .with_context(|| format!("write profile slot {slot}"))?;
     // The controller finishes committing shortly after the last ACK. Require
     // a matching readback; retry a mismatch before restoring the backup.
     let mut readback = transport.read_config(slot as u8)?;
-    if readback != blob {
+    if !profile_write_matches(blob, &readback) {
         transport.settle();
         readback = transport.read_config(slot as u8)?;
     }
-    if readback != blob {
+    if !profile_write_matches(blob, &readback) {
         transport.settle();
-        let rollback = transport.write_config(slot as u8, &original);
+        let rollback = transport.write_config(slot as u8, original);
         let differences: Vec<String> = blob
             .iter()
             .zip(&readback)
@@ -1266,11 +1307,21 @@ pub fn write_slot(
             differences.join(", ")
         );
     }
-    println!(
-        "slot {slot}: written and verified ({})",
-        config.display_name()
-    );
     Ok(())
+}
+
+// Hardware can retain the staged revision or replace it with the flash-save
+// token. Both have been observed on Vader 4. Every setting byte must match.
+fn profile_write_matches(expected: &[u8], actual: &[u8]) -> bool {
+    if expected.len() != PROFILE_BYTES || actual.len() != PROFILE_BYTES {
+        return false;
+    }
+    let offset = PROFILE_REVISION_OFFSET;
+    let revision = u16::from_be_bytes([expected[offset], expected[offset + 1]]);
+    let stored = u16::from_be_bytes([actual[offset], actual[offset + 1]]);
+    (stored == revision || stored == revision.wrapping_add(1))
+        && expected[..offset] == actual[..offset]
+        && expected[offset + 2..] == actual[offset + 2..]
 }
 
 /// Where `write_slot` stores the pre-write copy of one slot.
@@ -1402,6 +1453,23 @@ fn hex_encode(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profile_verification_accepts_only_observed_save_revisions_and_exact_settings() {
+        let mut expected = vec![0; PROFILE_BYTES];
+        let offset = PROFILE_REVISION_OFFSET;
+        expected[offset..offset + 2].copy_from_slice(&0xffffu16.to_be_bytes());
+        assert!(profile_write_matches(&expected, &expected));
+        let mut actual = expected.clone();
+        actual[offset..offset + 2].copy_from_slice(&0u16.to_be_bytes());
+        assert!(profile_write_matches(&expected, &actual));
+        actual[100] = 1;
+        assert!(!profile_write_matches(&expected, &actual));
+        actual[100] = 0;
+        actual[offset + 1] = 1;
+        assert!(!profile_write_matches(&expected, &actual));
+        assert!(!profile_write_matches(&expected, &actual[..839]));
+    }
 
     struct BudgetReader {
         fail: bool,

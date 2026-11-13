@@ -89,6 +89,7 @@ pub(crate) struct SaveReport {
     pub(crate) message: String,
     pub(crate) backup: Option<String>,
     pub(crate) input: RestoreReport,
+    pub(crate) stored: Option<Box<Snapshot>>,
 }
 
 /// A failed save keeps what already reached the controller, so the page can
@@ -117,6 +118,7 @@ pub(crate) struct SlotLoad {
 /// Identity, and optionally the active/selected slot, from one USB session.
 pub(crate) struct PageLoad {
     pub(crate) summary: Summary,
+    pub(crate) input: RestoreReport,
     pub(crate) slot: Option<SlotLoad>,
 }
 
@@ -234,14 +236,36 @@ pub(crate) enum OpenTarget {
 }
 
 #[derive(Default)]
-struct UsbSource;
+struct UsbSource {
+    uid: Option<[u8; 4]>,
+}
+
+impl UsbSource {
+    fn open(&self) -> Result<(FlydigiTransport, DeviceInfo), String> {
+        let (transport, info) =
+            FlydigiTransport::open_and_identify().map_err(|error| format!("{error:#}"))?;
+        if self.uid.is_some_and(|uid| uid != info.uid) {
+            let input = transport.release();
+            return Err(format!(
+                "A different controller answered; reopen the studio before editing it; {}",
+                input.message()
+            ));
+        }
+        Ok((transport, info))
+    }
+}
 
 impl Source for UsbSource {
     fn open_page(&mut self, target: OpenTarget) -> Result<PageLoad, String> {
-        let (mut transport, info) =
-            FlydigiTransport::open_and_identify().map_err(|error| format!("{error:#}"))?;
-        let summary = summary_from(&info, transport.info().describe())
-            .map_err(|error| format!("{error:#}"))?;
+        let (mut transport, info) = self.open()?;
+        let summary = match summary_from(&info, transport.info().describe()) {
+            Ok(summary) => summary,
+            Err(error) => {
+                let input = transport.release();
+                return Err(format!("{error}; {}", input.message()));
+            }
+        };
+        self.uid = Some(info.uid);
         let slot = match target {
             OpenTarget::Summary => None,
             OpenTarget::Active => Some(usize::from(summary.active)),
@@ -256,6 +280,7 @@ impl Source for UsbSource {
         let input = transport.release();
         Ok(PageLoad {
             summary,
+            input: input.clone(),
             slot: slot_data.map(|(slot, profile, lighting)| SlotLoad {
                 slot,
                 profile,
@@ -266,7 +291,7 @@ impl Source for UsbSource {
     }
 
     fn load_slot(&mut self, slot: usize) -> Result<SlotLoad, String> {
-        let mut transport = FlydigiTransport::open().map_err(|error| format!("{error:#}"))?;
+        let (mut transport, _) = self.open()?;
         let profile = read_profile(&mut transport, slot);
         let lighting = read_lighting(&mut transport, slot);
         let input = transport.release();
@@ -297,9 +322,9 @@ impl Source for UsbSource {
             input,
             written: None,
         };
-        let mut transport = match FlydigiTransport::open() {
+        let (mut transport, _) = match self.open() {
             Ok(transport) => transport,
-            Err(error) => return Err(failure(format!("{error:#}"), false, false, None, None)),
+            Err(error) => return Err(failure(error, false, false, None, None)),
         };
         let mut backup = None;
         let mut profile_written = false;
@@ -340,18 +365,43 @@ impl Source for UsbSource {
                     backup = Some(path.display().to_string());
                 }
                 Err(error) => {
+                    let stored = profile_written.then(|| Snapshot {
+                        config: read_profile(&mut transport, slot).ok(),
+                        led: None,
+                    });
                     let input = transport.release();
-                    return Err(failure(
+                    let mut failed = failure(
                         format!("lighting: {error:#}"),
                         profile_written,
                         false,
                         backup,
                         Some(input),
-                    ));
+                    );
+                    failed.written = stored.map(Box::new);
+                    return Err(failed);
                 }
             }
         }
+        let stored = (|| -> Result<Snapshot, String> {
+            Ok(Snapshot {
+                config: Some(read_profile(&mut transport, slot)?),
+                led: if lighting_written {
+                    Some(read_lighting(&mut transport, slot)?)
+                } else {
+                    None
+                },
+            })
+        })();
         let input = transport.release();
+        let stored = stored.map_err(|error| {
+            failure(
+                error,
+                profile_written,
+                lighting_written,
+                backup.clone(),
+                Some(input.clone()),
+            )
+        })?;
         let mut message = String::new();
         if profile_written {
             message.push_str(&format!("Slot {} saved and verified", slot + 1));
@@ -366,6 +416,7 @@ impl Source for UsbSource {
             message,
             backup,
             input,
+            stored: Some(Box::new(stored)),
         })
     }
 }
@@ -386,6 +437,7 @@ fn worker(
                             id,
                             result: Ok(Box::new(PageLoad {
                                 summary: load.summary,
+                                input: load.input,
                                 slot: None,
                             })),
                             continues,
@@ -403,7 +455,13 @@ fn worker(
                         .send(Event::Profile {
                             id,
                             slot: slot.slot,
-                            result: slot.profile.map(Box::new),
+                            result: slot.profile.map(Box::new).map_err(|error| {
+                                if slot.input.restored() {
+                                    error
+                                } else {
+                                    format!("{error}; {}", slot.input.message())
+                                }
+                            }),
                         })
                         .is_err()
                     {
@@ -448,7 +506,13 @@ fn worker(
                             .send(Event::Profile {
                                 id,
                                 slot: load.slot,
-                                result: load.profile.map(Box::new),
+                                result: load.profile.map(Box::new).map_err(|error| {
+                                    if load.input.restored() {
+                                        error
+                                    } else {
+                                        format!("{error}; {}", load.input.message())
+                                    }
+                                }),
                             })
                             .is_err()
                         {
@@ -495,7 +559,11 @@ fn worker(
                     led: led.as_deref().cloned(),
                 };
                 let result = match source.save(slot, config.as_deref(), led.as_deref(), &original) {
-                    Ok(report) => match submitted.normalize() {
+                    Ok(mut report) => match report
+                        .stored
+                        .take()
+                        .map_or_else(|| submitted.normalize(), |stored| Ok(*stored))
+                    {
                         Ok(written) => Ok((report, Box::new(written))),
                         Err(error) => Err(SaveFailure {
                             error,
@@ -507,21 +575,23 @@ fn worker(
                         }),
                     },
                     Err(mut failure) => {
-                        failure.written = Snapshot {
-                            config: if failure.profile_written {
-                                config.as_deref().cloned()
-                            } else {
-                                None
-                            },
-                            led: if failure.lighting_written {
-                                led.as_deref().cloned()
-                            } else {
-                                None
-                            },
+                        if failure.written.is_none() {
+                            failure.written = Snapshot {
+                                config: if failure.profile_written {
+                                    config.as_deref().cloned()
+                                } else {
+                                    None
+                                },
+                                led: if failure.lighting_written {
+                                    led.as_deref().cloned()
+                                } else {
+                                    None
+                                },
+                            }
+                            .normalize()
+                            .ok()
+                            .map(Box::new);
                         }
-                        .normalize()
-                        .ok()
-                        .map(Box::new);
                         Err(failure)
                     }
                 };
@@ -633,7 +703,7 @@ impl Default for Page {
 
 impl Page {
     pub(crate) fn new() -> Self {
-        Self::with_source(UsbSource)
+        Self::with_source(UsbSource::default())
     }
 
     fn with_source(source: impl Source) -> Self {
@@ -985,7 +1055,8 @@ impl Page {
                             self.slots.fill(None);
                             self.summary = Some(summary);
                             self.summary_error = None;
-                            self.notice = None;
+                            self.notice = (!load.input.restored())
+                                .then(|| Notice::error(load.input.message()));
                             if let Some(slot) = continues {
                                 let slot = slot.min(PROFILE_SLOTS - 1);
                                 if slot != self.selected || self.config.is_none() {
@@ -1305,7 +1376,11 @@ mod tests {
                     input: fixture::restored_input(),
                 }
             });
-            Ok(PageLoad { summary, slot })
+            Ok(PageLoad {
+                summary,
+                slot,
+                input: fixture::restored_input(),
+            })
         }
 
         fn load_slot(&mut self, slot: usize) -> Result<SlotLoad, String> {
@@ -1330,6 +1405,7 @@ mod tests {
                 message: format!("Slot {} saved", slot + 1),
                 backup: None,
                 input: fixture::restored_input(),
+                stored: None,
             })
         }
     }
@@ -1341,6 +1417,7 @@ mod tests {
     }
 
     fn seed_loaded(page: &mut Page) {
+        page.requested_initial = true;
         let config = fixture::config(0).expect("fixture profile");
         let led = fixture::led().expect("fixture lighting");
         page.selected = 0;

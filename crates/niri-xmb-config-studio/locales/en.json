@@ -916,7 +916,9 @@
       "label": "Light Scale"
     },
     "ui.flydigi.lighting_basic": {
-      "label": "Basic"
+      "description": "Profile fields have an unverified visible effect",
+      "label": "Unverified Lighting",
+      "reason": "consequence"
     },
     "ui.flydigi.lighting_missing": {
       "description": "Save writes the profile only",
@@ -1083,6 +1085,9 @@
     "ui.flydigi.revert_all": {
       "label": "Revert All"
     },
+    "ui.flydigi.revision": {
+      "label": "Revision"
+    },
     "ui.flydigi.rgb_count": {
       "label": "RGB Unit Count"
     },
@@ -1159,11 +1164,6 @@
     },
     "ui.flydigi.stored": {
       "label": "Matches Stored Profile"
-    },
-    "ui.flydigi.stored_byte": {
-      "description": "No documented meaning",
-      "label": "Stored Byte",
-      "reason": "constraint"
     },
     "ui.flydigi.stored_value": {
       "label": "Stored"

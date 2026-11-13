@@ -123,9 +123,15 @@ FlyDigi controller's vendor interface.
 
 `niri-xmb controller` reads and writes the four profiles stored on the pad, so
 Space Station and Windows are not needed. Connect the controller in XInput mode
-with a USB cable or its receiver. Each command briefly detaches `xpad` from the
-vendor interface, performs the transfer, and reattaches it; gameplay is only
-interrupted for that moment.
+with a USB cable or its receiver. Configuration access temporarily detaches
+`xpad`, which removes the game's input device. Pause gameplay before reading or
+writing settings. The driver reattaches after the transfer, but a running game
+may need to rediscover the controller. The studio and `controller status`
+report when input does not return.
+
+Status shows the selected USB device and prefers a responding wired connection
+over a receiver. Battery status uses the controller's discrete level out of five,
+with a separate charging state. It is not a percentage.
 
 ```sh
 niri-xmb controller status
@@ -142,9 +148,16 @@ niri-xmb controller restore ~/controller-backup
 ```
 
 `export` writes JSON profiles and `import` accepts JSON or a raw 840-byte blob.
-Every write reads the profile back and restores the previous bytes if the
-controller returns something different. Backups are kept under
+Every write reads the stored data first and checks the result afterwards. A
+stale studio baseline aborts the write. A readback mismatch triggers an attempt
+to restore the previous bytes; errors report whether that attempt failed.
+Backups are kept under
 `$XDG_STATE_HOME/niri-xmb/controller-backups`.
+
+Profile reads temporarily select the requested slot. Operations restore the
+previous active slot before releasing USB access. Persistent saves advance a
+16-bit configuration revision. Raw restoration retains the backup's settings
+and padding, with a new revision for the save.
 
 The studio's **FlyDigi** page offers the same features: slot selection, the
 full 32-key mapping table with turbo, stick and trigger curves, motion, body and

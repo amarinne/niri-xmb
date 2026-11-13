@@ -34,8 +34,8 @@ const OFF_MOTOR: usize = 145;
 const OFF_TRIGGER_MOTOR: usize = 154;
 const OFF_LUNPAN: usize = 183;
 const OFF_AUTO_TRIGGER: usize = 185;
-const OFF_MACRO_COUNT: usize = 225;
-const OFF_RANDOM: usize = 226;
+/// Big-endian flash revision. It is metadata, not a macro count or user setting.
+pub const PROFILE_REVISION_OFFSET: usize = 225;
 const OFF_RESERVED_A: usize = 227;
 const OFF_MACRO_REGION: usize = 230;
 const MACRO_REGION_BYTES: usize = 540;
@@ -414,7 +414,7 @@ pub struct ControllerConfig {
     pub trigger_motors: TriggerMotors,
     pub auto_triggers: [AutoTrigger; 2],
     pub lunpan: LunpanConfig,
-    pub random: u8,
+    pub random: u16,
     #[serde(default)]
     pub macros: Vec<Macro>,
     #[serde(default = "default_reserved_hex")]
@@ -593,7 +593,10 @@ impl ControllerConfig {
                 type_: raw[OFF_LUNPAN],
                 rev: raw[OFF_LUNPAN + 1],
             },
-            random: raw[OFF_RANDOM],
+            random: u16::from_be_bytes([
+                raw[PROFILE_REVISION_OFFSET],
+                raw[PROFILE_REVISION_OFFSET + 1],
+            ]),
             macros,
             reserved_hex: hex_encode(&reserved),
             raw,
@@ -707,8 +710,8 @@ impl ControllerConfig {
             out[offset + 10..offset + 20].copy_from_slice(&auto.mixed_params);
         }
 
-        out[OFF_MACRO_COUNT] = self.macros.len() as u8;
-        out[OFF_RANDOM] = self.random;
+        out[PROFILE_REVISION_OFFSET..PROFILE_REVISION_OFFSET + 2]
+            .copy_from_slice(&self.random.to_be_bytes());
         let macro_region = encode_macros(&self.macros)?;
         out[OFF_MACRO_REGION..OFF_MACRO_REGION + MACRO_REGION_BYTES].copy_from_slice(&macro_region);
 
@@ -729,6 +732,7 @@ impl ControllerConfig {
     /// Update rollback bytes after verification without replacing current edits.
     pub fn rebase_raw(&mut self, stored: &Self) {
         self.raw.clone_from(&stored.raw);
+        self.random = stored.random;
     }
 
     /// Raw blob this profile was parsed from, if any.
@@ -963,6 +967,7 @@ mod tests {
         let raw = fixture("slot0.bin");
         let mut config = ControllerConfig::parse(&raw).expect("parse");
         assert!(config.macros.is_empty());
+        config.random = 0x1234;
         config.macros = vec![
             Macro {
                 button: 18,
@@ -991,7 +996,12 @@ mod tests {
             },
         ];
         let encoded = config.to_bytes().expect("encode");
-        assert_eq!(encoded[OFF_MACRO_COUNT], 2);
+        assert_eq!(&encoded[225..227], &[0x12, 0x34]);
+        assert_eq!(encoded[OFF_MACRO_REGION], 2);
+        assert_eq!(
+            ControllerConfig::parse(&encoded).unwrap().random,
+            config.random
+        );
         let reparsed = ControllerConfig::parse(&encoded).expect("reparse");
         assert_eq!(reparsed.macros, config.macros);
         assert_eq!(

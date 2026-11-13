@@ -48,12 +48,13 @@ impl Page {
 /// The legacy LED block stored inside the slot profile. The mode stays a raw
 /// number: the install's mode names have no verified numeric mapping.
 fn basic_led(stops: &mut ContentStops, ui: &mut egui::Ui, led: &mut LedConfig) {
-    ui.label(
-        RichText::new(t("ui.flydigi.lighting_basic", "Basic"))
+    let label = ui.label(
+        RichText::new(t("ui.flydigi.lighting_basic", "Unverified Lighting"))
             .size(11.0)
             .strong()
             .color(TEXT),
     );
+    with_tip(label, "ui.flydigi.lighting_basic");
     byte_row(
         stops,
         ui,

@@ -98,12 +98,11 @@ impl Page {
                         t("ui.flydigi.wheel_reverse", "Wheel (Lunpan) Reverse"),
                         &mut config.lunpan.rev,
                     );
-                    byte_row(
-                        stops,
-                        ui,
-                        t("ui.flydigi.stored_byte", "Stored Byte"),
-                        &mut config.random,
-                    );
+                    ui.label(format!(
+                        "{} {}",
+                        t("ui.flydigi.revision", "Revision"),
+                        config.random
+                    ));
                 });
             },
         );
