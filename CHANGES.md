@@ -12,7 +12,7 @@
 - Advanced lighting saves preserve the profile and support changing colours back after a save.
 
 Wired status, profile and lighting persistence, slot isolation, and restoring the
-original settings passed on the controller. The owner confirmed the advanced
-lighting change produced steady magenta.
-Game recognition, transport switching, charge-state changes, and the remaining
+original settings passed on the controller. The owner confirmed steady magenta
+from advanced lighting and wired FFXIV input in Game mode.
+Wireless game recognition, transport switching, charge-state changes, and the remaining
 physical configuration effects still require acceptance checks.
