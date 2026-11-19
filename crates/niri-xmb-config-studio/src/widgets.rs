@@ -361,58 +361,6 @@ pub(super) fn section_card_keyed<R: Default>(
     result
 }
 
-/// Field row whose label and hover text come from the i18n catalog by
-/// config path (see `i18n.rs`); `label` is only the fallback.
-///
-/// Labels are right-aligned in a fixed-width box so the inputs of
-/// consecutive rows start at the same x position. (`Ui::add_sized` centers
-/// its content, which leaves both label edges ragged.)
-/// Source picker used by the pointer and scroll groups. Returns the chosen
-/// option index so the caller maps it to a persisted source value.
-pub(super) fn source_selector(
-    ui: &mut Ui,
-    id_salt: &str,
-    display: &str,
-    options: &[&str],
-    selected: usize,
-    enabled: bool,
-) -> (Option<usize>, egui::Response) {
-    let mut chosen = None;
-    let mut response = None;
-    ui.add_enabled_ui(enabled, |ui| {
-        // Arrow cycle runs inside the wrapper: the combo button's id lives
-        // on this child scope, so a step check outside would derive a
-        // different id and never see focus.
-        if enabled && !options.is_empty() {
-            let step = combo_arrow_step(ui, id_salt);
-            if step != 0 {
-                chosen = Some(
-                    (selected as isize + step as isize).rem_euclid(options.len() as isize) as usize,
-                );
-            }
-        }
-        response = Some(
-            ComboBox::from_id_salt(id_salt)
-                .width(170.0)
-                .selected_text(display)
-                .show_ui(ui, |ui| {
-                    for (index, option) in options.iter().enumerate() {
-                        if ui.selectable_label(index == selected, *option).clicked() {
-                            chosen = Some(index);
-                        }
-                    }
-                })
-                .response,
-        );
-    });
-    // The frame always builds the combo; the fallback never runs.
-    let response = response.unwrap_or_else(|| ui.allocate_response(Vec2::ZERO, Sense::hover()));
-    if !enabled && response.contains_pointer() {
-        warn_hover(ui, response.rect, "Desktop map only");
-    }
-    (chosen, response)
-}
-
 /// Source-change confirmation stays above the page. Explanations live on its buttons.
 pub(super) fn conflict_banner(
     ui: &mut Ui,
@@ -447,6 +395,12 @@ pub(super) fn conflict_banner(
     (clicked, responses)
 }
 
+/// Field row whose label and hover text come from the i18n catalog by
+/// config path (see `i18n.rs`); `label` is only the fallback.
+///
+/// Labels are right-aligned in a fixed-width box so the inputs of
+/// consecutive rows start at the same x position. (`Ui::add_sized` centers
+/// its content, which leaves both label edges ragged.)
 pub(super) fn field_row_path(
     ui: &mut Ui,
     path: Option<&str>,

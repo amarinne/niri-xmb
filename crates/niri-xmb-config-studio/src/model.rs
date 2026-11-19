@@ -639,6 +639,13 @@ impl Consumer {
         }
     }
 
+    pub(super) fn enabled_path(self) -> &'static str {
+        match self {
+            Self::Pointer => "gamepad.navi.pointer.enabled",
+            Self::Scroll => "gamepad.navi.pointer.scroll_enabled",
+        }
+    }
+
     /// `(code, action)` pairs this consumer writes when D-pad drives it.
     pub(super) fn directions(self) -> &'static [(&'static str, &'static str)] {
         match self {

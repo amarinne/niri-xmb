@@ -26,6 +26,7 @@ mod labels;
 mod links;
 mod nav;
 pub(crate) mod popup;
+pub(crate) mod sources;
 mod xhb;
 use diff::{DefaultChange, default_changes, reset_bindings_model, revert_change};
 use dock::{DockPick, dock_picker};
@@ -514,6 +515,10 @@ pub(crate) struct PageState {
     pub(crate) trash_overlay: Option<(String, Rect)>,
     /// Rect of the floating trash button in the last frame.
     pub(crate) trash_rect: Option<Rect>,
+    /// Stick whose Pointer/Scroll menu is open (`true` is the left stick).
+    pub(crate) stick_menu: Option<bool>,
+    /// Rect of the open stick menu in the last frame.
+    stick_menu_rect: Option<Rect>,
 }
 
 /// First/Second draft for one combo dock target.
@@ -911,21 +916,66 @@ fn codes(value: &Value) -> BTreeSet<String> {
         .unwrap_or_default()
 }
 
-/// The trigger's pedal role when the pointer config drives speed from it.
-fn pedal_role(model: &Value, code: &str) -> Option<&'static str> {
-    let pointer = &model["gamepad"]["navi"]["pointer"];
-    let axis = match code {
+/// The pedal input a control feeds: the analog axis for a trigger, the
+/// button's own code for any other control (the daemon reads it as 0/1).
+pub(crate) fn pedal_input_for(code: &str) -> &str {
+    match code {
         "BTN_TL2" => "ABS_Z",
         "BTN_TR2" => "ABS_RZ",
-        _ => return None,
-    };
-    if pointer["decel_axis"].as_str() == Some(axis) {
-        Some("Decel")
-    } else if pointer["accel_axis"].as_str() == Some(axis) {
-        Some("Accel")
-    } else {
-        None
+        other => other,
     }
+}
+
+const PEDAL_KEYS: [(&str, &str); 2] = [("decel_axis", "Decel"), ("accel_axis", "Accel")];
+
+/// The control's speed-pedal role when the pointer config drives speed from it.
+pub(crate) fn pedal_role(model: &Value, code: &str) -> Option<&'static str> {
+    let pointer = &model["gamepad"]["navi"]["pointer"];
+    let input = pedal_input_for(code);
+    PEDAL_KEYS.iter().find_map(|(key, role)| {
+        let stored = pointer[*key].as_str()?;
+        (pedal_input_for(stored) == input).then_some(*role)
+    })
+}
+
+/// The control that currently holds a pedal role (`decel_axis` or `accel_axis`).
+pub(crate) fn pedal_control(model: &Value, key: &str) -> String {
+    let stored = model["gamepad"]["navi"]["pointer"][key]
+        .as_str()
+        .map(str::to_string)
+        .unwrap_or_else(|| match key {
+            "decel_axis" => defaults::decel_axis(),
+            _ => defaults::accel_axis(),
+        });
+    match stored.as_str() {
+        "ABS_Z" => "BTN_TL2".to_string(),
+        "ABS_RZ" => "BTN_TR2".to_string(),
+        _ => stored,
+    }
+}
+
+/// Give `code` the pedal role `key`. A pedal always names an input and the two
+/// must differ, so a control that held the other role swaps with this one.
+pub(crate) fn assign_pedal(model: &mut Value, code: &str, key: &str) {
+    let other_key = if key == "decel_axis" {
+        "accel_axis"
+    } else {
+        "decel_axis"
+    };
+    let input = pedal_input_for(code).to_string();
+    let previous = pedal_control(model, key);
+    if pedal_input_for(&pedal_control(model, other_key)) == input {
+        set_json_path(
+            model,
+            &format!("gamepad.navi.pointer.{other_key}"),
+            Value::String(pedal_input_for(&previous).to_string()),
+        );
+    }
+    set_json_path(
+        model,
+        &format!("gamepad.navi.pointer.{key}"),
+        Value::String(input),
+    );
 }
 
 fn current_action(model: &Value, situation: &Situation, code: &str) -> Option<String> {
@@ -1324,6 +1374,7 @@ impl StudioApp {
         begin_page_rects(ui.ctx());
         begin_hover_frame(ui.ctx());
         self.tick_trash_overlay(ui);
+        self.tick_stick_menu(ui);
         self.buttons.callout_rects.clear();
         self.buttons.callout_clicked = None;
         if !self.buttons.lines_loaded {
@@ -1335,6 +1386,7 @@ impl StudioApp {
         self.buttons_toolbar(ui);
         self.buttons_stage(ui, live);
         self.callout_trash_overlay(ui);
+        self.stick_menu_overlay(ui);
         self.callouts_focus_pass(ui);
         self.buttons_panel(ui);
         if let Some(code) = crate::widgets::take_tag_click(ui.ctx()) {
@@ -1603,6 +1655,18 @@ impl StudioApp {
         };
         let outcome = self.draw_callout(ui, &view, mirrored);
         record_callout_rect(ui.ctx(), face, outcome.response.rect);
+        let code = if left {
+            sources::STICK_LEFT
+        } else {
+            sources::STICK_RIGHT
+        };
+        self.buttons
+            .callout_rects
+            .push((code.to_string(), outcome.response.rect));
+        if outcome.response.clicked() {
+            self.buttons.callout_clicked = Some(code.to_string());
+            self.handle_code_click(code);
+        }
     }
 
     fn paddle_rows(&mut self, ui: &mut Ui) {
@@ -1625,7 +1689,16 @@ impl StudioApp {
     }
 
     fn draw_callout(&self, ui: &mut Ui, view: &CalloutView, mirrored: bool) -> CalloutOutcome {
-        let selected = self.selected_code().is_some_and(|code| code == view.code);
+        let selected = if view.code.is_empty() {
+            // A stick callout is selected while its menu is open.
+            match view.face.as_str() {
+                "L Stick" => self.buttons.stick_menu == Some(true),
+                "R Stick" => self.buttons.stick_menu == Some(false),
+                _ => false,
+            }
+        } else {
+            self.selected_code().is_some_and(|code| code == view.code)
+        };
         let modifier = (!view.code.is_empty() && self.opens_pages(&view.code))
             .then(|| links::modifier_color(&view.code));
         let outcome = callout_row(
@@ -1695,6 +1768,12 @@ impl StudioApp {
     /// Two-click edit: a click opens the dock for that control, and a second
     /// click on the same control closes it. Esc does the same.
     fn handle_code_click(&mut self, code: &str) {
+        if let Some(left) = sources::stick_of(code) {
+            let open = self.buttons.stick_menu == Some(left);
+            self.buttons.stick_menu = (!open).then_some(left);
+            self.source_prompt = None;
+            return;
+        }
         let same = matches!(
             &self.buttons.dock,
             Some(DockTarget::Button { code: open, .. }) if open == code

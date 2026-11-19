@@ -11,7 +11,7 @@ use crate::model::{
 };
 use crate::widgets::{
     NumericSpec, SectionId, Unit, collapsible_frame, combo_arrow_step, conflict_banner,
-    field_row_path, responsive_group_columns, responsive_group_columns_min, source_selector,
+    field_row_path, responsive_group_columns, responsive_group_columns_min,
 };
 use crate::{
     ACCENT, BORDER, FIELD_BG, OK, SourcePrompt, StudioApp, TEXT, TEXT_DIM, TEXT_MUTED, WARN,
@@ -102,13 +102,13 @@ struct PedalRows {
 
 /// Picker option for a consumer source; stick options carry the stick value.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum SourceChoice {
+pub(crate) enum SourceChoice {
     Stick(&'static str),
     Dpad,
 }
 
 impl SourceChoice {
-    pub(super) fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Stick("left") => "Left Stick",
             Self::Stick(_) => "Right Stick",
@@ -139,7 +139,7 @@ impl StudioApp {
         navi_map_for_context("base")
     }
 
-    fn source_choice(&self, consumer: Consumer) -> SourceChoice {
+    pub(crate) fn source_choice(&self, consumer: Consumer) -> SourceChoice {
         match consumer_source(&self.model, consumer) {
             ConsumerSource::Dpad => SourceChoice::Dpad,
             // Legacy `auto` configs show as their stick; the conflict border
@@ -157,27 +157,11 @@ impl StudioApp {
         }
     }
 
-    fn source_choice_at(index: usize) -> SourceChoice {
-        match index {
-            0 => SourceChoice::Stick("left"),
-            1 => SourceChoice::Stick("right"),
-            _ => SourceChoice::Dpad,
-        }
-    }
-
-    fn source_choice_index(choice: SourceChoice) -> usize {
-        match choice {
-            SourceChoice::Stick("left") => 0,
-            SourceChoice::Stick(_) => 1,
-            SourceChoice::Dpad => 2,
-        }
-    }
-
     /// Start a source change. Writes that only touch this consumer's own
     /// direction binds happen immediately (one model mutation = one undo
     /// step); anything that overwrites unrelated actions or touches another
     /// Navi map waits for an explicit Replace/Remove confirmation.
-    fn choose_source(&mut self, consumer: Consumer, choice: SourceChoice) {
+    pub(crate) fn choose_source(&mut self, consumer: Consumer, choice: SourceChoice) {
         let (source, stick) = match choice {
             SourceChoice::Stick(stick) => (ConsumerSource::Stick, Some(stick)),
             SourceChoice::Dpad => (ConsumerSource::Dpad, None),
@@ -240,6 +224,7 @@ impl StudioApp {
             Some(map_path),
             remove_cross,
         );
+        set_json_path(&mut self.model, consumer.enabled_path(), Value::Bool(true));
         if let Some(stick) = stick {
             self.select_stick(stick);
         }
@@ -282,7 +267,7 @@ impl StudioApp {
 
     /// Confirmation banner for a pending source change. Returns true when it
     /// drew anything.
-    fn source_prompt_ui(&mut self, ui: &mut Ui) -> bool {
+    pub(crate) fn source_prompt_ui(&mut self, ui: &mut Ui) -> bool {
         let Some(prompt) = self.source_prompt.clone() else {
             return false;
         };
@@ -386,7 +371,6 @@ impl StudioApp {
     /// beside the map, so this card no longer needs its own tab strip.
     pub(super) fn analog_tab(&mut self, ui: &mut Ui, view: &GamepadLiveView) -> Option<Rect> {
         let synced = self.sync_row(ui);
-        self.source_prompt_ui(ui);
         let mut target = None;
         responsive_group_columns(self, ui, 2, 2, |app, ui, group| {
             let consumer = [Consumer::Pointer, Consumer::Scroll][group];
@@ -580,33 +564,15 @@ impl StudioApp {
             let sections = consumer_sections(enabled);
             if sections.source {
                 let choice = self.source_choice(consumer);
-                let salt = if is_pointer {
-                    "pointer-source-dropdown"
-                } else {
-                    "scroll-source-dropdown"
-                };
                 ui.horizontal(|ui| {
-                    let options = ["Left Stick", "Right Stick", "D-pad"];
+                    // Read-only: the source is assigned on the Buttons page,
+                    // with every other input assignment.
                     let hint = self.conflict_hint(consumer, &["C1", "C2", "C3", "C4"]);
-                    let mut response = None;
                     Self::conflict_marked(ui, hint, |ui| {
-                        // Pointer picks and arrow cycles arrive alike.
-                        let (picked, menu) = source_selector(
-                            ui,
-                            salt,
-                            choice.label(),
-                            &options,
-                            Self::source_choice_index(choice),
-                            true,
-                        );
-                        self.note_content(&menu);
-                        response = picked;
+                        ui.label(RichText::new(choice.label()).strong());
                     });
                     if active {
                         target = Some(ui.min_rect());
-                    }
-                    if let Some(index) = response {
-                        self.choose_source(consumer, Self::source_choice_at(index));
                     }
                 });
             }
@@ -640,7 +606,7 @@ impl StudioApp {
 
     /// Acceleration: controls first, graph beside or below them. With Sync
     /// on, one block holds Enabled, both inputs with their multipliers, and
-    /// the shared graph. With Sync off, a "Shared" frame holds everything both
+    /// the shared graph. With Sync off, a "Speed Pedals" frame holds everything both
     /// consumers read (inputs, SOCD, threshold, pull shape) and each consumer
     /// gets its own frame of Enabled, multipliers and graph.
     fn acceleration_section(
@@ -659,6 +625,9 @@ impl StudioApp {
             // The pedals are shared hardware, so Sync gives one graph; its
             // multipliers are written to scroll as well.
             let (_, base) = bases[0];
+            ui.label(RichText::new("Speed Pedals").size(11.5).strong());
+            ui.add_space(2.0);
+            self.pedal_meters(ui, view);
             self.pedal_header(ui, base, None);
             self.acceleration_columns(ui, |app, ui, column| {
                 if column == 0 {
@@ -688,8 +657,9 @@ impl StudioApp {
         }
         consumer_frame(false).show(ui, |ui| {
             ui.set_max_width((ui.available_width() - 16.0).max(0.0));
-            ui.label(RichText::new("Shared").size(11.5).strong());
+            ui.label(RichText::new("Speed Pedals").size(11.5).strong());
             ui.add_space(2.0);
+            self.pedal_meters(ui, view);
             self.acceleration_columns(ui, |app, ui, column| {
                 if column == 0 {
                     rows.decel = Some(app.pedal_input_row(ui, "decel_axis"));
@@ -779,67 +749,6 @@ impl StudioApp {
         ui.add_space(4.0);
     }
 
-    /// Decel or accel input picker. The two analog triggers come first, then
-    /// every controller button, which the daemon reads as a binary 0/1 pedal.
-    /// The other pedal's input is disabled so the pair cannot collide.
-    fn pedal_input_combo(&mut self, ui: &mut Ui, key: &str) -> Rect {
-        let path = format!("gamepad.navi.pointer.{key}");
-        let other_key = if key == "decel_axis" {
-            "accel_axis"
-        } else {
-            "decel_axis"
-        };
-        let other = self.trigger_axis(other_key);
-        let current = self.trigger_axis(key);
-        // Arrow cycle over the same options the popup offers, skipping the
-        // other pedal's input like its disabled row does.
-        let step = combo_arrow_step(ui, &path);
-        if step != 0 {
-            let options = Self::pedal_input_options();
-            let position = options.iter().position(|code| *code == current);
-            let len = options.len() as isize;
-            let start = position.map_or(if step > 0 { -1 } else { 0 }, |index| index as isize);
-            for offset in 1..=len {
-                let code = options[(start + step as isize * offset).rem_euclid(len) as usize];
-                if code != other {
-                    set_json_path(&mut self.model, &path, Value::String(code.to_string()));
-                    break;
-                }
-            }
-        }
-        // The cycle above may have moved the value; re-read for the popup.
-        let current = self.trigger_axis(key);
-        let mut value = current.clone();
-        let combo = egui::ComboBox::from_id_salt(&path)
-            .width(120.0)
-            .selected_text(trigger_axis_label(&current))
-            .show_ui(ui, |ui| {
-                let analog = [("ABS_Z", "LT (analog)"), ("ABS_RZ", "RT (analog)")];
-                let buttons = crate::bindings::BUTTONS
-                    .iter()
-                    .map(|(code, label)| (*code, *label));
-                for (code, label) in analog.into_iter().chain(buttons) {
-                    ui.add_enabled_ui(code != other, |ui| {
-                        ui.selectable_value(&mut value, code.to_string(), label);
-                    });
-                }
-            });
-        self.note_content(&combo.response);
-        if value != current {
-            set_json_path(&mut self.model, &path, Value::String(value));
-        }
-        combo.response.rect
-    }
-
-    /// Pedal input options in popup order: the two analog triggers first,
-    /// then every controller button.
-    fn pedal_input_options() -> Vec<&'static str> {
-        ["ABS_Z", "ABS_RZ"]
-            .into_iter()
-            .chain(crate::bindings::BUTTONS.iter().map(|(code, _)| *code))
-            .collect()
-    }
-
     /// One input row: a gauge in the colour of its line on the graph, then
     /// the label and picker. Returns the row's rect, the target of a trigger's link.
     fn pedal_input_row(&mut self, ui: &mut Ui, key: &str) -> Rect {
@@ -852,7 +761,12 @@ impl StudioApp {
         let start = ui.cursor().min;
         let mut combo = Rect::NOTHING;
         field_row_path(ui, Some(&path), label, |ui| {
-            combo = self.pedal_input_combo(ui, key);
+            // Read-only: the input is assigned on the Buttons page.
+            let code = crate::bindings::pedal_control(&self.model, key);
+            let input = crate::bindings::pedal_input_for(&code);
+            combo = ui
+                .label(RichText::new(trigger_axis_label(input)).strong())
+                .rect;
             false
         });
         // The gauge sits in the label column's free left edge, so it reads
@@ -973,18 +887,15 @@ impl StudioApp {
             )
     }
 
-    /// Live trigger pull, the shaped percentage each pedal produces, and the
-    /// pointer/scroll rates that result. Drawn directly in the response panel
-    /// so the numbers and curves share one frame.
-    pub(super) fn live_readout(&mut self, ui: &mut Ui, view: &GamepadLiveView) {
-        let pointer = "gamepad.navi.pointer";
+    /// Live trigger pull and the shaped percentage each pedal produces. It
+    /// sits in the pedal block, beside the inputs it measures.
+    fn pedal_meters(&mut self, ui: &mut Ui, view: &GamepadLiveView) {
         let decel_axis = self.trigger_axis("decel_axis");
         let accel_axis = self.trigger_axis("accel_axis");
         let lt = pedal_pull(view, &decel_axis);
         let rt = pedal_pull(view, &accel_axis);
         let (lt_shape, rt_shape) = self.pedal_shapes(Consumer::Pointer, lt, rt);
         let bar_width = (ui.available_width() - 160.0).clamp(60.0, 260.0);
-
         egui::Grid::new("trigger-meter")
             .num_columns(3)
             .spacing(Vec2::new(8.0, 4.0))
@@ -1007,6 +918,14 @@ impl StudioApp {
                 );
             });
         ui.add_space(4.0);
+    }
+
+    /// The pointer and scroll rates the sticks and pedals produce. Drawn in
+    /// the response panel so the numbers and curves share one frame.
+    pub(super) fn live_readout(&mut self, ui: &mut Ui, view: &GamepadLiveView) {
+        let pointer = "gamepad.navi.pointer";
+        let lt = pedal_pull(view, &self.trigger_axis("decel_axis"));
+        let rt = pedal_pull(view, &self.trigger_axis("accel_axis"));
         egui::Grid::new("rate-meter")
             .num_columns(5)
             .spacing(Vec2::new(8.0, 4.0))

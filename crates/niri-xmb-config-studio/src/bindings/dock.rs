@@ -48,6 +48,8 @@ impl StudioApp {
                 )
             }
         });
+        let held = pedal_role(&self.model, code);
+        let mut assign = None;
         ui.horizontal_wrapped(|ui| {
             if let Some(text) = &explored {
                 ui.label(RichText::new(text).size(10.0).color(TEXT));
@@ -57,7 +59,30 @@ impl StudioApp {
             for part in &parts {
                 ui.label(RichText::new(part).size(9.5).color(TEXT_MUTED));
             }
+            // The one place a pedal input is chosen; the Analog page only
+            // shows the result. A pedal always names an input, so the held
+            // role has no "off": giving it to another control moves it there.
+            ui.label(RichText::new("Speed Pedal").size(9.5).color(TEXT_MUTED));
+            for (key, role) in PEDAL_KEYS {
+                let active = held == Some(role);
+                let chip = chip_button(ui, role, active);
+                let chip = if active {
+                    chip.on_hover_text(format!(
+                        "{role} is on this control; assign it to another control to move it"
+                    ))
+                } else {
+                    chip.on_hover_text(format!("Use this control as {role}"))
+                };
+                self.note_content(&chip);
+                record_pick_rect(ui.ctx(), &format!("dock:pedal:{key}"), chip.rect);
+                if chip.clicked() && !active {
+                    assign = Some(key);
+                }
+            }
         });
+        if let Some(key) = assign {
+            assign_pedal(&mut self.model, code, key);
+        }
     }
 }
 

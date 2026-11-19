@@ -10,6 +10,7 @@ mod render_shot;
 
 pub(crate) use hotspots::Template;
 pub(crate) use hotspots::{HINT_OPTIONS, requested_hints};
+pub(crate) use pods::SourceChoice;
 
 use self::hotspots::{is_left_stick, is_right_stick, stick_control_for_template};
 use crate::focus::{page_id, paint_focus_ring};
@@ -349,6 +350,7 @@ impl StudioApp {
     /// Switch controller tabs from a click or Enter, closing the dock.
     pub(crate) fn select_controller_tab(&mut self, tab: ControllerTab) {
         if self.controller_tab != tab {
+            self.source_prompt = None;
             self.selected_point = None;
             self.buttons.close_dock();
             self.deselect_control();

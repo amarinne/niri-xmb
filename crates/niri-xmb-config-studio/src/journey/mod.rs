@@ -855,66 +855,29 @@ mod tests {
         );
     }
 
-    /// Step the source combo the ring sits on and confirm the conflict
-    /// prompt when one rises. Banner actions join Content right after
-    /// Sync; the first action always applies the source.
-    fn cycle_source(harness: &mut Harness<StudioApp>, down: bool) {
-        let before = harness.state().content_focus.len();
-        step(harness, if down { 1 } else { -1 });
-        if harness.state().source_prompt.is_none() {
-            return;
-        }
-        let grown = harness.state().content_focus.len() - before;
-        assert!(
-            grown == 2 || grown == 3,
-            "the prompt banner adds 2-3 action stops, added {grown}"
-        );
-        activate(harness, 3);
-        assert!(
-            harness.state().source_prompt.is_none(),
-            "the banner action commits the source"
-        );
-        assert_eq!(harness.state().content_focus.len(), before);
-    }
-
     /// D7 Analog consumers, verbs only: Enabled toggles the card's rows,
-    /// the source list cycles, Speed retypes, Reset restores defaults.
+    /// Speed retypes, Reset restores defaults.
     #[test]
     fn analog_consumers_keys_only() {
         let mut harness = open_analog();
-        assert_eq!(harness.state().content_focus.len(), 39);
+        assert_eq!(harness.state().content_focus.len(), 35);
 
         activate(&mut harness, 3);
         assert_eq!(
             journey_value(&harness, "gamepad.navi.pointer.enabled"),
             serde_json::json!(false)
         );
-        // Source, Speed, Max step, inverts and Reset leave with the card.
-        assert_eq!(harness.state().content_focus.len(), 33);
+        // Speed, Max step, inverts and Reset leave with the card.
+        assert_eq!(harness.state().content_focus.len(), 30);
         key(&mut harness, egui::Key::Enter);
         assert_eq!(
             journey_value(&harness, "gamepad.navi.pointer.enabled"),
             serde_json::json!(true)
         );
-        assert_eq!(harness.state().content_focus.len(), 39);
+        assert_eq!(harness.state().content_focus.len(), 35);
 
-        goto_stop(&mut harness, 5);
-        cycle_source(&mut harness, true);
-        assert_eq!(
-            journey_value(&harness, "gamepad.navi.pointer.stick"),
-            serde_json::json!("right"),
-            "a step cycles the source left -> right"
-        );
-        goto_stop(&mut harness, 5);
-        cycle_source(&mut harness, true);
-        assert_eq!(
-            journey_value(&harness, "gamepad.navi.pointer.source"),
-            serde_json::json!("dpad"),
-            "a step cycles the source right -> D-pad"
-        );
-
-        edit_stop(&mut harness, 6);
-        retype_numeric_stop(&mut harness, 6, "4000");
+        edit_stop(&mut harness, 5);
+        retype_numeric_stop(&mut harness, 5, "4000");
         assert_eq!(
             journey_value(&harness, "gamepad.navi.pointer.speed"),
             serde_json::json!(4000.0)
@@ -935,8 +898,8 @@ mod tests {
         let mut harness = open_analog();
         activate(&mut harness, 2);
         // Unsynced: 4 response rows left, a 3-stop shared frame plus two
-        // 11-stop consumer frames right; Sync moves to stop 4.
-        assert_eq!(harness.state().content_focus.len(), 52);
+        // 10-stop consumer frames right; Sync moves to stop 4.
+        assert_eq!(harness.state().content_focus.len(), 48);
 
         edit_stop(&mut harness, 2);
         retype_numeric_stop(&mut harness, 2, "25");
@@ -953,7 +916,7 @@ mod tests {
         // toggle below sees the valid-state stop count.
         dismiss_error_banner(&mut harness);
         activate(&mut harness, 4);
-        assert_eq!(harness.state().content_focus.len(), 39);
+        assert_eq!(harness.state().content_focus.len(), 35);
         assert_eq!(
             journey_value(&harness, "gamepad.navi.pointer.scroll_deadzone"),
             serde_json::json!(0.05),
@@ -968,29 +931,15 @@ mod tests {
     fn analog_accel_keys_only() {
         let mut harness = open_analog();
 
-        // ABS_Z(0) -> ABS_RZ(1) is the other pedal's input, so a step skips
-        // to the first button.
-        goto_stop(&mut harness, 17);
-        step(&mut harness, 1);
-        assert_eq!(
-            journey_value(&harness, "gamepad.navi.pointer.decel_axis"),
-            serde_json::json!("BTN_DPAD_UP")
-        );
-        step(&mut harness, -1);
-        assert_eq!(
-            journey_value(&harness, "gamepad.navi.pointer.decel_axis"),
-            serde_json::json!("ABS_Z")
-        );
-
-        edit_stop(&mut harness, 18);
-        retype_numeric_stop(&mut harness, 18, "0.2");
+        edit_stop(&mut harness, 15);
+        retype_numeric_stop(&mut harness, 15, "0.2");
         assert_eq!(
             journey_value(&harness, "gamepad.navi.pointer.accel.decel_floor"),
             serde_json::json!(0.2)
         );
         leave_editing(&mut harness);
 
-        goto_stop(&mut harness, 22);
+        goto_stop(&mut harness, 18);
         step(&mut harness, 1);
         assert_eq!(
             journey_value(&harness, "gamepad.navi.pointer.speed_socd"),
@@ -998,8 +947,8 @@ mod tests {
             "a step cycles the SOCD last -> first"
         );
 
-        edit_stop(&mut harness, 29);
-        retype_numeric_stop(&mut harness, 29, "5");
+        edit_stop(&mut harness, 25);
+        retype_numeric_stop(&mut harness, 25, "5");
         assert_eq!(
             journey_value(&harness, "gamepad.navi.pointer.trigger_curve"),
             serde_json::json!(5.0)
@@ -1010,7 +959,7 @@ mod tests {
 
         // Custom -> Linear resets the curve; Linear -> Soft start writes
         // two shape points and hides the curve row.
-        goto_stop(&mut harness, 23);
+        goto_stop(&mut harness, 19);
         step(&mut harness, 1);
         assert_eq!(
             journey_value(&harness, "gamepad.navi.pointer.trigger_curve"),
@@ -1790,7 +1739,7 @@ mod tests {
         let config = journey_config("chrome_bar");
         let mut harness = require_harness([1440.0, 920.0], config);
         open_controller_tab(&mut harness, ControllerTab::Analog);
-        assert_eq!(harness.state().content_focus.len(), 39);
+        assert_eq!(harness.state().content_focus.len(), 35);
         let good_path = harness.state().config_path.clone();
 
         let path = chrome_stop(&harness, 9, 0);
@@ -1826,14 +1775,14 @@ mod tests {
     #[test]
     fn chrome_history_keys_only() {
         let mut harness = open_analog();
-        assert_eq!(harness.state().content_focus.len(), 39);
+        assert_eq!(harness.state().content_focus.len(), 35);
 
         activate(&mut harness, 3);
         assert_eq!(
             journey_value(&harness, "gamepad.navi.pointer.enabled"),
             serde_json::json!(false)
         );
-        assert_eq!(harness.state().content_focus.len(), 33);
+        assert_eq!(harness.state().content_focus.len(), 30);
         let depth = harness.state().history_undo.len();
 
         press_chrome(&mut harness, 9, 2);
@@ -1841,7 +1790,7 @@ mod tests {
             journey_value(&harness, "gamepad.navi.pointer.enabled"),
             serde_json::json!(true)
         );
-        assert_eq!(harness.state().content_focus.len(), 39);
+        assert_eq!(harness.state().content_focus.len(), 35);
         assert_eq!(harness.state().history_undo.len(), depth - 1);
         assert_eq!(harness.state().history_redo.len(), 1);
 
@@ -1850,7 +1799,7 @@ mod tests {
             journey_value(&harness, "gamepad.navi.pointer.enabled"),
             serde_json::json!(false)
         );
-        assert_eq!(harness.state().content_focus.len(), 33);
+        assert_eq!(harness.state().content_focus.len(), 30);
     }
 
     /// Pending modset changes can be shown and hidden keys-only.
@@ -1903,8 +1852,8 @@ mod tests {
         open_controller_tab(&mut harness, ControllerTab::Analog);
         let text_before = std::fs::read_to_string(&config).expect("journey config");
 
-        edit_stop(&mut harness, 6);
-        retype_numeric_stop(&mut harness, 6, "abc");
+        edit_stop(&mut harness, 5);
+        retype_numeric_stop(&mut harness, 5, "abc");
         assert!(harness.state().dirty());
         assert!(!harness.state().field_errors.is_empty());
         if !harness.state().error.is_empty() {
@@ -1990,8 +1939,8 @@ mod tests {
         // window at the default fit; a 2.0 manual multiplier reaches it.
         let mut harness = require_harness_with_zoom([900.0, 920.0], 2.0, config);
         open_controller_tab(&mut harness, ControllerTab::Analog);
-        assert_eq!(harness.state().content_focus.len(), 39);
-        let page = 39 - 9;
+        assert_eq!(harness.state().content_focus.len(), 35);
+        let page = 35 - 9;
 
         press_chrome(&mut harness, 9, 4);
         assert!(harness.state().show_changes);
