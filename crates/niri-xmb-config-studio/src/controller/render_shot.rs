@@ -43,7 +43,7 @@
 //! `SHOT_COLOUR` (any value: open the colour editor on `style.background`),
 //! `SHOT_TAKEOVER` (pad name to inject as the active fallback, or `error`
 //! for the failed-open banner; combine with `SHOT_INPUT_STATE=down`),
-//! `SHOT_DOCK` (button code to open in the dock), `SHOT_COMBO` (open | toggle),
+//! `SHOT_DOCK` (button code to open in the dock, or `STICK_L` / `STICK_R` to open that stick's menu), `SHOT_COMBO` (open | toggle),
 //! `SHOT_DOCK_DESKTOP` (scroll an open dock to Desktop / Niri),
 //! `SHOT_PANEL` (layers | press | display: open one Buttons panel),
 //! `SHOT_XHB_SETTINGS` (open Layer settings), `SHOT_XHB_MS` (window text),
@@ -347,7 +347,12 @@ fn render_studio_png() {
                 other => panic!("unknown SHOT_PANEL={other}"),
             };
         }
-        if let Ok(code) = std::env::var("SHOT_DOCK") {
+        if let Some(left) = std::env::var("SHOT_DOCK")
+            .ok()
+            .and_then(|code| crate::bindings::sources::stick_of(&code))
+        {
+            app.buttons.stick_menu = Some(left);
+        } else if let Ok(code) = std::env::var("SHOT_DOCK") {
             app.buttons
                 .open_dock_code(&code, app.buttons.situation.clone());
             if let Some(hotspot) = app

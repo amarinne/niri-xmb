@@ -515,10 +515,20 @@ fn pointer_clicks_never_scroll(size: [f32; 2]) {
                     .node(id)
                     .map_or_else(|| format!("stop {index}"), node_label);
                 let before = scroll_offset(&harness);
+                let page_before = {
+                    let app = harness.state();
+                    (app.section, app.controller_tab, app.popup_tab)
+                };
                 pointer_click(&mut harness, rect.center());
                 let after = scroll_offset(&harness);
                 clicked += 1;
-                if (after - before).length() > 0.5 {
+                // A link that opens another page starts that page at its
+                // own offset; the lint covers clicks that stay on the page.
+                let page_after = {
+                    let app = harness.state();
+                    (app.section, app.controller_tab, app.popup_tab)
+                };
+                if page_before == page_after && (after - before).length() > 0.5 {
                     report.add(
                         size,
                         &name,

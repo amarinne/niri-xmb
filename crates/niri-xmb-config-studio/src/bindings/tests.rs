@@ -164,6 +164,60 @@ fn action_labels_state_what_the_action_does() {
 }
 
 #[test]
+fn assigning_a_pedal_moves_the_role_and_swaps_with_the_other_pedal() {
+    let mut model = default_model();
+    // Defaults: LT decel, RT accel.
+    assert_eq!(pedal_role(&model, "BTN_TL2"), Some("Decel"));
+    assert_eq!(pedal_role(&model, "BTN_TR2"), Some("Accel"));
+    assert_eq!(pedal_role(&model, "BTN_SOUTH"), None);
+
+    // A face button takes Decel; LT loses it, RT keeps Accel.
+    assign_pedal(&mut model, "BTN_SOUTH", "decel_axis");
+    assert_eq!(pedal_role(&model, "BTN_SOUTH"), Some("Decel"));
+    assert_eq!(pedal_role(&model, "BTN_TL2"), None);
+    assert_eq!(pedal_role(&model, "BTN_TR2"), Some("Accel"));
+    assert_eq!(
+        callout_view(Template::Xbox, &model, &Situation::Desktop, "BTN_SOUTH").main,
+        "Left Click",
+        "a bound button keeps its action label"
+    );
+
+    // Giving Accel to the Decel control swaps: the pair never collides.
+    assign_pedal(&mut model, "BTN_SOUTH", "accel_axis");
+    assert_eq!(pedal_role(&model, "BTN_SOUTH"), Some("Accel"));
+    assert_eq!(pedal_role(&model, "BTN_TR2"), Some("Decel"));
+    assert_eq!(pedal_control(&model, "decel_axis"), "BTN_TR2");
+}
+
+#[test]
+fn stick_callouts_open_a_menu_and_sources_are_assigned_there() {
+    let Some(mut harness) = studio_harness([1280.0, 900.0], EXAMPLE_CONFIG) else {
+        return;
+    };
+    let app = harness.state_mut();
+    app.controller_tab = ControllerTab::Bindings;
+    app.handle_code_click(sources::STICK_LEFT);
+    assert_eq!(app.buttons.stick_menu, Some(true));
+    // Clicking the other stick moves the menu; clicking the same one closes it.
+    app.handle_code_click(sources::STICK_RIGHT);
+    assert_eq!(app.buttons.stick_menu, Some(false));
+    app.handle_code_click(sources::STICK_RIGHT);
+    assert_eq!(app.buttons.stick_menu, None);
+
+    // Pointer follows the right stick; scroll keeps its stick.
+    app.choose_source(
+        crate::model::Consumer::Pointer,
+        crate::controller::SourceChoice::Stick("right"),
+    );
+    harness.step();
+    let model = &harness.state().model;
+    assert_eq!(
+        model["gamepad"]["navi"]["pointer"]["stick"],
+        serde_json::json!("right")
+    );
+}
+
+#[test]
 fn callout_labels_describe_each_situation() {
     let model = default_model();
     let desktop = callout_view(Template::Xbox, &model, &Situation::Desktop, "BTN_SOUTH");
