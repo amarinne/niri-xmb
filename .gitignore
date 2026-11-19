@@ -33,13 +33,17 @@ Thumbs.db
 # Local archive
 .archive/
 
-# Local agent tool state (guidance files such as AGENTS.md are tracked)
+# Agent guidance, tool state and helpers stay local (owner, 2026-11-19)
 .agents/
 .codex/
 .claude/
 .cursor/
 .opencode/
 .commandcode/
+AGENTS.md
+CLAUDE.md
+AI-DECLARATION.md
+/scripts/papercut.sh
 
 # Machine-specific documents
 MACHINE_PROFILE.md
