@@ -70,6 +70,41 @@ fn env_or(key: &str, default: &str) -> String {
     std::env::var(key).unwrap_or_else(|_| default.to_string())
 }
 
+/// Prevent headless render shots from overwriting tracked example configs.
+fn assert_shot_env_safe(shot_hot: bool, shot_changes: bool, config: &std::path::Path) {
+    assert!(
+        !(shot_hot && shot_changes),
+        "SHOT_HOT must not be combined with SHOT_CHANGES: hot save writes edits back to disk"
+    );
+    if shot_hot {
+        let tracked_config_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../config");
+        let canonical_dir =
+            std::fs::canonicalize(&tracked_config_dir).unwrap_or(tracked_config_dir);
+        let canonical_cfg = std::fs::canonicalize(config).unwrap_or_else(|_| config.to_path_buf());
+        assert!(
+            !canonical_cfg.starts_with(&canonical_dir),
+            "SHOT_HOT must not target a tracked file under {}: got {}",
+            canonical_dir.display(),
+            canonical_cfg.display()
+        );
+    }
+}
+
+#[test]
+fn shot_env_guard_rejects_hot_with_changes_or_tracked_config() {
+    let example = PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../config/niri-xmb.toml.example"
+    ));
+    let scratch = PathBuf::from("/tmp/niri-xmb-shot-safe.toml");
+    // Safe combinations pass.
+    assert_shot_env_safe(false, true, &example);
+    assert_shot_env_safe(true, false, &scratch);
+    // Unsafe combinations panic loudly.
+    assert!(std::panic::catch_unwind(|| assert_shot_env_safe(true, true, &scratch)).is_err());
+    assert!(std::panic::catch_unwind(|| assert_shot_env_safe(true, false, &example)).is_err());
+}
+
 /// Align one FlyDigi card's top with the page viewport top. Collapsing the
 /// other cards still leaves their headers above a long card such as Lighting,
 /// so a proof shot of that card has to scroll to it.
@@ -245,6 +280,11 @@ fn render_studio_png() {
     );
     let out = env_or("SHOT_OUT", "target/niri-xmb-studio.png");
     let config = PathBuf::from(env_or("SHOT_CONFIG", example));
+    assert_shot_env_safe(
+        std::env::var_os("SHOT_HOT").is_some(),
+        std::env::var_os("SHOT_CHANGES").is_some(),
+        &config,
+    );
     let niri_xmb = PathBuf::from(env_or("SHOT_NIRI_XMB", &default_niri_xmb()));
     let size = [
         env_or("SHOT_W", "1440").parse().expect("SHOT_W"),

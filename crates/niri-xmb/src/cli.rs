@@ -67,11 +67,11 @@ enum Command {
         target_workspace_id: u64,
         #[arg(long)]
         target_window_id: Option<u64>,
-        #[arg(long, default_value_t = 0.5)]
+        #[arg(long, default_value_t = 0.5, allow_negative_numbers = true)]
         fraction: f32,
-        #[arg(long)]
+        #[arg(long, allow_negative_numbers = true)]
         cursor_x: Option<f64>,
-        #[arg(long)]
+        #[arg(long, allow_negative_numbers = true)]
         cursor_y: Option<f64>,
     },
     Quit,
@@ -765,6 +765,38 @@ mod tests {
             daemon_spawn_args(path, 7),
             vec!["--config", "/tmp/niri-xmb.toml", "-v", "-v", "daemon"]
         );
+    }
+
+    #[test]
+    fn drop_cli_accepts_negative_cursor_coordinates_and_fraction() {
+        let cli = Cli::try_parse_from([
+            "niri-xmb",
+            "drop",
+            "--source-window-id",
+            "11",
+            "--target-workspace-id",
+            "22",
+            "--fraction",
+            "-0.25",
+            "--cursor-x",
+            "-1920.5",
+            "--cursor-y",
+            "-42.25",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(Command::Drop {
+                source_window_id: 11,
+                target_workspace_id: 22,
+                target_window_id: None,
+                fraction,
+                cursor_x: Some(x),
+                cursor_y: Some(y),
+            }) if (fraction + 0.25).abs() < 1e-6
+                && (x + 1920.5).abs() < 1e-6
+                && (y + 42.25).abs() < 1e-6
+        ));
     }
 }
 
