@@ -783,11 +783,27 @@ mod tests {
     #[test]
     fn command_serialization_round_trips() {
         let commands = [
+            ControlCommand::Show,
+            ControlCommand::Hide,
+            ControlCommand::Toggle,
             ControlCommand::Status,
+            ControlCommand::GamepadDefaultControls {
+                enabled: Some(true),
+            },
+            ControlCommand::GamepadDefaultControls {
+                enabled: Some(false),
+            },
+            ControlCommand::GamepadDefaultControls { enabled: None },
+            ControlCommand::Snapshot { output: None },
             ControlCommand::Snapshot {
                 output: Some("eDP-1".into()),
             },
-            ControlCommand::Subscribe { version: 1 },
+            ControlCommand::FocusWindow { window_id: 42 },
+            ControlCommand::FocusWorkspace { workspace_id: 7 },
+            ControlCommand::CycleWorkspace {
+                output: "HDMI-A-1".into(),
+                delta: -3,
+            },
             ControlCommand::CycleWindow {
                 output: "DP-1".into(),
                 delta: -1,
@@ -800,12 +816,110 @@ mod tests {
                 cursor_x: None,
                 cursor_y: Some(20.0),
             },
+            ControlCommand::Drop {
+                source_window_id: 9,
+                target_workspace_id: 4,
+                target_window_id: Some(12),
+                fraction: 0.0,
+                cursor_x: Some(-1920.5),
+                cursor_y: Some(-42.0),
+            },
+            ControlCommand::Subscribe { version: 1 },
+            ControlCommand::Quit,
         ];
         for command in commands {
             assert_eq!(
                 parse_command(&serialize_command(command.clone())),
                 Ok(command)
             );
+        }
+    }
+
+    #[test]
+    fn seeded_ipc_round_trip_and_malformed_fuzz() {
+        fn next_u64(state: &mut u64) -> u64 {
+            *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = *state;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^ (z >> 31)
+        }
+
+        let outputs = ["eDP-1", "DP-1", "HDMI-A-2", "Virtual-1"];
+        for seed in 0..256u64 {
+            let mut rng = seed.wrapping_add(1);
+            let output = outputs[(next_u64(&mut rng) as usize) % outputs.len()].to_string();
+            let delta = (next_u64(&mut rng) as i32).clamp(-1000, 1000);
+            let fraction = ((next_u64(&mut rng) % 1001) as f32) / 1000.0;
+            let cursor_x = (!next_u64(&mut rng).is_multiple_of(3))
+                .then(|| ((next_u64(&mut rng) as i64 % 8000) - 4000) as f64 * 0.25);
+            let cursor_y = (!next_u64(&mut rng).is_multiple_of(3))
+                .then(|| ((next_u64(&mut rng) as i64 % 8000) - 4000) as f64 * 0.25);
+            let target_window_id = {
+                let raw = next_u64(&mut rng) % 500;
+                (raw != 0).then_some(raw)
+            };
+            let command = match next_u64(&mut rng) % 13 {
+                0 => ControlCommand::Show,
+                1 => ControlCommand::Hide,
+                2 => ControlCommand::Toggle,
+                3 => ControlCommand::Status,
+                4 => ControlCommand::GamepadDefaultControls {
+                    enabled: match next_u64(&mut rng) % 3 {
+                        0 => Some(true),
+                        1 => Some(false),
+                        _ => None,
+                    },
+                },
+                5 => ControlCommand::Snapshot {
+                    output: next_u64(&mut rng).is_multiple_of(2).then_some(output),
+                },
+                6 => ControlCommand::FocusWindow {
+                    window_id: next_u64(&mut rng),
+                },
+                7 => ControlCommand::FocusWorkspace {
+                    workspace_id: next_u64(&mut rng),
+                },
+                8 => ControlCommand::CycleWorkspace { output, delta },
+                9 => ControlCommand::CycleWindow { output, delta },
+                10 => ControlCommand::Drop {
+                    source_window_id: next_u64(&mut rng) % 10_000,
+                    target_workspace_id: next_u64(&mut rng) % 10_000,
+                    target_window_id,
+                    fraction,
+                    cursor_x,
+                    cursor_y,
+                },
+                11 => ControlCommand::Subscribe {
+                    version: (next_u64(&mut rng) % 16) as u32,
+                },
+                _ => ControlCommand::Quit,
+            };
+            let wire = serialize_command(command.clone());
+            assert_eq!(
+                parse_command(&wire),
+                Ok(command),
+                "round-trip failed for seed {seed} wire={wire:?}"
+            );
+
+            // Arbitrary malformed strings must never panic and must reject
+            // invalid drops (out-of-range fraction, Inf/NaN coordinates).
+            let len = (next_u64(&mut rng) % 48) as usize;
+            let mut noise = String::with_capacity(len);
+            for _ in 0..len {
+                let byte = 0x20 + ((next_u64(&mut rng) % 95) as u8);
+                noise.push(byte as char);
+            }
+            let _ = parse_command(&noise);
+        }
+        for bad in [
+            "drop 1 2 0 -0.01",
+            "drop 1 2 0 1.01",
+            "drop 1 2 0 inf",
+            "drop 1 2 0 0.5 inf 0",
+            "drop 1 2 0 0.5 0 -inf",
+        ] {
+            assert!(parse_command(bad).is_err(), "must reject {bad:?}");
         }
     }
 

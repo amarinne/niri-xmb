@@ -3,11 +3,14 @@
 //! Rules use the Rust parser (`syn`) rather than line matching, so a string
 //! literal or a comment cannot trip them.
 
+pub mod cli_signed_arg_negative;
 pub mod core_ambient_clock;
+pub mod ipc_command_parity;
 pub mod studio_field_activation;
 pub mod studio_glyph;
 pub mod studio_numeric_widget;
 pub mod studio_pointer_only;
+pub mod studio_process_boundary;
 pub mod ux_copy;
 pub mod ux_inline_warning;
 pub mod ux_label_rationale;
