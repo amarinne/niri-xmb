@@ -19,15 +19,15 @@ pub(super) struct DropIntent {
     pub(super) restore_cursor: Option<(f64, f64)>,
 }
 
-impl DaemonState {
+impl DaemonCore {
     /// Answer one control-socket request.
     ///
     /// A drop returns before the reply is sent: its answer arrives through
     /// the transaction that `dispatch_drop` stages.
-    pub(super) fn handle_control(
+    pub(super) fn handle_control<S: SurfaceSink>(
         &mut self,
         request: ControlRequest,
-        surfaces: &mut SurfaceManager,
+        surfaces: &mut S,
         renderer: &mut Renderer,
         config: &Config,
         niri_tx: &crossbeam_channel::Sender<NiriRequest>,
@@ -40,7 +40,7 @@ impl DaemonState {
                 "ok\n".into()
             }
             ControlCommand::Hide => {
-                self.hide(surfaces)?;
+                self.hide(surfaces, renderer)?;
                 self.dirty = true;
                 "ok\n".into()
             }
@@ -48,20 +48,9 @@ impl DaemonState {
                 // A peek overlay is promoted rather than dismissed: the
                 // keybind means "let me drive this", not "hide it".
                 if input::popup_toggle_closes(self.panel.mode()) {
-                    self.hide(surfaces)?;
+                    self.hide(surfaces, renderer)?;
                 } else {
-                    renderer.clear_popup_offsets();
-                    let origin_focus = self.snapshot.focused_window;
-                    show_popup(
-                        surfaces,
-                        &self.snapshot,
-                        config,
-                        self.panel.outputs_mut(),
-                        PopupInput::FULL,
-                        PopupMode::Manual,
-                    )?;
-                    self.panel.promote(origin_focus);
-                    reset_selection(&mut self.selection, &self.snapshot);
+                    self.show_manual_popup(surfaces, renderer, config)?;
                 }
                 self.dirty = true;
                 "ok\n".into()
@@ -396,14 +385,14 @@ pub(super) fn normalized_fraction(value: f32, origin: f32, length: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::protocol_snapshot;
+    use crate::test_fixtures::protocol_snapshot;
 
     #[test]
     fn rejected_drop_reply_names_the_exact_reason() {
         let snapshot = protocol_snapshot();
         let (niri_tx, _niri_rx) = crossbeam_channel::unbounded();
         let (reply_tx, reply_rx) = crossbeam_channel::bounded(1);
-        let mut state = DaemonState::new(snapshot);
+        let mut state = DaemonCore::new(snapshot, Instant::now());
 
         let submitted = state.dispatch_drop(
             &Config::default(),
@@ -435,7 +424,7 @@ mod tests {
         let snapshot = protocol_snapshot();
         let (niri_tx, _niri_rx) = crossbeam_channel::unbounded();
         let (reply_tx, reply_rx) = crossbeam_channel::bounded(1);
-        let mut state = DaemonState::new(snapshot);
+        let mut state = DaemonCore::new(snapshot, Instant::now());
 
         let submitted = state.dispatch_drop(
             &Config::default(),

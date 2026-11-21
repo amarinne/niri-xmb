@@ -1,148 +1,391 @@
-//! Panel state for the daemon loop.
+//! Panel session and pointer-press state machines for the daemon loop.
 
-use crate::{PopupMode, PressState};
+use crate::daemon_core::PopupMode;
+use crate::drag_preview::DragPreview;
+use crate::drop_plan::DropTarget;
+use crate::render::{DragVisual, InsertVisual};
 use std::collections::HashSet;
+use std::sync::LazyLock;
 use std::time::Instant;
 
-/// Timing state for the peek overlay.
+static EMPTY_OUTPUTS: LazyLock<HashSet<String>> = LazyLock::new(HashSet::new);
+
+/// Pointer takeover phase for a peek overlay.
 ///
-/// The three fields always move together: every path that stops peeking has to
-/// drop the arming deadline, the pointer-grace mark, and the live pointer
-/// region at once. `disarm` is the only way to do that, so no caller can clear
-/// two of the three and leave the daemon in a state that cannot be reached by
-/// the state machine on paper.
-#[derive(Debug, Default)]
-pub struct PeekState {
-    /// When a peek overlay expires and takes itself off screen.
-    deadline: Option<Instant>,
-    /// When the overlay stops being click-through. The pointer region is
-    /// withheld for a moment after it appears so that a click already on its
-    /// way to whatever the overlay just covered still lands there.
-    pointer_at: Option<Instant>,
-    /// Whether the overlay is currently claiming the panel rectangle. It
-    /// outlives arming, and following focus to another output has to carry it
-    /// across: re-showing the overlay as passive would drop the region with
-    /// nothing left to hand it back.
-    pointer_live: bool,
+/// Replaces separate `pointer_at: Option<Instant>` and `pointer_live: bool`
+/// flags so the overlay cannot be simultaneously waiting for its grace period
+/// and already claiming the pointer region.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum PeekPointerPhase {
+    #[default]
+    Passive,
+    /// Click-through grace period until `Instant`, after which the overlay
+    /// claims the panel rectangle.
+    GraceUntil(Instant),
+    /// The overlay owns the panel pointer rectangle.
+    Live,
 }
 
-impl PeekState {
-    pub fn deadline(&self) -> Option<Instant> {
-        self.deadline
+/// Lifecycle stage of an active peek overlay.
+///
+/// `Armed` carries no expiry deadline: while the pointer rests on the panel,
+/// it holds the overlay open until the pointer leaves (`disarm`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PeekStage {
+    Countdown { deadline: Option<Instant> },
+    Armed,
+}
+
+/// Typed panel session state.
+///
+/// Every variant holds only the fields meaningful in that mode, so a hidden
+/// panel cannot retain outputs, origin focus, follow candidates, or peek
+/// timers, and a manual session can never inherit a peek deadline.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub enum PanelSession {
+    #[default]
+    Hidden,
+    Peek {
+        outputs: HashSet<String>,
+        stage: PeekStage,
+        pointer: PeekPointerPhase,
+    },
+    Manual {
+        outputs: HashSet<String>,
+        origin_focus: Option<u64>,
+        follow_candidate: Option<(String, Instant)>,
+    },
+}
+
+/// Drag progression for a window press.
+///
+/// A `DragPreview` can exist only once the pointer has crossed the drag
+/// threshold, preventing stale previews on click-only presses.
+#[derive(Debug, Clone)]
+pub enum WindowDrag {
+    Pending,
+    Dragging { preview: Option<DragPreview> },
+}
+
+/// What a tracked pointer press is acting on.
+///
+/// Replaces the `POPUP_MOVE_PRESS = u64::MAX` sentinel and overloaded `app_id`
+/// field so popup movement and window dragging are disjoint by type.
+#[derive(Debug, Clone)]
+pub enum PressTarget {
+    Window {
+        window_id: u64,
+        app_id: String,
+        drag: WindowDrag,
+    },
+    PopupMove {
+        output: String,
+        dragging: bool,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct PressState {
+    pub start_x: f64,
+    pub start_y: f64,
+    pub current_x: f64,
+    pub current_y: f64,
+    pub target: PressTarget,
+}
+
+impl PressState {
+    pub fn window(window_id: u64, app_id: String, x: f64, y: f64) -> Self {
+        Self {
+            start_x: x,
+            start_y: y,
+            current_x: x,
+            current_y: y,
+            target: PressTarget::Window {
+                window_id,
+                app_id,
+                drag: WindowDrag::Pending,
+            },
+        }
     }
 
-    pub fn set_deadline(&mut self, deadline: Option<Instant>) {
-        self.deadline = deadline;
+    pub fn popup_move(output: String, x: f64, y: f64) -> Self {
+        Self {
+            start_x: x,
+            start_y: y,
+            current_x: x,
+            current_y: y,
+            target: PressTarget::PopupMove {
+                output,
+                dragging: false,
+            },
+        }
     }
 
-    pub fn pointer_at(&self) -> Option<Instant> {
-        self.pointer_at
+    #[cfg(test)]
+    pub fn is_popup_move(&self) -> bool {
+        matches!(self.target, PressTarget::PopupMove { .. })
     }
 
-    /// Start the grace period after which the overlay takes the pointer.
-    pub fn arm_pointer(&mut self, at: Instant) {
-        self.pointer_at = Some(at);
+    #[cfg(test)]
+    pub fn is_dragging(&self) -> bool {
+        match &self.target {
+            PressTarget::Window { drag, .. } => matches!(drag, WindowDrag::Dragging { .. }),
+            PressTarget::PopupMove { dragging, .. } => *dragging,
+        }
     }
 
-    pub fn pointer_live(&self) -> bool {
-        self.pointer_live
+    pub fn window_preview(&self) -> Option<&DragPreview> {
+        match &self.target {
+            PressTarget::Window {
+                drag: WindowDrag::Dragging { preview },
+                ..
+            } => preview.as_ref(),
+            _ => None,
+        }
     }
 
-    /// The grace period has passed: the overlay claims the pointer region.
-    pub fn take_pointer(&mut self) {
-        self.pointer_at = None;
-        self.pointer_live = true;
-    }
-
-    /// Stop peeking, clearing every field in one go.
-    pub fn disarm(&mut self) {
-        *self = Self::default();
+    pub fn drag_visual(&self) -> Option<DragVisual> {
+        let PressTarget::Window {
+            window_id,
+            app_id,
+            drag: WindowDrag::Dragging { preview },
+        } = &self.target
+        else {
+            return None;
+        };
+        Some(DragVisual {
+            window_id: *window_id,
+            app_id: app_id.clone(),
+            global_x: self.current_x,
+            global_y: self.current_y,
+            target_workspace: preview
+                .as_ref()
+                .and_then(|preview| preview.target_workspace),
+            insert: preview.as_ref().and_then(|preview| {
+                let DropTarget::WorkspaceInsert { output, index } = &preview.target else {
+                    return None;
+                };
+                Some(InsertVisual {
+                    output: output.clone(),
+                    index: *index,
+                })
+            }),
+            invalid: preview.as_ref().is_some_and(DragPreview::invalid),
+        })
     }
 }
 
-/// State belonging to one panel session.
-///
-/// These fields only mean anything while the panel is on screen, and every way
-/// of taking it off screen has to drop all of them together. Three paths used
-/// to do that by hand, and the Escape path forgot `press` -- so a drag
-/// cancelled with Escape still dispatched its drop when the button came up.
-/// `close` is the one way to end a session, so that subset cannot drift again.
+/// Panel session plus any active pointer press (which may also originate from
+/// a bar while the popup is `Hidden`, or from a `PeekArmed` border drag).
 #[derive(Debug, Default)]
 pub struct PanelState {
-    /// Why the panel is on screen, or `Hidden` when it is not.
-    mode: PopupMode,
-    /// Outputs currently showing the panel. Empty means nothing is up.
-    outputs: HashSet<String>,
-    /// Where Niri's focus was when the session opened, so a drop can put it
-    /// back if it fails.
-    origin_focus: Option<u64>,
-    /// An output the manual panel is about to follow focus onto, with the
-    /// instant it became a candidate.
-    follow_candidate: Option<(String, Instant)>,
-    /// The pointer press being tracked, if the button is down.
+    session: PanelSession,
     press: Option<PressState>,
-    /// Peek overlay timing.
-    peek: PeekState,
 }
 
 impl PanelState {
     pub fn mode(&self) -> PopupMode {
-        self.mode
-    }
-
-    pub fn set_mode(&mut self, mode: PopupMode) {
-        self.mode = mode;
+        match &self.session {
+            PanelSession::Hidden => PopupMode::Hidden,
+            PanelSession::Peek {
+                stage: PeekStage::Countdown { .. },
+                ..
+            } => PopupMode::Peek,
+            PanelSession::Peek {
+                stage: PeekStage::Armed,
+                ..
+            } => PopupMode::PeekArmed,
+            PanelSession::Manual { .. } => PopupMode::Manual,
+        }
     }
 
     pub fn outputs(&self) -> &HashSet<String> {
-        &self.outputs
-    }
-
-    pub fn outputs_mut(&mut self) -> &mut HashSet<String> {
-        &mut self.outputs
+        match &self.session {
+            PanelSession::Hidden => &EMPTY_OUTPUTS,
+            PanelSession::Peek { outputs, .. } | PanelSession::Manual { outputs, .. } => outputs,
+        }
     }
 
     /// Whether the panel is on screen at all.
     pub fn is_open(&self) -> bool {
-        !self.outputs.is_empty()
+        !matches!(self.session, PanelSession::Hidden)
     }
 
-    /// Take control of an overlay that is already up, or open a fresh manual
-    /// session. Cancels the peek countdown, because the user is now driving.
-    pub fn promote(&mut self, origin_focus: Option<u64>) {
-        self.mode = PopupMode::Manual;
-        self.origin_focus = origin_focus;
-        self.follow_candidate = None;
-        self.peek.disarm();
+    /// Open or retarget a passive/armed peek overlay on `outputs`.
+    ///
+    /// Preserves armed state and live pointer ownership across monitor moves.
+    pub fn open_peek(&mut self, outputs: HashSet<String>, deadline: Option<Instant>) {
+        if outputs.is_empty() {
+            self.close();
+            return;
+        }
+        match &mut self.session {
+            PanelSession::Peek {
+                outputs: current,
+                stage,
+                ..
+            } => {
+                *current = outputs;
+                if let PeekStage::Countdown { deadline: current } = stage {
+                    *current = deadline;
+                }
+            }
+            PanelSession::Hidden | PanelSession::Manual { .. } => {
+                self.session = PanelSession::Peek {
+                    outputs,
+                    stage: PeekStage::Countdown { deadline },
+                    pointer: PeekPointerPhase::Passive,
+                };
+            }
+        }
+    }
+
+    /// Update the expiry countdown of an active un-armed peek overlay.
+    pub fn set_peek_deadline(&mut self, deadline: Option<Instant>) {
+        if let PanelSession::Peek {
+            stage: PeekStage::Countdown { deadline: current },
+            ..
+        } = &mut self.session
+        {
+            *current = deadline;
+        }
+    }
+
+    pub fn peek_deadline(&self) -> Option<Instant> {
+        match &self.session {
+            PanelSession::Peek {
+                stage: PeekStage::Countdown { deadline },
+                ..
+            } => *deadline,
+            _ => None,
+        }
+    }
+
+    pub fn peek_pointer_at(&self) -> Option<Instant> {
+        match &self.session {
+            PanelSession::Peek {
+                pointer: PeekPointerPhase::GraceUntil(at),
+                ..
+            } => Some(*at),
+            _ => None,
+        }
+    }
+
+    pub fn peek_pointer_live(&self) -> bool {
+        matches!(
+            self.session,
+            PanelSession::Peek {
+                pointer: PeekPointerPhase::Live,
+                ..
+            }
+        )
+    }
+
+    /// Start the click-through grace period for a peek overlay.
+    pub fn arm_peek_pointer(&mut self, at: Instant) {
+        if let PanelSession::Peek { pointer, .. } = &mut self.session
+            && *pointer == PeekPointerPhase::Passive
+        {
+            *pointer = PeekPointerPhase::GraceUntil(at);
+        }
+    }
+
+    /// The grace period has passed: the peek overlay claims its pointer rect.
+    pub fn take_peek_pointer(&mut self) {
+        if let PanelSession::Peek { pointer, .. } = &mut self.session {
+            *pointer = PeekPointerPhase::Live;
+        }
     }
 
     /// The pointer came to rest on a peek overlay: hold it open.
-    pub fn arm(&mut self) {
-        self.mode = PopupMode::PeekArmed;
-        self.peek.set_deadline(None);
+    pub fn arm_peek(&mut self) {
+        if let PanelSession::Peek { stage, .. } = &mut self.session {
+            *stage = PeekStage::Armed;
+        }
     }
 
     /// The pointer left an armed overlay. Moving away is a refusal, so it
     /// leaves sooner than the countdown it never started would.
-    pub fn disarm(&mut self, deadline: Instant) {
-        self.mode = PopupMode::Peek;
-        self.peek.set_deadline(Some(deadline));
+    pub fn disarm_peek(&mut self, deadline: Instant) {
+        if let PanelSession::Peek { stage, .. } = &mut self.session
+            && *stage == PeekStage::Armed
+        {
+            *stage = PeekStage::Countdown {
+                deadline: Some(deadline),
+            };
+        }
+    }
+
+    /// Open a manual session on `outputs`, or promote an existing overlay into
+    /// manual mode. Cancels any peek countdown and follow candidate.
+    pub fn open_manual(&mut self, outputs: HashSet<String>, origin_focus: Option<u64>) {
+        if outputs.is_empty() {
+            self.close();
+            return;
+        }
+        self.session = PanelSession::Manual {
+            outputs,
+            origin_focus,
+            follow_candidate: None,
+        };
+    }
+
+    /// Promote the currently visible peek overlay into manual mode in place,
+    /// keeping its visible outputs.
+    pub fn promote_in_place(&mut self, origin_focus: Option<u64>) {
+        let outputs = match std::mem::take(&mut self.session) {
+            PanelSession::Peek { outputs, .. } | PanelSession::Manual { outputs, .. } => outputs,
+            PanelSession::Hidden => HashSet::new(),
+        };
+        self.open_manual(outputs, origin_focus);
+    }
+
+    /// Replace the visible outputs of an already-open manual panel (follow-active).
+    pub fn set_manual_output(&mut self, output: String) {
+        if let PanelSession::Manual {
+            outputs,
+            follow_candidate,
+            ..
+        } = &mut self.session
+        {
+            outputs.clear();
+            outputs.insert(output);
+            *follow_candidate = None;
+        }
     }
 
     pub fn origin_focus(&self) -> Option<u64> {
-        self.origin_focus
-    }
-
-    pub fn set_origin_focus(&mut self, focus: Option<u64>) {
-        self.origin_focus = focus;
-    }
-
-    pub fn follow_candidate_mut(&mut self) -> &mut Option<(String, Instant)> {
-        &mut self.follow_candidate
+        match &self.session {
+            PanelSession::Manual { origin_focus, .. } => *origin_focus,
+            _ => None,
+        }
     }
 
     pub fn follow_candidate(&self) -> Option<&(String, Instant)> {
-        self.follow_candidate.as_ref()
+        match &self.session {
+            PanelSession::Manual {
+                follow_candidate, ..
+            } => follow_candidate.as_ref(),
+            _ => None,
+        }
+    }
+
+    pub fn set_follow_candidate(&mut self, candidate: Option<(String, Instant)>) {
+        if let PanelSession::Manual {
+            follow_candidate, ..
+        } = &mut self.session
+        {
+            *follow_candidate = candidate;
+        }
+    }
+
+    pub fn take_follow_candidate(&mut self) -> Option<(String, Instant)> {
+        match &mut self.session {
+            PanelSession::Manual {
+                follow_candidate, ..
+            } => follow_candidate.take(),
+            _ => None,
+        }
     }
 
     pub fn is_pressed(&self) -> bool {
@@ -165,24 +408,12 @@ impl PanelState {
         self.press.take()
     }
 
-    pub fn peek(&self) -> &PeekState {
-        &self.peek
-    }
-
-    pub fn peek_mut(&mut self) -> &mut PeekState {
-        &mut self.peek
-    }
-
     /// End the session. Everything that only means something while the panel
     /// is up goes at once -- including the tracked press, so a drag the user
     /// cancelled cannot be completed by the release that follows.
     pub fn close(&mut self) {
-        self.mode = PopupMode::Hidden;
-        self.outputs.clear();
-        self.origin_focus = None;
-        self.follow_candidate = None;
+        self.session = PanelSession::Hidden;
         self.press = None;
-        self.peek.disarm();
     }
 }
 
@@ -191,46 +422,60 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
-    #[test]
-    fn disarm_clears_every_peek_field() {
-        let now = Instant::now();
-        let mut peek = PeekState::default();
-        peek.set_deadline(Some(now + Duration::from_millis(50)));
-        peek.arm_pointer(now);
-        peek.take_pointer();
-        assert!(peek.pointer_live());
-
-        peek.disarm();
-
-        assert_eq!(peek.deadline(), None);
-        assert_eq!(peek.pointer_at(), None);
-        assert!(!peek.pointer_live());
-    }
-
-    #[test]
-    fn taking_the_pointer_consumes_the_grace_mark() {
-        let mut peek = PeekState::default();
-        peek.arm_pointer(Instant::now());
-        assert!(peek.pointer_at().is_some());
-        assert!(!peek.pointer_live());
-
-        peek.take_pointer();
-
-        assert_eq!(peek.pointer_at(), None);
-        assert!(peek.pointer_live());
-    }
-
     fn drag_press() -> PressState {
         PressState {
-            window_id: 7,
-            app_id: "firefox".to_string(),
             start_x: 0.0,
             start_y: 0.0,
             current_x: 400.0,
             current_y: 400.0,
-            dragging: true,
-            preview: None,
+            target: PressTarget::Window {
+                window_id: 7,
+                app_id: "firefox".to_string(),
+                drag: WindowDrag::Dragging { preview: None },
+            },
         }
+    }
+
+    #[test]
+    fn peek_pointer_transitions_cleanly_from_grace_to_live_and_clears_on_close() {
+        let now = Instant::now();
+        let mut panel = PanelState::default();
+        panel.open_peek(
+            HashSet::from(["DP-1".to_string()]),
+            Some(now + Duration::from_millis(50)),
+        );
+        panel.arm_peek_pointer(now + Duration::from_millis(20));
+        assert!(panel.peek_pointer_at().is_some());
+        assert!(!panel.peek_pointer_live());
+
+        panel.take_peek_pointer();
+        assert_eq!(panel.peek_pointer_at(), None);
+        assert!(panel.peek_pointer_live());
+
+        panel.close();
+        assert_eq!(panel.mode(), PopupMode::Hidden);
+        assert!(!panel.is_open());
+        assert_eq!(panel.peek_deadline(), None);
+        assert_eq!(panel.peek_pointer_at(), None);
+        assert!(!panel.peek_pointer_live());
+    }
+
+    #[test]
+    fn arming_peek_drops_deadline_and_disarming_restores_one() {
+        let now = Instant::now();
+        let mut panel = PanelState::default();
+        panel.open_peek(
+            HashSet::from(["DP-1".to_string()]),
+            Some(now + Duration::from_millis(500)),
+        );
+        panel.arm_peek();
+        assert_eq!(panel.mode(), PopupMode::PeekArmed);
+        assert_eq!(panel.peek_deadline(), None);
+
+        let leave = now + Duration::from_millis(120);
+        panel.disarm_peek(leave);
+        assert_eq!(panel.mode(), PopupMode::Peek);
+        assert_eq!(panel.peek_deadline(), Some(leave));
     }
 
     /// Escape during a drag used to leave `press` behind, so the release that
@@ -239,11 +484,10 @@ mod tests {
     #[test]
     fn closing_the_panel_cancels_a_drag_in_progress() {
         let mut panel = PanelState::default();
-        panel.set_origin_focus(Some(3));
+        panel.open_manual(HashSet::from(["DP-1".to_string()]), Some(3));
         panel.begin_press(drag_press());
         assert!(panel.is_pressed());
 
-        // Escape, outside click, IPC hide -- all of them land here.
         panel.close();
 
         assert!(
@@ -254,24 +498,31 @@ mod tests {
     }
 
     #[test]
-    fn close_clears_every_session_field() {
+    fn promote_drops_peek_timers_and_close_clears_every_session_field() {
+        let now = Instant::now();
         let mut panel = PanelState::default();
-        panel.set_origin_focus(Some(1));
-        panel.promote(Some(1));
-        panel.outputs_mut().insert("DP-1".to_string());
-        *panel.follow_candidate_mut() = Some(("DP-1".to_string(), Instant::now()));
+        panel.open_peek(
+            HashSet::from(["DP-1".to_string()]),
+            Some(now + Duration::from_millis(500)),
+        );
+        panel.arm_peek_pointer(now);
+        panel.take_peek_pointer();
+        panel.promote_in_place(Some(1));
+        assert_eq!(panel.mode(), PopupMode::Manual);
+        assert_eq!(panel.peek_deadline(), None);
+        assert!(!panel.peek_pointer_live());
+        panel.set_follow_candidate(Some(("DP-2".to_string(), now)));
         panel.begin_press(drag_press());
-        panel.peek_mut().arm_pointer(Instant::now());
-        panel.peek_mut().take_pointer();
 
         panel.close();
 
         assert_eq!(panel.mode(), PopupMode::Hidden);
         assert!(!panel.is_open());
+        assert!(panel.outputs().is_empty());
         assert_eq!(panel.origin_focus(), None);
         assert!(panel.follow_candidate().is_none());
         assert!(!panel.is_pressed());
-        assert!(!panel.peek().pointer_live());
-        assert_eq!(panel.peek().deadline(), None);
+        assert!(!panel.peek_pointer_live());
+        assert_eq!(panel.peek_deadline(), None);
     }
 }

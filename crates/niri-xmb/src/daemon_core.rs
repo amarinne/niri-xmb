@@ -1,0 +1,732 @@
+//! Deterministic daemon state machine, decoupled from Wayland and the ambient clock.
+//!
+//! All time reads arrive via `self.now` (set once per event-loop iteration by
+//! `main.rs`) or an explicit `now: Instant` parameter. Surface operations flow
+//! through [`SurfaceSink`], allowing seeded deterministic simulation tests to
+//! drive the full event loop offline.
+
+use crate::config::{Config, GamepadMode, NavigationMode, PopupOutputs, PopupSurfaceMode};
+use crate::drag_preview::DragPreview;
+use crate::drop_transaction::DropTransactionState;
+use crate::focus::{FOCUS_SETTLE, FocusVerdict, FocusWatcher};
+use crate::gamepad::GamepadService;
+use crate::input;
+use crate::mirror;
+use crate::model::Snapshot;
+use crate::niri::{NiriCommand, NiriHealth, NiriRequest};
+use crate::panel::PanelState;
+use crate::render::Renderer;
+use crate::selection::{
+    Selection, normalize as normalize_selection, reset as reset_selection, selected_window,
+    selected_workspace, visual as selection_visual,
+};
+use crate::status::publish_snapshot;
+use crate::subscribe::SubscriptionHub;
+use crate::surface_sink::SurfaceSink;
+use crate::wayland::{PopupInput, SurfaceKind};
+use anyhow::Result;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// How long after niri-xmb moves focus itself that the resulting snapshot is
+/// treated as our own echo rather than as external navigation.
+pub(crate) const SELF_FOCUS_GRACE: Duration = Duration::from_millis(400);
+
+/// Keep a bar wheel burst on its queued workspace target while Niri catches
+/// up. Without this, each high-resolution packet starts from an old snapshot
+/// and can focus the wrong workspace.
+pub(crate) const BAR_SCROLL_TARGET_GRACE: Duration = Duration::from_millis(500);
+
+/// Adjacent high-resolution packets identify the free-spinning wheel. A
+/// ratchet click arrives after this gap and must not be rate limited.
+pub(crate) const FREE_SPIN_PACKET_GAP: Duration = Duration::from_millis(30);
+
+/// Keep free-spin classification briefly after its last rapid packet.
+pub(crate) const FREE_SPIN_IDLE: Duration = Duration::from_millis(140);
+
+pub(crate) const BTN_LEFT: u32 = 272;
+
+/// Why the popup is currently on screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PopupMode {
+    #[default]
+    Hidden,
+    /// Opened by the user; takes input and stages a selection.
+    Manual,
+    /// Opened by itself to mirror Niri navigation; takes no input.
+    Peek,
+    /// A peek overlay the pointer has moved onto.
+    ///
+    /// Still a peek — no keyboard, no staged session — but it holds itself open
+    /// under the pointer and highlights what is under it, so reaching for it and
+    /// clicking is one continuous movement instead of a race against expiry.
+    PeekArmed,
+}
+
+impl PopupMode {
+    pub(crate) fn is_peek(self) -> bool {
+        matches!(self, Self::Peek | Self::PeekArmed)
+    }
+}
+
+/// Whether the border must show that XMB has an input path to the panel.
+/// Passive peek can be visible but must keep the normal border.
+pub(crate) fn panel_input_active(mode: PopupMode, peek_pointer_live: bool) -> bool {
+    mode == PopupMode::Manual || (mode == PopupMode::PeekArmed && peek_pointer_live)
+}
+
+/// Last workspace requested by wheel input on one output.
+#[derive(Default)]
+pub(crate) struct BarScrollState {
+    pub(crate) target_workspace: Option<u64>,
+    pub(crate) last_step_at: Option<Instant>,
+    pub(crate) hovered_workspace: Option<u64>,
+    pub(crate) last_packet_at: Option<Instant>,
+    pub(crate) free_spin_until: Option<Instant>,
+}
+
+/// The soonest of everything the loop is waiting for.
+///
+/// Six hand-written `min` calls used to do this, so a new deadline that
+/// forgot to add a seventh produced not a crash but a silent 250 ms
+/// latency bug. Register them all here instead.
+pub(crate) struct Deadlines {
+    wait: Duration,
+    now: Instant,
+}
+
+impl Deadlines {
+    pub(crate) fn new(idle: Duration, now: Instant) -> Self {
+        Self { wait: idle, now }
+    }
+
+    /// Wait no longer than until `deadline`.
+    pub(crate) fn at(&mut self, deadline: Instant) {
+        self.wait = self.wait.min(deadline.saturating_duration_since(self.now));
+    }
+
+    /// Wait no longer than `total` measured from `since`.
+    pub(crate) fn after(&mut self, since: Instant, total: Duration) {
+        self.wait = self
+            .wait
+            .min(total.saturating_sub(self.now.saturating_duration_since(since)));
+    }
+
+    pub(crate) fn wait(self) -> Duration {
+        self.wait
+    }
+}
+
+/// Everything the daemon loop carries from one iteration to the next.
+///
+/// The UI, gamepad and control handlers all read and write the same state, so
+/// it travels as one value instead of a dozen arguments that had to be kept in
+/// the same order at every call site. Surfaces, the renderer, the config and
+/// the Niri command sender stay separate: they are collaborators, not state.
+pub(crate) struct DaemonCore {
+    pub(crate) subscriptions: Arc<SubscriptionHub>,
+    pub(crate) snapshot: Snapshot,
+    pub(crate) niri_health: NiriHealth,
+    pub(crate) drop_transactions: DropTransactionState,
+    /// The preview a release committed, kept on screen until Niri confirms
+    /// the move so the layout does not snap back and forward again.
+    pub(crate) pinned_preview: Option<DragPreview>,
+    pub(crate) panel: PanelState,
+    pub(crate) bar_scrolls: HashMap<String, BarScrollState>,
+    pub(crate) selection: Selection,
+    pub(crate) gamepad_pointer_buttons: HashSet<u16>,
+    pub(crate) gamepad_mode: GamepadMode,
+    /// Focus changes we caused ourselves must not bounce back as a peek.
+    pub(crate) peek_suppressed_until: Instant,
+    /// The event loop's clock for this iteration. Core logic reads it here
+    /// instead of calling `Instant::now` itself.
+    pub(crate) now: Instant,
+    pub(crate) focus: FocusWatcher,
+    pub(crate) dirty: bool,
+    pub(crate) running: bool,
+}
+
+impl DaemonCore {
+    #[cfg(test)]
+    pub(crate) fn new(snapshot: Snapshot, now: Instant) -> Self {
+        Self::with_subscriptions(snapshot, Arc::new(SubscriptionHub::new()), now)
+    }
+
+    pub(crate) fn with_subscriptions(
+        snapshot: Snapshot,
+        subscriptions: Arc<SubscriptionHub>,
+        now: Instant,
+    ) -> Self {
+        Self {
+            subscriptions,
+            snapshot,
+            niri_health: NiriHealth::default(),
+            drop_transactions: DropTransactionState::default(),
+            pinned_preview: None,
+            panel: PanelState::default(),
+            bar_scrolls: HashMap::new(),
+            selection: Selection::default(),
+            gamepad_pointer_buttons: HashSet::new(),
+            gamepad_mode: GamepadMode::default(),
+            peek_suppressed_until: now,
+            now,
+            focus: FocusWatcher::default(),
+            dirty: true,
+            running: true,
+        }
+    }
+
+    /// We just moved Niri's focus, so the event it sends back is our own echo.
+    pub(crate) fn suppress_peek(&mut self) {
+        self.peek_suppressed_until = self.now + SELF_FOCUS_GRACE;
+    }
+
+    /// Close any open popup atomically: hide its Wayland surfaces, drop its
+    /// session and tracked press, clear offsets/staging, and suppress peek echo.
+    pub(crate) fn close_popup<S: SurfaceSink>(
+        &mut self,
+        surfaces: &mut S,
+        renderer: &mut Renderer,
+    ) -> Result<()> {
+        let was_open = self.panel.is_open();
+        surfaces.hide_all_popups()?;
+        self.panel.close();
+        if was_open {
+            renderer.clear_popup_offsets();
+            self.selection.clear_session();
+            self.suppress_peek();
+        }
+        Ok(())
+    }
+
+    /// Apply a snapshot from Niri and keep the panel in sync with it.
+    pub(crate) fn sync_snapshot<S: SurfaceSink>(
+        &mut self,
+        next: Snapshot,
+        config: &Config,
+        surfaces: &mut S,
+        renderer: &mut Renderer,
+        subscriptions: &SubscriptionHub,
+        mirror: Option<&mirror::SnapshotMirror>,
+    ) -> Result<()> {
+        self.snapshot = next;
+        publish_snapshot(&self.snapshot, subscriptions, mirror);
+        normalize_selection(&mut self.selection, &self.snapshot);
+        let changed = self.focus.observe(&self.snapshot, self.now);
+        if changed {
+            let external = self.now >= self.peek_suppressed_until;
+            if should_close_on_external_focus_change(
+                config,
+                self.panel.mode(),
+                self.now,
+                self.peek_suppressed_until,
+            ) {
+                self.close_popup(surfaces, renderer)?;
+            }
+            if external {
+                // Whatever the popup is showing, it now shows where Niri
+                // actually is. Peek and the interactive panel behave as one
+                // thing here: an external move re-syncs both, so the panel
+                // never sits on a stale workspace while Niri has moved on.
+                self.selection.clear_session();
+                reset_selection(&mut self.selection, &self.snapshot);
+            }
+        }
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// Drop transactions whose confirmation will never arrive.
+    pub(crate) fn reconcile_drops(&mut self) {
+        self.drop_transactions.reconcile(
+            &self.snapshot,
+            self.niri_health.event_stream_connected,
+            self.now,
+        );
+    }
+
+    /// Raise (or extend) the passive peek overlay after Niri focus moved.
+    pub(crate) fn raise_peek<S: SurfaceSink>(
+        &mut self,
+        config: &Config,
+        surfaces: &mut S,
+        renderer: &mut Renderer,
+    ) -> Result<()> {
+        if self.focus.settle(&self.snapshot, self.now) != Some(FocusVerdict::Navigated)
+            || self.now < self.peek_suppressed_until
+        {
+            return Ok(());
+        }
+        let was_hidden = self.panel.mode() == PopupMode::Hidden;
+        if was_hidden {
+            renderer.clear_popup_offsets();
+        }
+        let pointer_live = self.panel.peek_pointer_live();
+        self.trigger_peek(surfaces, config, pointer_live)?;
+        if was_hidden && self.panel.mode() == PopupMode::Peek && config.peek.pointer_takeover {
+            self.panel.arm_peek_pointer(
+                self.now + Duration::from_millis(config.peek.click_through_delay_ms),
+            );
+        }
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// Show the peek overlay for the current focus, if it should show at all.
+    ///
+    /// A manual popup always wins: peek never steals a session the user is
+    /// driving.
+    fn trigger_peek<S: SurfaceSink>(
+        &mut self,
+        surfaces: &mut S,
+        config: &Config,
+        pointer_live: bool,
+    ) -> Result<()> {
+        if peek_should_skip(config, &self.snapshot, self.panel.mode())
+            || self.now < self.peek_suppressed_until
+        {
+            return Ok(());
+        }
+        // Showing a surface costs a blocking Wayland roundtrip, so while
+        // already peeking only re-show when focus actually moved to a
+        // different monitor.
+        let targets = popup_output_targets(&self.snapshot, config);
+        let same_outputs = targets.len() == self.panel.outputs().len()
+            && targets
+                .iter()
+                .all(|output| self.panel.outputs().contains(output));
+        let armed = self.panel.mode() == PopupMode::PeekArmed;
+        let deadline = if armed {
+            // The pointer owns the countdown while it rests on the panel.
+            None
+        } else {
+            Some(self.now + Duration::from_millis(config.peek.duration_ms.max(1)))
+        };
+        if self.panel.mode() == PopupMode::Hidden || !same_outputs {
+            // An overlay that already claimed the panel rectangle keeps it
+            // across the move. Re-showing it as passive would silently drop
+            // the region, and nothing would hand it back until the overlay
+            // hid and rose again.
+            let input = if pointer_live {
+                PopupInput::POINTER
+            } else {
+                PopupInput::NONE
+            };
+            let mode = self.panel.mode();
+            let visible = show_popup(surfaces, &self.snapshot, config, input, mode)?;
+            self.panel.open_peek(visible, deadline);
+        } else {
+            self.panel.set_peek_deadline(deadline);
+        }
+        reset_selection(&mut self.selection, &self.snapshot);
+        Ok(())
+    }
+
+    /// Take the overlay off screen once its countdown is up, or the overview
+    /// opens.
+    pub(crate) fn expire_peek<S: SurfaceSink>(
+        &mut self,
+        surfaces: &mut S,
+        renderer: &mut Renderer,
+    ) -> Result<()> {
+        // Guarded on Peek: a manual session must never inherit this expiry.
+        // The overview opening counts as an expiry, so an overlay already up
+        // gets out of the way immediately.
+        // An armed overlay has no deadline to reach: the pointer resting on it
+        // holds it open. The overview still clears it either way.
+        if self.panel.mode().is_peek()
+            && (self.snapshot.overview_open
+                || (self.panel.mode() == PopupMode::Peek
+                    && peek_deadline_reached(
+                        self.panel.peek_deadline(),
+                        self.focus.pending_since(),
+                        self.now,
+                    )))
+        {
+            self.close_popup(surfaces, renderer)?;
+            self.dirty = true;
+        }
+        Ok(())
+    }
+
+    /// Hand the overlay to the pointer once the grace has passed. It keeps
+    /// the panel rectangle only, and never the keyboard, so everything
+    /// outside the panel — and every keybind — behaves as before.
+    pub(crate) fn take_peek_pointer<S: SurfaceSink>(&mut self, surfaces: &mut S) -> Result<()> {
+        if let Some(at) = self.panel.peek_pointer_at()
+            && self.panel.mode().is_peek()
+            && self.now >= at
+        {
+            self.panel.take_peek_pointer();
+            surfaces.set_popup_input(PopupInput::POINTER, false)?;
+            self.dirty = true;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn release_pointer_buttons<S: SurfaceSink>(&mut self, surfaces: &mut S) {
+        for button in self.gamepad_pointer_buttons.drain() {
+            surfaces.pointer_button(u32::from(button), false);
+        }
+    }
+
+    pub(crate) fn show_manual_popup<S: SurfaceSink>(
+        &mut self,
+        surfaces: &mut S,
+        renderer: &mut Renderer,
+        config: &Config,
+    ) -> Result<()> {
+        let origin_focus = if self.panel.mode() == PopupMode::Manual {
+            self.panel.origin_focus()
+        } else {
+            renderer.clear_popup_offsets();
+            self.snapshot.focused_window
+        };
+        let visible = show_popup(
+            surfaces,
+            &self.snapshot,
+            config,
+            PopupInput::FULL,
+            PopupMode::Manual,
+        )?;
+        // Taking control cancels the peek countdown.
+        self.panel.open_manual(visible, origin_focus);
+        reset_selection(&mut self.selection, &self.snapshot);
+        Ok(())
+    }
+
+    pub(crate) fn hide<S: SurfaceSink>(
+        &mut self,
+        surfaces: &mut S,
+        renderer: &mut Renderer,
+    ) -> Result<()> {
+        self.close_popup(surfaces, renderer)
+    }
+
+    /// Move an open manual panel onto the output focus just landed on, after
+    /// the configured delay.
+    fn follow_popup<S: SurfaceSink>(&mut self, surfaces: &mut S, config: &Config) -> Result<bool> {
+        if !self.panel.is_open()
+            || config.popup.surface_mode != PopupSurfaceMode::FollowActive
+            || config.popup.outputs == PopupOutputs::All
+            || self.panel.is_pressed()
+        {
+            self.panel.set_follow_candidate(None);
+            return Ok(false);
+        }
+
+        let Some(active_output) = self.snapshot.focused_output().map(str::to_string) else {
+            self.panel.set_follow_candidate(None);
+            return Ok(false);
+        };
+        if self.panel.outputs().contains(&active_output) {
+            self.panel.set_follow_candidate(None);
+            return Ok(false);
+        }
+
+        match self.panel.follow_candidate() {
+            Some((output, since)) if output == &active_output => {
+                if self.now.duration_since(*since)
+                    < Duration::from_millis(config.popup.follow_delay_ms)
+                {
+                    return Ok(false);
+                }
+            }
+            _ => {
+                self.panel
+                    .set_follow_candidate(Some((active_output, self.now)));
+                return Ok(false);
+            }
+        }
+
+        let active_output = self
+            .panel
+            .take_follow_candidate()
+            .map(|(output, _)| output)
+            .unwrap_or(active_output);
+        let capture_outside = popup_capture_outside(config, PopupMode::Manual, PopupInput::FULL);
+        surfaces.show_popups(std::slice::from_ref(&active_output), capture_outside)?;
+        self.panel.set_manual_output(active_output.clone());
+        self.selection.select_output(active_output, &self.snapshot);
+        Ok(true)
+    }
+
+    /// Release gamepad pointer state and follow focus, once input is drained.
+    pub(crate) fn finish_input_phase<S: SurfaceSink>(
+        &mut self,
+        surfaces: &mut S,
+        config: &Config,
+    ) -> Result<()> {
+        if self.panel.mode() == PopupMode::Manual {
+            self.release_pointer_buttons(surfaces);
+            let dirty = self.follow_popup(surfaces, config)?;
+            self.dirty |= dirty;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn sync_gamepad_context<S: SurfaceSink>(
+        &self,
+        service: &GamepadService,
+        surfaces: &S,
+    ) {
+        let focus = self.snapshot.focused_window.and_then(|id| {
+            self.snapshot
+                .window(id)
+                .map(|window| (id, window.app_id.clone()))
+        });
+        service.set_context(
+            focus,
+            input::gamepad_popup_owns_input(self.panel.mode(), surfaces.popup_has_keyboard_focus()),
+        );
+    }
+
+    pub(crate) fn handle_default_controls(
+        &mut self,
+        service: Option<&GamepadService>,
+        enabled: Option<bool>,
+    ) -> String {
+        let Some(service) = service else {
+            return "error: controller input is off\n".into();
+        };
+        let active = service.default_controls(enabled);
+        self.gamepad_mode = service.mode();
+        if enabled.is_some() {
+            self.suppress_peek();
+        }
+        serde_json::json!({ "gamepad": { "default_controls": active } }).to_string() + "\n"
+    }
+
+    /// Redraw what changed, and report whether anything is still animating.
+    pub(crate) fn draw<S: SurfaceSink>(
+        &mut self,
+        surfaces: &mut S,
+        renderer: &mut Renderer,
+        config: &Config,
+    ) -> Result<bool> {
+        // The accent means XMB has an active input mode. An armed peek has
+        // claimed the pointer region, but normal peek remains passive.
+        self.dirty |= renderer.set_panel_input_active(panel_input_active(
+            self.panel.mode(),
+            self.panel.peek_pointer_live(),
+        ));
+
+        // Animation targets are recomputed every iteration, not only on
+        // redraw, so a settled UI stops requesting frames entirely.
+        // The popup shows the move a release would make, or has just made and
+        // Niri has yet to confirm, instead of the layout as it stands.
+        if !self.drop_transactions.is_active() && self.pinned_preview.take().is_some() {
+            self.dirty = true;
+        }
+        let live_preview = self
+            .panel
+            .press()
+            .and_then(|press| press.window_preview())
+            .or(self.pinned_preview.as_ref());
+        let previewed = live_preview.and_then(|preview| preview.projected(&self.snapshot));
+        let shown = previewed.as_ref().unwrap_or(&self.snapshot);
+        let selection_visual = selection_visual(&self.selection, shown);
+        let animating = renderer.update_animations(
+            shown,
+            config,
+            selection_visual.as_ref(),
+            self.panel.outputs(),
+        );
+        self.dirty |= animating;
+
+        // The panel rectangle is what a pointer region is built from. A peek
+        // overlay needs it too, and needs it before the pointer arrives, so it
+        // is published from the same place whichever mode asks for it.
+        let panel_input_rect_wanted = match self.panel.mode() {
+            PopupMode::Manual => false,
+            PopupMode::Peek | PopupMode::PeekArmed => config.peek.pointer_takeover,
+            PopupMode::Hidden => false,
+        };
+
+        if self.dirty {
+            let surface_infos = surfaces.surfaces();
+            renderer.retain_surfaces(&surface_infos);
+            let all_ready = surface_infos
+                .iter()
+                .all(|surface| surface.configured && surface.frame_ready);
+            if all_ready {
+                let drag = self.panel.press().and_then(|press| press.drag_visual());
+                for surface in &surface_infos {
+                    // A None result means the surface is already blank.
+                    // Bars keep the canonical layout; only the popup previews.
+                    let surface_snapshot = if surface.kind == SurfaceKind::Popup {
+                        shown
+                    } else {
+                        &self.snapshot
+                    };
+                    if let Some(frame) = renderer.render(
+                        surface,
+                        surface_snapshot,
+                        config,
+                        drag.as_ref(),
+                        selection_visual.as_ref(),
+                    ) {
+                        surfaces.present(surface.id, frame.pixels, frame.damage)?;
+                    }
+                    if surface.kind == SurfaceKind::Popup
+                        && panel_input_rect_wanted
+                        && let Some(rect) =
+                            renderer.panel_input_rect(surface.id, surface.width, surface.height)
+                    {
+                        surfaces.set_popup_input_rect(surface.id, rect)?;
+                    }
+                }
+                self.dirty = false;
+            }
+        }
+        Ok(animating)
+    }
+
+    /// The soonest deadline the loop has to wake for.
+    pub(crate) fn next_wait(&self, config: &Config, animating: bool, now: Instant) -> Duration {
+        let idle = if animating || self.dirty {
+            Duration::from_millis(16)
+        } else {
+            Duration::from_millis(250)
+        };
+        let mut deadlines = Deadlines::new(idle, now);
+        if let Some(since) = self.focus.pending_since() {
+            deadlines.after(since, FOCUS_SETTLE);
+        }
+        if let Some(deadline) = self.panel.peek_deadline() {
+            deadlines.at(deadline);
+        }
+        if let Some(at) = self.panel.peek_pointer_at() {
+            deadlines.at(at);
+        }
+        if let Some((_, since)) = self.panel.follow_candidate() {
+            deadlines.after(*since, Duration::from_millis(config.popup.follow_delay_ms));
+        }
+        if let Some(deadline) = self.drop_transactions.next_deadline() {
+            deadlines.at(deadline);
+        }
+        deadlines.wait()
+    }
+
+    /// In live mode, apply the selection to Niri as soon as it moves.
+    ///
+    /// In deferred mode this does nothing: the move stays queued in the popup
+    /// until Enter or a click confirms it.
+    pub(crate) fn follow_selection(
+        &mut self,
+        config: &Config,
+        niri_tx: &crossbeam_channel::Sender<NiriRequest>,
+    ) {
+        if config.behavior.navigation != NavigationMode::Live {
+            return;
+        }
+        let submitted = if let Some(window_id) = selected_window(&self.selection, &self.snapshot) {
+            submit_niri_command(niri_tx, NiriCommand::FocusWindow(window_id))
+        } else if let Some(workspace_id) = selected_workspace(&self.selection, &self.snapshot) {
+            // An empty workspace has nothing to focus, but is still reachable.
+            submit_niri_command(niri_tx, NiriCommand::FocusWorkspace(workspace_id))
+        } else {
+            return;
+        };
+        if submitted {
+            self.suppress_peek();
+        }
+    }
+}
+
+/// Whether a focus change should be ignored rather than raising a peek overlay.
+///
+/// Peek stays out of the way of anything that already covers the same ground:
+/// a session the user is driving, and Niri's own full-screen overview.
+pub(crate) fn peek_should_skip(config: &Config, snapshot: &Snapshot, mode: PopupMode) -> bool {
+    !config.peek.enabled || mode == PopupMode::Manual || snapshot.overview_open
+}
+
+/// Keep an existing peek visible while a focus event burst settles.
+///
+/// The settled event can extend the peek deadline. Hiding during the settle
+/// window causes a visible close-and-reopen flicker between hotkey moves.
+pub(crate) fn peek_deadline_reached(
+    deadline: Option<Instant>,
+    pending_focus_since: Option<Instant>,
+    now: Instant,
+) -> bool {
+    pending_focus_since.is_none() && deadline.is_some_and(|deadline| now >= deadline)
+}
+
+/// Outputs the popup should occupy for the current focus and configuration.
+pub(crate) fn popup_output_targets(snapshot: &Snapshot, config: &Config) -> Vec<String> {
+    match (config.popup.outputs, config.popup.surface_mode) {
+        (PopupOutputs::All, _) | (_, PopupSurfaceMode::Mirror) => {
+            snapshot.outputs.keys().cloned().collect::<Vec<_>>()
+        }
+        (PopupOutputs::Focused | PopupOutputs::Combined, _) => snapshot
+            .focused_output()
+            .map(|output| vec![output.to_string()])
+            .or_else(|| {
+                snapshot
+                    .outputs
+                    .keys()
+                    .next()
+                    .map(|output| vec![output.clone()])
+            })
+            .unwrap_or_default(),
+    }
+}
+
+pub(crate) fn should_close_on_external_focus_change(
+    config: &Config,
+    popup_mode: PopupMode,
+    now: Instant,
+    self_focus_suppressed_until: Instant,
+) -> bool {
+    config.behavior.close_on_external_focus_change
+        && popup_mode == PopupMode::Manual
+        && now >= self_focus_suppressed_until
+}
+
+/// Whether a visible popup should swallow the whole output to catch outside
+/// clicks. Manual mode captures only when `close_on_outside_click` is set,
+/// including pointer-only capture; peek remains panel-only so it never
+/// becomes modal.
+pub(crate) fn popup_capture_outside(config: &Config, mode: PopupMode, input: PopupInput) -> bool {
+    config.behavior.close_on_outside_click && mode == PopupMode::Manual && input.pointer
+}
+
+pub(crate) fn should_close_manual_outside(
+    config: &Config,
+    mode: PopupMode,
+    press_active: bool,
+) -> bool {
+    config.behavior.close_on_outside_click && mode == PopupMode::Manual && !press_active
+}
+
+pub(crate) fn should_replay_outside_click(config: &Config) -> bool {
+    config.behavior.replay_outside_click
+}
+
+pub(crate) fn show_popup<S: SurfaceSink>(
+    surfaces: &mut S,
+    snapshot: &Snapshot,
+    config: &Config,
+    input: PopupInput,
+    mode: PopupMode,
+) -> Result<HashSet<String>> {
+    let outputs = popup_output_targets(snapshot, config);
+    let capture_outside = popup_capture_outside(config, mode, input);
+    surfaces.show_popups_with(&outputs, input, capture_outside)?;
+    Ok(outputs.into_iter().collect())
+}
+
+pub(crate) fn submit_niri_command(
+    niri_tx: &crossbeam_channel::Sender<NiriRequest>,
+    command: NiriCommand,
+) -> bool {
+    if niri_tx.send(command.into()).is_ok() {
+        true
+    } else {
+        tracing::error!("Niri action worker unavailable");
+        false
+    }
+}

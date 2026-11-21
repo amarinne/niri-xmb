@@ -23,8 +23,11 @@ pub const RULE: Rule = Rule {
 };
 
 const CORE: &[&str] = &[
+    "crates/niri-xmb/src/control.rs",
+    "crates/niri-xmb/src/daemon_core.rs",
     "crates/niri-xmb/src/drop_plan.rs",
     "crates/niri-xmb/src/focus.rs",
+    "crates/niri-xmb/src/input.rs",
     "crates/niri-xmb/src/model.rs",
     "crates/niri-xmb/src/config/",
     "crates/niri-xmb/src/selection.rs",
