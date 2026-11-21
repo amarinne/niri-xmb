@@ -136,8 +136,9 @@ fn desktop_keys_hold_modifiers_ignore_device_repeat_and_never_repeat_on_tick() {
     );
     assert!(tracker.update(&key(K::BTN_SOUTH, 2)).is_empty());
     assert!(tracker.update(&key(K::BTN_SOUTH, 1)).is_empty());
-    tracker.last_tick = Instant::now() - Duration::from_secs(1);
-    assert!(tracker.tick().is_empty());
+    let now = Instant::now();
+    tracker.last_tick = Some(now - Duration::from_secs(1));
+    assert!(tracker.tick(now).is_empty());
     assert_eq!(tracker.keyboard_hold.len(), 2);
     assert_eq!(
         tracker.update(&key(K::BTN_SOUTH, 0)),

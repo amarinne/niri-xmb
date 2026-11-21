@@ -3,7 +3,7 @@ use super::GamepadEvent;
 use super::navi::{is_hat_axis, is_trigger_axis, normalize_signed, normalize_unsigned};
 use crate::config::GamepadMode;
 use evdev::{EventType, InputEvent, KeyCode};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -236,7 +236,7 @@ impl OutputLedger {
         if self.generation != Some(generation) {
             // Drain globally before accepting the first press in a new context.
             // Readers can observe the generation at different poll boundaries.
-            let held: HashSet<_> = self
+            let held: BTreeSet<_> = self
                 .holds
                 .keys()
                 .map(|(_, _, keyboard, code)| (*keyboard, *code))

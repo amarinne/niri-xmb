@@ -158,13 +158,15 @@ fn event_boundary_context_and_disconnect_release_then_require_neutral() {
 
 #[test]
 fn event_boundary_popup_stick_keeps_pointer_motion_in_both_modes() {
+    use std::time::Instant;
+    let now = Instant::now();
     for mode in [GamepadMode::Game, GamepadMode::Navi] {
         let mut mapper = mapper(&GamepadConfig::default(), false, true, mode);
         assert!(feed(&mut mapper, abs(AbsoluteAxisCode::ABS_X, 32767)).is_empty());
-        std::thread::sleep(Duration::from_millis(20));
+        assert!(mapper.tick(now).is_empty());
         assert!(
             mapper
-                .tick()
+                .tick(now + Duration::from_millis(20))
                 .iter()
                 .any(|e| matches!(e, GamepadEvent::PointerMotion { dx, .. } if *dx > 0.0))
         );
@@ -246,7 +248,7 @@ fn event_boundary_game_studio_routes_all_configured_verbs_and_grabs() {
                 assert!(feed(&mut mapper, key(KeyCode::BTN_WEST, 0)).is_empty());
                 assert!(feed(&mut mapper, abs(AbsoluteAxisCode::ABS_X, 32767)).is_empty());
                 assert!(feed(&mut mapper, abs(AbsoluteAxisCode::ABS_Z, 255)).is_empty());
-                assert!(mapper.tick().is_empty());
+                assert!(mapper.tick(std::time::Instant::now()).is_empty());
             }
         }
     }

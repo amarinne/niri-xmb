@@ -464,9 +464,10 @@ fn focus_moving_between_ordinary_windows_keeps_a_held_stick_moving() {
     context.focus(Some((1, "kitty".into())), false);
     mapper.sync(context.clone());
     // The held stick is neither blocked nor forgotten.
+    let now = std::time::Instant::now();
     mapper.feed(&abs(AbsoluteAxisCode::ABS_X, 32767), Duration::ZERO);
-    std::thread::sleep(Duration::from_millis(30));
-    let events = mapper.tick();
+    assert!(mapper.tick(now).is_empty());
+    let events = mapper.tick(now + Duration::from_millis(30));
     assert!(
         events
             .iter()
@@ -477,10 +478,9 @@ fn focus_moving_between_ordinary_windows_keeps_a_held_stick_moving() {
     context.focus(Some((2, "niri-xmb-config-studio".into())), false);
     mapper.sync(context);
     mapper.feed(&abs(AbsoluteAxisCode::ABS_X, 32767), Duration::ZERO);
-    std::thread::sleep(Duration::from_millis(30));
     assert!(
         mapper
-            .tick()
+            .tick(now + Duration::from_millis(60))
             .iter()
             .any(|event| matches!(event, GamepadEvent::PointerMotion { .. })),
         "a held stick keeps moving on studio focus in Navi"

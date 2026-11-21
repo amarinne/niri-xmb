@@ -151,8 +151,9 @@ fn pedals_stay_active_and_specificity_selects_monitor_modset() {
         tracker.update(&abs(AbsoluteAxisCode::ABS_X, 24000));
         tracker.update(&abs(AbsoluteAxisCode::ABS_RY, 24000));
         let tick = |tracker: &mut NaviTracker| {
-            tracker.last_tick = Instant::now() - Duration::from_millis(20);
-            tracker.tick()
+            let now = Instant::now();
+            tracker.last_tick = Some(now - Duration::from_millis(20));
+            tracker.tick(now)
         };
         let base = tick(&mut tracker);
         tracker.update(&abs(AbsoluteAxisCode::ABS_RZ, 255));
@@ -214,12 +215,13 @@ fn held_pointer_release_and_digital_motion_keep_press_binding() {
             pressed: false
         }]
     );
-    tracker.last_tick = Instant::now() - Duration::from_millis(20);
+    let now = Instant::now();
+    tracker.last_tick = Some(now - Duration::from_millis(20));
     assert!(
-        matches!(tracker.tick().as_slice(), [GamepadEvent::PointerMotion { dx, dy }] if *dx > 0.0 && *dy == 0.0)
+        matches!(tracker.tick(now).as_slice(), [GamepadEvent::PointerMotion { dx, dy }] if *dx > 0.0 && *dy == 0.0)
     );
     tracker.update(&key(KeyCode::BTN_DPAD_UP, 0));
-    assert!(tracker.tick().is_empty());
+    assert!(tracker.tick(now + Duration::from_millis(20)).is_empty());
 }
 
 #[test]

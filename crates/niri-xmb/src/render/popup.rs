@@ -1,5 +1,5 @@
 use super::Renderer;
-use super::geometry::{Rect, clear_damage, copy_damage, damage_for_rect};
+use super::geometry::{Rect, damage_for_rect};
 use super::hit::{HitTarget, HitZone, SelectionVisual};
 use super::label::truncate_label_to_width;
 use crate::anim::lerp;
@@ -108,12 +108,21 @@ fn draw_panel_chrome(
     );
 }
 
+struct PopupLayout<'a> {
+    outputs: Vec<&'a OutputModel>,
+    panel: Rect,
+    padding: f32,
+    gap: f32,
+    canvas_width: f32,
+    canvas_height: f32,
+}
+
 impl Renderer {
     /// Draw the popup, applying the open/close transition.
     ///
-    /// While the transition is running the panel is composed through an
-    /// offscreen layer so it can be scaled and faded as a whole; once it has
-    /// settled it is drawn straight into the surface.
+    /// While the transition is running the panel is rendered directly into a
+    /// panel-sized offscreen layer and composited once onto the surface with
+    /// scale and opacity; once settled it is drawn straight into the surface.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn render_popup_layer(
         &mut self,
@@ -126,13 +135,15 @@ impl Renderer {
         progress: f32,
         zones: &mut Vec<HitZone>,
     ) -> Option<Rect> {
+        let logical_width = pixmap.width() as f32 / self.render_scale;
+        let logical_height = pixmap.height() as f32 / self.render_scale;
+        let layout =
+            self.popup_layout(logical_width, logical_height, host_output, snapshot, config)?;
         if progress >= 0.996 {
-            return self.render_popup(pixmap, host_output, snapshot, config, selection, zones);
+            self.draw_popup_layout(pixmap, &layout, (0.0, 0.0), config, selection, zones);
+            return Some(layout.panel);
         }
-        // Draw once into the reusable surface canvas, then copy only the
-        // panel-sized region into the animation layer. Scaling a full-monitor
-        // transparent pixmap was the dominant opening-frame cost.
-        let panel = self.render_popup(pixmap, host_output, snapshot, config, selection, zones)?;
+        let panel = layout.panel;
         let padding = config.style.shadow_spread + config.style.shadow_offset.abs() + 4.0;
         let s = self.render_scale;
         let device_panel = Rect {
@@ -149,8 +160,24 @@ impl Renderer {
             *layer = Pixmap::new(damage.width, damage.height);
         }
         let mut animation_layer = layer.take()?;
-        copy_damage(pixmap, &mut animation_layer, damage);
-        clear_damage(pixmap, damage);
+        animation_layer.data_mut().fill(0);
+        // Render directly into the panel-sized layer shifted by the damage
+        // origin, avoiding a throwaway full-surface draw, copy_damage, and
+        // clear_damage pass. Translate recorded hit zones back to surface space.
+        let origin_x = damage.x as f32 / s;
+        let origin_y = damage.y as f32 / s;
+        let zone_start = zones.len();
+        self.draw_popup_layout(
+            &mut animation_layer,
+            &layout,
+            (-origin_x, -origin_y),
+            config,
+            selection,
+            zones,
+        );
+        for zone in &mut zones[zone_start..] {
+            zone.translate(origin_x, origin_y);
+        }
         // Grow into place from slightly small, pivoting on the panel centre.
         let scale = lerp(config.animation.open_scale, 1.0, progress);
         let pivot_x = panel.x + panel.width * 0.5;
@@ -175,7 +202,7 @@ impl Renderer {
         Some(panel)
     }
 
-    /// Lay out one canvas per output, side by side, and return the panel rect.
+    #[cfg(test)]
     pub(super) fn render_popup(
         &mut self,
         pixmap: &mut Pixmap,
@@ -185,6 +212,22 @@ impl Renderer {
         selection: Option<&SelectionVisual>,
         zones: &mut Vec<HitZone>,
     ) -> Option<Rect> {
+        let logical_width = pixmap.width() as f32 / self.render_scale;
+        let logical_height = pixmap.height() as f32 / self.render_scale;
+        let layout =
+            self.popup_layout(logical_width, logical_height, host_output, snapshot, config)?;
+        self.draw_popup_layout(pixmap, &layout, (0.0, 0.0), config, selection, zones);
+        Some(layout.panel)
+    }
+
+    fn popup_layout<'a>(
+        &self,
+        logical_width: f32,
+        logical_height: f32,
+        host_output: &str,
+        snapshot: &'a Snapshot,
+        config: &Config,
+    ) -> Option<PopupLayout<'a>> {
         let outputs = self.popup_outputs(host_output, snapshot, config);
         if outputs.is_empty() {
             return None;
@@ -193,8 +236,6 @@ impl Renderer {
         let padding = config.style.panel_padding;
         let gap = config.style.canvas_gap;
         let count = outputs.len() as f32;
-        let logical_width = pixmap.width() as f32 / self.render_scale;
-        let logical_height = pixmap.height() as f32 / self.render_scale;
         let output_width = logical_width;
         let output_height = logical_height;
         // A configured canvas can be larger than the panel maximum. Fit the
@@ -277,13 +318,36 @@ impl Renderer {
             panel_y =
                 (panel_y + offset_y).clamp(12.0, (logical_height - panel_height - 12.0).max(12.0));
         }
-        let panel = Rect {
-            x: panel_x,
-            y: panel_y,
-            width: panel_width,
-            height: panel_height,
-        };
+        Some(PopupLayout {
+            outputs,
+            panel: Rect {
+                x: panel_x,
+                y: panel_y,
+                width: panel_width,
+                height: panel_height,
+            },
+            padding,
+            gap,
+            canvas_width,
+            canvas_height,
+        })
+    }
 
+    fn draw_popup_layout(
+        &mut self,
+        pixmap: &mut Pixmap,
+        layout: &PopupLayout<'_>,
+        offset: (f32, f32),
+        config: &Config,
+        selection: Option<&SelectionVisual>,
+        zones: &mut Vec<HitZone>,
+    ) {
+        let panel = Rect {
+            x: layout.panel.x + offset.0,
+            y: layout.panel.y + offset.1,
+            width: layout.panel.width,
+            height: layout.panel.height,
+        };
         draw_panel_chrome(
             pixmap,
             panel,
@@ -296,16 +360,17 @@ impl Renderer {
             target: HitTarget::Panel,
         });
 
-        for (index, output) in outputs.iter().enumerate() {
-            let origin_x = panel_x + padding + index as f32 * (canvas_width + gap);
-            let origin_y = panel_y + padding;
+        for (index, output) in layout.outputs.iter().enumerate() {
+            let origin_x =
+                panel.x + layout.padding + index as f32 * (layout.canvas_width + layout.gap);
+            let origin_y = panel.y + layout.padding;
             if index > 0 {
                 fill_rect(
                     pixmap,
-                    (origin_x - gap * 0.5).round(),
+                    (origin_x - layout.gap * 0.5).round(),
                     origin_y + 6.0,
                     1.0,
-                    (canvas_height - 12.0).max(0.0),
+                    (layout.canvas_height - 12.0).max(0.0),
                     config.style.border_soft.get(),
                     self.render_scale,
                 );
@@ -316,8 +381,8 @@ impl Renderer {
                 Rect {
                     x: origin_x,
                     y: origin_y,
-                    width: canvas_width,
-                    height: canvas_height,
+                    width: layout.canvas_width,
+                    height: layout.canvas_height,
                 },
                 config,
                 selection,
@@ -330,7 +395,7 @@ impl Renderer {
                 let label = truncate_label_to_width(
                     &mut self.text,
                     &output.name,
-                    (canvas_width - 12.0).max(0.0),
+                    (layout.canvas_width - 12.0).max(0.0),
                     size,
                 );
                 self.text.draw(
@@ -343,7 +408,6 @@ impl Renderer {
                 );
             }
         }
-        Some(panel)
     }
 
     /// Outputs shown in the popup: every monitor in combined mode, otherwise

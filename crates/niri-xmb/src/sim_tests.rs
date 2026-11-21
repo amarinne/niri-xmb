@@ -522,8 +522,6 @@ fn daemon_core_seeded_dst() {
                                 &config,
                                 &mut surfaces,
                                 &mut renderer,
-                                &hub,
-                                None,
                             )
                             .unwrap();
                     }
@@ -538,8 +536,6 @@ fn daemon_core_seeded_dst() {
                                 &config,
                                 &mut surfaces,
                                 &mut renderer,
-                                &hub,
-                                None,
                             )
                             .unwrap();
                     }
@@ -563,8 +559,6 @@ fn daemon_core_seeded_dst() {
                                 &config,
                                 &mut surfaces,
                                 &mut renderer,
-                                &hub,
-                                None,
                             )
                             .unwrap();
                     }
@@ -724,6 +718,7 @@ fn daemon_core_seeded_dst() {
             }
 
             // Standard tick lifecycle (mirrors run_daemon).
+            state.flush_snapshot_publish(&hub, None);
             state.reconcile_drops();
             let mode_before_peek = state.panel.mode();
             state
@@ -1209,4 +1204,144 @@ fn wheel_and_bar_scroll_seeded_dst() {
             }
         }
     }
+}
+
+fn build_100_window_snapshot() -> Snapshot {
+    let mut outputs = BTreeMap::new();
+    let mut next_wid = 1u64;
+    for (out_idx, name) in ["DP-1", "DP-2"].into_iter().enumerate() {
+        let mut workspaces = Vec::new();
+        for ws_i in 0..5usize {
+            let ws_id = (out_idx * 10 + ws_i + 1) as u64;
+            let mut columns: BTreeMap<usize, BTreeMap<usize, WindowModel>> = BTreeMap::new();
+            for col in 1..=10usize {
+                let mut w = sim_window(next_wid, ws_id, Some(col), false);
+                w.focused = out_idx == 0 && ws_i == 0 && col == 1;
+                columns.entry(col).or_default().insert(1, w);
+                next_wid += 1;
+            }
+            workspaces.push(WorkspaceModel {
+                id: ws_id,
+                index: (ws_i + 1) as u8,
+                name: None,
+                active: ws_i == 0,
+                focused: out_idx == 0 && ws_i == 0,
+                urgent: false,
+                active_window: Some(next_wid - 10),
+                columns,
+                floating: Vec::new(),
+            });
+        }
+        outputs.insert(
+            name.to_string(),
+            OutputModel {
+                name: name.to_string(),
+                x: (out_idx as i32) * 1920,
+                y: 0,
+                width: 1920,
+                height: 1080,
+                workspaces,
+            },
+        );
+    }
+    Snapshot {
+        outputs,
+        focused_window: Some(1),
+        overview_open: false,
+        generation: 1,
+        content_revision: 0,
+    }
+}
+
+#[test]
+#[ignore]
+fn bench_slice3_snapshot_burst_and_render() {
+    use std::hint::black_box;
+
+    // 1. Snapshot burst drain (64 snapshots with live SnapshotMirror + SubscriptionHub).
+    let dir = std::env::temp_dir().join(format!("niri-xmb-bench-burst-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let prev_xdg = std::env::var_os("XDG_RUNTIME_DIR");
+    // SAFETY: single-threaded ignored microbenchmark invocation.
+    unsafe { std::env::set_var("XDG_RUNTIME_DIR", &dir) };
+    let mirror = crate::mirror::SnapshotMirror::new().expect("mirror");
+    let hub = Arc::new(SubscriptionHub::new());
+    let config = Config::default();
+    let base_snap = build_100_window_snapshot();
+    let mut state =
+        DaemonCore::with_subscriptions(base_snap.clone(), Arc::clone(&hub), Instant::now());
+    let mut surfaces = FakeSurfaceSink::new(&["DP-1", "DP-2"]);
+    let mut renderer = Renderer::new();
+    let burst: Vec<Snapshot> = (1..=64u64)
+        .map(|g| {
+            let mut s = base_snap.clone();
+            s.generation = g;
+            s
+        })
+        .collect();
+
+    let t0 = Instant::now();
+    for snap in burst {
+        state
+            .sync_snapshot(snap, &config, &mut surfaces, &mut renderer)
+            .unwrap();
+    }
+    state.flush_snapshot_publish(&hub, Some(&mirror));
+    let burst_elapsed = t0.elapsed();
+    mirror.flush();
+    drop(mirror);
+    if let Some(val) = prev_xdg {
+        unsafe { std::env::set_var("XDG_RUNTIME_DIR", val) };
+    } else {
+        unsafe { std::env::remove_var("XDG_RUNTIME_DIR") };
+    }
+    std::fs::remove_dir_all(&dir).ok();
+
+    // 2. 100-window animation frame: update_animations + opening-transition render.
+    let mut renderer = Renderer::new();
+    let mut anim_config = Config::default();
+    anim_config.animation.enabled = true;
+    anim_config.animation.panel_ms = 5000.0; // keep progress mid-transition (<0.996)
+    let open_outputs = HashSet::from(["DP-1".to_string()]);
+    // Warm up slots and panel track once.
+    let _ = renderer.update_animations(&base_snap, &anim_config, None, &open_outputs);
+    let surface = SurfaceInfo {
+        id: 100,
+        kind: SurfaceKind::Popup,
+        output: "DP-1".into(),
+        global_x: 0.0,
+        global_y: 0.0,
+        width: 1920,
+        height: 1080,
+        configured: true,
+        frame_ready: true,
+        needs_full_redraw: false,
+        scale_factor: 1,
+    };
+    let _ = renderer.render(&surface, &base_snap, &anim_config, None, None);
+
+    let anim_iters = 500usize;
+    let t1 = Instant::now();
+    for _ in 0..anim_iters {
+        black_box(renderer.update_animations(&base_snap, &anim_config, None, &open_outputs));
+    }
+    let anim_elapsed = t1.elapsed();
+
+    // Ensure progress is actively in opening transition (0.004 < progress < 0.996).
+    std::thread::sleep(Duration::from_millis(25));
+    let _ = renderer.update_animations(&base_snap, &anim_config, None, &open_outputs);
+    let render_iters = 100usize;
+    let t2 = Instant::now();
+    for _ in 0..render_iters {
+        let frame = renderer.render(&surface, &base_snap, &anim_config, None, None);
+        black_box(frame.as_ref().map(|f| f.pixels.len()));
+    }
+    let render_elapsed = t2.elapsed();
+
+    println!(
+        "BENCH_SLICE3 snapshot_burst_64={:.3}ms update_anim_100w_per_frame={:.3}us render_popup_100w_opening_per_frame={:.3}us",
+        burst_elapsed.as_secs_f64() * 1_000.0,
+        anim_elapsed.as_secs_f64() * 1_000_000.0 / anim_iters as f64,
+        render_elapsed.as_secs_f64() * 1_000_000.0 / render_iters as f64,
+    );
 }

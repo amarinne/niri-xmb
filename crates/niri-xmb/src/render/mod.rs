@@ -61,6 +61,9 @@ pub struct Renderer {
     surfaces: HashMap<usize, SurfaceRenderState>,
     /// Surfaces already presented blank, so they can be skipped.
     blanked: std::collections::HashSet<usize>,
+    /// Scratch sets reused by `update_animations` so slot/scroll pruning is O(W).
+    live_windows: std::collections::HashSet<u64>,
+    live_workspaces: std::collections::HashSet<u64>,
 }
 
 #[derive(Default)]
@@ -114,6 +117,8 @@ impl Renderer {
             anim: Animator::new(),
             surfaces: HashMap::new(),
             blanked: std::collections::HashSet::new(),
+            live_windows: std::collections::HashSet::new(),
+            live_workspaces: std::collections::HashSet::new(),
         }
     }
 
@@ -141,6 +146,8 @@ impl Renderer {
         open_outputs: &std::collections::HashSet<String>,
     ) -> bool {
         self.anim.begin_sync();
+        self.live_windows.clear();
+        self.live_workspaces.clear();
         for output in snapshot.outputs.keys() {
             self.anim
                 .set_panel_open(output, open_outputs.contains(output));
@@ -163,6 +170,7 @@ impl Renderer {
                 .position(|workspace| workspace.active || workspace.focused)
                 .unwrap_or(0);
             for (index, workspace) in output.workspaces.iter().enumerate() {
+                self.live_workspaces.insert(workspace.id);
                 let is_selected =
                     selected.is_some_and(|selection| selection.workspace_id == workspace.id);
                 let emphasized = is_selected
@@ -182,6 +190,7 @@ impl Renderer {
                     .map(|selection| selection.anchor_slot(workspace))
                     .unwrap_or_else(|| workspace.active_slot());
                 for window in workspace.windows() {
+                    self.live_windows.insert(window.id);
                     let focused = selected
                         .and_then(|selection| selection.window_id)
                         .is_some_and(|id| id == window.id);
@@ -217,17 +226,14 @@ impl Renderer {
             self.anim
                 .set_column_scroll(&output.name, focal_row as f32 * workspace_step);
         }
+        let live_workspaces = &self.live_workspaces;
+        let live_windows = &self.live_windows;
         self.anim.retain_scrolls(
             |output| snapshot.outputs.contains_key(output),
-            |workspace| snapshot.workspace(workspace).is_some(),
+            |workspace| live_workspaces.contains(&workspace),
         );
-        self.anim.retain_slots(|window| {
-            snapshot
-                .outputs
-                .values()
-                .flat_map(|output| output.workspaces.iter())
-                .any(|workspace| workspace.windows().any(|w| w.id == window))
-        });
+        self.anim
+            .retain_slots(|window| live_windows.contains(&window));
         self.anim.tick(Timing::from_config(&config.animation))
     }
 

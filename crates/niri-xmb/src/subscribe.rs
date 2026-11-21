@@ -3,7 +3,7 @@ use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -32,10 +32,9 @@ struct HubState {
     /// `generation` alone, and subscribers must still receive it.
     sequence: u64,
     latest_gamepad: Option<Arc<Published>>,
-    /// Increments on every gamepad publish; independent of `sequence` so a
-    /// snapshot publish never hides a pending gamepad frame (or vice versa).
+    /// Highest gamepad sequence stored in `latest_gamepad`; independent of
+    /// `sequence` so a snapshot publish never hides a pending gamepad frame.
     gamepad_sequence: u64,
-    input_sequence: u64,
     next_subscriber: u64,
     inputs: HashMap<u64, VecDeque<Arc<Published>>>,
 }
@@ -56,6 +55,8 @@ enum Published {
 /// Input verbs never coalesce: each subscriber keeps its own last 32 events.
 pub struct SubscriptionHub {
     instance: String,
+    next_gamepad_sequence: AtomicU64,
+    next_input_sequence: AtomicU64,
     state: Mutex<HubState>,
     signal: Condvar,
 }
@@ -64,6 +65,8 @@ impl SubscriptionHub {
     pub fn new() -> Self {
         Self {
             instance: generate_instance(),
+            next_gamepad_sequence: AtomicU64::new(0),
+            next_input_sequence: AtomicU64::new(0),
             state: Mutex::new(HubState::default()),
             signal: Condvar::new(),
         }
@@ -88,9 +91,10 @@ impl SubscriptionHub {
                 line: Arc::new(raw + "\n"),
             }
         };
+        let published = Arc::new(published);
         let mut state = self.state.lock().unwrap();
         state.sequence += 1;
-        state.latest = Some(Arc::new(published));
+        state.latest = Some(published);
         drop(state);
         self.signal.notify_all();
     }
@@ -102,9 +106,7 @@ impl SubscriptionHub {
     /// 60 Hz; the hub keeps only the newest frame, so a slow subscriber
     /// skips intermediate stick positions instead of lagging behind them.
     pub fn publish_gamepad(&self, gamepad_body: &str) {
-        let mut state = self.state.lock().unwrap();
-        state.gamepad_sequence += 1;
-        let sequence = state.gamepad_sequence;
+        let sequence = self.next_gamepad_sequence.fetch_add(1, Ordering::Relaxed) + 1;
         let raw = format!(
             "{{\"type\":\"gamepad\",\"protocol\":{STREAM_PROTOCOL},\
              \"instance\":\"{}\",\"sequence\":{sequence},\"gamepad\":{gamepad_body}}}",
@@ -117,7 +119,12 @@ impl SubscriptionHub {
                 line: Arc::new(raw + "\n"),
             }
         };
-        state.latest_gamepad = Some(Arc::new(published));
+        let published = Arc::new(published);
+        let mut state = self.state.lock().unwrap();
+        if sequence > state.gamepad_sequence {
+            state.gamepad_sequence = sequence;
+            state.latest_gamepad = Some(published);
+        }
         drop(state);
         self.signal.notify_all();
     }
@@ -125,15 +132,14 @@ impl SubscriptionHub {
     /// Queue one verb per subscriber. Overflow drops the oldest unsent verb.
     /// New subscribers receive only input published after they attached.
     pub fn publish_input(&self, verb: PopupVerb, window: u64) {
-        let mut state = self.state.lock().unwrap();
-        state.input_sequence += 1;
-        let seq = state.input_sequence;
+        let seq = self.next_input_sequence.fetch_add(1, Ordering::Relaxed) + 1;
         let frame = Arc::new(Published::Snapshot {
             line: Arc::new(format!(
                 "{{\"type\":\"verb\",\"verb\":\"{}\",\"seq\":{seq},\"window\":{window}}}\n",
                 verb.name()
             )),
         });
+        let mut state = self.state.lock().unwrap();
         for queue in state.inputs.values_mut() {
             if queue.len() == INPUT_QUEUE_CAPACITY {
                 queue.pop_front();

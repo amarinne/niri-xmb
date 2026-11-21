@@ -691,3 +691,59 @@ fn truncation_keeps_the_longest_prefix_that_fits() {
     );
     assert!(clipped.chars().count() < label.chars().count());
 }
+
+#[test]
+fn single_pass_opening_popup_preserves_hit_zones_and_pixels() {
+    let config = still_config();
+    let snapshot = row_snapshot(&[1, 2, 3]);
+    let surface = popup_surface();
+    let mut renderer = Renderer::new();
+    settle(&mut renderer, &snapshot, &config);
+
+    let mut settled_pixmap = Pixmap::new(surface.width, surface.height).unwrap();
+    let mut settled_zones = Vec::new();
+    let mut layer = None;
+    let settled_panel = renderer
+        .render_popup_layer(
+            &mut settled_pixmap,
+            &mut layer,
+            &surface.output,
+            &snapshot,
+            &config,
+            None,
+            1.0,
+            &mut settled_zones,
+        )
+        .expect("settled panel");
+
+    let mut opening_pixmap = Pixmap::new(surface.width, surface.height).unwrap();
+    let mut opening_zones = Vec::new();
+    let opening_panel = renderer
+        .render_popup_layer(
+            &mut opening_pixmap,
+            &mut layer,
+            &surface.output,
+            &snapshot,
+            &config,
+            None,
+            0.5,
+            &mut opening_zones,
+        )
+        .expect("opening panel");
+
+    assert_eq!(settled_panel.x, opening_panel.x);
+    assert_eq!(settled_panel.y, opening_panel.y);
+    assert_eq!(settled_panel.width, opening_panel.width);
+    assert_eq!(settled_panel.height, opening_panel.height);
+    assert_eq!(settled_zones.len(), opening_zones.len());
+    for (a, b) in settled_zones.iter().zip(opening_zones.iter()) {
+        assert!((a.rect.x - b.rect.x).abs() < 1e-3);
+        assert!((a.rect.y - b.rect.y).abs() < 1e-3);
+        assert!((a.rect.width - b.rect.width).abs() < 1e-3);
+        assert!((a.rect.height - b.rect.height).abs() < 1e-3);
+    }
+    assert!(
+        opening_pixmap.data().iter().any(|&b| b != 0),
+        "opening transition must composite visible pixels onto the surface"
+    );
+}

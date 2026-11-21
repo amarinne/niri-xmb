@@ -7,7 +7,7 @@ use crate::wayland::WakeHandle;
 use crossbeam_channel::{Receiver, Sender};
 use evdev::{EventType, InputEvent};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -88,10 +88,15 @@ impl GamepadLive {
     /// Fold one evdev event into the state read by `status`. Returns true
     /// when the visible state actually changed, so callers can skip
     /// publishing duplicate frames for repeated axis reports.
-    pub(super) fn record(&mut self, event: &InputEvent, ranges: &HashMap<u16, (i32, i32)>) -> bool {
+    pub(super) fn record(
+        &mut self,
+        event: &InputEvent,
+        ranges: &HashMap<u16, (i32, i32)>,
+        now: Instant,
+    ) -> bool {
         let code = event.code();
         if event.event_type() == EventType::KEY && event.value() == 1 {
-            self.last_input = Some(Instant::now());
+            self.last_input = Some(now);
         }
         match event.event_type() {
             EventType::KEY => {
@@ -123,7 +128,7 @@ impl GamepadLive {
                     && value != 0.0
                     && self.axes.get(&code).copied().unwrap_or(0.0) != value
                 {
-                    self.last_input = Some(Instant::now());
+                    self.last_input = Some(now);
                 }
                 self.axes.insert(code, value) != Some(value)
             }
@@ -152,26 +157,45 @@ impl GamepadLive {
     }
 }
 
+/// Mutable state shared between the hotplug supervisor, readers, and status
+/// publisher behind a single lock so `build_status` takes one tear-free
+/// snapshot instead of seven separate lock acquisitions.
+pub(super) struct GamepadSharedState {
+    pub(super) context: PadContext,
+    pub(super) readers: HashMap<String, GamepadReaderStatus>,
+    pub(super) connected: Vec<GamepadDeviceStatus>,
+    pub(super) live: HashMap<String, GamepadLive>,
+    pub(super) discovery: GamepadDiscoveryStatus,
+}
+
 /// Handles shared by the hotplug supervisor, the reader threads, and the
 /// status publisher.
 ///
 /// Every field is already a cheap handle (an `Arc` or a channel sender), so a
 /// clone only bumps refcounts. Passing one struct keeps the thread entry
-/// points small instead of repeating the same eight arguments.
+/// points small instead of repeating the same arguments.
 #[derive(Clone)]
 pub(super) struct GamepadShared {
     pub(super) stop: Arc<AtomicBool>,
-    pub(super) context: Arc<Mutex<PadContext>>,
+    /// Lock-free mirror of `state.context.generation` for hot-path checks in
+    /// `try_recv` and per-event reader loops.
+    pub(super) generation: Arc<AtomicU64>,
+    pub(super) state: Arc<Mutex<GamepadSharedState>>,
     pub(super) hints: GamepadHints,
-    pub(super) readers: Arc<Mutex<HashMap<String, GamepadReaderStatus>>>,
     pub(super) preset: GamepadPreset,
     pub(super) open_combo: bool,
-    pub(super) devices: Arc<AtomicUsize>,
-    pub(super) connected: Arc<Mutex<Vec<GamepadDeviceStatus>>>,
-    pub(super) live: Arc<Mutex<HashMap<String, GamepadLive>>>,
-    pub(super) discovery: Arc<Mutex<GamepadDiscoveryStatus>>,
     pub(super) live_notify: Sender<()>,
     pub(super) wake: WakeHandle,
+}
+
+impl GamepadShared {
+    pub(super) fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
+
+    pub(super) fn publish_generation(&self, generation: u64) {
+        self.generation.store(generation, Ordering::Release);
+    }
 }
 
 /// Whether a live entry should be kept while its reader is still active.
@@ -235,62 +259,58 @@ pub fn gamepad_status_json(status: Option<&GamepadStatus>) -> serde_json::Value 
 }
 
 pub(super) fn build_status(shared: &GamepadShared) -> GamepadStatus {
-    let context = shared.context.lock().unwrap().clone();
-    let connected = shared.connected.lock().unwrap().clone();
-    let live = shared.live.lock().unwrap();
-    let active_device = connected
+    let state = shared.state.lock().unwrap();
+    let mode = state.context.mode();
+    let default_controls = state.context.default_controls;
+    let active_device = state
+        .connected
         .iter()
-        .filter(|device| live.contains_key(&device.path))
+        .filter(|device| state.live.contains_key(&device.path))
         .min_by_key(|device| {
             (
-                std::cmp::Reverse(live[&device.path].last_input),
+                std::cmp::Reverse(state.live[&device.path].last_input),
                 &device.path,
             )
         })
         .map(|device| device.path.clone());
     let hints_resolved = if shared.hints == GamepadHints::Auto {
-        connected
+        state
+            .connected
             .iter()
             .find(|device| Some(&device.path) == active_device.as_ref())
             .map_or(GamepadHints::Xbox, |device| device.hints)
     } else {
         shared.hints
     };
-    drop(live);
-    let mut readers: Vec<_> = shared.readers.lock().unwrap().values().cloned().collect();
+    let mut readers: Vec<_> = state.readers.values().cloned().collect();
     readers.sort_by(|a, b| a.path.cmp(&b.path));
+    let connected = state.connected.clone();
+    let devices = connected.len();
+    let mut live: Vec<GamepadDeviceLive> = state
+        .live
+        .iter()
+        .map(|(path, entry)| GamepadDeviceLive {
+            path: path.clone(),
+            buttons: entry.buttons.clone(),
+            axes: entry.axes.clone(),
+        })
+        .collect();
+    live.sort_by(|a, b| a.path.cmp(&b.path));
+    let discovery = Some(state.discovery.clone());
+    drop(state);
     GamepadStatus {
-        mode: context.mode(),
-        default_controls: context.default_controls,
+        mode,
+        default_controls,
         hints: shared.hints,
         hints_resolved,
         active_device,
         readers,
         preset: shared.preset,
-        open_combo: !context.default_controls && shared.open_combo,
-        devices: shared.devices.load(Ordering::Relaxed),
-        connected: shared
-            .connected
-            .lock()
-            .map(|d| d.clone())
-            .unwrap_or_default(),
-        live: shared
-            .live
-            .lock()
-            .map(|live| {
-                let mut entries: Vec<GamepadDeviceLive> = live
-                    .iter()
-                    .map(|(path, state)| GamepadDeviceLive {
-                        path: path.clone(),
-                        buttons: state.buttons.clone(),
-                        axes: state.axes.clone(),
-                    })
-                    .collect();
-                entries.sort_by(|a, b| a.path.cmp(&b.path));
-                entries
-            })
-            .unwrap_or_default(),
-        discovery: shared.discovery.lock().ok().map(|d| d.clone()),
+        open_combo: !default_controls && shared.open_combo,
+        devices,
+        connected,
+        live,
+        discovery,
     }
 }
 
@@ -339,28 +359,29 @@ mod tests {
 
     #[test]
     fn live_state_tracks_buttons_and_normalizes_axes() {
+        let now = Instant::now();
         let mut live = GamepadLive::default();
         let ranges = HashMap::from([
             (AbsoluteAxisCode::ABS_X.0, (-32768, 32767)),
             (AbsoluteAxisCode::ABS_Z.0, (0, 255)),
         ]);
-        live.record(&key(KeyCode::BTN_SOUTH, 1), &ranges);
+        live.record(&key(KeyCode::BTN_SOUTH, 1), &ranges, now);
         assert!(live.buttons.contains(&KeyCode::BTN_SOUTH.0));
-        live.record(&key(KeyCode::BTN_SOUTH, 0), &ranges);
+        live.record(&key(KeyCode::BTN_SOUTH, 0), &ranges, now);
         assert!(live.buttons.is_empty());
-        live.record(&abs(AbsoluteAxisCode::ABS_Z, 128), &ranges);
+        live.record(&abs(AbsoluteAxisCode::ABS_Z, 128), &ranges, now);
         let trigger = live.axes[&AbsoluteAxisCode::ABS_Z.0];
         assert!((trigger - 0.502).abs() < 0.01, "{trigger}");
-        live.record(&abs(AbsoluteAxisCode::ABS_X, 32767), &ranges);
+        live.record(&abs(AbsoluteAxisCode::ABS_X, 32767), &ranges, now);
         assert!((live.axes[&AbsoluteAxisCode::ABS_X.0] - 1.0).abs() < 0.01);
-        live.record(&hat(AbsoluteAxisCode::ABS_HAT0X, -1), &ranges);
+        live.record(&hat(AbsoluteAxisCode::ABS_HAT0X, -1), &ranges, now);
         assert_eq!(live.axes[&AbsoluteAxisCode::ABS_HAT0X.0], -1.0);
         // Change reporting drives the push publisher: repeats are not
         // changes, new values are.
-        assert!(!live.record(&hat(AbsoluteAxisCode::ABS_HAT0X, -1), &ranges));
-        assert!(live.record(&hat(AbsoluteAxisCode::ABS_HAT0X, 1), &ranges));
-        assert!(live.record(&key(KeyCode::BTN_SOUTH, 1), &ranges));
-        assert!(!live.record(&key(KeyCode::BTN_SOUTH, 1), &ranges));
+        assert!(!live.record(&hat(AbsoluteAxisCode::ABS_HAT0X, -1), &ranges, now));
+        assert!(live.record(&hat(AbsoluteAxisCode::ABS_HAT0X, 1), &ranges, now));
+        assert!(live.record(&key(KeyCode::BTN_SOUTH, 1), &ranges, now));
+        assert!(!live.record(&key(KeyCode::BTN_SOUTH, 1), &ranges, now));
         live.clear();
         assert!(live.buttons.is_empty() && live.axes.is_empty());
     }
@@ -387,6 +408,7 @@ mod tests {
 
     #[test]
     fn live_state_tracks_xbox_sticks_and_triggers_neutral_and_live() {
+        let now = Instant::now();
         let mut live = GamepadLive::default();
         let ranges = HashMap::from([
             (AbsoluteAxisCode::ABS_X.0, (-32768, 32767)),
@@ -403,7 +425,7 @@ mod tests {
             AbsoluteAxisCode::ABS_RX,
             AbsoluteAxisCode::ABS_RY,
         ] {
-            live.record(&abs(axis, 0), &ranges);
+            live.record(&abs(axis, 0), &ranges, now);
             assert!(
                 live.axes[&axis.0].abs() < 0.01,
                 "neutral {:?} should read ~0, got {}",
@@ -411,19 +433,19 @@ mod tests {
                 live.axes[&axis.0]
             );
         }
-        live.record(&abs(AbsoluteAxisCode::ABS_Z, 0), &ranges);
-        live.record(&abs(AbsoluteAxisCode::ABS_RZ, 0), &ranges);
+        live.record(&abs(AbsoluteAxisCode::ABS_Z, 0), &ranges, now);
+        live.record(&abs(AbsoluteAxisCode::ABS_RZ, 0), &ranges, now);
         assert_eq!(live.axes[&AbsoluteAxisCode::ABS_Z.0], 0.0);
         assert_eq!(live.axes[&AbsoluteAxisCode::ABS_RZ.0], 0.0);
         // Non-neutral deflection normalizes to the expected live range.
-        live.record(&abs(AbsoluteAxisCode::ABS_X, 16384), &ranges);
+        live.record(&abs(AbsoluteAxisCode::ABS_X, 16384), &ranges, now);
         assert!((live.axes[&AbsoluteAxisCode::ABS_X.0] - 0.5).abs() < 0.02);
-        live.record(&abs(AbsoluteAxisCode::ABS_Z, 255), &ranges);
+        live.record(&abs(AbsoluteAxisCode::ABS_Z, 255), &ranges, now);
         assert_eq!(live.axes[&AbsoluteAxisCode::ABS_Z.0], 1.0);
-        live.record(&abs(AbsoluteAxisCode::ABS_RZ, 128), &ranges);
+        live.record(&abs(AbsoluteAxisCode::ABS_RZ, 128), &ranges, now);
         assert!((live.axes[&AbsoluteAxisCode::ABS_RZ.0] - 0.502).abs() < 0.01);
         // Returning to neutral is a visible change, not a duplicate.
-        assert!(live.record(&abs(AbsoluteAxisCode::ABS_X, 0), &ranges));
+        assert!(live.record(&abs(AbsoluteAxisCode::ABS_X, 0), &ranges, now));
         assert!(live.axes[&AbsoluteAxisCode::ABS_X.0].abs() < 0.01);
     }
 }
@@ -448,46 +470,56 @@ mod studio_status_tests {
         };
         let shared = GamepadShared {
             stop: Arc::new(AtomicBool::new(false)),
-            context: Arc::new(Mutex::new(PadContext::new(GamepadMode::Game))),
+            generation: Arc::new(AtomicU64::new(0)),
+            state: Arc::new(Mutex::new(GamepadSharedState {
+                context: PadContext::new(GamepadMode::Game),
+                connected: vec![
+                    device("b", GamepadHints::Nintendo),
+                    device("a", GamepadHints::Playstation),
+                ],
+                live: HashMap::from([
+                    ("a".into(), GamepadLive::default()),
+                    ("b".into(), GamepadLive::default()),
+                ]),
+                discovery: GamepadDiscoveryStatus {
+                    mode: "automatic".into(),
+                    last_scan_ms: 0,
+                    candidates: 2,
+                    accepted: 2,
+                    rejected: 0,
+                    errors: vec![],
+                },
+                readers: HashMap::from([(
+                    "a".into(),
+                    GamepadReaderStatus {
+                        path: "a".into(),
+                        owns_pad: false,
+                        grabbed: false,
+                        grab_error: Some("Device or resource busy (os error 16)".into()),
+                    },
+                )]),
+            })),
             hints: GamepadHints::Auto,
             preset: GamepadPreset::None,
             open_combo: true,
-            devices: Arc::new(AtomicUsize::new(2)),
-            connected: Arc::new(Mutex::new(vec![
-                device("b", GamepadHints::Nintendo),
-                device("a", GamepadHints::Playstation),
-            ])),
-            live: Arc::new(Mutex::new(HashMap::from([
-                ("a".into(), GamepadLive::default()),
-                ("b".into(), GamepadLive::default()),
-            ]))),
-            discovery: Arc::new(Mutex::new(GamepadDiscoveryStatus {
-                mode: "automatic".into(),
-                last_scan_ms: 0,
-                candidates: 2,
-                accepted: 2,
-                rejected: 0,
-                errors: vec![],
-            })),
-            readers: Arc::new(Mutex::new(HashMap::from([(
-                "a".into(),
-                GamepadReaderStatus {
-                    path: "a".into(),
-                    owns_pad: false,
-                    grabbed: false,
-                    grab_error: Some("Device or resource busy (os error 16)".into()),
-                },
-            )]))),
             live_notify: notify,
             wake: wake.handle(),
         };
         let status = build_status(&shared);
         assert_eq!(status.active_device.as_deref(), Some("a"));
         assert_eq!(status.hints_resolved, GamepadHints::Playstation);
-        shared.live.lock().unwrap().get_mut("b").unwrap().record(
-            &InputEvent::new(EventType::KEY.0, KeyCode::BTN_SOUTH.0, 1),
-            &HashMap::new(),
-        );
+        shared
+            .state
+            .lock()
+            .unwrap()
+            .live
+            .get_mut("b")
+            .unwrap()
+            .record(
+                &InputEvent::new(EventType::KEY.0, KeyCode::BTN_SOUTH.0, 1),
+                &HashMap::new(),
+                Instant::now(),
+            );
         let status = build_status(&shared);
         assert_eq!(status.active_device.as_deref(), Some("b"));
         assert_eq!(status.hints_resolved, GamepadHints::Nintendo);
@@ -503,22 +535,21 @@ mod studio_status_tests {
                 .unwrap()
                 .contains("busy")
         );
-        shared.live.lock().unwrap().remove("b");
-        shared
-            .connected
-            .lock()
-            .unwrap()
-            .retain(|device| device.path != "b");
+        {
+            let mut state = shared.state.lock().unwrap();
+            state.live.remove("b");
+            state.connected.retain(|device| device.path != "b");
+        }
         assert_eq!(
             build_status(&shared).hints_resolved,
             GamepadHints::Playstation
         );
-        shared.live.lock().unwrap().clear();
+        shared.state.lock().unwrap().live.clear();
         assert_eq!(build_status(&shared).hints_resolved, GamepadHints::Xbox);
         let mut shared = shared;
         shared.hints = GamepadHints::Nintendo;
         assert_eq!(build_status(&shared).hints_resolved, GamepadHints::Nintendo);
-        shared.context.lock().unwrap().defaults(true);
+        shared.state.lock().unwrap().context.defaults(true);
         assert_eq!(
             gamepad_status_json(Some(&build_status(&shared)))["default_controls"],
             true
@@ -543,5 +574,94 @@ mod studio_status_tests {
         assert!(live.last_input.is_none());
         live.deliberate_tick(now + Duration::from_millis(2100));
         assert!(live.last_input.is_some());
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_slice3_build_status_60hz() {
+        use std::hint::black_box;
+        let wake = WakePipe::new().unwrap();
+        let (notify, _) = crossbeam_channel::bounded(1);
+        let device = |path: &str, hints| GamepadDeviceStatus {
+            path: path.into(),
+            name: "Flydigi VADER4".into(),
+            preset: GamepadPreset::Xbox,
+            vendor: 0x37d7,
+            product: 0x2401,
+            hints,
+        };
+        let mut live_a = GamepadLive::default();
+        live_a.buttons.insert(KeyCode::BTN_SOUTH.0);
+        live_a.axes.insert(evdev::AbsoluteAxisCode::ABS_X.0, 0.5);
+        live_a.axes.insert(evdev::AbsoluteAxisCode::ABS_Y.0, -0.25);
+        live_a.axes.insert(evdev::AbsoluteAxisCode::ABS_Z.0, 0.75);
+        let mut live_b = GamepadLive::default();
+        live_b.axes.insert(evdev::AbsoluteAxisCode::ABS_RX.0, 0.1);
+        let shared = GamepadShared {
+            stop: Arc::new(AtomicBool::new(false)),
+            generation: Arc::new(AtomicU64::new(0)),
+            state: Arc::new(Mutex::new(GamepadSharedState {
+                context: PadContext::new(GamepadMode::Navi),
+                connected: vec![
+                    device(
+                        "/dev/input/by-id/usb-Pad_A-event-joystick",
+                        GamepadHints::Xbox,
+                    ),
+                    device(
+                        "/dev/input/by-id/usb-Pad_B-event-joystick",
+                        GamepadHints::Playstation,
+                    ),
+                ],
+                live: HashMap::from([
+                    ("/dev/input/by-id/usb-Pad_A-event-joystick".into(), live_a),
+                    ("/dev/input/by-id/usb-Pad_B-event-joystick".into(), live_b),
+                ]),
+                discovery: GamepadDiscoveryStatus {
+                    mode: "automatic".into(),
+                    last_scan_ms: 2,
+                    candidates: 2,
+                    accepted: 2,
+                    rejected: 4,
+                    errors: vec![],
+                },
+                readers: HashMap::from([
+                    (
+                        "/dev/input/by-id/usb-Pad_A-event-joystick".into(),
+                        GamepadReaderStatus {
+                            path: "/dev/input/by-id/usb-Pad_A-event-joystick".into(),
+                            owns_pad: true,
+                            grabbed: true,
+                            grab_error: None,
+                        },
+                    ),
+                    (
+                        "/dev/input/by-id/usb-Pad_B-event-joystick".into(),
+                        GamepadReaderStatus {
+                            path: "/dev/input/by-id/usb-Pad_B-event-joystick".into(),
+                            owns_pad: true,
+                            grabbed: true,
+                            grab_error: None,
+                        },
+                    ),
+                ]),
+            })),
+            hints: GamepadHints::Auto,
+            preset: GamepadPreset::Auto,
+            open_combo: true,
+            live_notify: notify,
+            wake: wake.handle(),
+        };
+        // 60 Hz for 100 simulated seconds = 6,000 calls (reported per 600 calls = 10s @ 60Hz and per call).
+        let iters = 6_000usize;
+        let t0 = Instant::now();
+        for _ in 0..iters {
+            black_box(build_status(&shared));
+        }
+        let elapsed = t0.elapsed();
+        println!(
+            "BENCH_SLICE3 build_status_60hz_10s(600_calls)={:.3}ms per_call={:.3}us",
+            elapsed.as_secs_f64() * 1_000.0 * (600.0 / iters as f64),
+            elapsed.as_secs_f64() * 1_000_000.0 / iters as f64,
+        );
     }
 }

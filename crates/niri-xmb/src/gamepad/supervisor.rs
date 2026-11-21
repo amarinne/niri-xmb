@@ -6,10 +6,13 @@ use super::discovery::hotplug_diff;
 use super::navi::NaviRuntime;
 use super::presets::{binding_map_for, has_gamepad_input, record_controller};
 use super::reader::reader_loop;
-use super::shared::{DeviceCandidate, NodeId, discover_snapshot, resolve_identity};
+use super::shared::{
+    DeviceCandidate, DiscoverySnapshot, NodeId, discover_snapshot, resolve_identity,
+};
 use super::status::{
     GamepadDeviceStatus, GamepadDiscoveryError, GamepadDiscoveryStatus, GamepadLive, GamepadShared,
-    GamepadStatus, build_status, gamepad_publisher_loop, live_session_is_active,
+    GamepadSharedState, GamepadStatus, build_status, gamepad_publisher_loop,
+    live_session_is_active,
 };
 use crate::config::{GamepadConfig, GamepadHints, GamepadMode, GamepadPreset};
 use crate::wayland::WakeHandle;
@@ -18,7 +21,7 @@ use crossbeam_channel::{Receiver, Sender, bounded, unbounded};
 use evdev::Device;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -26,6 +29,7 @@ use std::time::{Duration, Instant};
 const HOTPLUG_POLL_INTERVAL: Duration = Duration::from_millis(500);
 const HOTPLUG_SLEEP_SLICE: Duration = Duration::from_millis(100);
 const READER_RETRY_BACKOFF: Duration = Duration::from_secs(2);
+const MAX_DISCOVERY_ERRORS: usize = 8;
 
 /// A running gamepad hotplug watcher.
 ///
@@ -48,6 +52,218 @@ struct ActiveReader {
     vendor: u16,
     product: u16,
     hints: GamepadHints,
+}
+
+/// Pure hotplug reconciliation state machine, decoupled from evdev and OS threads.
+///
+/// Tracks debounce, retry backoff, per-device failure logging, skipped devices,
+/// and disconnect-mode-reset state so hotplug behavior can be tested deterministically.
+pub(super) struct SupervisorState {
+    first_scan: bool,
+    seen_previous: HashSet<NodeId>,
+    retry_at: HashMap<NodeId, Instant>,
+    failures: HashSet<NodeId>,
+    skipped: HashSet<NodeId>,
+    had_active: bool,
+}
+
+impl Default for SupervisorState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+pub(super) struct SupervisorPlan {
+    pub(super) stop_nodes: Vec<NodeId>,
+    pub(super) start_candidates: Vec<DeviceCandidate>,
+    pub(super) desired_empty: bool,
+    pub(super) discovery: GamepadDiscoveryStatus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum StartOutcome {
+    Started,
+    Skipped,
+    Failed,
+}
+
+pub(super) struct StartRecord {
+    pub(super) log_failure: bool,
+    pub(super) error: Option<GamepadDiscoveryError>,
+}
+
+fn push_bounded_error(errors: &mut Vec<GamepadDiscoveryError>, error: GamepadDiscoveryError) {
+    errors.push(error);
+    if errors.len() > MAX_DISCOVERY_ERRORS {
+        let keep = errors.len() - MAX_DISCOVERY_ERRORS;
+        errors.drain(0..keep);
+    }
+}
+
+impl SupervisorState {
+    pub(super) fn new() -> Self {
+        Self {
+            first_scan: true,
+            seen_previous: HashSet::new(),
+            retry_at: HashMap::new(),
+            failures: HashSet::new(),
+            skipped: HashSet::new(),
+            had_active: false,
+        }
+    }
+
+    /// Reconcile a fresh discovery snapshot against the currently running and
+    /// recently finished reader nodes at virtual time `now`.
+    pub(super) fn reconcile(
+        &mut self,
+        snap: DiscoverySnapshot,
+        mode: &str,
+        active_nodes: &HashSet<NodeId>,
+        finished_nodes: &[NodeId],
+        now: Instant,
+    ) -> SupervisorPlan {
+        let accepted_count = snap.candidates.len();
+        let current_nodes: HashSet<NodeId> =
+            snap.candidates.iter().map(|c| c.node.clone()).collect();
+        // Accept all candidates immediately on the first startup scan; every
+        // subsequent scan requires a candidate to appear in two consecutive
+        // cycles so transient udev/USB churn does not spawn throwaway readers.
+        // Using an explicit `first_scan` flag prevents an empty scan (all pads
+        // unplugged) from disabling debounce on the next plug event.
+        let desired_candidates: Vec<DeviceCandidate> = snap
+            .candidates
+            .into_iter()
+            .filter(|c| self.first_scan || self.seen_previous.contains(&c.node))
+            .collect();
+        self.first_scan = false;
+        self.seen_previous = current_nodes;
+
+        let desired_set: HashSet<NodeId> =
+            desired_candidates.iter().map(|c| c.node.clone()).collect();
+
+        let mut errors = snap.errors;
+        if errors.len() > MAX_DISCOVERY_ERRORS {
+            let keep = errors.len() - MAX_DISCOVERY_ERRORS;
+            errors.drain(0..keep);
+        }
+
+        self.retry_at.retain(|node, _| desired_set.contains(node));
+        self.failures.retain(|node| desired_set.contains(node));
+        self.skipped.retain(|node| desired_set.contains(node));
+
+        let finished_set: HashSet<&NodeId> = finished_nodes.iter().collect();
+        for node in finished_nodes {
+            if desired_set.contains(node) {
+                self.retry_at
+                    .insert(node.clone(), now + READER_RETRY_BACKOFF);
+                push_bounded_error(
+                    &mut errors,
+                    GamepadDiscoveryError {
+                        kind: "reader_exited".to_string(),
+                        path: node.path.display().to_string(),
+                    },
+                );
+            }
+        }
+
+        let remaining_active: HashSet<NodeId> = active_nodes
+            .iter()
+            .filter(|node| !finished_set.contains(node))
+            .cloned()
+            .collect();
+        let desired_nodes: Vec<NodeId> =
+            desired_candidates.iter().map(|c| c.node.clone()).collect();
+        let (start_nodes, stop_nodes) = hotplug_diff(&desired_nodes, &remaining_active);
+        let start_set: HashSet<NodeId> = start_nodes.into_iter().collect();
+
+        for node in &stop_nodes {
+            self.retry_at.remove(node);
+            self.failures.remove(node);
+            self.skipped.remove(node);
+        }
+
+        let start_candidates = desired_candidates
+            .into_iter()
+            .filter(|cand| {
+                let node = &cand.node;
+                start_set.contains(node)
+                    && !self.skipped.contains(node)
+                    && !self.retry_at.get(node).is_some_and(|until| now < *until)
+            })
+            .collect();
+
+        SupervisorPlan {
+            stop_nodes,
+            start_candidates,
+            desired_empty: desired_set.is_empty(),
+            discovery: GamepadDiscoveryStatus {
+                mode: mode.to_string(),
+                last_scan_ms: snap.scan_ms,
+                candidates: accepted_count + snap.rejected,
+                accepted: accepted_count,
+                rejected: snap.rejected,
+                errors,
+            },
+        }
+    }
+
+    pub(super) fn record_start_result(
+        &mut self,
+        node: &NodeId,
+        display_path: &Path,
+        outcome: StartOutcome,
+        now: Instant,
+    ) -> StartRecord {
+        match outcome {
+            StartOutcome::Started => {
+                self.had_active = true;
+                self.retry_at.remove(node);
+                self.failures.remove(node);
+                self.skipped.remove(node);
+                StartRecord {
+                    log_failure: false,
+                    error: None,
+                }
+            }
+            StartOutcome::Skipped => {
+                self.retry_at.remove(node);
+                self.failures.remove(node);
+                self.skipped.insert(node.clone());
+                StartRecord {
+                    log_failure: false,
+                    error: None,
+                }
+            }
+            StartOutcome::Failed => {
+                let first_failure = self.failures.insert(node.clone());
+                self.retry_at
+                    .insert(node.clone(), now + READER_RETRY_BACKOFF);
+                StartRecord {
+                    log_failure: first_failure,
+                    error: Some(GamepadDiscoveryError {
+                        kind: "open_failed".to_string(),
+                        path: display_path.display().to_string(),
+                    }),
+                }
+            }
+        }
+    }
+
+    /// Whether the supervisor should reset Navi mode back to Game after the
+    /// last active controller disconnected and no desired controllers remain.
+    pub(super) fn should_reset_mode(
+        &mut self,
+        active_is_empty: bool,
+        desired_is_empty: bool,
+        reset_on_disconnect: bool,
+    ) -> bool {
+        if self.had_active && active_is_empty && desired_is_empty && reset_on_disconnect {
+            self.had_active = false;
+            true
+        } else {
+            false
+        }
+    }
 }
 
 impl GamepadService {
@@ -81,11 +297,9 @@ impl GamepadService {
         // Releases must never be dropped or block a reader being joined.
         let (tx, rx) = unbounded();
         let stop = Arc::new(AtomicBool::new(false));
-        let context = Arc::new(Mutex::new(PadContext::new(navi.default_mode)));
-        let devices = Arc::new(AtomicUsize::new(0));
-        let connected = Arc::new(Mutex::new(Vec::new()));
-        let live = Arc::new(Mutex::new(HashMap::new()));
-        let discovery = Arc::new(Mutex::new(GamepadDiscoveryStatus {
+        let context = PadContext::new(navi.default_mode);
+        let initial_generation = context.generation;
+        let discovery = GamepadDiscoveryStatus {
             mode: if config.devices.is_empty() {
                 "automatic".to_string()
             } else {
@@ -96,7 +310,7 @@ impl GamepadService {
             accepted: 0,
             rejected: 0,
             errors: Vec::new(),
-        }));
+        };
         let preset = config.preset;
         let open_combo = !combo_codes.is_empty();
         // Bounded(1): readers only signal "live state changed"; extra
@@ -104,15 +318,17 @@ impl GamepadService {
         let (live_notify, notify_rx) = bounded::<()>(1);
         let shared = GamepadShared {
             stop,
-            context,
+            generation: Arc::new(AtomicU64::new(initial_generation)),
+            state: Arc::new(Mutex::new(GamepadSharedState {
+                context,
+                readers: HashMap::new(),
+                connected: Vec::new(),
+                live: HashMap::new(),
+                discovery,
+            })),
             hints: config.button_glyphs,
-            readers: Arc::new(Mutex::new(HashMap::new())),
             preset,
             open_combo,
-            devices,
-            connected,
-            live,
-            discovery,
             live_notify: live_notify.clone(),
             wake: wake.clone(),
         };
@@ -156,7 +372,7 @@ impl GamepadService {
 
     /// Current game/navi mode.
     pub fn mode(&self) -> GamepadMode {
-        self.shared.context.lock().unwrap().mode()
+        self.shared.state.lock().unwrap().context.mode()
     }
 
     /// Current mode, configured preset, combo availability, and reader count.
@@ -165,23 +381,27 @@ impl GamepadService {
     }
 
     pub fn set_context(&self, focus: Option<(u64, String)>, popup: bool) {
-        let mut context = self.shared.context.lock().unwrap();
-        let generation = context.generation;
-        context.focus(focus, popup);
-        let changed = generation != context.generation;
-        drop(context);
+        let mut state = self.shared.state.lock().unwrap();
+        let generation = state.context.generation;
+        state.context.focus(focus, popup);
+        let changed = generation != state.context.generation;
+        if changed {
+            self.shared.publish_generation(state.context.generation);
+        }
+        drop(state);
         if changed {
             let _ = self.shared.live_notify.try_send(());
         }
     }
 
     pub fn default_controls(&self, enabled: Option<bool>) -> bool {
-        let mut context = self.shared.context.lock().unwrap();
+        let mut state = self.shared.state.lock().unwrap();
         if let Some(enabled) = enabled {
-            context.defaults(enabled);
+            state.context.defaults(enabled);
+            self.shared.publish_generation(state.context.generation);
         }
-        let active = context.default_controls;
-        drop(context);
+        let active = state.context.default_controls;
+        drop(state);
         let _ = self.shared.live_notify.try_send(());
         self.shared.wake.wake();
         active
@@ -189,7 +409,7 @@ impl GamepadService {
 
     pub fn try_recv(&self) -> Option<GamepadEvent> {
         loop {
-            let generation = self.shared.context.lock().unwrap().generation;
+            let generation = self.shared.generation();
             let mut outputs = self.outputs.lock().unwrap();
             if let Some(event) = outputs.next_release(generation) {
                 return Some(event);
@@ -225,11 +445,12 @@ fn supervisor_loop(
     tx: Sender<QueuedEvent>,
 ) {
     let mut active: HashMap<NodeId, ActiveReader> = HashMap::new();
-    let mut retry_at: HashMap<NodeId, Instant> = HashMap::new();
-    let mut failures: HashSet<NodeId> = HashSet::new();
-    let mut skipped: HashSet<NodeId> = HashSet::new();
-    let mut seen_previous: HashSet<NodeId> = HashSet::new();
-    let mut had_active = false;
+    let mut supervisor = SupervisorState::new();
+    let mode = if config.devices.is_empty() {
+        "automatic"
+    } else {
+        "explicit"
+    };
     tracing::info!(
         combo = combo_codes.len(),
         mode = ?navi.default_mode,
@@ -238,171 +459,109 @@ fn supervisor_loop(
 
     while !shared.stop.load(Ordering::Relaxed) {
         let snap = discover_snapshot(&config.devices);
-        // debounce: only accept candidates present in previous cycle
-        let accepted_count = snap.candidates.len();
-        let current_nodes: HashSet<NodeId> =
-            snap.candidates.iter().map(|c| c.node.clone()).collect();
-        let desired_candidates: Vec<DeviceCandidate> = snap
-            .candidates
-            .into_iter()
-            .filter(|c| seen_previous.contains(&c.node) || seen_previous.is_empty())
-            .collect();
-        // First scan accepts immediately.
-        if seen_previous.is_empty() {
-            // accept all
-        } else {
-            // already filtered
-        }
-        seen_previous = current_nodes;
-
-        let desired_set: HashSet<NodeId> =
-            desired_candidates.iter().map(|c| c.node.clone()).collect();
-
-        // update diagnostics
-        if let Ok(mut d) = shared.discovery.lock() {
-            d.mode = if config.devices.is_empty() {
-                "automatic".to_string()
-            } else {
-                "explicit".to_string()
-            };
-            d.last_scan_ms = snap.scan_ms;
-            d.candidates = accepted_count + snap.rejected;
-            d.accepted = accepted_count;
-            d.rejected = snap.rejected;
-            d.errors = snap.errors.clone();
-        }
-
-        retry_at.retain(|node, _| desired_set.contains(node));
-        failures.retain(|node| desired_set.contains(node));
-        skipped.retain(|node| desired_set.contains(node));
-
         let finished: Vec<NodeId> = active
             .iter()
             .filter(|(_, reader)| reader.handle.is_finished())
             .map(|(node, _)| node.clone())
             .collect();
+        let active_nodes: HashSet<NodeId> = active.keys().cloned().collect();
+        let now = Instant::now();
+        let mut plan = supervisor.reconcile(snap, mode, &active_nodes, &finished, now);
+
         for node in finished {
             if let Some(reader) = active.remove(&node) {
                 let _ = reader.handle.join();
                 tracing::info!(path = %node.path.display(), "gamepad reader stopped");
             }
-            if desired_set.contains(&node) {
-                retry_at.insert(node.clone(), Instant::now() + READER_RETRY_BACKOFF);
-                if let Ok(mut d) = shared.discovery.lock() {
-                    d.errors.push(GamepadDiscoveryError {
-                        kind: "reader_exited".to_string(),
-                        path: node.path.display().to_string(),
-                    });
-                }
-            }
         }
 
-        let desired_nodes: Vec<NodeId> =
-            desired_candidates.iter().map(|c| c.node.clone()).collect();
-        let active_nodes: HashSet<NodeId> = active.keys().cloned().collect();
-        let (start_nodes, stale_nodes) = hotplug_diff(&desired_nodes, &active_nodes);
-        // stale removal
-        for node in stale_nodes {
+        for node in plan.stop_nodes {
             if let Some(reader) = active.remove(&node) {
                 reader.stop.store(true, Ordering::Relaxed);
                 let _ = reader.handle.join();
                 tracing::info!(path = %node.path.display(), "gamepad disconnected");
             }
-            retry_at.remove(&node);
-            failures.remove(&node);
-            skipped.remove(&node);
         }
 
-        // start new
-        for cand in &desired_candidates {
+        for cand in plan.start_candidates {
             let node = &cand.node;
-            if !start_nodes.contains(node) {
-                continue;
-            }
-            if skipped.contains(node) {
-                continue;
-            }
-            let now = Instant::now();
-            if retry_at.get(node).is_some_and(|until| now < *until) {
-                continue;
-            }
-            let path = cand.display_path.clone();
-            match start_reader(&path, &config, &combo_codes, &navi, &shared, &tx) {
+            let path = &cand.display_path;
+            let attempt_now = Instant::now();
+            match start_reader(path, &config, &combo_codes, &navi, &shared, &tx) {
                 Ok(Some(reader)) => {
                     active.insert(node.clone(), reader);
-                    had_active = true;
-                    retry_at.remove(node);
-                    failures.remove(node);
-                    skipped.remove(node);
+                    supervisor.record_start_result(node, path, StartOutcome::Started, attempt_now);
                 }
                 Ok(None) => {
-                    retry_at.remove(node);
-                    failures.remove(node);
-                    skipped.insert(node.clone());
+                    supervisor.record_start_result(node, path, StartOutcome::Skipped, attempt_now);
                 }
                 Err(error) => {
-                    if failures.insert(node.clone()) {
+                    let record = supervisor.record_start_result(
+                        node,
+                        path,
+                        StartOutcome::Failed,
+                        attempt_now,
+                    );
+                    if record.log_failure {
                         tracing::warn!(
                             path = %node.path.display(),
                             %error,
                             "cannot start gamepad reader; will retry"
                         );
                     }
-                    if let Ok(mut d) = shared.discovery.lock() {
-                        d.errors.push(GamepadDiscoveryError {
-                            kind: "open_failed".to_string(),
-                            path: path.display().to_string(),
-                        });
-                        // bound
-                        if d.errors.len() > 8 {
-                            let keep = d.errors.len() - 8;
-                            d.errors.drain(0..keep);
-                        }
+                    if let Some(err) = record.error {
+                        push_bounded_error(&mut plan.discovery.errors, err);
                     }
-                    retry_at.insert(node.clone(), now + READER_RETRY_BACKOFF);
                 }
             }
         }
 
-        shared.devices.store(active.len(), Ordering::Relaxed);
-        if let Ok(mut connected) = shared.connected.lock() {
-            let mut next: Vec<GamepadDeviceStatus> = active
-                .values()
-                .map(|reader| GamepadDeviceStatus {
-                    path: reader.path.display().to_string(),
-                    name: reader.name.clone(),
-                    preset: reader.preset,
-                    vendor: reader.vendor,
-                    product: reader.product,
-                    hints: reader.hints,
-                })
-                .collect();
-            next.sort_by(|a, b| a.path.cmp(&b.path));
-            if *connected != next {
-                *connected = next;
-                let _ = shared.live_notify.try_send(());
-            }
-        }
-        if let Ok(mut live) = shared.live.lock() {
-            let reader_paths: Vec<String> = active
-                .values()
-                .map(|reader| reader.path.display().to_string())
-                .collect();
-            live.retain(|path, _| live_session_is_active(path, &reader_paths));
-        }
+        let mut next_connected: Vec<GamepadDeviceStatus> = active
+            .values()
+            .map(|reader| GamepadDeviceStatus {
+                path: reader.path.display().to_string(),
+                name: reader.name.clone(),
+                preset: reader.preset,
+                vendor: reader.vendor,
+                product: reader.product,
+                hints: reader.hints,
+            })
+            .collect();
+        next_connected.sort_by(|a, b| a.path.cmp(&b.path));
+        let reader_paths: Vec<String> = active
+            .values()
+            .map(|reader| reader.path.display().to_string())
+            .collect();
+        let reset_mode = supervisor.should_reset_mode(
+            active.is_empty(),
+            plan.desired_empty,
+            navi.reset_on_disconnect,
+        );
 
-        if had_active
-            && active.is_empty()
-            && desired_candidates.is_empty()
-            && navi.reset_on_disconnect
-        {
-            let mut context = shared.context.lock().unwrap();
-            if context.requested != GamepadMode::Game {
-                context.requested = GamepadMode::Game;
-                context.generation += 1;
-                shared.wake.wake();
+        let mut notify_live = false;
+        let mut wake_daemon = false;
+        if let Ok(mut state) = shared.state.lock() {
+            state.discovery = plan.discovery;
+            if state.connected != next_connected {
+                state.connected = next_connected;
+                notify_live = true;
             }
-            had_active = false;
+            state
+                .live
+                .retain(|path, _| live_session_is_active(path, &reader_paths));
+            if reset_mode && state.context.requested != GamepadMode::Game {
+                state.context.requested = GamepadMode::Game;
+                state.context.generation += 1;
+                shared.publish_generation(state.context.generation);
+                wake_daemon = true;
+                notify_live = true;
+            }
+        }
+        if notify_live {
+            let _ = shared.live_notify.try_send(());
+        }
+        if wake_daemon {
+            shared.wake.wake();
         }
 
         let deadline = Instant::now() + HOTPLUG_POLL_INTERVAL;
@@ -416,12 +575,10 @@ fn supervisor_loop(
         let _ = reader.handle.join();
         tracing::debug!(path = %node.path.display(), "gamepad reader stopped");
     }
-    shared.devices.store(0, Ordering::Relaxed);
-    if let Ok(mut connected) = shared.connected.lock() {
-        connected.clear();
-    }
-    if let Ok(mut live) = shared.live.lock() {
-        live.clear();
+    if let Ok(mut state) = shared.state.lock() {
+        state.connected.clear();
+        state.live.clear();
+        state.readers.clear();
     }
     tracing::info!("gamepad hotplug watcher stopped");
 }
@@ -475,8 +632,8 @@ fn start_reader(
     let handle = thread::Builder::new()
         .name("niri-xmb-gamepad".into())
         .spawn(move || {
-            if let Ok(mut live) = shared.live.lock() {
-                live.insert(live_key.clone(), GamepadLive::default());
+            if let Ok(mut state) = shared.state.lock() {
+                state.live.insert(live_key.clone(), GamepadLive::default());
             }
             let _ = shared.live_notify.try_send(());
             reader_loop(
@@ -488,8 +645,8 @@ fn start_reader(
                 thread_stop,
                 tx,
             );
-            if let Ok(mut live) = shared.live.lock() {
-                live.remove(&live_key);
+            if let Ok(mut state) = shared.state.lock() {
+                state.live.remove(&live_key);
                 shared.wake.wake();
             }
             let _ = shared.live_notify.try_send(());
@@ -518,6 +675,49 @@ fn start_reader(
 mod tests {
     use super::*;
     use crate::wayland::WakePipe;
+    use std::collections::BTreeSet;
+
+    struct SimRng(u64);
+
+    impl SimRng {
+        fn new(seed: u64) -> Self {
+            Self(seed.wrapping_add(0x9e37_79b9_7f4a_7c15))
+        }
+
+        fn next_u64(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^ (z >> 31)
+        }
+
+        fn range_usize(&mut self, upper: usize) -> usize {
+            if upper == 0 {
+                0
+            } else {
+                (self.next_u64() as usize) % upper
+            }
+        }
+
+        fn chance(&mut self, numerator: u64, denominator: u64) -> bool {
+            (self.next_u64() % denominator) < numerator
+        }
+    }
+
+    fn sim_candidate(idx: usize) -> DeviceCandidate {
+        let path = PathBuf::from(format!("/dev/input/event{idx}"));
+        let display_path =
+            PathBuf::from(format!("/dev/input/by-id/usb-SimPad_{idx}-event-joystick"));
+        DeviceCandidate {
+            node: NodeId {
+                path,
+                dev: format!("13:{}", 64 + idx),
+                sysfs: PathBuf::from(format!("/sys/class/input/event{idx}/device")),
+            },
+            display_path,
+        }
+    }
 
     #[test]
     fn disabled_gamepad_does_not_start_a_service() {
@@ -533,6 +733,524 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn debounce_still_applies_after_all_devices_unplug() {
+        let mut sup = SupervisorState::new();
+        let now = Instant::now();
+        let pad0 = sim_candidate(0);
+        let pad1 = sim_candidate(1);
+        let mut active = HashSet::new();
+
+        // First scan accepts pad0 immediately.
+        let plan = sup.reconcile(
+            DiscoverySnapshot {
+                candidates: vec![pad0.clone()],
+                ..Default::default()
+            },
+            "automatic",
+            &active,
+            &[],
+            now,
+        );
+        assert_eq!(plan.start_candidates.len(), 1);
+        active.insert(pad0.node.clone());
+        sup.record_start_result(&pad0.node, &pad0.display_path, StartOutcome::Started, now);
+
+        // All pads unplug -> empty scan stops pad0.
+        let t1 = now + HOTPLUG_POLL_INTERVAL;
+        let plan = sup.reconcile(DiscoverySnapshot::default(), "automatic", &active, &[], t1);
+        assert_eq!(plan.stop_nodes, vec![pad0.node.clone()]);
+        active.clear();
+        assert!(sup.should_reset_mode(true, plan.desired_empty, true));
+
+        // A transient 1-scan appearance of pad1 after an empty scan MUST debounce
+        // instead of bypassing debounce as if it were the initial startup scan.
+        let t2 = t1 + HOTPLUG_POLL_INTERVAL;
+        let plan = sup.reconcile(
+            DiscoverySnapshot {
+                candidates: vec![pad1.clone()],
+                ..Default::default()
+            },
+            "automatic",
+            &active,
+            &[],
+            t2,
+        );
+        assert!(
+            plan.start_candidates.is_empty(),
+            "post-empty transient candidate must wait one debounce cycle"
+        );
+
+        // Second consecutive scan accepts pad1.
+        let t3 = t2 + HOTPLUG_POLL_INTERVAL;
+        let plan = sup.reconcile(
+            DiscoverySnapshot {
+                candidates: vec![pad1.clone()],
+                ..Default::default()
+            },
+            "automatic",
+            &active,
+            &[],
+            t3,
+        );
+        assert_eq!(plan.start_candidates.len(), 1);
+        assert_eq!(plan.start_candidates[0].node, pad1.node);
+    }
+
+    #[test]
+    fn supervisor_hotplug_and_output_ledger_seeded_dst() {
+        let seeds: u64 = std::env::var("NIRI_XMB_SIM_SEEDS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .filter(|n| *n > 0)
+            .unwrap_or(256);
+        let pool: Vec<DeviceCandidate> = (0..5).map(sim_candidate).collect();
+        let base_now = Instant::now();
+
+        for seed in 0..seeds {
+            let mut rng = SimRng::new(seed ^ 0x4741_4d45_5041_4453);
+            let mut sup = SupervisorState::new();
+            let mut active: HashMap<NodeId, String> = HashMap::new();
+            let mut live_map: HashMap<String, GamepadLive> = HashMap::new();
+            let mut prev_scan_nodes: HashSet<NodeId> = HashSet::new();
+            let mut backoff_until: HashMap<NodeId, Instant> = HashMap::new();
+            let mut skipped_nodes: HashSet<NodeId> = HashSet::new();
+            let reset_on_disconnect = rng.chance(2, 3);
+            let mut had_ever_started = false;
+            let mut reset_fired_for_episode = false;
+
+            // OutputLedger + shadow OS held state (keyboard?, code).
+            let mut ledger = OutputLedger::default();
+            let mut os_held: BTreeSet<(bool, u16)> = BTreeSet::new();
+            let mut per_pad_held: HashMap<String, Vec<(u64, bool, u16)>> = HashMap::new();
+            let mut generation: u64 = 1;
+            let mut now = base_now;
+            let mut trace: Vec<String> = Vec::new();
+
+            let apply_emitted = |event: GamepadEvent,
+                                 os_held: &mut BTreeSet<(bool, u16)>,
+                                 seed: u64,
+                                 cycle: usize,
+                                 trace: &[String]| {
+                match event {
+                    GamepadEvent::Keyboard { code, pressed } => {
+                        if pressed {
+                            assert!(
+                                os_held.insert((true, code)),
+                                "double keyboard press {code}: seed={seed} cycle={cycle} trace={trace:?}"
+                            );
+                        } else {
+                            assert!(
+                                os_held.remove(&(true, code)),
+                                "spurious keyboard release {code}: seed={seed} cycle={cycle} trace={trace:?}"
+                            );
+                        }
+                    }
+                    GamepadEvent::PointerButton { button, pressed } => {
+                        if pressed {
+                            assert!(
+                                os_held.insert((false, button)),
+                                "double pointer press {button}: seed={seed} cycle={cycle} trace={trace:?}"
+                            );
+                        } else {
+                            assert!(
+                                os_held.remove(&(false, button)),
+                                "spurious pointer release {button}: seed={seed} cycle={cycle} trace={trace:?}"
+                            );
+                        }
+                    }
+                    _ => {}
+                }
+            };
+
+            // Initialize ledger on generation 1.
+            while let Some(ev) = ledger.next_release(generation) {
+                apply_emitted(ev, &mut os_held, seed, 0, &trace);
+            }
+
+            for cycle in 0..120usize {
+                let dt_ms = if rng.chance(1, 3) {
+                    500
+                } else {
+                    200 + (rng.range_usize(14) as u64) * 200
+                };
+                now += Duration::from_millis(dt_ms);
+
+                // 1. Construct random scan snapshot (with occasional >8 errors).
+                let mut candidates = Vec::new();
+                for cand in &pool {
+                    if rng.chance(1, 2) {
+                        candidates.push(cand.clone());
+                    }
+                }
+                let scan_nodes: HashSet<NodeId> =
+                    candidates.iter().map(|c| c.node.clone()).collect();
+                let extra_errors = if rng.chance(1, 8) {
+                    (0..10)
+                        .map(|i| GamepadDiscoveryError {
+                            kind: "not_found".into(),
+                            path: format!("/dev/input/event{i}"),
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+
+                // 2. Random reader crashes among active readers.
+                let mut finished = Vec::new();
+                for node in active.keys() {
+                    if rng.chance(1, 10) {
+                        finished.push(node.clone());
+                    }
+                }
+                trace.push(format!(
+                    "c{cycle}:scan={} fin={} gen={generation}",
+                    scan_nodes.len(),
+                    finished.len()
+                ));
+
+                let active_nodes: HashSet<NodeId> = active.keys().cloned().collect();
+                let mut plan = sup.reconcile(
+                    DiscoverySnapshot {
+                        candidates,
+                        rejected: rng.range_usize(4),
+                        errors: extra_errors,
+                        scan_ms: 1,
+                    },
+                    "automatic",
+                    &active_nodes,
+                    &finished,
+                    now,
+                );
+
+                // Invariant: discovery errors bounded at MAX_DISCOVERY_ERRORS.
+                assert!(
+                    plan.discovery.errors.len() <= MAX_DISCOVERY_ERRORS,
+                    "unbounded errors after reconcile: seed={seed} cycle={cycle}"
+                );
+
+                // Invariant: after cycle 0, every start candidate must have been
+                // present in the previous scan (debounce).
+                for cand in &plan.start_candidates {
+                    if cycle > 0 {
+                        assert!(
+                            prev_scan_nodes.contains(&cand.node),
+                            "debounce bypassed for {:?}: seed={seed} cycle={cycle} trace={trace:?}",
+                            cand.node
+                        );
+                    }
+                    assert!(
+                        !skipped_nodes.contains(&cand.node),
+                        "restarted skipped node: seed={seed} cycle={cycle}"
+                    );
+                    if let Some(until) = backoff_until.get(&cand.node) {
+                        assert!(
+                            now >= *until,
+                            "restarted before backoff expired: seed={seed} cycle={cycle}"
+                        );
+                    }
+                }
+
+                // Desired set for shadow model.
+                let desired_shadow: HashSet<NodeId> = scan_nodes
+                    .iter()
+                    .filter(|n| cycle == 0 || prev_scan_nodes.contains(*n))
+                    .cloned()
+                    .collect();
+                backoff_until.retain(|n, _| desired_shadow.contains(n));
+                skipped_nodes.retain(|n| desired_shadow.contains(n));
+
+                // Apply finished readers (flush their held releases, schedule backoff if desired).
+                for node in &finished {
+                    if let Some(display) = active.remove(node) {
+                        live_map.remove(&display);
+                        if let Some(held_list) = per_pad_held.remove(&display) {
+                            for (g, is_kb, code) in held_list {
+                                let ev = if is_kb {
+                                    GamepadEvent::Keyboard {
+                                        code,
+                                        pressed: false,
+                                    }
+                                } else {
+                                    GamepadEvent::PointerButton {
+                                        button: code,
+                                        pressed: false,
+                                    }
+                                };
+                                while let Some(rel) = ledger.next_release(generation) {
+                                    apply_emitted(rel, &mut os_held, seed, cycle, &trace);
+                                }
+                                if let Some(out) = ledger.accept(
+                                    QueuedEvent {
+                                        source: display.clone(),
+                                        generation: g,
+                                        event: ev,
+                                    },
+                                    generation,
+                                ) {
+                                    apply_emitted(out, &mut os_held, seed, cycle, &trace);
+                                }
+                            }
+                        }
+                    }
+                    if desired_shadow.contains(node) {
+                        backoff_until.insert(node.clone(), now + READER_RETRY_BACKOFF);
+                    }
+                }
+
+                // Apply stopped stale readers.
+                for node in &plan.stop_nodes {
+                    if let Some(display) = active.remove(node) {
+                        live_map.remove(&display);
+                        if let Some(held_list) = per_pad_held.remove(&display) {
+                            for (g, is_kb, code) in held_list {
+                                let ev = if is_kb {
+                                    GamepadEvent::Keyboard {
+                                        code,
+                                        pressed: false,
+                                    }
+                                } else {
+                                    GamepadEvent::PointerButton {
+                                        button: code,
+                                        pressed: false,
+                                    }
+                                };
+                                while let Some(rel) = ledger.next_release(generation) {
+                                    apply_emitted(rel, &mut os_held, seed, cycle, &trace);
+                                }
+                                if let Some(out) = ledger.accept(
+                                    QueuedEvent {
+                                        source: display.clone(),
+                                        generation: g,
+                                        event: ev,
+                                    },
+                                    generation,
+                                ) {
+                                    apply_emitted(out, &mut os_held, seed, cycle, &trace);
+                                }
+                            }
+                        }
+                    }
+                    backoff_until.remove(node);
+                    skipped_nodes.remove(node);
+                }
+
+                // Apply start outcomes.
+                for cand in plan.start_candidates {
+                    let outcome = match rng.range_usize(5) {
+                        0 => StartOutcome::Failed,
+                        1 => StartOutcome::Skipped,
+                        _ => StartOutcome::Started,
+                    };
+                    let rec = sup.record_start_result(&cand.node, &cand.display_path, outcome, now);
+                    if let Some(err) = rec.error {
+                        push_bounded_error(&mut plan.discovery.errors, err);
+                    }
+                    assert!(
+                        plan.discovery.errors.len() <= MAX_DISCOVERY_ERRORS,
+                        "unbounded errors after open_failed: seed={seed} cycle={cycle}"
+                    );
+                    match outcome {
+                        StartOutcome::Started => {
+                            let display = cand.display_path.display().to_string();
+                            assert!(
+                                active.insert(cand.node.clone(), display.clone()).is_none(),
+                                "duplicate active reader: seed={seed} cycle={cycle}"
+                            );
+                            live_map.insert(display, GamepadLive::default());
+                            backoff_until.remove(&cand.node);
+                            skipped_nodes.remove(&cand.node);
+                            had_ever_started = true;
+                            reset_fired_for_episode = false;
+                        }
+                        StartOutcome::Skipped => {
+                            backoff_until.remove(&cand.node);
+                            skipped_nodes.insert(cand.node);
+                        }
+                        StartOutcome::Failed => {
+                            backoff_until.insert(cand.node, now + READER_RETRY_BACKOFF);
+                        }
+                    }
+                }
+
+                // Invariant: no active reader may remain outside desired_shadow.
+                for node in active.keys() {
+                    assert!(
+                        desired_shadow.contains(node),
+                        "ghost active reader left behind: seed={seed} cycle={cycle}"
+                    );
+                }
+
+                // Invariant: live_session_is_active retains every active display path.
+                let reader_paths: Vec<String> = active.values().cloned().collect();
+                live_map.retain(|path, _| live_session_is_active(path, &reader_paths));
+                assert_eq!(
+                    live_map.len(),
+                    active.len(),
+                    "live map diverged from active readers: seed={seed} cycle={cycle}"
+                );
+
+                // Invariant: reset_on_disconnect fires once when all active + desired vanish.
+                let reset = sup.should_reset_mode(
+                    active.is_empty(),
+                    plan.desired_empty,
+                    reset_on_disconnect,
+                );
+                let expected_reset = reset_on_disconnect
+                    && had_ever_started
+                    && !reset_fired_for_episode
+                    && active.is_empty()
+                    && desired_shadow.is_empty();
+                assert_eq!(
+                    reset, expected_reset,
+                    "reset_on_disconnect mismatch: seed={seed} cycle={cycle}"
+                );
+                if reset {
+                    reset_fired_for_episode = true;
+                    generation += 1;
+                    while let Some(rel) = ledger.next_release(generation) {
+                        apply_emitted(rel, &mut os_held, seed, cycle, &trace);
+                    }
+                    assert!(
+                        os_held.is_empty(),
+                        "held inputs leaked across disconnect reset: {os_held:?} seed={seed} cycle={cycle}"
+                    );
+                    per_pad_held.clear();
+                }
+
+                // 3. Drive random OutputLedger + GamepadLive events across active pads.
+                if rng.chance(1, 4) {
+                    generation += 1;
+                    while let Some(rel) = ledger.next_release(generation) {
+                        apply_emitted(rel, &mut os_held, seed, cycle, &trace);
+                    }
+                    assert!(
+                        os_held.is_empty(),
+                        "held inputs leaked across generation bump: {os_held:?} seed={seed} cycle={cycle}"
+                    );
+                    per_pad_held.clear();
+                }
+
+                let active_displays: Vec<String> = active.values().cloned().collect();
+                for _ in 0..rng.range_usize(6) {
+                    if active_displays.is_empty() {
+                        break;
+                    }
+                    let src = &active_displays[rng.range_usize(active_displays.len())];
+                    let is_kb = rng.chance(1, 2);
+                    let code = if is_kb {
+                        30 + rng.range_usize(4) as u16
+                    } else {
+                        272 + rng.range_usize(3) as u16
+                    };
+                    let pressed = rng.chance(1, 2);
+                    // Occasionally inject a stale generation event; must never stick or double-release.
+                    let ev_gen = if rng.chance(1, 6) {
+                        generation.saturating_sub(1)
+                    } else {
+                        generation
+                    };
+                    if let Some(live) = live_map.get_mut(src) {
+                        let raw = evdev::InputEvent::new(
+                            evdev::EventType::KEY.0,
+                            code,
+                            i32::from(pressed),
+                        );
+                        live.record(&raw, &HashMap::new(), now);
+                    }
+                    while let Some(rel) = ledger.next_release(generation) {
+                        apply_emitted(rel, &mut os_held, seed, cycle, &trace);
+                    }
+                    let ev = if is_kb {
+                        GamepadEvent::Keyboard { code, pressed }
+                    } else {
+                        GamepadEvent::PointerButton {
+                            button: code,
+                            pressed,
+                        }
+                    };
+                    if let Some(out) = ledger.accept(
+                        QueuedEvent {
+                            source: src.clone(),
+                            generation: ev_gen,
+                            event: ev,
+                        },
+                        generation,
+                    ) {
+                        apply_emitted(out, &mut os_held, seed, cycle, &trace);
+                    }
+                    if ev_gen == generation {
+                        let list = per_pad_held.entry(src.clone()).or_default();
+                        if pressed {
+                            list.push((ev_gen, is_kb, code));
+                        } else if let Some(pos) = list
+                            .iter()
+                            .position(|&(g, k, c)| g == ev_gen && k == is_kb && c == code)
+                        {
+                            list.swap_remove(pos);
+                        }
+                    }
+                }
+
+                prev_scan_nodes = scan_nodes;
+                if trace.len() > 24 {
+                    trace.drain(0..trace.len() - 24);
+                }
+            }
+
+            // Final cleanup: unplug every remaining pad and verify zero stuck keys/buttons.
+            let final_now = now + HOTPLUG_POLL_INTERVAL;
+            let active_nodes: HashSet<NodeId> = active.keys().cloned().collect();
+            let plan = sup.reconcile(
+                DiscoverySnapshot::default(),
+                "automatic",
+                &active_nodes,
+                &[],
+                final_now,
+            );
+            for node in plan.stop_nodes {
+                if let Some(display) = active.remove(&node)
+                    && let Some(held_list) = per_pad_held.remove(&display)
+                {
+                    for (g, is_kb, code) in held_list {
+                        let ev = if is_kb {
+                            GamepadEvent::Keyboard {
+                                code,
+                                pressed: false,
+                            }
+                        } else {
+                            GamepadEvent::PointerButton {
+                                button: code,
+                                pressed: false,
+                            }
+                        };
+                        while let Some(rel) = ledger.next_release(generation) {
+                            apply_emitted(rel, &mut os_held, seed, 999, &trace);
+                        }
+                        if let Some(out) = ledger.accept(
+                            QueuedEvent {
+                                source: display.clone(),
+                                generation: g,
+                                event: ev,
+                            },
+                            generation,
+                        ) {
+                            apply_emitted(out, &mut os_held, seed, 999, &trace);
+                        }
+                    }
+                }
+            }
+            assert!(
+                active.is_empty(),
+                "active readers left after unplug-all: seed={seed}"
+            );
+            assert!(
+                os_held.is_empty(),
+                "OS keys/buttons stuck after unplug-all: {os_held:?} seed={seed}"
+            );
+        }
     }
 }
 

@@ -3,8 +3,9 @@ use crate::gamepad::test_support::{abs, key, navi_tracker_from};
 use evdev::KeyCode;
 
 fn tick(tracker: &mut NaviTracker) -> Vec<GamepadEvent> {
-    tracker.last_tick = Instant::now() - Duration::from_millis(60);
-    tracker.tick()
+    let now = Instant::now();
+    tracker.last_tick = Some(now - Duration::from_millis(60));
+    tracker.tick(now)
 }
 
 #[test]
