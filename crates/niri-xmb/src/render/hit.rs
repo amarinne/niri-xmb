@@ -33,6 +33,28 @@ pub struct HitZone {
     pub target: HitTarget,
 }
 
+impl HitZone {
+    pub(super) fn translate(&mut self, dx: f32, dy: f32) {
+        self.rect.x += dx;
+        self.rect.y += dy;
+        match &mut self.target {
+            HitTarget::Canvas { rect, .. } => {
+                rect.x += dx;
+                rect.y += dy;
+            }
+            HitTarget::Window { rect, canvas, .. } => {
+                rect.x += dx;
+                rect.y += dy;
+                if let Some(canvas) = canvas {
+                    canvas.x += dx;
+                    canvas.y += dy;
+                }
+            }
+            HitTarget::Panel | HitTarget::Workspace { .. } | HitTarget::WorkspaceInsert { .. } => {}
+        }
+    }
+}
+
 /// A gap between workspace rows where a release inserts a new workspace.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InsertVisual {

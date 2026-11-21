@@ -320,7 +320,7 @@ pub(super) struct NaviTracker {
     dpad: HatMachine,
     last_speed_side: Option<SpeedSide>,
     first_speed_side: Option<SpeedSide>,
-    last_tick: Instant,
+    last_tick: Option<Instant>,
     scroll_remainder: f32,
     scroll_remainder_x: f32,
     pointer_accel: TriggerAccel,
@@ -361,7 +361,7 @@ impl NaviTracker {
             dpad: HatMachine::new(NAVI),
             last_speed_side: None,
             first_speed_side: None,
-            last_tick: Instant::now(),
+            last_tick: None,
             scroll_remainder: 0.0,
             scroll_remainder_x: 0.0,
             pointer_accel,
@@ -403,7 +403,7 @@ impl NaviTracker {
         self.pointer_hold.clear();
         self.dpad.reset();
         self.axes.clear();
-        self.last_tick = Instant::now();
+        self.last_tick = None;
         self.scroll_remainder = 0.0;
         self.scroll_remainder_x = 0.0;
         self.pointer_accel.reset();
@@ -833,16 +833,16 @@ impl NaviTracker {
         }
     }
 
-    pub(super) fn tick(&mut self) -> Vec<GamepadEvent> {
-        let now = Instant::now();
-        let dt = now
-            .saturating_duration_since(self.last_tick)
-            .as_secs_f32()
-            .min(0.05);
+    pub(super) fn tick(&mut self, now: Instant) -> Vec<GamepadEvent> {
+        let Some(last) = self.last_tick else {
+            self.last_tick = Some(now);
+            return Vec::new();
+        };
+        let dt = now.saturating_duration_since(last).as_secs_f32().min(0.05);
         if dt < NAVI_TICK.as_secs_f32() * 0.5 {
             return Vec::new();
         }
-        self.last_tick = now;
+        self.last_tick = Some(now);
         if !self.navi.pointer.enabled && !self.navi.pointer.scroll_enabled {
             return Vec::new();
         }
@@ -1334,13 +1334,14 @@ mod tests {
     #[test]
     fn navi_pointer_deadzone_and_motion() {
         let mut tracker = navi_tracker();
+        let now = Instant::now();
         tracker.update(&abs(AbsoluteAxisCode::ABS_X, 0));
-        tracker.last_tick = Instant::now() - Duration::from_millis(20);
-        assert!(tracker.tick().is_empty());
+        tracker.last_tick = Some(now - Duration::from_millis(20));
+        assert!(tracker.tick(now).is_empty());
 
         tracker.update(&abs(AbsoluteAxisCode::ABS_X, 32767));
-        tracker.last_tick = Instant::now() - Duration::from_millis(20);
-        let events = tracker.tick();
+        tracker.last_tick = Some(now - Duration::from_millis(20));
+        let events = tracker.tick(now);
         assert!(matches!(
             events.as_slice(),
             [GamepadEvent::PointerMotion { dx, .. }] if *dx > 0.0
@@ -1350,25 +1351,26 @@ mod tests {
     #[test]
     fn held_button_motion_repeats_on_ticks_and_stops_on_release() {
         let mut tracker = navi_tracker_with_button_motion();
+        let now = Instant::now();
         assert!(tracker.update(&key(KeyCode::BTN_DPAD_UP, 1)).is_empty());
 
-        tracker.last_tick = Instant::now() - Duration::from_millis(20);
-        let first = tracker.tick();
+        tracker.last_tick = Some(now - Duration::from_millis(20));
+        let first = tracker.tick(now);
         assert!(matches!(
             first.as_slice(),
             [GamepadEvent::PointerMotion { dx, dy }]
                 if dx.abs() < 0.01 && *dy < 0.0
         ));
 
-        tracker.last_tick = Instant::now() - Duration::from_millis(20);
+        tracker.last_tick = Some(now - Duration::from_millis(20));
         assert!(matches!(
-            tracker.tick().as_slice(),
+            tracker.tick(now).as_slice(),
             [GamepadEvent::PointerMotion { dy, .. }] if *dy < 0.0
         ));
 
         assert!(tracker.update(&key(KeyCode::BTN_DPAD_UP, 0)).is_empty());
-        tracker.last_tick = Instant::now() - Duration::from_millis(20);
-        assert!(tracker.tick().is_empty());
+        tracker.last_tick = Some(now - Duration::from_millis(20));
+        assert!(tracker.tick(now).is_empty());
     }
 
     #[test]
@@ -1525,6 +1527,12 @@ mod tests {
         assert_eq!(accel.multiplier, 1.0);
     }
 
+    fn tick_dt(tracker: &mut NaviTracker, ms: u64) -> Vec<GamepadEvent> {
+        let now = Instant::now();
+        tracker.last_tick = Some(now - Duration::from_millis(ms));
+        tracker.tick(now)
+    }
+
     #[test]
     fn zero_floor_brake_stops_the_pointer_at_full_pull() {
         let mut config = GamepadConfig::default();
@@ -1533,15 +1541,13 @@ mod tests {
         tracker.pointer_accel = zero_floor_accel(0.0);
         tracker.update(&abs(AbsoluteAxisCode::ABS_X, 32767));
         tracker.update(&abs(AbsoluteAxisCode::ABS_Z, 247));
-        tracker.last_tick = Instant::now() - Duration::from_millis(8);
-        let events = tracker.tick();
+        let events = tick_dt(&mut tracker, 8);
         assert_eq!(tracker.pointer_accel.multiplier, 0.0);
         assert!(events.is_empty(), "full stop must stop motion: {events:?}");
 
         tracker.update(&abs(AbsoluteAxisCode::ABS_Z, 0));
-        tracker.last_tick = Instant::now() - Duration::from_millis(8);
         assert!(matches!(
-            tracker.tick().as_slice(),
+            tick_dt(&mut tracker, 8).as_slice(),
             [GamepadEvent::PointerMotion { dx, .. }] if *dx > 0.0
         ));
     }
@@ -1560,16 +1566,14 @@ mod tests {
         );
         tracker.update(&abs(AbsoluteAxisCode::ABS_X, 32767));
 
-        tracker.last_tick = Instant::now() - Duration::from_millis(8);
-        let base = tracker.tick();
+        let base = tick_dt(&mut tracker, 8);
         let base_dx = match base.as_slice() {
             [GamepadEvent::PointerMotion { dx, .. }] => *dx,
             _ => panic!("expected pointer motion: {base:?}"),
         };
 
         tracker.update(&abs(AbsoluteAxisCode::ABS_RZ, 255));
-        tracker.last_tick = Instant::now() - Duration::from_millis(8);
-        let boosted = tracker.tick();
+        let boosted = tick_dt(&mut tracker, 8);
         let boosted_dx = match boosted.as_slice() {
             [GamepadEvent::PointerMotion { dx, .. }] => *dx,
             _ => panic!("expected boosted pointer motion: {boosted:?}"),
@@ -1578,8 +1582,7 @@ mod tests {
 
         tracker.update(&abs(AbsoluteAxisCode::ABS_RZ, 0));
         tracker.update(&abs(AbsoluteAxisCode::ABS_Z, 255));
-        tracker.last_tick = Instant::now() - Duration::from_millis(8);
-        let slowed = tracker.tick();
+        let slowed = tick_dt(&mut tracker, 8);
         let slowed_dx = match slowed.as_slice() {
             [GamepadEvent::PointerMotion { dx, .. }] => *dx,
             _ => panic!("expected slowed pointer motion: {slowed:?}"),
@@ -1619,8 +1622,7 @@ mod tests {
         tracker.update(&abs(AbsoluteAxisCode::ABS_RZ, 153)); // The same 0.6 pull reaches both paths.
         tracker.update(&key(KeyCode::BTN_DPAD_UP, 1));
         tracker.update(&key(KeyCode::BTN_DPAD_DOWN, 1));
-        tracker.last_tick = Instant::now() - Duration::from_millis(20);
-        tracker.tick();
+        tick_dt(&mut tracker, 20);
 
         assert_ne!(
             tracker.pointer_accel.multiplier,
@@ -1639,17 +1641,14 @@ mod tests {
         fn multiplier_probe(config: GamepadConfig) -> (f32, f32, f32) {
             let mut tracker = navi_tracker_from(config);
             tracker.update(&abs(AbsoluteAxisCode::ABS_X, 32767));
-            tracker.last_tick = Instant::now() - Duration::from_millis(8);
-            let base = pointer_dx(&tracker.tick());
+            let base = pointer_dx(&tick_dt(&mut tracker, 8));
 
             tracker.update(&abs(AbsoluteAxisCode::ABS_Z, 255));
-            tracker.last_tick = Instant::now() - Duration::from_millis(8);
-            let z = pointer_dx(&tracker.tick());
+            let z = pointer_dx(&tick_dt(&mut tracker, 8));
             tracker.update(&abs(AbsoluteAxisCode::ABS_Z, 0));
 
             tracker.update(&abs(AbsoluteAxisCode::ABS_RZ, 255));
-            tracker.last_tick = Instant::now() - Duration::from_millis(8);
-            let rz = pointer_dx(&tracker.tick());
+            let rz = pointer_dx(&tick_dt(&mut tracker, 8));
             (base, z, rz)
         }
 
@@ -1677,22 +1676,21 @@ mod tests {
         config.navi.pointer.accel_axis = "BTN_TR".into();
         let mut tracker = navi_tracker_from(config);
         tracker.update(&abs(AbsoluteAxisCode::ABS_X, 32767));
-        tracker.last_tick = Instant::now() - Duration::from_millis(8);
-        let base = pointer_dx(&tracker.tick());
+        let base = pointer_dx(&tick_dt(&mut tracker, 8));
         assert!(base > 0.0);
 
         // A held button is a full pull; a zero floor stops the pointer.
         tracker.update(&key(KeyCode::BTN_TL, 1));
-        tracker.last_tick = Instant::now() - Duration::from_millis(8);
-        assert!(tracker.tick().is_empty(), "binary brake at 0 must stop");
+        assert!(
+            tick_dt(&mut tracker, 8).is_empty(),
+            "binary brake at 0 must stop"
+        );
         tracker.update(&key(KeyCode::BTN_TL, 0));
 
         tracker.update(&key(KeyCode::BTN_TR, 1));
-        tracker.last_tick = Instant::now() - Duration::from_millis(8);
-        assert!(pointer_dx(&tracker.tick()) > base);
+        assert!(pointer_dx(&tick_dt(&mut tracker, 8)) > base);
         tracker.update(&key(KeyCode::BTN_TR, 0));
-        tracker.last_tick = Instant::now() - Duration::from_millis(8);
-        assert!((pointer_dx(&tracker.tick()) - base).abs() < 1e-3);
+        assert!((pointer_dx(&tick_dt(&mut tracker, 8)) - base).abs() < 1e-3);
     }
 
     #[test]
@@ -1701,8 +1699,7 @@ mod tests {
         config.navi.pointer.max_step = 0.0;
         let mut tracker = navi_tracker_from(config);
         tracker.update(&abs(AbsoluteAxisCode::ABS_X, 32767));
-        tracker.last_tick = Instant::now() - Duration::from_millis(20);
-        let dx = pointer_dx(&tracker.tick());
+        let dx = pointer_dx(&tick_dt(&mut tracker, 20));
         assert!(
             dx > 0.0,
             "a held stick must move the pointer when the cap is disabled: {dx}"
@@ -1713,24 +1710,20 @@ mod tests {
     fn pointer_source_stick_ignores_move_bindings() {
         let mut tracker = tracker_with(PointerSource::Stick, PointerSource::Auto);
         assert!(tracker.update(&key(KeyCode::BTN_DPAD_UP, 1)).is_empty());
-        tracker.last_tick = Instant::now() - Duration::from_millis(20);
-        assert!(tracker.tick().is_empty());
+        assert!(tick_dt(&mut tracker, 20).is_empty());
 
         tracker.update(&abs(AbsoluteAxisCode::ABS_X, 32767));
-        tracker.last_tick = Instant::now() - Duration::from_millis(20);
-        assert!(pointer_dx(&tracker.tick()) > 0.0);
+        assert!(pointer_dx(&tick_dt(&mut tracker, 20)) > 0.0);
     }
 
     #[test]
     fn pointer_source_dpad_ignores_stick() {
         let mut tracker = tracker_with(PointerSource::Dpad, PointerSource::Auto);
         tracker.update(&abs(AbsoluteAxisCode::ABS_X, 32767));
-        tracker.last_tick = Instant::now() - Duration::from_millis(20);
-        assert!(tracker.tick().is_empty());
+        assert!(tick_dt(&mut tracker, 20).is_empty());
 
         tracker.update(&key(KeyCode::BTN_DPAD_UP, 1));
-        tracker.last_tick = Instant::now() - Duration::from_millis(20);
-        let events = tracker.tick();
+        let events = tick_dt(&mut tracker, 20);
         assert!(matches!(
             events.as_slice(),
             [GamepadEvent::PointerMotion { dy, .. }] if *dy < 0.0
@@ -1746,8 +1739,7 @@ mod tests {
 
         let mut stick_only = tracker_with(PointerSource::Auto, PointerSource::Auto);
         stick_only.update(&abs(AbsoluteAxisCode::ABS_X, 16384));
-        stick_only.last_tick = Instant::now() - Duration::from_millis(20);
-        let events = stick_only.tick();
+        let events = tick_dt(&mut stick_only, 20);
         assert!(
             (pointer_dx(&events) - expected_dx).abs() < 1.0,
             "{events:?}"
@@ -1756,8 +1748,7 @@ mod tests {
         let mut both = tracker_with(PointerSource::Auto, PointerSource::Auto);
         both.update(&abs(AbsoluteAxisCode::ABS_X, 16384));
         both.update(&key(KeyCode::BTN_DPAD_UP, 1));
-        both.last_tick = Instant::now() - Duration::from_millis(20);
-        let events = both.tick();
+        let events = tick_dt(&mut both, 20);
         assert!(
             matches!(
                 events.as_slice(),
@@ -1774,20 +1765,17 @@ mod tests {
         // A fully deflected pointer stick has no effect while D-pad drives it.
         tracker.update(&abs(AbsoluteAxisCode::ABS_X, 32767));
         tracker.update(&abs(AbsoluteAxisCode::ABS_RY, 30000));
-        tracker.last_tick = Instant::now() - Duration::from_millis(50);
-        let events = tracker.tick();
+        let events = tick_dt(&mut tracker, 50);
         assert!(pointer_dx(&events).abs() < 0.01, "{events:?}");
         assert!(scroll_steps(&events).abs() > 0.1, "{events:?}");
 
         // The digital scroll binding is inert while the stick scrolls.
         tracker.update(&abs(AbsoluteAxisCode::ABS_RY, 0));
         assert!(tracker.update(&key(KeyCode::BTN_DPAD_DOWN, 1)).is_empty());
-        tracker.last_tick = Instant::now() - Duration::from_millis(20);
-        assert!(scroll_steps(&tracker.tick()).abs() < 0.01);
+        assert!(scroll_steps(&tick_dt(&mut tracker, 20)).abs() < 0.01);
 
         tracker.update(&key(KeyCode::BTN_DPAD_UP, 1));
-        tracker.last_tick = Instant::now() - Duration::from_millis(20);
-        let events = tracker.tick();
+        let events = tick_dt(&mut tracker, 20);
         assert!(
             matches!(
                 events.as_slice(),
@@ -1811,18 +1799,15 @@ mod tests {
         let expected = GamepadConfig::default().navi.pointer.scroll_speed * 0.5;
         let mut total = 0.0;
         for _ in 0..10 {
-            tracker.last_tick = Instant::now() - Duration::from_millis(60);
-            total += scroll_steps(&tracker.tick());
+            total += scroll_steps(&tick_dt(&mut tracker, 60));
         }
         assert!((total - expected).abs() < 0.05, "{total}");
 
         // RT raises the magnitude of the same hold through scroll_accel.
         tracker.update(&abs(AbsoluteAxisCode::ABS_RZ, 255));
-        tracker.last_tick = Instant::now() - Duration::from_millis(60);
-        let boosted = scroll_steps(&tracker.tick());
+        let boosted = scroll_steps(&tick_dt(&mut tracker, 60));
         tracker.update(&abs(AbsoluteAxisCode::ABS_RZ, 0));
-        tracker.last_tick = Instant::now() - Duration::from_millis(60);
-        let base = scroll_steps(&tracker.tick());
+        let base = scroll_steps(&tick_dt(&mut tracker, 60));
         assert!(boosted.abs() > base.abs(), "{boosted} vs {base}");
     }
 
@@ -1837,8 +1822,7 @@ mod tests {
             }]
         );
         assert!(tracker.update(&key(KeyCode::BTN_DPAD_DOWN, 0)).is_empty());
-        tracker.last_tick = Instant::now() - Duration::from_millis(20);
-        assert!(tracker.tick().is_empty());
+        assert!(tick_dt(&mut tracker, 20).is_empty());
     }
 
     #[test]
@@ -1857,8 +1841,7 @@ mod tests {
                 horizontal: 1.0
             }]
         );
-        tracker.last_tick = Instant::now() - Duration::from_millis(60);
-        let held = tracker.tick();
+        let held = tick_dt(&mut tracker, 60);
         assert!(
             matches!(held.as_slice(), [GamepadEvent::PointerScroll { steps, horizontal }]
                 if *steps == 0.0 && *horizontal > 0.1),
@@ -1870,24 +1853,20 @@ mod tests {
     fn scroll_release_stops_and_flushes_remainder() {
         let mut tracker = tracker_with(PointerSource::Auto, PointerSource::Dpad);
         tracker.update(&key(KeyCode::BTN_DPAD_DOWN, 1));
-        tracker.last_tick = Instant::now() - Duration::from_millis(60);
-        assert!(scroll_steps(&tracker.tick()).abs() > 0.1);
+        assert!(scroll_steps(&tick_dt(&mut tracker, 60)).abs() > 0.1);
         tracker.update(&key(KeyCode::BTN_DPAD_DOWN, 0));
-        tracker.last_tick = Instant::now() - Duration::from_millis(60);
-        assert!(tracker.tick().is_empty());
+        assert!(tick_dt(&mut tracker, 60).is_empty());
 
         // A remainder that was never large enough to emit flushes exactly once.
         tracker.scroll_remainder = 0.02;
-        tracker.last_tick = Instant::now() - Duration::from_millis(60);
         assert_eq!(
-            tracker.tick(),
+            tick_dt(&mut tracker, 60),
             vec![GamepadEvent::PointerScroll {
                 steps: 0.02,
                 horizontal: 0.0
             }]
         );
-        tracker.last_tick = Instant::now() - Duration::from_millis(60);
-        assert!(tracker.tick().is_empty());
+        assert!(tick_dt(&mut tracker, 60).is_empty());
     }
 
     #[test]
@@ -1901,8 +1880,7 @@ mod tests {
             let mut tracker = navi_tracker_from(config);
             tracker.update(&abs(AbsoluteAxisCode::ABS_X, 22938)); // pointer right
             tracker.update(&abs(AbsoluteAxisCode::ABS_RX, 22938)); // scroll right
-            tracker.last_tick = Instant::now() - Duration::from_millis(60);
-            let events = tracker.tick();
+            let events = tick_dt(&mut tracker, 60);
             let horizontal = events
                 .iter()
                 .find_map(|event| match event {
@@ -1932,11 +1910,11 @@ mod tests {
             config.navi.pointer.scroll_curve = 1.0;
             let mut tracker = navi_tracker_from(config);
             tracker.update(&abs(AbsoluteAxisCode::ABS_RY, 22938)); // 0.7
-            tracker.last_tick = Instant::now() - Duration::from_millis(60);
             let speed = GamepadConfig::default().navi.pointer.scroll_speed;
             let expected = apply_deadzone(0.7, deadzone) * speed * 0.05;
             assert!(
-                (scroll_steps(&tracker.tick()) - expected).abs() < 1e-3 * expected.max(1.0),
+                (scroll_steps(&tick_dt(&mut tracker, 60)) - expected).abs()
+                    < 1e-3 * expected.max(1.0),
                 "deadzone {deadzone}"
             );
         }
@@ -1951,8 +1929,7 @@ mod tests {
             config.navi.pointer.scroll_curve = curve;
             let mut tracker = navi_tracker_from(config);
             tracker.update(&abs(AbsoluteAxisCode::ABS_RY, 19661)); // 0.6
-            tracker.last_tick = Instant::now() - Duration::from_millis(60);
-            scroll_steps(&tracker.tick())
+            scroll_steps(&tick_dt(&mut tracker, 60))
         };
         let linear = tick_with_curve(1.0);
         let squared = tick_with_curve(2.0);

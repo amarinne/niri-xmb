@@ -221,9 +221,9 @@ impl PadMapper {
         (false, events)
     }
 
-    pub fn tick(&mut self) -> Vec<GamepadEvent> {
+    pub fn tick(&mut self, now: Instant) -> Vec<GamepadEvent> {
         if self.context.mode() == GamepadMode::Navi || self.context.popup {
-            self.tracker.tick()
+            self.tracker.tick(now)
         } else {
             Vec::new()
         }
@@ -254,7 +254,7 @@ pub(super) fn reader_loop(
 ) {
     let ranges = device_axis_ranges(&device);
     let source = path.display().to_string();
-    let mut context = shared.context.lock().unwrap().clone();
+    let mut context = shared.state.lock().unwrap().context.clone();
     let mut mapper = PadMapper::new(&config, context.clone(), ranges.clone());
     // The first context also requires held inputs to be released after reconnect.
     if let Ok(keys) = device.get_key_state() {
@@ -305,21 +305,25 @@ pub(super) fn reader_loop(
         }
         let now = Instant::now();
         if mapper.rescue_activate(now) {
-            let mut current = shared.context.lock().unwrap();
-            let enabled = !current.default_controls;
-            current.defaults(enabled);
+            let mut state = shared.state.lock().unwrap();
+            let enabled = !state.context.default_controls;
+            state.context.defaults(enabled);
+            shared.publish_generation(state.context.generation);
+            drop(state);
             let _ = shared.live_notify.try_send(());
             shared.wake.wake();
         }
-        let next = shared.context.lock().unwrap().clone();
-        if next.generation != context.generation {
-            send(context.generation, mapper.sync(next.clone()));
-            context = next;
-            grab_retry.reset(now);
-            send(
-                context.generation,
-                vec![GamepadEvent::ModeChanged(context.mode())],
-            );
+        if shared.generation() != context.generation {
+            let next = shared.state.lock().unwrap().context.clone();
+            if next.generation != context.generation {
+                send(context.generation, mapper.sync(next.clone()));
+                context = next;
+                grab_retry.reset(now);
+                send(
+                    context.generation,
+                    vec![GamepadEvent::ModeChanged(context.mode())],
+                );
+            }
         }
         let wants_grab = mapper.wants_grab();
         if wants_grab && !reader.grabbed && grab_retry.due(now) {
@@ -349,25 +353,29 @@ pub(super) fn reader_loop(
             reader.grab_error = None;
         }
         reader.owns_pad = !wants_grab || reader.grabbed;
-        if let Ok(mut readers) = shared.readers.lock()
-            && readers.get(&source) != Some(&reader)
-        {
-            readers.insert(source.clone(), reader.clone());
+        let mut notify_live = false;
+        let mut wake_daemon = false;
+        if let Ok(mut state) = shared.state.lock() {
+            if state.readers.get(&source) != Some(&reader) {
+                state.readers.insert(source.clone(), reader.clone());
+                notify_live = true;
+            }
+            if let Some(live) = state.live.get_mut(&source) {
+                let previous_input = live.last_input;
+                live.deliberate_tick(now);
+                if live.last_input != previous_input {
+                    notify_live = true;
+                    wake_daemon = true;
+                }
+            }
+        }
+        if notify_live {
             let _ = shared.live_notify.try_send(());
         }
-        let mut changed = false;
-        if let Ok(mut live) = shared.live.lock()
-            && let Some(state) = live.get_mut(&source)
-        {
-            let previous_input = state.last_input;
-            state.deliberate_tick(now);
-            changed |= state.last_input != previous_input;
-        }
-        if changed {
-            let _ = shared.live_notify.try_send(());
+        if wake_daemon {
             shared.wake.wake();
         }
-        send(context.generation, mapper.tick());
+        send(context.generation, mapper.tick(now));
         let timeout = Timespec {
             tv_sec: 0,
             tv_nsec: if context.mode() == GamepadMode::Navi {
@@ -409,25 +417,29 @@ pub(super) fn reader_loop(
                 break;
             }
         };
+        let batch_now = Instant::now();
         for raw in events {
             // Do not map a batch with a context superseded during the poll.
-            let next = shared.context.lock().unwrap().clone();
-            if next.generation != context.generation {
-                send(context.generation, mapper.sync(next.clone()));
-                context = next;
-                grab_retry.reset(Instant::now());
-                send(
-                    context.generation,
-                    vec![GamepadEvent::ModeChanged(context.mode())],
-                );
+            if shared.generation() != context.generation {
+                let next = shared.state.lock().unwrap().context.clone();
+                if next.generation != context.generation {
+                    send(context.generation, mapper.sync(next.clone()));
+                    context = next;
+                    grab_retry.reset(batch_now);
+                    send(
+                        context.generation,
+                        vec![GamepadEvent::ModeChanged(context.mode())],
+                    );
+                }
             }
             let event = normalize_event_for_preset(&raw, preset);
             // Recovery observes physical input before any configurable resolver.
-            mapper.rescue_feed(&event, Instant::now());
-            if let Ok(mut live) = shared.live.lock()
-                && let Some(state) = live.get_mut(&source)
-                && state.record(&event, &ranges)
+            mapper.rescue_feed(&event, batch_now);
+            if let Ok(mut state) = shared.state.lock()
+                && let Some(live) = state.live.get_mut(&source)
+                && live.record(&event, &ranges, batch_now)
             {
+                drop(state);
                 let _ = shared.live_notify.try_send(());
             }
             let timestamp = raw
@@ -436,7 +448,10 @@ pub(super) fn reader_loop(
                 .unwrap_or_default();
             let (toggle, events) = mapper.feed(&event, timestamp);
             if toggle {
-                shared.context.lock().unwrap().toggle();
+                let mut state = shared.state.lock().unwrap();
+                state.context.toggle();
+                shared.publish_generation(state.context.generation);
+                drop(state);
                 shared.wake.wake();
                 continue;
             }
@@ -445,8 +460,8 @@ pub(super) fn reader_loop(
     }
     send(context.generation, mapper.tracker.reset());
     // Closing the file descriptor always releases its EVIOCGRAB.
-    if let Ok(mut readers) = shared.readers.lock() {
-        readers.remove(&source);
+    if let Ok(mut state) = shared.state.lock() {
+        state.readers.remove(&source);
     }
     let _ = shared.live_notify.try_send(());
     shared.wake.wake();

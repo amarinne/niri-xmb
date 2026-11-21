@@ -35,10 +35,10 @@ pub(super) fn publish_snapshot(
     mirror: Option<&mirror::SnapshotMirror>,
 ) {
     let body = snapshot_json(snapshot, None);
-    if let Some(mirror) = mirror {
-        mirror.write(&body);
-    }
     subscriptions.publish(snapshot.generation, &body);
+    if let Some(mirror) = mirror {
+        mirror.write(body);
+    }
 }
 
 impl DaemonCore {

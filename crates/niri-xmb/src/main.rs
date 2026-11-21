@@ -296,15 +296,13 @@ fn run_daemon(config_path: PathBuf) -> Result<()> {
             state.niri_health.apply(update);
         }
 
+        let mut synced_snapshot = false;
         while let Ok(next) = snapshot_rx.try_recv() {
-            state.sync_snapshot(
-                next,
-                &config,
-                &mut surfaces,
-                &mut renderer,
-                &subscriptions,
-                mirror.as_ref(),
-            )?;
+            state.sync_snapshot(next, &config, &mut surfaces, &mut renderer)?;
+            synced_snapshot = true;
+        }
+        if synced_snapshot {
+            state.flush_snapshot_publish(&subscriptions, mirror.as_ref());
             if let Some(service) = &gamepad {
                 state.sync_gamepad_context(service, &surfaces);
             }

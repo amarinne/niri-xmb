@@ -325,6 +325,7 @@ fn connect_event_stream(health_tx: &Sender<NiriHealthUpdate>, wake: &WakeHandle)
 fn pump_event_stream(
     socket: Socket,
     state: &mut NiriState,
+    query: &mut QuerySocket,
     snapshot_tx: &Sender<Snapshot>,
     health_tx: &Sender<NiriHealthUpdate>,
     wake: &WakeHandle,
@@ -351,7 +352,7 @@ fn pump_event_stream(
                 break;
             }
         };
-        let refresh = apply_event(state, event);
+        let refresh = apply_event(state, event, query);
         if refresh && snapshot_tx.try_send(state.snapshot()).is_ok() {
             wake.wake();
         }
@@ -363,17 +364,27 @@ fn run_events(
     health_tx: Sender<NiriHealthUpdate>,
     wake: WakeHandle,
 ) {
+    let mut query = QuerySocket::default();
     loop {
         let mut state = NiriState::default();
-        refresh_outputs(&mut state);
+        refresh_outputs(&mut state, &mut query);
 
         let Some(socket) = connect_event_stream(&health_tx, &wake) else {
+            query.reset();
             thread::sleep(Duration::from_secs(2));
             continue;
         };
 
         publish_health(&health_tx, &wake, NiriHealthUpdate::EventConnected);
-        pump_event_stream(socket, &mut state, &snapshot_tx, &health_tx, &wake);
+        pump_event_stream(
+            socket,
+            &mut state,
+            &mut query,
+            &snapshot_tx,
+            &health_tx,
+            &wake,
+        );
+        query.reset();
         thread::sleep(Duration::from_millis(500));
     }
 }
@@ -388,29 +399,82 @@ fn publish_health(
     }
 }
 
+/// Persistent Niri IPC query socket held by the event thread.
+///
+/// Reuses one connection across `Outputs` and `OverviewState` refreshes and
+/// transparently reconnects once on any I/O error so compositor restarts
+/// recover without dropping state.
+#[derive(Default)]
+struct QuerySocket {
+    path: Option<PathBuf>,
+    socket: Option<Socket>,
+}
+
+impl QuerySocket {
+    #[cfg(test)]
+    fn for_path(path: PathBuf) -> Self {
+        Self {
+            path: Some(path),
+            socket: None,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.socket = None;
+    }
+
+    fn connect(&self) -> std::io::Result<Socket> {
+        match &self.path {
+            Some(path) => Socket::connect_to(path),
+            None => Socket::connect(),
+        }
+    }
+
+    fn send_once(&mut self, request: Request) -> std::io::Result<niri_ipc::Reply> {
+        let socket = match self.socket {
+            Some(ref mut socket) => socket,
+            None => self.socket.insert(self.connect()?),
+        };
+        socket.send(request)
+    }
+
+    fn send(&mut self, request: Request) -> std::io::Result<niri_ipc::Reply> {
+        match self.send_once(request.clone()) {
+            Ok(reply) => Ok(reply),
+            Err(error) => {
+                tracing::debug!(%error, "retrying Niri query on a fresh socket");
+                self.socket = None;
+                let result = self.send_once(request);
+                if result.is_err() {
+                    self.socket = None;
+                }
+                result
+            }
+        }
+    }
+}
+
 /// Re-read the output layout and the overview flag.
 ///
-/// This runs from the event-read path, so it asks both questions on one
-/// connection rather than dialling twice.
-fn refresh_outputs(state: &mut NiriState) {
-    let Ok(mut socket) = Socket::connect() else {
-        return;
-    };
-    if let Ok(Ok(Response::Outputs(outputs))) = socket.send(Request::Outputs) {
+/// Uses the event thread's persistent [`QuerySocket`] rather than dialing a
+/// new Unix socket on every workspace change, reconnecting automatically if
+/// the connection drops.
+fn refresh_outputs(state: &mut NiriState, query: &mut QuerySocket) {
+    if let Ok(Ok(Response::Outputs(outputs))) = query.send(Request::Outputs) {
         state.replace_outputs(outputs);
     }
     // Overview state only arrives as an event on change, so seed it here. Niri
     // sends ConfigLoaded on connect, which brings us through this path.
-    if let Ok(Ok(Response::OverviewState(overview))) = socket.send(Request::OverviewState) {
+    if let Ok(Ok(Response::OverviewState(overview))) = query.send(Request::OverviewState) {
         state.set_overview_open(overview.is_open);
     }
 }
 
-fn apply_event(state: &mut NiriState, event: Event) -> bool {
+fn apply_event(state: &mut NiriState, event: Event, query: &mut QuerySocket) -> bool {
     match event {
         Event::WorkspacesChanged { workspaces } => {
             state.replace_workspaces(workspaces);
-            refresh_outputs(state);
+            refresh_outputs(state, query);
             true
         }
         Event::WorkspaceUrgencyChanged { id, urgent } => {
@@ -470,7 +534,7 @@ fn apply_event(state: &mut NiriState, event: Event) -> bool {
             true
         }
         Event::ConfigLoaded { .. } => {
-            refresh_outputs(state);
+            refresh_outputs(state, query);
             true
         }
         _ => false,
@@ -1209,5 +1273,85 @@ mod tests {
                 ActionStep::MoveColumn,
             ]
         );
+    }
+
+    #[test]
+    fn query_socket_reuses_one_connection_and_reconnects_after_drop() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::UnixListener;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let dir = std::env::temp_dir().join(format!("niri-xmb-query-reuse-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("niri.sock");
+        let listener = match UnixListener::bind(&path) {
+            Ok(listener) => listener,
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+                let _ = std::fs::remove_dir_all(&dir);
+                return;
+            }
+            Err(error) => panic!("failed to bind fake Niri query socket: {error}"),
+        };
+        let accepts = Arc::new(AtomicUsize::new(0));
+        let server_accepts = Arc::clone(&accepts);
+        let server = thread::spawn(move || {
+            // Connection 1: serve two refresh_outputs cycles (4 requests), then drop.
+            let (stream1, _) = listener.accept().unwrap();
+            server_accepts.fetch_add(1, Ordering::SeqCst);
+            let mut reader = BufReader::new(stream1.try_clone().unwrap());
+            let mut writer = stream1;
+            let mut line = String::new();
+            for _ in 0..4 {
+                line.clear();
+                if reader.read_line(&mut line).unwrap() == 0 {
+                    break;
+                }
+                let reply = if line.contains("Outputs") {
+                    r#"{"Ok":{"Outputs":{}}}"#
+                } else {
+                    r#"{"Ok":{"OverviewState":{"is_open":false}}}"#
+                };
+                writeln!(writer, "{reply}").unwrap();
+                writer.flush().unwrap();
+            }
+            drop(writer);
+            drop(reader);
+
+            // Connection 2: serve one more refresh_outputs cycle (2 requests) after drop.
+            let (stream2, _) = listener.accept().unwrap();
+            server_accepts.fetch_add(1, Ordering::SeqCst);
+            let mut reader = BufReader::new(stream2.try_clone().unwrap());
+            let mut writer = stream2;
+            for _ in 0..2 {
+                line.clear();
+                if reader.read_line(&mut line).unwrap() == 0 {
+                    break;
+                }
+                let reply = if line.contains("Outputs") {
+                    r#"{"Ok":{"Outputs":{}}}"#
+                } else {
+                    r#"{"Ok":{"OverviewState":{"is_open":true}}}"#
+                };
+                writeln!(writer, "{reply}").unwrap();
+                writer.flush().unwrap();
+            }
+        });
+
+        let mut query = QuerySocket::for_path(path);
+        let mut state = NiriState::default();
+        refresh_outputs(&mut state, &mut query);
+        refresh_outputs(&mut state, &mut query);
+        assert_eq!(accepts.load(Ordering::SeqCst), 1);
+        assert!(!state.snapshot().overview_open);
+
+        // Connection 1 has closed; the next refresh must transparently reconnect.
+        refresh_outputs(&mut state, &mut query);
+        assert_eq!(accepts.load(Ordering::SeqCst), 2);
+        assert!(state.snapshot().overview_open);
+
+        server.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

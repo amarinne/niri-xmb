@@ -143,6 +143,7 @@ pub(crate) struct DaemonCore {
     /// instead of calling `Instant::now` itself.
     pub(crate) now: Instant,
     pub(crate) focus: FocusWatcher,
+    snapshot_publish_pending: bool,
     pub(crate) dirty: bool,
     pub(crate) running: bool,
 }
@@ -172,6 +173,7 @@ impl DaemonCore {
             peek_suppressed_until: now,
             now,
             focus: FocusWatcher::default(),
+            snapshot_publish_pending: false,
             dirty: true,
             running: true,
         }
@@ -201,17 +203,18 @@ impl DaemonCore {
     }
 
     /// Apply a snapshot from Niri and keep the panel in sync with it.
+    ///
+    /// Publishing is deferred to [`Self::flush_snapshot_publish`] so a burst of
+    /// compositor snapshots serializes and mirrors once at the newest frame.
     pub(crate) fn sync_snapshot<S: SurfaceSink>(
         &mut self,
         next: Snapshot,
         config: &Config,
         surfaces: &mut S,
         renderer: &mut Renderer,
-        subscriptions: &SubscriptionHub,
-        mirror: Option<&mirror::SnapshotMirror>,
     ) -> Result<()> {
         self.snapshot = next;
-        publish_snapshot(&self.snapshot, subscriptions, mirror);
+        self.snapshot_publish_pending = true;
         normalize_selection(&mut self.selection, &self.snapshot);
         let changed = self.focus.observe(&self.snapshot, self.now);
         if changed {
@@ -235,6 +238,20 @@ impl DaemonCore {
         }
         self.dirty = true;
         Ok(())
+    }
+
+    /// Publish the newest synced snapshot once to subscribers and the mirror.
+    pub(crate) fn flush_snapshot_publish(
+        &mut self,
+        subscriptions: &SubscriptionHub,
+        mirror: Option<&mirror::SnapshotMirror>,
+    ) -> bool {
+        if !self.snapshot_publish_pending {
+            return false;
+        }
+        self.snapshot_publish_pending = false;
+        publish_snapshot(&self.snapshot, subscriptions, mirror);
+        true
     }
 
     /// Drop transactions whose confirmation will never arrive.

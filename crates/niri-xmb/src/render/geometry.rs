@@ -84,15 +84,3 @@ pub(super) fn clear_damage(pixmap: &mut Pixmap, damage: DamageRect) {
         pixmap.data_mut()[y * stride + x0..y * stride + x1].fill(0);
     }
 }
-pub(super) fn copy_damage(source: &Pixmap, destination: &mut Pixmap, damage: DamageRect) {
-    let source_stride = source.width() as usize * 4;
-    let destination_stride = destination.width() as usize * 4;
-    let x = damage.x as usize * 4;
-    let width = damage.width as usize * 4;
-    for row in 0..damage.height as usize {
-        let source_start = (damage.y as usize + row) * source_stride + x;
-        let destination_start = row * destination_stride;
-        destination.data_mut()[destination_start..destination_start + width]
-            .copy_from_slice(&source.data()[source_start..source_start + width]);
-    }
-}

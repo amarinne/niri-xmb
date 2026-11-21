@@ -27,6 +27,8 @@ const CORE: &[&str] = &[
     "crates/niri-xmb/src/daemon_core.rs",
     "crates/niri-xmb/src/drop_plan.rs",
     "crates/niri-xmb/src/focus.rs",
+    "crates/niri-xmb/src/gamepad/context.rs",
+    "crates/niri-xmb/src/gamepad/navi.rs",
     "crates/niri-xmb/src/input.rs",
     "crates/niri-xmb/src/model.rs",
     "crates/niri-xmb/src/config/",
