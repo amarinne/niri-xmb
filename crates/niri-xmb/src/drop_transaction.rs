@@ -12,7 +12,7 @@ use crate::niri::{ActionStep, ActionTransactionResult, NiriRequest, RestorationS
 use std::time::{Duration, Instant};
 
 /// Let events from a failed partial action sequence reach the canonical model.
-const DROP_FAILURE_RECONCILE: Duration = Duration::from_millis(120);
+pub(crate) const DROP_FAILURE_RECONCILE: Duration = Duration::from_millis(120);
 
 #[derive(Default)]
 pub(crate) struct DropTransactionState {
@@ -21,12 +21,51 @@ pub(crate) struct DropTransactionState {
     last: Option<CompletedDropTransaction>,
 }
 
+enum PendingPhase {
+    Executing {
+        submitted_at: Instant,
+    },
+    Confirming {
+        result: ActionTransactionResult,
+        result_at: Instant,
+    },
+    ReconcilingFailure {
+        result: ActionTransactionResult,
+        result_at: Instant,
+    },
+}
+
+impl PendingPhase {
+    fn action_result(&self) -> Option<&ActionTransactionResult> {
+        match self {
+            Self::Executing { .. } => None,
+            Self::Confirming { result, .. } | Self::ReconcilingFailure { result, .. } => {
+                Some(result)
+            }
+        }
+    }
+
+    fn into_action_result(self) -> Option<ActionTransactionResult> {
+        match self {
+            Self::Executing { .. } => None,
+            Self::Confirming { result, .. } | Self::ReconcilingFailure { result, .. } => {
+                Some(result)
+            }
+        }
+    }
+
+    fn status_label(&self) -> &'static str {
+        match self {
+            Self::Executing { .. } => "executing",
+            Self::Confirming { .. } | Self::ReconcilingFailure { .. } => "confirming",
+        }
+    }
+}
+
 struct PendingDropTransaction {
     request_id: u64,
     plan: drop_plan::DropPlan,
-    submitted_at: Instant,
-    action_result: Option<ActionTransactionResult>,
-    action_result_at: Option<Instant>,
+    phase: PendingPhase,
     reply: Option<crossbeam_channel::Sender<String>>,
 }
 
@@ -84,9 +123,7 @@ impl DropTransactionState {
         self.pending = Some(PendingDropTransaction {
             request_id,
             plan,
-            submitted_at: now,
-            action_result: None,
-            action_result_at: None,
+            phase: PendingPhase::Executing { submitted_at: now },
             reply,
         });
         Ok(request_id)
@@ -119,7 +156,7 @@ impl DropTransactionState {
             .map(|step| action_step_name(*step))
             .collect::<Vec<_>>()
             .join(",");
-        if let Some(failure) = &result.failure {
+        pending.phase = if let Some(failure) = &result.failure {
             tracing::warn!(
                 request_id = result.request_id,
                 completed_steps = %steps,
@@ -127,15 +164,21 @@ impl DropTransactionState {
                 error = %failure.error,
                 "drop action step failed"
             );
+            PendingPhase::ReconcilingFailure {
+                result,
+                result_at: now,
+            }
         } else {
             tracing::debug!(
                 request_id = result.request_id,
                 completed_steps = %steps,
                 "drop action steps completed"
             );
-        }
-        pending.action_result = Some(result);
-        pending.action_result_at = Some(now);
+            PendingPhase::Confirming {
+                result,
+                result_at: now,
+            }
+        };
     }
 
     pub(crate) fn reconcile(
@@ -147,35 +190,33 @@ impl DropTransactionState {
         let Some(pending) = self.pending.as_ref() else {
             return;
         };
-        let submitted_at = pending.submitted_at;
-        let has_result = pending.action_result.is_some();
-        if !has_result {
-            // No result yet: the actions are still running. They get the part
-            // of the budget confirmation does not, and then they are over.
-            if now.duration_since(submitted_at) >= ipc::DROP_ACTION_BUDGET {
-                self.finish(snapshot.generation, DropOutcome::ActionTimedOut);
+        let outcome = match &pending.phase {
+            PendingPhase::Executing { submitted_at } => (now.duration_since(*submitted_at)
+                >= ipc::DROP_ACTION_BUDGET)
+                .then_some(DropOutcome::ActionTimedOut),
+            PendingPhase::ReconcilingFailure { result, result_at } => {
+                (now.duration_since(*result_at) >= DROP_FAILURE_RECONCILE).then(|| {
+                    let message = result
+                        .failure
+                        .as_ref()
+                        .map(|failure| {
+                            format!("{}: {}", action_step_name(failure.step), failure.error)
+                        })
+                        .unwrap_or_else(|| "action failed".to_string());
+                    DropOutcome::ActionFailed(message)
+                })
             }
-            return;
-        }
-        let pending = self.pending.as_ref().unwrap();
-        let result = pending.action_result.as_ref().unwrap();
-        let result_at = pending.action_result_at.unwrap_or(pending.submitted_at);
-        let outcome = if let Some(failure) = &result.failure {
-            (now.duration_since(result_at) >= DROP_FAILURE_RECONCILE).then(|| {
-                DropOutcome::ActionFailed(format!(
-                    "{}: {}",
-                    action_step_name(failure.step),
-                    failure.error
-                ))
-            })
-        } else if pending.plan.postcondition_matches(snapshot) {
-            Some(DropOutcome::Confirmed)
-        } else if !event_stream_connected {
-            Some(DropOutcome::EventStreamUnavailable)
-        } else if now.duration_since(result_at) >= ipc::DROP_CONFIRM_TIMEOUT {
-            Some(DropOutcome::ConfirmationTimedOut)
-        } else {
-            None
+            PendingPhase::Confirming { result_at, .. } => {
+                if pending.plan.postcondition_matches(snapshot) {
+                    Some(DropOutcome::Confirmed)
+                } else if !event_stream_connected {
+                    Some(DropOutcome::EventStreamUnavailable)
+                } else if now.duration_since(*result_at) >= ipc::DROP_CONFIRM_TIMEOUT {
+                    Some(DropOutcome::ConfirmationTimedOut)
+                } else {
+                    None
+                }
+            }
         };
         if let Some(outcome) = outcome {
             self.finish(snapshot.generation, outcome);
@@ -210,39 +251,32 @@ impl DropTransactionState {
             base_generation: pending.plan.base_generation,
             final_generation,
             outcome,
-            action_result: pending.action_result,
+            action_result: pending.phase.into_action_result(),
         });
     }
 
     pub(crate) fn next_deadline(&self) -> Option<Instant> {
         let pending = self.pending.as_ref()?;
-        let Some(result_at) = pending.action_result_at else {
-            // Actions still running: wake when their budget expires.
-            return Some(pending.submitted_at + ipc::DROP_ACTION_BUDGET);
-        };
-        Some(
-            if pending
-                .action_result
-                .as_ref()
-                .is_some_and(|result| result.failure.is_some())
-            {
-                result_at + DROP_FAILURE_RECONCILE
-            } else {
-                result_at + ipc::DROP_CONFIRM_TIMEOUT
-            },
-        )
+        Some(match &pending.phase {
+            PendingPhase::Executing { submitted_at } => *submitted_at + ipc::DROP_ACTION_BUDGET,
+            PendingPhase::ReconcilingFailure { result_at, .. } => {
+                *result_at + DROP_FAILURE_RECONCILE
+            }
+            PendingPhase::Confirming { result_at, .. } => *result_at + ipc::DROP_CONFIRM_TIMEOUT,
+        })
     }
 
     pub(crate) fn status_json(&self) -> serde_json::Value {
         if let Some(pending) = &self.pending {
+            let action_result = pending.phase.action_result();
             return serde_json::json!({
-                "state": if pending.action_result.is_some() { "confirming" } else { "executing" },
+                "state": pending.phase.status_label(),
                 "request_id": pending.request_id,
                 "base_generation": pending.plan.base_generation,
-                "completed_steps": pending.action_result.as_ref().map(|result| {
+                "completed_steps": action_result.map(|result| {
                     result.completed_steps.iter().map(|step| action_step_name(*step)).collect::<Vec<_>>()
                 }).unwrap_or_default(),
-                "failed_step": pending.action_result.as_ref().and_then(|result| result.failure.as_ref())
+                "failed_step": action_result.and_then(|result| result.failure.as_ref())
                     .map(|failure| action_step_name(failure.step)),
             });
         }
@@ -304,52 +338,7 @@ fn restoration_name(status: &RestorationStatus) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{OutputModel, WindowModel, WorkspaceModel};
-    use std::collections::BTreeMap;
-
-    pub(super) fn protocol_snapshot() -> Snapshot {
-        let window = WindowModel {
-            id: 42,
-            workspace_id: 7,
-            app_id: "org.example.App".into(),
-            title: "Example".into(),
-            focused: true,
-            urgent: false,
-            floating: false,
-            column: Some(2),
-            tile_width: 800.0,
-            tile_height: 600.0,
-            x: Some(10.0),
-            y: Some(20.0),
-        };
-        Snapshot {
-            outputs: BTreeMap::from([(
-                "eDP-1".into(),
-                OutputModel {
-                    name: "eDP-1".into(),
-                    x: 0,
-                    y: 0,
-                    width: 1920,
-                    height: 1080,
-                    workspaces: vec![WorkspaceModel {
-                        id: 7,
-                        index: 1,
-                        name: Some("main".into()),
-                        active: true,
-                        focused: true,
-                        urgent: false,
-                        active_window: Some(42),
-                        columns: BTreeMap::from([(2, BTreeMap::from([(3, window)]))]),
-                        floating: Vec::new(),
-                    }],
-                },
-            )]),
-            focused_window: Some(42),
-            overview_open: false,
-            generation: 9,
-            content_revision: 0,
-        }
-    }
+    pub(super) use crate::test_fixtures::protocol_snapshot;
 
     pub(super) fn transaction_plan(generation: u64) -> drop_plan::DropPlan {
         drop_plan::DropPlan {

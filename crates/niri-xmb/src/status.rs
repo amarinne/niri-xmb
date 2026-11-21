@@ -41,7 +41,7 @@ pub(super) fn publish_snapshot(
     subscriptions.publish(snapshot.generation, &body);
 }
 
-impl DaemonState {
+impl DaemonCore {
     /// The status frame shared by one-shot requests and pushed frames.
     pub(super) fn status_response(
         &self,
@@ -89,7 +89,7 @@ impl DaemonState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::protocol_snapshot;
+    use crate::test_fixtures::protocol_snapshot;
 
     #[test]
     fn a_new_subscriber_receives_the_last_snapshot_published_while_idle() {
@@ -162,7 +162,7 @@ mod tests {
 
     #[test]
     fn status_response_reports_niri_health_additively() {
-        let mut state = DaemonState::new(protocol_snapshot());
+        let mut state = DaemonCore::new(protocol_snapshot(), Instant::now());
         state
             .niri_health
             .apply(niri::NiriHealthUpdate::EventDisconnected(
@@ -191,7 +191,7 @@ mod tests {
 
     #[test]
     fn status_response_reports_the_daemon_identity() {
-        let state = DaemonState::new(protocol_snapshot());
+        let state = DaemonCore::new(protocol_snapshot(), Instant::now());
         let value: serde_json::Value =
             serde_json::from_str(&state.status_response(true, None, 0)).unwrap();
 
@@ -205,7 +205,7 @@ mod tests {
 
     #[test]
     fn status_response_reports_gamepad_mode() {
-        let state = DaemonState::new(protocol_snapshot());
+        let state = DaemonCore::new(protocol_snapshot(), Instant::now());
         let value: serde_json::Value = serde_json::from_str(&state.status_response(
             true,
             Some(GamepadStatus {

@@ -99,7 +99,7 @@ pub enum ScrollTarget {
 /// `axis_source` predate touchpad-aware clients. Finger and Continuous deltas
 /// are arbitrary per-frame values, not ratchet detents.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ScrollSource {
+pub(crate) enum ScrollSource {
     Wheel,
     Finger,
     Continuous,
@@ -128,7 +128,7 @@ fn scroll_source(source: wl_pointer::AxisSource) -> ScrollSource {
 /// legacy wheel reports for one notch. A crossed threshold emits at most one
 /// step and clears the residue, so one large touchpad frame cannot queue
 /// several workspace changes.
-const CONTINUOUS_STEP_THRESHOLD: f64 = 15.0;
+pub(crate) const CONTINUOUS_STEP_THRESHOLD: f64 = 15.0;
 
 /// All axis events in one `wl_pointer.frame`, collapsed per axis.
 ///
@@ -137,7 +137,7 @@ const CONTINUOUS_STEP_THRESHOLD: f64 = 15.0;
 /// physical wheel motion. The frame keeps the flags as well as the sums so a
 /// value120 report wins even when its sum is zero.
 #[derive(Debug, Default, Clone, Copy)]
-struct AxisFrame {
+pub(crate) struct AxisFrame {
     value120: i32,
     discrete: i32,
     absolute: f64,
@@ -147,7 +147,7 @@ struct AxisFrame {
 }
 
 impl AxisFrame {
-    fn add(&mut self, value120: i32, discrete: i32, absolute: f64, stop: bool) {
+    pub(crate) fn add(&mut self, value120: i32, discrete: i32, absolute: f64, stop: bool) {
         if value120 != 0 {
             self.value120 = self.value120.saturating_add(value120);
             self.has_value120 = true;
@@ -171,13 +171,23 @@ impl AxisFrame {
 /// act on a partial value, because that makes one physical click move several
 /// workspace rows. Free-spin still emits completed 120-unit steps rapidly.
 #[derive(Debug, Default)]
-struct WheelStepAccumulator {
+pub(crate) struct WheelStepAccumulator {
     value120_remainder: i64,
     continuous_remainder: f64,
 }
 
 impl WheelStepAccumulator {
-    fn steps(&mut self, frame: AxisFrame, source: Option<ScrollSource>) -> i32 {
+    #[cfg(test)]
+    pub(crate) fn value120_remainder(&self) -> i64 {
+        self.value120_remainder
+    }
+
+    #[cfg(test)]
+    pub(crate) fn continuous_remainder(&self) -> f64 {
+        self.continuous_remainder
+    }
+
+    pub(crate) fn steps(&mut self, frame: AxisFrame, source: Option<ScrollSource>) -> i32 {
         if !frame.has_motion() && !frame.stop {
             return 0;
         }

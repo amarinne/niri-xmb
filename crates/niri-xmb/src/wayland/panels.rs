@@ -111,3 +111,67 @@ impl WaylandState {
         Ok(())
     }
 }
+
+impl crate::surface_sink::SurfaceSink for SurfaceManager {
+    fn surfaces(&self) -> Vec<SurfaceInfo> {
+        SurfaceManager::surfaces(self)
+    }
+
+    fn popup_has_keyboard_focus(&self) -> bool {
+        SurfaceManager::popup_has_keyboard_focus(self)
+    }
+
+    fn cursor_restore_available(&self) -> bool {
+        SurfaceManager::cursor_restore_available(self)
+    }
+
+    fn show_popups(&mut self, outputs: &[String], capture_outside: bool) -> Result<()> {
+        SurfaceManager::show_popups(self, outputs, capture_outside)
+    }
+
+    fn show_popups_with(
+        &mut self,
+        outputs: &[String],
+        input: PopupInput,
+        capture_outside: bool,
+    ) -> Result<()> {
+        SurfaceManager::show_popups_with(self, outputs, input, capture_outside)
+    }
+
+    fn set_popup_input(&mut self, input: PopupInput, capture_outside: bool) -> Result<()> {
+        SurfaceManager::set_popup_input(self, input, capture_outside)
+    }
+
+    fn set_popup_input_rect(&mut self, surface_id: usize, rect: DamageRect) -> Result<()> {
+        SurfaceManager::set_popup_input_rect(self, surface_id, rect)
+    }
+
+    fn hide_all_popups(&mut self) -> Result<()> {
+        SurfaceManager::hide_all_popups(self)
+    }
+
+    fn present(
+        &mut self,
+        surface_id: usize,
+        pixels: &[u8],
+        current_damage: Option<DamageRect>,
+    ) -> Result<bool> {
+        SurfaceManager::present(self, surface_id, pixels, current_damage)
+    }
+
+    fn replay_pointer_click(&mut self, global_x: f64, global_y: f64, button: u32) -> bool {
+        SurfaceManager::replay_pointer_click(self, global_x, global_y, button)
+    }
+
+    fn pointer_motion(&mut self, dx: f64, dy: f64) -> bool {
+        SurfaceManager::pointer_motion(self, dx, dy)
+    }
+
+    fn pointer_button(&mut self, button: u32, pressed: bool) -> bool {
+        SurfaceManager::pointer_button(self, button, pressed)
+    }
+
+    fn pointer_scroll(&mut self, vertical: f64, horizontal: f64) -> bool {
+        SurfaceManager::pointer_scroll(self, vertical, horizontal)
+    }
+}

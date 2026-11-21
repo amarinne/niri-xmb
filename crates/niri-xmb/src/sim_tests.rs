@@ -1,0 +1,1212 @@
+//! Seeded Deterministic Simulation Tests (DST) for the daemon core loop,
+//! integrated drop planning + transaction reconciliation, and Wayland wheel
+//! accumulation + bar workspace scrolling.
+//!
+//! Uses a zero-dependency splitmix64 PRNG. Every assertion prints the failing
+//! seed and step trace so failures replay deterministically. Set
+//! `NIRI_XMB_SIM_SEEDS` to widen the sweep locally.
+
+use crate::config::{Config, GamepadMode, PopupOutputs, PopupSurfaceMode, PopupVerb};
+use crate::control::ControlSources;
+use crate::daemon_core::{BAR_SCROLL_TARGET_GRACE, BarScrollState, DaemonCore, PopupMode};
+use crate::drop_plan::{DropPoint, DropPolicy, DropProjection, DropRequest, DropTarget, plan_drop};
+use crate::drop_transaction::{DROP_FAILURE_RECONCILE, DropTransactionState};
+use crate::focus::FOCUS_SETTLE;
+use crate::gamepad::GamepadEvent;
+use crate::input::queue_workspace_scroll;
+use crate::ipc::{self, ControlCommand, ControlRequest};
+use crate::model::{OutputModel, Snapshot, WindowModel, WorkspaceModel};
+use crate::niri::{
+    ActionStep, ActionStepFailure, ActionTransactionResult, NiriHealthUpdate, NiriRequest,
+    RestorationStatus,
+};
+use crate::render::Renderer;
+use crate::subscribe::SubscriptionHub;
+use crate::surface_sink::SurfaceSink;
+use crate::wayland::{
+    AxisFrame, CONTINUOUS_STEP_THRESHOLD, DamageRect, PopupInput, ScrollAxis, ScrollSource,
+    ScrollTarget, SurfaceInfo, SurfaceKind, UiEvent, UiEventKind, WheelStepAccumulator,
+};
+use anyhow::Result;
+use crossbeam_channel::{bounded, unbounded};
+use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+struct SimRng(u64);
+
+impl SimRng {
+    fn new(seed: u64) -> Self {
+        Self(seed.wrapping_add(0x9e37_79b9_7f4a_7c15))
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+
+    fn range_usize(&mut self, upper: usize) -> usize {
+        if upper == 0 {
+            0
+        } else {
+            (self.next_u64() as usize) % upper
+        }
+    }
+
+    fn range_i32(&mut self, min: i32, max: i32) -> i32 {
+        let span = (i64::from(max) - i64::from(min) + 1) as u64;
+        (i64::from(min) + (self.next_u64() % span) as i64) as i32
+    }
+
+    fn chance(&mut self, numerator: u64, denominator: u64) -> bool {
+        (self.next_u64() % denominator) < numerator
+    }
+}
+
+fn sim_seed_count(default: u64) -> u64 {
+    std::env::var("NIRI_XMB_SIM_SEEDS")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .filter(|count| *count > 0)
+        .unwrap_or(default)
+}
+
+/// Deterministic in-memory `SurfaceSink` recording popup visibility, input
+/// modes, and virtual-pointer events without touching Wayland.
+struct FakeSurfaceSink {
+    outputs: Vec<String>,
+    visible_popups: HashSet<String>,
+    popup_input: PopupInput,
+    capture_outside: bool,
+    keyboard_focus: bool,
+    held_pointer_buttons: HashSet<u32>,
+    presented_frames: usize,
+}
+
+impl FakeSurfaceSink {
+    fn new(outputs: &[&str]) -> Self {
+        Self {
+            outputs: outputs.iter().map(|name| (*name).to_string()).collect(),
+            visible_popups: HashSet::new(),
+            popup_input: PopupInput::NONE,
+            capture_outside: false,
+            keyboard_focus: false,
+            held_pointer_buttons: HashSet::new(),
+            presented_frames: 0,
+        }
+    }
+}
+
+impl SurfaceSink for FakeSurfaceSink {
+    fn surfaces(&self) -> Vec<SurfaceInfo> {
+        let mut list = Vec::new();
+        for (index, output) in self.outputs.iter().enumerate() {
+            list.push(SurfaceInfo {
+                id: index + 1,
+                kind: SurfaceKind::Bar(index),
+                output: output.clone(),
+                global_x: (index as f64) * 480.0,
+                global_y: 0.0,
+                width: 480,
+                height: 28,
+                configured: true,
+                frame_ready: true,
+                needs_full_redraw: false,
+                scale_factor: 1,
+            });
+            if self.visible_popups.contains(output) {
+                list.push(SurfaceInfo {
+                    id: 100 + index,
+                    kind: SurfaceKind::Popup,
+                    output: output.clone(),
+                    global_x: (index as f64) * 480.0,
+                    global_y: 0.0,
+                    width: 480,
+                    height: 270,
+                    configured: true,
+                    frame_ready: true,
+                    needs_full_redraw: false,
+                    scale_factor: 1,
+                });
+            }
+        }
+        list
+    }
+
+    fn popup_has_keyboard_focus(&self) -> bool {
+        self.keyboard_focus && !self.visible_popups.is_empty() && self.popup_input.keyboard
+    }
+
+    fn cursor_restore_available(&self) -> bool {
+        true
+    }
+
+    fn show_popups(&mut self, outputs: &[String], capture_outside: bool) -> Result<()> {
+        self.show_popups_with(outputs, PopupInput::FULL, capture_outside)
+    }
+
+    fn show_popups_with(
+        &mut self,
+        outputs: &[String],
+        input: PopupInput,
+        capture_outside: bool,
+    ) -> Result<()> {
+        self.visible_popups = outputs.iter().cloned().collect();
+        self.popup_input = input;
+        self.capture_outside = capture_outside;
+        self.keyboard_focus = input.keyboard && !self.visible_popups.is_empty();
+        Ok(())
+    }
+
+    fn set_popup_input(&mut self, input: PopupInput, capture_outside: bool) -> Result<()> {
+        if !self.visible_popups.is_empty() {
+            self.popup_input = input;
+            self.capture_outside = capture_outside;
+            self.keyboard_focus = input.keyboard;
+        }
+        Ok(())
+    }
+
+    fn set_popup_input_rect(&mut self, _surface_id: usize, _rect: DamageRect) -> Result<()> {
+        Ok(())
+    }
+
+    fn hide_all_popups(&mut self) -> Result<()> {
+        self.visible_popups.clear();
+        self.popup_input = PopupInput::NONE;
+        self.capture_outside = false;
+        self.keyboard_focus = false;
+        Ok(())
+    }
+
+    fn present(
+        &mut self,
+        _surface_id: usize,
+        _pixels: &[u8],
+        _current_damage: Option<DamageRect>,
+    ) -> Result<bool> {
+        self.presented_frames += 1;
+        Ok(true)
+    }
+
+    fn replay_pointer_click(&mut self, _global_x: f64, _global_y: f64, _button: u32) -> bool {
+        true
+    }
+
+    fn pointer_motion(&mut self, _dx: f64, _dy: f64) -> bool {
+        true
+    }
+
+    fn pointer_button(&mut self, button: u32, pressed: bool) -> bool {
+        if pressed {
+            self.held_pointer_buttons.insert(button);
+        } else {
+            self.held_pointer_buttons.remove(&button);
+        }
+        true
+    }
+
+    fn pointer_scroll(&mut self, _vertical: f64, _horizontal: f64) -> bool {
+        true
+    }
+}
+
+fn sim_window(id: u64, workspace_id: u64, column: Option<usize>, floating: bool) -> WindowModel {
+    WindowModel {
+        id,
+        workspace_id,
+        app_id: format!("app-{id}"),
+        title: format!("Window {id}"),
+        focused: false,
+        urgent: false,
+        floating,
+        column,
+        tile_width: 400.0,
+        tile_height: 300.0,
+        x: floating.then_some(120.0),
+        y: floating.then_some(120.0),
+    }
+}
+
+/// Two outputs (`DP-1`, `DP-2`), each with populated workspaces plus a trailing
+/// empty workspace (matching Niri's layout model).
+fn build_sim_snapshot(generation: u64) -> Snapshot {
+    let make_ws = |id: u64, index: u8, active: bool, focused: bool, win_ids: &[u64]| {
+        let mut columns: BTreeMap<usize, BTreeMap<usize, WindowModel>> = BTreeMap::new();
+        for (col_idx, &wid) in win_ids.iter().enumerate() {
+            let mut w = sim_window(wid, id, Some(col_idx + 1), false);
+            w.focused = focused && col_idx == 0;
+            columns.entry(col_idx + 1).or_default().insert(1, w);
+        }
+        WorkspaceModel {
+            id,
+            index,
+            name: None,
+            active,
+            focused,
+            urgent: false,
+            active_window: win_ids.first().copied(),
+            columns,
+            floating: Vec::new(),
+        }
+    };
+
+    let outputs = BTreeMap::from([
+        (
+            "DP-1".to_string(),
+            OutputModel {
+                name: "DP-1".into(),
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+                workspaces: vec![
+                    make_ws(1, 1, true, true, &[11, 12, 13]),
+                    make_ws(2, 2, false, false, &[21, 22]),
+                    make_ws(3, 3, false, false, &[]),
+                ],
+            },
+        ),
+        (
+            "DP-2".to_string(),
+            OutputModel {
+                name: "DP-2".into(),
+                x: 1920,
+                y: 0,
+                width: 1920,
+                height: 1080,
+                workspaces: vec![
+                    make_ws(4, 1, true, false, &[41, 42]),
+                    make_ws(5, 2, false, false, &[]),
+                ],
+            },
+        ),
+    ]);
+
+    Snapshot {
+        outputs,
+        focused_window: Some(11),
+        overview_open: false,
+        generation,
+        content_revision: 0,
+    }
+}
+
+fn focus_workspace_in_snapshot(snapshot: &mut Snapshot, target_output: &str, target_ws_id: u64) {
+    snapshot.generation += 1;
+    let mut next_focused_window = None;
+    for (name, output) in &mut snapshot.outputs {
+        let on_target_output = name == target_output;
+        for ws in &mut output.workspaces {
+            let is_target = on_target_output && ws.id == target_ws_id;
+            if on_target_output {
+                ws.active = is_target;
+            }
+            ws.focused = is_target;
+            for col in ws.columns.values_mut() {
+                for w in col.values_mut() {
+                    w.focused = false;
+                }
+            }
+            for w in &mut ws.floating {
+                w.focused = false;
+            }
+            if is_target {
+                next_focused_window = ws
+                    .active_window
+                    .or_else(|| ws.windows().next().map(|w| w.id));
+                if let Some(fid) = next_focused_window {
+                    for col in ws.columns.values_mut() {
+                        for w in col.values_mut() {
+                            if w.id == fid {
+                                w.focused = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    snapshot.focused_window = next_focused_window;
+}
+
+fn assert_daemon_invariants(
+    seed: u64,
+    step: usize,
+    trace: &[String],
+    state: &DaemonCore,
+    surfaces: &FakeSurfaceSink,
+    config: &Config,
+    animating: bool,
+) {
+    let ctx = || format!("seed={seed} step={step} trace={trace:?}");
+
+    // 1. PanelSession and FakeSurfaceSink visibility must never diverge.
+    let mode = state.panel.mode();
+    assert_eq!(
+        mode == PopupMode::Hidden,
+        !state.panel.is_open(),
+        "Hidden/is_open mismatch: {}",
+        ctx()
+    );
+    assert_eq!(
+        state.panel.is_open(),
+        !state.panel.outputs().is_empty(),
+        "is_open/outputs mismatch: {}",
+        ctx()
+    );
+    assert_eq!(
+        state.panel.outputs(),
+        &surfaces.visible_popups,
+        "panel outputs diverged from SurfaceSink: {}",
+        ctx()
+    );
+
+    // 2. Peek invariants: Hidden and Manual carry no peek timers or live pointer flag.
+    if !mode.is_peek() {
+        assert_eq!(
+            state.panel.peek_deadline(),
+            None,
+            "non-peek mode kept peek deadline: {}",
+            ctx()
+        );
+        assert_eq!(
+            state.panel.peek_pointer_at(),
+            None,
+            "non-peek mode kept peek pointer grace: {}",
+            ctx()
+        );
+        assert!(
+            !state.panel.peek_pointer_live(),
+            "non-peek mode kept peek pointer live: {}",
+            ctx()
+        );
+    }
+    if mode == PopupMode::PeekArmed {
+        assert_eq!(
+            state.panel.peek_deadline(),
+            None,
+            "armed peek must not carry a deadline: {}",
+            ctx()
+        );
+    }
+
+    // 3. Overview suppresses active peek overlays.
+    if state.snapshot.overview_open {
+        assert!(!mode.is_peek(), "overview_open must clear peek: {}", ctx());
+    }
+
+    // 4. Pinned preview clears as soon as no drop transaction is active (post-draw).
+    if !state.drop_transactions.is_active() {
+        assert!(
+            state.pinned_preview.is_none(),
+            "pinned_preview outlived drop transaction: {}",
+            ctx()
+        );
+    }
+
+    // 5. Gamepad pointer buttons never stay held while Manual popup is open.
+    if mode == PopupMode::Manual {
+        assert!(
+            state.gamepad_pointer_buttons.is_empty(),
+            "gamepad pointer buttons stuck in manual mode: {}",
+            ctx()
+        );
+    }
+
+    // 6. next_wait must wake at or before every pending deadline.
+    let wait = state.next_wait(config, animating, state.now);
+    let check_at = |label: &str, deadline: Instant| {
+        let expected = deadline.saturating_duration_since(state.now);
+        assert!(
+            wait <= expected,
+            "next_wait ({wait:?}) overshot {label} ({expected:?}): {}",
+            ctx()
+        );
+    };
+    if let Some(since) = state.focus.pending_since() {
+        check_at("focus_settle", since + FOCUS_SETTLE);
+    }
+    if let Some(deadline) = state.panel.peek_deadline() {
+        check_at("peek_deadline", deadline);
+    }
+    if let Some(at) = state.panel.peek_pointer_at() {
+        check_at("peek_pointer_at", at);
+    }
+    if let Some((_, since)) = state.panel.follow_candidate() {
+        check_at(
+            "follow_candidate",
+            *since + Duration::from_millis(config.popup.follow_delay_ms),
+        );
+    }
+    if let Some(deadline) = state.drop_transactions.next_deadline() {
+        check_at("drop_transaction", deadline);
+    }
+}
+
+#[test]
+fn daemon_core_seeded_dst() {
+    let seeds = sim_seed_count(128);
+    let base_now = Instant::now();
+    // Share one font-loaded Renderer across seeds and clear per-seed offsets.
+    let mut renderer = Renderer::new();
+
+    for seed in 0..seeds {
+        renderer.clear_popup_offsets();
+        let mut rng = SimRng::new(seed);
+        let mut config = Config::default();
+        config.peek.enabled = true;
+        config.peek.pointer_takeover = rng.chance(3, 4);
+        config.peek.border_drag = rng.chance(1, 2);
+        config.peek.duration_ms = 300;
+        config.peek.click_through_delay_ms = 50;
+        config.peek.pointer_leave_delay_ms = 80;
+        config.behavior.close_on_external_focus_change = rng.chance(1, 2);
+        config.behavior.close_on_outside_click = rng.chance(3, 4);
+        config.behavior.close_on_escape = true;
+        config.behavior.close_on_drop = rng.chance(1, 2);
+        config.behavior.border_drag = rng.chance(1, 2);
+        config.popup.outputs = if rng.chance(1, 3) {
+            PopupOutputs::All
+        } else {
+            PopupOutputs::Focused
+        };
+        config.popup.surface_mode = if rng.chance(1, 2) {
+            PopupSurfaceMode::FollowActive
+        } else {
+            PopupSurfaceMode::Fixed
+        };
+        config.popup.follow_delay_ms = 100;
+        config.animation.enabled = false;
+
+        let mut world_snapshot = build_sim_snapshot(1);
+        let hub = Arc::new(SubscriptionHub::new());
+        let mut state =
+            DaemonCore::with_subscriptions(world_snapshot.clone(), Arc::clone(&hub), base_now);
+        state.niri_health.apply(NiriHealthUpdate::EventConnected);
+        let mut surfaces = FakeSurfaceSink::new(&["DP-1", "DP-2"]);
+        let (niri_tx, niri_rx) = unbounded::<NiriRequest>();
+        let mut keyboard_emitter = None;
+        let mut trace: Vec<String> = Vec::new();
+        let mut in_flight_drop_ids: Vec<u64> = Vec::new();
+
+        for step in 0..120usize {
+            // Advance virtual clock either to exact next deadline or random step.
+            let dt = if rng.chance(1, 3) {
+                state.next_wait(&config, false, state.now)
+            } else {
+                Duration::from_millis(rng.range_i32(0, 350) as u64)
+            };
+            state.now += dt;
+
+            // Inject 1..=3 random events per tick.
+            let events_this_tick = 1 + rng.range_usize(3);
+            for _ in 0..events_this_tick {
+                match rng.range_usize(10) {
+                    0 => {
+                        // Switch workspace on DP-1 or DP-2.
+                        let (out, ws_id) = match rng.range_usize(4) {
+                            0 => ("DP-1", 1),
+                            1 => ("DP-1", 2),
+                            2 => ("DP-1", 3),
+                            _ => ("DP-2", 4),
+                        };
+                        focus_workspace_in_snapshot(&mut world_snapshot, out, ws_id);
+                        trace.push(format!("snap({out},ws={ws_id})"));
+                        state
+                            .sync_snapshot(
+                                world_snapshot.clone(),
+                                &config,
+                                &mut surfaces,
+                                &mut renderer,
+                                &hub,
+                                None,
+                            )
+                            .unwrap();
+                    }
+                    1 => {
+                        // Toggle overview.
+                        world_snapshot.overview_open = !world_snapshot.overview_open;
+                        world_snapshot.generation += 1;
+                        trace.push(format!("overview({})", world_snapshot.overview_open));
+                        state
+                            .sync_snapshot(
+                                world_snapshot.clone(),
+                                &config,
+                                &mut surfaces,
+                                &mut renderer,
+                                &hub,
+                                None,
+                            )
+                            .unwrap();
+                    }
+                    2 => {
+                        // Window open/close lifecycle churn (incidental focus).
+                        let ws = &mut world_snapshot.outputs.get_mut("DP-1").unwrap().workspaces[0];
+                        if ws.columns.contains_key(&9) {
+                            ws.columns.remove(&9);
+                            trace.push("win_close(909)".into());
+                        } else {
+                            ws.columns
+                                .entry(9)
+                                .or_default()
+                                .insert(1, sim_window(909, 1, Some(9), false));
+                            trace.push("win_open(909)".into());
+                        }
+                        world_snapshot.generation += 1;
+                        state
+                            .sync_snapshot(
+                                world_snapshot.clone(),
+                                &config,
+                                &mut surfaces,
+                                &mut renderer,
+                                &hub,
+                                None,
+                            )
+                            .unwrap();
+                    }
+                    3 => {
+                        // Control command.
+                        let cmd = match rng.range_usize(7) {
+                            0 => ControlCommand::Show,
+                            1 => ControlCommand::Hide,
+                            2 => ControlCommand::Toggle,
+                            3 => ControlCommand::CycleWorkspace {
+                                output: "DP-1".into(),
+                                delta: if rng.chance(1, 2) { 1 } else { -1 },
+                            },
+                            4 => ControlCommand::FocusWindow { window_id: 12 },
+                            5 => ControlCommand::Drop {
+                                source_window_id: 11,
+                                target_workspace_id: 2,
+                                target_window_id: Some(21),
+                                fraction: 0.1,
+                                cursor_x: Some(-50.0),
+                                cursor_y: Some(100.0),
+                            },
+                            _ => ControlCommand::Status,
+                        };
+                        trace.push(format!("ctrl({cmd:?})"));
+                        let (reply_tx, _reply_rx) = bounded(1);
+                        state
+                            .handle_control(
+                                ControlRequest {
+                                    command: cmd,
+                                    reply: reply_tx,
+                                },
+                                &mut surfaces,
+                                &mut renderer,
+                                &config,
+                                &niri_tx,
+                                ControlSources {
+                                    gamepad: None,
+                                    subscriptions: &hub,
+                                },
+                            )
+                            .unwrap();
+                    }
+                    4..=6 => {
+                        // UI pointer / key / scroll event.
+                        let surface_id = 100;
+                        let kind = if rng.chance(4, 5) {
+                            SurfaceKind::Popup
+                        } else {
+                            SurfaceKind::Bar(0)
+                        };
+                        let ui_kind = match rng.range_usize(7) {
+                            0 => UiEventKind::Enter,
+                            1 => UiEventKind::Motion,
+                            2 => UiEventKind::Leave,
+                            3 => UiEventKind::Press { button: 272 },
+                            4 => UiEventKind::Release { button: 272 },
+                            5 => UiEventKind::Key {
+                                keysym: if rng.chance(1, 2) { 0xff1b } else { 0xff0d },
+                            },
+                            _ => UiEventKind::Scroll {
+                                axis: ScrollAxis::Vertical,
+                                steps: if rng.chance(1, 2) { 1 } else { -1 },
+                                target: if rng.chance(1, 2) {
+                                    ScrollTarget::Hovered
+                                } else {
+                                    ScrollTarget::Focused
+                                },
+                            },
+                        };
+                        let x = rng.range_i32(0, 479) as f64;
+                        let y = rng.range_i32(0, 269) as f64;
+                        trace.push(format!("ui({kind:?},{ui_kind:?})"));
+                        state
+                            .handle_ui_event(
+                                UiEvent {
+                                    surface_id,
+                                    kind,
+                                    output: "DP-1".into(),
+                                    x,
+                                    y,
+                                    global_x: x,
+                                    global_y: y,
+                                    event: ui_kind,
+                                },
+                                &mut surfaces,
+                                &mut renderer,
+                                &config,
+                                &niri_tx,
+                            )
+                            .unwrap();
+                    }
+                    7 => {
+                        // Gamepad event.
+                        let gp = match rng.range_usize(5) {
+                            0 => GamepadEvent::ModeChanged(if rng.chance(1, 2) {
+                                GamepadMode::Navi
+                            } else {
+                                GamepadMode::Game
+                            }),
+                            1 => GamepadEvent::Popup(PopupVerb::Close),
+                            2 => GamepadEvent::Popup(PopupVerb::Down),
+                            3 => GamepadEvent::PointerButton {
+                                button: 272,
+                                pressed: rng.chance(1, 2),
+                            },
+                            _ => GamepadEvent::Navi(crate::config::NaviAction::XmbToggle),
+                        };
+                        trace.push(format!("gp({gp:?})"));
+                        state
+                            .handle_gamepad_event(
+                                gp,
+                                &mut surfaces,
+                                &mut renderer,
+                                &config,
+                                &niri_tx,
+                                &mut keyboard_emitter,
+                            )
+                            .unwrap();
+                    }
+                    8 => {
+                        // Deliver an action transaction result (valid or orphan).
+                        while let Ok(req) = niri_rx.try_recv() {
+                            if let Some(id) = req.request_id {
+                                in_flight_drop_ids.push(id);
+                            }
+                        }
+                        if let Some(id) = in_flight_drop_ids.pop() {
+                            let failed = rng.chance(1, 3);
+                            trace.push(format!("tx_result(id={id},failed={failed})"));
+                            state.drop_transactions.record_action_result(
+                                ActionTransactionResult {
+                                    request_id: id,
+                                    completed_steps: vec![ActionStep::MoveToWorkspace],
+                                    failure: failed.then(|| ActionStepFailure {
+                                        step: ActionStep::MoveColumn,
+                                        error: "simulated".into(),
+                                    }),
+                                    focus_restoration: RestorationStatus::Completed,
+                                    cursor_restoration: RestorationStatus::NotRequested,
+                                },
+                                state.now,
+                            );
+                        }
+                    }
+                    _ => {
+                        // Niri event stream flap.
+                        let up = rng.chance(3, 4);
+                        state.niri_health.apply(if up {
+                            NiriHealthUpdate::EventConnected
+                        } else {
+                            NiriHealthUpdate::EventDisconnected("sim drop".into())
+                        });
+                        trace.push(format!("stream({up})"));
+                    }
+                }
+            }
+
+            // Standard tick lifecycle (mirrors run_daemon).
+            state.reconcile_drops();
+            let mode_before_peek = state.panel.mode();
+            state
+                .raise_peek(&config, &mut surfaces, &mut renderer)
+                .unwrap();
+            if mode_before_peek == PopupMode::Manual {
+                assert_eq!(
+                    state.panel.mode(),
+                    PopupMode::Manual,
+                    "peek stole a manual session: seed={seed} step={step} trace={trace:?}"
+                );
+            }
+            state.expire_peek(&mut surfaces, &mut renderer).unwrap();
+            state.take_peek_pointer(&mut surfaces).unwrap();
+            state.finish_input_phase(&mut surfaces, &config).unwrap();
+            let animating = state.draw(&mut surfaces, &mut renderer, &config).unwrap();
+
+            assert_daemon_invariants(seed, step, &trace, &state, &surfaces, &config, animating);
+            if trace.len() > 24 {
+                trace.drain(0..trace.len() - 24);
+            }
+        }
+    }
+}
+
+/// Apply an exact drop projection to a snapshot so our mock Niri can confirm
+/// real planned moves deterministically.
+fn apply_exact_projection(snapshot: &mut Snapshot, projection: &DropProjection) -> bool {
+    let DropProjection::Exact(workspaces) = projection else {
+        return false;
+    };
+    let all_windows: BTreeMap<u64, WindowModel> = snapshot
+        .outputs
+        .values()
+        .flat_map(|o| o.workspaces.iter())
+        .flat_map(|w| w.windows())
+        .map(|w| (w.id, w.clone()))
+        .collect();
+    for expected in workspaces {
+        for output in snapshot.outputs.values_mut() {
+            for ws in &mut output.workspaces {
+                if ws.id != expected.workspace_id {
+                    continue;
+                }
+                ws.columns = expected
+                    .columns
+                    .iter()
+                    .enumerate()
+                    .map(|(col_idx, ids)| {
+                        let col = ids
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(row_idx, id)| {
+                                let mut w = all_windows.get(id)?.clone();
+                                w.workspace_id = ws.id;
+                                w.floating = false;
+                                w.column = Some(col_idx + 1);
+                                Some((row_idx + 1, w))
+                            })
+                            .collect::<BTreeMap<_, _>>();
+                        (col_idx + 1, col)
+                    })
+                    .filter(|(_, col)| !col.is_empty())
+                    .collect();
+                ws.floating = expected
+                    .floating
+                    .iter()
+                    .filter_map(|id| {
+                        let mut w = all_windows.get(id)?.clone();
+                        w.workspace_id = ws.id;
+                        w.floating = true;
+                        w.column = None;
+                        Some(w)
+                    })
+                    .collect();
+            }
+        }
+    }
+    snapshot.generation += 1;
+    true
+}
+
+#[test]
+fn drop_plan_and_transaction_seeded_dst() {
+    let seeds = sim_seed_count(200);
+    let base_now = Instant::now();
+
+    for seed in 0..seeds {
+        let mut rng = SimRng::new(seed ^ 0x55aa_55aa_1234_5678);
+        let mut snapshot = build_sim_snapshot(10);
+        let mut tx_state = DropTransactionState::default();
+        let (niri_tx, niri_rx) = unbounded::<NiriRequest>();
+        let mut now = base_now;
+
+        for op_idx in 0..25usize {
+            // Collect live windows and workspaces.
+            let win_ids: Vec<u64> = snapshot
+                .outputs
+                .values()
+                .flat_map(|o| o.workspaces.iter())
+                .flat_map(|w| w.windows())
+                .map(|w| w.id)
+                .collect();
+            let ws_ids: Vec<u64> = snapshot
+                .outputs
+                .values()
+                .flat_map(|o| o.workspaces.iter())
+                .map(|w| w.id)
+                .collect();
+            let source_window_id = win_ids[rng.range_usize(win_ids.len())];
+            let target_ws = ws_ids[rng.range_usize(ws_ids.len())];
+            let target = match rng.range_usize(4) {
+                0 => DropTarget::Workspace {
+                    workspace_id: target_ws,
+                },
+                1 => {
+                    let tw = win_ids[rng.range_usize(win_ids.len())];
+                    let tw_ws = snapshot.window(tw).unwrap().workspace_id;
+                    DropTarget::Window {
+                        workspace_id: tw_ws,
+                        window_id: tw,
+                        fraction: if rng.chance(1, 2) { 0.1 } else { 0.9 },
+                        canvas_point: None,
+                    }
+                }
+                2 => DropTarget::Canvas {
+                    workspace_id: target_ws,
+                    point: DropPoint { x: 0.5, y: 0.5 },
+                },
+                _ => DropTarget::WorkspaceInsert {
+                    output: if rng.chance(1, 2) { "DP-1" } else { "DP-2" }.into(),
+                    index: 1 + rng.range_usize(2),
+                },
+            };
+            let policy = DropPolicy {
+                allow_column_join: false,
+                empty_drop_floats: rng.chance(1, 3),
+                floating_drop_tiles: rng.chance(2, 3),
+                focus_after_drop: rng.chance(1, 2),
+            };
+            let plan = match plan_drop(
+                &snapshot,
+                DropRequest {
+                    source_window_id,
+                    target,
+                    policy,
+                    preserved_focus: snapshot.focused_window,
+                    restore_cursor: None,
+                },
+            ) {
+                Ok(plan) => plan,
+                Err(_) => continue,
+            };
+
+            // Verify stale generation is always rejected.
+            if rng.chance(1, 5) {
+                let mut stale_plan = plan.clone();
+                stale_plan.base_generation = snapshot.generation.saturating_sub(1);
+                assert_eq!(
+                    tx_state.submit(stale_plan, &snapshot, None, &niri_tx, now),
+                    Err("stale drop plan"),
+                    "seed={seed} op={op_idx}"
+                );
+            }
+
+            let (reply_tx, reply_rx) = bounded(1);
+            let req_id = tx_state
+                .submit(plan.clone(), &snapshot, Some(reply_tx), &niri_tx, now)
+                .unwrap_or_else(|e| panic!("seed={seed} op={op_idx} submit failed: {e}"));
+            assert!(niri_rx.try_recv().is_ok());
+            assert!(tx_state.is_active());
+            assert_eq!(tx_state.status_json()["state"], "executing");
+            assert!(tx_state.next_deadline().is_some());
+
+            // Overlapping submit must always be rejected while active.
+            assert_eq!(
+                tx_state.submit(plan.clone(), &snapshot, None, &niri_tx, now),
+                Err("drop transaction already active"),
+                "seed={seed} op={op_idx}"
+            );
+
+            // Inject orphan/wrong-id result occasionally; must never corrupt active tx.
+            if rng.chance(1, 4) {
+                tx_state.record_action_result(
+                    ActionTransactionResult {
+                        request_id: req_id.wrapping_add(99),
+                        completed_steps: vec![ActionStep::FocusWindow],
+                        failure: None,
+                        focus_restoration: RestorationStatus::Completed,
+                        cursor_restoration: RestorationStatus::NotRequested,
+                    },
+                    now,
+                );
+                assert_eq!(tx_state.status_json()["state"], "executing");
+            }
+
+            // Simulate one of 5 Niri execution paths.
+            let scenario = rng.range_usize(5);
+            let mut stream_up = true;
+            match scenario {
+                0 => {
+                    // Action completes and exact projection lands in snapshot.
+                    now += Duration::from_millis(rng.range_i32(1, 200) as u64);
+                    tx_state.record_action_result(
+                        ActionTransactionResult {
+                            request_id: req_id,
+                            completed_steps: vec![ActionStep::MoveToWorkspace],
+                            failure: None,
+                            focus_restoration: RestorationStatus::Completed,
+                            cursor_restoration: RestorationStatus::NotRequested,
+                        },
+                        now,
+                    );
+                    assert_eq!(tx_state.status_json()["state"], "confirming");
+                    let applied = apply_exact_projection(&mut snapshot, &plan.projection);
+                    tx_state.reconcile(&snapshot, stream_up, now);
+                    if !applied {
+                        // Unsupported projection (e.g., NewWorkspace) times out cleanly.
+                        now += ipc::DROP_CONFIRM_TIMEOUT + Duration::from_millis(1);
+                        tx_state.reconcile(&snapshot, stream_up, now);
+                    }
+                }
+                1 => {
+                    // Action fails partway; must hold for DROP_FAILURE_RECONCILE.
+                    now += Duration::from_millis(10);
+                    tx_state.record_action_result(
+                        ActionTransactionResult {
+                            request_id: req_id,
+                            completed_steps: vec![ActionStep::MoveToWorkspace],
+                            failure: Some(ActionStepFailure {
+                                step: ActionStep::MoveColumn,
+                                error: "sim rejected".into(),
+                            }),
+                            focus_restoration: RestorationStatus::Completed,
+                            cursor_restoration: RestorationStatus::NotRequested,
+                        },
+                        now,
+                    );
+                    tx_state.reconcile(&snapshot, true, now + Duration::from_millis(1));
+                    assert!(
+                        reply_rx.try_recv().is_err(),
+                        "failure replied before reconcile window: seed={seed} op={op_idx}"
+                    );
+                    now += DROP_FAILURE_RECONCILE + Duration::from_millis(1);
+                    tx_state.reconcile(&snapshot, true, now);
+                }
+                2 => {
+                    // Action worker stalls past DROP_ACTION_BUDGET.
+                    now += ipc::DROP_ACTION_BUDGET + Duration::from_millis(1);
+                    tx_state.reconcile(&snapshot, true, now);
+                }
+                3 => {
+                    // Event stream drops during confirmation.
+                    now += Duration::from_millis(10);
+                    tx_state.record_action_result(
+                        ActionTransactionResult {
+                            request_id: req_id,
+                            completed_steps: vec![ActionStep::MoveToWorkspace],
+                            failure: None,
+                            focus_restoration: RestorationStatus::Completed,
+                            cursor_restoration: RestorationStatus::NotRequested,
+                        },
+                        now,
+                    );
+                    stream_up = false;
+                    tx_state.reconcile(&snapshot, stream_up, now);
+                }
+                _ => {
+                    // Action returns ok but snapshot never matches -> confirmation timeout.
+                    now += Duration::from_millis(10);
+                    tx_state.record_action_result(
+                        ActionTransactionResult {
+                            request_id: req_id,
+                            completed_steps: vec![ActionStep::MoveToWorkspace],
+                            failure: None,
+                            focus_restoration: RestorationStatus::Completed,
+                            cursor_restoration: RestorationStatus::NotRequested,
+                        },
+                        now,
+                    );
+                    now += ipc::DROP_CONFIRM_TIMEOUT + Duration::from_millis(1);
+                    tx_state.reconcile(&snapshot, true, now);
+                }
+            }
+
+            assert!(
+                !tx_state.is_active(),
+                "transaction stayed active after deadline: seed={seed} op={op_idx} scenario={scenario}"
+            );
+            assert!(tx_state.next_deadline().is_none());
+            let reply = reply_rx
+                .try_recv()
+                .unwrap_or_else(|_| panic!("missing reply: seed={seed} op={op_idx}"));
+            assert!(
+                reply_rx.try_recv().is_err(),
+                "duplicate reply: seed={seed} op={op_idx}"
+            );
+            if reply == "ok\n" {
+                assert!(
+                    plan.postcondition_matches(&snapshot),
+                    "ok reply without matching postcondition: seed={seed} op={op_idx}"
+                );
+            } else if !stream_up && !plan.postcondition_matches(&snapshot) {
+                assert_eq!(
+                    reply, "error: Niri event stream unavailable\n",
+                    "disconnected stream with unmatched postcondition must report unavailable: seed={seed} op={op_idx}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn wheel_and_bar_scroll_seeded_dst() {
+    let seeds = sim_seed_count(256);
+    let snapshot = build_sim_snapshot(1);
+    let ws_ids: Vec<u64> = snapshot.outputs["DP-1"]
+        .workspaces
+        .iter()
+        .map(|w| w.id)
+        .collect();
+    let base_now = Instant::now();
+
+    for seed in 0..seeds {
+        let mut rng = SimRng::new(seed ^ 0xdead_beef_cafe_babe);
+
+        // Part A: Pure value120 conservation across partial packets, reversals,
+        // and axis_stop events.
+        let mut v120_wheel = WheelStepAccumulator::default();
+        let mut total_v120: i64 = 0;
+        let mut total_steps: i64 = 0;
+        for step in 0..80usize {
+            let mut frame = AxisFrame::default();
+            if rng.chance(1, 6) {
+                let rem_before = v120_wheel.value120_remainder();
+                frame.add(0, 0, 0.0, true);
+                let s = v120_wheel.steps(frame, Some(ScrollSource::Wheel));
+                assert_eq!(s, 0, "stop frame emitted step: seed={seed} step={step}");
+                assert_eq!(
+                    v120_wheel.value120_remainder(),
+                    rem_before,
+                    "axis_stop must preserve value120 remainder: seed={seed} step={step}"
+                );
+                assert_eq!(v120_wheel.continuous_remainder(), 0.0);
+                continue;
+            }
+            let packet = match rng.range_usize(6) {
+                0 => 15,
+                1 => -15,
+                2 => 30,
+                3 => -30,
+                4 => rng.range_i32(-360, 360),
+                _ => 120,
+            };
+            frame.add(packet, packet / 120, f64::from(packet) / 8.0, false);
+            total_v120 += i64::from(packet);
+            let emitted = v120_wheel.steps(frame, Some(ScrollSource::Wheel));
+            total_steps += i64::from(emitted);
+            assert!(
+                v120_wheel.value120_remainder().abs() < 120,
+                "remainder out of bounds: seed={seed} step={step}"
+            );
+            assert_eq!(
+                total_steps * 120 + v120_wheel.value120_remainder(),
+                total_v120,
+                "value120 conservation violated: seed={seed} step={step}"
+            );
+        }
+
+        // Part B: Continuous (touchpad) + integrated BarScrollState invariants.
+        let mut cont_wheel = WheelStepAccumulator::default();
+        let mut bar_scroll = BarScrollState::default();
+        let repeat = Duration::from_millis(75);
+        let wrap = rng.chance(1, 2);
+        let mut now = base_now;
+        let mut last_emitted_at: Option<Instant> = None;
+        let mut last_ws_idx: Option<usize> = None;
+        let mut hovered = Some(ws_ids[0]);
+
+        for step in 0..80usize {
+            let gap = if rng.chance(1, 2) {
+                Duration::from_millis(rng.range_i32(5, 25) as u64)
+            } else {
+                Duration::from_millis(rng.range_i32(35, 300) as u64)
+            };
+            now += gap;
+
+            if rng.chance(1, 8) {
+                hovered = Some(ws_ids[rng.range_usize(ws_ids.len())]);
+                last_ws_idx = None;
+            }
+
+            let mut frame = AxisFrame::default();
+            let stop = rng.chance(1, 7);
+            let source = if rng.chance(1, 2) {
+                let delta = rng.range_i32(-60, 60) as f64;
+                frame.add(0, 0, delta, stop);
+                Some(ScrollSource::Finger)
+            } else {
+                let v120 = rng.range_i32(-240, 240);
+                frame.add(v120, 0, 0.0, stop);
+                Some(ScrollSource::Wheel)
+            };
+            let steps = cont_wheel.steps(frame, source);
+            if source == Some(ScrollSource::Finger) {
+                assert!(
+                    steps.abs() <= 1,
+                    "continuous frame jumped >1 step: seed={seed} step={step} steps={steps}"
+                );
+                assert!(
+                    cont_wheel.continuous_remainder().abs() < CONTINUOUS_STEP_THRESHOLD,
+                    "continuous remainder exceeded threshold: seed={seed} step={step}"
+                );
+                if stop {
+                    assert_eq!(cont_wheel.continuous_remainder(), 0.0);
+                }
+            }
+
+            if steps == 0 {
+                continue;
+            }
+            let was_free_spinning = bar_scroll.free_spin_until.is_some_and(|until| now < until);
+            let effective_current =
+                if bar_scroll.hovered_workspace != hovered || bar_scroll.last_step_at.is_none() {
+                    hovered
+                        .and_then(|id| ws_ids.iter().position(|&wid| wid == id))
+                        .unwrap_or(0)
+                } else if bar_scroll
+                    .last_step_at
+                    .is_some_and(|last| now.duration_since(last) < BAR_SCROLL_TARGET_GRACE)
+                {
+                    bar_scroll
+                        .target_workspace
+                        .and_then(|id| ws_ids.iter().position(|&wid| wid == id))
+                        .unwrap_or(0)
+                } else {
+                    0
+                };
+            if let Some(target_id) = queue_workspace_scroll(
+                &snapshot,
+                "DP-1",
+                hovered,
+                steps,
+                wrap,
+                repeat,
+                &mut bar_scroll,
+                now,
+            ) {
+                let idx = ws_ids
+                    .iter()
+                    .position(|&id| id == target_id)
+                    .unwrap_or_else(|| {
+                        panic!("invalid workspace id {target_id}: seed={seed} step={step}")
+                    });
+                if was_free_spinning
+                    && let Some(prev) = last_emitted_at
+                    && last_ws_idx.is_some()
+                {
+                    assert!(
+                        now.duration_since(prev) >= repeat,
+                        "free-spin violated repeat limit: seed={seed} step={step}"
+                    );
+                }
+                assert_ne!(
+                    idx, effective_current,
+                    "scroll emitted no-op target: current={effective_current} seed={seed} step={step}"
+                );
+                if !wrap {
+                    if steps > 0 {
+                        assert!(
+                            idx > effective_current,
+                            "non-wrap positive step wrapped: current={effective_current} next={idx} seed={seed} step={step}"
+                        );
+                    } else {
+                        assert!(
+                            idx < effective_current,
+                            "non-wrap negative step wrapped: current={effective_current} next={idx} seed={seed} step={step}"
+                        );
+                    }
+                }
+                last_emitted_at = Some(now);
+                last_ws_idx = Some(idx);
+            }
+        }
+    }
+}

@@ -1,19 +1,20 @@
 //! UI, panel, gamepad and wheel input handling.
 
 use super::control::{DropIntent, column_join_allowed, normalized_fraction, step_index};
+use super::panel::{PressState, PressTarget, WindowDrag};
 use super::*;
 
 fn drag_threshold_reached(start_x: f64, start_y: f64, x: f64, y: f64, threshold: f64) -> bool {
     (x - start_x).hypot(y - start_y) >= threshold
 }
 
-impl DaemonState {
+impl DaemonCore {
     /// Handle one UI event, including what a pointer event means to a live
     /// peek overlay.
-    pub(super) fn handle_ui_event(
+    pub(super) fn handle_ui_event<S: SurfaceSink>(
         &mut self,
         event: UiEvent,
-        surfaces: &mut SurfaceManager,
+        surfaces: &mut S,
         renderer: &mut Renderer,
         config: &Config,
         niri_tx: &crossbeam_channel::Sender<NiriRequest>,
@@ -43,7 +44,7 @@ impl DaemonState {
                         let capture =
                             popup_capture_outside(config, PopupMode::Manual, PopupInput::FULL);
                         surfaces.set_popup_input(PopupInput::FULL, capture)?;
-                        self.panel.promote(self.snapshot.focused_window);
+                        self.panel.promote_in_place(self.snapshot.focused_window);
                         reset_selection(&mut self.selection, &self.snapshot);
                         self.dirty = true;
                     }
@@ -52,12 +53,12 @@ impl DaemonState {
                     if self.panel.mode() != PopupMode::PeekArmed {
                         self.dirty = true;
                     }
-                    self.panel.arm();
+                    self.panel.arm_peek();
                 }
                 PeekPointer::Disarm => {
                     if self.panel.mode() == PopupMode::PeekArmed {
-                        self.panel.disarm(
-                            Instant::now()
+                        self.panel.disarm_peek(
+                            self.now
                                 + Duration::from_millis(config.peek.pointer_leave_delay_ms.max(1)),
                         );
                         self.dirty = true;
@@ -91,10 +92,10 @@ impl DaemonState {
 
     /// What releasing the dragged window at `pointer` would do, for the live
     /// preview. See [`drag_preview::preview_for`].
-    fn drag_preview_at(
+    fn drag_preview_at<S: SurfaceSink>(
         &self,
         renderer: &Renderer,
-        surfaces: &SurfaceManager,
+        surfaces: &S,
         config: &Config,
         window_id: u64,
         pointer: (f64, f64),
@@ -119,10 +120,10 @@ impl DaemonState {
     }
 
     /// Turn one UI event into panel, renderer and Niri actions.
-    fn handle_panel_event(
+    fn handle_panel_event<S: SurfaceSink>(
         &mut self,
         event: UiEvent,
-        surfaces: &mut SurfaceManager,
+        surfaces: &mut S,
         renderer: &mut Renderer,
         config: &Config,
         niri_tx: &crossbeam_channel::Sender<NiriRequest>,
@@ -145,16 +146,12 @@ impl DaemonState {
                     match target {
                         HitTarget::Window { window_id, .. } => {
                             if let Some(window) = self.snapshot.window(window_id) {
-                                self.panel.begin_press(PressState {
+                                self.panel.begin_press(PressState::window(
                                     window_id,
-                                    app_id: window.app_id.clone(),
-                                    start_x: event.global_x,
-                                    start_y: event.global_y,
-                                    current_x: event.global_x,
-                                    current_y: event.global_y,
-                                    dragging: false,
-                                    preview: None,
-                                });
+                                    window.app_id.clone(),
+                                    event.global_x,
+                                    event.global_y,
+                                ));
                             }
                         }
                         HitTarget::Workspace { workspace_id, .. } => {
@@ -169,8 +166,7 @@ impl DaemonState {
                                 && matches!(event.kind, SurfaceKind::Popup)
                                 && config.behavior.close_on_workspace_click
                             {
-                                surfaces.hide_all_popups()?;
-                                self.panel.outputs_mut().clear();
+                                self.close_popup(surfaces, renderer)?;
                             }
                         }
                         HitTarget::WorkspaceInsert { .. } | HitTarget::Canvas { .. } => {}
@@ -188,16 +184,11 @@ impl DaemonState {
                                     config.behavior.popup_grab_region,
                                 )
                             {
-                                self.panel.begin_press(PressState {
-                                    window_id: POPUP_MOVE_PRESS,
-                                    app_id: event.output.clone(),
-                                    start_x: event.global_x,
-                                    start_y: event.global_y,
-                                    current_x: event.global_x,
-                                    current_y: event.global_y,
-                                    dragging: false,
-                                    preview: None,
-                                });
+                                self.panel.begin_press(PressState::popup_move(
+                                    event.output.clone(),
+                                    event.global_x,
+                                    event.global_y,
+                                ));
                             }
                         }
                     }
@@ -208,8 +199,7 @@ impl DaemonState {
                         self.panel.is_pressed(),
                     )
                 {
-                    surfaces.hide_all_popups()?;
-                    self.panel.outputs_mut().clear();
+                    self.close_popup(surfaces, renderer)?;
                     if should_replay_outside_click(config) {
                         surfaces.replay_pointer_click(event.global_x, event.global_y, button);
                     }
@@ -222,41 +212,53 @@ impl DaemonState {
                     let previous_y = press.current_y;
                     press.current_x = event.global_x;
                     press.current_y = event.global_y;
-                    let was_dragging = press.dragging;
                     let dx = press.current_x - press.start_x;
                     let dy = press.current_y - press.start_y;
-                    if drag_threshold_reached(
+                    let crossed = drag_threshold_reached(
                         press.start_x,
                         press.start_y,
                         press.current_x,
                         press.current_y,
                         config.behavior.drag_threshold,
-                    ) {
-                        press.dragging = true;
-                    }
-                    let drag = (press.dragging && !press.popup_move()).then(|| {
-                        (
-                            press.window_id,
-                            press.current_x,
-                            press.current_y,
-                            press.preview.take(),
-                        )
-                    });
-                    if press.dragging && press.popup_move() {
-                        let moved_x = if was_dragging {
-                            event.global_x - previous_x
-                        } else {
-                            dx
-                        };
-                        let moved_y = if was_dragging {
-                            event.global_y - previous_y
-                        } else {
-                            dy
-                        };
-                        renderer.move_popup(&press.app_id, moved_x, moved_y);
+                    );
+                    let current_x = press.current_x;
+                    let current_y = press.current_y;
+                    let mut drag = None;
+                    match &mut press.target {
+                        PressTarget::PopupMove { output, dragging } => {
+                            let was_dragging = *dragging;
+                            if crossed {
+                                *dragging = true;
+                            }
+                            if *dragging {
+                                let moved_x = if was_dragging {
+                                    event.global_x - previous_x
+                                } else {
+                                    dx
+                                };
+                                let moved_y = if was_dragging {
+                                    event.global_y - previous_y
+                                } else {
+                                    dy
+                                };
+                                renderer.move_popup(output, moved_x, moved_y);
+                            }
+                        }
+                        PressTarget::Window {
+                            window_id,
+                            drag: window_drag,
+                            ..
+                        } => {
+                            if crossed && matches!(window_drag, WindowDrag::Pending) {
+                                *window_drag = WindowDrag::Dragging { preview: None };
+                            }
+                            if let WindowDrag::Dragging { preview } = window_drag {
+                                drag = Some((*window_id, current_x, current_y, preview.take()));
+                            }
+                        }
                     }
                     if let Some((window_id, x, y, previous)) = drag {
-                        let preview = self.drag_preview_at(
+                        let next_preview = self.drag_preview_at(
                             renderer,
                             surfaces,
                             config,
@@ -264,8 +266,13 @@ impl DaemonState {
                             (x, y),
                             previous.as_ref(),
                         );
-                        if let Some(press) = self.panel.press_mut() {
-                            press.preview = preview;
+                        if let Some(press) = self.panel.press_mut()
+                            && let PressTarget::Window {
+                                drag: WindowDrag::Dragging { preview },
+                                ..
+                            } = &mut press.target
+                        {
+                            *preview = next_preview;
                         }
                     }
                     return Ok(true);
@@ -278,73 +285,87 @@ impl DaemonState {
                 let Some(released) = self.panel.take_press() else {
                     return Ok(false);
                 };
-                if released.popup_move() {
-                    // Moving the panel is session state only and never
-                    // dispatches a Niri focus or window action, even below the
-                    // threshold.
-                } else if released.dragging {
-                    let surface_infos = surfaces.surfaces();
-                    if let Some((_surface, target, local_x, local_y)) = renderer.hit_test_global(
-                        &surface_infos,
-                        released.current_x,
-                        released.current_y,
-                    ) {
-                        let is_open = self.panel.is_open();
-                        let (drop_target, allow_column_join) = match &released.preview {
-                            Some(preview) => (preview.target.clone(), preview.allow_column_join),
-                            None => drop_target_from_hit(
-                                target,
-                                local_x,
-                                local_y,
-                                &self.snapshot,
+                match released.target {
+                    PressTarget::PopupMove { .. } => {
+                        // Moving the panel is session state only and never
+                        // dispatches a Niri focus or window action, even below the
+                        // threshold.
+                    }
+                    PressTarget::Window {
+                        window_id,
+                        drag: WindowDrag::Dragging { preview },
+                        ..
+                    } => {
+                        let surface_infos = surfaces.surfaces();
+                        if let Some((_surface, target, local_x, local_y)) = renderer
+                            .hit_test_global(&surface_infos, released.current_x, released.current_y)
+                        {
+                            let is_open = self.panel.is_open();
+                            let (drop_target, allow_column_join) = match &preview {
+                                Some(preview) => {
+                                    (preview.target.clone(), preview.allow_column_join)
+                                }
+                                None => drop_target_from_hit(
+                                    target,
+                                    local_x,
+                                    local_y,
+                                    &self.snapshot,
+                                    config,
+                                ),
+                            };
+                            let dropped = self.dispatch_drop(
                                 config,
-                            ),
-                        };
-                        let dropped = self.dispatch_drop(
-                            config,
-                            niri_tx,
-                            DropIntent {
-                                source_window_id: released.window_id,
-                                target: drop_target,
-                                allow_column_join,
-                                preserved_focus: if !is_open { None } else { popup_origin_focus },
-                                restore_cursor: if config.behavior.snap_cursor_after_drop {
-                                    None
-                                } else {
-                                    Some((released.current_x, released.current_y))
+                                niri_tx,
+                                DropIntent {
+                                    source_window_id: window_id,
+                                    target: drop_target,
+                                    allow_column_join,
+                                    preserved_focus: if !is_open {
+                                        None
+                                    } else {
+                                        popup_origin_focus
+                                    },
+                                    restore_cursor: if config.behavior.snap_cursor_after_drop {
+                                        None
+                                    } else {
+                                        Some((released.current_x, released.current_y))
+                                    },
                                 },
-                            },
-                            None,
-                        );
-                        if dropped {
+                                None,
+                            );
+                            if dropped {
+                                self.suppress_peek();
+                            }
+                            if dropped && config.behavior.close_on_drop && self.panel.is_open() {
+                                self.close_popup(surfaces, renderer)?;
+                            } else if dropped {
+                                // Keep showing the move until Niri confirms it.
+                                self.pinned_preview = preview;
+                            }
+                        }
+                    }
+                    PressTarget::Window {
+                        window_id,
+                        drag: WindowDrag::Pending,
+                        ..
+                    } => {
+                        let submitted =
+                            submit_niri_command(niri_tx, NiriCommand::FocusWindow(window_id));
+                        if submitted {
                             self.suppress_peek();
                         }
-                        if dropped && config.behavior.close_on_drop && self.panel.is_open() {
-                            surfaces.hide_all_popups()?;
-                            self.panel.outputs_mut().clear();
-                        } else if dropped {
-                            // Keep showing the move until Niri confirms it.
-                            self.pinned_preview = released.preview.clone();
+                        if submitted
+                            && matches!(event.kind, SurfaceKind::Popup)
+                            && config.behavior.close_on_window_click
+                        {
+                            self.close_popup(surfaces, renderer)?;
                         }
-                    }
-                } else {
-                    let submitted =
-                        submit_niri_command(niri_tx, NiriCommand::FocusWindow(released.window_id));
-                    if submitted {
-                        self.suppress_peek();
-                    }
-                    if submitted
-                        && matches!(event.kind, SurfaceKind::Popup)
-                        && config.behavior.close_on_window_click
-                    {
-                        surfaces.hide_all_popups()?;
-                        self.panel.outputs_mut().clear();
                     }
                 }
                 Ok(true)
             }
             UiEventKind::Key { keysym } if matches!(event.kind, SurfaceKind::Popup) => {
-                self.handle_popup_keysym(keysym, surfaces, config, niri_tx)
+                self.handle_popup_keysym(keysym, surfaces, renderer, config, niri_tx)
             }
             UiEventKind::Scroll {
                 axis,
@@ -432,7 +453,7 @@ impl DaemonState {
         repeat: Duration,
         niri_tx: &crossbeam_channel::Sender<NiriRequest>,
     ) -> bool {
-        let now = Instant::now();
+        let now = self.now;
         let scroll = self.bar_scrolls.entry(output_name.to_string()).or_default();
         let Some(workspace_id) = queue_workspace_scroll(
             &self.snapshot,
@@ -452,31 +473,32 @@ impl DaemonState {
     }
 
     /// Map a popup key onto selection movement and Niri focus.
-    fn handle_popup_keysym(
+    fn handle_popup_keysym<S: SurfaceSink>(
         &mut self,
         keysym: u32,
-        surfaces: &mut SurfaceManager,
+        surfaces: &mut S,
+        renderer: &mut Renderer,
         config: &Config,
         niri_tx: &crossbeam_channel::Sender<NiriRequest>,
     ) -> Result<bool> {
         let Some(verb) = crate::config::popup_verb_for_keysym(&config.gamepad.popup, keysym) else {
             return Ok(false);
         };
-        self.handle_popup_verb(verb, surfaces, config, niri_tx)
+        self.handle_popup_verb(verb, surfaces, renderer, config, niri_tx)
     }
 
-    fn handle_popup_verb(
+    fn handle_popup_verb<S: SurfaceSink>(
         &mut self,
         verb: PopupVerb,
-        surfaces: &mut SurfaceManager,
+        surfaces: &mut S,
+        renderer: &mut Renderer,
         config: &Config,
         niri_tx: &crossbeam_channel::Sender<NiriRequest>,
     ) -> Result<bool> {
         match verb {
             PopupVerb::Close => {
                 if config.behavior.close_on_escape {
-                    surfaces.hide_all_popups()?;
-                    self.panel.outputs_mut().clear();
+                    self.close_popup(surfaces, renderer)?;
                 }
             }
             PopupVerb::Left => {
@@ -528,8 +550,7 @@ impl DaemonState {
                     self.suppress_peek();
                 }
                 if submitted && close {
-                    surfaces.hide_all_popups()?;
-                    self.panel.outputs_mut().clear();
+                    self.close_popup(surfaces, renderer)?;
                 }
             }
         }
@@ -537,15 +558,15 @@ impl DaemonState {
     }
 
     /// A toggle closes a manual popup and opens it from hidden or peek.
-    fn toggle_manual_popup(
+    fn toggle_manual_popup<S: SurfaceSink>(
         &mut self,
-        surfaces: &mut SurfaceManager,
+        surfaces: &mut S,
         renderer: &mut Renderer,
         config: &Config,
         keyboard_emitter: &mut Option<KeyboardEmitter>,
     ) -> Result<bool> {
         if popup_toggle_closes(self.panel.mode()) {
-            self.hide(surfaces)?;
+            self.hide(surfaces, renderer)?;
             return Ok(true);
         }
         // Opening drops keys that are still held: only popup actions run
@@ -580,10 +601,10 @@ impl DaemonState {
         }
     }
 
-    pub(super) fn handle_gamepad_event(
+    pub(super) fn handle_gamepad_event<S: SurfaceSink>(
         &mut self,
         event: GamepadEvent,
-        surfaces: &mut SurfaceManager,
+        surfaces: &mut S,
         renderer: &mut Renderer,
         config: &Config,
         niri_tx: &crossbeam_channel::Sender<NiriRequest>,
@@ -604,7 +625,8 @@ impl DaemonState {
             }
             GamepadEvent::Popup(verb) => {
                 if self.panel.mode() == PopupMode::Manual {
-                    self.dirty |= self.handle_popup_verb(verb, surfaces, config, niri_tx)?;
+                    self.dirty |=
+                        self.handle_popup_verb(verb, surfaces, renderer, config, niri_tx)?;
                 }
             }
             GamepadEvent::Studio { verb, window } => {
@@ -826,7 +848,7 @@ fn gamepad_keyboard_passes(mode: GamepadMode, panel: PopupMode, pressed: bool) -
 /// arrive faster than compositor snapshots, so snapshot-only routing sends a
 /// later packet to the wrong row.
 #[allow(clippy::too_many_arguments)]
-fn queue_workspace_scroll(
+pub(crate) fn queue_workspace_scroll(
     snapshot: &Snapshot,
     output_name: &str,
     hovered_workspace: Option<u64>,
@@ -965,14 +987,15 @@ fn normalized_drop_point(rect: render::Rect, local_x: f64, local_y: f64) -> Drop
 mod tests {
     use super::*;
     use crate::model::OutputModel;
-    use crate::ui_tests::{snapshot, workspace};
+    use crate::test_fixtures::{protocol_snapshot, snapshot, workspace};
+    use std::collections::HashSet;
 
     #[test]
     fn studio_verbs_publish_only_for_the_current_game_mode_recipient() {
         use std::io::{BufRead, BufReader};
         use std::os::unix::net::UnixStream;
         let hub = Arc::new(subscribe::SubscriptionHub::new());
-        let mut snapshot = crate::tests::protocol_snapshot();
+        let mut snapshot = protocol_snapshot();
         snapshot.outputs.get_mut("eDP-1").unwrap().workspaces[0]
             .columns
             .get_mut(&2)
@@ -980,7 +1003,7 @@ mod tests {
             .get_mut(&3)
             .unwrap()
             .app_id = "niri-xmb-config-studio".into();
-        let mut state = DaemonState::with_subscriptions(snapshot, Arc::clone(&hub));
+        let mut state = DaemonCore::with_subscriptions(snapshot, Arc::clone(&hub), Instant::now());
         let (client, server) = UnixStream::pair().unwrap();
         client
             .set_read_timeout(Some(Duration::from_secs(2)))
@@ -998,14 +1021,16 @@ mod tests {
         state.publish_studio_verb(PopupVerb::Confirm, 42, false);
         state.gamepad_mode = GamepadMode::Game;
         state.publish_studio_verb(PopupVerb::Confirm, 99, false);
-        state.panel.set_mode(PopupMode::Manual);
+        state
+            .panel
+            .open_manual(HashSet::from(["eDP-1".to_string()]), Some(42));
         state.publish_studio_verb(PopupVerb::Confirm, 42, true);
-        state.panel.set_mode(PopupMode::Hidden);
+        state.panel.close();
         state.snapshot.focused_window = None;
         state.publish_studio_verb(PopupVerb::Confirm, 42, false);
         state.snapshot.focused_window = Some(42);
         let studio = state.snapshot.clone();
-        state.snapshot = crate::tests::protocol_snapshot(); // Ordinary focused app.
+        state.snapshot = protocol_snapshot(); // Ordinary focused app.
         state.publish_studio_verb(PopupVerb::Confirm, 42, false);
         state.snapshot = studio;
         for (index, verb) in PopupVerb::ALL.into_iter().enumerate() {
@@ -1387,17 +1412,15 @@ mod tests {
 
     #[test]
     fn popup_move_press_cannot_be_treated_as_a_window_drag() {
-        let press = PressState {
-            window_id: POPUP_MOVE_PRESS,
-            app_id: "DP-1".into(),
-            start_x: 10.0,
-            start_y: 10.0,
-            current_x: 30.0,
-            current_y: 30.0,
-            dragging: true,
-            preview: None,
-        };
-        assert!(press.popup_move());
+        let mut press = PressState::popup_move("DP-1".into(), 10.0, 10.0);
+        press.current_x = 30.0;
+        press.current_y = 30.0;
+        if let PressTarget::PopupMove { dragging, .. } = &mut press.target {
+            *dragging = true;
+        }
+        assert!(press.is_popup_move());
+        assert!(press.is_dragging());
+        assert!(press.drag_visual().is_none());
     }
 }
 
