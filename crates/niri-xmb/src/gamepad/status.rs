@@ -3,7 +3,7 @@
 use super::context::PadContext;
 use super::navi::{is_hat_axis, is_trigger_axis, normalize_signed, normalize_unsigned};
 use crate::config::{GamepadHints, GamepadMode, GamepadPreset};
-use crate::wayland::WakeHandle;
+use crate::wake::WakeHandle;
 use crossbeam_channel::{Receiver, Sender};
 use evdev::{EventType, InputEvent};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -453,7 +453,7 @@ mod tests {
 #[cfg(test)]
 mod studio_status_tests {
     use super::*;
-    use crate::wayland::WakePipe;
+    use crate::wake::WakePipe;
     use evdev::KeyCode;
 
     #[test]

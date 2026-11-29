@@ -9,6 +9,35 @@ pub enum SurfaceKind {
     Popup,
 }
 
+/// Which input classes a popup surface accepts.
+///
+/// Pointer and keyboard are separate because the peek overlay wants exactly one
+/// of them: it may follow the pointer so the panel can be grabbed by hand, while
+/// leaving the keyboard alone so the Niri keybinds that raised it keep working.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PopupInput {
+    pub pointer: bool,
+    pub keyboard: bool,
+}
+
+impl PopupInput {
+    /// A passive readout: clicks and keys pass straight through.
+    pub const NONE: Self = Self {
+        pointer: false,
+        keyboard: false,
+    };
+    /// Grabbable by pointer, but still transparent to the keyboard.
+    pub const POINTER: Self = Self {
+        pointer: true,
+        keyboard: false,
+    };
+    /// A session the user drives.
+    pub const FULL: Self = Self {
+        pointer: true,
+        keyboard: true,
+    };
+}
+
 #[derive(Debug, Clone)]
 pub struct SurfaceInfo {
     pub id: usize,

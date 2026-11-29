@@ -1,8 +1,8 @@
 //! Surface operations needed by the daemon core, decoupled from Wayland so
 //! deterministic simulation tests can drive the event loop offline.
 
-use crate::wayland::{DamageRect, PopupInput, SurfaceInfo};
 use anyhow::Result;
+use niri_xmb::surface::{DamageRect, PopupInput, SurfaceInfo};
 
 pub(crate) trait SurfaceSink {
     fn surfaces(&self) -> Vec<SurfaceInfo>;

@@ -6,6 +6,7 @@
 pub mod bin_no_lib_redeclare;
 pub mod cli_signed_arg_negative;
 pub mod core_ambient_clock;
+pub mod daemon_layer_boundaries;
 pub mod ipc_command_parity;
 pub mod studio_field_activation;
 pub mod studio_glyph;

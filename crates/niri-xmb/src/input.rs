@@ -1,7 +1,9 @@
 //! UI, panel, gamepad and wheel input handling.
 
 use super::control::{DropIntent, column_join_allowed, normalized_fraction, step_index};
-use super::panel::{PressState, PressTarget, WindowDrag};
+use super::panel::{
+    PressState, PressTarget, WindowDrag, gamepad_popup_owns_input, popup_toggle_closes,
+};
 use super::*;
 
 fn drag_threshold_reached(start_x: f64, start_y: f64, x: f64, y: f64, threshold: f64) -> bool {
@@ -832,10 +834,6 @@ fn scroll_deltas(axis: ScrollAxis, steps: i32) -> (i32, i32) {
     }
 }
 
-pub(super) fn popup_toggle_closes(mode: PopupMode) -> bool {
-    mode == PopupMode::Manual
-}
-
 /// While the manual popup owns the keyboard, drop new gamepad keys so a
 /// Desktop press cannot also reach the focused app. Releases still pass, so a
 /// key that was held when the popup opened cannot stick.
@@ -1442,13 +1440,9 @@ mod context_release_tests {
     }
 }
 
-pub(super) fn gamepad_popup_owns_input(mode: PopupMode, keyboard_focused: bool) -> bool {
-    mode == PopupMode::Manual && keyboard_focused
-}
-
 #[cfg(test)]
 mod popup_pad_focus_tests {
-    use super::*;
+    use super::panel::{PopupMode, gamepad_popup_owns_input};
     #[test]
     fn popup_pad_precedence_requires_manual_mode_and_actual_keyboard_focus() {
         assert!(!gamepad_popup_owns_input(PopupMode::Manual, false));

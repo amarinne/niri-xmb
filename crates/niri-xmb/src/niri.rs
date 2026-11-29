@@ -1,6 +1,6 @@
 use crate::config::NaviNiriAction;
 use crate::model::{NiriState, Snapshot};
-use crate::wayland::WakeHandle;
+use crate::wake::WakeHandle;
 use crossbeam_channel::{Receiver, Sender};
 use niri_ipc::socket::Socket;
 use niri_ipc::{Action, Event, Request, Response, WorkspaceReferenceArg};

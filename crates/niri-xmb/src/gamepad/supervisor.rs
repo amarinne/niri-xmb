@@ -15,7 +15,7 @@ use super::status::{
     live_session_is_active,
 };
 use crate::config::{GamepadConfig, GamepadHints, GamepadMode, GamepadPreset};
-use crate::wayland::WakeHandle;
+use crate::wake::WakeHandle;
 use anyhow::{Context, Result};
 use crossbeam_channel::{Receiver, Sender, bounded, unbounded};
 use evdev::Device;
@@ -674,7 +674,7 @@ fn start_reader(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wayland::WakePipe;
+    use crate::wake::WakePipe;
     use std::collections::BTreeSet;
 
     struct SimRng(u64);
@@ -1258,7 +1258,7 @@ mod tests {
 mod compatibility_tests {
     use super::*;
     use crate::config::GamepadMode;
-    use crate::wayland::WakePipe;
+    use crate::wake::WakePipe;
     use std::os::unix::fs::PermissionsExt;
 
     #[test]

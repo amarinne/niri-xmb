@@ -8,7 +8,7 @@
 
 use crate::config::{Config, GamepadMode, PopupOutputs, PopupSurfaceMode, PopupVerb};
 use crate::control::ControlSources;
-use crate::daemon_core::{BAR_SCROLL_TARGET_GRACE, BarScrollState, DaemonCore, PopupMode};
+use crate::daemon_core::{BAR_SCROLL_TARGET_GRACE, BarScrollState, DaemonCore};
 use crate::drop_plan::{DropPoint, DropPolicy, DropProjection, DropRequest, DropTarget, plan_drop};
 use crate::drop_transaction::{DROP_FAILURE_RECONCILE, DropTransactionState};
 use crate::focus::FOCUS_SETTLE;
@@ -20,6 +20,7 @@ use crate::niri::{
     ActionStep, ActionStepFailure, ActionTransactionResult, NiriHealthUpdate, NiriRequest,
     RestorationStatus,
 };
+use crate::panel::PopupMode;
 use crate::render::Renderer;
 use crate::subscribe::SubscriptionHub;
 use crate::surface_sink::SurfaceSink;
