@@ -273,14 +273,14 @@ end
 
 -- Fixtures -------------------------------------------------------------------
 
-local function window(id, title, focused)
+local function window(id, title, focused, floating)
     return {
         id = id,
         title = title or ("window " .. tostring(id)),
         app_id = "app" .. tostring(id),
         focused = focused or false,
         urgent = false,
-        floating = false,
+        floating = floating or false,
     }
 end
 
@@ -374,6 +374,8 @@ local function newEnvironment()
         async = {},
         reads = {},
         pendingReads = {},
+        pendingStatus = {},
+        pendingSnapshots = {},
         intervals = {},
         streamStarts = 0,
         streamStartOk = true,
@@ -381,6 +383,8 @@ local function newEnvironment()
         streamCommand = nil,
         hasRunStream = true,
         deferReads = false,
+        deferStatus = false,
+        deferSnapshots = false,
         mirrorContents = nil,
         mirrorError = nil,
         statusStdout = '{"snapshot_mirror":"/run/niri-xmb.snapshot.json"}\n',
@@ -407,9 +411,19 @@ local function newEnvironment()
             env.async[#env.async + 1] = record
             if callback ~= nil then
                 if commandText:find("'status'", 1, true) then
-                    callback({ exitCode = 0, stdout = env.statusStdout, stderr = "" })
+                    if env.deferStatus then
+                        env.pendingStatus[#env.pendingStatus + 1] = record
+                    else
+                        record.called = true
+                        callback({ exitCode = 0, stdout = env.statusStdout, stderr = "" })
+                    end
                 elseif commandText:find("'snapshot'", 1, true) then
-                    callback({ exitCode = 0, stdout = env.snapshotStdout or "", stderr = "" })
+                    if env.deferSnapshots then
+                        env.pendingSnapshots[#env.pendingSnapshots + 1] = record
+                    else
+                        record.called = true
+                        callback({ exitCode = 0, stdout = env.snapshotStdout or "", stderr = "" })
+                    end
                 end
             end
             return true
@@ -561,15 +575,19 @@ local function emitHello(env, instance)
     emit(env, { type = "hello", protocol = 1, schema = 1, instance = instance or env.instance })
 end
 
-local function emitSnapshot(env, value, instance)
-    emit(env, {
+local function emitSnapshot(env, value, instance, epoch)
+    local frame = {
         type = "snapshot",
         protocol = 1,
         schema = 1,
         instance = instance or env.instance,
         generation = value.generation,
         snapshot = value,
-    })
+    }
+    if epoch ~= nil then
+        frame.epoch = epoch
+    end
+    emit(env, frame)
 end
 
 local function emitConnectionLost(env)
@@ -945,6 +963,8 @@ test("wheel bursts coalesce, keep the real step count, and confirm", function()
     assertFalse(hasLog(env, "workspace cycle was not confirmed"), "an expected target clears the intent")
 end)
 
+-- Verifies plugin command dispatch and intent reconciliation for queued wheel
+-- bursts. Daemon consecutive-cycle targeting is verified in Rust DaemonCore.
 test("queued wheel targets accumulate until a snapshot arrives", function()
     local env = newEnvironment()
     setMirror(env, snapshot(1, 0, { activeWorkspace = 1, focusedWindow = 10 }))
@@ -1240,6 +1260,317 @@ test("malformed stream output falls back instead of crashing", function()
     update()
     assertTrue(hasLog(env, "non-JSON"), "protocol failure is reported")
     assertEqual(lastInterval(env), 250, "fallback interval restored")
+end)
+
+test("a higher stream epoch accepts a lower generation from the same instance", function()
+    local env = newEnvironment()
+    setMirror(env, snapshot(1, 0, { activeWorkspace = 1, focusedWindow = 10 }))
+    loadPlugin(env)
+    update()
+    emitHello(env, "instance-a")
+    emitSnapshot(env, snapshot(50, 0, { activeWorkspace = 2, focusedWindow = 20, title = "before reconnect" }), "instance-a", 0)
+    update()
+    assertTrue(containsKey(env.lastTree, "workspace-auto-2"), "initial epoch 0 frame rendered")
+
+    local before = env.renders
+    emitSnapshot(env, snapshot(1, 0, { activeWorkspace = 3, focusedWindow = 30, title = "after reconnect" }), "instance-a", 1)
+    update()
+    assertRenderDelta(env, before, 1, "higher epoch accepts lower generation")
+    assertTrue(containsKey(env.lastTree, "workspace-auto-3"), "reconnected workspace rendered")
+
+    before = env.renders
+    emitSnapshot(env, snapshot(51, 0, { activeWorkspace = 1, focusedWindow = 10 }), "instance-a", 0)
+    update()
+    assertRenderDelta(env, before, 0, "older epoch frame is ignored even with higher generation")
+    assertTrue(containsKey(env.lastTree, "workspace-auto-3"), "epoch 1 state survived")
+end)
+
+test("expired poll callbacks do not clear a newer poll or mirror path", function()
+    local env = newEnvironment()
+    env.noctalia.runStream = nil
+    setMirror(env, snapshot(1, 0, { activeWorkspace = 1, focusedWindow = 10 }))
+    loadPlugin(env)
+    update()
+    assertTrue(containsKey(env.lastTree, "workspace-auto-1"), "baseline mirror loaded")
+    assertEqual(countCommands(env, "'status'"), 1, "mirror path learned once")
+
+    -- Start deferred poll 1, expire it, and let poll 2 start.
+    env.deferReads = true
+    advance(env, 250)
+    assertEqual(#env.pendingReads, 1, "poll 1 is in flight")
+    local poll1 = env.pendingReads[1]
+
+    advance(env, 1000)
+    assertEqual(#env.pendingReads, 2, "poll 2 starts after poll 1 deadline")
+    local poll2 = env.pendingReads[2]
+    local readsAfterPoll2 = #env.reads
+    local snapshotsBefore = countCommands(env, "'snapshot'")
+
+    -- Late poll 1 error must not clear mirrorPath, spawn fallback snapshot, or unlock poll 3.
+    poll1.callback(nil, "late read error")
+    assertEqual(countCommands(env, "'snapshot'"), snapshotsBefore, "late error does not spawn fallback process")
+    advance(env, 250)
+    assertEqual(#env.reads, readsAfterPoll2, "poll 2 stays active so poll 3 does not launch")
+
+    -- Complete poll 2; the next tick must still read mirrorPath without re-learning status.
+    poll2.callback(json.encode(snapshot(2, 0, { activeWorkspace = 2, focusedWindow = 20 })), nil)
+    update()
+    assertTrue(containsKey(env.lastTree, "workspace-auto-2"), "poll 2 state applied")
+
+    advance(env, 250)
+    assertEqual(#env.reads, readsAfterPoll2 + 1, "mirrorPath remained set for poll 3")
+    assertEqual(env.reads[#env.reads].path, "/run/niri-xmb.snapshot.json")
+    assertEqual(countCommands(env, "'status'"), 1, "mirrorPath was not cleared")
+    local poll3 = env.pendingReads[3]
+
+    -- Expire poll 3 so poll 4 starts, then fire late poll 3 success.
+    advance(env, 1000)
+    assertEqual(#env.pendingReads, 4, "poll 4 starts after poll 3 deadline")
+    local poll4 = env.pendingReads[4]
+    local readsAfterPoll4 = #env.reads
+
+    local rendersBeforeStale = env.renders
+    poll3.callback(json.encode(snapshot(1, 0, { activeWorkspace = 1, focusedWindow = 10 })), nil)
+    update()
+    assertRenderDelta(env, rendersBeforeStale, 0, "late poll 3 success is discarded")
+    advance(env, 250)
+    assertEqual(#env.reads, readsAfterPoll4, "poll 4 stays active so poll 5 does not launch")
+
+    poll4.callback(json.encode(snapshot(3, 0, { activeWorkspace = 3, focusedWindow = 30 })), nil)
+    update()
+    assertTrue(containsKey(env.lastTree, "workspace-auto-3"), "poll 4 state applied")
+end)
+
+test("non-zero CLI exit logs the error reply text", function()
+    local env = newEnvironment()
+    local base = snapshot(1, 0, { activeWorkspace = 1, focusedWindow = 10 })
+    setMirror(env, base)
+    loadPlugin(env)
+    update()
+    emitHello(env)
+    emitSnapshot(env, base)
+    update()
+
+    findNode(env.lastTree, "window-11").onClick()
+    local focusCmd = lastCommand(env, "focus-window")
+    assertTrue(focusCmd ~= nil and focusCmd.callback ~= nil, "focus command dispatched")
+    local readsBefore = #env.reads
+    focusCmd.callback({ exitCode = 1, stdout = "error: window 11 not found\n", stderr = "" })
+    assertTrue(hasLog(env, "error: window 11 not found"), "focus failure logs stdout reply")
+    assertTrue(#env.reads > readsBefore, "focus failure triggers a refresh")
+
+    local workspaceTwo = findNode(env.lastTree, "workspace-auto-2")
+    workspaceTwo.onDrop("10", "2|0|0.5", 10, 10)
+    local dropCmd = lastCommand(env, "'drop'")
+    assertTrue(dropCmd ~= nil and dropCmd.callback ~= nil, "drop command dispatched")
+    dropCmd.callback({ exitCode = 1, stdout = "error: floating target rejected\n", stderr = "" })
+    assertTrue(hasLog(env, "error: floating target rejected"), "drop failure logs stdout reply")
+    assertTrue(containsKey(env.lastTree, "drop-error"), "drop failure renders error indicator")
+end)
+
+test("floating windows omit insertion markers and all-floating workspaces keep a workspace drop zone", function()
+    local env = newEnvironment()
+    local base = snapshot(1, 0, {
+        activeWorkspace = 1,
+        focusedWindow = 10,
+        workspaceIds = { 1, 2 },
+        windowsByWorkspace = {
+            [1] = {
+                window(10, "tiled-a", true, false),
+                window(11, "float-a", false, true),
+                window(12, "tiled-b", false, false),
+                window(13, "float-b", false, true),
+            },
+            [2] = {
+                window(20, "float-only", false, true),
+            },
+        },
+    })
+    setMirror(env, base)
+    loadPlugin(env)
+    update()
+    emitHello(env)
+    emitSnapshot(env, base)
+    update()
+
+    assertTrue(containsKey(env.lastTree, "before-10"), "first tiled window gets before marker")
+    assertTrue(containsKey(env.lastTree, "before-12"), "second tiled window gets before marker")
+    assertTrue(containsKey(env.lastTree, "after-12"), "last tiled window gets after marker")
+    assertFalse(containsKey(env.lastTree, "before-11"), "floating window omits before marker")
+    assertFalse(containsKey(env.lastTree, "after-11"), "floating window omits after marker")
+    assertFalse(containsKey(env.lastTree, "before-13"), "trailing floating window omits before marker")
+    assertFalse(containsKey(env.lastTree, "after-13"), "trailing floating window omits after marker")
+    assertFalse(containsKey(env.lastTree, "before-20"), "all-floating workspace omits window before marker")
+    assertFalse(containsKey(env.lastTree, "after-20"), "all-floating workspace omits window after marker")
+
+    local wsDrop = findNode(env.lastTree, "workspace-drop-2")
+    assertTrue(wsDrop ~= nil and wsDrop.onDrop ~= nil, "all-floating workspace includes workspace drop zone")
+    assertEqual(wsDrop.value, "2|0|0.5", "all-floating drop zone targets workspace canvas")
+
+    -- Rejecting a floating target window before CLI dispatch.
+    local rendersBefore = env.renders
+    wsDrop.onDrop("10", "1|11|0.25", 10, 10)
+    assertEqual(countCommands(env, "'drop'"), 0, "floating target does not spawn CLI drop")
+    assertRenderDelta(env, rendersBefore, 0, "floating target does not render optimistic move")
+
+    -- Dropping onto the all-floating workspace zone dispatches a workspace-level drop.
+    wsDrop.onDrop("10", wsDrop.value, 10, 10)
+    assertEqual(countCommands(env, "'drop'"), 1, "workspace drop zone dispatches CLI drop")
+    local dropCmd = lastCommand(env, "'drop'")
+    assertTrue(dropCmd.command:find("'--target-workspace-id' '2'", 1, true) ~= nil, "targets workspace 2")
+    assertTrue(dropCmd.command:find("--target-window-id", 1, true) == nil, "omits target window id")
+end)
+
+test("dragging a floating source skips optimistic mutation and still dispatches CLI drop", function()
+    local env = newEnvironment()
+    local base = snapshot(1, 0, {
+        activeWorkspace = 1,
+        focusedWindow = 10,
+        workspaceIds = { 1, 2 },
+        windowsByWorkspace = {
+            [1] = { window(10, "float-src", true, true) },
+            [2] = { window(20, "tiled-dst", false, false) },
+        },
+    })
+    setMirror(env, base)
+    loadPlugin(env)
+    update()
+    emitHello(env)
+    emitSnapshot(env, base)
+    update()
+
+    local targetBefore = findNode(env.lastTree, "before-20")
+    assertTrue(targetBefore ~= nil, "tiled target marker rendered")
+    local rendersBefore = env.renders
+    targetBefore.onDrop("10", targetBefore.value, 10, 10)
+
+    assertRenderDelta(env, rendersBefore, 0, "floating source skips optimistic render")
+    local ws1 = findNode(env.lastTree, "workspace-auto-1")
+    assertTrue(findNode(ws1, "window-10") ~= nil, "floating source remains in workspace 1 until daemon confirms")
+
+    local dropCmd = lastCommand(env, "'drop'")
+    assertTrue(dropCmd ~= nil, "floating source still dispatches CLI drop")
+    assertTrue(dropCmd.command:find("'--source-window-id' '10'", 1, true) ~= nil)
+    assertTrue(dropCmd.command:find("'--target-window-id' '20'", 1, true) ~= nil)
+
+    local readsBefore = #env.reads
+    dropCmd.callback({ exitCode = 0, stdout = "ok\n", stderr = "" })
+    assertTrue(#env.reads > readsBefore, "daemon reply triggers canonical refresh")
+end)
+
+test("continuous scroll flushes bounded batches instead of waiting for a pause", function()
+    local env = scrollEnvironment()
+    for _ = 1, 10 do
+        onScroll("vertical", 1, false)
+        advance(env, 16)
+    end
+    local dispatchedDuringGesture = countCommands(env, "cycle-workspace")
+    assertTrue(dispatchedDuringGesture >= 2, "multiple cycle commands dispatch during continuous motion")
+
+    advance(env, 41)
+    local totalDelta = 0
+    for _, record in ipairs(env.async) do
+        if record.command:find("cycle-workspace", 1, true) then
+            local delta = tonumber(record.command:match("'--delta' '(%-?%d+)'"))
+            assertTrue(delta ~= nil, "cycle command carries numeric delta")
+            totalDelta = totalDelta + delta
+        end
+    end
+    assertEqual(totalDelta, 10, "all ten scroll steps are delivered across batches")
+end)
+
+test("switching backend_command resets mirror state and discards stale callbacks", function()
+    local env = newEnvironment()
+    env.noctalia.runStream = nil
+    env.settings.backend_command = "niri-xmb-a"
+    env.deferStatus = true
+    env.deferSnapshots = true
+    loadPlugin(env)
+    update()
+
+    assertEqual(#env.pendingStatus, 1, "backend A status in flight")
+    assertEqual(#env.pendingSnapshots, 1, "backend A snapshot poll in flight")
+    local statusA = env.pendingStatus[1]
+    local snapshotA = env.pendingSnapshots[1]
+
+    -- Switch to backend B while backend A's status and snapshot are still pending.
+    env.settings.backend_command = "niri-xmb-b"
+    env.statusStdout = '{"snapshot_mirror":"/run/backend-b.snapshot.json"}\n'
+    env.deferStatus = false
+    env.deferSnapshots = false
+    env.deferReads = true
+    onConfigChanged()
+
+    assertEqual(#env.pendingReads, 1, "backend B reads its own mirror")
+    assertEqual(env.pendingReads[1].path, "/run/backend-b.snapshot.json")
+    local readB1 = env.pendingReads[1]
+
+    -- Stale backend A callbacks must be discarded.
+    statusA.callback({ exitCode = 0, stdout = '{"snapshot_mirror":"/run/backend-a.snapshot.json"}\n', stderr = "" })
+    snapshotA.callback({
+        exitCode = 0,
+        stdout = json.encode(snapshot(9, 0, { activeWorkspace = 1, focusedWindow = 10 })),
+        stderr = "",
+    })
+    update()
+    assertFalse(containsKey(env.lastTree, "workspace-auto-1"), "stale backend A snapshot is discarded")
+
+    -- Complete backend B's read and start a second in-flight read on backend B.
+    readB1.callback(json.encode(snapshot(2, 0, { activeWorkspace = 2, focusedWindow = 20 })), nil)
+    update()
+    assertTrue(containsKey(env.lastTree, "workspace-auto-2"), "backend B snapshot applied")
+
+    advance(env, 250)
+    assertEqual(#env.pendingReads, 2, "backend B still uses backend B mirror")
+    assertEqual(env.pendingReads[2].path, "/run/backend-b.snapshot.json")
+    local readB2 = env.pendingReads[2]
+
+    -- Switch to backend C while backend B's read is in flight.
+    env.settings.backend_command = "niri-xmb-c"
+    env.statusStdout = '{"snapshot_mirror":"/run/backend-c.snapshot.json"}\n'
+    env.deferReads = false
+    setMirror(env, snapshot(1, 0, { activeWorkspace = 3, focusedWindow = 30 }))
+    onConfigChanged()
+    update()
+    assertEqual(env.reads[#env.reads].path, "/run/backend-c.snapshot.json", "backend C reads its own mirror")
+    assertTrue(containsKey(env.lastTree, "workspace-auto-3"), "backend C snapshot applied")
+
+    -- Late backend B error and success callbacks must not disturb backend C.
+    local snapshotsBefore = countCommands(env, "'snapshot'")
+    readB2.callback(nil, "old mirror vanished")
+    readB2.callback(json.encode(snapshot(99, 0, { activeWorkspace = 2, focusedWindow = 20 })), nil)
+    update()
+    assertEqual(countCommands(env, "'snapshot'"), snapshotsBefore, "late backend B error does not spawn fallback")
+    assertTrue(containsKey(env.lastTree, "workspace-auto-3"), "late backend B success does not overwrite backend C")
+    advance(env, 250)
+    assertEqual(env.reads[#env.reads].path, "/run/backend-c.snapshot.json", "backend C mirrorPath survived")
+end)
+
+test("hide_empty_workspaces hides inactive empty workspaces even with drag enabled", function()
+    local env = newEnvironment()
+    env.settings.hide_empty_workspaces = true
+    env.settings.allow_drag = true
+    local base = snapshot(1, 0, {
+        activeWorkspace = 1,
+        focusedWindow = nil,
+        workspaceIds = { 1, 2, 3 },
+        windowsByWorkspace = {
+            [1] = {},
+            [2] = {},
+            [3] = { window(30, "occupied", false) },
+        },
+    })
+    setMirror(env, base)
+    loadPlugin(env)
+    update()
+    emitHello(env)
+    emitSnapshot(env, base)
+    update()
+
+    assertTrue(containsKey(env.lastTree, "workspace-empty-1"), "active empty workspace stays visible")
+    assertFalse(containsKey(env.lastTree, "workspace-empty-2"), "inactive empty workspace is hidden")
+    assertFalse(containsKey(env.lastTree, "workspace-auto-2"), "inactive empty workspace is not rendered")
+    assertTrue(containsKey(env.lastTree, "workspace-auto-3"), "occupied inactive workspace stays visible")
 end)
 
 -- Run ------------------------------------------------------------------------
