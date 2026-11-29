@@ -99,42 +99,70 @@ pub fn check(path: &Path, source: &str) -> Vec<Finding> {
 
     let file = super::parse(path, source);
     let mut findings = Vec::new();
-    for item in &file.items {
-        let syn::Item::Use(item_use) = item else {
-            continue;
-        };
-        if is_cfg_test(&item_use.attrs) {
-            continue;
-        }
-        if has_glob_from(&item_use.tree, "crate") {
-            findings.push(Finding::at(
-                line_of_spanned(item_use),
-                "do not use `use crate::*` in live code; import dependencies explicitly",
-            ));
-        }
-        if forbid_root_super_glob && has_glob_from(&item_use.tree, "super") {
-            findings.push(Finding::at(
-                line_of_spanned(item_use),
-                "root daemon module must not use `use super::*`; import dependencies explicitly",
-            ));
-        }
-        let mut prefixes = Vec::new();
-        collect_crate_roots(&item_use.tree, None, &mut prefixes);
-        for target in prefixes {
-            if forbid_wayland && target == "wayland" {
-                findings.push(Finding::at(
-                    line_of_spanned(item_use),
-                    "non-Wayland daemon module must not import `crate::wayland`; use `crate::wake` or `niri_xmb::surface`",
-                ));
-            }
-            for (_, forbidden, reason) in &extra_forbidden {
-                if target == *forbidden {
-                    findings.push(Finding::at(line_of_spanned(item_use), *reason));
+    check_items(
+        &file.items,
+        forbid_wayland,
+        forbid_root_super_glob,
+        &extra_forbidden,
+        &mut findings,
+    );
+    findings
+}
+
+fn check_items(
+    items: &[syn::Item],
+    forbid_wayland: bool,
+    forbid_root_super_glob: bool,
+    extra_forbidden: &[(&str, &str, &str)],
+    findings: &mut Vec<Finding>,
+) {
+    for item in items {
+        match item {
+            syn::Item::Use(item_use) => {
+                if is_cfg_test(&item_use.attrs) {
+                    continue;
+                }
+                if has_glob_from(&item_use.tree, "crate") {
+                    findings.push(Finding::at(
+                        line_of_spanned(item_use),
+                        "do not use `use crate::*` in live code; import dependencies explicitly",
+                    ));
+                }
+                if forbid_root_super_glob && has_glob_from(&item_use.tree, "super") {
+                    findings.push(Finding::at(
+                        line_of_spanned(item_use),
+                        "root daemon module must not use `use super::*`; import dependencies explicitly",
+                    ));
+                }
+                let mut prefixes = Vec::new();
+                collect_crate_roots(&item_use.tree, None, &mut prefixes);
+                for target in prefixes {
+                    if forbid_wayland && target == "wayland" {
+                        findings.push(Finding::at(
+                            line_of_spanned(item_use),
+                            "non-Wayland daemon module must not import `crate::wayland`; use `crate::wake` or `niri_xmb::surface`",
+                        ));
+                    }
+                    for (_, forbidden, reason) in extra_forbidden {
+                        if target == *forbidden {
+                            findings.push(Finding::at(line_of_spanned(item_use), *reason));
+                        }
+                    }
                 }
             }
+            syn::Item::Mod(item_mod) => {
+                if is_cfg_test(&item_mod.attrs) {
+                    continue;
+                }
+                if let Some((_, nested)) = &item_mod.content {
+                    // Inside an inline submodule, `use super::*` imports the enclosing file,
+                    // not `main.rs`, while `use crate::*` and layer-boundary bans still apply.
+                    check_items(nested, forbid_wayland, false, extra_forbidden, findings);
+                }
+            }
+            _ => {}
         }
     }
-    findings
 }
 
 fn has_glob_from(tree: &syn::UseTree, root: &str) -> bool {
@@ -247,6 +275,14 @@ mod tests {
                 "use super::*;\n"
             )
             .is_empty()
+        );
+        assert_eq!(
+            check(
+                Path::new("crates/niri-xmb-config-studio/src/ui.rs"),
+                "mod inline_live { use crate::*; }\n#[cfg(test)] mod tests { use crate::*; }\n"
+            )
+            .len(),
+            1
         );
     }
 }

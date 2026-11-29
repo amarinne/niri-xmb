@@ -14,7 +14,7 @@ use niri_xmb::control_protocol::{ControlCommand, send_to_with_timeout};
 use niri_xmb::preview::{
     PopupPreview, PreviewFrame, PreviewSelection, PreviewTarget, snapshot_from_json,
 };
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -37,8 +37,14 @@ pub(crate) struct PreviewState {
     render_generation: u64,
     render_tx: Sender<PreviewRequest>,
     render_rx: Receiver<PreviewResult>,
+    command_tx: Sender<PreviewCommand>,
     render_pending: bool,
     render_error: Option<String>,
+}
+
+struct PreviewCommand {
+    socket: PathBuf,
+    command: ControlCommand,
 }
 
 struct PreviewRequest {
@@ -59,6 +65,7 @@ impl PreviewState {
     pub(crate) fn new() -> Self {
         let (request_tx, request_rx) = mpsc::channel::<PreviewRequest>();
         let (result_tx, result_rx) = mpsc::channel::<PreviewResult>();
+        let (command_tx, command_rx) = mpsc::channel::<PreviewCommand>();
         thread::spawn(move || {
             let mut renderer = PopupPreview::new();
             while let Ok(mut request) = request_rx.recv() {
@@ -80,6 +87,16 @@ impl PreviewState {
                 });
             }
         });
+        thread::spawn(move || {
+            let timeout = Duration::from_millis(200);
+            while let Ok(mut pending) = command_rx.recv() {
+                // Rapid preview clicks only need the newest focus request sent.
+                while let Ok(next) = command_rx.try_recv() {
+                    pending = next;
+                }
+                let _ = send_to_with_timeout(&pending.socket, pending.command, timeout, timeout);
+            }
+        });
         Self {
             texture: None,
             frame: None,
@@ -94,9 +111,14 @@ impl PreviewState {
             render_generation: 0,
             render_tx: request_tx,
             render_rx: result_rx,
+            command_tx,
             render_pending: false,
             render_error: None,
         }
+    }
+
+    fn queue_command(&self, socket: PathBuf, command: ControlCommand) {
+        let _ = self.command_tx.send(PreviewCommand { socket, command });
     }
 }
 
@@ -481,18 +503,11 @@ impl StudioApp {
             .ok()
             .map(|live| crate::live::control_socket_path(Some(&live.status)))
             .unwrap_or_else(niri_xmb::paths::control_socket_path);
-        let timeout = Duration::from_millis(200);
         match target {
             PreviewTarget::Window {
                 workspace_id,
                 window_id,
             } => {
-                let _ = send_to_with_timeout(
-                    &socket,
-                    ControlCommand::FocusWindow { window_id },
-                    timeout,
-                    timeout,
-                );
                 if let Some(output) = output {
                     self.preview.selection = Some(PreviewSelection {
                         output,
@@ -501,14 +516,10 @@ impl StudioApp {
                     });
                     self.preview.selection_at = Instant::now();
                 }
+                self.preview
+                    .queue_command(socket, ControlCommand::FocusWindow { window_id });
             }
             PreviewTarget::Workspace { workspace_id } => {
-                let _ = send_to_with_timeout(
-                    &socket,
-                    ControlCommand::FocusWorkspace { workspace_id },
-                    timeout,
-                    timeout,
-                );
                 if let Some(output) = output {
                     self.preview.selection = Some(PreviewSelection {
                         output,
@@ -517,6 +528,8 @@ impl StudioApp {
                     });
                     self.preview.selection_at = Instant::now();
                 }
+                self.preview
+                    .queue_command(socket, ControlCommand::FocusWorkspace { workspace_id });
             }
             PreviewTarget::Panel | PreviewTarget::Canvas { .. } => {}
         }
@@ -610,5 +623,52 @@ mod tests {
             .expect("large preview stage should have room");
         assert!(size.x <= 1598.0 && size.y <= 898.0);
         assert!((size.x / size.y - 640.0 / 240.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn preview_click_command_returns_without_waiting_for_slow_daemon_reply() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::UnixListener;
+
+        struct SocketCleanup(PathBuf);
+        impl Drop for SocketCleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+
+        let socket = PathBuf::from(format!(
+            "/tmp/niri-xmb-preview-test-{}.sock",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&socket);
+        let listener = UnixListener::bind(&socket).expect("bind test control socket");
+        let _cleanup = SocketCleanup(socket.clone());
+
+        let (received_tx, received_rx) = mpsc::channel();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept client");
+            let mut line = String::new();
+            let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
+            reader.read_line(&mut line).expect("read command");
+            let _ = received_tx.send(line);
+            // Delay longer than the UI frame budget so a blocking caller would fail.
+            thread::sleep(Duration::from_millis(250));
+            let _ = stream.write_all(b"ok\n");
+        });
+
+        let preview = PreviewState::new();
+        let started = Instant::now();
+        preview.queue_command(socket, ControlCommand::FocusWindow { window_id: 42 });
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(50),
+            "queue_command blocked the UI thread for {elapsed:?}"
+        );
+        let line = received_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("worker delivered focus-window command");
+        assert_eq!(line, "focus-window 42");
+        server.join().expect("server thread finished");
     }
 }
