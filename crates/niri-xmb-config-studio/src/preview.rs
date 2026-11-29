@@ -14,26 +14,43 @@ use niri_xmb::control_protocol::{ControlCommand, send_to_with_timeout};
 use niri_xmb::preview::{
     PopupPreview, PreviewFrame, PreviewSelection, PreviewTarget, snapshot_from_json,
 };
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PreviewRenderKey {
+    model_revision: u64,
+    snapshot_revision: u64,
+    popup_revision: u64,
+    selection: Option<PreviewSelection>,
+    input_active: bool,
+    urgent: bool,
+    stage_size: (i32, i32),
+}
 
 /// Everything the live popup preview remembers between frames.
 pub(crate) struct PreviewState {
     texture: Option<TextureHandle>,
     frame: Option<PreviewFrame>,
-    key: String,
+    key: Option<PreviewRenderKey>,
     texture_generation: u64,
     hover: Option<PreviewTarget>,
     selection: Option<PreviewSelection>,
     selection_at: Instant,
     /// Local-only urgent styling simulation for the live preview.
     pub(crate) urgent: bool,
-    /// Resolved config is reused until the editor model changes. Resolution
-    /// includes the daemon's theme overlay and validation.
+    /// Resolved config is reused until the editor model changes.
     config_revision: u64,
     config: Option<niri_xmb::config::Config>,
+    cached_snapshot_revision: Option<u64>,
+    cached_popup_revision: Option<u64>,
+    cached_snapshot: Option<niri_xmb::model::Snapshot>,
+    cached_mode: String,
+    cached_live_selection: Option<PreviewSelection>,
+    #[cfg(test)]
+    snapshot_parse_count: u64,
     render_generation: u64,
     render_tx: Sender<PreviewRequest>,
     render_rx: Receiver<PreviewResult>,
@@ -49,6 +66,7 @@ struct PreviewCommand {
 
 struct PreviewRequest {
     generation: u64,
+    ctx: egui::Context,
     config: Config,
     snapshot: niri_xmb::model::Snapshot,
     selection: Option<PreviewSelection>,
@@ -85,6 +103,7 @@ impl PreviewState {
                     generation: request.generation,
                     frame,
                 });
+                request.ctx.request_repaint();
             }
         });
         thread::spawn(move || {
@@ -100,7 +119,7 @@ impl PreviewState {
         Self {
             texture: None,
             frame: None,
-            key: String::new(),
+            key: None,
             texture_generation: 0,
             hover: None,
             selection: None,
@@ -108,6 +127,13 @@ impl PreviewState {
             urgent: false,
             config_revision: u64::MAX,
             config: None,
+            cached_snapshot_revision: None,
+            cached_popup_revision: None,
+            cached_snapshot: None,
+            cached_mode: "hidden".to_string(),
+            cached_live_selection: None,
+            #[cfg(test)]
+            snapshot_parse_count: 0,
             render_generation: 0,
             render_tx: request_tx,
             render_rx: result_rx,
@@ -115,6 +141,33 @@ impl PreviewState {
             render_pending: false,
             render_error: None,
         }
+    }
+
+    /// Refresh cached typed snapshot, mode, and selection only when the live
+    /// revisions advance.
+    fn sync_live_cache(&mut self, live: &crate::live::LiveState) -> (u64, u64) {
+        let snapshot_revision = live.snapshot_revision;
+        let popup_revision = live.popup_revision;
+        let snapshot_changed = self.cached_snapshot_revision != Some(snapshot_revision)
+            || (self.cached_snapshot.is_none() && !live.snapshot.is_null());
+        let popup_changed = self.cached_popup_revision != Some(popup_revision);
+        if snapshot_changed {
+            self.cached_snapshot = snapshot_from_json(&live.snapshot);
+            self.cached_snapshot_revision = Some(snapshot_revision);
+            #[cfg(test)]
+            {
+                self.snapshot_parse_count += 1;
+            }
+        }
+        if snapshot_changed || popup_changed {
+            self.cached_mode = live.status["mode"].as_str().unwrap_or("hidden").to_string();
+            self.cached_live_selection = self
+                .cached_snapshot
+                .as_ref()
+                .and_then(|snapshot| PreviewSelection::from_live(&live.status, snapshot));
+            self.cached_popup_revision = Some(popup_revision);
+        }
+        (snapshot_revision, popup_revision)
     }
 
     fn click(&mut self, socket: PathBuf, target: PreviewTarget, output: Option<String>) {
@@ -180,7 +233,7 @@ impl StudioApp {
                         self.content_focus.push((urgent.id, urgent.rect));
                         if urgent.clicked() {
                             self.preview.urgent = !self.preview.urgent;
-                            self.preview.key.clear();
+                            self.preview.key = None;
                         }
                     });
                 });
@@ -298,12 +351,11 @@ impl StudioApp {
 
     fn live_xmb_preview(&mut self, ui: &mut Ui, max: Vec2) {
         self.poll_preview(ui.ctx());
-        let live = self
+        let Ok((snapshot_revision, popup_revision)) = self
             .live
             .lock()
-            .map(|live| live.clone())
-            .unwrap_or_default();
-        let Some(snapshot) = snapshot_from_json(&live.snapshot) else {
+            .map(|live| self.preview.sync_live_cache(&live))
+        else {
             ui.label(
                 RichText::new("Waiting for niri-xmb live snapshot")
                     .size(10.0)
@@ -311,7 +363,20 @@ impl StudioApp {
             );
             return;
         };
-        if snapshot.outputs.is_empty() {
+        let Some(snapshot_empty) = self
+            .preview
+            .cached_snapshot
+            .as_ref()
+            .map(|snapshot| snapshot.outputs.is_empty())
+        else {
+            ui.label(
+                RichText::new("Waiting for niri-xmb live snapshot")
+                    .size(10.0)
+                    .color(TEXT_DIM),
+            );
+            return;
+        };
+        if snapshot_empty {
             ui.label(
                 RichText::new("No outputs in live snapshot")
                     .size(10.0)
@@ -320,20 +385,34 @@ impl StudioApp {
             return;
         }
         if self.preview.config_revision != self.model_revision {
-            let config_dir = crate::model::expand_home(&self.config_path)
-                .parent()
-                .map(Path::to_path_buf)
-                .unwrap_or_else(|| Path::new(".").to_path_buf());
-            self.preview.config =
-                niri_xmb::config::Config::from_json_value(&self.model, &config_dir).ok();
+            self.preview.config = Config::from_effective_json_value(&self.model).ok();
             self.preview.config_revision = self.model_revision;
         }
         let Some(config) = self.preview.config.clone() else {
-            let (rect, _) = ui.allocate_exact_size(max, Sense::hover());
-            crate::widgets::warn_hover(ui, rect, "Preview cannot read the current config");
+            let (stage_rect, _) = ui.allocate_exact_size(max, Sense::hover());
+            if let (Some(frame), Some(texture)) =
+                (self.preview.frame.as_ref(), self.preview.texture.as_ref())
+            {
+                let image_size = Vec2::new(frame.width.max(1) as f32, frame.height.max(1) as f32);
+                if let Some(size) = preview_image_size(max, image_size) {
+                    let rect = Rect::from_center_size(stage_rect.center(), size);
+                    paint_preview_frame(ui, stage_rect, rect, texture);
+                }
+                crate::widgets::warn_hover(
+                    ui,
+                    stage_rect,
+                    "Showing last valid preview; fix invalid config fields to update",
+                );
+            } else {
+                crate::widgets::warn_hover(
+                    ui,
+                    stage_rect,
+                    "Preview cannot read the current config",
+                );
+            }
             return;
         };
-        let live_selection = PreviewSelection::from_live(&live.status, &snapshot);
+        let live_selection = self.preview.cached_live_selection.clone();
         let landed = self.preview.selection.as_ref().is_some_and(|pending| {
             live_selection.as_ref().is_some_and(|live| {
                 live.output == pending.output
@@ -347,31 +426,30 @@ impl StudioApp {
             self.preview.selection = None;
         }
         let selection = self.preview.selection.clone().or(live_selection);
-        let mode = live.status["mode"].as_str().unwrap_or("hidden");
-        let input_active = matches!(mode, "manual" | "peek_armed");
-        let key = format!(
-            "revision={}\n{}\n{:?}\n{}\n{input_active}\nurgent={}\nstage={:.0}x{:.0}",
-            self.model_revision, live.snapshot, selection, mode, self.preview.urgent, max.x, max.y
-        );
-        let render_snapshot = if self.preview.urgent {
-            let mut snapshot = snapshot.clone();
-            Self::mark_preview_urgent(&mut snapshot, selection.as_ref());
-            snapshot
-        } else {
-            snapshot.clone()
+        let input_active = matches!(self.preview.cached_mode.as_str(), "manual" | "peek_armed");
+        let key = PreviewRenderKey {
+            model_revision: self.model_revision,
+            snapshot_revision,
+            popup_revision,
+            selection: selection.clone(),
+            input_active,
+            urgent: self.preview.urgent,
+            stage_size: (max.x.round() as i32, max.y.round() as i32),
         };
-        if key != self.preview.key
+        if self.preview.key.as_ref() != Some(&key)
             || (self.preview.texture.is_none() && !self.preview.render_pending)
         {
-            self.preview.key = key;
-            self.request_preview_render(
-                ui.ctx(),
-                &config,
-                &render_snapshot,
-                selection.as_ref(),
-                input_active,
-                None,
-            );
+            self.preview.key = Some(key);
+            if let Some(render_snapshot) = self.preview_render_snapshot(selection.as_ref()) {
+                self.request_preview_render(
+                    ui.ctx(),
+                    &config,
+                    &render_snapshot,
+                    selection.as_ref(),
+                    input_active,
+                    None,
+                );
+            }
         }
         let Some(frame) = self.preview.frame.as_ref() else {
             ui.label(
@@ -413,14 +491,16 @@ impl StudioApp {
             pointer.and_then(|(x, y)| self.preview.frame.as_ref()?.target_at(x, y).cloned());
         if target != self.preview.hover {
             self.preview.hover = target.clone();
-            self.request_preview_render(
-                ui.ctx(),
-                &config,
-                &render_snapshot,
-                selection.as_ref(),
-                input_active,
-                pointer,
-            );
+            if let Some(render_snapshot) = self.preview_render_snapshot(selection.as_ref()) {
+                self.request_preview_render(
+                    ui.ctx(),
+                    &config,
+                    &render_snapshot,
+                    selection.as_ref(),
+                    input_active,
+                    pointer,
+                );
+            }
         }
         if matches!(
             target,
@@ -429,19 +509,15 @@ impl StudioApp {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
 
-        let frame_rect = stage_rect.shrink(1.0);
-        ui.painter().rect_stroke(
-            frame_rect,
-            5.0,
-            Stroke::new(1.0_f32, BORDER),
-            StrokeKind::Inside,
-        );
-        if let Some(texture) = self.preview.texture.clone() {
-            ui.painter().with_clip_rect(frame_rect).image(
-                texture.id(),
-                rect,
-                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                crate::style::WHITE,
+        if let Some(texture) = self.preview.texture.as_ref() {
+            paint_preview_frame(ui, stage_rect, rect, texture);
+        } else {
+            let frame_rect = stage_rect.shrink(1.0);
+            ui.painter().rect_stroke(
+                frame_rect,
+                5.0,
+                Stroke::new(1.0_f32, BORDER),
+                StrokeKind::Inside,
             );
         }
 
@@ -465,11 +541,32 @@ impl StudioApp {
                 let output = selection
                     .as_ref()
                     .map(|selection| selection.output.clone())
-                    .or_else(|| snapshot.focused_output().map(str::to_string))
-                    .or_else(|| snapshot.outputs.keys().next().cloned());
+                    .or_else(|| {
+                        self.preview
+                            .cached_snapshot
+                            .as_ref()
+                            .and_then(|snapshot| snapshot.focused_output().map(str::to_string))
+                    })
+                    .or_else(|| {
+                        self.preview
+                            .cached_snapshot
+                            .as_ref()
+                            .and_then(|snapshot| snapshot.outputs.keys().next().cloned())
+                    });
                 self.preview_click(target, output);
             }
         }
+    }
+
+    fn preview_render_snapshot(
+        &self,
+        selection: Option<&PreviewSelection>,
+    ) -> Option<niri_xmb::model::Snapshot> {
+        let mut snapshot = self.preview.cached_snapshot.clone()?;
+        if self.preview.urgent {
+            Self::mark_preview_urgent(&mut snapshot, selection);
+        }
+        Some(snapshot)
     }
 
     fn request_preview_render(
@@ -487,13 +584,13 @@ impl StudioApp {
         self.preview.render_error = None;
         let _ = self.preview.render_tx.send(PreviewRequest {
             generation,
+            ctx: ctx.clone(),
             config: config.clone(),
             snapshot: snapshot.clone(),
             selection: selection.cloned(),
             input_active,
             pointer,
         });
-        ctx.request_repaint();
     }
 
     fn poll_preview(&mut self, ctx: &egui::Context) {
@@ -502,9 +599,6 @@ impl StudioApp {
             latest = Some(result);
         }
         let Some(result) = latest else {
-            if self.preview.render_pending {
-                ctx.request_repaint();
-            }
             return;
         };
         if result.generation != self.preview.render_generation {
@@ -580,6 +674,22 @@ impl StudioApp {
     }
 }
 
+fn paint_preview_frame(ui: &Ui, stage_rect: Rect, rect: Rect, texture: &TextureHandle) {
+    let frame_rect = stage_rect.shrink(1.0);
+    ui.painter().rect_stroke(
+        frame_rect,
+        5.0,
+        Stroke::new(1.0_f32, BORDER),
+        StrokeKind::Inside,
+    );
+    ui.painter().with_clip_rect(frame_rect).image(
+        texture.id(),
+        rect,
+        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+        crate::style::WHITE,
+    );
+}
+
 fn preview_image_size(max: Vec2, image: Vec2) -> Option<Vec2> {
     let inner = max - Vec2::splat(2.0);
     let scale = (inner.x / image.x).min(inner.y / image.y).min(1.0);
@@ -589,7 +699,350 @@ fn preview_image_size(max: Vec2, image: Vec2) -> Option<Vec2> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use egui_kittest::Harness;
     use serde_json::json;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn test_snapshot_json() -> serde_json::Value {
+        json!({
+            "outputs": [{
+                "name": "DP-1",
+                "width": 1920,
+                "height": 1080,
+                "workspaces": [{
+                    "id": 7,
+                    "index": 1,
+                    "active": true,
+                    "focused": true,
+                    "active_window": 11,
+                    "windows": [
+                        {"id": 11, "workspace_id": 7, "app_id": "one", "title": "One", "focused": true, "column": 0, "row": 0},
+                        {"id": 12, "workspace_id": 7, "app_id": "two", "title": "Two", "column": 1, "row": 0}
+                    ]
+                }]
+            }],
+            "focused_window": 11
+        })
+    }
+
+    struct TempConfigDir(PathBuf);
+    impl TempConfigDir {
+        fn new(tag: &str) -> Self {
+            static SEQ: AtomicUsize = AtomicUsize::new(0);
+            let id = SEQ.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "niri-xmb-preview-{tag}-{}-{id}",
+                std::process::id()
+            ));
+            std::fs::create_dir_all(&dir).expect("create temp config dir");
+            Self(dir)
+        }
+    }
+    impl Drop for TempConfigDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn build_preview_test_app(config_path: PathBuf) -> Harness<'static, StudioApp> {
+        let config_text = std::fs::read_to_string(&config_path).unwrap_or_default();
+        let config_dir = config_path
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new("."));
+        let resolved = Config::from_toml_str(&config_text, config_dir).expect("parse test config");
+        let model = serde_json::to_value(&resolved).expect("serialize test config");
+        let mut harness = Harness::builder().with_size([900.0, 600.0]).build_eframe({
+            let config_path = config_path.clone();
+            move |cc| StudioApp::new(cc, config_path, PathBuf::from("/nonexistent/niri-xmb"))
+        });
+        harness.state().live_stop.store(true, Ordering::Relaxed);
+        if let Some(handle) = harness.state_mut().live_thread.take() {
+            let _ = handle.join();
+        }
+        {
+            let app = harness.state_mut();
+            app.model = model.clone();
+            app.loaded = model;
+            app.model_revision = app.model_revision.wrapping_add(1);
+        }
+        harness
+    }
+
+    fn run_preview_frame(
+        harness: &mut Harness<'static, StudioApp>,
+        size: Vec2,
+    ) -> egui::FullOutput {
+        let ctx = harness.ctx.clone();
+        let app = harness.state_mut();
+        ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                app.live_xmb_preview(ui, size);
+            });
+        })
+    }
+
+    fn wait_for_preview_frame(
+        harness: &mut Harness<'static, StudioApp>,
+        size: Vec2,
+        previous_generation: u64,
+    ) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let _ = run_preview_frame(harness, size);
+            let app = harness.state();
+            if app.preview.frame.is_some()
+                && !app.preview.render_pending
+                && app.preview.texture_generation > previous_generation
+            {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for preview frame (gen={}, pending={})",
+                app.preview.texture_generation,
+                app.preview.render_pending
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn pending_theme_edit_changes_preview_pixels_before_save() {
+        let dir = TempConfigDir::new("theme-edit");
+        std::fs::create_dir_all(dir.0.join("themes")).unwrap();
+        std::fs::write(
+            dir.0.join("themes/custom.toml"),
+            "[style]\naccent = \"#FF112233\"\nbackground = \"#FF101018\"\n",
+        )
+        .unwrap();
+        let config_path = dir.0.join("config.toml");
+        std::fs::write(&config_path, "theme = \"themes/custom.toml\"\n").unwrap();
+
+        let mut harness = build_preview_test_app(config_path);
+        {
+            let mut live = harness.state().live.lock().unwrap();
+            live.set_status(json!({"mode": "manual"}));
+            live.set_snapshot(test_snapshot_json());
+        }
+
+        let size = Vec2::new(640.0, 320.0);
+        wait_for_preview_frame(&mut harness, size, 0);
+        let before = harness
+            .state()
+            .preview
+            .frame
+            .as_ref()
+            .expect("initial frame")
+            .rgba
+            .clone();
+        let gen_before = harness.state().preview.texture_generation;
+
+        // Edit a theme-owned style key in memory without saving to disk.
+        {
+            let app = harness.state_mut();
+            app.model["style"]["accent"] = json!("#FFFF00AA");
+            app.model_revision = app.model_revision.wrapping_add(1);
+        }
+
+        wait_for_preview_frame(&mut harness, size, gen_before);
+        let after = harness
+            .state()
+            .preview
+            .frame
+            .as_ref()
+            .expect("updated frame")
+            .rgba
+            .clone();
+        assert!(
+            before != after,
+            "pending edit to theme-owned style.accent must change rendered preview pixels before Save"
+        );
+    }
+
+    #[test]
+    fn invalid_draft_keeps_cached_preview_painted_with_stale_warning() {
+        let dir = TempConfigDir::new("stale-frame");
+        let config_path = dir.0.join("config.toml");
+        std::fs::write(&config_path, "").unwrap();
+
+        let mut harness = build_preview_test_app(config_path);
+        harness
+            .state()
+            .live
+            .lock()
+            .unwrap()
+            .set_snapshot(test_snapshot_json());
+
+        let size = Vec2::new(640.0, 320.0);
+        wait_for_preview_frame(&mut harness, size, 0);
+        let cached_texture_id = harness
+            .state()
+            .preview
+            .texture
+            .as_ref()
+            .expect("cached texture exists")
+            .id();
+
+        // Make the draft config invalid so Config::from_effective_json_value returns Err -> None.
+        {
+            let app = harness.state_mut();
+            app.model["style"]["accent"] = json!("not-a-color");
+            app.model_revision = app.model_revision.wrapping_add(1);
+        }
+
+        let output = run_preview_frame(&mut harness, size);
+        assert!(harness.state().preview.config.is_none());
+        assert!(harness.state().preview.frame.is_some());
+        assert!(harness.state().preview.texture.is_some());
+
+        let mut painted_cached_texture = false;
+        let mut painted_error_border = false;
+        for clipped in &output.shapes {
+            match &clipped.shape {
+                egui::Shape::Mesh(mesh) if mesh.texture_id == cached_texture_id => {
+                    painted_cached_texture = true;
+                }
+                egui::Shape::Rect(rect) if rect.stroke.color == crate::ERROR => {
+                    painted_error_border = true;
+                }
+                _ => {}
+            }
+        }
+        assert!(
+            painted_cached_texture,
+            "cached preview texture must stay painted when config is temporarily None"
+        );
+        assert!(
+            painted_error_border,
+            "stale preview must attach a warn_hover indicator when config is None"
+        );
+    }
+
+    #[test]
+    fn revision_cache_reuses_parsed_snapshot_and_bumps_trigger_refresh() {
+        let dir = TempConfigDir::new("rev-cache");
+        let config_path = dir.0.join("config.toml");
+        std::fs::write(&config_path, "").unwrap();
+
+        let mut harness = build_preview_test_app(config_path);
+        harness
+            .state()
+            .live
+            .lock()
+            .unwrap()
+            .set_snapshot(test_snapshot_json());
+
+        let size = Vec2::new(640.0, 320.0);
+        wait_for_preview_frame(&mut harness, size, 0);
+        let parses_after_first = harness.state().preview.snapshot_parse_count;
+        let render_gen_after_first = harness.state().preview.render_generation;
+        assert_eq!(parses_after_first, 1);
+
+        // Multiple unchanged frames must neither reparse snapshot JSON nor enqueue renders.
+        for _ in 0..5 {
+            let _ = run_preview_frame(&mut harness, size);
+        }
+        assert_eq!(
+            harness.state().preview.snapshot_parse_count,
+            parses_after_first,
+            "unchanged snapshot_revision must not reparse snapshot JSON"
+        );
+        assert_eq!(
+            harness.state().preview.render_generation,
+            render_gen_after_first,
+            "unchanged revisions and inputs must not trigger redundant renders"
+        );
+
+        // A popup stream frame bumps popup_revision: refreshes preview without reparsing snapshot.
+        let mut last_gamepad = None;
+        harness.state().live.lock().unwrap().apply_stream_frame(
+            &json!({
+                "type": "popup",
+                "protocol": 1,
+                "instance": "daemon-1",
+                "sequence": 1,
+                "popup": {
+                    "visible": true,
+                    "mode": "manual",
+                    "selection": {"output": "DP-1", "workspace_id": 7, "window_id": 12}
+                }
+            }),
+            Instant::now(),
+            &mut last_gamepad,
+        );
+        let _ = run_preview_frame(&mut harness, size);
+        assert_eq!(
+            harness.state().preview.snapshot_parse_count,
+            parses_after_first,
+            "popup_revision bump alone must not reparse snapshot JSON"
+        );
+        assert!(
+            harness.state().preview.render_generation > render_gen_after_first,
+            "popup_revision bump must schedule a preview refresh"
+        );
+
+        // Bumping snapshot_revision reparses snapshot JSON and triggers a fresh render.
+        let render_gen_after_popup = harness.state().preview.render_generation;
+        harness
+            .state()
+            .live
+            .lock()
+            .unwrap()
+            .set_snapshot(test_snapshot_json());
+        let _ = run_preview_frame(&mut harness, size);
+        assert_eq!(
+            harness.state().preview.snapshot_parse_count,
+            parses_after_first + 1
+        );
+        assert!(harness.state().preview.render_generation > render_gen_after_popup);
+    }
+
+    #[test]
+    fn pending_render_does_not_poll_repaint_until_worker_completes() {
+        let dir = TempConfigDir::new("no-poll-repaint");
+        let config_path = dir.0.join("config.toml");
+        std::fs::write(&config_path, "").unwrap();
+
+        let mut harness = build_preview_test_app(config_path);
+        let ctx = harness.ctx.clone();
+        let repaints = Arc::new(AtomicUsize::new(0));
+        let repaints_cb = Arc::clone(&repaints);
+        ctx.set_request_repaint_callback(move |_| {
+            repaints_cb.fetch_add(1, Ordering::Relaxed);
+        });
+
+        // Simulate an in-flight render with no result ready yet.
+        harness.state_mut().preview.render_pending = true;
+        repaints.store(0, Ordering::Relaxed);
+        for _ in 0..5 {
+            harness.state_mut().poll_preview(&ctx);
+        }
+        assert_eq!(
+            repaints.load(Ordering::Relaxed),
+            0,
+            "poll_preview must not request repaints while waiting for worker result"
+        );
+
+        // Submitting a real render request wakes egui from the worker upon completion,
+        // not synchronously inside request_preview_render.
+        let snapshot = snapshot_from_json(&test_snapshot_json()).expect("snapshot");
+        let config = Config::default();
+        harness
+            .state_mut()
+            .request_preview_render(&ctx, &config, &snapshot, None, false, None);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while repaints.load(Ordering::Relaxed) == 0 {
+            assert!(
+                Instant::now() < deadline,
+                "worker must call ctx.request_repaint() when render completes"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        harness.state_mut().poll_preview(&ctx);
+        assert!(!harness.state().preview.render_pending);
+        assert!(harness.state().preview.frame.is_some());
+    }
 
     #[test]
     fn urgent_preview_marks_only_the_selected_window_in_a_copy() {
