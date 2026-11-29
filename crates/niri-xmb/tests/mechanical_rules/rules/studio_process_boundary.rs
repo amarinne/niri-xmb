@@ -1,5 +1,5 @@
-//! Studio subprocess spawns stay at the dedicated I/O boundaries (`model.rs`
-//! for daemon CLI save/restart/load, `changes.rs` for `xdg-open`).
+//! Studio subprocess spawns stay at the dedicated I/O boundaries
+//! (`model/persistence.rs` for daemon CLI save/restart/load, `changes.rs` for `xdg-open`).
 //!
 //! Spawning `Command::new` directly from UI widgets creates unreaped child
 //! processes and bypasses the control socket. Existing sites are tracked in
@@ -15,7 +15,7 @@ pub const RULE: Rule = Rule {
     check,
 };
 
-const ALLOWED_FILES: &[&str] = &["model.rs", "changes.rs"];
+const ALLOWED_FILES: &[&str] = &["model/persistence.rs", "changes.rs"];
 
 const KNOWN_VIOLATIONS: &[Known] = &[];
 
@@ -50,7 +50,7 @@ pub fn check(path: &Path, source: &str) -> Vec<Finding> {
                 function.to_string(),
                 Finding::at(
                     line_of_spanned(expr_path),
-                    "subprocess spawns belong in model.rs or changes.rs, or use the control socket",
+                    "subprocess spawns belong in model/persistence.rs or changes.rs, or use the control socket",
                 ),
             ));
         }
@@ -71,7 +71,7 @@ mod tests {
         "#;
         assert!(
             check(
-                Path::new("crates/niri-xmb-config-studio/src/model.rs"),
+                Path::new("crates/niri-xmb-config-studio/src/model/persistence.rs"),
                 source
             )
             .is_empty()
