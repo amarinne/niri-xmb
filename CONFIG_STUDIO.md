@@ -143,9 +143,11 @@ entry appears as **niri-xmb Config**.
   the inputs followed by an explicit name.
   In navi mode, the studio uses Base and modsets like any desktop window.
   In game mode, it receives the configured popup verbs through the daemon
-  stream. The popup takes priority while it owns keyboard focus. The studio
+  stream while `gamepad.studio_navigation` is enabled (default `true`). Turn
+  **Studio Navigation** off under **Device** to test live controller detection
+  without moving focus or switching pages. The popup takes priority while it owns keyboard focus. The studio
   has no separate binding table, controls card, or situation tab. When the
-  daemon is unreachable, the studio reads the pad using the saved popup
+  daemon is unreachable and `studio_navigation` is enabled, the studio reads the pad using the saved popup
   buttons and confirm setting. Buttons without a verb are inert.
 - **Press together** sits above the situation switch. It edits the open-popup combo and the game/desktop toggle as
   two-input pairs, seeded with valid inputs and guarded against the same pair;
@@ -168,7 +170,8 @@ entry appears as **niri-xmb Config**.
   on Cancel; close cancels, and choosing Delete removes the point. Zero
   interior points uses Shape curve again. Pull deadzone, Pull cap, and Shape
   curve stay reachable. Mouse dragging edits the same values.
-- **Device Settings:** Input holds Enabled, Preset, and Layout. Devices is a
+- **Device Settings:** Input holds Enabled, Preset, Layout, and Studio
+  Navigation. Devices is a
   list of path groups with independent selection toggles. Automatic discovery
   clears the path selection. + Device path seeds an unused absolute event
   path, and each selected path has a text field. Rescue and defaults holds

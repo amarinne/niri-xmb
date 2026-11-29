@@ -358,6 +358,11 @@
       "label": "Rescue Combo",
       "reason": "constraint"
     },
+    "gamepad.studio_navigation": {
+      "description": "Off keeps live detection without moving studio focus",
+      "label": "Studio Navigation",
+      "reason": "side-effect"
+    },
     "peek.border_drag": {
       "description": "Off keeps peek passive",
       "label": "Border Drag",

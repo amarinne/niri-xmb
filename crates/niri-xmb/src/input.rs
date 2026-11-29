@@ -605,10 +605,17 @@ impl DaemonCore {
         Ok(())
     }
 
-    fn publish_studio_verb(&self, verb: PopupVerb, window: u64, popup_owns_input: bool) {
+    fn publish_studio_verb(
+        &self,
+        verb: PopupVerb,
+        window: u64,
+        popup_owns_input: bool,
+        studio_navigation: bool,
+    ) {
         // A queued verb keeps its original recipient and cannot cross
         // a focus, mode, or popup transition in the daemon loop.
-        if self.gamepad_mode == GamepadMode::Game
+        if studio_navigation
+            && self.gamepad_mode == GamepadMode::Game
             && !popup_owns_input
             && self.snapshot.focused_window == Some(window)
             && self
@@ -649,7 +656,12 @@ impl DaemonCore {
                 }
             }
             GamepadEvent::Studio { verb, window } => {
-                self.publish_studio_verb(verb, window, popup_owns_input);
+                self.publish_studio_verb(
+                    verb,
+                    window,
+                    popup_owns_input,
+                    config.gamepad.studio_navigation,
+                );
             }
             GamepadEvent::Navi(action) => {
                 if self.gamepad_mode != GamepadMode::Navi {
@@ -1040,23 +1052,24 @@ mod tests {
         );
 
         state.gamepad_mode = GamepadMode::Navi;
-        state.publish_studio_verb(PopupVerb::Confirm, 42, false);
+        state.publish_studio_verb(PopupVerb::Confirm, 42, false, true);
         state.gamepad_mode = GamepadMode::Game;
-        state.publish_studio_verb(PopupVerb::Confirm, 99, false);
+        state.publish_studio_verb(PopupVerb::Confirm, 42, false, false);
+        state.publish_studio_verb(PopupVerb::Confirm, 99, false, true);
         state
             .panel
             .open_manual(HashSet::from(["eDP-1".to_string()]), Some(42));
-        state.publish_studio_verb(PopupVerb::Confirm, 42, true);
+        state.publish_studio_verb(PopupVerb::Confirm, 42, true, true);
         state.panel.close();
         state.snapshot.focused_window = None;
-        state.publish_studio_verb(PopupVerb::Confirm, 42, false);
+        state.publish_studio_verb(PopupVerb::Confirm, 42, false, true);
         state.snapshot.focused_window = Some(42);
         let studio = state.snapshot.clone();
         state.snapshot = protocol_snapshot(); // Ordinary focused app.
-        state.publish_studio_verb(PopupVerb::Confirm, 42, false);
+        state.publish_studio_verb(PopupVerb::Confirm, 42, false, true);
         state.snapshot = studio;
         for (index, verb) in PopupVerb::ALL.into_iter().enumerate() {
-            state.publish_studio_verb(verb, 42, false);
+            state.publish_studio_verb(verb, 42, false, true);
             line.clear();
             assert!(reader.read_line(&mut line).unwrap() > 0);
             assert_eq!(
