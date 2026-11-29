@@ -10,10 +10,12 @@
 
 use crate::model::{COLOR_FIELDS, get_path as get};
 use niri_xmb::config::{
-    Config, ConfigLengthKind, MAX_BAR_THICKNESS_PX, MAX_DURATION_MS, MAX_LOGICAL_DIMENSION_PX,
+    ANIMATION_OPEN_SCALE_MAX, ANIMATION_OPEN_SCALE_MIN, BarConfig, Config, ConfigLengthKind,
+    MAX_BAR_THICKNESS_PX, MAX_DURATION_MS, MAX_LOGICAL_DIMENSION_PX, PopupPlacement,
+    validate_length_json, validate_output_name,
 };
 use niri_xmb::draw::StyleColor;
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::path::Path;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -32,60 +34,10 @@ impl FieldError {
     }
 }
 
-/// Daemon length bounds as `(pixels, percent)` for a field kind.
-fn length_range(kind: ConfigLengthKind) -> ((f64, f64), (f64, f64)) {
-    let bounds = kind.bounds();
-    (
-        (bounds.min_pixels as f64, bounds.max_pixels as f64),
-        (bounds.min_percent as f64, bounds.max_percent as f64),
-    )
-}
-
 fn length_error(path: &str, kind: ConfigLengthKind, value: &Value) -> Option<String> {
-    let (pixels, percent) = length_range(kind);
-    match value {
-        Value::Number(number) => {
-            let value = number.as_f64()?;
-            if !value.is_finite() || value < pixels.0 || value > pixels.1 {
-                Some(format!(
-                    "{path} must be finite and between {} and {}; got {value}",
-                    pixels.0, pixels.1
-                ))
-            } else {
-                None
-            }
-        }
-        Value::String(text) => {
-            let Some(raw) = text.trim().strip_suffix('%') else {
-                return Some(format!(
-                    "{path} must be a number or a percentage such as \"25%\"; got {text:?}"
-                ));
-            };
-            match raw.trim().parse::<f64>() {
-                Ok(value) if value.is_finite() && value >= percent.0 && value <= percent.1 => None,
-                Ok(value) => Some(format!(
-                    "{path} must be finite and between {} and {}; got {value}",
-                    percent.0, percent.1
-                )),
-                Err(_) => Some(format!(
-                    "{path} must be a number or a percentage such as \"25%\"; got {text:?}"
-                )),
-            }
-        }
-        _ => Some(format!(
-            "{path} must be a number or a percentage such as \"25%\""
-        )),
-    }
-}
-
-fn output_error(value: &str) -> Option<&'static str> {
-    if value.is_empty() || value.trim() != value {
-        Some("must be a nonempty output name without surrounding whitespace")
-    } else if value.len() > 255 || value.chars().any(char::is_control) {
-        Some("must be at most 255 bytes and contain no control characters")
-    } else {
-        None
-    }
+    validate_length_json(path, kind, value)
+        .err()
+        .map(|error| format!("{error:#}"))
 }
 
 fn push_unique(errors: &mut Vec<FieldError>, error: FieldError) {
@@ -132,14 +84,10 @@ pub fn field_errors_with_dir(model: &Value, config_dir: &Path) -> Vec<FieldError
             for (index, item) in items.iter().enumerate() {
                 let path = format!("{list_path}.{index}.output");
                 let output = item.get("output").and_then(Value::as_str).unwrap_or("");
-                if let Some(reason) = output_error(output) {
-                    push_unique(
-                        &mut errors,
-                        FieldError::new(
-                            path.clone(),
-                            format!("{list_path}[{index}].output {reason}"),
-                        ),
-                    );
+                if let Err(error) =
+                    validate_output_name(output, &format!("{list_path}[{index}].output"))
+                {
+                    push_unique(&mut errors, FieldError::new(path, format!("{error:#}")));
                 }
             }
         }
@@ -205,14 +153,18 @@ pub fn field_errors_with_dir(model: &Value, config_dir: &Path) -> Vec<FieldError
         }
     }
 
+    let open_scale_min = ANIMATION_OPEN_SCALE_MIN as f64;
+    let open_scale_max = ANIMATION_OPEN_SCALE_MAX as f64;
     if let Some(value) = get(model, "animation.open_scale").and_then(Value::as_f64)
-        && (!value.is_finite() || !(0.1..=2.0).contains(&value))
+        && (!value.is_finite() || !(open_scale_min..=open_scale_max).contains(&value))
     {
         push_unique(
             &mut errors,
             FieldError::new(
                 "animation.open_scale",
-                format!("animation.open_scale must be between 0.1 and 2.0; got {value}"),
+                format!(
+                    "animation.open_scale must be between {ANIMATION_OPEN_SCALE_MIN} and {ANIMATION_OPEN_SCALE_MAX}; got {value}"
+                ),
             ),
         );
     }
@@ -413,7 +365,12 @@ const NUMERIC_RANGES: &[(&str, NumericKind, f64, f64)] = &[
         0.0,
         MAX_DURATION_MS_F64,
     ),
-    ("animation.open_scale", NumericKind::Float, 0.1, 2.0),
+    (
+        "animation.open_scale",
+        NumericKind::Float,
+        ANIMATION_OPEN_SCALE_MIN as f64,
+        ANIMATION_OPEN_SCALE_MAX as f64,
+    ),
 ];
 
 const LENGTH_PATHS: &[(&str, ConfigLengthKind)] = &[
@@ -457,34 +414,26 @@ pub fn theme_error(theme: &str, config_path: &str) -> Option<String> {
 }
 
 pub fn default_bar(output: String) -> Value {
-    json!({
-        "output": output,
-        "edge": "top",
-        "align": "start",
-        "width": 420,
-        "height": 38,
-        "margin": 4,
-        "offset": 8,
-        "allow_column_join": false,
-        "show_workspace_labels": false,
-        "hide_empty_workspaces": false,
-        "show_capsule": true,
-        "show_active_indicator": true,
-        "scroll_to_switch": true,
-        "scroll_wrap": true,
-        "scroll_reverse": false,
-        "scroll_repeat_ms": 75
+    serde_json::to_value(BarConfig {
+        output,
+        ..BarConfig::default()
     })
+    .expect("BarConfig serializes to JSON")
 }
 
 pub fn default_placement(output: String) -> Value {
-    json!({"output": output, "x": "center", "y": "center", "margin": 48})
+    serde_json::to_value(PopupPlacement {
+        output,
+        ..PopupPlacement::default()
+    })
+    .expect("PopupPlacement serializes to JSON")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::model::set_json_path;
+    use serde_json::json;
 
     fn errors_for(model: Value) -> Vec<FieldError> {
         field_errors(&model)

@@ -15,6 +15,7 @@ pub use length::*;
 pub use limits::*;
 pub use popup::*;
 pub use style::*;
+pub use validate::{validate_length, validate_length_json, validate_output_name};
 
 #[cfg(test)]
 mod tests;

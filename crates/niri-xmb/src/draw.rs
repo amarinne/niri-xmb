@@ -19,6 +19,19 @@ impl StyleColor {
         self.0
     }
 
+    pub fn from_rgba8(r: u8, g: u8, b: u8, a: u8) -> Self {
+        Self(tiny_skia::Color::from_rgba8(r, g, b, a))
+    }
+
+    pub fn to_rgba8(self) -> [u8; 4] {
+        [
+            (self.0.red() * 255.0).round() as u8,
+            (self.0.green() * 255.0).round() as u8,
+            (self.0.blue() * 255.0).round() as u8,
+            (self.0.alpha() * 255.0).round() as u8,
+        ]
+    }
+
     /// Parse `#RRGGBB` or `#AARRGGBB`.
     pub fn parse(value: &str) -> Result<Self, String> {
         let digits = value
@@ -42,10 +55,7 @@ impl StyleColor {
 impl std::fmt::Display for StyleColor {
     /// Round-trips through `parse`, so a serialised config reloads identically.
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let r = (self.0.red() * 255.0).round() as u8;
-        let g = (self.0.green() * 255.0).round() as u8;
-        let b = (self.0.blue() * 255.0).round() as u8;
-        let a = (self.0.alpha() * 255.0).round() as u8;
+        let [r, g, b, a] = self.to_rgba8();
         write!(formatter, "#{a:02X}{r:02X}{g:02X}{b:02X}")
     }
 }

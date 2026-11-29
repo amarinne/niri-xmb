@@ -1638,12 +1638,12 @@ fn nav_item(ui: &mut Ui, selected: bool, label: &str) -> egui::Response {
 }
 
 fn style_color(value: &str) -> Color32 {
-    let digits = value.strip_prefix('#').unwrap_or("");
-    let parse = |at: usize| u8::from_str_radix(&digits[at..at + 2], 16).unwrap_or(0);
-    match digits.len() {
-        6 => Color32::from_rgb(parse(0), parse(2), parse(4)),
-        8 => Color32::from_rgba_unmultiplied(parse(2), parse(4), parse(6), parse(0)),
-        _ => Color32::TRANSPARENT,
+    match niri_xmb::draw::StyleColor::parse(value) {
+        Ok(color) => {
+            let [r, g, b, a] = color.to_rgba8();
+            Color32::from_rgba_unmultiplied(r, g, b, a)
+        }
+        Err(_) => Color32::TRANSPARENT,
     }
 }
 
@@ -1653,7 +1653,7 @@ fn style_color(value: &str) -> Color32 {
 /// would darken every translucent colour on each picker edit.
 fn color_to_hex(color: Color32) -> String {
     let [r, g, b, a] = color.to_srgba_unmultiplied();
-    format!("#{a:02X}{r:02X}{g:02X}{b:02X}")
+    niri_xmb::draw::StyleColor::from_rgba8(r, g, b, a).to_string()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1888,6 +1888,7 @@ mod tests {
         }
         // Invalid input never panics; it previews as transparent.
         assert_eq!(style_color("not a colour"), Color32::TRANSPARENT);
+        assert_eq!(style_color("#aééa"), Color32::TRANSPARENT);
     }
 
     #[test]

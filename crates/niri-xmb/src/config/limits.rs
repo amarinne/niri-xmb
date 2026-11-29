@@ -9,6 +9,9 @@ pub const MAX_BAR_THICKNESS_PX: u32 = MAX_COMPACT_SIZE_PX;
 pub const MAX_DURATION_MS: u64 = 60_000;
 /// Longest wheel-switch repeat interval accepted for a bar.
 pub const MAX_BAR_SCROLL_REPEAT_MS: u64 = 5_000;
+/// Valid bounds for `animation.open_scale`.
+pub const ANIMATION_OPEN_SCALE_MIN: f32 = 0.1;
+pub const ANIMATION_OPEN_SCALE_MAX: f32 = 2.0;
 
 /// Pointer and scroll tuning bounds shared with the config studio sliders.
 pub const POINTER_CURVE_MIN: f32 = 0.05;
