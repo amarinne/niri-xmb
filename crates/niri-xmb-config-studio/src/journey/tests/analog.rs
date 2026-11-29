@@ -186,6 +186,7 @@ fn analog_number_editor_survives_input_banner_relayout() {
         let mut live = harness.state().live.lock().unwrap();
         live.stream_alive = false;
         live.reconnects = 3;
+        live.consecutive_reconnects = 3;
     }
     for _ in 0..5 {
         harness.step();
