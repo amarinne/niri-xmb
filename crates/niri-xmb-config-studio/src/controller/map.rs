@@ -60,7 +60,7 @@ fn diagnostics_label(ui: &mut Ui, text: &str) {
 fn button_cell(ui: &mut Ui, label: &str, pressed: bool) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(86.0, 36.0), Sense::hover());
     let fill = if pressed {
-        Color32::from_rgba_unmultiplied(116, 162, 255, 70)
+        crate::style::with_alpha(crate::style::ACCENT, 70)
     } else {
         FIELD_BG
     };
@@ -83,7 +83,11 @@ fn button_cell(ui: &mut Ui, label: &str, pressed: bool) {
         Align2::LEFT_TOP,
         if pressed { "1.00" } else { "0.00" },
         FontId::monospace(10.0),
-        if pressed { Color32::WHITE } else { TEXT_DIM },
+        if pressed {
+            crate::style::WHITE
+        } else {
+            TEXT_DIM
+        },
     );
 }
 
@@ -130,7 +134,7 @@ fn stick_reticle(ui: &mut Ui, title: &str, x_label: &str, x: f32, y_label: &str,
             );
             ui.painter().circle_filled(dot, 4.0, ACCENT);
             ui.painter()
-                .circle_stroke(dot, 4.0, Stroke::new(1.0_f32, Color32::WHITE));
+                .circle_stroke(dot, 4.0, Stroke::new(1.0_f32, crate::style::WHITE));
         });
     });
 }
@@ -163,20 +167,20 @@ impl StudioApp {
                 let (rect, resp) =
                     ui.allocate_exact_size(Vec2::new(btn_width, btn_height), Sense::click());
                 let fill = if is_pressed {
-                    Color32::from_rgba_unmultiplied(116, 162, 255, 120)
+                    crate::style::with_alpha(crate::style::ACCENT, 120)
                 } else if is_selected {
-                    Color32::from_rgba_unmultiplied(116, 162, 255, 45)
+                    crate::style::with_alpha(crate::style::ACCENT, 45)
                 } else if resp.hovered() || is_hovered {
-                    Color32::from_rgba_unmultiplied(116, 162, 255, 20)
+                    crate::style::with_alpha(crate::style::ACCENT, 20)
                 } else {
                     FIELD_BG
                 };
                 let stroke = if is_pressed {
-                    Stroke::new(1.8_f32, Color32::WHITE)
+                    Stroke::new(1.8_f32, crate::style::WHITE)
                 } else if is_selected {
                     Stroke::new(1.5_f32, ACCENT)
                 } else if resp.hovered() || is_hovered {
-                    Stroke::new(1.0_f32, Color32::from_rgb(220, 230, 245))
+                    Stroke::new(1.0_f32, crate::style::TEXT_BRIGHT)
                 } else {
                     Stroke::new(1.0_f32, BORDER)
                 };
@@ -184,7 +188,7 @@ impl StudioApp {
                 ui.painter()
                     .rect_stroke(rect, 4.0, stroke, StrokeKind::Inside);
                 let text_color = if is_pressed {
-                    Color32::WHITE
+                    crate::style::WHITE
                 } else if is_selected {
                     ACCENT
                 } else {
@@ -242,7 +246,7 @@ impl StudioApp {
                 texture_id,
                 rect,
                 Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0)),
-                Color32::WHITE,
+                crate::style::WHITE,
             );
         }
         if template == Template::Switch {
@@ -287,30 +291,30 @@ impl StudioApp {
             let drop_hover = drop_highlight(ui, interact_rect, hotspot.code.is_some());
             let (shape_fill, shape_stroke) = if drop_hover {
                 (
-                    Color32::from_rgba_unmultiplied(116, 162, 255, 60),
+                    crate::style::with_alpha(crate::style::ACCENT, 60),
                     Stroke::new(2.0_f32, ACCENT),
                 )
             } else {
                 match (is_pressed, selected, hovered) {
                     (true, true, _) => (
-                        Color32::from_rgba_unmultiplied(116, 162, 255, 120),
-                        Stroke::new(2.5_f32, Color32::WHITE),
+                        crate::style::with_alpha(crate::style::ACCENT, 120),
+                        Stroke::new(2.5_f32, crate::style::WHITE),
                     ),
                     (true, false, _) => (
-                        Color32::from_rgba_unmultiplied(116, 162, 255, 90),
-                        Stroke::new(2.0_f32, Color32::WHITE),
+                        crate::style::with_alpha(crate::style::ACCENT, 90),
+                        Stroke::new(2.0_f32, crate::style::WHITE),
                     ),
                     (false, true, _) => (
-                        Color32::from_rgba_unmultiplied(116, 162, 255, 45),
+                        crate::style::with_alpha(crate::style::ACCENT, 45),
                         Stroke::new(2.0_f32, ACCENT),
                     ),
                     (false, false, true) => (
-                        Color32::from_rgba_unmultiplied(116, 162, 255, 25),
-                        Stroke::new(1.5_f32, Color32::from_rgb(220, 230, 245)),
+                        crate::style::with_alpha(crate::style::ACCENT, 25),
+                        Stroke::new(1.5_f32, crate::style::TEXT_BRIGHT),
                     ),
                     (false, false, false) => (
                         Color32::TRANSPARENT,
-                        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(116, 162, 255, 110)),
+                        Stroke::new(1.0_f32, crate::style::with_alpha(crate::style::ACCENT, 110)),
                     ),
                 }
             };
@@ -326,7 +330,7 @@ impl StudioApp {
                     if is_stick {
                         let cross_stroke = Stroke::new(
                             1.0_f32,
-                            Color32::from_rgba_unmultiplied(116, 162, 255, 45),
+                            crate::style::with_alpha(crate::style::ACCENT, 45),
                         );
                         ui.painter().line_segment(
                             [
@@ -351,18 +355,18 @@ impl StudioApp {
                             center.y + sy.clamp(-1.0, 1.0) * max_travel,
                         );
                         let puck_color = if is_pressed {
-                            Color32::WHITE
+                            crate::style::WHITE
                         } else if sx.abs() > 0.05 || sy.abs() > 0.05 {
                             ACCENT
                         } else {
-                            Color32::from_rgba_unmultiplied(116, 162, 255, 140)
+                            crate::style::with_alpha(crate::style::ACCENT, 140)
                         };
                         ui.painter()
                             .circle_filled(puck_pos, puck_radius, puck_color);
                         ui.painter().circle_stroke(
                             puck_pos,
                             puck_radius,
-                            Stroke::new(1.0_f32, Color32::WHITE),
+                            Stroke::new(1.0_f32, crate::style::WHITE),
                         );
                     }
                 }
@@ -410,7 +414,7 @@ impl StudioApp {
                         ui.painter().rect_filled(
                             fill_rect,
                             fill_radius,
-                            Color32::from_rgba_unmultiplied(116, 162, 255, 160),
+                            crate::style::with_alpha(crate::style::ACCENT, 160),
                         );
                     }
                     ui.painter()
@@ -418,9 +422,9 @@ impl StudioApp {
                     if is_trigger && trigger_val > 0.01 {
                         let pct_str = format!("{:.0}%", trigger_val * 100.0);
                         let font_id = FontId::monospace((hit.height() * 0.26).clamp(9.0, 11.0));
-                        let galley = ui
-                            .painter()
-                            .layout_no_wrap(pct_str, font_id, Color32::WHITE);
+                        let galley =
+                            ui.painter()
+                                .layout_no_wrap(pct_str, font_id, crate::style::WHITE);
                         let pill_rect = Rect::from_min_size(
                             Pos2::new(hit.max.x + 5.0, hit.center().y - galley.size().y * 0.5),
                             galley.size(),
@@ -429,21 +433,21 @@ impl StudioApp {
                         ui.painter().rect_filled(
                             pill_rect,
                             3.0,
-                            Color32::from_rgba_unmultiplied(16, 20, 26, 210),
+                            crate::style::with_alpha(crate::style::ARTWORK_BADGE_BG, 210),
                         );
                         ui.painter().rect_stroke(
                             pill_rect,
                             3.0,
                             Stroke::new(
                                 1.0_f32,
-                                Color32::from_rgba_unmultiplied(116, 162, 255, 120),
+                                crate::style::with_alpha(crate::style::ACCENT, 120),
                             ),
                             StrokeKind::Inside,
                         );
                         ui.painter().galley(
                             Pos2::new(hit.max.x + 5.0, hit.center().y - galley.size().y * 0.5),
                             galley,
-                            Color32::WHITE,
+                            crate::style::WHITE,
                         );
                     }
                 }
@@ -455,24 +459,24 @@ impl StudioApp {
                         let scale = rect.width() / 441.0;
                         let art = DpadVectorArtwork::global();
                         let fill = if drop_hover {
-                            Color32::from_rgba_unmultiplied(116, 162, 255, 60)
+                            crate::style::with_alpha(crate::style::ACCENT, 60)
                         } else if is_pressed {
-                            Color32::from_rgba_unmultiplied(116, 162, 255, 72)
+                            crate::style::with_alpha(crate::style::ACCENT, 72)
                         } else if selected {
-                            Color32::from_rgba_unmultiplied(116, 162, 255, 30)
+                            crate::style::with_alpha(crate::style::ACCENT, 30)
                         } else if hovered {
-                            Color32::from_rgba_unmultiplied(116, 162, 255, 20)
+                            crate::style::with_alpha(crate::style::ACCENT, 20)
                         } else {
                             art.fill_color
                         };
                         let shape_stroke = if drop_hover {
                             Stroke::new(2.0_f32, ACCENT)
                         } else if is_pressed {
-                            Stroke::new((1.8 * scale).max(1.5), Color32::WHITE)
+                            Stroke::new((1.8 * scale).max(1.5), crate::style::WHITE)
                         } else if selected {
                             Stroke::new((2.0 * scale).max(1.5), ACCENT)
                         } else if hovered {
-                            Stroke::new((1.5 * scale).max(1.2), Color32::from_rgb(220, 230, 245))
+                            Stroke::new((1.5 * scale).max(1.2), crate::style::TEXT_BRIGHT)
                         } else {
                             Stroke::new((art.stroke_width * scale).max(1.0), art.stroke_color)
                         };
@@ -486,11 +490,11 @@ impl StudioApp {
                 let arrow_color = if drop_hover {
                     ACCENT
                 } else if is_pressed {
-                    Color32::WHITE
+                    crate::style::WHITE
                 } else if selected {
                     ACCENT
                 } else if hovered {
-                    Color32::from_rgb(230, 240, 255)
+                    crate::style::TEXT_HIGHLIGHT
                 } else {
                     DpadVectorArtwork::global().arrow_color
                 };
@@ -504,9 +508,9 @@ impl StudioApp {
                 let pos = Pos2::new(center.x, center.y + well_radius + 4.0);
                 let stick_font = FontId::monospace((rect.width() * 0.022).clamp(9.0, 11.5));
                 let text_color = if selected || drop_hover {
-                    Color32::WHITE
+                    crate::style::WHITE
                 } else {
-                    Color32::from_rgb(193, 215, 238)
+                    crate::style::ARTWORK_INK
                 };
                 let galley = ui.painter().layout_no_wrap(
                     hotspot.control.to_string(),
@@ -517,18 +521,21 @@ impl StudioApp {
                 let pill_rect =
                     Rect::from_min_size(text_pos, galley.size()).expand2(Vec2::new(4.0, 2.0));
                 let pill_fill = if selected || drop_hover {
-                    Color32::from_rgba_unmultiplied(28, 38, 54, 230)
+                    crate::style::with_alpha(crate::style::ARTWORK_BADGE_ACTIVE_BG, 230)
                 } else {
-                    Color32::from_rgba_unmultiplied(16, 20, 26, 220)
+                    crate::style::with_alpha(crate::style::ARTWORK_BADGE_BG, 220)
                 };
                 let pill_stroke = if drop_hover {
                     Stroke::new(2.0_f32, ACCENT)
                 } else if selected {
                     Stroke::new(1.5_f32, ACCENT)
                 } else if hovered {
-                    Stroke::new(1.0_f32, Color32::from_rgb(220, 230, 245))
+                    Stroke::new(1.0_f32, crate::style::TEXT_BRIGHT)
                 } else {
-                    Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(193, 215, 238, 70))
+                    Stroke::new(
+                        1.0_f32,
+                        crate::style::with_alpha(crate::style::ARTWORK_INK, 70),
+                    )
                 };
                 ui.painter().rect_filled(pill_rect, 3.0, pill_fill);
                 ui.painter()

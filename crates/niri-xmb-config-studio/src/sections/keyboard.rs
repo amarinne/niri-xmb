@@ -442,24 +442,24 @@ impl StudioApp {
                 let conflicted = binds.iter().any(|bind| !bind.conflicts.is_empty());
                 let (fill, stroke) = if is_pressed {
                     (
-                        Color32::from_rgba_unmultiplied(116, 162, 255, 110),
-                        Stroke::new(1.5_f32, Color32::WHITE),
+                        crate::style::with_alpha(crate::style::ACCENT, 110),
+                        Stroke::new(1.5_f32, crate::style::WHITE),
                     )
                 } else if is_selected {
-                    (Color32::from_rgb(46, 63, 90), Stroke::new(1.4_f32, ACCENT))
+                    (crate::style::KEY_CAP_HOVER, Stroke::new(1.4_f32, ACCENT))
                 } else if search_hit {
-                    (Color32::from_rgb(64, 53, 30), Stroke::new(1.2_f32, WARN))
+                    (crate::style::KEY_CAP_WARN, Stroke::new(1.2_f32, WARN))
                 } else if conflicted {
                     (KEY_CAP_BOUND, Stroke::new(1.2_f32, ERROR))
                 } else if bound > 0 {
                     (
                         KEY_CAP_BOUND,
-                        Stroke::new(1.0_f32, Color32::from_rgb(78, 112, 166)),
+                        Stroke::new(1.0_f32, crate::style::KEY_CAP_FOCUS_BORDER),
                     )
                 } else {
                     (
-                        Color32::from_rgb(24, 27, 33),
-                        Stroke::new(1.0_f32, Color32::from_rgb(35, 40, 48)),
+                        crate::style::KEY_CAP_IDLE,
+                        Stroke::new(1.0_f32, crate::style::KEY_CAP_IDLE_BORDER),
                     )
                 };
                 painter.rect_filled(cap, 4.0, fill);
@@ -482,7 +482,7 @@ impl StudioApp {
                         label,
                         FontId::monospace(height_size.min(width_size).max(6.0)),
                         if is_pressed {
-                            Color32::WHITE
+                            crate::style::WHITE
                         } else {
                             TEXT_MUTED
                         },

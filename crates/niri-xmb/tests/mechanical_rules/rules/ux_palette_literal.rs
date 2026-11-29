@@ -21,25 +21,7 @@ const PALETTE: &str = "style.rs";
 
 /// `(file under the studio src/, literal colours allowed)`. Lower a budget
 /// when literals move into `style.rs`; never raise one.
-/// Baseline taken on main cb8c735 (2026-11-05).
-pub const BUDGETS: &[(&str, usize)] = &[
-    ("bindings/dock/mouse.rs", 9),
-    ("bindings/dock.rs", 12),
-    ("bindings/icons.rs", 1),
-    ("bindings/layer_paint.rs", 1),
-    ("bindings/links.rs", 5),
-    ("controller/artwork.rs", 8),
-    ("controller/map.rs", 42),
-    ("controller/pods.rs", 2),
-    ("controller.rs", 2),
-    ("curves.rs", 13),
-    ("flydigi/status.rs", 2),
-    ("preview.rs", 1),
-    ("sections/keyboard.rs", 9),
-    ("ui.rs", 1),
-    ("widgets/callouts.rs", 17),
-    ("widgets.rs", 11),
-];
+pub const BUDGETS: &[(&str, usize)] = &[];
 
 pub fn check(path: &Path, source: &str) -> Vec<Finding> {
     let Some(local) = super::studio_local(path) else {

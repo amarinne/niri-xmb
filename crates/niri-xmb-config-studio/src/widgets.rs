@@ -269,11 +269,7 @@ fn collapsible_header(ui: &mut Ui, id: &str, title: &str) -> bool {
         ui.allocate_exact_size(Vec2::new(ui.available_width(), 22.0), Sense::click());
     let painter = ui.painter();
     if response.hovered() {
-        painter.rect_filled(
-            rect,
-            4.0,
-            egui::Color32::from_rgba_unmultiplied(255, 255, 255, 10),
-        );
+        painter.rect_filled(rect, 4.0, crate::style::with_alpha(crate::style::WHITE, 10));
     }
     if response.has_focus() {
         painter.rect_stroke(rect, 4.0, Stroke::new(1.0_f32, ACCENT), StrokeKind::Inside);
@@ -1419,14 +1415,14 @@ pub(super) fn chip_button_sized(
     let stroke = if accent {
         Stroke::new(1.2_f32, ACCENT)
     } else if response.hovered() {
-        Stroke::new(1.0_f32, Color32::from_rgb(96, 108, 128))
+        Stroke::new(1.0_f32, crate::style::CONTROL_BORDER_MUTED)
     } else {
         Stroke::new(1.0_f32, BORDER)
     };
     let fill = if accent {
-        Color32::from_rgba_unmultiplied(116, 162, 255, 30)
+        crate::style::with_alpha(crate::style::ACCENT, 30)
     } else if response.hovered() {
-        Color32::from_rgba_unmultiplied(116, 162, 255, 14)
+        crate::style::with_alpha(crate::style::ACCENT, 14)
     } else {
         FIELD_BG
     };
@@ -1435,7 +1431,7 @@ pub(super) fn chip_button_sized(
     ui.painter().galley(
         rect.center() - galley.size() * 0.5,
         galley,
-        if accent { Color32::WHITE } else { TEXT },
+        if accent { crate::style::WHITE } else { TEXT },
     );
     response
 }
@@ -1463,9 +1459,8 @@ const DRAG_CHIP_KEY: &str = "niri-xmb-studio-drag-chip";
 pub(super) fn drag_chip(ctx: &egui::Context, label: &str) -> Option<Rect> {
     let pos = ctx.pointer_latest_pos()?;
     let font = FontId::proportional(10.5);
-    let galley = ctx.fonts(|fonts| {
-        fonts.layout_no_wrap(label.to_string(), font, Color32::from_rgb(235, 241, 250))
-    });
+    let galley = ctx
+        .fonts(|fonts| fonts.layout_no_wrap(label.to_string(), font, crate::style::TEXT_EMPHASIS));
     let size = galley.size() + Vec2::new(16.0, 8.0);
     let mut rect = Rect::from_min_size(pos + Vec2::new(14.0, 10.0), size);
     let screen = ctx.screen_rect();
@@ -1482,11 +1477,11 @@ pub(super) fn drag_chip(ctx: &egui::Context, label: &str) -> Option<Rect> {
     painter.rect(
         rect,
         6.0,
-        Color32::from_rgb(24, 28, 36),
+        crate::style::SURFACE_RAISED,
         Stroke::new(1.2_f32, ACCENT),
         StrokeKind::Inside,
     );
-    painter.galley(rect.min + Vec2::new(8.0, 4.0), galley, Color32::WHITE);
+    painter.galley(rect.min + Vec2::new(8.0, 4.0), galley, crate::style::WHITE);
     ctx.data_mut(|data| {
         data.insert_temp(
             egui::Id::new(DRAG_CHIP_KEY),
@@ -1546,9 +1541,9 @@ pub(super) fn segmented_tabs_marked(
                 };
                 let active = index == selected;
                 let fill = if active {
-                    Color32::from_rgba_unmultiplied(116, 162, 255, 60)
+                    crate::style::with_alpha(crate::style::ACCENT, 60)
                 } else if response.hovered() {
-                    Color32::from_rgba_unmultiplied(116, 162, 255, 16)
+                    crate::style::with_alpha(crate::style::ACCENT, 16)
                 } else {
                     FIELD_BG
                 };
@@ -1562,7 +1557,11 @@ pub(super) fn segmented_tabs_marked(
                 ui.painter().galley(
                     rect.center() - galley.size() * 0.5,
                     galley,
-                    if active { Color32::WHITE } else { TEXT_MUTED },
+                    if active {
+                        crate::style::WHITE
+                    } else {
+                        TEXT_MUTED
+                    },
                 );
                 if let Some(colors) = marks.get(index).filter(|colors| !colors.is_empty()) {
                     let span = (rect.width() - 12.0) / colors.len() as f32;

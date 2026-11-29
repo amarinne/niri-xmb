@@ -1,7 +1,7 @@
 //! Layer styling over the shared controller layout. Geometry stays in the
 //! shared drawing; only the selected layer's marks and text change here.
 use super::*;
-use egui::{Color32, FontId};
+use egui::FontId;
 
 pub(super) fn resolved_set_or_base(
     model: &Value,
@@ -65,7 +65,7 @@ impl StudioApp {
             };
             let color = if view.accent { ACCENT } else { TEXT_DIM };
             let painter = ui.painter_at(*rect);
-            painter.rect_filled(action.shrink(1.), 3., Color32::from_rgb(30, 35, 44));
+            painter.rect_filled(action.shrink(1.), 3., crate::style::CONTROL_BG);
             if view.accent {
                 painter.rect_stroke(*rect, 4., Stroke::new(1_f32, ACCENT), StrokeKind::Inside);
             }

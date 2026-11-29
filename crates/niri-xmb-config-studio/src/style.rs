@@ -14,6 +14,10 @@ pub(crate) const NAV_TEXT_SELECTED: Color32 = Color32::from_rgb(236, 241, 250);
 pub(crate) const HANDLE_RING: Color32 = Color32::from_rgb(240, 244, 250);
 pub(crate) const ACCENT: Color32 = Color32::from_rgb(116, 162, 255);
 pub(crate) const TEXT: Color32 = Color32::from_rgb(226, 231, 240);
+pub(crate) const TEXT_BRIGHT: Color32 = Color32::from_rgb(220, 230, 245);
+pub(crate) const TEXT_EMPHASIS: Color32 = Color32::from_rgb(235, 241, 250);
+pub(crate) const TEXT_HIGHLIGHT: Color32 = Color32::from_rgb(230, 240, 255);
+pub(crate) const WHITE: Color32 = Color32::WHITE;
 pub(crate) const TEXT_MUTED: Color32 = Color32::from_rgb(142, 151, 166);
 /// Lowest text tier. Meets 4.5:1 on `CARD` and `WIDGET_INACTIVE_BG`.
 pub(crate) const TEXT_DIM: Color32 = Color32::from_rgb(131, 140, 155);
@@ -23,8 +27,45 @@ pub(crate) const ERROR: Color32 = Color32::from_rgb(232, 112, 112);
 pub(crate) const WIDGET_INACTIVE_BG: Color32 = Color32::from_rgb(32, 37, 45);
 /// Filled key cap for a bound but otherwise unremarkable key.
 pub(crate) const KEY_CAP_BOUND: Color32 = Color32::from_rgb(38, 50, 70);
+pub(crate) const KEY_CAP_IDLE: Color32 = Color32::from_rgb(24, 27, 33);
+pub(crate) const KEY_CAP_IDLE_BORDER: Color32 = Color32::from_rgb(35, 40, 48);
+pub(crate) const KEY_CAP_HOVER: Color32 = Color32::from_rgb(46, 63, 90);
+pub(crate) const KEY_CAP_WARN: Color32 = Color32::from_rgb(64, 53, 30);
+pub(crate) const KEY_CAP_FOCUS_BORDER: Color32 = Color32::from_rgb(78, 112, 166);
 pub(crate) const WIDGET_HOVERED_BG: Color32 = Color32::from_rgb(42, 49, 60);
 pub(crate) const WIDGET_ACTIVE_BG: Color32 = Color32::from_rgb(46, 56, 72);
+pub(crate) const CONTROL_BG: Color32 = Color32::from_rgb(30, 35, 44);
+pub(crate) const CONTROL_BG_HOVER: Color32 = Color32::from_rgb(37, 43, 54);
+pub(crate) const CONTROL_BORDER_MUTED: Color32 = Color32::from_rgb(96, 108, 128);
+pub(crate) const SURFACE_RAISED: Color32 = Color32::from_rgb(24, 28, 36);
+pub(crate) const SURFACE_WELL: Color32 = Color32::from_rgb(21, 24, 30);
+pub(crate) const SURFACE_TRAY: Color32 = Color32::from_rgb(22, 25, 31);
+pub(crate) const SURFACE_TRAY_ALT: Color32 = Color32::from_rgb(22, 26, 34);
+pub(crate) const SURFACE_TRAY_BORDER: Color32 = Color32::from_rgb(33, 38, 46);
+pub(crate) const ARTWORK_BODY: Color32 = Color32::from_rgb(45, 51, 59);
+pub(crate) const ARTWORK_BODY_HI: Color32 = Color32::from_rgb(54, 62, 72);
+pub(crate) const ARTWORK_STROKE: Color32 = Color32::from_rgb(61, 69, 79);
+pub(crate) const ARTWORK_STROKE_HI: Color32 = Color32::from_rgb(87, 99, 113);
+pub(crate) const ARTWORK_INK: Color32 = Color32::from_rgb(193, 215, 238);
+pub(crate) const ARTWORK_BADGE_BG: Color32 = Color32::from_rgb(16, 20, 26);
+pub(crate) const ARTWORK_BADGE_ACTIVE_BG: Color32 = Color32::from_rgb(28, 38, 54);
+pub(crate) const MOUSE_BODY: Color32 = Color32::from_rgb(27, 32, 41);
+pub(crate) const MOUSE_SHELL: Color32 = Color32::from_rgb(40, 47, 59);
+pub(crate) const MOUSE_DIVIDER: Color32 = Color32::from_rgb(52, 60, 74);
+pub(crate) const MOUSE_STROKE: Color32 = Color32::from_rgb(70, 80, 98);
+pub(crate) const MOUSE_ACCENT_STROKE: Color32 = Color32::from_rgb(86, 98, 118);
+pub(crate) const MOUSE_GLYPH: Color32 = Color32::from_rgb(130, 145, 168);
+pub(crate) const CURVE_DEADZONE: Color32 = Color32::from_rgb(120, 200, 255);
+pub(crate) const CURVE_BAND: Color32 = Color32::from_rgb(255, 205, 120);
+pub(crate) const LIVE_MARKER: Color32 = Color32::from_rgb(236, 72, 153);
+/// Link family accents: primary blue, purple, amber, teal, slate.
+pub(crate) const LINK_PALETTE: [Color32; 5] = [
+    ACCENT,
+    Color32::from_rgb(190, 150, 245),
+    Color32::from_rgb(236, 172, 84),
+    Color32::from_rgb(84, 204, 178),
+    Color32::from_rgb(150, 170, 190),
+];
 const SELECTION_ALPHA: u8 = 80;
 
 pub(crate) const CARD_RADIUS: f32 = 8.0;
@@ -35,9 +76,14 @@ const ITEM_SPACING: Vec2 = Vec2::new(8.0, 6.0);
 const BUTTON_PADDING: Vec2 = Vec2::new(10.0, 4.0);
 const INTERACT_HEIGHT: f32 = 22.0;
 
+/// Return `color` with its alpha channel set to `alpha`.
+pub(crate) fn with_alpha(color: Color32, alpha: u8) -> Color32 {
+    Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha)
+}
+
 /// Faint white wash behind a hovered navigation item.
 pub(crate) fn nav_hovered() -> Color32 {
-    Color32::from_rgba_unmultiplied(255, 255, 255, 8)
+    with_alpha(WHITE, 8)
 }
 
 /// Install the studio visuals and spacing on `ctx`.
@@ -49,8 +95,7 @@ pub(crate) fn apply(ctx: &egui::Context) {
     visuals.extreme_bg_color = FIELD_BG;
     visuals.faint_bg_color = CARD;
     visuals.text_edit_bg_color = Some(FIELD_BG);
-    visuals.selection.bg_fill =
-        Color32::from_rgba_unmultiplied(ACCENT.r(), ACCENT.g(), ACCENT.b(), SELECTION_ALPHA);
+    visuals.selection.bg_fill = with_alpha(ACCENT, SELECTION_ALPHA);
     visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT);
     visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER);
     visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT);

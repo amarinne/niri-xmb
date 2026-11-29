@@ -36,17 +36,7 @@ const LABEL_CALLS: &[&str] = &["label", "button", "heading", "selectable_label"]
 
 /// `(file under the studio src/, literal findings allowed, issue label)`.
 /// Lower a budget with the page rewrite; never raise one.
-pub const KNOWN: &[(&str, usize, &str)] = &[
-    ("bindings/dock.rs", 0, "COPY-2b (OWNER-2)"),
-    ("bindings/xhb.rs", 0, "COPY-2b"),
-    ("bindings.rs", 0, "COPY-2b"),
-    ("controller/pods.rs", 3, "COPY-2b"),
-    ("flydigi/fields.rs", 0, "COPY-2b"),
-    ("flydigi/mapping.rs", 0, "COPY-2b"),
-    ("flydigi/profile.rs", 0, "COPY-2b"),
-    ("flydigi/status.rs", 0, "COPY-2b"),
-    ("widgets/callouts.rs", 0, "COPY-2b (OWNER-1)"),
-];
+pub const KNOWN: &[(&str, usize, &str)] = &[("controller/pods.rs", 3, "COPY-2b")];
 
 /// Owner-flagged breaks that stay visible in this list until their slice
 /// fixes them. `(file, text the finding must mention, issue label)`.

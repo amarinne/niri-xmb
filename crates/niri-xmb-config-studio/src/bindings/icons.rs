@@ -146,7 +146,7 @@ pub(super) fn big_direction(spec_id: &str) -> Option<Vec2> {
 /// Opacity of the frame an action does not go to.
 const QUIET: u8 = 160;
 /// Dark ink for marks drawn on a solid frame.
-const INK: Color32 = Color32::from_rgb(22, 26, 34);
+const INK: Color32 = crate::style::SURFACE_TRAY_ALT;
 
 /// A frame in grid coordinates: left, top, right, bottom.
 type Bounds = (f32, f32, f32, f32);

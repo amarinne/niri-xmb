@@ -163,7 +163,7 @@ const LABEL_KEY_EXCEPTIONS: &[KeyException] = &[
     },
     KeyException {
         key: "gamepad.mode.default",
-        label: "Default mode",
+        label: "Default Mode",
         reason: "Adds context the key leaves implicit.",
     },
     KeyException {
@@ -470,7 +470,7 @@ const CASE_BUDGET: &[(&str, usize, &str)] = &[
     ("animation", 0, "COPY-2b"),
     ("bars", 0, "COPY-2b"),
     ("behavior", 0, "COPY-2b"),
-    ("gamepad", 2, "COPY-2b"),
+    ("gamepad", 0, "COPY-2b"),
     ("peek", 0, "COPY-2b"),
     ("popup", 0, "COPY-2b"),
     ("style", 0, "COPY-2b"),

@@ -348,7 +348,7 @@ mod tests {
         harness.step();
         for (label, path) in [
             ("Enabled", "gamepad.enabled"),
-            ("Rescue combo", "gamepad.rescue_combo"),
+            ("Rescue Combo", "gamepad.rescue_combo"),
             ("Grab in Navi", "gamepad.mode.grab_in_navi"),
             ("Reset on Disconnect", "gamepad.mode.reset_on_disconnect"),
         ] {

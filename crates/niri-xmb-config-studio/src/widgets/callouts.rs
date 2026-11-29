@@ -66,21 +66,21 @@ pub(crate) fn callout_row(ui: &mut Ui, callout: &Callout<'_>) -> CalloutOutcome 
     let selected = callout.selected;
     let hovered = response.hovered();
     let fill = if selected || drop_hover {
-        Color32::from_rgba_unmultiplied(116, 162, 255, 34)
+        crate::style::with_alpha(crate::style::ACCENT, 34)
     } else if hovered {
-        Color32::from_rgba_unmultiplied(116, 162, 255, 18)
+        crate::style::with_alpha(crate::style::ACCENT, 18)
     } else {
-        Color32::from_rgb(30, 35, 44)
+        crate::style::CONTROL_BG
     };
     let face_fill = if selected || drop_hover || hovered {
         fill
     } else {
-        Color32::from_rgb(37, 43, 54)
+        crate::style::CONTROL_BG_HOVER
     };
     let stroke = if selected || drop_hover {
         Stroke::new(1.2_f32, ACCENT)
     } else if hovered {
-        Stroke::new(1.0_f32, Color32::from_rgb(96, 108, 128))
+        Stroke::new(1.0_f32, crate::style::CONTROL_BORDER_MUTED)
     } else {
         Stroke::new(1.0_f32, BORDER)
     };
@@ -222,7 +222,7 @@ pub(crate) fn callout_row(ui: &mut Ui, callout: &Callout<'_>) -> CalloutOutcome 
             action_painter.rect(
                 badge_rect,
                 7.0,
-                Color32::from_rgba_unmultiplied(230, 170, 70, 24),
+                crate::style::with_alpha(crate::style::WARN, 24),
                 Stroke::new(1.0_f32, WARN),
                 StrokeKind::Inside,
             );
@@ -282,7 +282,7 @@ pub(crate) fn callout_row(ui: &mut Ui, callout: &Callout<'_>) -> CalloutOutcome 
             action_painter.rect(
                 badge_rect,
                 7.0,
-                Color32::from_rgba_unmultiplied(230, 170, 70, 24),
+                crate::style::with_alpha(crate::style::WARN, 24),
                 Stroke::new(1.0_f32, WARN),
                 StrokeKind::Inside,
             );
@@ -417,16 +417,16 @@ pub(crate) fn stacked_callout(ui: &mut Ui, callout: &Callout<'_>) -> CalloutOutc
             .pointer_interact_pos()
             .is_some_and(|pos| rect.contains(pos));
     let fill = if callout.selected || drop_hover {
-        Color32::from_rgba_unmultiplied(116, 162, 255, 60)
+        crate::style::with_alpha(crate::style::ACCENT, 60)
     } else if response.hovered() {
-        Color32::from_rgba_unmultiplied(116, 162, 255, 18)
+        crate::style::with_alpha(crate::style::ACCENT, 18)
     } else {
-        Color32::from_rgb(30, 35, 44)
+        crate::style::CONTROL_BG
     };
     let stroke = if callout.selected || drop_hover {
         Stroke::new(2.0_f32, ACCENT)
     } else if response.hovered() {
-        Stroke::new(1.0_f32, Color32::from_rgb(96, 108, 128))
+        Stroke::new(1.0_f32, crate::style::CONTROL_BORDER_MUTED)
     } else {
         Stroke::new(1.0_f32, BORDER)
     };
@@ -726,15 +726,15 @@ pub(crate) fn cross_group(ui: &mut Ui, group: &CrossGroup<'_>) -> CrossOutcome {
         let stroke = if lit {
             Stroke::new(1.2_f32, ACCENT)
         } else if hovered {
-            Stroke::new(1.0_f32, Color32::from_rgb(220, 230, 245))
+            Stroke::new(1.0_f32, crate::style::TEXT_BRIGHT)
         } else {
             Stroke::new(1.0_f32, BORDER)
         };
         let box_fill = |base: Color32| {
             if lit {
-                Color32::from_rgba_unmultiplied(116, 162, 255, 34)
+                crate::style::with_alpha(ACCENT, 34)
             } else if hovered {
-                Color32::from_rgba_unmultiplied(116, 162, 255, 18)
+                crate::style::with_alpha(ACCENT, 18)
             } else {
                 base
             }
@@ -763,21 +763,21 @@ pub(crate) fn cross_group(ui: &mut Ui, group: &CrossGroup<'_>) -> CrossOutcome {
         cell_painter.rect(
             mark_rect,
             4.0,
-            box_fill(Color32::from_rgb(37, 43, 54)),
+            box_fill(crate::style::CONTROL_BG_HOVER),
             stroke,
             StrokeKind::Inside,
         );
         cell_painter.rect(
             action_rect,
             4.0,
-            box_fill(Color32::from_rgb(30, 35, 44)),
+            box_fill(crate::style::CONTROL_BG),
             stroke,
             StrokeKind::Inside,
         );
         let text_color = if cell.dimmed {
             TEXT_DIM
         } else if selected {
-            Color32::WHITE
+            crate::style::WHITE
         } else {
             TEXT
         };
