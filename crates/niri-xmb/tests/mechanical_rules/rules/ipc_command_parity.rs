@@ -1,9 +1,10 @@
 //! Every `ControlCommand` variant must be parsed, serialized, and exercised in
 //! `control_protocol.rs::tests::command_serialization_round_trips`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use syn::visit::Visit;
 
 use super::super::{Finding, Rule};
@@ -36,25 +37,37 @@ pub fn check(path: &Path, source: &str) -> Vec<Finding> {
         return Vec::new();
     }
 
+    let mut file_consts: BTreeMap<String, &syn::Expr> = BTreeMap::new();
+    collect_const_bindings(&file.items, &mut file_consts);
+
     let mut parse_hits = BTreeSet::new();
     let mut roundtrip_hits = BTreeSet::new();
     let mut found_parse = false;
     let mut found_roundtrip = false;
+    let mut found_roundtrip_loop = false;
+    let mut roundtrip_line = 1;
 
     for item in &file.items {
         match item {
             syn::Item::Fn(func) if func.sig.ident == "parse_command" => {
                 found_parse = true;
-                collect_control_variants(&func.block, &mut parse_hits);
+                collect_control_variants_in_block(&func.block, &mut parse_hits);
             }
             syn::Item::Mod(module) if module.ident == "tests" => {
                 if let Some((_, items)) = &module.content {
+                    let mut mod_consts = file_consts.clone();
+                    collect_const_bindings(items, &mut mod_consts);
                     for sub in items {
                         if let syn::Item::Fn(func) = sub
                             && func.sig.ident == "command_serialization_round_trips"
                         {
                             found_roundtrip = true;
-                            collect_control_variants(&func.block, &mut roundtrip_hits);
+                            roundtrip_line = super::line_of_spanned(func);
+                            found_roundtrip_loop = collect_roundtrip_loop_variants(
+                                &func.block,
+                                &mod_consts,
+                                &mut roundtrip_hits,
+                            );
                         }
                     }
                 }
@@ -65,12 +78,20 @@ pub fn check(path: &Path, source: &str) -> Vec<Finding> {
 
     let mut findings = Vec::new();
     if !found_parse {
-        findings.push(Finding::at(1, "missing `parse_command` in ipc.rs"));
+        findings.push(Finding::at(
+            1,
+            "missing `parse_command` in control_protocol.rs",
+        ));
     }
     if !found_roundtrip {
         findings.push(Finding::at(
             1,
-            "missing `tests::command_serialization_round_trips` in ipc.rs",
+            "missing `tests::command_serialization_round_trips` in control_protocol.rs",
+        ));
+    } else if !found_roundtrip_loop {
+        findings.push(Finding::at(
+            roundtrip_line,
+            "`tests::command_serialization_round_trips` must iterate commands in a `for` loop calling both `serialize_command` and `parse_command`",
         ));
     }
     for (variant, line) in &variants {
@@ -80,7 +101,7 @@ pub fn check(path: &Path, source: &str) -> Vec<Finding> {
                 format!("ControlCommand::{variant} is not constructed by `parse_command`"),
             ));
         }
-        if found_roundtrip && !roundtrip_hits.contains(variant) {
+        if found_roundtrip_loop && !roundtrip_hits.contains(variant) {
             findings.push(Finding::at(
                 *line,
                 format!(
@@ -92,26 +113,214 @@ pub fn check(path: &Path, source: &str) -> Vec<Finding> {
     findings
 }
 
-fn collect_control_variants(block: &syn::Block, out: &mut BTreeSet<String>) {
-    struct VariantVisitor<'a>(&'a mut BTreeSet<String>);
+fn collect_const_bindings<'a>(items: &'a [syn::Item], out: &mut BTreeMap<String, &'a syn::Expr>) {
+    for item in items {
+        if let syn::Item::Const(item_const) = item {
+            out.insert(item_const.ident.to_string(), &item_const.expr);
+        }
+    }
+}
 
-    impl Visit<'_> for VariantVisitor<'_> {
-        fn visit_path(&mut self, node: &syn::Path) {
-            let segments: Vec<String> = node
-                .segments
-                .iter()
-                .map(|seg| seg.ident.to_string())
-                .collect();
-            for pair in segments.windows(2) {
-                if pair[0] == "ControlCommand" {
-                    self.0.insert(pair[1].clone());
+fn collect_roundtrip_loop_variants<'a>(
+    block: &'a syn::Block,
+    outer_consts: &BTreeMap<String, &'a syn::Expr>,
+    out: &mut BTreeSet<String>,
+) -> bool {
+    struct LoopFinder<'a, 'b> {
+        bindings: BTreeMap<String, &'a syn::Expr>,
+        found_loop: bool,
+        out: &'b mut BTreeSet<String>,
+    }
+
+    impl<'a> Visit<'a> for LoopFinder<'a, '_> {
+        fn visit_block(&mut self, node: &'a syn::Block) {
+            let saved = self.bindings.clone();
+            for stmt in &node.stmts {
+                match stmt {
+                    syn::Stmt::Item(syn::Item::Const(item_const)) => {
+                        self.bindings
+                            .insert(item_const.ident.to_string(), &item_const.expr);
+                    }
+                    syn::Stmt::Local(local) => {
+                        if let Some(init) = &local.init
+                            && let Some(ident) = binding_ident(&local.pat)
+                        {
+                            self.bindings.insert(ident, &init.expr);
+                        }
+                    }
+                    _ => {}
                 }
+                self.visit_stmt(stmt);
             }
-            syn::visit::visit_path(self, node);
+            self.bindings = saved;
+        }
+
+        fn visit_expr_for_loop(&mut self, node: &'a syn::ExprForLoop) {
+            if body_calls_roundtrip(&node.body) {
+                self.found_loop = true;
+                collect_variants_from_iter_expr(&node.expr, &self.bindings, self.out);
+            }
+            syn::visit::visit_expr_for_loop(self, node);
         }
     }
 
+    let mut finder = LoopFinder {
+        bindings: outer_consts.clone(),
+        found_loop: false,
+        out,
+    };
+    finder.visit_block(block);
+    finder.found_loop
+}
+
+fn binding_ident(pat: &syn::Pat) -> Option<String> {
+    match pat {
+        syn::Pat::Ident(pat_ident) => Some(pat_ident.ident.to_string()),
+        syn::Pat::Type(pat_type) => binding_ident(&pat_type.pat),
+        syn::Pat::Paren(pat_paren) => binding_ident(&pat_paren.pat),
+        _ => None,
+    }
+}
+
+fn iter_binding_name(expr: &syn::Expr) -> Option<String> {
+    match expr {
+        syn::Expr::Path(expr_path) if expr_path.qself.is_none() => {
+            expr_path.path.get_ident().map(ToString::to_string)
+        }
+        syn::Expr::Reference(reference) => iter_binding_name(&reference.expr),
+        syn::Expr::Paren(paren) => iter_binding_name(&paren.expr),
+        syn::Expr::Group(group) => iter_binding_name(&group.expr),
+        syn::Expr::MethodCall(call) => iter_binding_name(&call.receiver),
+        _ => None,
+    }
+}
+
+fn collect_variants_from_iter_expr(
+    expr: &syn::Expr,
+    bindings: &BTreeMap<String, &syn::Expr>,
+    out: &mut BTreeSet<String>,
+) {
+    collect_control_variants_in_expr(expr, out);
+    if let Some(name) = iter_binding_name(expr)
+        && let Some(bound_expr) = bindings.get(&name)
+    {
+        collect_control_variants_in_expr(bound_expr, out);
+    }
+}
+
+fn body_calls_roundtrip(block: &syn::Block) -> bool {
+    struct CallChecker {
+        calls_serialize: bool,
+        calls_parse: bool,
+    }
+
+    impl CallChecker {
+        fn record(&mut self, name: &str) {
+            if name == "serialize_command" {
+                self.calls_serialize = true;
+            } else if name == "parse_command" {
+                self.calls_parse = true;
+            }
+        }
+
+        fn scan_tokens(&mut self, tokens: TokenStream) {
+            let list: Vec<TokenTree> = tokens.into_iter().collect();
+            for (index, token) in list.iter().enumerate() {
+                match token {
+                    TokenTree::Ident(ident) => {
+                        let next_is_call = matches!(
+                            list.get(index + 1),
+                            Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Parenthesis
+                        );
+                        if next_is_call {
+                            self.record(&ident.to_string());
+                        }
+                    }
+                    TokenTree::Group(group) => self.scan_tokens(group.stream()),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    impl Visit<'_> for CallChecker {
+        fn visit_expr_call(&mut self, node: &syn::ExprCall) {
+            if let syn::Expr::Path(path) = node.func.as_ref()
+                && let Some(last) = path.path.segments.last()
+            {
+                self.record(&last.ident.to_string());
+            }
+            syn::visit::visit_expr_call(self, node);
+        }
+
+        fn visit_macro(&mut self, node: &syn::Macro) {
+            self.scan_tokens(node.tokens.clone());
+        }
+    }
+
+    let mut checker = CallChecker {
+        calls_serialize: false,
+        calls_parse: false,
+    };
+    checker.visit_block(block);
+    checker.calls_serialize && checker.calls_parse
+}
+
+struct VariantVisitor<'a>(&'a mut BTreeSet<String>);
+
+impl VariantVisitor<'_> {
+    fn scan_tokens(&mut self, tokens: TokenStream) {
+        let list: Vec<TokenTree> = tokens.into_iter().collect();
+        for index in 0..list.len() {
+            match &list[index] {
+                TokenTree::Ident(ident) if ident == "ControlCommand" => {
+                    if let (
+                        Some(TokenTree::Punct(p1)),
+                        Some(TokenTree::Punct(p2)),
+                        Some(TokenTree::Ident(variant)),
+                    ) = (
+                        list.get(index + 1),
+                        list.get(index + 2),
+                        list.get(index + 3),
+                    ) && p1.as_char() == ':'
+                        && p2.as_char() == ':'
+                    {
+                        self.0.insert(variant.to_string());
+                    }
+                }
+                TokenTree::Group(group) => self.scan_tokens(group.stream()),
+                _ => {}
+            }
+        }
+    }
+}
+
+impl Visit<'_> for VariantVisitor<'_> {
+    fn visit_path(&mut self, node: &syn::Path) {
+        let segments: Vec<String> = node
+            .segments
+            .iter()
+            .map(|seg| seg.ident.to_string())
+            .collect();
+        for pair in segments.windows(2) {
+            if pair[0] == "ControlCommand" {
+                self.0.insert(pair[1].clone());
+            }
+        }
+        syn::visit::visit_path(self, node);
+    }
+
+    fn visit_macro(&mut self, node: &syn::Macro) {
+        self.scan_tokens(node.tokens.clone());
+    }
+}
+
+fn collect_control_variants_in_block(block: &syn::Block, out: &mut BTreeSet<String>) {
     VariantVisitor(out).visit_block(block);
+}
+
+fn collect_control_variants_in_expr(expr: &syn::Expr, out: &mut BTreeSet<String>) {
+    VariantVisitor(out).visit_expr(expr);
 }
 
 #[cfg(test)]
@@ -132,7 +341,13 @@ mod tests {
             mod tests {
                 #[test]
                 fn command_serialization_round_trips() {
-                    let _ = [ControlCommand::Show, ControlCommand::Quit];
+                    let commands = [ControlCommand::Show, ControlCommand::Quit];
+                    for command in commands {
+                        assert_eq!(
+                            parse_command(&serialize_command(command.clone())),
+                            Ok(command)
+                        );
+                    }
                 }
             }
         "#;
@@ -153,12 +368,39 @@ mod tests {
             mod tests {
                 #[test]
                 fn command_serialization_round_trips() {
-                    let _ = [ControlCommand::Show];
+                    let _ = [ControlCommand::Quit];
+                    for command in [ControlCommand::Show] {
+                        let wire = serialize_command(command.clone());
+                        assert_eq!(parse_command(&wire), Ok(command));
+                    }
                 }
             }
         "#;
         let findings = check(Path::new(IPC_FILE), source);
         assert_eq!(findings.len(), 1);
         assert!(findings[0].message.contains("Quit"));
+    }
+
+    #[test]
+    fn bad_case_rejects_discarded_variant_array() {
+        let source = r#"
+            pub enum ControlCommand { Show, Quit }
+            fn parse_command(s: &str) -> Result<ControlCommand, String> {
+                match s {
+                    "show" => Ok(ControlCommand::Show),
+                    _ => Ok(ControlCommand::Quit),
+                }
+            }
+            #[cfg(test)]
+            mod tests {
+                #[test]
+                fn command_serialization_round_trips() {
+                    let _ = [ControlCommand::Show, ControlCommand::Quit];
+                }
+            }
+        "#;
+        let findings = check(Path::new(IPC_FILE), source);
+        assert_eq!(findings.len(), 1);
+        assert!(findings[0].message.contains("for"));
     }
 }

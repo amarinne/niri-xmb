@@ -47,19 +47,20 @@ That name describes an input event, not the required visual result.
 
 ### Current support
 
-The current daemon can detect vertical workspace changes directly.
-`WorkspaceActivated` provides the workspace identity and focused state.
-The settled snapshot also contains the focused workspace ID.
+The current daemon triggers peek only on settled workspace focus changes on
+one output (`crates/niri-xmb/src/focus.rs`). `WorkspaceActivated` provides the
+workspace identity and focused state, and the settled snapshot records the
+focused workspace ID.
 
-The current daemon cannot detect every horizontal view scroll directly.
-Niri IPC 26.4 does not send a workspace view offset or view-scroll event.
-It sends `WindowLayoutsChanged` events instead.
-Each tiled window can contain `tile_pos_in_workspace_view`.
+The horizontal view-scroll detector below is a proposal and is not yet
+implemented. Niri IPC 26.4 does not send a workspace view offset or
+view-scroll event. It sends `WindowLayoutsChanged` events instead, where each
+tiled window can contain `tile_pos_in_workspace_view`.
 
-The data supports a high-confidence inferred detector.
-The data does not resolve every one-window or layout-change ambiguity.
+That data supports a high-confidence inferred detector, but does not resolve
+every one-window or layout-change ambiguity.
 
-### Horizontal view detector
+### Horizontal view detector (proposed)
 
 Run the detector on settled snapshot bursts.
 Do not require a focused-window change before the detector runs.
@@ -134,18 +135,19 @@ Classify each settled burst as one result:
 
 Only `WorkspaceVertical` and `ViewHorizontal` must trigger peek.
 
-### Peek configuration cleanup
+### Peek configuration
 
-Keep these user settings:
+Current user settings in `[peek]`:
 
 - `peek.enabled`
 - `peek.duration_ms`
-- `peek.pointer_promote`
-- `peek.arm_grace_ms`
-- `peek.demote_ms`
+- `peek.pointer_takeover`
+- `peek.click_through_delay_ms`
+- `peek.pointer_leave_delay_ms`
+- `peek.border_drag`
 
-Do not add `peek.on_window_focus`.
-Remove that field from live configuration if it is present.
+Do not add `peek.on_window_focus`. The schema rejects removed or unknown peek
+keys.
 
 Treat workspace movement and view scrolling as one product rule.
 If separate trigger switches become necessary, use these names:
