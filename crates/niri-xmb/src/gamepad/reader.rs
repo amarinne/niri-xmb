@@ -10,9 +10,10 @@ use super::xmb::{ComboTracker, HatTracker};
 use crate::config::{GamepadConfig, GamepadMode, GamepadPreset, NaviAction, PopupVerb};
 use crossbeam_channel::Sender;
 use evdev::{Device, EventType, InputEvent};
+use niri_xmb::gamepad_hat::{dpad_code, hat_axis, hat_direction};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -143,13 +144,21 @@ impl PadMapper {
                 })
     }
 
-    pub fn feed(&mut self, event: &InputEvent, timestamp: Duration) -> (bool, Vec<GamepadEvent>) {
+    pub fn feed(
+        &mut self,
+        event: &InputEvent,
+        timestamp: Duration,
+        owns_pad: bool,
+    ) -> (bool, Vec<GamepadEvent>) {
         if !self.gate.feed(event, &self.ranges) {
             return (false, Vec::new());
         }
         if event.event_type() == EventType::KEY && self.mode_combo.feed(event.code(), event.value())
         {
             return (true, Vec::new());
+        }
+        if !owns_pad {
+            return (false, Vec::new());
         }
         let bindings = if self.context.default_controls {
             &self.default_bindings
@@ -162,7 +171,7 @@ impl PadMapper {
             // arm desktop sets, holds, clicks, or virtual keyboard keys.
             let analog = popup
                 && event.event_type() == EventType::ABSOLUTE
-                && super::hat::hat_axis(event.code()).is_none();
+                && hat_axis(event.code()).is_none();
             if analog {
                 self.tracker.update_at(event, timestamp);
             }
@@ -221,7 +230,10 @@ impl PadMapper {
         (false, events)
     }
 
-    pub fn tick(&mut self, now: Instant) -> Vec<GamepadEvent> {
+    pub fn tick(&mut self, now: Instant, owns_pad: bool) -> Vec<GamepadEvent> {
+        if !owns_pad {
+            return Vec::new();
+        }
         if self.context.mode() == GamepadMode::Navi || self.context.popup {
             self.tracker.tick(now)
         } else {
@@ -235,11 +247,61 @@ impl PadMapper {
 fn popup_owns_event(event: &InputEvent, bindings: &HashMap<u16, PopupVerb>) -> bool {
     match event.event_type() {
         EventType::KEY => bindings.contains_key(&event.code()),
-        EventType::ABSOLUTE => super::hat::hat_axis(event.code())
-            .and_then(|axis| super::hat::hat_direction(axis, event.value()))
-            .is_some_and(|index| bindings.contains_key(&super::hat::dpad_code(index))),
+        EventType::ABSOLUTE => hat_axis(event.code())
+            .and_then(|axis| hat_direction(axis, event.value()))
+            .is_some_and(|index| bindings.contains_key(&dpad_code(index))),
         _ => false,
     }
+}
+
+pub(super) fn reconcile_grab_with(
+    path: &Path,
+    wants_grab: bool,
+    grab_retry: &mut GrabRetry,
+    reader: &mut GamepadReaderStatus,
+    now: Instant,
+    mut set_grab: impl FnMut(bool) -> std::io::Result<()>,
+) {
+    if wants_grab && !reader.grabbed && grab_retry.due(now) {
+        match set_grab(true) {
+            Ok(()) => {
+                reader.grabbed = true;
+                reader.grab_error = None;
+            }
+            Err(error) => {
+                reader.grab_error = Some(error.to_string());
+                tracing::warn!(path = %path.display(), %error, "cannot grab gamepad; retrying for five seconds");
+            }
+        }
+        grab_retry.attempted(now, reader.grabbed);
+    } else if !wants_grab && reader.grabbed {
+        match set_grab(false) {
+            Ok(()) => {
+                reader.grabbed = false;
+                reader.grab_error = None;
+            }
+            Err(error) => {
+                reader.grab_error = Some(error.to_string());
+            }
+        }
+    }
+    if !wants_grab && !reader.grabbed {
+        reader.grab_error = None;
+    }
+    reader.owns_pad = !wants_grab || reader.grabbed;
+}
+
+fn reconcile_grab(
+    device: &mut Device,
+    path: &Path,
+    wants_grab: bool,
+    grab_retry: &mut GrabRetry,
+    reader: &mut GamepadReaderStatus,
+    now: Instant,
+) {
+    reconcile_grab_with(path, wants_grab, grab_retry, reader, now, |grab| {
+        if grab { device.grab() } else { device.ungrab() }
+    });
 }
 
 // This entry point owns one already-open device and its complete shutdown path.
@@ -325,34 +387,18 @@ pub(super) fn reader_loop(
                 );
             }
         }
-        let wants_grab = mapper.wants_grab();
-        if wants_grab && !reader.grabbed && grab_retry.due(now) {
-            match device.grab() {
-                Ok(()) => {
-                    reader.grabbed = true;
-                    reader.grab_error = None;
-                }
-                Err(error) => {
-                    reader.grab_error = Some(error.to_string());
-                    tracing::warn!(path = %path.display(), %error, "cannot grab gamepad; retrying for five seconds");
-                }
-            }
-            grab_retry.attempted(now, reader.grabbed);
-        } else if !wants_grab && reader.grabbed {
-            match device.ungrab() {
-                Ok(()) => {
-                    reader.grabbed = false;
-                    reader.grab_error = None;
-                }
-                Err(error) => {
-                    reader.grab_error = Some(error.to_string());
-                }
-            }
+        let was_owned = reader.owns_pad;
+        reconcile_grab(
+            &mut device,
+            &path,
+            mapper.wants_grab(),
+            &mut grab_retry,
+            &mut reader,
+            now,
+        );
+        if !was_owned && reader.owns_pad {
+            mapper.gate.transition();
         }
-        if !wants_grab && !reader.grabbed {
-            reader.grab_error = None;
-        }
-        reader.owns_pad = !wants_grab || reader.grabbed;
         let mut notify_live = false;
         let mut wake_daemon = false;
         if let Ok(mut state) = shared.state.lock() {
@@ -375,7 +421,7 @@ pub(super) fn reader_loop(
         if wake_daemon {
             shared.wake.wake();
         }
-        send(context.generation, mapper.tick(now));
+        send(context.generation, mapper.tick(now, reader.owns_pad));
         let timeout = Timespec {
             tv_sec: 0,
             tv_nsec: if context.mode() == GamepadMode::Navi {
@@ -426,6 +472,25 @@ pub(super) fn reader_loop(
                     send(context.generation, mapper.sync(next.clone()));
                     context = next;
                     grab_retry.reset(batch_now);
+                    let was_owned = reader.owns_pad;
+                    reconcile_grab(
+                        &mut device,
+                        &path,
+                        mapper.wants_grab(),
+                        &mut grab_retry,
+                        &mut reader,
+                        batch_now,
+                    );
+                    if !was_owned && reader.owns_pad {
+                        mapper.gate.transition();
+                    }
+                    if let Ok(mut state) = shared.state.lock()
+                        && state.readers.get(&source) != Some(&reader)
+                    {
+                        state.readers.insert(source.clone(), reader.clone());
+                        drop(state);
+                        let _ = shared.live_notify.try_send(());
+                    }
                     send(
                         context.generation,
                         vec![GamepadEvent::ModeChanged(context.mode())],
@@ -446,7 +511,7 @@ pub(super) fn reader_loop(
                 .timestamp()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default();
-            let (toggle, events) = mapper.feed(&event, timestamp);
+            let (toggle, events) = mapper.feed(&event, timestamp, reader.owns_pad);
             if toggle {
                 let mut state = shared.state.lock().unwrap();
                 state.context.toggle();
