@@ -3,6 +3,7 @@
 //! Rules use the Rust parser (`syn`) rather than line matching, so a string
 //! literal or a comment cannot trip them.
 
+pub mod allow_ratchet;
 pub mod bin_no_lib_redeclare;
 pub mod cli_signed_arg_negative;
 pub mod core_ambient_clock;

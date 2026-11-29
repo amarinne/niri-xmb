@@ -186,8 +186,8 @@ entry appears as **niri-xmb Config**.
   with `+ New theme`), colors, geometry, and bar configuration. The selected
   theme supplies the displayed style values, and a field the theme sets is
   edited in the theme file.
-- **Popup inputs:** the Popup section has five tabs: Panel & Placements,
-  Behavior, Peek & Animation, Theme & Colors, Bars, and Inputs. **Inputs**
+- **Popup inputs:** the Popup section has five tabs: `Panel & Placements`,
+  `Behavior, Peek & Animation`, `Theme & Colors`, `Bars`, and `Inputs`. **Inputs**
   shows eight verb rows: Up, Down, Left, Right, Confirm, Next, Previous, and
   Close. Each row edits comma-separated keyboard keys and gamepad buttons.
   Keys accept one to eight XKB names. ASCII letters ignore case, so `w`
@@ -312,10 +312,10 @@ The dock keyboard uses the Keyboard drawing's square key geometry and fits its c
   back to `eDP-1`, `HDMI-A-1`, …) and `+ Modset` seeds a valid single-input
   modset with no stored name (it shows its button), so new items are valid on creation instead of
   failing at save time.
-- While any field is invalid, Save and Save & Restart are disabled and
-  the action bar counts the invalid fields. Choosing `(none)` in the
-  `Theme file` dropdown removes the theme reference instead of writing an
-  empty path.
+- While any field is invalid, `Save & Restart` is disabled, `Hot Save` waits
+  for valid input, and the action bar counts invalid fields. Choosing `(none)`
+  in the `Theme file` dropdown removes the theme reference instead of writing
+  an empty path.
 
 ## Save
 
@@ -337,14 +337,18 @@ The dock keyboard uses the Keyboard drawing's square key geometry and fits its c
   `niri-xmb --config TMP config-check`, and shows errors before saving. With
   theme edits, the validation copy points at the patched theme, so the
   merged result is checked.
-- `Save` asks for confirmation, rechecks the loaded SHA-256 of both files,
-  validates again, writes each file through a same-directory temporary file,
-  preserves the target mode, and renames it atomically. The theme file is
-  written first; if either write fails the error names that file and the save
-  is not reported as successful.
-- `Save & Restart` saves first, then invokes the existing
-  `niri-xmb --config PATH restart` path. Saving alone does not restart the
-  daemon.
+- Manual `Save & Restart` writes immediately with no confirmation prompt. It
+  rechecks the loaded SHA-256 of both files, validates again, writes each
+  changed file through a same-directory temporary file preserving target
+  permissions, renames it atomically (theme file first), and runs
+  `niri-xmb --config PATH restart`. If either write fails, the error names
+  that file and the save is not reported as successful.
+- `Hot Save` runs the same validation, atomic write, and restart path
+  automatically after each valid edit, and applies pending valid edits when
+  selected.
+- `Restart Daemon` (`Start Daemon` while no daemon answers the control socket)
+  runs `niri-xmb --config PATH restart` from the saved config on disk without
+  writing pending edits.
 - `Revert` restores the last loaded/saved model.
 
 Comments outside edited scalar fields and unknown sections are preserved.

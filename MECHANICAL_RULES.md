@@ -22,6 +22,7 @@ cargo test -p niri-xmb --bin niri-xmb drop_transaction::ordering
 
 | Rule | What it checks |
 | --- | --- |
+| `allow-ratchet` | Workspace `.rs` files under `crates/` contain no `dead_code` or `clippy::too_many_arguments` suppression in `#[allow(...)]`, `#![allow(...)]`, combined lists, or `#[cfg_attr(..., allow(...))]`. AST parsing ignores comments and string literals. |
 | `bin-no-lib-redeclare` | `crates/niri-xmb/src/main.rs` does not redeclare modules already exported by `lib.rs`, and `crates/niri-xmb/src/` uses no `#[path = ...]` module includes, so shared modules compile once with one type identity. |
 | `cli-signed-arg-negative` | Signed numeric clap arguments (`i*`/`f*`, including `Option`/`Vec`) in `crates/niri-xmb/src/` set `#[arg(..., allow_negative_numbers = true)]`, so negative values never fail parsing as unknown flags. |
 | `ipc-command-parity` | Every `ControlCommand` variant in `control_protocol.rs` is constructed by `parse_command` and exercised in `tests::command_serialization_round_trips`. |
@@ -34,7 +35,7 @@ cargo test -p niri-xmb --bin niri-xmb drop_transaction::ordering
 | `ux-scroll-write` | UX-R-002. Studio code calls `scroll_to_rect`, `scroll_to_cursor`, `scroll_to_me`, `scroll_with_delta` (and their `_animation` forms) or sets a `ScrollArea` offset (`vertical_scroll_offset`, `horizontal_scroll_offset`, `scroll_offset`) only at `ALLOWED_SITES`: `focus.rs::reveal_focus` (the ring moved by a verb, only when the target is outside the viewport) and `ui.rs::content` (PageUp, PageDown, and the Diagnostics scroll verbs). |
 | `ux-palette-literal` | UX-R-020. Studio files outside `style.rs` add no literal `Color32` (a `Color32::from_*` call with a numeric first argument, or a named constant other than `TRANSPARENT`). Drawing files with existing literals have a count in `BUDGETS` that may fall, never rise. |
 | `ux-label-rationale` | UX-R-012. Studio string literals, including `format!` and i18n catalog text, contain no rationale phrase ("because", "so that", "to avoid", "recommended", "slider keeps", ...). A literal that uses a phrase as a fact goes verbatim into `rules/ux_label_rationale_allow.txt`. |
-| `ux-copy` | UX-R-035, -042, -044, -045, -046, -048, -050. Studio string literals passed to `label`, `Label::new`, `button`, `heading`, `on_hover_text`, `selectable_label`, and `RichText::new` (reached through `format!`, the FlyDigi `t(key, fallback)` helper, or a local string `const`) break no copy rule: no "Click to…", trailing ellipsis or colon, raw evdev identifier or `({code})`, rejected glossary term, unit in a label, trailing full stop on a hover, legend note for a marker, or hover that repeats its label. Existing breaks are a per-file `KNOWN` budget with an issue label; `OWNER_CASES` names the two owner-flagged breaks (`OWNER-1`, `OWNER-2`) until their slice fixes them. |
+| `ux-copy` | UX-R-035, -042, -044, -045, -046, -048, -050. Studio string literals passed to `label`, `Label::new`, `button`, `heading`, `on_hover_text`, `selectable_label`, and `RichText::new` (reached through `format!`, the FlyDigi `t(key, fallback)` helper, or a local string `const`) break no copy rule: no "Click to…", trailing ellipsis or colon, raw evdev identifier or `({code})`, rejected glossary term, unit in a label, trailing full stop on a hover, legend note for a marker, or hover that repeats its label. Existing breaks stay in a shrink-only per-file `KNOWN` budget with an issue label. |
 | `core-ambient-clock` | Core state, input, control, gamepad mapping, and planning code (`daemon_core.rs`, `input.rs`, `control.rs`, `panel.rs`, `focus.rs`, `drop_plan.rs`, `drop_transaction.rs`, `selection.rs`, `model.rs`, `config/`, `wire.rs`, `gamepad/navi.rs`, `gamepad/context.rs`) does not read `Instant::now` or `SystemTime::now`; the event loop passes `now` in. |
 | `daemon-layer-boundaries` | Non-Wayland daemon modules (`niri`, `ipc`, `subscribe`, `gamepad/*`, `daemon_core`, `surface_sink`, `panel`, `focus`, `selection`, `drop_plan`, `drop_transaction`, `drag_preview`, `mirror`, `status`, `wake`) do not import `crate::wayland`, lower daemon layers (`panel`, `subscribe`, `daemon_core`, `control`) do not introduce upward/cyclic imports, live code across both crates cannot use `use crate::*`, and root daemon modules cannot use `use super::*`. |
 
@@ -68,9 +69,7 @@ Both layers are shrink-only. The catalog keeps its current breaks in:
 - `GLOSSARY_EXCEPTIONS`, `RAW_IDENTIFIER_EXCEPTIONS`, and
   `BANNED_EXCEPTIONS` in `copy_lint.rs`.
 
-The `ux-copy` rule keeps a per-file `KNOWN` count and `OWNER_CASES` for the
-two owner-flagged breaks (`widgets/callouts.rs` `CHANGED_NOTE`, and
-`bindings/dock.rs` `"{}  ({code})"`).
+The `ux-copy` rule keeps a shrink-only per-file `KNOWN` budget.
 
 A page worker shrinks a list in the same commit as the copy change:
 

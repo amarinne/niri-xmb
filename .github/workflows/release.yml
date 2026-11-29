@@ -26,20 +26,26 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
+          components: rustfmt
       - name: Verify tag matches crate version
         run: |
-          crate_version="$(cargo metadata --no-deps --format-version 1 \
-            | sed -n 's/.*"name":"niri-xmb".*"version":"\([^"]*\)".*/\1/p')"
+          metadata="$(cargo metadata --no-deps --format-version 1)"
           tag_version="${GITHUB_REF_NAME#v}"
-          if [ "$crate_version" != "$tag_version" ]; then
-            echo "tag ${GITHUB_REF_NAME} does not match Cargo.toml version ${crate_version}" >&2
-            exit 1
-          fi
-          echo "tag ${GITHUB_REF_NAME} matches crate version ${crate_version}"
+          for pkg in niri-xmb niri-xmb-config-studio; do
+            crate_version="$(printf '%s\n' "$metadata" \
+              | jq -er --arg name "$pkg" '.packages[] | select(.name == $name) | .version')"
+            if [ "$crate_version" != "$tag_version" ]; then
+              echo "tag ${GITHUB_REF_NAME} does not match ${pkg} version ${crate_version}" >&2
+              exit 1
+            fi
+            echo "tag ${GITHUB_REF_NAME} matches ${pkg} version ${crate_version}"
+          done
       - name: Install native build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install --yes libxkbcommon-dev
+          sudo apt-get install --yes libxkbcommon-dev luajit
+      - name: Quick repo and Luau checks
+        run: ./scripts/check.sh --quick
       - name: Test
         run: cargo test --locked --workspace
       - name: Package

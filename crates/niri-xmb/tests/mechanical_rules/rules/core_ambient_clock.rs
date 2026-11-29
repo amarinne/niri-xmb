@@ -11,6 +11,7 @@
 //! tested pure step, and `Animator::tick` is the single clock boundary above
 //! it.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use syn::visit::Visit;
@@ -46,6 +47,7 @@ pub fn check(path: &Path, source: &str) -> Vec<Finding> {
     }
     let file = super::parse(path, source);
     let mut visitor = ClockVisitor {
+        aliases: BTreeSet::new(),
         findings: Vec::new(),
     };
     visitor.visit_file(&file);
@@ -53,15 +55,105 @@ pub fn check(path: &Path, source: &str) -> Vec<Finding> {
 }
 
 struct ClockVisitor {
+    aliases: BTreeSet<String>,
     findings: Vec<Finding>,
 }
 
+fn is_clock_type_name(name: &str, aliases: &BTreeSet<String>) -> bool {
+    name == "Instant" || name == "SystemTime" || aliases.contains(name)
+}
+
+fn collect_use_tree_aliases(tree: &syn::UseTree, aliases: &mut BTreeSet<String>) {
+    match tree {
+        syn::UseTree::Path(path) => collect_use_tree_aliases(&path.tree, aliases),
+        syn::UseTree::Group(group) => {
+            for item in &group.items {
+                collect_use_tree_aliases(item, aliases);
+            }
+        }
+        syn::UseTree::Rename(rename) => {
+            let orig = rename.ident.to_string();
+            if is_clock_type_name(&orig, aliases) {
+                aliases.insert(rename.rename.to_string());
+            }
+        }
+        syn::UseTree::Name(_) | syn::UseTree::Glob(_) => {}
+    }
+}
+
+fn type_refers_to_clock(ty: &syn::Type, aliases: &BTreeSet<String>) -> bool {
+    match ty {
+        syn::Type::Path(type_path) => type_path
+            .path
+            .segments
+            .last()
+            .is_some_and(|seg| is_clock_type_name(&seg.ident.to_string(), aliases)),
+        syn::Type::Group(group) => type_refers_to_clock(&group.elem, aliases),
+        syn::Type::Paren(paren) => type_refers_to_clock(&paren.elem, aliases),
+        _ => false,
+    }
+}
+
+fn collect_aliases_from_items<'a>(
+    items: impl IntoIterator<Item = &'a syn::Item>,
+    aliases: &mut BTreeSet<String>,
+) {
+    let mut type_aliases = Vec::new();
+    for item in items {
+        match item {
+            syn::Item::Use(item_use) if !super::is_cfg_test(&item_use.attrs) => {
+                collect_use_tree_aliases(&item_use.tree, aliases);
+            }
+            syn::Item::Type(item_type) if !super::is_cfg_test(&item_type.attrs) => {
+                type_aliases.push(item_type);
+            }
+            _ => {}
+        }
+    }
+    loop {
+        let mut changed = false;
+        for item_type in &type_aliases {
+            let name = item_type.ident.to_string();
+            if !aliases.contains(&name) && type_refers_to_clock(&item_type.ty, aliases) {
+                aliases.insert(name);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+}
+
 impl Visit<'_> for ClockVisitor {
+    fn visit_file(&mut self, node: &syn::File) {
+        let saved = self.aliases.clone();
+        collect_aliases_from_items(&node.items, &mut self.aliases);
+        syn::visit::visit_file(self, node);
+        self.aliases = saved;
+    }
+
     fn visit_item_mod(&mut self, node: &syn::ItemMod) {
         if super::is_cfg_test(&node.attrs) {
             return;
         }
+        let saved = self.aliases.clone();
+        if let Some((_, items)) = &node.content {
+            collect_aliases_from_items(items, &mut self.aliases);
+        }
         syn::visit::visit_item_mod(self, node);
+        self.aliases = saved;
+    }
+
+    fn visit_block(&mut self, node: &syn::Block) {
+        let saved = self.aliases.clone();
+        let stmt_items = node.stmts.iter().filter_map(|stmt| match stmt {
+            syn::Stmt::Item(item) => Some(item),
+            _ => None,
+        });
+        collect_aliases_from_items(stmt_items, &mut self.aliases);
+        syn::visit::visit_block(self, node);
+        self.aliases = saved;
     }
 
     fn visit_item_fn(&mut self, node: &syn::ItemFn) {
@@ -78,11 +170,12 @@ impl Visit<'_> for ClockVisitor {
             .iter()
             .map(|segment| segment.ident.to_string())
             .collect();
-        let clock = segments
-            .iter()
-            .any(|segment| segment == "Instant" || segment == "SystemTime");
-        let reads_now = segments.last().is_some_and(|segment| segment == "now");
-        if clock && reads_now {
+        let reads_now = segments.len() >= 2 && segments.last().is_some_and(|s| s == "now");
+        let clock = reads_now
+            && segments[..segments.len() - 1]
+                .iter()
+                .any(|segment| is_clock_type_name(segment, &self.aliases));
+        if clock {
             self.findings.push(Finding::at(
                 super::line_of_spanned(node),
                 "read the clock at the event-loop boundary and pass `now` in; core logic must stay deterministic",
@@ -116,6 +209,35 @@ mod tests {
             }
         "#;
         assert_eq!(check(Path::new(CORE_FILE), source).len(), 1);
+    }
+
+    #[test]
+    fn bad_case_tracks_imported_use_alias() {
+        let source = r#"
+            use std::time::Instant as Clock;
+
+            fn submitted_at() -> Clock {
+                Clock::now()
+            }
+        "#;
+        assert_eq!(check(Path::new(CORE_FILE), source).len(), 1);
+    }
+
+    #[test]
+    fn bad_case_tracks_grouped_use_alias_and_type_alias() {
+        let source = r#"
+            use std::time::{Instant as MonoClock};
+            type SysClock = std::time::SystemTime;
+
+            fn mono() -> MonoClock {
+                MonoClock::now()
+            }
+
+            fn wall() -> SysClock {
+                SysClock::now()
+            }
+        "#;
+        assert_eq!(check(Path::new(CORE_FILE), source).len(), 2);
     }
 
     #[test]
