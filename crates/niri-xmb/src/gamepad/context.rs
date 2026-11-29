@@ -17,6 +17,7 @@ pub(super) struct PadContext {
     pub generation: u64,
     pub requested: GamepadMode,
     pub default_controls: bool,
+    pub studio_navigation: bool,
     pub focus: Option<(u64, String)>,
     pub popup: bool,
 }
@@ -27,9 +28,15 @@ impl PadContext {
             generation: 0,
             requested,
             default_controls: false,
+            studio_navigation: true,
             focus: None,
             popup: false,
         }
+    }
+
+    pub fn with_studio_navigation(mut self, enabled: bool) -> Self {
+        self.studio_navigation = enabled;
+        self
     }
 
     pub fn studio(&self) -> bool {
@@ -49,7 +56,7 @@ impl PadContext {
     pub fn verb_target(&self) -> Option<VerbTarget> {
         if self.popup {
             Some(VerbTarget::Popup)
-        } else if self.mode() == GamepadMode::Game && self.studio() {
+        } else if self.studio_navigation && self.mode() == GamepadMode::Game && self.studio() {
             self.focus.as_ref().map(|(id, _)| VerbTarget::Studio(*id))
         } else {
             None

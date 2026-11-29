@@ -33,6 +33,8 @@ pub static CATALOG: &[Entry] = &[
        "Mixed only; 150-500 ms"),
     t!("gamepad.enabled", "Enabled", SpecialValue,
        "Off: controllers are ignored"),
+    t!("gamepad.studio_navigation", "Studio Navigation", SideEffect,
+       "Off keeps live detection without moving studio focus"),
     t!("gamepad.preset", "Preset", SideEffect,
        "Normalizes device input; does not change popup bindings"),
     t!("gamepad.button_glyphs", "Button Glyphs", SpecialValue,

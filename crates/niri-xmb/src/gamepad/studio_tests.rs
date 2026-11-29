@@ -39,6 +39,13 @@ fn studio_never_forces_mode_and_only_game_mode_has_a_verb_target() {
     assert_eq!(context.verb_target(), Some(VerbTarget::Popup));
     context.focus(Some((2, "game".into())), false);
     assert_eq!(context.verb_target(), None);
+
+    let mut disabled = PadContext::new(Game).with_studio_navigation(false);
+    disabled.focus(Some((1, "niri-xmb-config-studio".into())), false);
+    assert_eq!(disabled.mode(), Game);
+    assert_eq!(disabled.verb_target(), None);
+    disabled.focus(disabled.focus.clone(), true);
+    assert_eq!(disabled.verb_target(), Some(VerbTarget::Popup));
 }
 
 #[test]
