@@ -6,6 +6,7 @@
 
 pub mod anim;
 pub mod config;
+pub mod dinput;
 pub mod draw;
 pub mod flydigi;
 pub mod icons;
@@ -16,7 +17,5 @@ pub mod surface;
 pub mod text;
 pub mod wire;
 
-/// Pad discovery and preset identity shared with the daemon binary.
-/// See `gamepad/shared.rs`; keep that file free of binary-only modules.
-#[path = "gamepad/shared.rs"]
+/// Pad discovery and preset identity shared with the daemon binary and config studio.
 pub mod pad_probe;

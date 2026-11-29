@@ -4,10 +4,9 @@
 //! create a virtual gamepad, or touch navi state. It reads one 32-byte report
 //! from a fixture or hidraw node and prints the decoded state.
 
-#[path = "../dinput.rs"]
-mod dinput;
-
-use dinput::{VADER4_DINPUT_PID, VADER4_DINPUT_REPORT_LEN, VADER4_DINPUT_VID, Vader4State};
+use niri_xmb::dinput::{
+    VADER4_DINPUT_PID, VADER4_DINPUT_REPORT_LEN, VADER4_DINPUT_VID, Vader4State,
+};
 use std::env;
 use std::fs::File;
 use std::io::{self, Read};

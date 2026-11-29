@@ -598,7 +598,7 @@ impl ControllerConfig {
                 raw[PROFILE_REVISION_OFFSET + 1],
             ]),
             macros,
-            reserved_hex: hex_encode(&reserved),
+            reserved_hex: super::hex_encode(&reserved),
             raw,
         })
     }
@@ -717,8 +717,8 @@ impl ControllerConfig {
 
         encode_name(&self.name, &mut out[OFF_NAME..OFF_NAME + NAME_BYTES])?;
 
-        let reserved =
-            hex_decode(&self.reserved_hex).context("reserved_hex is not valid hexadecimal")?;
+        let reserved = super::hex_decode(&self.reserved_hex)
+            .context("reserved_hex is not valid hexadecimal")?;
         if reserved.len() != 13 {
             bail!("reserved_hex is {} bytes, expected 13", reserved.len());
         }
@@ -892,33 +892,6 @@ fn encode_name(name: &str, out: &mut [u8]) -> Result<()> {
         out[index * 2..index * 2 + 2].copy_from_slice(&unit.to_le_bytes());
     }
     Ok(())
-}
-
-fn hex_encode(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        out.push_str(&format!("{byte:02x}"));
-    }
-    out
-}
-
-fn hex_decode(value: &str) -> Result<Vec<u8>> {
-    let compact: String = value.chars().filter(|c| !c.is_whitespace()).collect();
-    if compact.is_empty() {
-        return Ok(Vec::new());
-    }
-    if !compact.len().is_multiple_of(2) {
-        bail!("hex string has an odd number of digits");
-    }
-    let bytes = compact.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len() / 2);
-    for pair in bytes.as_chunks::<2>().0 {
-        let pair = std::str::from_utf8(pair)?;
-        out.push(
-            u8::from_str_radix(pair, 16).with_context(|| format!("invalid hex byte {pair:?}"))?,
-        );
-    }
-    Ok(out)
 }
 
 #[cfg(test)]

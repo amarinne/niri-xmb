@@ -576,33 +576,19 @@ fn serialize_command(command: ControlCommand) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_fixtures::SocketTestDir;
     use crate::wayland::WakePipe;
     use crossbeam_channel::unbounded;
-    use std::sync::atomic::{AtomicU64, Ordering};
 
-    static NEXT_TEST_DIR: AtomicU64 = AtomicU64::new(0);
-
-    struct TestDir(PathBuf);
+    struct TestDir(SocketTestDir);
 
     impl TestDir {
         fn new() -> Self {
-            let sequence = NEXT_TEST_DIR.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!(
-                "niri-xmb-ipc-test-{}-{sequence}",
-                std::process::id()
-            ));
-            std::fs::create_dir(&path).unwrap();
-            Self(path)
+            Self(SocketTestDir::new("ipc"))
         }
 
         fn socket(&self) -> PathBuf {
             self.0.join("control.sock")
-        }
-    }
-
-    impl Drop for TestDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
         }
     }
 

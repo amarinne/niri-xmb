@@ -22,6 +22,7 @@ cargo test -p niri-xmb --bin niri-xmb drop_transaction::ordering
 
 | Rule | What it checks |
 | --- | --- |
+| `bin-no-lib-redeclare` | `crates/niri-xmb/src/main.rs` does not redeclare modules already exported by `lib.rs`, and `crates/niri-xmb/src/` uses no `#[path = ...]` module includes, so shared modules compile once with one type identity. |
 | `cli-signed-arg-negative` | Signed numeric clap arguments (`i*`/`f*`, including `Option`/`Vec`) in `crates/niri-xmb/src/` set `#[arg(..., allow_negative_numbers = true)]`, so negative values never fail parsing as unknown flags. |
 | `ipc-command-parity` | Every `ControlCommand` variant in `ipc.rs` is constructed by `parse_command` and exercised in `tests::command_serialization_round_trips`. |
 | `studio-numeric-widget` | Studio code outside `widgets.rs` does not build a bespoke `DragValue`. Numeric boxes use the shared widgets so every box shows its unit with the same alignment. |
