@@ -4,10 +4,24 @@ use crate::subscribe;
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use std::cmp::Ordering;
+use std::fmt;
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use std::process::Command as ProcessCommand;
 use std::time::{Duration, Instant};
+
+/// Returned when the daemon answered a control request with an `error:` line
+/// that has already been printed verbatim.
+#[derive(Debug)]
+pub struct ControlRejectedError;
+
+impl fmt::Display for ControlRejectedError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("daemon rejected control command")
+    }
+}
+
+impl std::error::Error for ControlRejectedError {}
 
 #[derive(Parser)]
 #[command(version, about)]
@@ -189,9 +203,7 @@ pub fn run() -> Result<()> {
             println!("{}", serde_json::to_string_pretty(&config)?);
             Ok(())
         }
-        Command::Restart => {
-            restart_daemon(cli.config.unwrap_or_else(Config::default_path), cli.verbose)
-        }
+        Command::Restart => restart_daemon(cli.config, cli.verbose),
         Command::Update {
             version,
             no_restart,
@@ -202,7 +214,7 @@ pub fn run() -> Result<()> {
             no_restart,
             yes,
             force,
-            cli.config.unwrap_or_else(Config::default_path),
+            cli.config,
             cli.verbose,
         ),
         Command::Subscribe => {
@@ -218,9 +230,17 @@ pub fn run() -> Result<()> {
     }
 }
 
-fn print_control(command: ControlCommand) -> Result<()> {
-    print!("{}", ipc::send(command)?);
+fn check_control_reply(reply: &str) -> Result<()> {
+    if reply.trim_start().starts_with("error:") {
+        return Err(ControlRejectedError.into());
+    }
     Ok(())
+}
+
+fn print_control(command: ControlCommand) -> Result<()> {
+    let reply = ipc::send(command)?;
+    print!("{reply}");
+    check_control_reply(&reply)
 }
 
 fn launch_gui(config: Option<PathBuf>) -> Result<()> {
@@ -352,24 +372,192 @@ fn restart_user_unit() -> Result<()> {
     Ok(())
 }
 
-fn restart_daemon(config_path: PathBuf, verbosity: u8) -> Result<()> {
-    let config_path = if config_path.is_absolute() {
-        config_path
-    } else {
-        std::env::current_dir()
-            .context("failed to resolve the config path")?
-            .join(config_path)
-    };
+/// Extract an explicit `--config` path from `systemctl --user show --property=ExecStart --value`.
+fn parse_unit_exec_start_config(raw: &str) -> Option<PathBuf> {
+    for line in raw.lines() {
+        let Some(after) = line.split_once("argv[]=").map(|(_, rest)| rest) else {
+            continue;
+        };
+        let argv_slice = after
+            .split_once(" ; ")
+            .map(|(head, _)| head)
+            .unwrap_or(after)
+            .trim_end_matches('}')
+            .trim();
+        let tokens = tokenize_systemd_argv(argv_slice);
+        let mut iter = tokens.into_iter().skip(1);
+        while let Some(token) = iter.next() {
+            if token == "--" {
+                break;
+            }
+            if token == "--config" {
+                let value = iter.next()?;
+                if !value.is_empty() {
+                    return Some(PathBuf::from(value));
+                }
+            } else if let Some(value) = token.strip_prefix("--config=")
+                && !value.is_empty()
+            {
+                return Some(PathBuf::from(value));
+            }
+        }
+    }
+    None
+}
 
+fn tokenize_systemd_argv(input: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut in_quote: Option<char> = None;
+    let mut escaped = false;
+    let mut has_token = false;
+
+    for ch in input.chars() {
+        if escaped {
+            current.push(ch);
+            escaped = false;
+            has_token = true;
+            continue;
+        }
+        if let Some(quote) = in_quote {
+            if ch == '\\' && quote == '"' {
+                escaped = true;
+            } else if ch == quote {
+                in_quote = None;
+            } else {
+                current.push(ch);
+            }
+            has_token = true;
+            continue;
+        }
+        match ch {
+            '\\' => {
+                escaped = true;
+                has_token = true;
+            }
+            '"' | '\'' => {
+                in_quote = Some(ch);
+                has_token = true;
+            }
+            ch if ch.is_whitespace() => {
+                if has_token {
+                    tokens.push(std::mem::take(&mut current));
+                    has_token = false;
+                }
+            }
+            _ => {
+                current.push(ch);
+                has_token = true;
+            }
+        }
+    }
+    if has_token {
+        tokens.push(current);
+    }
+    tokens
+}
+
+fn user_unit_config_path(unit: &str) -> Result<PathBuf> {
+    let output = ProcessCommand::new("systemctl")
+        .args(["--user", "show", "--property=ExecStart", "--value", unit])
+        .output()
+        .with_context(|| format!("failed to inspect {unit} ExecStart"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        anyhow::bail!(
+            "systemctl could not inspect {unit} ExecStart: {}",
+            stderr.trim()
+        );
+    }
+    let raw = String::from_utf8_lossy(&output.stdout);
+    Ok(parse_unit_exec_start_config(&raw).unwrap_or_else(Config::default_path))
+}
+
+fn resolve_absolute_path(path: PathBuf) -> Result<PathBuf> {
+    if path.is_absolute() {
+        Ok(path)
+    } else {
+        Ok(std::env::current_dir()
+            .context("failed to resolve the config path")?
+            .join(path))
+    }
+}
+
+fn normalize_lexical(path: &Path) -> PathBuf {
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                normalized.pop();
+            }
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    normalized
+}
+
+fn resolve_path_for_compare(path: &Path) -> Result<PathBuf> {
+    let absolute = resolve_absolute_path(path.to_path_buf())?;
+    if let Ok(canonical) = std::fs::canonicalize(&absolute) {
+        return Ok(canonical);
+    }
+    let mut prefix = absolute.clone();
+    let mut suffix = Vec::new();
+    while !prefix.exists() {
+        let Some(name) = prefix.file_name() else {
+            return Ok(normalize_lexical(&absolute));
+        };
+        suffix.push(name.to_os_string());
+        if !prefix.pop() {
+            return Ok(normalize_lexical(&absolute));
+        }
+    }
+    let mut resolved = std::fs::canonicalize(&prefix).unwrap_or(prefix);
+    for part in suffix.into_iter().rev() {
+        resolved.push(part);
+    }
+    Ok(normalize_lexical(&resolved))
+}
+
+fn validate_user_unit_config_match(
+    explicit_config: Option<&Path>,
+    unit_config: &Path,
+) -> Result<()> {
+    let Some(supplied) = explicit_config else {
+        return Ok(());
+    };
+    let supplied_abs = resolve_absolute_path(supplied.to_path_buf())?;
+    let unit_abs = resolve_absolute_path(unit_config.to_path_buf())?;
+    let supplied_resolved = resolve_path_for_compare(&supplied_abs)?;
+    let unit_resolved = resolve_path_for_compare(&unit_abs)?;
+    if supplied_resolved != unit_resolved {
+        anyhow::bail!(
+            "config validation failed: --config {} does not match {SYSTEMD_UNIT} config {}; \
+             the running daemon was not stopped",
+            supplied_abs.display(),
+            unit_abs.display()
+        );
+    }
+    Ok(())
+}
+
+fn restart_daemon(explicit_config: Option<PathBuf>, verbosity: u8) -> Result<()> {
+    // Decide the owner before loading config so a systemd-managed daemon
+    // validates the file its unit will actually load.
+    if restart_target(user_unit_active(SYSTEMD_UNIT)) == RestartTarget::UserUnit {
+        let unit_config_path = resolve_absolute_path(user_unit_config_path(SYSTEMD_UNIT)?)?;
+        validate_user_unit_config_match(explicit_config.as_deref(), &unit_config_path)?;
+        Config::load(&unit_config_path)
+            .with_context(|| "config validation failed; the running daemon was not stopped")?;
+        println!("config valid: {}", unit_config_path.display());
+        return restart_user_unit();
+    }
+
+    let config_path = resolve_absolute_path(explicit_config.unwrap_or_else(Config::default_path))?;
     Config::load(&config_path)
         .with_context(|| "config validation failed; the running daemon was not stopped")?;
     println!("config valid: {}", config_path.display());
-
-    // The unit restarts its own process, so the old daemon is already
-    // stopped and there is nothing to spawn through Niri.
-    if restart_target(user_unit_active(SYSTEMD_UNIT)) == RestartTarget::UserUnit {
-        return restart_user_unit();
-    }
 
     if daemon_status().is_some() {
         let response = ipc::send(ControlCommand::Quit).context("failed to stop the daemon")?;
@@ -409,7 +597,7 @@ fn update_binary(
     no_restart: bool,
     yes: bool,
     force: bool,
-    config_path: PathBuf,
+    explicit_config: Option<PathBuf>,
     verbosity: u8,
 ) -> Result<()> {
     let target_version = match version {
@@ -492,7 +680,9 @@ fn update_binary(
         return Ok(());
     }
     let mut restart = ProcessCommand::new(&executable);
-    restart.arg("--config").arg(config_path);
+    if let Some(config_path) = explicit_config {
+        restart.arg("--config").arg(config_path);
+    }
     for _ in 0..verbosity.min(2) {
         restart.arg("-v");
     }
@@ -797,6 +987,60 @@ mod tests {
                 && (x + 1920.5).abs() < 1e-6
                 && (y + 42.25).abs() < 1e-6
         ));
+    }
+
+    #[test]
+    fn parse_unit_exec_start_config_handles_flag_forms_and_defaults() {
+        let default_unit = "{ path=/home/ez/.local/bin/niri-xmb ; argv[]=/home/ez/.local/bin/niri-xmb daemon ; ignore_errors=no ; }";
+        assert_eq!(parse_unit_exec_start_config(default_unit), None);
+
+        let separate = "{ path=/usr/bin/niri-xmb ; argv[]=/usr/bin/niri-xmb --config /etc/niri-xmb/prod.toml daemon ; ignore_errors=no ; }";
+        assert_eq!(
+            parse_unit_exec_start_config(separate),
+            Some(PathBuf::from("/etc/niri-xmb/prod.toml"))
+        );
+
+        let equals = "{ path=/usr/bin/niri-xmb ; argv[]=/usr/bin/niri-xmb --config=/etc/niri-xmb/alt.toml -v daemon ; ignore_errors=no ; }";
+        assert_eq!(
+            parse_unit_exec_start_config(equals),
+            Some(PathBuf::from("/etc/niri-xmb/alt.toml"))
+        );
+
+        let quoted = "{ path=/usr/bin/niri-xmb ; argv[]=/usr/bin/niri-xmb --config \"/tmp/my config.toml\" daemon ; ignore_errors=no ; }";
+        assert_eq!(
+            parse_unit_exec_start_config(quoted),
+            Some(PathBuf::from("/tmp/my config.toml"))
+        );
+    }
+
+    #[test]
+    fn user_unit_restart_rejects_mismatched_explicit_config_path() {
+        let unit_cfg = PathBuf::from("/tmp/unit-config.toml");
+        let other_cfg = PathBuf::from("/tmp/other-config.toml");
+
+        assert!(validate_user_unit_config_match(None, &unit_cfg).is_ok());
+        assert!(validate_user_unit_config_match(Some(&unit_cfg), &unit_cfg).is_ok());
+
+        let err = validate_user_unit_config_match(Some(&other_cfg), &unit_cfg)
+            .expect_err("different explicit config path must fail");
+        let message = format!("{err:#}");
+        assert!(message.contains("config validation failed"), "{message}");
+        assert!(message.contains("/tmp/other-config.toml"), "{message}");
+        assert!(message.contains("/tmp/unit-config.toml"), "{message}");
+    }
+
+    #[test]
+    fn control_error_reply_returns_control_rejected_error() {
+        assert!(check_control_reply("ok\n").is_ok());
+        assert!(check_control_reply("{\"visible\":true}\n").is_ok());
+
+        for reply in ["error: unknown window\n", "  error: drop rejected\n"] {
+            let err = check_control_reply(reply).expect_err("error reply must fail");
+            assert!(
+                err.is::<ControlRejectedError>(),
+                "expected ControlRejectedError, got {err:?}"
+            );
+        }
     }
 }
 

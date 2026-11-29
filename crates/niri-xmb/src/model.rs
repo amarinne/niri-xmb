@@ -184,9 +184,25 @@ pub struct NiriState {
     overview_open: bool,
     generation: u64,
     content_revision: u64,
+    event_epoch: u64,
 }
 
 impl NiriState {
+    pub fn event_epoch(&self) -> u64 {
+        self.event_epoch
+    }
+
+    /// Clear cached compositor objects for a new event stream while keeping
+    /// monotonic snapshot counters and advancing the stream epoch.
+    pub fn reset_for_reconnect(&mut self) {
+        self.outputs.clear();
+        self.workspaces.clear();
+        self.windows.clear();
+        self.overview_open = false;
+        self.event_epoch += 1;
+        self.generation += 1;
+    }
+
     pub fn replace_outputs(&mut self, outputs: HashMap<String, Output>) {
         self.outputs = outputs;
         self.generation += 1;
@@ -636,5 +652,39 @@ mod tests {
         let stable = state.snapshot().generation;
         state.set_workspace_active_window(1, Some(11));
         assert_eq!(state.snapshot().generation, stable);
+    }
+
+    #[test]
+    fn reconnect_reset_preserves_monotonic_counters_and_advances_epoch() {
+        let mut state = NiriState::default();
+        assert_eq!(state.event_epoch(), 0);
+        assert!(state.upsert_window(test_window()));
+        let mut title_update = test_window();
+        title_update.title = Some("updated".into());
+        assert!(state.upsert_window(title_update));
+        state.set_overview_open(true);
+
+        let before_gen = state.snapshot().generation;
+        let before_rev = state.snapshot().content_revision;
+        assert!(before_gen >= 2);
+        assert!(before_rev >= 1);
+
+        state.reset_for_reconnect();
+        assert_eq!(state.event_epoch(), 1);
+        let after = state.snapshot();
+        assert!(after.outputs.is_empty());
+        assert!(after.focused_window.is_none());
+        assert!(!after.overview_open);
+        assert!(
+            after.generation > before_gen,
+            "generation must stay strictly monotonic across reconnect"
+        );
+        assert_eq!(
+            after.content_revision, before_rev,
+            "content_revision must not reset across reconnect"
+        );
+
+        assert!(state.upsert_window(test_window()));
+        assert!(state.snapshot().generation > after.generation);
     }
 }

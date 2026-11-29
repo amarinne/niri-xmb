@@ -335,6 +335,7 @@ impl DaemonCore {
                                     config,
                                 ),
                             };
+                            let close_popup_on_confirm = config.behavior.close_on_drop && is_open;
                             let dropped = self.dispatch_drop(
                                 config,
                                 niri_tx,
@@ -352,15 +353,12 @@ impl DaemonCore {
                                     } else {
                                         Some((released.current_x, released.current_y))
                                     },
+                                    close_popup_on_confirm,
                                 },
                                 None,
                             );
                             if dropped {
                                 self.suppress_peek();
-                            }
-                            if dropped && config.behavior.close_on_drop && self.panel.is_open() {
-                                self.close_popup(surfaces, renderer)?;
-                            } else if dropped {
                                 // Keep showing the move until Niri confirms it.
                                 self.pinned_preview = preview;
                             }

@@ -759,49 +759,170 @@ fn config_load_runs_semantic_validation() {
 
 #[test]
 fn shipped_themes_parse_and_merge() {
-    let dank = include_str!("../../../../themes/dank.toml");
-    let noctalia = include_str!("../../../../themes/noctalia.toml");
-    let material = include_str!("../../../../themes/material-3-expressive.toml");
-    let liquid_glass = include_str!("../../../../themes/liquid-glass.toml");
+    let themes_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../themes");
+    let mut theme_paths: Vec<PathBuf> = std::fs::read_dir(&themes_dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "toml"))
+        .collect();
+    theme_paths.sort();
+    assert!(
+        !theme_paths.is_empty(),
+        "expected shipped themes in {}",
+        themes_dir.display()
+    );
 
-    for theme_source in [dank, noctalia, material, liquid_glass] {
-        let mut base = toml::Value::try_from(StyleConfig::default()).unwrap();
-        let theme_value: toml::Value = toml::from_str(theme_source).unwrap();
+    let defaults_value = toml::Value::try_from(StyleConfig::default()).unwrap();
+    let mut default_fields = BTreeMap::new();
+    flatten_toml(&defaults_value, "", &mut default_fields);
+
+    for path in theme_paths {
+        let file_name = path.file_name().unwrap().to_str().unwrap();
+        let theme_source = std::fs::read_to_string(&path).unwrap();
+        let theme_value: toml::Value = toml::from_str(&theme_source).unwrap();
         let theme_style = theme_value.get("style").expect("theme has [style] table");
-        merge_style(&mut base, theme_style);
+        let mut expected_fields = BTreeMap::new();
+        flatten_toml(theme_style, "", &mut expected_fields);
+        assert!(
+            !expected_fields.is_empty(),
+            "shipped theme {file_name} must author style keys"
+        );
 
-        let merged: StyleConfig = base.try_into().unwrap();
-        merged.validate().unwrap();
-        // A couple of layout fields must survive untouched since the
-        // shipped themes only override colours.
-        let defaults = StyleConfig::default();
-        assert_eq!(merged.radius, defaults.radius);
-        assert_eq!(merged.icon_size, defaults.icon_size);
-        assert_eq!(merged.panel_padding, defaults.panel_padding);
+        let config =
+            Config::from_toml_str(&format!("theme = {file_name:?}\n"), &themes_dir).unwrap();
+        let merged_value = toml::Value::try_from(&config.style).unwrap();
+        let mut merged_fields = BTreeMap::new();
+        flatten_toml(&merged_value, "", &mut merged_fields);
 
-        // And the theme's own colours must have taken effect.
-        let theme_table = theme_style.as_table().unwrap();
-        for (key, value) in theme_table {
-            let expected = value.as_str().unwrap();
-            let actual = match key.as_str() {
-                "background" => &merged.background,
-                "background_end" => &merged.background_end,
-                "surface" => &merged.surface,
-                "surface_hover" => &merged.surface_hover,
-                "border" => &merged.border,
-                "border_soft" => &merged.border_soft,
-                "accent" => &merged.accent,
-                "selection_border" => &merged.selection_border,
-                "text" => &merged.text,
-                "muted" => &merged.muted,
-                "urgent" => &merged.urgent,
-                "shadow" => &merged.shadow,
-                "floating_backing" => &merged.floating_backing,
-                other => panic!("unexpected style key in shipped theme: {other}"),
-            };
-            assert_eq!(actual.to_string().to_uppercase(), expected.to_uppercase());
+        for (key, expected) in &expected_fields {
+            assert_eq!(
+                merged_fields.get(key),
+                Some(expected),
+                "shipped theme {file_name} key style.{key} did not take effect"
+            );
+        }
+        // Unauthored layout keys keep their defaults.
+        for (key, default) in &default_fields {
+            if !expected_fields.contains_key(key) {
+                assert_eq!(
+                    merged_fields.get(key),
+                    Some(default),
+                    "shipped theme {file_name} unexpectedly altered unauthored style.{key}"
+                );
+            }
         }
     }
+}
+
+#[test]
+fn non_color_theme_keys_merge_and_validate() {
+    let config = load_source(
+        "theme = \"theme.toml\"\n[style]\nradius = 4.0\nborder_width = 1.0\n",
+        Some(
+            "[style]\nradius = 12.0\nborder_width = 2.5\ndim_alpha = 0.6\n\
+             background_mode = \"linear\"\nbackground_angle = 45.0\n",
+        ),
+    )
+    .unwrap();
+    assert_eq!(config.style.radius, 12.0);
+    assert_eq!(config.style.border_width, 2.5);
+    assert_eq!(config.style.dim_alpha, 0.6);
+    assert_eq!(config.style.background_mode, BackgroundMode::Linear);
+    assert_eq!(config.style.background_angle, 45.0);
+}
+
+#[test]
+fn from_effective_json_value_preserves_style_edits_and_validates() {
+    let dir = std::env::temp_dir().join(format!(
+        "niri-xmb-config-effective-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let theme_path = dir.join("theme.toml");
+    std::fs::write(&theme_path, "[style]\naccent = \"#ff112233\"\n").unwrap();
+
+    let mut config = Config {
+        theme: Some(theme_path.to_string_lossy().into_owned()),
+        ..Config::default()
+    };
+    config.style.accent = StyleColor::parse("#ffabcdef").unwrap();
+    config.style.show_urgent_ring = Some(false);
+    config.style.urgent_indicator = UrgentIndicator::Ring;
+    let json = serde_json::to_value(&config).unwrap();
+
+    // `from_json_value` re-applies the on-disk theme file over `style.accent`.
+    let from_disk = Config::from_json_value(&json, &dir).unwrap();
+    assert_eq!(
+        from_disk.style.accent,
+        StyleColor::parse("#ff112233").unwrap()
+    );
+
+    // `from_effective_json_value` keeps the edited effective style untouched.
+    let effective = Config::from_effective_json_value(&json).unwrap();
+    assert_eq!(
+        effective.style.accent,
+        StyleColor::parse("#ffabcdef").unwrap()
+    );
+    assert_eq!(effective.style.urgent_indicator, UrgentIndicator::None);
+
+    // Empty theme reference and invalid fields are still rejected.
+    let mut bad_theme = config.clone();
+    bad_theme.theme = Some("   ".into());
+    let err =
+        Config::from_effective_json_value(&serde_json::to_value(&bad_theme).unwrap()).unwrap_err();
+    assert!(format!("{err:#}").contains("theme must not be empty"));
+
+    let mut bad_field = config;
+    bad_field.animation.open_scale = 0.0;
+    let err =
+        Config::from_effective_json_value(&serde_json::to_value(&bad_field).unwrap()).unwrap_err();
+    assert!(format!("{err:#}").contains("animation.open_scale"));
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn load_returns_defaults_only_for_truly_absent_path_and_errors_on_broken_symlink() {
+    let dir = std::env::temp_dir().join(format!(
+        "niri-xmb-config-symlink-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    // Absent file returns defaults.
+    let missing = dir.join("absent.toml");
+    let loaded = Config::load(&missing).unwrap();
+    assert!(loaded.bars_enabled);
+
+    // Broken symlink fails with an error naming the path.
+    let broken_link = dir.join("broken.toml");
+    std::os::unix::fs::symlink(dir.join("no-such-target.toml"), &broken_link).unwrap();
+    let err = Config::load(&broken_link).expect_err("broken symlink must fail");
+    let message = format!("{err:#}");
+    assert!(
+        message.contains(&broken_link.display().to_string()),
+        "expected path in error: {message}"
+    );
+
+    // Unreadable path (directory) fails with an error naming the path.
+    let subdir = dir.join("dir-as-config");
+    std::fs::create_dir_all(&subdir).unwrap();
+    let err = Config::load(&subdir).expect_err("directory at config path must fail");
+    let message = format!("{err:#}");
+    assert!(
+        message.contains(&subdir.display().to_string()),
+        "expected path in error: {message}"
+    );
+
+    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]

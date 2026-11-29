@@ -1,6 +1,6 @@
 //! Control-socket commands: focus, cycling and drop requests.
 
-use crate::daemon_core::DaemonCore;
+use crate::daemon_core::{BAR_SCROLL_TARGET_GRACE, DaemonCore, QueuedCycleTarget};
 use crate::drop_plan::{DropPoint, DropPolicy, DropRequest, DropTarget, plan_drop};
 use crate::gamepad;
 use crate::ipc::{ControlCommand, ControlRequest};
@@ -29,6 +29,7 @@ pub(super) struct DropIntent {
     pub(super) allow_column_join: bool,
     pub(super) preserved_focus: Option<u64>,
     pub(super) restore_cursor: Option<(f64, f64)>,
+    pub(super) close_popup_on_confirm: bool,
 }
 
 impl DaemonCore {
@@ -136,6 +137,7 @@ impl DaemonCore {
                                 .zip(cursor_y)
                                 .filter(|(x, y)| x.is_finite() && y.is_finite())
                         },
+                        close_popup_on_confirm: false,
                     },
                     Some(request.reply),
                 );
@@ -164,6 +166,8 @@ impl DaemonCore {
         if self.snapshot.window(window_id).is_none() {
             return "error: unknown window\n".into();
         }
+        self.cycle_workspace_targets.clear();
+        self.cycle_window_targets.clear();
         // IPC focus commands come from external controls such as the Noctalia
         // taskbar. `send_focus` marks them as self-focus before the worker can
         // deliver the focus event back to us.
@@ -178,6 +182,8 @@ impl DaemonCore {
         if self.snapshot.workspace(workspace_id).is_none() {
             return "error: unknown workspace\n".into();
         }
+        self.cycle_workspace_targets.clear();
+        self.cycle_window_targets.clear();
         self.send_focus(NiriCommand::FocusWorkspace(workspace_id), niri_tx)
     }
 
@@ -203,21 +209,46 @@ impl DaemonCore {
         niri_tx: &crossbeam_channel::Sender<NiriRequest>,
     ) -> String {
         let wrap = scroll_wrap_for(config, output);
+        let pending = self
+            .cycle_workspace_targets
+            .get(output)
+            .filter(|queued| self.now.duration_since(queued.at) < BAR_SCROLL_TARGET_GRACE)
+            .map(|queued| queued.id);
         let target = self.snapshot.outputs.get(output).and_then(|model| {
             if model.workspaces.is_empty() {
                 return None;
             }
-            let current = model
-                .workspaces
-                .iter()
-                .position(|workspace| workspace.active)
+            let current = pending
+                .and_then(|target_id| {
+                    model
+                        .workspaces
+                        .iter()
+                        .position(|workspace| workspace.id == target_id)
+                })
+                .or_else(|| {
+                    model
+                        .workspaces
+                        .iter()
+                        .position(|workspace| workspace.active)
+                })
                 .unwrap_or(0);
             let next = step_index(current, delta, model.workspaces.len(), wrap);
             Some(model.workspaces[next].id)
         });
         match target {
             Some(workspace_id) => {
-                self.send_focus(NiriCommand::FocusWorkspace(workspace_id), niri_tx)
+                let response = self.send_focus(NiriCommand::FocusWorkspace(workspace_id), niri_tx);
+                if response == "ok\n" {
+                    self.cycle_workspace_targets.insert(
+                        output.to_string(),
+                        QueuedCycleTarget {
+                            id: workspace_id,
+                            at: self.now,
+                        },
+                    );
+                    self.cycle_window_targets.remove(output);
+                }
+                response
             }
             None => "error: unknown output or no workspaces\n".into(),
         }
@@ -231,6 +262,11 @@ impl DaemonCore {
         niri_tx: &crossbeam_channel::Sender<NiriRequest>,
     ) -> String {
         let wrap = scroll_wrap_for(config, output);
+        let pending = self
+            .cycle_window_targets
+            .get(output)
+            .filter(|queued| self.now.duration_since(queued.at) < BAR_SCROLL_TARGET_GRACE)
+            .map(|queued| queued.id);
         let target = self.snapshot.outputs.get(output).and_then(|model| {
             let workspace = model
                 .workspaces
@@ -241,9 +277,13 @@ impl DaemonCore {
             if windows.is_empty() {
                 return None;
             }
-            let current = windows
-                .iter()
-                .position(|id| Some(*id) == self.snapshot.focused_window)
+            let current = pending
+                .and_then(|target_id| windows.iter().position(|id| *id == target_id))
+                .or_else(|| {
+                    windows
+                        .iter()
+                        .position(|id| Some(*id) == self.snapshot.focused_window)
+                })
                 .or_else(|| {
                     windows
                         .iter()
@@ -254,7 +294,19 @@ impl DaemonCore {
             Some(windows[next])
         });
         match target {
-            Some(window_id) => self.send_focus(NiriCommand::FocusWindow(window_id), niri_tx),
+            Some(window_id) => {
+                let response = self.send_focus(NiriCommand::FocusWindow(window_id), niri_tx);
+                if response == "ok\n" {
+                    self.cycle_window_targets.insert(
+                        output.to_string(),
+                        QueuedCycleTarget {
+                            id: window_id,
+                            at: self.now,
+                        },
+                    );
+                }
+                response
+            }
             None => "error: unknown output or no windows\n".into(),
         }
     }
@@ -273,6 +325,7 @@ impl DaemonCore {
             allow_column_join,
             preserved_focus,
             restore_cursor,
+            close_popup_on_confirm,
         } = intent;
         tracing::info!(
             source = source_window_id,
@@ -299,7 +352,14 @@ impl DaemonCore {
                     "drop plan built"
                 );
                 self.drop_transactions
-                    .submit(plan, &self.snapshot, reply.clone(), niri_tx, self.now)
+                    .submit(
+                        plan,
+                        &self.snapshot,
+                        reply.clone(),
+                        niri_tx,
+                        self.now,
+                        close_popup_on_confirm,
+                    )
                     .map_err(|error| {
                         tracing::warn!(%error, "drop transaction rejected");
                         format!("error: {error}\n")
@@ -421,6 +481,7 @@ mod tests {
                 allow_column_join: false,
                 preserved_focus: None,
                 restore_cursor: None,
+                close_popup_on_confirm: false,
             },
             Some(reply_tx),
         );
@@ -454,6 +515,7 @@ mod tests {
                 allow_column_join: false,
                 preserved_focus: None,
                 restore_cursor: None,
+                close_popup_on_confirm: false,
             },
             Some(reply_tx),
         );
@@ -512,6 +574,78 @@ mod tests {
         assert_eq!(
             scroll_wrap_for(&config, "HDMI-A-9"),
             BarConfig::default().scroll_wrap
+        );
+    }
+
+    #[test]
+    fn rapid_cli_workspace_and_window_cycles_step_from_queued_target() {
+        use crate::test_fixtures::snapshot;
+        use std::time::Duration;
+
+        let snap = snapshot();
+        let ws_ids: Vec<u64> = snap.outputs["DP-1"]
+            .workspaces
+            .iter()
+            .map(|ws| ws.id)
+            .collect();
+        assert!(ws_ids.len() >= 3);
+        let active_ws = snap.outputs["DP-1"]
+            .workspaces
+            .iter()
+            .find(|ws| ws.active)
+            .unwrap();
+        let win_ids: Vec<u64> = active_ws.windows().map(|w| w.id).collect();
+        assert!(win_ids.len() >= 3);
+
+        let now = Instant::now();
+        let config = Config::default();
+        let (niri_tx, niri_rx) = crossbeam_channel::unbounded();
+        let mut state = DaemonCore::new(snap.clone(), now);
+
+        // Consecutive +1 CycleWorkspace without any intervening snapshot must
+        // advance ws[0] -> ws[1] -> ws[2] instead of repeating ws[1].
+        assert_eq!(state.cycle_workspace("DP-1", 1, &config, &niri_tx), "ok\n");
+        state.now = now + Duration::from_millis(20);
+        assert_eq!(state.cycle_workspace("DP-1", 1, &config, &niri_tx), "ok\n");
+
+        let first = niri_rx.try_recv().unwrap().command;
+        let second = niri_rx.try_recv().unwrap().command;
+        assert!(
+            matches!(first, NiriCommand::FocusWorkspace(id) if id == ws_ids[1]),
+            "expected {}, got {first:?}",
+            ws_ids[1]
+        );
+        assert!(
+            matches!(second, NiriCommand::FocusWorkspace(id) if id == ws_ids[2]),
+            "expected {}, got {second:?}",
+            ws_ids[2]
+        );
+
+        // Explicit focus clears queued workspace targets.
+        assert_eq!(state.focus_workspace(ws_ids[0], &niri_tx), "ok\n");
+        let _ = niri_rx.try_recv().unwrap();
+        assert!(state.cycle_workspace_targets.is_empty());
+
+        // Consecutive +1 CycleWindow without intervening snapshot must advance
+        // from the active window through consecutive windows.
+        let mut snap_with_focus = snap;
+        snap_with_focus.focused_window = Some(win_ids[0]);
+        let mut state = DaemonCore::new(snap_with_focus, now);
+        assert_eq!(state.cycle_window("DP-1", 1, &config, &niri_tx), "ok\n");
+        state.now = now + Duration::from_millis(20);
+        assert_eq!(state.cycle_window("DP-1", 1, &config, &niri_tx), "ok\n");
+
+        let first = niri_rx.try_recv().unwrap().command;
+        let second = niri_rx.try_recv().unwrap().command;
+        assert!(
+            matches!(first, NiriCommand::FocusWindow(id) if id == win_ids[1]),
+            "expected {}, got {first:?}",
+            win_ids[1]
+        );
+        assert!(
+            matches!(second, NiriCommand::FocusWindow(id) if id == win_ids[2]),
+            "expected {}, got {second:?}",
+            win_ids[2]
         );
     }
 }

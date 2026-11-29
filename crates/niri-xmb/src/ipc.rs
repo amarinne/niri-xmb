@@ -1,5 +1,5 @@
 use crate::subscribe::SubscriptionHub;
-use crate::wake::WakeHandle;
+use crate::wake::{WakeHandle, WakePipe};
 use anyhow::{Context, Result, bail};
 use crossbeam_channel::{Receiver, Sender, TrySendError, bounded};
 pub use niri_xmb::control_protocol::{
@@ -7,12 +7,15 @@ pub use niri_xmb::control_protocol::{
     DROP_CONFIRM_TIMEOUT, parse_command, send,
 };
 pub use niri_xmb::paths::control_socket_path as socket_path;
+use rustix::event::{PollFd, PollFlags, poll};
+use rustix::io::Errno;
 use std::fs::{File, OpenOptions, Permissions};
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::thread;
 
@@ -25,7 +28,7 @@ pub struct ControlRequest {
     pub reply: Sender<String>,
 }
 
-/// Owns the pathname for one bound control socket.
+/// Owns the pathname and worker threads for one bound control socket.
 ///
 /// The identity check prevents an old daemon from removing a socket that was
 /// replaced after external interference.
@@ -33,11 +36,23 @@ pub struct ControlServer {
     path: PathBuf,
     device: u64,
     inode: u64,
+    shutdown: Arc<AtomicBool>,
+    shutdown_wake: WakeHandle,
+    listener_handle: Option<thread::JoinHandle<()>>,
+    worker_handles: Vec<thread::JoinHandle<()>>,
     _instance_lock: File,
 }
 
 impl Drop for ControlServer {
     fn drop(&mut self) {
+        self.shutdown.store(true, Ordering::Release);
+        self.shutdown_wake.wake();
+        if let Some(handle) = self.listener_handle.take() {
+            let _ = handle.join();
+        }
+        for handle in self.worker_handles.drain(..) {
+            let _ = handle.join();
+        }
         let matches_bound_socket = std::fs::symlink_metadata(&self.path).is_ok_and(|metadata| {
             metadata.file_type().is_socket()
                 && metadata.dev() == self.device
@@ -100,12 +115,21 @@ fn serve_at(
 ) -> Result<ControlServer> {
     let instance_lock = lock_instance(&path)?;
     let listener = bind_listener(&path)?;
+    listener
+        .set_nonblocking(true)
+        .context("failed to configure control listener")?;
     let metadata = std::fs::symlink_metadata(&path)
         .with_context(|| format!("failed to inspect {}", path.display()))?;
-    let server = ControlServer {
+    let shutdown_pipe = WakePipe::new()?;
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let mut server = ControlServer {
         path: path.clone(),
         device: metadata.dev(),
         inode: metadata.ino(),
+        shutdown: Arc::clone(&shutdown),
+        shutdown_wake: shutdown_pipe.handle(),
+        listener_handle: None,
+        worker_handles: Vec::with_capacity(CLIENT_WORKERS),
         _instance_lock: instance_lock,
     };
     std::fs::set_permissions(&path, Permissions::from_mode(0o600))
@@ -117,33 +141,70 @@ fn serve_at(
         let wake = wake.clone();
         let subscriptions = subscriptions.clone();
         let client_rx = client_rx.clone();
-        thread::Builder::new()
+        let handle = thread::Builder::new()
             .name(format!("niri-xmb-control-{index}"))
             .spawn(move || client_worker(client_rx, request_tx, wake, subscriptions))?;
+        server.worker_handles.push(handle);
     }
 
-    thread::Builder::new()
+    let listener_handle = thread::Builder::new()
         .name("niri-xmb-control-listener".into())
-        .spawn(move || {
-            for incoming in listener.incoming() {
-                let stream = match incoming {
-                    Ok(stream) => stream,
+        .spawn(move || listener_loop(listener, client_tx, shutdown_pipe, shutdown))?;
+    server.listener_handle = Some(listener_handle);
+    Ok(server)
+}
+
+fn listener_loop(
+    listener: UnixListener,
+    client_tx: Sender<UnixStream>,
+    shutdown_pipe: WakePipe,
+    shutdown: Arc<AtomicBool>,
+) {
+    while !shutdown.load(Ordering::Acquire) {
+        let listener_fd = listener.as_fd();
+        let shutdown_fd = shutdown_pipe.as_fd();
+        let mut fds = [
+            PollFd::new(&listener_fd, PollFlags::IN),
+            PollFd::new(&shutdown_fd, PollFlags::IN),
+        ];
+        match poll(&mut fds, None) {
+            Ok(_) => {}
+            Err(Errno::INTR) => continue,
+            Err(error) => {
+                tracing::warn!(%error, "control socket poll failed");
+                break;
+            }
+        }
+        if fds[1].revents().contains(PollFlags::IN) {
+            shutdown_pipe.drain();
+        }
+        if shutdown.load(Ordering::Acquire) {
+            break;
+        }
+        if fds[0].revents().contains(PollFlags::IN) {
+            loop {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        match client_tx.try_send(stream) {
+                            Ok(()) => {}
+                            Err(TrySendError::Full(mut stream)) => {
+                                configure_stream(&stream);
+                                let _ = stream.write_all(b"error: daemon busy\n");
+                            }
+                            Err(TrySendError::Disconnected(_)) => return,
+                        }
+                    }
+                    Err(error) if error.kind() == ErrorKind::WouldBlock => break,
+                    Err(error) if error.kind() == ErrorKind::Interrupted => continue,
                     Err(error) => {
                         tracing::warn!(%error, "failed to accept control client");
-                        continue;
+                        break;
                     }
-                };
-                match client_tx.try_send(stream) {
-                    Ok(()) => {}
-                    Err(TrySendError::Full(mut stream)) => {
-                        configure_stream(&stream);
-                        let _ = stream.write_all(b"error: daemon busy\n");
-                    }
-                    Err(TrySendError::Disconnected(_)) => break,
                 }
             }
-        })?;
-    Ok(server)
+        }
+    }
 }
 
 fn lock_instance(socket_path: &Path) -> Result<File> {
@@ -357,29 +418,11 @@ mod tests {
         response
     }
 
-    fn sandbox_denied(error: &anyhow::Error) -> bool {
-        error.chain().any(|cause| {
-            cause
-                .downcast_ref::<std::io::Error>()
-                .is_some_and(|error| error.kind() == ErrorKind::PermissionDenied)
-        })
-    }
-
-    macro_rules! socket_or_skip {
-        ($operation:expr) => {
-            match $operation {
-                Ok(value) => value,
-                Err(error) if sandbox_denied(&error) => return,
-                Err(error) => panic!("socket operation failed: {error:#}"),
-            }
-        };
-    }
-
     #[test]
     fn active_socket_cannot_be_taken_over() {
         let directory = TestDir::new();
         let path = directory.socket();
-        let first = socket_or_skip!(bind_listener(&path));
+        let first = bind_listener(&path).expect("bind initial control listener");
 
         let error = bind_listener(&path).unwrap_err();
 
@@ -404,11 +447,7 @@ mod tests {
     fn stale_socket_is_removed_before_bind() {
         let directory = TestDir::new();
         let path = directory.socket();
-        let stale = match UnixListener::bind(&path) {
-            Ok(listener) => listener,
-            Err(error) if error.kind() == ErrorKind::PermissionDenied => return,
-            Err(error) => panic!("socket operation failed: {error}"),
-        };
+        let stale = UnixListener::bind(&path).expect("bind stale socket");
         drop(stale);
 
         let listener = bind_listener(&path).unwrap();
@@ -423,11 +462,7 @@ mod tests {
         let path = directory.socket();
         std::fs::write(&path, "keep").unwrap();
 
-        let error = match bind_listener(&path) {
-            Ok(_) => panic!("non-socket path was replaced"),
-            Err(error) if sandbox_denied(&error) => return,
-            Err(error) => error,
-        };
+        let error = bind_listener(&path).expect_err("non-socket path must not be replaced");
 
         assert!(error.to_string().contains("non-socket"));
         assert_eq!(std::fs::read_to_string(path).unwrap(), "keep");
@@ -439,7 +474,8 @@ mod tests {
         let path = directory.socket();
         let (request_tx, request_rx) = unbounded();
         let wake = WakePipe::new().unwrap();
-        let _server = socket_or_skip!(serve_at(path.clone(), request_tx, wake.handle(), None));
+        let _server =
+            serve_at(path.clone(), request_tx, wake.handle(), None).expect("start control server");
         let _stalled = UnixStream::connect(&path).unwrap();
 
         let requester = thread::spawn({
@@ -459,12 +495,43 @@ mod tests {
         let path = directory.socket();
         let (request_tx, request_rx) = unbounded();
         let wake = WakePipe::new().unwrap();
-        let _server = socket_or_skip!(serve_at(path.clone(), request_tx, wake.handle(), None));
+        let _server =
+            serve_at(path.clone(), request_tx, wake.handle(), None).expect("start control server");
 
         let response = raw_request(&path, &vec![b'x'; MAX_REQUEST_BYTES + 1]);
 
         assert_eq!(response, "error: request too large or invalid\n");
         assert!(request_rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn dropping_control_server_joins_threads_and_removes_socket() {
+        let directory = TestDir::new();
+        let path = directory.socket();
+        let (request_tx, request_rx) = unbounded();
+        let wake = WakePipe::new().unwrap();
+        let server =
+            serve_at(path.clone(), request_tx, wake.handle(), None).expect("start control server");
+
+        let requester = thread::spawn({
+            let path = path.clone();
+            move || raw_request(&path, b"status")
+        });
+        let request = request_rx.recv_timeout(Duration::from_millis(500)).unwrap();
+        request.reply.send("ok\n".into()).unwrap();
+        assert_eq!(requester.join().unwrap(), "ok\n");
+
+        drop(server);
+        assert!(
+            !path.exists(),
+            "control socket must be removed after server threads join"
+        );
+        // Immediate re-bind confirms the lock and listener thread are gone.
+        let (request_tx2, _request_rx2) = unbounded();
+        let server2 = serve_at(path.clone(), request_tx2, wake.handle(), None)
+            .expect("rebind control server after clean drop");
+        drop(server2);
+        assert!(!path.exists());
     }
 
     #[test]
@@ -486,12 +553,13 @@ mod tests {
         let (request_tx, _request_rx) = unbounded();
         let wake = WakePipe::new().unwrap();
         let subscriptions = Arc::new(SubscriptionHub::new());
-        let _server = socket_or_skip!(serve_at(
+        let _server = serve_at(
             path.clone(),
             request_tx,
             wake.handle(),
-            Some(subscriptions.clone())
-        ));
+            Some(subscriptions.clone()),
+        )
+        .expect("start control server");
 
         let mut stream = UnixStream::connect(&path).unwrap();
         stream
@@ -513,7 +581,7 @@ mod tests {
         // timeout must not be mistaken for a disconnect.
         std::thread::sleep(CLIENT_IO_TIMEOUT + std::time::Duration::from_millis(250));
 
-        subscriptions.publish(7, r#"{"generation":7}"#);
+        subscriptions.publish(7, 0, r#"{"generation":7}"#);
         line.clear();
         reader.read_line(&mut line).unwrap();
         let frame: serde_json::Value = serde_json::from_str(&line)
@@ -529,12 +597,8 @@ mod tests {
         let (request_tx, _request_rx) = unbounded();
         let wake = WakePipe::new().unwrap();
         let subscriptions = Arc::new(SubscriptionHub::new());
-        let _server = socket_or_skip!(serve_at(
-            path.clone(),
-            request_tx,
-            wake.handle(),
-            Some(subscriptions)
-        ));
+        let _server = serve_at(path.clone(), request_tx, wake.handle(), Some(subscriptions))
+            .expect("start control server");
 
         let mut stream = UnixStream::connect(&path).unwrap();
         stream.write_all(b"subscribe 7\n").unwrap();

@@ -39,17 +39,35 @@ pub(super) fn popup_mode_name(mode: PopupMode) -> &'static str {
 /// subscriber waiting for the next Niri change.
 pub(super) fn publish_snapshot(
     snapshot: &Snapshot,
+    epoch: u64,
     subscriptions: &subscribe::SubscriptionHub,
     mirror: Option<&mirror::SnapshotMirror>,
 ) {
     let body = snapshot_json(snapshot, None);
-    subscriptions.publish(snapshot.generation, &body);
+    subscriptions.publish(snapshot.generation, epoch, &body);
     if let Some(mirror) = mirror {
         mirror.write(body);
     }
 }
 
 impl DaemonCore {
+    /// Serialized popup visibility, mode, and staged selection for stream
+    /// subscribers.
+    pub(crate) fn popup_state_json(&self) -> String {
+        serde_json::json!({
+            "visible": !self.panel.outputs().is_empty(),
+            "mode": popup_mode_name(self.panel.mode()),
+            "selection": selection_visual(&self.selection, &self.snapshot).map(|visual| {
+                serde_json::json!({
+                    "output": visual.output,
+                    "workspace_id": visual.workspace_id,
+                    "window_id": visual.window_id,
+                })
+            }),
+        })
+        .to_string()
+    }
+
     /// The status frame shared by one-shot requests and pushed frames.
     pub(super) fn status_response(
         &self,
@@ -110,7 +128,7 @@ mod tests {
 
         let subscriptions = Arc::new(subscribe::SubscriptionHub::new());
         let snapshot = protocol_snapshot();
-        publish_snapshot(&snapshot, &subscriptions, None);
+        publish_snapshot(&snapshot, 3, &subscriptions, None);
 
         let (client, server) = UnixStream::pair().unwrap();
         client
@@ -130,6 +148,7 @@ mod tests {
             .expect("a new subscriber must receive the last published snapshot");
         let frame: serde_json::Value = serde_json::from_str(&line).unwrap();
         assert_eq!(frame["type"], "snapshot");
+        assert_eq!(frame["epoch"], 3);
         assert_eq!(frame["generation"], snapshot.generation);
     }
 

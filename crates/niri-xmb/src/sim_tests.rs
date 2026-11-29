@@ -720,7 +720,7 @@ fn daemon_core_seeded_dst() {
 
             // Standard tick lifecycle (mirrors run_daemon).
             state.flush_snapshot_publish(&hub, None);
-            state.reconcile_drops();
+            state.reconcile_drops(&mut surfaces, &mut renderer).unwrap();
             let mode_before_peek = state.panel.mode();
             state
                 .raise_peek(&config, &mut surfaces, &mut renderer)
@@ -879,7 +879,7 @@ fn drop_plan_and_transaction_seeded_dst() {
                 let mut stale_plan = plan.clone();
                 stale_plan.base_generation = snapshot.generation.saturating_sub(1);
                 assert_eq!(
-                    tx_state.submit(stale_plan, &snapshot, None, &niri_tx, now),
+                    tx_state.submit(stale_plan, &snapshot, None, &niri_tx, now, false),
                     Err("stale drop plan"),
                     "seed={seed} op={op_idx}"
                 );
@@ -887,7 +887,14 @@ fn drop_plan_and_transaction_seeded_dst() {
 
             let (reply_tx, reply_rx) = bounded(1);
             let req_id = tx_state
-                .submit(plan.clone(), &snapshot, Some(reply_tx), &niri_tx, now)
+                .submit(
+                    plan.clone(),
+                    &snapshot,
+                    Some(reply_tx),
+                    &niri_tx,
+                    now,
+                    false,
+                )
                 .unwrap_or_else(|e| panic!("seed={seed} op={op_idx} submit failed: {e}"));
             assert!(niri_rx.try_recv().is_ok());
             assert!(tx_state.is_active());
@@ -896,7 +903,7 @@ fn drop_plan_and_transaction_seeded_dst() {
 
             // Overlapping submit must always be rejected while active.
             assert_eq!(
-                tx_state.submit(plan.clone(), &snapshot, None, &niri_tx, now),
+                tx_state.submit(plan.clone(), &snapshot, None, &niri_tx, now, false),
                 Err("drop transaction already active"),
                 "seed={seed} op={op_idx}"
             );
@@ -970,6 +977,24 @@ fn drop_plan_and_transaction_seeded_dst() {
                     // Action worker stalls past DROP_ACTION_BUDGET.
                     now += ipc::DROP_ACTION_BUDGET + Duration::from_millis(1);
                     tx_state.reconcile(&snapshot, true, now);
+                    assert_eq!(
+                        tx_state.submit(plan.clone(), &snapshot, None, &niri_tx, now, false),
+                        Err("previous drop still settling"),
+                        "seed={seed} op={op_idx}"
+                    );
+                    tx_state.record_action_result(
+                        ActionTransactionResult {
+                            request_id: req_id,
+                            completed_steps: Vec::new(),
+                            failure: Some(ActionStepFailure {
+                                step: ActionStep::FocusWindow,
+                                error: "drop action expired before execution".into(),
+                            }),
+                            focus_restoration: RestorationStatus::NotRequested,
+                            cursor_restoration: RestorationStatus::NotRequested,
+                        },
+                        now,
+                    );
                 }
                 3 => {
                     // Event stream drops during confirmation.
@@ -1343,5 +1368,138 @@ fn bench_slice3_snapshot_burst_and_render() {
         burst_elapsed.as_secs_f64() * 1_000.0,
         anim_elapsed.as_secs_f64() * 1_000_000.0 / anim_iters as f64,
         render_elapsed.as_secs_f64() * 1_000_000.0 / render_iters as f64,
+    );
+}
+
+#[test]
+fn close_on_drop_waits_for_confirmation_and_stays_open_on_failure() {
+    use crate::control::DropIntent;
+
+    let mut config = Config::default();
+    config.behavior.close_on_drop = true;
+    let now = Instant::now();
+    let (niri_tx, niri_rx) = unbounded();
+    let mut renderer = Renderer::new();
+
+    // Case 1: popup stays open while pending and closes once confirmed.
+    let mut surfaces = FakeSurfaceSink::new(&["DP-1", "DP-2"]);
+    let mut snapshot = build_sim_snapshot(1);
+    let mut state = DaemonCore::new(snapshot.clone(), now);
+    state
+        .show_manual_popup(&mut surfaces, &mut renderer, &config)
+        .unwrap();
+    assert!(state.panel.is_open());
+
+    let plan_request = DropRequest {
+        source_window_id: 11,
+        target: DropTarget::Window {
+            workspace_id: 2,
+            window_id: 21,
+            fraction: 0.1,
+            canvas_point: None,
+        },
+        policy: DropPolicy {
+            allow_column_join: false,
+            empty_drop_floats: config.behavior.empty_drop_floats,
+            floating_drop_tiles: config.behavior.floating_drop_tiles,
+            focus_after_drop: config.behavior.focus_after_drop,
+        },
+        preserved_focus: None,
+        restore_cursor: None,
+    };
+    let plan = plan_drop(&snapshot, plan_request).unwrap();
+    assert!(state.dispatch_drop(
+        &config,
+        &niri_tx,
+        DropIntent {
+            source_window_id: 11,
+            target: DropTarget::Window {
+                workspace_id: 2,
+                window_id: 21,
+                fraction: 0.1,
+                canvas_point: None,
+            },
+            allow_column_join: false,
+            preserved_focus: None,
+            restore_cursor: None,
+            close_popup_on_confirm: true,
+        },
+        None,
+    ));
+    let req = niri_rx.try_recv().unwrap();
+    let req_id = req.request_id.unwrap();
+
+    // Still pending: popup must remain open.
+    state.reconcile_drops(&mut surfaces, &mut renderer).unwrap();
+    assert!(
+        state.panel.is_open(),
+        "popup must stay open while drop is executing"
+    );
+
+    // Worker succeeds and snapshot confirms the move -> popup closes.
+    state.drop_transactions.record_action_result(
+        ActionTransactionResult {
+            request_id: req_id,
+            completed_steps: vec![ActionStep::MoveToWorkspace, ActionStep::MoveColumn],
+            failure: None,
+            focus_restoration: RestorationStatus::NotRequested,
+            cursor_restoration: RestorationStatus::NotRequested,
+        },
+        now + Duration::from_millis(5),
+    );
+    assert!(apply_exact_projection(&mut snapshot, &plan.projection));
+    state.snapshot = snapshot;
+    state.niri_health.apply(NiriHealthUpdate::EventConnected);
+    state.now = now + Duration::from_millis(10);
+    state.reconcile_drops(&mut surfaces, &mut renderer).unwrap();
+    assert!(
+        !state.panel.is_open(),
+        "popup must close once drop confirms"
+    );
+
+    // Case 2: failed drop must leave the popup open so the user can recover.
+    let mut surfaces = FakeSurfaceSink::new(&["DP-1", "DP-2"]);
+    let snapshot = build_sim_snapshot(1);
+    let mut state = DaemonCore::new(snapshot, now);
+    state
+        .show_manual_popup(&mut surfaces, &mut renderer, &config)
+        .unwrap();
+    assert!(state.dispatch_drop(
+        &config,
+        &niri_tx,
+        DropIntent {
+            source_window_id: 11,
+            target: DropTarget::Window {
+                workspace_id: 2,
+                window_id: 21,
+                fraction: 0.1,
+                canvas_point: None,
+            },
+            allow_column_join: false,
+            preserved_focus: None,
+            restore_cursor: None,
+            close_popup_on_confirm: true,
+        },
+        None,
+    ));
+    let req_id = niri_rx.try_recv().unwrap().request_id.unwrap();
+    state.drop_transactions.record_action_result(
+        ActionTransactionResult {
+            request_id: req_id,
+            completed_steps: vec![ActionStep::MoveToWorkspace],
+            failure: Some(ActionStepFailure {
+                step: ActionStep::MoveColumn,
+                error: "rejected".into(),
+            }),
+            focus_restoration: RestorationStatus::NotRequested,
+            cursor_restoration: RestorationStatus::NotRequested,
+        },
+        now + Duration::from_millis(5),
+    );
+    state.now = now + Duration::from_millis(5) + DROP_FAILURE_RECONCILE + Duration::from_millis(1);
+    state.reconcile_drops(&mut surfaces, &mut renderer).unwrap();
+    assert!(
+        state.panel.is_open(),
+        "popup must stay open when drop fails"
     );
 }

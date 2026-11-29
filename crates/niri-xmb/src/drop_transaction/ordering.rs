@@ -196,6 +196,7 @@ impl Harness {
                 Some(reply_tx),
                 &niri_tx,
                 now,
+                false,
             )
             .expect("submit");
         let mut model = Model::new(now);

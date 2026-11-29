@@ -7,12 +7,12 @@
 
 use crate::config::{Config, GamepadMode, NavigationMode, PopupOutputs, PopupSurfaceMode};
 use crate::drag_preview::DragPreview;
-use crate::drop_transaction::DropTransactionState;
+use crate::drop_transaction::{DropOutcome, DropTransactionState};
 use crate::focus::{FOCUS_SETTLE, FocusVerdict, FocusWatcher};
 use crate::gamepad::GamepadService;
 use crate::mirror;
 use crate::model::Snapshot;
-use crate::niri::{NiriCommand, NiriHealth, NiriRequest};
+use crate::niri::{NiriCommand, NiriHealth, NiriRequest, SnapshotUpdate};
 use crate::panel::{PanelState, PopupMode, gamepad_popup_owns_input, panel_input_active};
 use crate::render::Renderer;
 use crate::selection::{
@@ -45,6 +45,13 @@ pub(crate) const FREE_SPIN_PACKET_GAP: Duration = Duration::from_millis(30);
 pub(crate) const FREE_SPIN_IDLE: Duration = Duration::from_millis(140);
 
 pub(crate) const BTN_LEFT: u32 = 272;
+
+/// Last workspace or window requested by a rapid control cycle on one output.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct QueuedCycleTarget {
+    pub(crate) id: u64,
+    pub(crate) at: Instant,
+}
 
 /// Last workspace requested by wheel input on one output.
 #[derive(Default)]
@@ -97,6 +104,7 @@ impl Deadlines {
 pub(crate) struct DaemonCore {
     pub(crate) subscriptions: Arc<SubscriptionHub>,
     pub(crate) snapshot: Snapshot,
+    pub(crate) event_epoch: u64,
     pub(crate) niri_health: NiriHealth,
     pub(crate) drop_transactions: DropTransactionState,
     /// The preview a release committed, kept on screen until Niri confirms
@@ -104,6 +112,8 @@ pub(crate) struct DaemonCore {
     pub(crate) pinned_preview: Option<DragPreview>,
     pub(crate) panel: PanelState,
     pub(crate) bar_scrolls: HashMap<String, BarScrollState>,
+    pub(crate) cycle_workspace_targets: HashMap<String, QueuedCycleTarget>,
+    pub(crate) cycle_window_targets: HashMap<String, QueuedCycleTarget>,
     pub(crate) selection: Selection,
     pub(crate) gamepad_pointer_buttons: HashSet<u16>,
     pub(crate) gamepad_mode: GamepadMode,
@@ -114,6 +124,7 @@ pub(crate) struct DaemonCore {
     pub(crate) now: Instant,
     pub(crate) focus: FocusWatcher,
     snapshot_publish_pending: bool,
+    last_published_popup: Option<String>,
     pub(crate) dirty: bool,
     pub(crate) running: bool,
 }
@@ -132,11 +143,14 @@ impl DaemonCore {
         Self {
             subscriptions,
             snapshot,
+            event_epoch: 0,
             niri_health: NiriHealth::default(),
             drop_transactions: DropTransactionState::default(),
             pinned_preview: None,
             panel: PanelState::default(),
             bar_scrolls: HashMap::new(),
+            cycle_workspace_targets: HashMap::new(),
+            cycle_window_targets: HashMap::new(),
             selection: Selection::default(),
             gamepad_pointer_buttons: HashSet::new(),
             gamepad_mode: GamepadMode::default(),
@@ -144,6 +158,7 @@ impl DaemonCore {
             now,
             focus: FocusWatcher::default(),
             snapshot_publish_pending: false,
+            last_published_popup: None,
             dirty: true,
             running: true,
         }
@@ -170,6 +185,18 @@ impl DaemonCore {
             self.suppress_peek();
         }
         Ok(())
+    }
+
+    /// Apply one event-stream snapshot update together with its reconnect epoch.
+    pub(crate) fn sync_snapshot_update<S: SurfaceSink>(
+        &mut self,
+        update: SnapshotUpdate,
+        config: &Config,
+        surfaces: &mut S,
+        renderer: &mut Renderer,
+    ) -> Result<()> {
+        self.event_epoch = update.event_epoch;
+        self.sync_snapshot(update.snapshot, config, surfaces, renderer)
     }
 
     /// Apply a snapshot from Niri and keep the panel in sync with it.
@@ -204,10 +231,50 @@ impl DaemonCore {
                 // never sits on a stale workspace while Niri has moved on.
                 self.selection.clear_session();
                 reset_selection(&mut self.selection, &self.snapshot);
+                self.cycle_workspace_targets.clear();
+                self.cycle_window_targets.clear();
             }
         }
+        self.prune_cycle_targets();
         self.dirty = true;
         Ok(())
+    }
+
+    fn prune_cycle_targets(&mut self) {
+        let now = self.now;
+        let snapshot = &self.snapshot;
+        self.cycle_workspace_targets.retain(|output, queued| {
+            if now.duration_since(queued.at) >= BAR_SCROLL_TARGET_GRACE {
+                return false;
+            }
+            let Some(model) = snapshot.outputs.get(output) else {
+                return false;
+            };
+            let Some(workspace) = model.workspaces.iter().find(|ws| ws.id == queued.id) else {
+                return false;
+            };
+            !workspace.active
+        });
+        self.cycle_window_targets.retain(|output, queued| {
+            if now.duration_since(queued.at) >= BAR_SCROLL_TARGET_GRACE {
+                return false;
+            }
+            let Some(model) = snapshot.outputs.get(output) else {
+                return false;
+            };
+            let Some(workspace) = model
+                .workspaces
+                .iter()
+                .find(|ws| ws.active)
+                .or_else(|| model.workspaces.first())
+            else {
+                return false;
+            };
+            if !workspace.windows().any(|window| window.id == queued.id) {
+                return false;
+            }
+            snapshot.focused_window != Some(queued.id) && workspace.active_window != Some(queued.id)
+        });
     }
 
     /// Publish the newest synced snapshot once to subscribers and the mirror.
@@ -220,17 +287,45 @@ impl DaemonCore {
             return false;
         }
         self.snapshot_publish_pending = false;
-        publish_snapshot(&self.snapshot, subscriptions, mirror);
+        publish_snapshot(&self.snapshot, self.event_epoch, subscriptions, mirror);
         true
     }
 
-    /// Drop transactions whose confirmation will never arrive.
-    pub(crate) fn reconcile_drops(&mut self) {
-        self.drop_transactions.reconcile(
+    /// Publish popup visibility, mode, and selection whenever it changes.
+    pub(crate) fn flush_popup_publish(&mut self, subscriptions: &SubscriptionHub) -> bool {
+        let body = self.popup_state_json();
+        if self.last_published_popup.as_deref() == Some(body.as_str()) {
+            return false;
+        }
+        subscriptions.publish_popup(&body);
+        self.last_published_popup = Some(body);
+        true
+    }
+
+    /// Drop transactions whose confirmation will never arrive, closing the
+    /// popup only when a drop with `close_on_drop` confirms.
+    pub(crate) fn reconcile_drops<S: SurfaceSink>(
+        &mut self,
+        surfaces: &mut S,
+        renderer: &mut Renderer,
+    ) -> Result<()> {
+        if let Some(finished) = self.drop_transactions.reconcile(
             &self.snapshot,
             self.niri_health.event_stream_connected,
             self.now,
-        );
+        ) {
+            if self.pinned_preview.take().is_some() {
+                self.dirty = true;
+            }
+            if finished.outcome == DropOutcome::Confirmed
+                && finished.close_popup_on_confirm
+                && self.panel.is_open()
+            {
+                self.close_popup(surfaces, renderer)?;
+                self.dirty = true;
+            }
+        }
+        Ok(())
     }
 
     /// Raise (or extend) the passive peek overlay after Niri focus moved.

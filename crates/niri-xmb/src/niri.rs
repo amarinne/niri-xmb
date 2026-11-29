@@ -149,12 +149,31 @@ pub enum NiriCommand {
     Navi(NaviNiriAction),
 }
 
+/// One snapshot delivered by the Niri event thread together with its stream
+/// epoch so subscribers can distinguish reconnect boundaries.
+#[derive(Debug, Clone, Default)]
+pub struct SnapshotUpdate {
+    pub snapshot: Snapshot,
+    pub event_epoch: u64,
+}
+
+/// One request to restore pointer coordinates on the Wayland thread.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CursorRestoreRequest {
+    pub request_id: Option<u64>,
+    pub x: f64,
+    pub y: f64,
+}
+
 /// One command for the action worker.
 #[derive(Debug, Clone)]
 pub struct NiriRequest {
     /// Set when the caller is waiting for a structured result -- a drop
     /// transaction. `None` is fire-and-forget: run it and log any failure.
     pub request_id: Option<u64>,
+    /// Skip execution once the clock reaches this instant so a timed-out drop
+    /// cannot mutate layout after the daemon has already replied.
+    pub deadline: Option<Instant>,
     pub command: NiriCommand,
 }
 
@@ -162,6 +181,7 @@ impl From<NiriCommand> for NiriRequest {
     fn from(command: NiriCommand) -> Self {
         Self {
             request_id: None,
+            deadline: None,
             command,
         }
     }
@@ -193,6 +213,7 @@ pub struct ActionStepFailure {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RestorationStatus {
     NotRequested,
+    Queued,
     Completed,
     Failed(String),
 }
@@ -212,9 +233,9 @@ pub enum JoinDirection {
 }
 
 pub fn spawn(
-    snapshot_tx: Sender<Snapshot>,
+    snapshot_tx: Sender<SnapshotUpdate>,
     command_rx: Receiver<NiriRequest>,
-    cursor_restore_tx: Sender<(f64, f64)>,
+    cursor_restore_tx: Sender<CursorRestoreRequest>,
     health_tx: Sender<NiriHealthUpdate>,
     transaction_tx: Sender<ActionTransactionResult>,
     wake: WakeHandle,
@@ -228,42 +249,83 @@ pub fn spawn(
     thread::Builder::new()
         .name("niri-xmb-actions".into())
         .spawn(move || {
-            while let Ok(NiriRequest {
-                request_id,
-                command,
-            }) = command_rx.recv()
-            {
-                let restore_cursor = command.restore_cursor();
+            while let Ok(request) = command_rx.recv() {
                 let mut transport = SocketActionTransport::default();
-                let mut execution = execute_command(command, &mut transport);
-                restore_cursor_position(
-                    restore_cursor,
+                handle_action_request(
+                    request,
+                    Instant::now(),
+                    &mut transport,
                     &cursor_restore_tx,
-                    &mut execution.cursor_restoration,
+                    &health_tx,
+                    &transaction_tx,
+                    &wake,
                 );
-                if let Some(failure) = &execution.failure {
-                    tracing::warn!(
-                        request_id = ?request_id,
-                        step = ?failure.step,
-                        error = %failure.error,
-                        "Niri action failed"
-                    );
-                    let _ = health_tx.send(NiriHealthUpdate::ActionFailed(failure.error.clone()));
-                }
-                // Only a transaction has someone waiting on a structured result.
-                if let Some(request_id) = request_id {
-                    let _ = transaction_tx.send(ActionTransactionResult {
-                        request_id,
-                        completed_steps: execution.completed_steps,
-                        failure: execution.failure,
-                        focus_restoration: execution.focus_restoration,
-                        cursor_restoration: execution.cursor_restoration,
-                    });
-                }
-                wake.wake();
             }
         })
         .expect("failed to spawn niri action thread");
+}
+
+fn handle_action_request<T: ActionTransport>(
+    request: NiriRequest,
+    now: Instant,
+    transport: &mut T,
+    cursor_restore_tx: &Sender<CursorRestoreRequest>,
+    health_tx: &Sender<NiriHealthUpdate>,
+    transaction_tx: &Sender<ActionTransactionResult>,
+    wake: &WakeHandle,
+) {
+    let NiriRequest {
+        request_id,
+        deadline,
+        command,
+    } = request;
+    if deadline.is_some_and(|limit| now >= limit) {
+        tracing::warn!(request_id = ?request_id, "skipping expired Niri action");
+        if let Some(request_id) = request_id {
+            let _ = transaction_tx.send(ActionTransactionResult {
+                request_id,
+                completed_steps: Vec::new(),
+                failure: Some(ActionStepFailure {
+                    step: ActionStep::FocusWindow,
+                    error: "drop action expired before execution".into(),
+                }),
+                focus_restoration: RestorationStatus::NotRequested,
+                cursor_restoration: RestorationStatus::NotRequested,
+            });
+        }
+        wake.wake();
+        return;
+    }
+
+    let restore_cursor = command.restore_cursor();
+    let mut execution = execute_command(command, transport);
+    restore_cursor_position(
+        request_id,
+        restore_cursor,
+        cursor_restore_tx,
+        &mut execution.cursor_restoration,
+        wake,
+    );
+    if let Some(failure) = &execution.failure {
+        tracing::warn!(
+            request_id = ?request_id,
+            step = ?failure.step,
+            error = %failure.error,
+            "Niri action failed"
+        );
+        let _ = health_tx.send(NiriHealthUpdate::ActionFailed(failure.error.clone()));
+    }
+    // Only a transaction has someone waiting on a structured result.
+    if let Some(request_id) = request_id {
+        let _ = transaction_tx.send(ActionTransactionResult {
+            request_id,
+            completed_steps: execution.completed_steps,
+            failure: execution.failure,
+            focus_restoration: execution.focus_restoration,
+            cursor_restoration: execution.cursor_restoration,
+        });
+    }
+    wake.wake();
 }
 
 /// Connect and start the event stream.
@@ -326,7 +388,7 @@ fn pump_event_stream(
     socket: Socket,
     state: &mut NiriState,
     query: &mut QuerySocket,
-    snapshot_tx: &Sender<Snapshot>,
+    snapshot_tx: &Sender<SnapshotUpdate>,
     health_tx: &Sender<NiriHealthUpdate>,
     wake: &WakeHandle,
 ) {
@@ -353,20 +415,27 @@ fn pump_event_stream(
             }
         };
         let refresh = apply_event(state, event, query);
-        if refresh && snapshot_tx.try_send(state.snapshot()).is_ok() {
+        if refresh
+            && snapshot_tx
+                .try_send(SnapshotUpdate {
+                    snapshot: state.snapshot(),
+                    event_epoch: state.event_epoch(),
+                })
+                .is_ok()
+        {
             wake.wake();
         }
     }
 }
 
 fn run_events(
-    snapshot_tx: Sender<Snapshot>,
+    snapshot_tx: Sender<SnapshotUpdate>,
     health_tx: Sender<NiriHealthUpdate>,
     wake: WakeHandle,
 ) {
     let mut query = QuerySocket::default();
+    let mut state = NiriState::default();
     loop {
-        let mut state = NiriState::default();
         refresh_outputs(&mut state, &mut query);
 
         let Some(socket) = connect_event_stream(&health_tx, &wake) else {
@@ -384,6 +453,7 @@ fn run_events(
             &health_tx,
             &wake,
         );
+        state.reset_for_reconnect();
         query.reset();
         thread::sleep(Duration::from_millis(500));
     }
@@ -587,34 +657,103 @@ trait ActionTransport {
 /// whole five-step move completes in about 4 ms. The drop that reported
 /// failure for a successful move was caused by the two timeouts inverting,
 /// not by socket setup.
+enum ActionSendError {
+    Transport(std::io::Error),
+    Rejected(String),
+}
+
+/// Only absolute, repeatable Niri actions are safe to replay on a fresh socket
+/// if a reused connection breaks before its reply arrives.
+fn action_is_idempotent(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::FocusWindow { .. }
+            | Action::FocusWorkspace { .. }
+            | Action::MoveWindowToTiling { .. }
+            | Action::MoveWindowToFloating { .. }
+            | Action::MoveWindowToWorkspace { .. }
+            | Action::MoveColumnToIndex { .. }
+            | Action::MoveWorkspaceToIndex { .. }
+            | Action::MoveFloatingWindow {
+                x: niri_ipc::PositionChange::SetFixed(_),
+                y: niri_ipc::PositionChange::SetFixed(_),
+                ..
+            }
+    )
+}
+
 #[derive(Default)]
 struct SocketActionTransport {
+    path: Option<PathBuf>,
     socket: Option<Socket>,
 }
 
 impl SocketActionTransport {
+    #[cfg(test)]
+    fn for_path(path: PathBuf) -> Self {
+        Self {
+            path: Some(path),
+            socket: None,
+        }
+    }
+
+    fn connect(&self) -> std::io::Result<Socket> {
+        match &self.path {
+            Some(path) => Socket::connect_to(path),
+            None => Socket::connect(),
+        }
+    }
+
     /// Send on the existing connection, opening one if there is none.
-    fn send_once(&mut self, action: Action) -> anyhow::Result<()> {
+    fn send_once(&mut self, action: Action) -> std::result::Result<(), ActionSendError> {
         let socket = match self.socket {
             Some(ref mut socket) => socket,
-            None => self.socket.insert(Socket::connect()?),
+            None => self
+                .socket
+                .insert(self.connect().map_err(ActionSendError::Transport)?),
         };
-        match socket.send(Request::Action(action))? {
+        match socket
+            .send(Request::Action(action))
+            .map_err(ActionSendError::Transport)?
+        {
             Ok(Response::Handled) => Ok(()),
-            Ok(response) => anyhow::bail!("unexpected Niri response: {response:?}"),
-            Err(error) => anyhow::bail!(error),
+            Ok(response) => Err(ActionSendError::Rejected(format!(
+                "unexpected Niri response: {response:?}"
+            ))),
+            Err(error) => Err(ActionSendError::Rejected(error)),
         }
     }
 }
 
 impl ActionTransport for SocketActionTransport {
     fn send(&mut self, action: Action) -> anyhow::Result<()> {
-        let Err(error) = self.send_once(action.clone()) else {
-            return Ok(());
-        };
-        tracing::debug!(%error, "retrying Niri action on a fresh socket");
-        self.socket = None;
-        self.send_once(action)
+        let had_existing = self.socket.is_some();
+        match self.send_once(action.clone()) {
+            Ok(()) => Ok(()),
+            Err(ActionSendError::Rejected(error)) => anyhow::bail!("{error}"),
+            Err(ActionSendError::Transport(error)) => {
+                self.socket = None;
+                if had_existing && action_is_idempotent(&action) {
+                    tracing::debug!(%error, "retrying idempotent Niri action on a fresh socket");
+                    match self.send_once(action) {
+                        Ok(()) => Ok(()),
+                        Err(ActionSendError::Rejected(retry_error)) => {
+                            anyhow::bail!("{retry_error}")
+                        }
+                        Err(ActionSendError::Transport(retry_error)) => {
+                            self.socket = None;
+                            Err(retry_error.into())
+                        }
+                    }
+                } else if had_existing {
+                    anyhow::bail!(
+                        "reused Niri action socket failed after sending non-idempotent action; outcome is uncertain: {error}"
+                    );
+                } else {
+                    Err(error.into())
+                }
+            }
+        }
     }
 }
 
@@ -701,15 +840,21 @@ fn restore_focus_after_failure<T: ActionTransport>(
 }
 
 fn restore_cursor_position(
+    request_id: Option<u64>,
     position: Option<(f64, f64)>,
-    cursor_restore_tx: &Sender<(f64, f64)>,
+    cursor_restore_tx: &Sender<CursorRestoreRequest>,
     status: &mut RestorationStatus,
+    wake: &WakeHandle,
 ) {
-    let Some(position) = position else {
+    let Some((x, y)) = position else {
         return;
     };
-    *status = if cursor_restore_tx.send(position).is_ok() {
-        RestorationStatus::Completed
+    *status = if cursor_restore_tx
+        .send(CursorRestoreRequest { request_id, x, y })
+        .is_ok()
+    {
+        wake.wake();
+        RestorationStatus::Queued
     } else {
         RestorationStatus::Failed("cursor restore channel is unavailable".into())
     };
@@ -1341,5 +1486,254 @@ mod tests {
         assert!(state.snapshot().overview_open);
 
         server.join().unwrap();
+    }
+
+    #[test]
+    fn expired_action_request_skips_execution_and_reports_failure() {
+        use crate::wake::WakePipe;
+        use crossbeam_channel::unbounded;
+
+        let (cursor_tx, cursor_rx) = unbounded();
+        let (health_tx, _health_rx) = unbounded();
+        let (tx_tx, tx_rx) = unbounded();
+        let wake = WakePipe::new().unwrap();
+        let mut transport = FlakyTransport::default();
+        let now = Instant::now();
+
+        handle_action_request(
+            NiriRequest {
+                request_id: Some(77),
+                deadline: Some(now),
+                command: NiriCommand::MoveTiled {
+                    window_id: 5,
+                    source_workspace_id: 1,
+                    workspace_id: 2,
+                    column: 1,
+                    join: None,
+                    source_joined: false,
+                    restore_focus: Some(9),
+                    restore_cursor: Some((12.0, 34.0)),
+                },
+            },
+            now,
+            &mut transport,
+            &cursor_tx,
+            &health_tx,
+            &tx_tx,
+            &wake.handle(),
+        );
+
+        assert!(
+            transport.sent.borrow().is_empty(),
+            "expired drop must not execute any Niri action"
+        );
+        assert!(cursor_rx.try_recv().is_err());
+        let result = tx_rx.try_recv().expect("expired transaction result");
+        assert_eq!(result.request_id, 77);
+        assert!(result.completed_steps.is_empty());
+        assert_eq!(
+            result.failure,
+            Some(ActionStepFailure {
+                step: ActionStep::FocusWindow,
+                error: "drop action expired before execution".into(),
+            })
+        );
+        assert_eq!(result.focus_restoration, RestorationStatus::NotRequested);
+        assert_eq!(result.cursor_restoration, RestorationStatus::NotRequested);
+    }
+
+    #[test]
+    fn cursor_restore_reports_queued_with_request_id() {
+        use crate::wake::WakePipe;
+        use crossbeam_channel::unbounded;
+
+        let (cursor_tx, cursor_rx) = unbounded();
+        let (health_tx, _health_rx) = unbounded();
+        let (tx_tx, tx_rx) = unbounded();
+        let wake = WakePipe::new().unwrap();
+        let mut transport = FlakyTransport::default();
+        let now = Instant::now();
+
+        handle_action_request(
+            NiriRequest {
+                request_id: Some(88),
+                deadline: Some(now + Duration::from_secs(5)),
+                command: NiriCommand::MoveFloating {
+                    window_id: 5,
+                    source_workspace_id: 1,
+                    workspace_id: 1,
+                    x: 10.0,
+                    y: 20.0,
+                    make_floating: false,
+                    restore_focus: None,
+                    restore_cursor: Some((320.5, 480.25)),
+                },
+            },
+            now,
+            &mut transport,
+            &cursor_tx,
+            &health_tx,
+            &tx_tx,
+            &wake.handle(),
+        );
+
+        assert_eq!(
+            cursor_rx.try_recv().unwrap(),
+            CursorRestoreRequest {
+                request_id: Some(88),
+                x: 320.5,
+                y: 480.25,
+            }
+        );
+        let result = tx_rx.try_recv().unwrap();
+        assert_eq!(result.cursor_restoration, RestorationStatus::Queued);
+    }
+
+    #[test]
+    fn action_idempotency_separates_absolute_from_relative_actions() {
+        assert!(action_is_idempotent(&Action::FocusWindow { id: 1 }));
+        assert!(action_is_idempotent(&Action::FocusWorkspace {
+            reference: WorkspaceReferenceArg::Id(1),
+        }));
+        assert!(action_is_idempotent(&Action::MoveColumnToIndex {
+            index: 2
+        }));
+        assert!(action_is_idempotent(&Action::MoveFloatingWindow {
+            id: Some(1),
+            x: niri_ipc::PositionChange::SetFixed(10.0),
+            y: niri_ipc::PositionChange::SetFixed(20.0),
+        }));
+
+        assert!(!action_is_idempotent(&Action::MoveColumnRight {}));
+        assert!(!action_is_idempotent(&Action::MoveColumnLeft {}));
+        assert!(!action_is_idempotent(&Action::ConsumeOrExpelWindowLeft {
+            id: Some(1),
+        }));
+        assert!(!action_is_idempotent(&Action::FocusWorkspaceUp {}));
+        assert!(!action_is_idempotent(&Action::ToggleOverview {}));
+        assert!(!action_is_idempotent(&Action::CloseWindow { id: None }));
+    }
+
+    #[test]
+    fn socket_action_transport_never_retries_rejection_or_lost_relative_reply_and_retries_idempotent_once()
+     {
+        use crate::test_fixtures::SocketTestDir;
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::UnixListener;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        // 1. Rejection on an idempotent action must NOT be retried.
+        {
+            let dir = SocketTestDir::new("act-rej");
+            let path = dir.join("niri.sock");
+            let listener = UnixListener::bind(&path).expect("bind fake Niri action socket");
+            let requests = Arc::new(AtomicUsize::new(0));
+            let server_requests = Arc::clone(&requests);
+            let server = thread::spawn(move || {
+                let (stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut writer = stream;
+                let mut line = String::new();
+                // First action succeeds to establish a reused socket.
+                reader.read_line(&mut line).unwrap();
+                server_requests.fetch_add(1, Ordering::SeqCst);
+                writeln!(writer, r#"{{"Ok":"Handled"}}"#).unwrap();
+                writer.flush().unwrap();
+                // Second action is rejected by Niri.
+                line.clear();
+                reader.read_line(&mut line).unwrap();
+                server_requests.fetch_add(1, Ordering::SeqCst);
+                writeln!(writer, r#"{{"Err":"window not found"}}"#).unwrap();
+                writer.flush().unwrap();
+            });
+
+            let mut transport = SocketActionTransport::for_path(path);
+            transport.send(Action::FocusWindow { id: 1 }).unwrap();
+            let err = transport
+                .send(Action::FocusWindow { id: 999 })
+                .expect_err("Niri rejection must return error");
+            assert!(err.to_string().contains("window not found"), "{err}");
+            server.join().unwrap();
+            assert_eq!(
+                requests.load(Ordering::SeqCst),
+                2,
+                "rejection must not retry"
+            );
+        }
+
+        // 2. Lost reply on MoveColumnRight (non-idempotent) on a reused socket must NOT be retried.
+        {
+            let dir = SocketTestDir::new("act-rel");
+            let path = dir.join("niri.sock");
+            let listener = UnixListener::bind(&path).expect("bind fake Niri action socket");
+            let accepts = Arc::new(AtomicUsize::new(0));
+            let server_accepts = Arc::clone(&accepts);
+            let server = thread::spawn(move || {
+                let (stream, _) = listener.accept().unwrap();
+                server_accepts.fetch_add(1, Ordering::SeqCst);
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut writer = stream;
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                writeln!(writer, r#"{{"Ok":"Handled"}}"#).unwrap();
+                writer.flush().unwrap();
+                // Read MoveColumnRight and close without replying.
+                line.clear();
+                reader.read_line(&mut line).unwrap();
+            });
+
+            let mut transport = SocketActionTransport::for_path(path);
+            transport.send(Action::FocusWindow { id: 1 }).unwrap();
+            let err = transport
+                .send(Action::MoveColumnRight {})
+                .expect_err("lost reply on relative action must fail without retry");
+            assert!(
+                err.to_string().contains("uncertain"),
+                "expected uncertain outcome error, got: {err}"
+            );
+            server.join().unwrap();
+            assert_eq!(accepts.load(Ordering::SeqCst), 1);
+        }
+
+        // 3. Broken reused socket on FocusWindow (idempotent) retries once and succeeds.
+        {
+            let dir = SocketTestDir::new("act-idem");
+            let path = dir.join("niri.sock");
+            let listener = UnixListener::bind(&path).expect("bind fake Niri action socket");
+            let accepts = Arc::new(AtomicUsize::new(0));
+            let server_accepts = Arc::clone(&accepts);
+            let server = thread::spawn(move || {
+                // Connection 1: handle first request, then drop before second reply.
+                let (stream1, _) = listener.accept().unwrap();
+                server_accepts.fetch_add(1, Ordering::SeqCst);
+                let mut reader = BufReader::new(stream1.try_clone().unwrap());
+                let mut writer = stream1;
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                writeln!(writer, r#"{{"Ok":"Handled"}}"#).unwrap();
+                writer.flush().unwrap();
+                line.clear();
+                let _ = reader.read_line(&mut line);
+                drop(writer);
+                drop(reader);
+
+                // Connection 2: accept retry and succeed.
+                let (stream2, _) = listener.accept().unwrap();
+                server_accepts.fetch_add(1, Ordering::SeqCst);
+                let mut reader = BufReader::new(stream2.try_clone().unwrap());
+                let mut writer = stream2;
+                line.clear();
+                reader.read_line(&mut line).unwrap();
+                writeln!(writer, r#"{{"Ok":"Handled"}}"#).unwrap();
+                writer.flush().unwrap();
+            });
+
+            let mut transport = SocketActionTransport::for_path(path);
+            transport.send(Action::FocusWindow { id: 1 }).unwrap();
+            transport.send(Action::FocusWindow { id: 2 }).unwrap();
+            server.join().unwrap();
+            assert_eq!(accepts.load(Ordering::SeqCst), 2);
+        }
     }
 }

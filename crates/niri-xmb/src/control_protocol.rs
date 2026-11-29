@@ -150,7 +150,10 @@ pub fn parse_command(command: &str) -> std::result::Result<ControlCommand, Strin
             let parsed = (|| {
                 let source_window_id = source.parse().ok()?;
                 let target_workspace_id = workspace.parse().ok()?;
-                let target_window_id = target.parse::<u64>().ok().filter(|id| *id != 0);
+                let target_window_id = match target.parse::<u64>().ok()? {
+                    0 => None,
+                    id => Some(id),
+                };
                 let fraction = fraction.parse::<f32>().ok()?;
                 if !fraction.is_finite() || !(0.0..=1.0).contains(&fraction) {
                     return None;
@@ -278,6 +281,8 @@ mod tests {
         assert!(parse_command("cycle-window DP-1 nope").is_err());
         assert!(parse_command("drop 1 2 0 NaN").is_err());
         assert!(parse_command("drop 1 2 0 0.5 10").is_err());
+        assert!(parse_command("drop 1 2 bogus 0.5").is_err());
+        assert!(parse_command("drop 1 2 -1 0.5").is_err());
     }
 
     #[test]
