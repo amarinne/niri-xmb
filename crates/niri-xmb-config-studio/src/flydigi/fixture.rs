@@ -154,6 +154,10 @@ impl Source for FixtureSource {
         })
     }
 
+    fn switch_controller(&mut self) -> Result<PageLoad, String> {
+        self.open_page(OpenTarget::Active)
+    }
+
     fn load_slot(&mut self, slot: usize) -> Result<SlotLoad, String> {
         Ok(SlotLoad {
             slot,

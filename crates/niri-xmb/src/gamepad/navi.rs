@@ -1,7 +1,6 @@
 //! Navi mode: pointer/scroll sticks, triggers, modsets, and keyboard actions.
 
 use super::GamepadEvent;
-use super::hat::{HatAxis, HatMachine, NAVI, dpad_code, dpad_index, hat_axis, hat_direction};
 use super::xhb::XhbState;
 use crate::config::{
     GamepadConfig, GamepadMode, GamepadModsetInput, GamepadNaviConfig, GamepadPointerAccelConfig,
@@ -11,6 +10,9 @@ use crate::config::{
 };
 use anyhow::Result;
 use evdev::{AbsoluteAxisCode, EventType, InputEvent};
+use niri_xmb::gamepad_hat::{
+    HatAxis, HatMachine, NAVI, dpad_code, dpad_index, hat_axis, hat_direction,
+};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};

@@ -11,7 +11,7 @@ fn mapper(config: &GamepadConfig, studio: bool, popup: bool, mode: GamepadMode) 
 }
 
 fn feed(mapper: &mut PadMapper, event: InputEvent) -> Vec<GamepadEvent> {
-    let (toggle, events) = mapper.feed(&event, Duration::from_secs(1));
+    let (toggle, events) = mapper.feed(&event, Duration::from_secs(1), true);
     assert!(!toggle);
     events
 }
@@ -163,10 +163,10 @@ fn event_boundary_popup_stick_keeps_pointer_motion_in_both_modes() {
     for mode in [GamepadMode::Game, GamepadMode::Navi] {
         let mut mapper = mapper(&GamepadConfig::default(), false, true, mode);
         assert!(feed(&mut mapper, abs(AbsoluteAxisCode::ABS_X, 32767)).is_empty());
-        assert!(mapper.tick(now).is_empty());
+        assert!(mapper.tick(now, true).is_empty());
         assert!(
             mapper
-                .tick(now + Duration::from_millis(20))
+                .tick(now + Duration::from_millis(20), true)
                 .iter()
                 .any(|e| matches!(e, GamepadEvent::PointerMotion { dx, .. } if *dx > 0.0))
         );
@@ -182,8 +182,12 @@ fn event_boundary_popup_keeps_toggle_and_rescue_in_both_modes() {
         mapper.rescue_feed(&key(KeyCode::BTN_THUMBL, 1), now);
         mapper.rescue_feed(&key(KeyCode::BTN_THUMBR, 1), now);
         assert!(mapper.rescue_activate(now + Duration::from_secs(10)));
-        assert!(!mapper.feed(&key(KeyCode::BTN_MODE, 1), Duration::ZERO).0);
-        let (toggle, events) = mapper.feed(&key(KeyCode::BTN_START, 1), Duration::ZERO);
+        assert!(
+            !mapper
+                .feed(&key(KeyCode::BTN_MODE, 1), Duration::ZERO, true)
+                .0
+        );
+        let (toggle, events) = mapper.feed(&key(KeyCode::BTN_START, 1), Duration::ZERO, true);
         assert!(toggle);
         assert!(events.is_empty());
     }
@@ -248,7 +252,7 @@ fn event_boundary_game_studio_routes_all_configured_verbs_and_grabs() {
                 assert!(feed(&mut mapper, key(KeyCode::BTN_WEST, 0)).is_empty());
                 assert!(feed(&mut mapper, abs(AbsoluteAxisCode::ABS_X, 32767)).is_empty());
                 assert!(feed(&mut mapper, abs(AbsoluteAxisCode::ABS_Z, 255)).is_empty());
-                assert!(mapper.tick(std::time::Instant::now()).is_empty());
+                assert!(mapper.tick(std::time::Instant::now(), true).is_empty());
             }
         }
     }
@@ -433,4 +437,133 @@ fn event_boundary_game_studio_focus_exit_releases_target_and_gates_held_inputs()
     context.focus(context.focus.clone(), false);
     mapper.sync(context);
     assert!(feed(&mut mapper, key(KeyCode::BTN_SOUTH, 1)).is_empty());
+}
+
+#[test]
+fn blocked_grab_suppresses_mapped_actions_while_allowing_toggle_and_release_tracking() {
+    use std::time::Instant;
+    let config = GamepadConfig::default();
+
+    // Navi desktop actions and pointer ticks are suppressed while owns_pad is false.
+    let mut navi = mapper(&config, false, false, GamepadMode::Navi);
+    let now = Instant::now();
+    assert_eq!(
+        navi.feed(&key(KeyCode::BTN_SOUTH, 1), Duration::ZERO, false),
+        (false, Vec::new())
+    );
+    assert_eq!(
+        navi.feed(&abs(AbsoluteAxisCode::ABS_X, 32767), Duration::ZERO, false),
+        (false, Vec::new())
+    );
+    assert!(navi.tick(now, false).is_empty());
+    assert!(navi.tick(now + Duration::from_millis(30), false).is_empty());
+
+    // Mode toggle still fires when grab is blocked so the user can recover.
+    assert_eq!(
+        navi.feed(&key(KeyCode::BTN_MODE, 1), Duration::ZERO, false),
+        (false, Vec::new())
+    );
+    assert_eq!(
+        navi.feed(&key(KeyCode::BTN_START, 1), Duration::ZERO, false),
+        (true, Vec::new())
+    );
+
+    // Popup and Studio verbs are also suppressed while owns_pad is false.
+    let mut popup = mapper(&config, false, true, GamepadMode::Game);
+    assert_eq!(
+        popup.feed(&key(KeyCode::BTN_SOUTH, 1), Duration::ZERO, false),
+        (false, Vec::new())
+    );
+    let mut studio = mapper(&config, true, false, GamepadMode::Game);
+    assert_eq!(
+        studio.feed(&key(KeyCode::BTN_SOUTH, 1), Duration::ZERO, false),
+        (false, Vec::new())
+    );
+
+    // Physical release tracking still runs while owns_pad is false: a button held across a
+    // context transition and released while unowned is unblocked once ownership returns.
+    let mut ctx = PadContext::new(GamepadMode::Game);
+    let mut gated = PadMapper::new(&config, ctx.clone(), HashMap::new());
+    gated.feed(&key(KeyCode::BTN_SOUTH, 1), Duration::ZERO, true);
+    ctx.focus(None, true);
+    gated.sync(ctx);
+    // Still held after transition, released while grab is blocked (owns_pad = false).
+    assert_eq!(
+        gated.feed(&key(KeyCode::BTN_SOUTH, 0), Duration::ZERO, false),
+        (false, Vec::new())
+    );
+    // Once grab succeeds (owns_pad = true), a fresh press dispatches normally.
+    assert_eq!(
+        gated.feed(&key(KeyCode::BTN_SOUTH, 1), Duration::ZERO, true),
+        (false, vec![GamepadEvent::Popup(PopupVerb::Confirm)])
+    );
+}
+
+#[test]
+fn reconcile_grab_updates_ownership_across_failures_retries_and_ungrab() {
+    use super::context::GrabRetry;
+    use super::reader::reconcile_grab_with;
+    use super::status::GamepadReaderStatus;
+    use std::path::Path;
+    use std::time::Instant;
+
+    let now = Instant::now();
+    let mut retry = GrabRetry::default();
+    retry.reset(now);
+    let mut reader = GamepadReaderStatus {
+        path: "/dev/input/event0".into(),
+        owns_pad: false,
+        grabbed: false,
+        grab_error: None,
+    };
+
+    // Required grab fails -> owns_pad is false and grab_error is recorded.
+    reconcile_grab_with(
+        Path::new("/dev/input/event0"),
+        true,
+        &mut retry,
+        &mut reader,
+        now,
+        |_| {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::ResourceBusy,
+                "busy",
+            ))
+        },
+    );
+    assert!(!reader.grabbed);
+    assert!(!reader.owns_pad);
+    assert!(reader.grab_error.is_some());
+
+    // Retry after 250ms succeeds -> grabbed and owns_pad become true.
+    reconcile_grab_with(
+        Path::new("/dev/input/event0"),
+        true,
+        &mut retry,
+        &mut reader,
+        now + Duration::from_millis(250),
+        |grab| {
+            assert!(grab);
+            Ok(())
+        },
+    );
+    assert!(reader.grabbed);
+    assert!(reader.owns_pad);
+    assert!(reader.grab_error.is_none());
+
+    // Dropping grab requirement ungrabs while keeping owns_pad = true.
+    reconcile_grab_with(
+        Path::new("/dev/input/event0"),
+        false,
+        &mut retry,
+        &mut reader,
+        now + Duration::from_millis(300),
+        |grab| {
+            assert!(!grab);
+            Ok(())
+        },
+    );
+    assert!(!reader.grabbed);
+    assert!(reader.owns_pad);
+    assert!(reader.grab_error.is_none());
 }

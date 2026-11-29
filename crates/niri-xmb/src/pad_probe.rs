@@ -271,9 +271,8 @@ pub fn discover_snapshot(configured: &[String]) -> DiscoverySnapshot {
             }
             candidates.push(configured_candidate(path));
         }
-        // Repeated configured paths must not start duplicate readers.
-        let mut seen = std::collections::BTreeSet::new();
-        candidates.retain(|candidate| seen.insert(candidate.node.path.clone()));
+        // Repeated configured paths or aliases to the same node must not start duplicate readers.
+        deduplicate_candidates(&mut candidates);
         return DiscoverySnapshot {
             candidates,
             rejected: 0,
@@ -284,12 +283,36 @@ pub fn discover_snapshot(configured: &[String]) -> DiscoverySnapshot {
     discover_automatic()
 }
 
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum CandidateIdentity {
+    Sysfs(String, PathBuf),
+    Path(PathBuf),
+}
+
+fn candidate_identity(candidate: &DeviceCandidate) -> CandidateIdentity {
+    if !candidate.node.dev.is_empty() || !candidate.node.sysfs.as_os_str().is_empty() {
+        CandidateIdentity::Sysfs(candidate.node.dev.clone(), candidate.node.sysfs.clone())
+    } else {
+        CandidateIdentity::Path(candidate.node.path.clone())
+    }
+}
+
+fn deduplicate_candidates(candidates: &mut Vec<DeviceCandidate>) {
+    let mut seen = std::collections::BTreeSet::new();
+    candidates.retain(|candidate| seen.insert(candidate_identity(candidate)));
+}
+
 fn configured_candidate(path: PathBuf) -> DeviceCandidate {
+    let canonical = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+    let (dev, sysfs) = match read_sysfs_metadata(&canonical) {
+        Ok(meta) => (meta.dev, meta.sysfs_path),
+        Err(_) => (String::new(), PathBuf::new()),
+    };
     DeviceCandidate {
         node: NodeId {
-            path: path.clone(),
-            dev: String::new(),
-            sysfs: PathBuf::new(),
+            path: canonical,
+            dev,
+            sysfs,
         },
         display_path: path,
     }
@@ -558,5 +581,59 @@ mod tests {
                 Xbox
             );
         }
+    }
+
+    #[test]
+    fn configured_symlink_alias_deduplicates_and_keeps_first_display_path() {
+        let dir = std::env::temp_dir().join(format!("niri-xmb-pad-probe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let target = dir.join("event99");
+        let alias = dir.join("by-id-alias");
+        std::fs::write(&target, b"").expect("create target");
+        std::os::unix::fs::symlink(&target, &alias).expect("create symlink");
+        let canonical = std::fs::canonicalize(&target).expect("canonical target");
+
+        let symlink_first =
+            discover_snapshot(&[alias.display().to_string(), target.display().to_string()]);
+        assert_eq!(symlink_first.candidates.len(), 1);
+        assert_eq!(symlink_first.candidates[0].display_path, alias);
+        assert_eq!(symlink_first.candidates[0].node.path, canonical);
+
+        let target_first =
+            discover_snapshot(&[target.display().to_string(), alias.display().to_string()]);
+        assert_eq!(target_first.candidates.len(), 1);
+        assert_eq!(target_first.candidates[0].display_path, target);
+        assert_eq!(target_first.candidates[0].node.path, canonical);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn candidates_with_same_sysfs_identity_deduplicate_preserving_first_display_path() {
+        let mut candidates = vec![
+            DeviceCandidate {
+                node: NodeId {
+                    path: PathBuf::from("/dev/input/event7"),
+                    dev: "13:71".into(),
+                    sysfs: PathBuf::from("/sys/class/input/event7/device"),
+                },
+                display_path: PathBuf::from("/dev/input/by-id/usb-pad-event-joystick"),
+            },
+            DeviceCandidate {
+                node: NodeId {
+                    path: PathBuf::from("/dev/input/event7-dup"),
+                    dev: "13:71".into(),
+                    sysfs: PathBuf::from("/sys/class/input/event7/device"),
+                },
+                display_path: PathBuf::from("/dev/input/event7"),
+            },
+        ];
+        deduplicate_candidates(&mut candidates);
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(
+            candidates[0].display_path,
+            Path::new("/dev/input/by-id/usb-pad-event-joystick")
+        );
     }
 }
