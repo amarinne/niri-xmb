@@ -11,8 +11,9 @@
 //! are inert. The pad is released as soon as the daemon
 //! returns.
 
-use evdev::{Device, EventType, KeyCode};
+use evdev::{Device, EventType, InputEvent, KeyCode};
 use niri_xmb::config::{Config, GamepadPreset, PopupVerb, popup_button_map};
+use niri_xmb::gamepad_hat::{HatMachine, NAVI, dpad_code, dpad_index, hat_axis};
 use niri_xmb::pad_probe::{discover_snapshot, normalize_event_for_preset, resolve_identity};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use serde_json::Value;
@@ -154,6 +155,52 @@ fn repeat_due(pressed_at: Instant, last_fire: Instant, now: Instant) -> bool {
     now.duration_since(pressed_at) >= DELAY && now.duration_since(last_fire) >= RATE
 }
 
+/// Translate one evdev event into `(button_code, pressed)` edges.
+/// Routes both `BTN_DPAD_*` keys and `ABS_HAT0X`/`ABS_HAT0Y` through the
+/// shared [`HatMachine`] so hat-only controllers navigate Studio and
+/// dual-reporting hat+key pads do not double-fire.
+fn translate_takeover_event(
+    event: &InputEvent,
+    preset: GamepadPreset,
+    hat: &mut HatMachine,
+) -> Vec<(u16, bool)> {
+    let event = normalize_event_for_preset(event, preset);
+    let mut out = Vec::new();
+    match event.event_type() {
+        EventType::KEY => {
+            let code = event.code();
+            if dpad_index(code).is_some() {
+                let delta = hat.key(code, event.value(), true);
+                if let Some(index) = delta.release {
+                    out.push((dpad_code(index), false));
+                }
+                if let Some(index) = delta.press {
+                    out.push((dpad_code(index), true));
+                }
+            } else {
+                match event.value() {
+                    1 => out.push((code, true)),
+                    0 => out.push((code, false)),
+                    _ => {}
+                }
+            }
+        }
+        EventType::ABSOLUTE => {
+            if let Some(axis) = hat_axis(event.code()) {
+                let delta = hat.axis(axis, event.value(), true);
+                if let Some(index) = delta.release {
+                    out.push((dpad_code(index), false));
+                }
+                if let Some(index) = delta.press {
+                    out.push((dpad_code(index), true));
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
 fn worker_loop(
     mut device: Device,
     preset: GamepadPreset,
@@ -165,6 +212,7 @@ fn worker_loop(
         let _ = device.grab();
     }
     let mut held: HashMap<u16, (Instant, Instant)> = HashMap::new();
+    let mut hat = HatMachine::new(NAVI);
     let mut want_grab = grabbed;
     let mut stopped = false;
     while !stopped {
@@ -175,6 +223,8 @@ fn worker_loop(
                     if grab {
                         let _ = device.grab();
                     } else {
+                        held.clear();
+                        hat.reset();
                         let _ = device.ungrab();
                     }
                 }
@@ -204,23 +254,18 @@ fn worker_loop(
                         Ok(batch) => {
                             let now = Instant::now();
                             for event in batch {
-                                let event = normalize_event_for_preset(&event, preset);
-                                if event.event_type() != EventType::KEY {
-                                    continue;
-                                }
-                                let code = event.code();
-                                match event.value() {
-                                    1 => {
+                                for (code, pressed) in
+                                    translate_takeover_event(&event, preset, &mut hat)
+                                {
+                                    if pressed {
                                         held.insert(code, (now, now));
                                         let _ = events.send(WorkerEvent::Button {
                                             code,
                                             repeat: false,
                                         });
-                                    }
-                                    0 => {
+                                    } else {
                                         held.remove(&code);
                                     }
-                                    _ => {}
                                 }
                             }
                         }
@@ -320,9 +365,16 @@ impl TakeoverController {
     /// Update input only when the file loads or a save succeeds, as keyboard verbs do.
     pub(crate) fn set_saved_config(&mut self, saved: &Value) {
         self.buttons = saved_button_map(saved);
-        self.enabled = saved["gamepad"]["studio_navigation"]
+        let gamepad_enabled = saved["gamepad"]["enabled"].as_bool().unwrap_or(true);
+        let studio_navigation = saved["gamepad"]["studio_navigation"]
             .as_bool()
             .unwrap_or(true);
+        self.enabled = gamepad_enabled && studio_navigation;
+        if !self.enabled {
+            self.active = None;
+            self.last_error = None;
+            self.next_retry = None;
+        }
     }
 
     pub(crate) fn is_active(&self) -> bool {
@@ -695,5 +747,119 @@ mod tests {
         assert!(matches!(cmds.try_recv(), Ok(WorkerCmd::Stop)));
         assert_eq!(controller.attempts(), 0);
         assert_eq!(controller.last_error(), None);
+    }
+
+    #[test]
+    fn disabled_gamepad_releases_immediately_even_when_studio_navigation_enabled() {
+        let mut controller = TakeoverController::default();
+        let candidate = PadCandidate {
+            display: "pad".to_string(),
+            name: "Test Pad".to_string(),
+            preset: GamepadPreset::Xbox,
+        };
+        let cmds = controller.inject_active(candidate);
+        let mut saved = serde_json::to_value(Config::default()).unwrap();
+        saved["gamepad"]["enabled"] = serde_json::json!(false);
+        saved["gamepad"]["studio_navigation"] = serde_json::json!(true);
+        controller.set_saved_config(&saved);
+        assert!(!controller.is_active());
+        assert!(matches!(cmds.try_recv(), Ok(WorkerCmd::Stop)));
+
+        let roles = controller.tick(
+            true,
+            false,
+            &["/dev/input/event-takeover-nonexistent".to_string()],
+            GamepadPreset::Auto,
+        );
+        assert!(roles.is_empty());
+        assert!(!controller.is_active());
+        assert_eq!(controller.attempts(), 0);
+        assert_eq!(controller.last_error(), None);
+    }
+
+    #[test]
+    fn hat_only_events_translate_to_dpad_navigation_edges() {
+        use evdev::AbsoluteAxisCode;
+
+        let mut hat = HatMachine::new(NAVI);
+        let up = InputEvent::new(EventType::ABSOLUTE.0, AbsoluteAxisCode::ABS_HAT0Y.0, -1);
+        let down = InputEvent::new(EventType::ABSOLUTE.0, AbsoluteAxisCode::ABS_HAT0Y.0, 1);
+        let neutral_y = InputEvent::new(EventType::ABSOLUTE.0, AbsoluteAxisCode::ABS_HAT0Y.0, 0);
+        let left = InputEvent::new(EventType::ABSOLUTE.0, AbsoluteAxisCode::ABS_HAT0X.0, -1);
+        let right = InputEvent::new(EventType::ABSOLUTE.0, AbsoluteAxisCode::ABS_HAT0X.0, 1);
+        let neutral_x = InputEvent::new(EventType::ABSOLUTE.0, AbsoluteAxisCode::ABS_HAT0X.0, 0);
+
+        assert_eq!(
+            translate_takeover_event(&up, GamepadPreset::Xbox, &mut hat),
+            vec![(KeyCode::BTN_DPAD_UP.0, true)]
+        );
+        // Direct vertical reversal releases Up before pressing Down.
+        assert_eq!(
+            translate_takeover_event(&down, GamepadPreset::Xbox, &mut hat),
+            vec![
+                (KeyCode::BTN_DPAD_UP.0, false),
+                (KeyCode::BTN_DPAD_DOWN.0, true),
+            ]
+        );
+        assert_eq!(
+            translate_takeover_event(&neutral_y, GamepadPreset::Xbox, &mut hat),
+            vec![(KeyCode::BTN_DPAD_DOWN.0, false)]
+        );
+        assert_eq!(
+            translate_takeover_event(&left, GamepadPreset::Xbox, &mut hat),
+            vec![(KeyCode::BTN_DPAD_LEFT.0, true)]
+        );
+        assert_eq!(
+            translate_takeover_event(&right, GamepadPreset::Xbox, &mut hat),
+            vec![
+                (KeyCode::BTN_DPAD_LEFT.0, false),
+                (KeyCode::BTN_DPAD_RIGHT.0, true),
+            ]
+        );
+        assert_eq!(
+            translate_takeover_event(&neutral_x, GamepadPreset::Xbox, &mut hat),
+            vec![(KeyCode::BTN_DPAD_RIGHT.0, false)]
+        );
+    }
+
+    #[test]
+    fn dual_reporting_hat_and_key_dpad_deduplicates_both_orders() {
+        use evdev::AbsoluteAxisCode;
+
+        // Hat fires first, then matching D-pad key: only one press and one release.
+        let mut hat = HatMachine::new(NAVI);
+        let hat_left = InputEvent::new(EventType::ABSOLUTE.0, AbsoluteAxisCode::ABS_HAT0X.0, -1);
+        let key_left_down = InputEvent::new(EventType::KEY.0, KeyCode::BTN_DPAD_LEFT.0, 1);
+        let hat_zero = InputEvent::new(EventType::ABSOLUTE.0, AbsoluteAxisCode::ABS_HAT0X.0, 0);
+        let key_left_up = InputEvent::new(EventType::KEY.0, KeyCode::BTN_DPAD_LEFT.0, 0);
+
+        assert_eq!(
+            translate_takeover_event(&hat_left, GamepadPreset::Xbox, &mut hat),
+            vec![(KeyCode::BTN_DPAD_LEFT.0, true)]
+        );
+        assert!(translate_takeover_event(&key_left_down, GamepadPreset::Xbox, &mut hat).is_empty());
+        assert!(translate_takeover_event(&hat_zero, GamepadPreset::Xbox, &mut hat).is_empty());
+        assert_eq!(
+            translate_takeover_event(&key_left_up, GamepadPreset::Xbox, &mut hat),
+            vec![(KeyCode::BTN_DPAD_LEFT.0, false)]
+        );
+
+        // Key fires first, then matching hat: still only one press and one release.
+        let mut hat = HatMachine::new(NAVI);
+        let key_up_down = InputEvent::new(EventType::KEY.0, KeyCode::BTN_DPAD_UP.0, 1);
+        let hat_up = InputEvent::new(EventType::ABSOLUTE.0, AbsoluteAxisCode::ABS_HAT0Y.0, -1);
+        let key_up_up = InputEvent::new(EventType::KEY.0, KeyCode::BTN_DPAD_UP.0, 0);
+        let hat_y_zero = InputEvent::new(EventType::ABSOLUTE.0, AbsoluteAxisCode::ABS_HAT0Y.0, 0);
+
+        assert_eq!(
+            translate_takeover_event(&key_up_down, GamepadPreset::Xbox, &mut hat),
+            vec![(KeyCode::BTN_DPAD_UP.0, true)]
+        );
+        assert!(translate_takeover_event(&hat_up, GamepadPreset::Xbox, &mut hat).is_empty());
+        assert!(translate_takeover_event(&key_up_up, GamepadPreset::Xbox, &mut hat).is_empty());
+        assert_eq!(
+            translate_takeover_event(&hat_y_zero, GamepadPreset::Xbox, &mut hat),
+            vec![(KeyCode::BTN_DPAD_UP.0, false)]
+        );
     }
 }
