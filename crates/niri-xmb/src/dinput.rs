@@ -246,4 +246,60 @@ mod tests {
             ParseError::ReportId { got: 0x05 }
         );
     }
+
+    #[test]
+    fn parses_each_button_and_dpad_bit_individually() {
+        type Case = (&'static str, usize, u8, fn(&mut Buttons), fn(&mut DPad));
+        fn no_btn(_: &mut Buttons) {}
+        fn no_dpad(_: &mut DPad) {}
+
+        let cases: &[Case] = &[
+            ("c", 7, 0x01, |b| b.c = true, no_dpad),
+            ("z", 7, 0x02, |b| b.z = true, no_dpad),
+            ("m1", 7, 0x04, |b| b.m1 = true, no_dpad),
+            ("m2", 7, 0x08, |b| b.m2 = true, no_dpad),
+            ("m3", 7, 0x10, |b| b.m3 = true, no_dpad),
+            ("m4", 7, 0x20, |b| b.m4 = true, no_dpad),
+            ("fn", 8, 0x01, |b| b.r#fn = true, no_dpad),
+            ("guide", 8, 0x08, |b| b.guide = true, no_dpad),
+            ("dpad_up", 9, 0x01, no_btn, |d| d.up = true),
+            ("dpad_right", 9, 0x02, no_btn, |d| d.right = true),
+            ("dpad_down", 9, 0x04, no_btn, |d| d.down = true),
+            ("dpad_left", 9, 0x08, no_btn, |d| d.left = true),
+            ("a", 9, 0x10, |b| b.a = true, no_dpad),
+            ("b", 9, 0x20, |b| b.b = true, no_dpad),
+            ("select", 9, 0x40, |b| b.select = true, no_dpad),
+            ("y", 9, 0x80, |b| b.y = true, no_dpad),
+            ("x", 10, 0x01, |b| b.x = true, no_dpad),
+            ("start", 10, 0x02, |b| b.start = true, no_dpad),
+            ("lb", 10, 0x04, |b| b.lb = true, no_dpad),
+            ("rb", 10, 0x08, |b| b.rb = true, no_dpad),
+            ("lt", 10, 0x10, |b| b.lt = true, no_dpad),
+            ("rt", 10, 0x20, |b| b.rt = true, no_dpad),
+            ("ls", 10, 0x40, |b| b.ls = true, no_dpad),
+            ("rs", 10, 0x80, |b| b.rs = true, no_dpad),
+        ];
+
+        assert_eq!(cases.len(), 24);
+        for &(name, byte_index, mask, set_btn, set_dpad) in cases {
+            let mut report = [0u8; VADER4_DINPUT_REPORT_LEN];
+            report.copy_from_slice(NEUTRAL);
+            report[byte_index] |= mask;
+
+            let state = Vader4State::parse(&report).unwrap();
+            let mut expected_buttons = Buttons::default();
+            set_btn(&mut expected_buttons);
+            let mut expected_dpad = DPad::default();
+            set_dpad(&mut expected_dpad);
+
+            assert_eq!(
+                state.buttons, expected_buttons,
+                "one-hot bit isolation failed for {name} (byte {byte_index} mask {mask:#04x})"
+            );
+            assert_eq!(
+                state.dpad, expected_dpad,
+                "one-hot dpad isolation failed for {name} (byte {byte_index} mask {mask:#04x})"
+            );
+        }
+    }
 }

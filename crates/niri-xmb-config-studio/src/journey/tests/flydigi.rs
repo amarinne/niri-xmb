@@ -427,3 +427,65 @@ fn banner_above_the_page_keeps_page_ids() {
     );
     assert_eq!(ring(&harness), before, "the ring stays on it");
 }
+
+/// Switch Controller is reachable by pad verbs when a different controller
+/// answers; dirty edits require inline confirmation (Keep Current / Discard & Switch).
+#[test]
+fn flydigi_switch_controller_confirms_dirty_edits_by_verbs() {
+    let mut harness = open_by_verbs();
+    harness.state_mut().flydigi.config.as_mut().unwrap().name = "Unsaved".to_string();
+    harness.state_mut().flydigi.set_different_controller(true);
+    harness.step();
+    harness.step();
+
+    goto_with(&mut harness, |harness| {
+        node_labelled(harness, "Switch Controller", |node| {
+            matches!(node.kind, NodeKind::Field(_))
+        })
+    });
+    press_verb(&mut harness, Verb::Confirm);
+    harness.step();
+    assert!(
+        harness.state().flydigi.pending_switch(),
+        "dirty edits open the switch confirmation row"
+    );
+
+    goto_with(&mut harness, |harness| {
+        node_labelled(harness, "Keep Current", |node| {
+            matches!(node.kind, NodeKind::Field(_))
+        })
+    });
+    press_verb(&mut harness, Verb::Confirm);
+    harness.step();
+    assert!(!harness.state().flydigi.pending_switch());
+    assert_eq!(
+        config(&harness).name,
+        "Unsaved",
+        "Keep Current preserves edits"
+    );
+
+    goto_with(&mut harness, |harness| {
+        node_labelled(harness, "Switch Controller", |node| {
+            matches!(node.kind, NodeKind::Field(_))
+        })
+    });
+    press_verb(&mut harness, Verb::Confirm);
+    harness.step();
+    goto_with(&mut harness, |harness| {
+        node_labelled(harness, "Discard & Switch", |node| {
+            matches!(node.kind, NodeKind::Field(_))
+        })
+    });
+    press_verb(&mut harness, Verb::Confirm);
+    // Let the fixture worker complete the switch load.
+    for _ in 0..50 {
+        harness.step();
+        if harness.state().flydigi.config.is_some() && !harness.state().flydigi.dirty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(!harness.state().flydigi.pending_switch());
+    assert!(!harness.state().flydigi.dirty());
+    assert_ne!(config(&harness).name, "Unsaved");
+}

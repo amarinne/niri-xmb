@@ -693,6 +693,8 @@ fn failed_save_keeps_edits_and_blocks_no_later_retry() {
                 error: "device busy".into(),
                 profile_written: false,
                 lighting_written: false,
+                profile_uncertain: false,
+                lighting_uncertain: false,
                 backup: None,
                 input: None,
                 written: None,
@@ -793,6 +795,8 @@ fn profile_written_then_lighting_failure_keeps_only_lighting_dirty() {
                 error: "lighting: device busy".into(),
                 profile_written: true,
                 lighting_written: false,
+                profile_uncertain: false,
+                lighting_uncertain: false,
                 backup: None,
                 input: Some(fixture::restored_input()),
                 written: Some(Box::new(written)),
@@ -988,6 +992,10 @@ impl Source for FailedReadSource {
         })
     }
 
+    fn switch_controller(&mut self) -> Result<PageLoad, String> {
+        self.open_page(OpenTarget::Active)
+    }
+
     fn load_slot(&mut self, slot: usize) -> Result<SlotLoad, String> {
         Ok(failed_slot(slot))
     }
@@ -1034,6 +1042,331 @@ fn failed_profile_worker_reports_input_restore_on_open_and_slot_read() {
         assert!(error.contains("profile read failed"));
         assert!(error.contains("input did not return"));
     }
+    drop(jobs);
+    handle.join().unwrap();
+}
+
+#[test]
+fn hardware_write_error_info_classifies_uncertainty_and_preserves_backup() {
+    let backup = std::path::PathBuf::from("/tmp/backups/100-1-0/slot0.bin");
+    let unchanged = anyhow::Error::new(HardwareWriteError {
+        message: "write failed; unchanged".into(),
+        uncertainty: WriteUncertainty::Unchanged,
+        backup: Some(backup.clone()),
+    });
+    assert_eq!(
+        hardware_error_info(&unchanged),
+        (false, Some("/tmp/backups/100-1-0/slot0.bin".to_string()))
+    );
+
+    let unknown = anyhow::Error::new(HardwareWriteError {
+        message: "readback failed".into(),
+        uncertainty: WriteUncertainty::Unknown,
+        backup: Some(backup.clone()),
+    });
+    assert_eq!(
+        hardware_error_info(&unknown),
+        (true, Some("/tmp/backups/100-1-0/slot0.bin".to_string()))
+    );
+
+    let restored = anyhow::Error::new(HardwareWriteError {
+        message: "mismatch; restored".into(),
+        uncertainty: WriteUncertainty::Restored,
+        backup: Some(backup),
+    });
+    assert_eq!(
+        hardware_error_info(&restored),
+        (true, Some("/tmp/backups/100-1-0/slot0.bin".to_string()))
+    );
+
+    let plain = anyhow::anyhow!("plain transport error");
+    assert_eq!(hardware_error_info(&plain), (false, None));
+}
+
+#[test]
+fn uncertain_save_failure_names_backup_advises_reread_and_clears_slot_cache() {
+    let (mut page, events, jobs) = manual();
+    page.config.as_mut().unwrap().name = "Edited".into();
+    assert!(page.slots[0].is_some());
+    assert!(page.request_save());
+    page.confirm_save();
+    let Job::Save { id, slot, .. } = jobs.try_recv().unwrap() else {
+        panic!("save");
+    };
+    let backup_path = "/tmp/backups/100-1-0/slot0.bin".to_string();
+    events
+        .send(Event::Saved {
+            id,
+            slot,
+            result: Err(SaveFailure {
+                error: "profile: USB read failed".into(),
+                profile_written: false,
+                lighting_written: false,
+                profile_uncertain: true,
+                lighting_uncertain: false,
+                backup: Some(backup_path.clone()),
+                input: Some(fixture::restored_input()),
+                written: None,
+            }),
+        })
+        .unwrap();
+    page.poll();
+    assert!(
+        page.slots[0].is_none(),
+        "uncertain write invalidates slot cache"
+    );
+    assert_eq!(page.last_backup.as_deref(), Some(backup_path.as_str()));
+    let notice = page.notice.as_ref().expect("error notice");
+    assert!(notice.error);
+    assert!(
+        notice.text.contains("device state unknown"),
+        "{}",
+        notice.text
+    );
+    assert!(notice.text.contains("re-read slot"), "{}", notice.text);
+    assert!(notice.text.contains(&backup_path), "{}", notice.text);
+}
+
+#[test]
+fn uncertain_lighting_failure_keeps_reconciled_profile_and_names_backup() {
+    let (mut page, events, jobs) = manual();
+    page.config.as_mut().unwrap().name = "SavedProf".into();
+    page.led.as_mut().unwrap().light_scale ^= 1;
+    assert!(page.request_save());
+    page.confirm_save();
+    let Job::Save {
+        id, slot, config, ..
+    } = jobs.try_recv().unwrap()
+    else {
+        panic!("save");
+    };
+    let backup_path = "/tmp/backups/100-1-1/slot0-led.bin".to_string();
+    events
+        .send(Event::Saved {
+            id,
+            slot,
+            result: Err(SaveFailure {
+                error: "lighting: readback failed".into(),
+                profile_written: true,
+                lighting_written: false,
+                profile_uncertain: false,
+                lighting_uncertain: true,
+                backup: Some(backup_path.clone()),
+                input: Some(fixture::restored_input()),
+                written: Some(Box::new(Snapshot {
+                    config: config.map(|c| *c),
+                    led: None,
+                })),
+            }),
+        })
+        .unwrap();
+    page.poll();
+    assert_eq!(page.config.as_ref(), page.baseline_config.as_ref());
+    assert_ne!(page.led.as_ref(), page.baseline_led.as_ref());
+    assert_eq!(page.last_backup.as_deref(), Some(backup_path.as_str()));
+    let notice = page.notice.as_ref().expect("error notice");
+    assert!(notice.error);
+    assert!(notice.text.contains("profile saved"), "{}", notice.text);
+    assert!(
+        notice.text.contains("lighting device state unknown"),
+        "{}",
+        notice.text
+    );
+    assert!(notice.text.contains(&backup_path), "{}", notice.text);
+}
+
+#[test]
+fn uid_mismatch_enables_switch_controller_clean_and_dirty_confirmation() {
+    let (mut page, events, jobs) = manual();
+    // 1. Clean editor: UID mismatch sets different_controller, clicking Switch Controller
+    // dispatches Job::SwitchController immediately and clears cached slots.
+    page.refresh();
+    let Job::Refresh { id, .. } = jobs.try_recv().unwrap() else {
+        panic!("refresh");
+    };
+    events
+        .send(Event::Summary {
+            id,
+            result: Err(
+                "A different controller answered; use Switch Controller before editing it".into(),
+            ),
+            continues: None,
+        })
+        .unwrap();
+    page.poll();
+    assert!(page.different_controller);
+    assert!(page.request_switch_controller());
+    assert!(!page.pending_switch);
+    let Job::SwitchController { id } = jobs.try_recv().unwrap() else {
+        panic!("expected Job::SwitchController");
+    };
+    assert!(page.slots.iter().all(Option::is_none));
+    assert!(page.config.is_none());
+
+    // Simulate new controller arriving with a different UID.
+    let mut new_summary = fixture::summary().unwrap();
+    new_summary.uid = "AA:BB:CC:DD".into();
+    new_summary.active = 1;
+    events
+        .send(Event::Summary {
+            id,
+            result: Ok(Box::new(PageLoad {
+                summary: new_summary,
+                input: fixture::restored_input(),
+                slot: None,
+            })),
+            continues: Some(1),
+        })
+        .unwrap();
+    events.send(profile(id, 1)).unwrap();
+    events.send(lighting(id, 1)).unwrap();
+    page.poll();
+    assert!(!page.different_controller);
+    assert_eq!(page.summary.as_ref().unwrap().uid, "AA:BB:CC:DD");
+    assert_eq!(page.selected, 1);
+    assert!(!page.dirty());
+
+    // 2. Dirty editor: clicking Switch Controller opens confirmation row; Keep Current preserves
+    // edits; Discard & Switch dispatches Job::SwitchController and clears edits.
+    page.config.as_mut().unwrap().name = "Unsaved".into();
+    assert!(page.dirty());
+    assert!(page.request_switch_controller());
+    assert!(page.pending_switch);
+    assert!(
+        jobs.try_recv().is_err(),
+        "dirty switch must wait for confirmation"
+    );
+
+    page.cancel_switch_controller();
+    assert!(!page.pending_switch);
+    assert_eq!(page.config.as_ref().unwrap().name, "Unsaved");
+    assert!(jobs.try_recv().is_err());
+
+    assert!(page.request_switch_controller());
+    assert!(page.pending_switch);
+    page.confirm_switch_controller();
+    assert!(!page.pending_switch);
+    assert!(page.config.is_none());
+    assert!(matches!(
+        jobs.try_recv().unwrap(),
+        Job::SwitchController { .. }
+    ));
+}
+
+struct SwappingUidSource {
+    pinned_uid: Option<String>,
+    connected_uid: String,
+}
+
+impl Source for SwappingUidSource {
+    fn open_page(&mut self, target: OpenTarget) -> Result<PageLoad, String> {
+        if let Some(pinned) = &self.pinned_uid
+            && pinned != &self.connected_uid
+        {
+            return Err(format!(
+                "{DIFFERENT_CONTROLLER_PREFIX}; use Switch Controller before editing it"
+            ));
+        }
+        self.pinned_uid = Some(self.connected_uid.clone());
+        let mut summary = fixture::summary()?;
+        summary.uid = self.connected_uid.clone();
+        let slot = match target {
+            OpenTarget::Summary => None,
+            OpenTarget::Active => Some(SlotLoad {
+                slot: 0,
+                profile: fixture::config(0),
+                lighting: fixture::led(),
+                input: fixture::restored_input(),
+            }),
+        };
+        Ok(PageLoad {
+            summary,
+            slot,
+            input: fixture::restored_input(),
+        })
+    }
+
+    fn switch_controller(&mut self) -> Result<PageLoad, String> {
+        self.pinned_uid = None;
+        self.open_page(OpenTarget::Active)
+    }
+
+    fn load_slot(&mut self, slot: usize) -> Result<SlotLoad, String> {
+        if let Some(pinned) = &self.pinned_uid
+            && pinned != &self.connected_uid
+        {
+            return Err(format!(
+                "{DIFFERENT_CONTROLLER_PREFIX}; use Switch Controller before editing it"
+            ));
+        }
+        Ok(SlotLoad {
+            slot,
+            profile: fixture::config(slot),
+            lighting: fixture::led(),
+            input: fixture::restored_input(),
+        })
+    }
+
+    fn save(
+        &mut self,
+        _slot: usize,
+        _config: Option<&ControllerConfig>,
+        _led: Option<&LedConfigV2>,
+        _original: &Snapshot,
+    ) -> Result<SaveReport, SaveFailure> {
+        panic!("unused in switch test")
+    }
+}
+
+#[test]
+fn worker_switch_controller_rebinds_pinned_uid() {
+    let (jobs, job_rx) = mpsc::channel();
+    let (events, event_rx) = mpsc::channel();
+    let latest = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(1));
+    let source = SwappingUidSource {
+        pinned_uid: Some("11:22:33:44".into()),
+        connected_uid: "55:66:77:88".into(),
+    };
+    let handle = std::thread::spawn(move || {
+        worker(Box::new(source), job_rx, events, latest);
+    });
+    let timeout = std::time::Duration::from_secs(2);
+
+    // Refresh rejects the new controller while UID is still pinned.
+    jobs.send(Job::Refresh {
+        id: 1,
+        target: OpenTarget::Summary,
+    })
+    .unwrap();
+    let Event::Summary {
+        result: Err(error), ..
+    } = event_rx.recv_timeout(timeout).unwrap()
+    else {
+        panic!("expected UID mismatch on refresh");
+    };
+    assert!(is_different_controller_error(&error), "{error}");
+
+    // SwitchController clears the pin and loads the new controller.
+    jobs.send(Job::SwitchController { id: 1 }).unwrap();
+    let Event::Summary {
+        result: Ok(load),
+        continues,
+        ..
+    } = event_rx.recv_timeout(timeout).unwrap()
+    else {
+        panic!("expected summary after switch");
+    };
+    assert_eq!(load.summary.uid, "55:66:77:88");
+    assert_eq!(continues, Some(0));
+    assert!(matches!(
+        event_rx.recv_timeout(timeout).unwrap(),
+        Event::Profile { result: Ok(_), .. }
+    ));
+    assert!(matches!(
+        event_rx.recv_timeout(timeout).unwrap(),
+        Event::Lighting { result: Ok(_), .. }
+    ));
+
     drop(jobs);
     handle.join().unwrap();
 }

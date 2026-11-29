@@ -3,7 +3,7 @@
 use evdev::{AbsoluteAxisCode, KeyCode};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum HatAxis {
+pub enum HatAxis {
     X,
     Y,
 }
@@ -17,7 +17,7 @@ const DPAD_DOWN_CODE: u16 = KeyCode::BTN_DPAD_DOWN.0;
 const DPAD_LEFT_CODE: u16 = KeyCode::BTN_DPAD_LEFT.0;
 const DPAD_RIGHT_CODE: u16 = KeyCode::BTN_DPAD_RIGHT.0;
 
-pub(super) fn dpad_index(code: u16) -> Option<usize> {
+pub fn dpad_index(code: u16) -> Option<usize> {
     match code {
         DPAD_UP_CODE => Some(DPAD_UP),
         DPAD_DOWN_CODE => Some(DPAD_DOWN),
@@ -27,7 +27,7 @@ pub(super) fn dpad_index(code: u16) -> Option<usize> {
     }
 }
 
-pub(super) fn dpad_code(index: usize) -> u16 {
+pub fn dpad_code(index: usize) -> u16 {
     match index {
         DPAD_UP => DPAD_UP_CODE,
         DPAD_DOWN => DPAD_DOWN_CODE,
@@ -37,7 +37,7 @@ pub(super) fn dpad_code(index: usize) -> u16 {
     }
 }
 
-pub(super) fn hat_direction(axis: HatAxis, value: i32) -> Option<usize> {
+pub fn hat_direction(axis: HatAxis, value: i32) -> Option<usize> {
     match (axis, value.signum()) {
         (HatAxis::X, -1) => Some(DPAD_LEFT),
         (HatAxis::X, 1) => Some(DPAD_RIGHT),
@@ -48,7 +48,7 @@ pub(super) fn hat_direction(axis: HatAxis, value: i32) -> Option<usize> {
 }
 
 /// The hat axis an absolute event code belongs to, if any.
-pub(super) fn hat_axis(code: u16) -> Option<HatAxis> {
+pub fn hat_axis(code: u16) -> Option<HatAxis> {
     if code == AbsoluteAxisCode::ABS_HAT0X.0 {
         Some(HatAxis::X)
     } else if code == AbsoluteAxisCode::ABS_HAT0Y.0 {
@@ -63,30 +63,30 @@ pub(super) fn hat_axis(code: u16) -> Option<HatAxis> {
 /// Both share the ownership rules below; these flags keep the differences
 /// explicit instead of flattening them into one behavior.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct HatPolicy {
+pub struct HatPolicy {
     /// Report a release when the source that owns a direction lets go.
     /// Navi maps presses and releases to pointer keys; game-mode bindings are
     /// press-only.
-    pub(super) emit_release: bool,
+    pub emit_release: bool,
     /// Let a direction without an action own itself while it is held.
     /// Navi treats every D-pad direction as a hold (modsets, move bindings);
     /// game mode only tracks directions it can dispatch.
-    pub(super) claim_unbound: bool,
+    pub claim_unbound: bool,
     /// Re-emit a press on repeated `value == 1` key reports while the key is
     /// already held and no hat owns the direction. Game mode re-dispatches;
     /// navi only reacts to the first press.
-    pub(super) repeat_key_press: bool,
+    pub repeat_key_press: bool,
 }
 
 /// Game mode: press-only actions, bound directions only, key repeats repeat.
-pub(super) const XMB: HatPolicy = HatPolicy {
+pub const XMB: HatPolicy = HatPolicy {
     emit_release: false,
     claim_unbound: false,
     repeat_key_press: true,
 };
 
 /// Navi mode: press and release every direction, first press only.
-pub(super) const NAVI: HatPolicy = HatPolicy {
+pub const NAVI: HatPolicy = HatPolicy {
     emit_release: true,
     claim_unbound: true,
     repeat_key_press: false,
@@ -94,11 +94,11 @@ pub(super) const NAVI: HatPolicy = HatPolicy {
 
 /// One D-pad direction change produced by [`HatMachine`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(super) struct HatDelta {
+pub struct HatDelta {
     /// Direction that stopped being held; apply before `press`.
-    pub(super) release: Option<usize>,
+    pub release: Option<usize>,
     /// Direction that started being held.
-    pub(super) press: Option<usize>,
+    pub press: Option<usize>,
 }
 
 /// Shared D-pad state: hat axes plus hat and key ownership per direction.
@@ -108,7 +108,7 @@ pub(super) struct HatDelta {
 /// double dispatch, and diagonals are tracked per axis so two directions can
 /// be held at once.
 #[derive(Debug, Clone)]
-pub(super) struct HatMachine {
+pub struct HatMachine {
     policy: HatPolicy,
     hat_x: i32,
     hat_y: i32,
@@ -119,7 +119,7 @@ pub(super) struct HatMachine {
 }
 
 impl HatMachine {
-    pub(super) fn new(policy: HatPolicy) -> Self {
+    pub fn new(policy: HatPolicy) -> Self {
         Self {
             policy,
             hat_x: 0,
@@ -130,7 +130,7 @@ impl HatMachine {
     }
 
     /// Forget every held direction, as after a mode change.
-    pub(super) fn reset(&mut self) {
+    pub fn reset(&mut self) {
         self.hat_x = 0;
         self.hat_y = 0;
         self.hat_active = [false; 4];
@@ -141,7 +141,7 @@ impl HatMachine {
     ///
     /// `bound` says whether the direction has an action in the current mode;
     /// it only matters when the policy does not claim unbound directions.
-    pub(super) fn key(&mut self, code: u16, value: i32, bound: bool) -> HatDelta {
+    pub fn key(&mut self, code: u16, value: i32, bound: bool) -> HatDelta {
         let Some(index) = dpad_index(code) else {
             return HatDelta::default();
         };
@@ -171,7 +171,7 @@ impl HatMachine {
     /// `bound` says whether the newly entered direction has an action in the
     /// current mode; it only matters when the policy does not claim unbound
     /// directions.
-    pub(super) fn axis(&mut self, axis: HatAxis, value: i32, bound: bool) -> HatDelta {
+    pub fn axis(&mut self, axis: HatAxis, value: i32, bound: bool) -> HatDelta {
         let old = match axis {
             HatAxis::X => self.hat_x,
             HatAxis::Y => self.hat_y,

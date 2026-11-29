@@ -1,9 +1,9 @@
 //! Game mode: button bindings, D-pad/hat deduplication, and the open combo.
 
 use super::GamepadEvent;
-use super::hat::{HatMachine, XMB, dpad_code, dpad_index, hat_axis, hat_direction};
 use crate::config::{NaviAction, PopupVerb};
 use evdev::{EventType, InputEvent};
+use niri_xmb::gamepad_hat::{HatMachine, XMB, dpad_code, dpad_index, hat_axis, hat_direction};
 use std::collections::{HashMap, HashSet};
 
 /// Translate key, hat, and open-combo events into one action while
