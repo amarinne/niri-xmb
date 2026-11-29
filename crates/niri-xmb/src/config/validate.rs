@@ -1,8 +1,9 @@
 use super::check_theme_reference;
 use super::length::{ConfigLength, ConfigLengthBounds, ConfigLengthKind};
 use super::limits::{
-    MAX_ANIMATION_MS, MAX_BAR_SCROLL_REPEAT_MS, MAX_BAR_THICKNESS_PX, MAX_DURATION_MS,
-    MAX_LOGICAL_DIMENSION, MAX_LOGICAL_DIMENSION_PX, MAX_OFFSET,
+    ANIMATION_OPEN_SCALE_MAX, ANIMATION_OPEN_SCALE_MIN, MAX_ANIMATION_MS, MAX_BAR_SCROLL_REPEAT_MS,
+    MAX_BAR_THICKNESS_PX, MAX_DURATION_MS, MAX_LOGICAL_DIMENSION, MAX_LOGICAL_DIMENSION_PX,
+    MAX_OFFSET,
 };
 use super::{Config, Edge};
 use anyhow::Result;
@@ -167,7 +168,12 @@ impl Config {
                 0.0,
                 MAX_ANIMATION_MS,
             ),
-            validate_range("animation.open_scale", self.animation.open_scale, 0.1, 2.0),
+            validate_range(
+                "animation.open_scale",
+                self.animation.open_scale,
+                ANIMATION_OPEN_SCALE_MIN,
+                ANIMATION_OPEN_SCALE_MAX,
+            ),
             validate_range(
                 "behavior.drag_threshold",
                 self.behavior.drag_threshold,
@@ -198,7 +204,7 @@ pub(super) fn collect(errors: &mut Vec<String>, result: Result<()>) {
     }
 }
 
-fn validate_output_name(value: &str, field: &str) -> Result<()> {
+pub fn validate_output_name(value: &str, field: &str) -> Result<()> {
     if value.is_empty() || value.trim() != value {
         anyhow::bail!("{field} must be a nonempty output name without surrounding whitespace");
     }
@@ -208,11 +214,7 @@ fn validate_output_name(value: &str, field: &str) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn validate_length(
-    field: &str,
-    value: ConfigLength,
-    bounds: ConfigLengthBounds,
-) -> Result<()> {
+pub fn validate_length(field: &str, value: ConfigLength, bounds: ConfigLengthBounds) -> Result<()> {
     match value {
         ConfigLength::Pixels(value) => {
             validate_range(field, value, bounds.min_pixels, bounds.max_pixels)
@@ -221,6 +223,23 @@ pub(super) fn validate_length(
             validate_range(field, value, bounds.min_percent, bounds.max_percent)
         }
     }
+}
+
+/// Parse and validate a raw JSON [`ConfigLength`] field with the daemon's own
+/// syntax and bounds, so editors report field errors even when another field
+/// prevents full [`Config`] deserialization.
+pub fn validate_length_json(
+    field: &str,
+    kind: ConfigLengthKind,
+    value: &serde_json::Value,
+) -> Result<()> {
+    let parsed: ConfigLength = serde_json::from_value(value.clone()).map_err(|_| match value {
+        serde_json::Value::String(text) => anyhow::anyhow!(
+            "{field} must be a number or a percentage such as \"25%\"; got {text:?}"
+        ),
+        _ => anyhow::anyhow!("{field} must be a number or a percentage such as \"25%\""),
+    })?;
+    validate_length(field, parsed, kind.bounds())
 }
 
 /// A number that a validation range can be expressed over.

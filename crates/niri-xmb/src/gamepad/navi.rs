@@ -7,7 +7,7 @@ use crate::config::{
     GamepadConfig, GamepadMode, GamepadModsetInput, GamepadNaviConfig, GamepadPointerAccelConfig,
     GamepadPointerStick, GamepadTriggerPoint, NaviAction, PedalInput, PointerButton, PointerSource,
     SpeedSocd, XhbActivation, decel_factor, gamepad_button_code, gamepad_modset_input,
-    parse_navi_action, pedal_input,
+    parse_navi_action, pedal_input, shape_trigger, shape_value,
 };
 use anyhow::Result;
 use evdev::{AbsoluteAxisCode, EventType, InputEvent};
@@ -258,39 +258,6 @@ impl TriggerAccel {
         }
         self.multiplier
     }
-}
-
-fn shape_trigger(
-    value: f32,
-    deadzone: f32,
-    full_pull: f32,
-    curve: f32,
-    points: &[GamepadTriggerPoint],
-) -> f32 {
-    let value = value.clamp(0.0, 1.0);
-    if value <= deadzone {
-        return 0.0;
-    }
-    if value >= full_pull {
-        return 1.0;
-    }
-    if points.is_empty() {
-        let normalized = ((value - deadzone) / (full_pull - deadzone).max(0.001)).clamp(0.0, 1.0);
-        return normalized.powf(curve.max(0.05));
-    }
-    let mut previous_pull = deadzone;
-    let mut previous_output = 0.0_f32;
-    for point in points {
-        if value <= point.pull {
-            let span = (point.pull - previous_pull).max(0.001);
-            let t = ((value - previous_pull) / span).clamp(0.0, 1.0);
-            return previous_output + (point.output - previous_output) * t;
-        }
-        previous_pull = point.pull;
-        previous_output = point.output;
-    }
-    let span = (full_pull - previous_pull).max(0.001);
-    previous_output + (1.0 - previous_output) * ((value - previous_pull) / span).clamp(0.0, 1.0)
 }
 
 pub(super) struct NaviTracker {
@@ -873,8 +840,8 @@ impl NaviTracker {
             let (stick_x, stick_y) =
                 apply_radial_deadzone(stick_x, stick_y, self.navi.pointer.deadzone);
             (
-                shape(stick_x, self.navi.pointer.curve),
-                shape(stick_y, self.navi.pointer.curve),
+                shape_value(stick_x, self.navi.pointer.curve),
+                shape_value(stick_y, self.navi.pointer.curve),
             )
         };
 
@@ -936,7 +903,7 @@ impl NaviTracker {
                     self.stick(AbsoluteAxisCode::ABS_RX, AbsoluteAxisCode::ABS_RY)
                 };
                 let axis = |value: f32| {
-                    shape(
+                    shape_value(
                         apply_deadzone(value, self.navi.pointer.scroll_deadzone),
                         self.navi.pointer.scroll_curve,
                     )
@@ -1038,10 +1005,6 @@ fn apply_deadzone(value: f32, deadzone: f32) -> f32 {
     } else {
         value.signum() * ((magnitude - deadzone) / (1.0 - deadzone).max(0.001))
     }
-}
-
-fn shape(value: f32, curve: f32) -> f32 {
-    value.signum() * value.abs().powf(curve.max(0.05))
 }
 
 fn clamp_step(value: f32, max_step: f32) -> f32 {

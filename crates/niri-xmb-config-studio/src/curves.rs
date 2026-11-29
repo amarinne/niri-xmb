@@ -977,62 +977,12 @@ fn trigger_preset_index(curve: f32, points: &[CurvePoint]) -> Option<usize> {
     })
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct CurvePoint {
-    pub(crate) pull: f32,
-    pub(crate) output: f32,
-}
-
-/// Decel multiplier, computed by the daemon's own function so the chart
-/// cannot drift from it.
-pub(crate) fn decel_multiplier(floor: f32, shape: f32) -> f32 {
-    niri_xmb::config::decel_factor(floor, shape)
-}
-
-pub(crate) fn trigger_shape(
-    value: f32,
-    deadzone: f32,
-    full: f32,
-    curve: f32,
-    points: &[CurvePoint],
-) -> f32 {
-    let value = value.clamp(0.0, 1.0);
-    if value <= deadzone {
-        return 0.0;
-    }
-    if value >= full {
-        return 1.0;
-    }
-    if points.is_empty() {
-        let normalized = ((value - deadzone) / (full - deadzone).max(0.001)).clamp(0.0, 1.0);
-        return normalized.powf(curve.max(0.05));
-    }
-    let mut previous_pull = deadzone;
-    let mut previous_output = 0.0_f32;
-    for point in points {
-        if value <= point.pull {
-            let span = (point.pull - previous_pull).max(0.001);
-            let t = ((value - previous_pull) / span).clamp(0.0, 1.0);
-            return previous_output + (point.output - previous_output) * t;
-        }
-        previous_pull = point.pull;
-        previous_output = point.output;
-    }
-    let span = (full - previous_pull).max(0.001);
-    previous_output + (1.0 - previous_output) * ((value - previous_pull) / span).clamp(0.0, 1.0)
-}
-
-/// Deadzone then shape for one normalized axis/cursor magnitude. Matches the
-/// daemon's pointer (`apply_radial_deadzone` + `shape`) and scroll
-/// (`apply_deadzone` + `shape(scroll_curve)`) math for a single value.
-pub(crate) fn axis_shape(input: f32, deadzone: f32, curve: f32) -> f32 {
-    let input = input.clamp(0.0, 1.0);
-    if input <= deadzone {
-        return 0.0;
-    }
-    let normalized = ((input - deadzone) / (1.0 - deadzone).max(0.001)).clamp(0.0, 1.0);
-    normalized.powf(curve.max(0.05))
-}
+/// Curve point, trigger shaping, axis shaping, and decel multiplier come
+/// straight from the daemon's `niri_xmb::config` so the graph cannot drift.
+pub(crate) use niri_xmb::config::{
+    GamepadTriggerPoint as CurvePoint, decel_factor as decel_multiplier, shape_axis as axis_shape,
+    shape_trigger as trigger_shape,
+};
 
 /// Short on-screen name for a configured speed input: LT/RT for the analog
 /// triggers, the controller label for a button, else the raw name.

@@ -364,6 +364,56 @@ pub struct GamepadTriggerPoint {
     pub output: f32,
 }
 
+/// Apply an exponent curve to a signed or unsigned normalized value.
+pub fn shape_value(value: f32, curve: f32) -> f32 {
+    value.signum() * value.abs().powf(curve.max(POINTER_CURVE_MIN))
+}
+
+/// Deadzone and curve shaping for a normalized single-axis magnitude in `0..=1`.
+pub fn shape_axis(input: f32, deadzone: f32, curve: f32) -> f32 {
+    let input = input.clamp(0.0, 1.0);
+    if input <= deadzone {
+        return 0.0;
+    }
+    let normalized = ((input - deadzone) / (1.0 - deadzone).max(0.001)).clamp(0.0, 1.0);
+    normalized.powf(curve.max(POINTER_CURVE_MIN))
+}
+
+/// Map a raw analog trigger pull (`0..=1`) through deadzone, full-pull cap, and
+/// either custom piecewise-linear control points or a power curve.
+pub fn shape_trigger(
+    value: f32,
+    deadzone: f32,
+    full_pull: f32,
+    curve: f32,
+    points: &[GamepadTriggerPoint],
+) -> f32 {
+    let value = value.clamp(0.0, 1.0);
+    if value <= deadzone {
+        return 0.0;
+    }
+    if value >= full_pull {
+        return 1.0;
+    }
+    if points.is_empty() {
+        let normalized = ((value - deadzone) / (full_pull - deadzone).max(0.001)).clamp(0.0, 1.0);
+        return normalized.powf(curve.max(POINTER_CURVE_MIN));
+    }
+    let mut previous_pull = deadzone;
+    let mut previous_output = 0.0_f32;
+    for point in points {
+        if value <= point.pull {
+            let span = (point.pull - previous_pull).max(0.001);
+            let t = ((value - previous_pull) / span).clamp(0.0, 1.0);
+            return previous_output + (point.output - previous_output) * t;
+        }
+        previous_pull = point.pull;
+        previous_output = point.output;
+    }
+    let span = (full_pull - previous_pull).max(0.001);
+    previous_output + (1.0 - previous_output) * ((value - previous_pull) / span).clamp(0.0, 1.0)
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SpeedSocd {
