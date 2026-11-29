@@ -35,11 +35,9 @@ const KILL_WAIT: Duration = Duration::from_secs(2);
 
 /// Absolute lock path for this user session.
 pub fn studio_lock_path() -> PathBuf {
-    if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from) {
-        runtime.join(LOCK_NAME)
-    } else {
-        std::env::temp_dir().join(LOCK_NAME)
-    }
+    niri_xmb::paths::runtime_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join(LOCK_NAME)
 }
 
 /// Parse `<pid> <starttime>` written by the lock holder.

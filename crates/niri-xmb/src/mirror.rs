@@ -14,8 +14,7 @@ use std::thread::{self, JoinHandle};
 
 /// Where the daemon publishes the newest snapshot for pollers.
 pub fn mirror_path() -> Option<PathBuf> {
-    let dir = std::env::var_os("XDG_RUNTIME_DIR")?;
-    Some(PathBuf::from(dir).join("niri-xmb.snapshot.json"))
+    niri_xmb::paths::snapshot_mirror_path()
 }
 
 #[derive(Default)]

@@ -24,7 +24,7 @@ cargo test -p niri-xmb --bin niri-xmb drop_transaction::ordering
 | --- | --- |
 | `bin-no-lib-redeclare` | `crates/niri-xmb/src/main.rs` does not redeclare modules already exported by `lib.rs`, and `crates/niri-xmb/src/` uses no `#[path = ...]` module includes, so shared modules compile once with one type identity. |
 | `cli-signed-arg-negative` | Signed numeric clap arguments (`i*`/`f*`, including `Option`/`Vec`) in `crates/niri-xmb/src/` set `#[arg(..., allow_negative_numbers = true)]`, so negative values never fail parsing as unknown flags. |
-| `ipc-command-parity` | Every `ControlCommand` variant in `ipc.rs` is constructed by `parse_command` and exercised in `tests::command_serialization_round_trips`. |
+| `ipc-command-parity` | Every `ControlCommand` variant in `control_protocol.rs` is constructed by `parse_command` and exercised in `tests::command_serialization_round_trips`. |
 | `studio-numeric-widget` | Studio code outside `widgets.rs` does not build a bespoke `DragValue`. Numeric boxes use the shared widgets so every box shows its unit with the same alignment. |
 | `studio-glyph` | String literals in the studio do not contain glyphs the studio font lacks (`☷ ✓ ✕ →`). |
 | `studio-pointer-only` | Studio code uses right-click, middle-click, double-click and drag gestures only in the files listed in `KEYBOARD_TWINS` (`rules/studio_pointer_only.rs`). Each entry names the keyboard path that does the same action. Curve graph drags and double/right click have a function-scoped allowance for their numeric, add, and delete twins; other curve functions remain checked. A new gesture elsewhere fails the run. |

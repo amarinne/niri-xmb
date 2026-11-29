@@ -603,11 +603,5 @@ fn name_button(ui: &Ui, response: &egui::Response, text: &str) {
 
 /// Backup folder the CLI writes to; the studio only displays it.
 pub(crate) fn backup_root() -> std::path::PathBuf {
-    let state = std::env::var_os("XDG_STATE_HOME")
-        .map(std::path::PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".local/state"))
-        })
-        .unwrap_or_else(|| std::path::PathBuf::from("/tmp"));
-    state.join("niri-xmb").join("controller-backups")
+    niri_xmb::paths::controller_backups_dir()
 }

@@ -1,5 +1,5 @@
 //! Every `ControlCommand` variant must be parsed, serialized, and exercised in
-//! `ipc.rs::tests::command_serialization_round_trips`.
+//! `control_protocol.rs::tests::command_serialization_round_trips`.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -13,7 +13,7 @@ pub const RULE: Rule = Rule {
     check,
 };
 
-const IPC_FILE: &str = "crates/niri-xmb/src/ipc.rs";
+const IPC_FILE: &str = "crates/niri-xmb/src/control_protocol.rs";
 
 pub fn check(path: &Path, source: &str) -> Vec<Finding> {
     let relative = path.to_string_lossy().replace('\\', "/");

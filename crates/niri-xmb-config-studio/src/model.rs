@@ -4,7 +4,6 @@ use anyhow::{Context, Result};
 use niri_xmb::config::ConfigLengthBounds;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
-use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -504,17 +503,7 @@ fn diff(before: &Value, after: &Value, path: &str, patch: &mut Patch) {
     patch.set.insert(path.to_string(), after.clone());
 }
 
-/// Expand a leading `~` against `$HOME` for filesystem access. A bare `~`,
-/// `~/x` and `~x` all expand; anything else is returned unchanged.
-pub(super) fn expand_home(path: impl AsRef<Path>) -> PathBuf {
-    let path = path.as_ref();
-    let value = path.to_string_lossy();
-    if let Some(rest) = value.strip_prefix('~') {
-        dirs_home().join(rest.trim_start_matches('/'))
-    } else {
-        path.to_path_buf()
-    }
-}
+pub(super) use niri_xmb::paths::expand_home;
 
 /// Fallbacks taken from the daemon's own `Default` impls, so the studio
 /// never keeps a second copy of a trigger or pointer tuning default.
@@ -556,14 +545,8 @@ pub(crate) mod defaults {
     }
 }
 
-pub(super) fn dirs_home() -> PathBuf {
-    env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."))
-}
-
 pub(super) fn default_niri_xmb() -> String {
-    let installed = dirs_home().join(".local/bin/niri-xmb");
+    let installed = niri_xmb::paths::home_dir().join(".local/bin/niri-xmb");
     if installed.is_file() {
         installed.display().to_string()
     } else {

@@ -9,12 +9,7 @@ use std::path::{Path, PathBuf};
 
 #[cfg(not(test))]
 fn path() -> Option<PathBuf> {
-    let state = std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state"))
-        })?;
-    Some(state.join("niri-xmb").join("config-studio.json"))
+    niri_xmb::paths::state_dir().map(|dir| dir.join("config-studio.json"))
 }
 
 /// Tests never read or write the real file.

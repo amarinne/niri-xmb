@@ -10,11 +10,11 @@ use egui::{
     StrokeKind, TextureOptions, Ui, Vec2,
 };
 use niri_xmb::config::Config;
+use niri_xmb::control_protocol::{ControlCommand, send_to_with_timeout};
 use niri_xmb::preview::{
     PopupPreview, PreviewFrame, PreviewSelection, PreviewTarget, snapshot_from_json,
 };
 use std::path::Path;
-use std::process::Command;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -475,14 +475,24 @@ impl StudioApp {
     }
 
     fn preview_click(&mut self, target: PreviewTarget, output: Option<String>) {
+        let socket = self
+            .live
+            .lock()
+            .ok()
+            .map(|live| crate::live::control_socket_path(Some(&live.status)))
+            .unwrap_or_else(niri_xmb::paths::control_socket_path);
+        let timeout = Duration::from_millis(200);
         match target {
             PreviewTarget::Window {
                 workspace_id,
                 window_id,
             } => {
-                let _ = Command::new(&self.niri_xmb)
-                    .args(["focus-window", "--window-id", &window_id.to_string()])
-                    .spawn();
+                let _ = send_to_with_timeout(
+                    &socket,
+                    ControlCommand::FocusWindow { window_id },
+                    timeout,
+                    timeout,
+                );
                 if let Some(output) = output {
                     self.preview.selection = Some(PreviewSelection {
                         output,
@@ -493,13 +503,12 @@ impl StudioApp {
                 }
             }
             PreviewTarget::Workspace { workspace_id } => {
-                let _ = Command::new(&self.niri_xmb)
-                    .args([
-                        "focus-workspace",
-                        "--workspace-id",
-                        &workspace_id.to_string(),
-                    ])
-                    .spawn();
+                let _ = send_to_with_timeout(
+                    &socket,
+                    ControlCommand::FocusWorkspace { workspace_id },
+                    timeout,
+                    timeout,
+                );
                 if let Some(output) = output {
                     self.preview.selection = Some(PreviewSelection {
                         output,

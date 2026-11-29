@@ -1324,37 +1324,23 @@ fn profile_write_matches(expected: &[u8], actual: &[u8]) -> bool {
         && expected[offset + 2..] == actual[offset + 2..]
 }
 
-/// Where `write_slot` stores the pre-write copy of one slot.
-pub fn profile_backup_path(slot: u8) -> PathBuf {
-    let state = std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state")))
-        .unwrap_or_else(|| PathBuf::from("/tmp"));
+fn timestamped_backup_path(file_name: &str) -> PathBuf {
     let seconds = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs())
         .unwrap_or(0);
-    state
-        .join("niri-xmb")
-        .join("controller-backups")
+    crate::paths::controller_backups_dir()
         .join(seconds.to_string())
-        .join(format!("slot{slot}.bin"))
+        .join(file_name)
+}
+
+/// Where `write_slot` stores the pre-write copy of one slot.
+pub fn profile_backup_path(slot: u8) -> PathBuf {
+    timestamped_backup_path(&format!("slot{slot}.bin"))
 }
 
 fn led_backup_path() -> PathBuf {
-    let state = std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state")))
-        .unwrap_or_else(|| PathBuf::from("/tmp"));
-    let seconds = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_secs())
-        .unwrap_or(0);
-    state
-        .join("niri-xmb")
-        .join("controller-backups")
-        .join(seconds.to_string())
-        .join("led.bin")
+    timestamped_backup_path("led.bin")
 }
 
 fn apply_curve(curve: &mut super::config::Curve, args: CurveArgs) {

@@ -1,4 +1,4 @@
-use crate::{config::PopupVerb, ipc};
+use crate::config::PopupVerb;
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::Shutdown;
@@ -382,7 +382,7 @@ pub fn run_subscribe_client() -> ! {
     let mut delay = RECONNECT_MIN;
     let mut reported_outage = false;
     loop {
-        match UnixStream::connect(ipc::socket_path()) {
+        match UnixStream::connect(niri_xmb::paths::control_socket_path()) {
             Ok(stream) => {
                 if connect_and_stream(stream, &mut reported_outage) {
                     delay = RECONNECT_MIN;
