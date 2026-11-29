@@ -117,8 +117,41 @@ impl PreviewState {
         }
     }
 
-    fn queue_command(&self, socket: PathBuf, command: ControlCommand) {
-        let _ = self.command_tx.send(PreviewCommand { socket, command });
+    fn click(&mut self, socket: PathBuf, target: PreviewTarget, output: Option<String>) {
+        match target {
+            PreviewTarget::Window {
+                workspace_id,
+                window_id,
+            } => {
+                if let Some(output) = output {
+                    self.selection = Some(PreviewSelection {
+                        output,
+                        workspace_id,
+                        window_id: Some(window_id),
+                    });
+                    self.selection_at = Instant::now();
+                }
+                let _ = self.command_tx.send(PreviewCommand {
+                    socket,
+                    command: ControlCommand::FocusWindow { window_id },
+                });
+            }
+            PreviewTarget::Workspace { workspace_id } => {
+                if let Some(output) = output {
+                    self.selection = Some(PreviewSelection {
+                        output,
+                        workspace_id,
+                        window_id: None,
+                    });
+                    self.selection_at = Instant::now();
+                }
+                let _ = self.command_tx.send(PreviewCommand {
+                    socket,
+                    command: ControlCommand::FocusWorkspace { workspace_id },
+                });
+            }
+            PreviewTarget::Panel | PreviewTarget::Canvas { .. } => {}
+        }
     }
 }
 
@@ -503,36 +536,7 @@ impl StudioApp {
             .ok()
             .map(|live| crate::live::control_socket_path(Some(&live.status)))
             .unwrap_or_else(niri_xmb::paths::control_socket_path);
-        match target {
-            PreviewTarget::Window {
-                workspace_id,
-                window_id,
-            } => {
-                if let Some(output) = output {
-                    self.preview.selection = Some(PreviewSelection {
-                        output,
-                        workspace_id,
-                        window_id: Some(window_id),
-                    });
-                    self.preview.selection_at = Instant::now();
-                }
-                self.preview
-                    .queue_command(socket, ControlCommand::FocusWindow { window_id });
-            }
-            PreviewTarget::Workspace { workspace_id } => {
-                if let Some(output) = output {
-                    self.preview.selection = Some(PreviewSelection {
-                        output,
-                        workspace_id,
-                        window_id: None,
-                    });
-                    self.preview.selection_at = Instant::now();
-                }
-                self.preview
-                    .queue_command(socket, ControlCommand::FocusWorkspace { workspace_id });
-            }
-            PreviewTarget::Panel | PreviewTarget::Canvas { .. } => {}
-        }
+        self.preview.click(socket, target, output);
     }
 
     /// Mark the currently selected window urgent in a private snapshot copy. This
@@ -657,13 +661,28 @@ mod tests {
             let _ = stream.write_all(b"ok\n");
         });
 
-        let preview = PreviewState::new();
+        let mut preview = PreviewState::new();
         let started = Instant::now();
-        preview.queue_command(socket, ControlCommand::FocusWindow { window_id: 42 });
+        preview.click(
+            socket,
+            PreviewTarget::Window {
+                workspace_id: 7,
+                window_id: 42,
+            },
+            Some("DP-1".to_string()),
+        );
         let elapsed = started.elapsed();
         assert!(
             elapsed < Duration::from_millis(50),
-            "queue_command blocked the UI thread for {elapsed:?}"
+            "preview click blocked the UI thread for {elapsed:?}"
+        );
+        assert_eq!(
+            preview.selection,
+            Some(PreviewSelection {
+                output: "DP-1".to_string(),
+                workspace_id: 7,
+                window_id: Some(42),
+            })
         );
         let line = received_rx
             .recv_timeout(Duration::from_secs(2))

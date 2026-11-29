@@ -49,9 +49,9 @@ pub fn controller_backups_dir() -> PathBuf {
     state_dir_or_tmp().join("controller-backups")
 }
 
-/// Current user's XDG runtime directory, when set.
+/// Current user's XDG runtime directory, when set to an absolute path.
 pub fn runtime_dir() -> Option<PathBuf> {
-    std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from)
+    absolute_env_path(std::env::var_os("XDG_RUNTIME_DIR"))
 }
 
 /// Path to the daemon's Unix domain control socket.
@@ -67,9 +67,10 @@ pub fn snapshot_mirror_path() -> Option<PathBuf> {
     runtime_dir().map(|dir| dir.join("niri-xmb.snapshot.json"))
 }
 
-/// User home directory from `$HOME`, or `.` when unset.
+/// User home directory from `$HOME`, or `.` when unset or empty.
 pub fn home_dir() -> PathBuf {
     std::env::var_os("HOME")
+        .filter(|value| !value.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."))
 }
@@ -82,13 +83,19 @@ pub fn expand_home(path: impl AsRef<Path>) -> PathBuf {
     expand_home_with(path.as_ref(), &home_dir())
 }
 
+fn absolute_env_path(value: Option<OsString>) -> Option<PathBuf> {
+    value.map(PathBuf::from).filter(|path| path.is_absolute())
+}
+
 fn resolve_xdg_dir(
     xdg: Option<OsString>,
     home: Option<OsString>,
     home_suffix: &str,
 ) -> Option<PathBuf> {
-    xdg.map(PathBuf::from)
-        .or_else(|| home.map(|home| PathBuf::from(home).join(home_suffix)))
+    absolute_env_path(xdg).or_else(|| {
+        home.filter(|value| !value.is_empty())
+            .map(|home| PathBuf::from(home).join(home_suffix))
+    })
 }
 
 fn expand_home_with(path: &Path, home: &Path) -> PathBuf {
@@ -117,6 +124,38 @@ mod tests {
         assert_eq!(fallback, Some(PathBuf::from("/home/alice/.local/state")));
 
         assert_eq!(resolve_xdg_dir(None, None, ".local/state"), None);
+    }
+
+    #[test]
+    fn xdg_dir_ignores_empty_and_relative_xdg_values() {
+        let empty_xdg = resolve_xdg_dir(
+            Some(OsString::from("")),
+            Some(OsString::from("/home/alice")),
+            ".config",
+        );
+        assert_eq!(empty_xdg, Some(PathBuf::from("/home/alice/.config")));
+
+        let relative_xdg = resolve_xdg_dir(
+            Some(OsString::from("relative/config")),
+            Some(OsString::from("/home/alice")),
+            ".config",
+        );
+        assert_eq!(relative_xdg, Some(PathBuf::from("/home/alice/.config")));
+
+        assert_eq!(
+            resolve_xdg_dir(
+                Some(OsString::from("")),
+                Some(OsString::from("")),
+                ".config"
+            ),
+            None
+        );
+        assert_eq!(absolute_env_path(Some(OsString::from(""))), None);
+        assert_eq!(absolute_env_path(Some(OsString::from("run/user"))), None);
+        assert_eq!(
+            absolute_env_path(Some(OsString::from("/run/user/1000"))),
+            Some(PathBuf::from("/run/user/1000"))
+        );
     }
 
     #[test]
