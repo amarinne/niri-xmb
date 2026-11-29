@@ -146,7 +146,7 @@
     },
     "gamepad.mode.default": {
       "description": "Game passes input through; Navi drives the desktop",
-      "label": "Default mode",
+      "label": "Default Mode",
       "reason": "special-value"
     },
     "gamepad.mode.grab_in_navi": {
@@ -355,7 +355,7 @@
     },
     "gamepad.rescue_combo": {
       "description": "Hold both stick clicks for 10 seconds",
-      "label": "Rescue combo",
+      "label": "Rescue Combo",
       "reason": "constraint"
     },
     "peek.border_drag": {

@@ -15,11 +15,11 @@ use egui::Color32;
 /// share a neutral colour.
 pub(super) fn modifier_color(code: &str) -> Color32 {
     match code {
-        "BTN_TL" => Color32::from_rgb(116, 162, 255),
-        "BTN_TR" => Color32::from_rgb(190, 150, 245),
-        "BTN_TL2" => Color32::from_rgb(236, 172, 84),
-        "BTN_TR2" => Color32::from_rgb(84, 204, 178),
-        _ => Color32::from_rgb(150, 170, 190),
+        "BTN_TL" => crate::style::LINK_PALETTE[0],
+        "BTN_TR" => crate::style::LINK_PALETTE[1],
+        "BTN_TL2" => crate::style::LINK_PALETTE[2],
+        "BTN_TR2" => crate::style::LINK_PALETTE[3],
+        _ => crate::style::LINK_PALETTE[4],
     }
 }
 

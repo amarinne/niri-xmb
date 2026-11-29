@@ -182,9 +182,9 @@ impl MouseZone {
 /// Paint the mouse body, its split buttons and its wheel.
 fn paint_body(painter: &egui::Painter, layout: MouseLayout) {
     let body = layout.body;
-    let outline = Stroke::new(1.2_f32, Color32::from_rgb(86, 98, 118));
-    let body_fill = Color32::from_rgb(30, 35, 44);
-    let key_fill = Color32::from_rgb(40, 47, 59);
+    let outline = Stroke::new(1.2_f32, crate::style::MOUSE_ACCENT_STROKE);
+    let body_fill = crate::style::CONTROL_BG;
+    let key_fill = crate::style::MOUSE_SHELL;
     let mid = body.center().x;
     let top = body.top();
     painter.rect(
@@ -227,8 +227,8 @@ fn paint_body(painter: &egui::Painter, layout: MouseLayout) {
     painter.rect(
         wheel,
         5.0,
-        Color32::from_rgb(70, 80, 98),
-        stroke(painter, Color32::from_rgb(130, 145, 168)),
+        crate::style::MOUSE_STROKE,
+        stroke(painter, crate::style::MOUSE_GLYPH),
         StrokeKind::Inside,
     );
     for step in 1..4 {
@@ -238,7 +238,7 @@ fn paint_body(painter: &egui::Painter, layout: MouseLayout) {
                 Pos2::new(wheel.left() + 2.4, y),
                 Pos2::new(wheel.right() - 2.4, y),
             ],
-            Stroke::new(1.0_f32, Color32::from_rgb(130, 145, 168)),
+            Stroke::new(1.0_f32, crate::style::MOUSE_GLYPH),
         );
     }
     painter.text(
@@ -257,11 +257,11 @@ fn paint_cluster(painter: &egui::Painter, center: Pos2, title: &str) {
     painter.rect(
         area,
         9.0,
-        Color32::from_rgb(27, 32, 41),
-        Stroke::new(1.0_f32, Color32::from_rgb(52, 60, 74)),
+        crate::style::MOUSE_BODY,
+        Stroke::new(1.0_f32, crate::style::MOUSE_DIVIDER),
         StrokeKind::Inside,
     );
-    painter.circle_filled(center, 2.0, Color32::from_rgb(70, 80, 98));
+    painter.circle_filled(center, 2.0, crate::style::MOUSE_STROKE);
     painter.text(
         Pos2::new(center.x, area.bottom() + 5.0),
         egui::Align2::CENTER_TOP,

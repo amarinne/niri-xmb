@@ -428,9 +428,9 @@ impl StudioApp {
                 Stroke::new(
                     1.0_f32,
                     if value == 1.0 {
-                        Color32::from_rgba_unmultiplied(255, 255, 255, 110)
+                        crate::style::with_alpha(crate::style::WHITE, 110)
                     } else {
-                        Color32::from_rgba_unmultiplied(255, 255, 255, 32)
+                        crate::style::with_alpha(crate::style::WHITE, 32)
                     },
                 ),
             );
@@ -449,31 +449,37 @@ impl StudioApp {
             painter.rect_filled(
                 Rect::from_min_max(Pos2::new(full_x, plot.min.y), plot.max),
                 0.0,
-                Color32::from_rgba_unmultiplied(120, 200, 255, 22),
+                crate::style::with_alpha(crate::style::CURVE_DEADZONE, 22),
             );
             painter.line_segment(
                 [Pos2::new(full_x, plot.min.y), Pos2::new(full_x, plot.max.y)],
-                Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(120, 200, 255, 90)),
+                Stroke::new(
+                    1.0_f32,
+                    crate::style::with_alpha(crate::style::CURVE_DEADZONE, 90),
+                ),
             );
         }
         painter.rect_filled(
             Rect::from_min_max(plot.min, Pos2::new(deadzone_x, plot.max.y)),
             0.0,
-            Color32::from_rgba_unmultiplied(255, 205, 120, 26),
+            crate::style::with_alpha(crate::style::CURVE_BAND, 26),
         );
         painter.line_segment(
             [
                 Pos2::new(deadzone_x, plot.min.y),
                 Pos2::new(deadzone_x, plot.max.y),
             ],
-            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 205, 120, 90)),
+            Stroke::new(
+                1.0_f32,
+                crate::style::with_alpha(crate::style::CURVE_BAND, 90),
+            ),
         );
         painter.text(
             Pos2::new(plot.min.x + 3.0, plot.min.y + 2.0),
             Align2::LEFT_TOP,
             "dz",
             FontId::monospace(8.0),
-            Color32::from_rgba_unmultiplied(255, 205, 120, 190),
+            crate::style::with_alpha(crate::style::CURVE_BAND, 190),
         );
         painter.text(
             Pos2::new(plot.min.x, plot.max.y + 4.0),
@@ -501,14 +507,14 @@ impl StudioApp {
                 Pos2::new(plot.min.x, plot.max.y),
                 Pos2::new(plot.max.x, plot.max.y),
             ],
-            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 70)),
+            Stroke::new(1.0_f32, crate::style::with_alpha(crate::style::WHITE, 70)),
         );
         painter.line_segment(
             [
                 Pos2::new(plot.min.x, plot.min.y),
                 Pos2::new(plot.min.x, plot.max.y),
             ],
-            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 70)),
+            Stroke::new(1.0_f32, crate::style::with_alpha(crate::style::WHITE, 70)),
         );
 
         let lt_color = if enabled {
@@ -585,7 +591,7 @@ impl StudioApp {
                 ));
                 let marker = to_pos(pull, multiplier);
                 painter.circle_filled(marker, 3.5, color);
-                painter.circle_stroke(marker, 5.5, Stroke::new(1.0_f32, Color32::WHITE));
+                painter.circle_stroke(marker, 5.5, Stroke::new(1.0_f32, crate::style::WHITE));
             }
         }
 
@@ -710,7 +716,7 @@ impl StudioApp {
             dz_pos,
             4.5,
             if dz_response.hovered() || dz_response.dragged() {
-                Color32::WHITE
+                crate::style::WHITE
             } else {
                 TEXT_MUTED
             },
@@ -726,7 +732,7 @@ impl StudioApp {
             cap_pos,
             4.5,
             if cap_response.hovered() || cap_response.dragged() {
-                Color32::WHITE
+                crate::style::WHITE
             } else {
                 TEXT_MUTED
             },
@@ -820,7 +826,11 @@ impl StudioApp {
             painter.circle_filled(
                 point_pos,
                 if selected { 5.5 } else { 4.0 },
-                if selected { Color32::WHITE } else { ACCENT },
+                if selected {
+                    crate::style::WHITE
+                } else {
+                    ACCENT
+                },
             );
             painter.circle_stroke(
                 point_pos,

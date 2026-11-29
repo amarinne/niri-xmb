@@ -27,11 +27,11 @@ impl StudioApp {
         });
         section_card_keyed(ui, "device-list", "Devices", |ui| self.device_rows(ui));
         section_card_keyed(ui, "device-defaults", "Rescue and Defaults", |ui| {
-            self.bool_field(ui, "gamepad.rescue_combo", "Rescue combo");
+            self.bool_field(ui, "gamepad.rescue_combo", "Rescue Combo");
             self.combo_field(
                 ui,
                 "gamepad.mode.default",
-                "Default mode",
+                "Default Mode",
                 &["game", "navi"],
             );
             self.bool_field(ui, "gamepad.mode.grab_in_navi", "Grab in navi");

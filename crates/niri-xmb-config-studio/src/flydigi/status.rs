@@ -6,7 +6,7 @@ use crate::flydigi::{Page, SECTION_BACKUPS, t, with_tip};
 use crate::widgets::{chip_button, section_card_keyed, segmented_tabs_marked};
 use crate::{ACCENT, BORDER, ERROR, FIELD_BG, OK, TEXT_DIM, TEXT_MUTED, WARN, card_frame};
 use eframe::egui;
-use egui::{Align, Color32, Layout, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
+use egui::{Align, Layout, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
 use niri_xmb::flydigi::config::PROFILE_SLOTS;
 use niri_xmb::flydigi::protocol::Battery;
 
@@ -148,7 +148,7 @@ impl Page {
                 }
                 let save_button = egui::Button::new(
                     RichText::new(t("ui.flydigi.save_slot", "Save Slot")).color(if can_save {
-                        Color32::WHITE
+                        crate::style::WHITE
                     } else {
                         TEXT_DIM
                     }),
@@ -406,7 +406,7 @@ impl Page {
                 ui.horizontal_wrapped(|ui| {
                     let button = egui::Button::new(
                         RichText::new(t("ui.flydigi.confirm_write", "Confirm Write"))
-                            .color(Color32::WHITE),
+                            .color(crate::style::WHITE),
                     )
                     .fill(WARN.gamma_multiply(0.55));
                     let confirm_button = ui.add_enabled(!busy, button);

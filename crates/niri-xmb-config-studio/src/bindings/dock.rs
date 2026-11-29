@@ -175,22 +175,22 @@ fn paint_pick(
     let active = current || drop_hover || response.hovered() || explored;
     let painter = ui.painter_at(rect);
     let fill = if current || drop_hover {
-        Color32::from_rgba_unmultiplied(116, 162, 255, 60)
+        crate::style::with_alpha(crate::style::ACCENT, 60)
     } else if explored {
-        Color32::from_rgba_unmultiplied(116, 162, 255, 30)
+        crate::style::with_alpha(crate::style::ACCENT, 30)
     } else if response.hovered() {
-        Color32::from_rgba_unmultiplied(116, 162, 255, 18)
+        crate::style::with_alpha(crate::style::ACCENT, 18)
     } else if style.boxed {
-        Color32::from_rgb(30, 35, 44)
+        crate::style::CONTROL_BG
     } else {
         Color32::TRANSPARENT
     };
     let stroke = if current || drop_hover {
         Stroke::new(2.0_f32, ACCENT)
     } else if explored {
-        Stroke::new(1.5_f32, Color32::from_rgb(220, 230, 245))
+        Stroke::new(1.5_f32, crate::style::TEXT_BRIGHT)
     } else if response.hovered() {
-        Stroke::new(1.0_f32, Color32::from_rgb(96, 108, 128))
+        Stroke::new(1.0_f32, crate::style::CONTROL_BORDER_MUTED)
     } else if style.boxed {
         Stroke::new(1.0_f32, BORDER)
     } else {
@@ -200,7 +200,7 @@ fn paint_pick(
         painter.rect(rect, style.radius, fill, stroke, StrokeKind::Inside);
     }
     record_pick_rect(ui.ctx(), &format!("dock:{action}"), rect);
-    let text_color = if current { Color32::WHITE } else { TEXT };
+    let text_color = if current { crate::style::WHITE } else { TEXT };
     match mark {
         Mark::Text(label) => {
             painter.text(
@@ -213,7 +213,7 @@ fn paint_pick(
         }
         Mark::Arrow(arrow) => {
             let color = if current || drop_hover {
-                Color32::WHITE
+                crate::style::WHITE
             } else if response.hovered() || explored {
                 TEXT
             } else {
@@ -328,7 +328,7 @@ fn panel_box(ui: &mut Ui, rect: Rect, title: &str) {
     painter.rect(
         rect,
         5.0,
-        Color32::from_rgb(24, 28, 36),
+        crate::style::SURFACE_RAISED,
         Stroke::new(1.0_f32, BORDER),
         StrokeKind::Inside,
     );
@@ -486,7 +486,7 @@ fn keyboard_visual_rows(
     painter.rect(
         board,
         6.0,
-        Color32::from_rgb(21, 24, 30),
+        crate::style::SURFACE_WELL,
         Stroke::new(1.0_f32, BORDER),
         StrokeKind::Inside,
     );
@@ -534,11 +534,11 @@ fn keyboard_visual_rows(
                     );
                 }
                 None => {
-                    painter.rect_filled(cap, 2.0, Color32::from_rgb(22, 25, 31));
+                    painter.rect_filled(cap, 2.0, crate::style::SURFACE_TRAY);
                     painter.rect_stroke(
                         cap,
                         2.0,
-                        Stroke::new(1.0_f32, Color32::from_rgb(33, 38, 46)),
+                        Stroke::new(1.0_f32, crate::style::SURFACE_TRAY_BORDER),
                         StrokeKind::Inside,
                     );
                     if !key.label.is_empty() {

@@ -36,9 +36,9 @@ impl DpadVectorArtwork {
     /// face letters (X top, Y left, A right, B bottom) and the centre row
     /// (−, +, Home, plus the Switch-only Capture button).
     pub(super) fn paint_switch_overlay(painter: &Painter, rect: Rect, hotspots: &[Hotspot]) {
-        let body = Color32::from_rgb(61, 69, 79);
-        let key = Color32::from_rgb(87, 99, 113);
-        let line = Color32::from_rgb(193, 215, 238);
+        let body = crate::style::ARTWORK_STROKE;
+        let key = crate::style::ARTWORK_STROKE_HI;
+        let line = crate::style::ARTWORK_INK;
         let stroke = Stroke::new(1.6_f32, line);
         let font = egui::FontId::monospace((rect.width() * 0.026).clamp(8.0, 13.0));
         for hotspot in hotspots {
@@ -52,9 +52,9 @@ impl DpadVectorArtwork {
                     // Cover the Xbox shoulder name and print the Switch one.
                     let trigger = matches!(hotspot.control, "ZL" | "ZR");
                     let fill = if trigger {
-                        Color32::from_rgb(45, 51, 59)
+                        crate::style::ARTWORK_BODY
                     } else {
-                        Color32::from_rgb(54, 62, 72)
+                        crate::style::ARTWORK_BODY_HI
                     };
                     let patch = Vec2::new(hotspot.w * rect.width() * 0.7, rect.width() * 0.03);
                     painter.rect_filled(Rect::from_center_size(center, patch), 2.0, fill);
@@ -225,10 +225,10 @@ impl DpadVectorArtwork {
     }
 
     pub(super) fn parse_style(svg: &str) -> (Color32, f32, Color32, Color32) {
-        let mut stroke_color = Color32::from_rgb(193, 215, 238);
+        let mut stroke_color = crate::style::ARTWORK_INK;
         let mut stroke_width = 2.0_f32;
-        let mut fill_color = Color32::from_rgba_unmultiplied(193, 215, 238, 46);
-        let mut arrow_color = Color32::from_rgb(193, 215, 238);
+        let mut fill_color = crate::style::with_alpha(crate::style::ARTWORK_INK, 46);
+        let mut arrow_color = crate::style::ARTWORK_INK;
 
         if let Some(body) = Self::extract_css_block(svg, ".button") {
             for decl in body.split(';') {

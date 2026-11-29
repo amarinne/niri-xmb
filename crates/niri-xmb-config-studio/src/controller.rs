@@ -21,9 +21,7 @@ use crate::{
     draw_cursor_icon,
 };
 use eframe::egui;
-use egui::{
-    Align, Color32, FontId, Layout, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2,
-};
+use egui::{Align, FontId, Layout, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub(crate) enum ControllerTab {
@@ -297,7 +295,7 @@ impl StudioApp {
     fn controller_tab_button(&mut self, ui: &mut Ui, tab: ControllerTab) -> Rect {
         let is_selected = self.controller_tab == tab;
         let color = if is_selected {
-            Color32::WHITE
+            crate::style::WHITE
         } else {
             TEXT_MUTED
         };
@@ -314,7 +312,7 @@ impl StudioApp {
             Stroke::new(1.0_f32, BORDER)
         };
         let fill = if is_selected {
-            Color32::from_rgba_unmultiplied(116, 162, 255, 30)
+            crate::style::with_alpha(ACCENT, 30)
         } else {
             FIELD_BG
         };

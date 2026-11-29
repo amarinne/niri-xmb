@@ -1062,7 +1062,7 @@ impl StudioApp {
                     Pos2::new(plot.min.x, plot.min.y + plot.height() * fraction),
                     Pos2::new(plot.max.x, plot.min.y + plot.height() * fraction),
                 ],
-                Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 18)),
+                Stroke::new(1.0_f32, crate::style::with_alpha(crate::style::WHITE, 18)),
             );
         }
         let deadzone_x = plot.min.x + plot.width() * deadzone.clamp(0.0, 1.0);
@@ -1085,7 +1085,7 @@ impl StudioApp {
             plot.min.x + input * plot.width(),
             plot.max.y - output * plot.height(),
         );
-        painter.circle_filled(marker, 4.0, Color32::from_rgb(236, 72, 153));
+        painter.circle_filled(marker, 4.0, crate::style::LIVE_MARKER);
         painter.circle_stroke(marker, 6.0, Stroke::new(1.0_f32, color));
         painter.text(
             Pos2::new(plot.min.x, plot.max.y + 3.0),

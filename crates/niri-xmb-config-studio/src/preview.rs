@@ -6,8 +6,8 @@ use crate::{BORDER, StudioApp, TEXT_DIM, TEXT_MUTED, metric_chip, on_off};
 use eframe::egui;
 use egui::TextureHandle;
 use egui::{
-    Align, Color32, ColorImage, CursorIcon, Layout, Pos2, Rect, RichText, Sense, Stroke,
-    StrokeKind, TextureOptions, Ui, Vec2,
+    Align, ColorImage, CursorIcon, Layout, Pos2, Rect, RichText, Sense, Stroke, StrokeKind,
+    TextureOptions, Ui, Vec2,
 };
 use niri_xmb::config::Config;
 use niri_xmb::control_protocol::{ControlCommand, send_to_with_timeout};
@@ -386,7 +386,7 @@ impl StudioApp {
                 texture.id(),
                 rect,
                 Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                Color32::WHITE,
+                crate::style::WHITE,
             );
         }
 

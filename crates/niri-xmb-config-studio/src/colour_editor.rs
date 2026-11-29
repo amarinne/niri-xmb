@@ -6,10 +6,13 @@
 //! at once. The pointer works too: each row is a slider and each swatch a
 //! button.
 
-use crate::*;
+use crate::model::{get_path, set_json_path};
+use crate::style::{ACCENT, BORDER, PANEL, TEXT, TEXT_MUTED};
+use crate::{StudioApp, color_to_hex, style_color};
 use eframe::egui;
 use egui::ecolor::Hsva;
-use egui::{Align2, Color32, Sense, Stroke, Vec2};
+use egui::{Align2, Color32, RichText, Sense, Stroke, Vec2};
+use serde_json::Value;
 
 /// Rows: hue, saturation, value, alpha, then the swatch row.
 pub(crate) const ROWS: usize = 5;
