@@ -13,7 +13,7 @@ use crate::drop_plan::{DropPoint, DropPolicy, DropProjection, DropRequest, DropT
 use crate::drop_transaction::{DROP_FAILURE_RECONCILE, DropTransactionState};
 use crate::focus::FOCUS_SETTLE;
 use crate::gamepad::GamepadEvent;
-use crate::input::queue_workspace_scroll;
+use crate::input::{BarScrollPolicy, queue_workspace_scroll};
 use crate::ipc::{self, ControlCommand, ControlRequest};
 use crate::model::{OutputModel, Snapshot, WindowModel, WorkspaceModel};
 use crate::niri::{
@@ -1163,8 +1163,7 @@ fn wheel_and_bar_scroll_seeded_dst() {
                 "DP-1",
                 hovered,
                 steps,
-                wrap,
-                repeat,
+                BarScrollPolicy { wrap, repeat },
                 &mut bar_scroll,
                 now,
             ) {

@@ -28,76 +28,45 @@ fn draw_panel_chrome(
     outer.set_alpha(outer.alpha() * 0.6);
     fill_rounded_rect(
         pixmap,
-        panel.x - spread * 0.5,
-        panel.y + offset - spread * 0.5,
-        panel.width + spread,
-        panel.height + spread,
-        radius + spread,
+        RoundedRect::new(
+            panel.x - spread * 0.5,
+            panel.y + offset - spread * 0.5,
+            panel.width + spread,
+            panel.height + spread,
+            radius + spread,
+        ),
         outer,
         scale,
     );
     fill_rounded_rect(
         pixmap,
-        panel.x,
-        panel.y + offset,
-        panel.width,
-        panel.height,
-        radius,
+        RoundedRect::new(panel.x, panel.y + offset, panel.width, panel.height, radius),
         shadow,
         scale,
     );
-    match config.style.background_mode {
-        BackgroundMode::Flat => fill_rounded_fill(
-            pixmap,
-            RoundedRect {
-                x: panel.x,
-                y: panel.y,
-                w: panel.width,
-                h: panel.height,
-                r: radius,
-            },
-            RoundedFill::Flat(config.style.background.get()),
-            scale,
-        ),
-        BackgroundMode::Linear => fill_rounded_fill(
-            pixmap,
-            RoundedRect {
-                x: panel.x,
-                y: panel.y,
-                w: panel.width,
-                h: panel.height,
-                r: radius,
-            },
-            RoundedFill::Linear {
-                start: config.style.background.get(),
-                end: config.style.background_end.get(),
-                angle: config.style.background_angle,
-            },
-            scale,
-        ),
-        BackgroundMode::Radial => fill_rounded_fill(
-            pixmap,
-            RoundedRect {
-                x: panel.x,
-                y: panel.y,
-                w: panel.width,
-                h: panel.height,
-                r: radius,
-            },
-            RoundedFill::Radial {
-                start: config.style.background.get(),
-                end: config.style.background_end.get(),
-            },
-            scale,
-        ),
-    }
+    let panel_rect = RoundedRect::new(panel.x, panel.y, panel.width, panel.height, radius);
+    let fill = match config.style.background_mode {
+        BackgroundMode::Flat => RoundedFill::Flat(config.style.background.get()),
+        BackgroundMode::Linear => RoundedFill::Linear {
+            start: config.style.background.get(),
+            end: config.style.background_end.get(),
+            angle: config.style.background_angle,
+        },
+        BackgroundMode::Radial => RoundedFill::Radial {
+            start: config.style.background.get(),
+            end: config.style.background_end.get(),
+        },
+    };
+    fill_rounded_fill(pixmap, panel_rect, fill, scale);
     stroke_rounded_rect(
         pixmap,
-        panel.x + 0.5,
-        panel.y + 0.5,
-        panel.width - 1.0,
-        panel.height - 1.0,
-        radius,
+        RoundedRect::new(
+            panel.x + 0.5,
+            panel.y + 0.5,
+            panel.width - 1.0,
+            panel.height - 1.0,
+            radius,
+        ),
         if panel_input_active {
             config.style.accent.get()
         } else {
@@ -117,24 +86,34 @@ struct PopupLayout<'a> {
     canvas_height: f32,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct PopupFrameInput<'a> {
+    pub host_output: &'a str,
+    pub snapshot: &'a Snapshot,
+    pub config: &'a Config,
+    pub selection: Option<&'a SelectionVisual>,
+}
+
 impl Renderer {
     /// Draw the popup, applying the open/close transition.
     ///
     /// While the transition is running the panel is rendered directly into a
     /// panel-sized offscreen layer and composited once onto the surface with
     /// scale and opacity; once settled it is drawn straight into the surface.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn render_popup_layer(
         &mut self,
         pixmap: &mut Pixmap,
         layer: &mut Option<Pixmap>,
-        host_output: &str,
-        snapshot: &Snapshot,
-        config: &Config,
-        selection: Option<&SelectionVisual>,
+        input: PopupFrameInput<'_>,
         progress: f32,
         zones: &mut Vec<HitZone>,
     ) -> Option<Rect> {
+        let PopupFrameInput {
+            host_output,
+            snapshot,
+            config,
+            selection,
+        } = input;
         let logical_width = pixmap.width() as f32 / self.render_scale;
         let logical_height = pixmap.height() as f32 / self.render_scale;
         let layout =

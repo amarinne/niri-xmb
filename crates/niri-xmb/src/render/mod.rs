@@ -378,10 +378,12 @@ impl Renderer {
                     let panel = self.render_popup_layer(
                         &mut pixmap,
                         &mut state.layer,
-                        &surface.output,
-                        snapshot,
-                        config,
-                        selection,
+                        popup::PopupFrameInput {
+                            host_output: &surface.output,
+                            snapshot,
+                            config,
+                            selection,
+                        },
                         progress,
                         &mut zones,
                     );

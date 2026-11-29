@@ -462,8 +462,7 @@ impl DaemonCore {
             output_name,
             hovered_workspace,
             delta,
-            wrap,
-            repeat,
+            BarScrollPolicy { wrap, repeat },
             scroll,
             now,
         ) else {
@@ -841,18 +840,23 @@ fn gamepad_keyboard_passes(mode: GamepadMode, panel: PopupMode, pressed: bool) -
     !pressed || (mode == GamepadMode::Navi && panel != PopupMode::Manual)
 }
 
+/// Wrapping and free-spin repeat limits for bar workspace wheel scrolling.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct BarScrollPolicy {
+    pub(crate) wrap: bool,
+    pub(crate) repeat: Duration,
+}
+
 /// Resolve wheel input against the last target requested by this bar, rather
 /// than the last workspace Niri has reported. High-resolution wheel packets
 /// arrive faster than compositor snapshots, so snapshot-only routing sends a
 /// later packet to the wrong row.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn queue_workspace_scroll(
     snapshot: &Snapshot,
     output_name: &str,
     hovered_workspace: Option<u64>,
     delta: i32,
-    wrap: bool,
-    repeat: Duration,
+    policy: BarScrollPolicy,
     scroll: &mut BarScrollState,
     now: Instant,
 ) -> Option<u64> {
@@ -877,7 +881,7 @@ pub(crate) fn queue_workspace_scroll(
     if free_spinning
         && scroll
             .last_step_at
-            .is_some_and(|last| now.duration_since(last) < repeat)
+            .is_some_and(|last| now.duration_since(last) < policy.repeat)
     {
         return None;
     }
@@ -914,7 +918,7 @@ pub(crate) fn queue_workspace_scroll(
                 .position(|workspace| workspace.focused || workspace.active)
                 .unwrap_or(0)
         });
-    let next = step_index(current, delta, count, wrap);
+    let next = step_index(current, delta, count, policy.wrap);
     scroll.target_workspace = Some(output.workspaces[next].id);
     scroll.last_step_at = Some(now);
     (next != current).then_some(output.workspaces[next].id)
@@ -1332,22 +1336,16 @@ mod tests {
     fn bar_scroll_advances_from_the_last_queued_workspace_target() {
         let snapshot = snapshot();
         let now = Instant::now();
-        let repeat = Duration::from_millis(75);
+        let policy = BarScrollPolicy {
+            wrap: true,
+            repeat: Duration::from_millis(75),
+        };
         let mut scroll = BarScrollState::default();
 
         // Niri has not sent a newer snapshot yet. A second wheel packet must
         // still advance from workspace 2 to 3, not re-target workspace 2.
         assert_eq!(
-            queue_workspace_scroll(
-                &snapshot,
-                "DP-1",
-                Some(1),
-                1,
-                true,
-                repeat,
-                &mut scroll,
-                now,
-            ),
+            queue_workspace_scroll(&snapshot, "DP-1", Some(1), 1, policy, &mut scroll, now),
             Some(2)
         );
         assert_eq!(
@@ -1356,8 +1354,7 @@ mod tests {
                 "DP-1",
                 Some(1),
                 1,
-                true,
-                repeat,
+                policy,
                 &mut scroll,
                 now + Duration::from_millis(12),
             ),
@@ -1370,8 +1367,7 @@ mod tests {
                 "DP-1",
                 Some(1),
                 1,
-                true,
-                repeat,
+                policy,
                 &mut scroll,
                 now + Duration::from_millis(80),
             ),
@@ -1384,20 +1380,15 @@ mod tests {
         let snapshot = snapshot();
         let now = Instant::now();
         let mut scroll = BarScrollState::default();
+        let policy = BarScrollPolicy {
+            wrap: true,
+            repeat: Duration::from_millis(75),
+        };
 
         // Workspace 1 is active, but the pointer is over workspace 2. Scroll
         // from the hovered row, not from the active row.
         assert_eq!(
-            queue_workspace_scroll(
-                &snapshot,
-                "DP-1",
-                Some(2),
-                1,
-                true,
-                Duration::from_millis(75),
-                &mut scroll,
-                now,
-            ),
+            queue_workspace_scroll(&snapshot, "DP-1", Some(2), 1, policy, &mut scroll, now),
             Some(3)
         );
     }

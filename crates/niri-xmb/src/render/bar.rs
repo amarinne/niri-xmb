@@ -2,7 +2,7 @@ use super::Renderer;
 use super::geometry::Rect;
 use super::hit::{HitTarget, HitZone};
 use crate::config::{BarConfig, Config, Edge};
-use crate::draw::{fill_circle, fill_rounded_rect, stroke_rounded_rect};
+use crate::draw::{RoundedRect, fill_circle, fill_rounded_rect, stroke_rounded_rect};
 use crate::model::{OutputModel, WorkspaceModel};
 use tiny_skia::Pixmap;
 
@@ -174,11 +174,7 @@ impl Renderer {
         if bar.show_capsule {
             fill_rounded_rect(
                 pixmap,
-                rect.x,
-                rect.y,
-                rect.width,
-                rect.height,
-                config.style.radius,
+                RoundedRect::new(rect.x, rect.y, rect.width, rect.height, config.style.radius),
                 if workspace.active || workspace.focused || hovered {
                     config.style.surface_hover.get()
                 } else {
@@ -188,11 +184,13 @@ impl Renderer {
             );
             stroke_rounded_rect(
                 pixmap,
-                rect.x + 0.5,
-                rect.y + 0.5,
-                rect.width - 1.0,
-                rect.height - 1.0,
-                config.style.radius,
+                RoundedRect::new(
+                    rect.x + 0.5,
+                    rect.y + 0.5,
+                    rect.width - 1.0,
+                    rect.height - 1.0,
+                    config.style.radius,
+                ),
                 if workspace.urgent {
                     config.style.urgent.get()
                 } else if workspace.active || workspace.focused {
