@@ -722,15 +722,24 @@ mod tests {
 
     #[test]
     fn animation_open_scale_validates_bounds_at_daemon_f32_precision() {
-        for valid in [json!(0.1), json!("0.1"), json!(2.0), json!("2.0")] {
+        for valid_number in [json!(0.1), json!(2.0)] {
             let mut model = serde_json::to_value(Config::default()).unwrap();
-            set_json_path(&mut model, "animation.open_scale", valid.clone());
+            set_json_path(&mut model, "animation.open_scale", valid_number.clone());
+            let errors = field_errors(&model);
+            assert!(
+                errors.is_empty(),
+                "expected {valid_number:?} to pass full validation, got {errors:?}"
+            );
+        }
+        for valid_text in [json!("0.1"), json!("2.0")] {
+            let mut model = serde_json::to_value(Config::default()).unwrap();
+            set_json_path(&mut model, "animation.open_scale", valid_text.clone());
             let errors = field_errors(&model);
             assert!(
                 errors
                     .iter()
                     .all(|error| error.path != "animation.open_scale"),
-                "expected {valid:?} to be valid, got {errors:?}"
+                "expected {valid_text:?} not to produce a field error, got {errors:?}"
             );
         }
         for invalid in [json!(0.09), json!("0.09"), json!(2.01), json!("2.01")] {
