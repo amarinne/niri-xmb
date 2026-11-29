@@ -12,6 +12,16 @@ use niri_xmb::config::{
 };
 use serde_json::Value;
 
+const BAR_EDGE_OPTIONS: &[(&str, &str)] = &[
+    ("top", "Top"),
+    ("bottom", "Bottom"),
+    ("left", "Left"),
+    ("right", "Right"),
+];
+
+const BAR_ALIGN_OPTIONS: &[(&str, &str)] =
+    &[("start", "Start"), ("center", "Center"), ("end", "End")];
+
 impl StudioApp {
     pub(super) fn bars_fields(&mut self, ui: &mut Ui) {
         section_card_keyed(ui, SectionId::PopupBars.key(), "Bars", |ui| {
@@ -102,18 +112,8 @@ impl StudioApp {
 
     fn bar_identity(&mut self, ui: &mut Ui, base: &str, max_width: u64, max_height: u64) {
         self.output_field(ui, &format!("{base}.output"), "Output");
-        self.combo_field(
-            ui,
-            &format!("{base}.edge"),
-            "Edge",
-            &["top", "bottom", "left", "right"],
-        );
-        self.combo_field(
-            ui,
-            &format!("{base}.align"),
-            "Align",
-            &["start", "center", "end"],
-        );
+        self.combo_labeled_field(ui, &format!("{base}.edge"), "Edge", BAR_EDGE_OPTIONS);
+        self.combo_labeled_field(ui, &format!("{base}.align"), "Align", BAR_ALIGN_OPTIONS);
         self.numeric_field(
             ui,
             &format!("{base}.width"),
@@ -302,5 +302,197 @@ mod tests {
             ),
             defaults.scroll_repeat_ms as f64,
         );
+    }
+
+    #[test]
+    fn bar_combo_options_use_title_case_labels_and_lowercase_toml_values() {
+        assert_eq!(
+            BAR_EDGE_OPTIONS,
+            &[
+                ("top", "Top"),
+                ("bottom", "Bottom"),
+                ("left", "Left"),
+                ("right", "Right"),
+            ]
+        );
+        assert_eq!(
+            BAR_ALIGN_OPTIONS,
+            &[("start", "Start"), ("center", "Center"), ("end", "End")]
+        );
+        for &(edge, edge_label) in BAR_EDGE_OPTIONS {
+            assert_eq!(edge, edge.to_ascii_lowercase());
+            assert!(edge_label.starts_with(char::is_uppercase));
+            for &(align, align_label) in BAR_ALIGN_OPTIONS {
+                assert_eq!(align, align.to_ascii_lowercase());
+                assert!(align_label.starts_with(char::is_uppercase));
+                let mut bar = validation::default_bar("DP-1".to_string());
+                bar["edge"] = serde_json::json!(edge);
+                bar["align"] = serde_json::json!(align);
+                let model = serde_json::json!({ "bars": [bar] });
+                niri_xmb::config::Config::from_json_value(&model, std::path::Path::new("."))
+                    .unwrap_or_else(|err| {
+                        panic!("daemon rejected edge={edge:?}, align={align:?}: {err}")
+                    });
+            }
+        }
+    }
+
+    #[test]
+    fn bar_combos_display_title_case_and_persist_lowercase_values() {
+        use crate::{PopupTab, Section};
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable;
+
+        fn collect_texts_in(shapes: &[egui::epaint::Shape], rect: Rect, out: &mut Vec<String>) {
+            for shape in shapes {
+                match shape {
+                    egui::epaint::Shape::Text(text) => {
+                        let bounds = Rect::from_min_size(text.pos, text.galley.size());
+                        if rect.intersects(bounds) {
+                            out.push(text.galley.text().to_string());
+                        }
+                    }
+                    egui::epaint::Shape::Vec(nested) => collect_texts_in(nested, rect, out),
+                    _ => {}
+                }
+            }
+        }
+
+        fn painted_texts_in(harness: &Harness<StudioApp>, rect: Rect) -> Vec<String> {
+            let mut out = Vec::new();
+            for clipped in &harness.output().shapes {
+                collect_texts_in(std::slice::from_ref(&clipped.shape), rect, &mut out);
+            }
+            out
+        }
+
+        fn pointer_click(harness: &mut Harness<StudioApp>, pos: Pos2) {
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::default(),
+            };
+            harness
+                .input_mut()
+                .events
+                .push(egui::Event::PointerMoved(pos));
+            harness.input_mut().events.push(button(true));
+            harness.step();
+            harness.input_mut().events.push(button(false));
+            harness.step();
+            harness.step();
+        }
+
+        let niri = crate::journey::daemon_binary();
+        assert!(
+            niri.is_file(),
+            "test needs debug daemon binary: run cargo build -p niri-xmb first"
+        );
+        let config = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../config/niri-xmb.toml.example");
+        let mut harness = Harness::builder()
+            .with_size([1920.0, 1080.0])
+            .build_eframe(|cc| StudioApp::new(cc, config, niri));
+        harness.step();
+        {
+            let app = harness.state_mut();
+            app.section = Section::Popup;
+            app.popup_tab = PopupTab::Bars;
+            app.model["bars"] = serde_json::json!([validation::default_bar("DP-1".to_string())]);
+        }
+        harness.step();
+
+        // Stop 5 is Edge, stop 6 is Align (matching popup_bars_keys_only).
+        let edge_rect = harness.state().content_focus[5].1;
+        let align_rect = harness.state().content_focus[6].1;
+
+        // Default bar values stay lowercase in the model while rendering Title Case.
+        assert_eq!(
+            harness.state().model["bars"][0]["edge"],
+            serde_json::json!("top")
+        );
+        assert_eq!(
+            harness.state().model["bars"][0]["align"],
+            serde_json::json!("start")
+        );
+        assert_eq!(painted_texts_in(&harness, edge_rect), vec!["Top"]);
+        assert_eq!(painted_texts_in(&harness, align_rect), vec!["Start"]);
+
+        // Pointer selection via the Edge combo popup displays Title Case and stores lowercase.
+        pointer_click(&mut harness, edge_rect.center());
+        for &(_, display) in BAR_EDGE_OPTIONS {
+            assert!(
+                harness.query_by_label(display).is_some(),
+                "Edge popup should display {display:?}"
+            );
+        }
+        for &(raw, _) in BAR_EDGE_OPTIONS {
+            assert!(
+                harness.query_by_label(raw).is_none(),
+                "Edge popup should not display raw {raw:?}"
+            );
+        }
+        harness.get_by_label("Right").click();
+        harness.step();
+        harness.step();
+        assert_eq!(
+            harness.state().model["bars"][0]["edge"],
+            serde_json::json!("right")
+        );
+        assert_eq!(painted_texts_in(&harness, edge_rect), vec!["Right"]);
+
+        // Pointer selection via the Align combo popup displays Title Case and stores lowercase.
+        pointer_click(&mut harness, align_rect.center());
+        for &(_, display) in BAR_ALIGN_OPTIONS {
+            assert!(
+                harness.query_by_label(display).is_some(),
+                "Align popup should display {display:?}"
+            );
+        }
+        for &(raw, _) in BAR_ALIGN_OPTIONS {
+            assert!(
+                harness.query_by_label(raw).is_none(),
+                "Align popup should not display raw {raw:?}"
+            );
+        }
+        harness.get_by_label("End").click();
+        harness.step();
+        harness.step();
+        assert_eq!(
+            harness.state().model["bars"][0]["align"],
+            serde_json::json!("end")
+        );
+        assert_eq!(painted_texts_in(&harness, align_rect), vec!["End"]);
+
+        // Keyboard/controller verb stepping cycles every Edge and Align option
+        // while keeping persisted values lowercase and rendered labels Title Case.
+        crate::journey::goto_stop(&mut harness, 5);
+        for &(raw, display) in BAR_EDGE_OPTIONS {
+            crate::journey::step(&mut harness, 1);
+            assert_eq!(
+                harness.state().model["bars"][0]["edge"],
+                serde_json::json!(raw)
+            );
+            assert_eq!(
+                painted_texts_in(&harness, edge_rect),
+                vec![display],
+                "Edge stop should display {display:?} for raw {raw:?}"
+            );
+        }
+        crate::journey::key(&mut harness, egui::Key::Escape);
+        crate::journey::goto_stop(&mut harness, 6);
+        for &(raw, display) in BAR_ALIGN_OPTIONS {
+            crate::journey::step(&mut harness, 1);
+            assert_eq!(
+                harness.state().model["bars"][0]["align"],
+                serde_json::json!(raw)
+            );
+            assert_eq!(
+                painted_texts_in(&harness, align_rect),
+                vec![display],
+                "Align stop should display {display:?} for raw {raw:?}"
+            );
+        }
     }
 }
