@@ -95,6 +95,51 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 
+nl='
+'
+cr=$(printf '\r')
+case "$INSTALL_DIR" in
+    "")
+        echo "error: --install-dir must not be empty" >&2
+        exit 2
+        ;;
+    *"$nl"*|*"$cr"*)
+        echo "error: --install-dir must not contain newline or carriage return characters" >&2
+        exit 2
+        ;;
+esac
+
+systemd_escape() {
+    printf '%s\n' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/%/%%/g'
+}
+
+desktop_escape() {
+    printf '%s\n' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/\$/\\$/g; s/`/\\`/g; s/%/%%/g'
+}
+
+resolve_niri_config_target() {
+    if [ -L "$NIRI_CONFIG_PATH" ]; then
+        if [ ! -e "$NIRI_CONFIG_PATH" ]; then
+            echo "error: Niri config symlink is broken: $NIRI_CONFIG_PATH" >&2
+            exit 1
+        fi
+        real_target=$(readlink -f -- "$NIRI_CONFIG_PATH")
+    else
+        real_target="$NIRI_CONFIG_PATH"
+    fi
+    if [ -e "$real_target" ]; then
+        if [ ! -f "$real_target" ]; then
+            echo "error: Niri config is not a regular file: $real_target" >&2
+            exit 1
+        fi
+        if [ ! -r "$real_target" ]; then
+            echo "error: Niri config is not readable: $real_target" >&2
+            exit 1
+        fi
+    fi
+    printf '%s\n' "$real_target"
+}
+
 remove_niri_block() {
     source_file=$1
     output_file=$2
@@ -106,13 +151,15 @@ remove_niri_block() {
 }
 
 remove_niri_config_entry() {
-    [ -f "$NIRI_CONFIG_PATH" ] || return 0
-    grep -Fq "$NIRI_BLOCK_START" "$NIRI_CONFIG_PATH" || return 0
-    config_dir=$(dirname "$NIRI_CONFIG_PATH")
-    candidate=$(mktemp "$config_dir/.niri-xmb-config.XXXXXX")
-    remove_niri_block "$NIRI_CONFIG_PATH" "$candidate"
-    chmod 0644 "$candidate"
-    mv "$candidate" "$NIRI_CONFIG_PATH"
+    real_target=$(resolve_niri_config_target)
+    [ -e "$real_target" ] || return 0
+    grep -Fq "$NIRI_BLOCK_START" "$real_target" || return 0
+    orig_mode=$(stat -c '%a' -- "$real_target")
+    target_dir=$(dirname -- "$real_target")
+    candidate=$(mktemp "$target_dir/.niri-xmb-config.XXXXXX")
+    remove_niri_block "$real_target" "$candidate"
+    chmod "$orig_mode" -- "$candidate"
+    mv -- "$candidate" "$real_target"
     echo "Removed managed Niri config block from $NIRI_CONFIG_PATH"
 }
 
@@ -120,21 +167,33 @@ if [ "$action" = uninstall ]; then
     [ "$init_config" = false ] || { echo "error: --init-config only works with install" >&2; exit 2; }
     [ "$install_service" = true ] || { echo "error: --no-service only works with install" >&2; exit 2; }
 
+    if [ "$manage_niri_config" = true ]; then
+        resolve_niri_config_target >/dev/null
+    fi
+
     if [ -x "$INSTALL_DIR/niri-xmb" ]; then
         "$INSTALL_DIR/niri-xmb" quit >/dev/null 2>&1 || true
     fi
     if command -v systemctl >/dev/null 2>&1; then
         systemctl --user disable --now niri-xmb.service >/dev/null 2>&1 || true
     fi
-    rm -f "$INSTALL_DIR/niri-xmb" "$INSTALL_DIR/niri-xmb-config-studio" \
+    for target_path in \
+        "$INSTALL_DIR/niri-xmb" \
+        "$INSTALL_DIR/niri-xmb-config-studio" \
         "$SYSTEMD_DIR/niri-xmb.service" \
         "$DATA_DIR/applications/niri-xmb-config-studio.desktop" \
-        "$DATA_DIR/icons/hicolor/scalable/apps/niri-xmb-config-studio.svg"
+        "$DATA_DIR/icons/hicolor/scalable/apps/niri-xmb-config-studio.svg"; do
+        if [ -e "$target_path" ] || [ -L "$target_path" ]; then
+            rm -- "$target_path"
+        fi
+    done
     if [ "$manage_niri_config" = true ]; then
         remove_niri_config_entry
     fi
     if [ "$purge" = true ]; then
-        rm -rf "$CONFIG_DIR"
+        if [ -e "$CONFIG_DIR" ] || [ -L "$CONFIG_DIR" ]; then
+            rm -r -- "$CONFIG_DIR"
+        fi
         echo "Removed $CONFIG_DIR"
     fi
     if command -v systemctl >/dev/null 2>&1; then
@@ -147,12 +206,16 @@ fi
 
 [ "$purge" = false ] || { echo "error: --purge only works with uninstall" >&2; exit 2; }
 
-for command in curl tar sha256sum install awk grep sed; do
+for command in curl tar sha256sum install awk grep sed readlink stat; do
     command -v "$command" >/dev/null 2>&1 || {
         echo "error: required command not found: $command" >&2
         exit 1
     }
 done
+
+if [ "$manage_niri_config" = true ]; then
+    resolve_niri_config_target >/dev/null
+fi
 
 case "$(uname -s):$(uname -m)" in
     Linux:x86_64|Linux:amd64) arch=x86_64 ;;
@@ -183,7 +246,7 @@ download() {
 }
 
 tmp_dir=$(mktemp -d)
-trap 'rm -rf "$tmp_dir"' EXIT HUP INT TERM
+trap '[ ! -d "$tmp_dir" ] || rm -r -- "$tmp_dir"' EXIT HUP INT TERM
 
 echo "Downloading ${archive}..."
 download "$tmp_dir/$archive" "$release_url/$archive"
@@ -222,7 +285,12 @@ if [ -x "$tmp_dir/package/bin/niri-xmb-config-studio" ]; then
     studio_tmp=$(mktemp "$INSTALL_DIR/.niri-xmb-config-studio.XXXXXX")
     install -m 0755 "$tmp_dir/package/bin/niri-xmb-config-studio" "$studio_tmp"
     mv "$studio_tmp" "$INSTALL_DIR/niri-xmb-config-studio"
-    install -m 0644 "$tmp_dir/package/share/applications/niri-xmb-config-studio.desktop" \
+    escaped_desktop_binary=$(desktop_escape "$INSTALL_DIR/niri-xmb")
+    DESKTOP_EXEC="Exec=\"${escaped_desktop_binary}\" gui" \
+        awk '/^Exec=/{ print ENVIRON["DESKTOP_EXEC"]; next } { print }' \
+        "$tmp_dir/package/share/applications/niri-xmb-config-studio.desktop" \
+        >"$tmp_dir/niri-xmb-config-studio.desktop"
+    install -m 0644 "$tmp_dir/niri-xmb-config-studio.desktop" \
         "$DATA_DIR/applications/niri-xmb-config-studio.desktop"
     install -m 0644 "$tmp_dir/package/share/icons/hicolor/scalable/apps/niri-xmb-config-studio.svg" \
         "$DATA_DIR/icons/hicolor/scalable/apps/niri-xmb-config-studio.svg"
@@ -251,8 +319,9 @@ done
 
 if [ "$install_service" = true ]; then
     install -d "$SYSTEMD_DIR"
-    awk -v binary="$INSTALL_DIR/niri-xmb" \
-        '/^ExecStart=/{ print "ExecStart=" binary " daemon"; next } { print }' \
+    escaped_systemd_binary=$(systemd_escape "$INSTALL_DIR/niri-xmb")
+    EXEC_START="ExecStart=\"${escaped_systemd_binary}\" daemon" \
+        awk '/^ExecStart=/{ print ENVIRON["EXEC_START"]; next } { print }' \
         "$tmp_dir/package/niri-xmb.service" >"$tmp_dir/niri-xmb.service"
     install -m 0644 "$tmp_dir/niri-xmb.service" "$SYSTEMD_DIR/niri-xmb.service"
     if command -v systemctl >/dev/null 2>&1; then
@@ -261,25 +330,35 @@ if [ "$install_service" = true ]; then
 fi
 
 if [ "$manage_niri_config" = true ]; then
-    niri_config_dir=$(dirname "$NIRI_CONFIG_PATH")
-    install -d "$niri_config_dir"
-    [ -e "$NIRI_CONFIG_PATH" ] || : >"$NIRI_CONFIG_PATH"
+    real_target=$(resolve_niri_config_target)
+    niri_config_dir=$(dirname -- "$NIRI_CONFIG_PATH")
+    real_target_dir=$(dirname -- "$real_target")
+    if [ -e "$real_target" ]; then
+        orig_mode=$(stat -c '%a' -- "$real_target")
+        target_exists=true
+    else
+        orig_mode=0644
+        target_exists=false
+    fi
 
-    if grep -Fq "$NIRI_BLOCK_START" "$NIRI_CONFIG_PATH"; then
+    if [ "$target_exists" = true ] && grep -Fq "$NIRI_BLOCK_START" "$real_target"; then
         base_config="$tmp_dir/niri-config-base.kdl"
-        remove_niri_block "$NIRI_CONFIG_PATH" "$base_config"
-    elif grep -ERq --include='*.kdl' \
+        remove_niri_block "$real_target" "$base_config"
+    elif [ -d "$niri_config_dir" ] && grep -ERq --include='*.kdl' \
         '^[[:space:]]*spawn-at-startup[[:space:]].*niri-xmb.*daemon' \
         "$niri_config_dir"; then
         base_config=
         echo "Kept existing niri-xmb spawn-at-startup line in $NIRI_CONFIG_PATH"
+    elif [ "$target_exists" = true ]; then
+        base_config="$real_target"
     else
-        base_config="$NIRI_CONFIG_PATH"
+        base_config=/dev/null
     fi
 
     if [ -n "$base_config" ]; then
-        escaped_binary=$(printf '%s' "$INSTALL_DIR/niri-xmb" | sed 's/\\/\\\\/g; s/"/\\"/g')
-        candidate=$(mktemp "$niri_config_dir/.niri-xmb-config.XXXXXX")
+        install -d "$real_target_dir"
+        escaped_binary=$(printf '%s\n' "$INSTALL_DIR/niri-xmb" | sed 's/\\/\\\\/g; s/"/\\"/g')
+        candidate=$(mktemp "$real_target_dir/.niri-xmb-config.XXXXXX")
         awk '1; END { if (NR && length($0)) print "" }' "$base_config" >"$candidate"
         {
             echo "$NIRI_BLOCK_START"
@@ -287,12 +366,12 @@ if [ "$manage_niri_config" = true ]; then
             echo "$NIRI_BLOCK_END"
         } >>"$candidate"
         if command -v niri >/dev/null 2>&1 && ! niri validate --config "$candidate"; then
-            rm -f "$candidate"
+            rm -- "$candidate"
             echo "error: Niri rejected generated config; original file kept" >&2
             exit 1
         fi
-        chmod 0644 "$candidate"
-        mv "$candidate" "$NIRI_CONFIG_PATH"
+        chmod "$orig_mode" -- "$candidate"
+        mv -- "$candidate" "$real_target"
         echo "Updated $NIRI_CONFIG_PATH"
     fi
 fi

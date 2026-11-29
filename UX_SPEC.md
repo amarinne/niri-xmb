@@ -1,7 +1,7 @@
 # niri-xmb UX specification
 
-This document defines the product interaction rules. See
-[MACHINE_PROFILE.md](MACHINE_PROFILE.md) for one machine-specific configuration.
+This document defines product interaction rules. Default settings live in
+[config/niri-xmb.toml.example](config/niri-xmb.toml.example).
 The words **must**, **should**, and **may** state requirement levels.
 
 ## Design goals
@@ -258,10 +258,8 @@ press-together maps with these defaults in one undoable edit.
 The studio's **Buttons** page is specified in
 [CONFIG_STUDIO.md](CONFIG_STUDIO.md).
 
-On load, the studio runs the daemon's controller bindings migration in memory.
-The Changes popover lists each behaviour change, and one **Revert** action
-restores the pre-migration map; that map also stays one undo step. Saving
-writes the migrated tables.
+Removed controller binding tables fail validation on load. Convert them
+explicitly before loading ([CONFIG_STUDIO.md](CONFIG_STUDIO.md#save)).
 
 Pointer and scroll each have one explicit source. `gamepad.navi.pointer.source`
 and `scroll_source` accept `auto`, `stick`, or `dpad`; omitting them means

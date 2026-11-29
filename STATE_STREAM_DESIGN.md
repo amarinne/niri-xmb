@@ -49,7 +49,10 @@ state quality. It adds process, socket, serialization, and JSON parsing work.
 
 ## Architecture
 
-The data path has three parts:
+The planned target data path has three parts, with one shared Noctalia
+`[[service]]` bridge fanning out to widgets. The deployed plugin currently
+declares a widget only and starts one `niri-xmb subscribe` child per widget
+instance ([Noctalia plugin README](ports/noctalia-v5/plugins/niri-xmb/README.md)).
 
 ```text
 Niri event stream
@@ -58,7 +61,7 @@ Niri event stream
 niri-xmb daemon -- one state subscription --> niri-xmb subscribe
                                                 |
                                                 v
-                                   Noctalia singleton service
+                               Noctalia singleton service (planned)
                                                 |
                                       noctalia.state store
                                          /             \
@@ -93,12 +96,14 @@ The `niri-xmb subscribe` command is a generic client. It owns these tasks:
 
 This command makes the transport useful for scripts and other local clients.
 
-### Noctalia singleton service
+### Noctalia singleton service (planned)
 
-The plugin adds one `[[service]]` entry. The service runs once for the complete
-plugin, not once for each widget.
+In the planned shared-service architecture, the plugin adds one `[[service]]`
+entry that runs once for the complete plugin instead of once per widget. For
+current per-widget runtime behavior, read
+[Noctalia plugin README](ports/noctalia-v5/plugins/niri-xmb/README.md).
 
-The service owns these tasks:
+The planned service owns these tasks:
 
 - Start one `niri-xmb subscribe` process.
 - Decode and validate each stream envelope.
@@ -121,7 +126,7 @@ supports the required API.
 | Niri | Compositor state and compositor actions |
 | `niri-xmb` daemon | Canonical state mirror, action validation, drop planning, action execution, and generic subscriptions |
 | `niri-xmb subscribe` | Persistent connection, reconnect, and line stream output |
-| Noctalia service | One stream process and fanout through shared plugin state |
+| Noctalia service (planned) | One stream process and fanout through shared plugin state (current deployed plugin runs one stream per widget; [Noctalia plugin README](ports/noctalia-v5/plugins/niri-xmb/README.md)) |
 | Noctalia widget | Output selection, icons, style, hover state, and drag presentation |
 | Noctalia drag host | Pointer-rate target tracking and live layout preview |
 
@@ -221,7 +226,8 @@ Use these initial bounds:
 | --- | --- |
 | Request size | 4 KiB |
 | Active state subscribers | 8 |
-| Serialized stream frame | 256 KiB |
+| Serialized daemon stream frame (deployed) | 256 KiB |
+| Noctalia `runStream` line (deployed) | 64 KiB |
 | Pending state per subscriber | One latest snapshot |
 | Event coalescing interval | At most 16 ms |
 | Subscriber socket write timeout | 500 ms |
@@ -229,11 +235,13 @@ Use these initial bounds:
 | Maximum reconnect delay | 2 seconds |
 | Reconnect jitter | Up to 10 percent |
 
-The daemon and Noctalia stream host must use the same frame-size limit.
-Noctalia currently limits one `runStream` line to 64 KiB. The plugin keeps the
-polling fallback active until the first snapshot arrives, and a healthy stream
-re-reads the snapshot mirror every 30 seconds, so a dropped oversized line does
-not stall the widget. Do not depend on silent line truncation for normal-sized
+Deployed limits differ across the boundary: the daemon caps each serialized
+stream frame at 256 KiB, while Noctalia drops any `runStream` line above
+64 KiB. When an initial snapshot exceeds 64 KiB, polling fallback stays active
+until a snapshot arrives. On an active stream, a dropped oversized frame can
+delay widget recovery by up to 30 seconds until the periodic mirror resync
+reads the snapshot file. A shared 256 KiB frame limit on both ends is planned
+for Phase 2. Do not depend on silent line truncation for normal-sized
 snapshots.
 
 If one serialized snapshot exceeds 256 KiB, the daemon sends `frame_too_large`

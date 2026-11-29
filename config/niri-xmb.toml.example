@@ -2,7 +2,7 @@
 # must contain only [style]. Unknown style keys cause an error. See
 # themes/dank.toml, themes/noctalia.toml, themes/material-3-expressive.toml,
 # and themes/liquid-glass.toml for examples.
-# theme = "~/.config/niri-xmb/themes/dank.toml"
+# theme = "themes/dank.toml"
 
 bars_enabled = true # false runs only the popup/peek daemon
 
