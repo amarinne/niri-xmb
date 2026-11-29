@@ -1,6 +1,6 @@
 # Changes
 
-## 2026-11-29
+## 0.3.0 (2026-11-29)
 
 - Add `gamepad.studio_navigation` and the Device `Studio Navigation` toggle to inspect controller input without moving Config Studio focus or switching pages.
 - Add an inline `Switch Controller` action in FlyDigi settings, allocate unique timestamped backups, and report uncertain hardware writes alongside backup paths.

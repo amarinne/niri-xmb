@@ -190,11 +190,7 @@ pub fn is_accepted_capability(meta: &SysfsMetadata) -> bool {
         return false;
     }
     // Standard gamepad button.
-    let standard_button = meta.key.iter().any(|&k| (304..=318).contains(&k));
-    if !standard_button {
-        return false;
-    }
-    true
+    meta.key.iter().any(|&k| (304..=318).contains(&k))
 }
 
 pub fn discover_automatic() -> DiscoverySnapshot {
