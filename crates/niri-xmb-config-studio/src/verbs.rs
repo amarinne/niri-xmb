@@ -491,15 +491,17 @@ impl StudioApp {
     }
 
     /// Daemon verb frames for this frame, in arrival order. A pad drives only
-    /// the focused studio: frames that arrive while the window is unfocused
-    /// are dropped, never replayed later.
+    /// the focused studio while `gamepad.studio_navigation` is enabled: frames
+    /// that arrive while unfocused or disabled are dropped, never replayed later.
     pub(crate) fn take_pad_verbs(&mut self, ctx: &egui::Context) -> Vec<PadInput> {
         let frames = self
             .live
             .lock()
             .map(|mut live| live.take_verbs())
             .unwrap_or_default();
-        if !ctx.input(|input| input.viewport().focused).unwrap_or(true) {
+        if !self.studio_navigation_enabled()
+            || !ctx.input(|input| input.viewport().focused).unwrap_or(true)
+        {
             return Vec::new();
         }
         frames.into_iter().map(PadInput::Verb).collect()

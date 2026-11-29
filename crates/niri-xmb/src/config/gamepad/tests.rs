@@ -810,3 +810,17 @@ fn desktop_sources_can_be_empty_with_or_without_rescue() {
         load_source(&format!("[gamepad]\nrescue_combo = {rescue}\n[gamepad.navi]\nbindings = {{}}\nmodset = []\npointer = {{ enabled = false, scroll_enabled = false }}"), None).unwrap();
     }
 }
+
+#[test]
+fn studio_navigation_defaults_true_and_parses_false() {
+    assert!(GamepadConfig::default().studio_navigation);
+    let default_cfg: Config = toml::from_str("[gamepad]").unwrap();
+    assert!(default_cfg.gamepad.studio_navigation);
+
+    let disabled_cfg: Config = toml::from_str("[gamepad]\nstudio_navigation = false").unwrap();
+    assert!(!disabled_cfg.gamepad.studio_navigation);
+    assert!(
+        disabled_cfg.gamepad.default_controls().studio_navigation,
+        "rescue defaults restore studio navigation"
+    );
+}

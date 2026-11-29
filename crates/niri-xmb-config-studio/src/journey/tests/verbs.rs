@@ -202,3 +202,27 @@ fn saved_keys_drive_verbs_and_typing_keeps_letters() {
     assert!(native_focused(&harness), "typing w keeps the field");
     assert_eq!(focused_stop(&harness), Some(0));
 }
+
+/// Disabling `gamepad.studio_navigation` drops pad verbs so pages never jump
+/// while testing controller detection, while keyboard navigation keeps working.
+#[test]
+fn disabled_studio_navigation_ignores_pad_verbs_but_keeps_keyboard() {
+    let config = journey_config("studio_nav_off");
+    let text = std::fs::read_to_string(&config).expect("journey config");
+    let text = text.replacen("studio_navigation = true", "studio_navigation = false", 1);
+    assert!(text.contains("studio_navigation = false"));
+    std::fs::write(&config, text).expect("write journey config");
+    let mut harness = require_harness([1440.0, 920.0], config);
+    open_controller_tab(&mut harness, ControllerTab::Diagnostics);
+    harness.step();
+
+    press_verb(&mut harness, Verb::Next);
+    press_verb(&mut harness, Verb::Previous);
+    press_verb(&mut harness, Verb::Down);
+    assert_eq!(harness.state().controller_tab, ControllerTab::Diagnostics);
+    assert!(!harness.state().focus.is_active());
+
+    // Keyboard verbs remain active so the user can still navigate without a pad.
+    key(&mut harness, egui::Key::ArrowDown);
+    assert!(harness.state().focus.is_active());
+}

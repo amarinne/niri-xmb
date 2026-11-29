@@ -1243,6 +1243,13 @@ impl StudioApp {
         self.content_focus.push((response.id, response.rect));
     }
 
+    /// Whether saved config allows controller popup verbs to navigate the studio.
+    pub(crate) fn studio_navigation_enabled(&self) -> bool {
+        get_path(&self.loaded, "gamepad.studio_navigation")
+            .and_then(Value::as_bool)
+            .unwrap_or(true)
+    }
+
     /// Drive the D9 fallback pad once per frame. The daemon owns pads while
     /// it answers; the controller below only opens one once the input state
     /// names the daemon down past the reconnect grace (~1.5 s), the same
@@ -1253,12 +1260,13 @@ impl StudioApp {
             return Vec::new();
         }
         let focused = ctx.input(|input| input.viewport().focused).unwrap_or(true);
+        let nav_enabled = self.studio_navigation_enabled();
         let daemon_live = self
             .live
             .lock()
             .map(|live| live.studio_input_state() != StudioInputState::DaemonDown)
             .unwrap_or(true);
-        if daemon_live && !self.takeover.is_active() {
+        if (!nav_enabled || daemon_live) && !self.takeover.is_active() {
             return Vec::new();
         }
         let configured: Vec<String> = get_path(&self.loaded, "gamepad.devices")

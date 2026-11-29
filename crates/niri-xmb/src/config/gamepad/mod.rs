@@ -274,6 +274,10 @@ pub fn pedal_input(name: &str) -> Result<PedalInput> {
 #[serde(default, deny_unknown_fields)]
 pub struct GamepadConfig {
     pub enabled: bool,
+    /// Allow controller popup verbs to navigate Config Studio in Game mode
+    /// (and via fallback takeover when the daemon is down). Off keeps live
+    /// controller detection and telemetry without moving studio focus.
+    pub studio_navigation: bool,
     pub button_glyphs: GamepadHints,
     pub rescue_combo: bool,
     /// Built-in device normalization, automatic detection, or no mapping.
@@ -621,6 +625,7 @@ impl Default for GamepadConfig {
     fn default() -> Self {
         Self {
             enabled: true,
+            studio_navigation: true,
             button_glyphs: GamepadHints::Auto,
             rescue_combo: true,
             preset: GamepadPreset::default(),
