@@ -29,29 +29,36 @@ use crossbeam_channel::unbounded;
 use daemon_core::DaemonCore;
 use gamepad::KeyboardEmitter;
 use ipc::{ControlCommand, ControlRequest};
-use model::Snapshot;
-use niri::{NiriLiveness, NiriWatchdog, spawn as spawn_niri};
+use niri::{NiriLiveness, NiriWatchdog, SnapshotUpdate, spawn as spawn_niri};
 use niri_ipc::socket::Socket;
 use niri_ipc::{Request, Response};
 use niri_xmb::{config, flydigi, model, render};
 use render::Renderer;
 use status::publish_snapshot;
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use wake::WakePipe;
 use wayland::SurfaceManager;
 
-fn main() -> Result<()> {
-    cli::run()
+fn main() -> ExitCode {
+    match cli::run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) if error.is::<cli::ControlRejectedError>() => ExitCode::FAILURE,
+        Err(error) => {
+            eprintln!("Error: {error:?}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 /// Match configured bars against the connected outputs.
 ///
 /// An empty `[[bars]]` list means "one bar per connected output", which is
-/// what a fresh install should get. A non-empty list is filtered down to
-/// connectors that actually exist; if that drops every bar the daemon would
-/// otherwise start silently bar-less, so name both sides loudly instead.
+/// what a fresh install should get. An explicit list keeps entries for
+/// disconnected connectors so their bar appears automatically when the
+/// display attaches later, while warning loudly when connectors are offline.
 fn resolve_bars(config: &mut Config, output_names: &[String]) {
     if config.bars_enabled && config.bars.is_empty() {
         config.bars = output_names
@@ -64,21 +71,21 @@ fn resolve_bars(config: &mut Config, output_names: &[String]) {
         return;
     }
 
-    let configured: Vec<String> = config.bars.iter().map(|bar| bar.output.clone()).collect();
-    config.bars.retain(|bar| {
+    let mut connected_count = 0usize;
+    for bar in &config.bars {
         if output_names.contains(&bar.output) {
-            true
+            connected_count += 1;
         } else {
             tracing::warn!(output = %bar.output, "configured bar output is not connected");
-            false
         }
-    });
+    }
 
-    if config.bars_enabled && config.bars.is_empty() && !configured.is_empty() {
+    if config.bars_enabled && connected_count == 0 && !config.bars.is_empty() {
+        let configured: Vec<&str> = config.bars.iter().map(|bar| bar.output.as_str()).collect();
         tracing::error!(
             configured = %configured.join(", "),
             connected = %output_names.join(", "),
-            "no configured bar output is connected; starting without any bar"
+            "no configured bar output is connected; waiting for a configured output to attach"
         );
     }
 }
@@ -187,6 +194,7 @@ fn run_daemon(config_path: PathBuf) -> Result<()> {
     if output_names.is_empty() {
         anyhow::bail!("Niri reported no connected outputs");
     }
+    let auto_bars = config.bars_enabled && config.bars.is_empty();
     resolve_bars(&mut config, &output_names);
 
     let (snapshot_tx, snapshot_rx) = unbounded();
@@ -210,8 +218,11 @@ fn run_daemon(config_path: PathBuf) -> Result<()> {
     } else {
         Vec::new()
     };
-    let mut surfaces = SurfaceManager::new(&surface_bars, &output_names, ui_tx)
+    let mut surfaces = SurfaceManager::new(&surface_bars, &output_names, auto_bars, ui_tx)
         .context("failed to initialize layer-shell surfaces")?;
+    if config.bars_enabled {
+        surfaces.sync_bars(&mut config.bars);
+    }
     let mut renderer = Renderer::new();
     // The hub must exist before the gamepad service starts so its reader
     // threads can push live frames to subscribers from the first event.
@@ -240,15 +251,23 @@ fn run_daemon(config_path: PathBuf) -> Result<()> {
     let control_server =
         ipc::serve_with_subscriptions(control_tx, wake.handle(), Arc::clone(&subscriptions))?;
 
+    let initial_update = wait_for_snapshot(&snapshot_rx).unwrap_or_default();
     let mut state = DaemonCore::with_subscriptions(
-        wait_for_snapshot(&snapshot_rx).unwrap_or_default(),
+        initial_update.snapshot,
         Arc::clone(&subscriptions),
         Instant::now(),
     );
+    state.event_epoch = initial_update.event_epoch;
     if let Some(service) = &gamepad {
         state.sync_gamepad_context(service, &surfaces);
     }
-    publish_snapshot(&state.snapshot, &subscriptions, mirror.as_ref());
+    publish_snapshot(
+        &state.snapshot,
+        state.event_epoch,
+        &subscriptions,
+        mirror.as_ref(),
+    );
+    state.flush_popup_publish(&subscriptions);
 
     let mut wait_timeout = Duration::ZERO;
     let mut niri_watchdog = NiriWatchdog::default();
@@ -270,13 +289,26 @@ fn run_daemon(config_path: PathBuf) -> Result<()> {
             }
             return Err(error).context("Wayland dispatch failed");
         }
+        if config.bars_enabled {
+            surfaces.sync_bars(&mut config.bars);
+        }
         state.dirty |= surfaces.needs_redraw();
         let now = Instant::now();
         state.now = now;
 
-        while let Ok((x, y)) = cursor_restore_rx.try_recv() {
-            if !surfaces.restore_pointer(x, y) {
+        while let Ok(request) = cursor_restore_rx.try_recv() {
+            let outcome = if surfaces.restore_pointer(request.x, request.y) {
+                niri::RestorationStatus::Completed
+            } else {
                 tracing::warn!("cursor restore requested but virtual-pointer is unavailable");
+                niri::RestorationStatus::Failed(
+                    "virtual-pointer or output geometry unavailable".into(),
+                )
+            };
+            if let Some(request_id) = request.request_id {
+                state
+                    .drop_transactions
+                    .record_cursor_restoration(request_id, outcome);
             }
         }
 
@@ -286,7 +318,7 @@ fn run_daemon(config_path: PathBuf) -> Result<()> {
 
         let mut synced_snapshot = false;
         while let Ok(next) = snapshot_rx.try_recv() {
-            state.sync_snapshot(next, &config, &mut surfaces, &mut renderer)?;
+            state.sync_snapshot_update(next, &config, &mut surfaces, &mut renderer)?;
             synced_snapshot = true;
         }
         if synced_snapshot {
@@ -310,7 +342,7 @@ fn run_daemon(config_path: PathBuf) -> Result<()> {
         while let Ok(result) = niri_transaction_rx.try_recv() {
             state.drop_transactions.record_action_result(result, now);
         }
-        state.reconcile_drops();
+        state.reconcile_drops(&mut surfaces, &mut renderer)?;
 
         state.raise_peek(&config, &mut surfaces, &mut renderer)?;
         state.expire_peek(&mut surfaces, &mut renderer)?;
@@ -357,6 +389,7 @@ fn run_daemon(config_path: PathBuf) -> Result<()> {
         }
 
         state.finish_input_phase(&mut surfaces, &config)?;
+        state.flush_popup_publish(&subscriptions);
         let animating = state.draw(&mut surfaces, &mut renderer, &config)?;
         // Wayland frame callbacks and producer wakeups drive the loop. Timers
         // only provide deadlines for animation/focus/peek state and a safety
@@ -364,9 +397,11 @@ fn run_daemon(config_path: PathBuf) -> Result<()> {
         wait_timeout = state.next_wait(&config, animating, Instant::now());
     }
 
-    // Niri may already be gone, so hiding is best effort: the control socket
-    // and pad grab still have to be released, and the exit must stay success
-    // for `Restart=on-failure` to leave the daemon stopped.
+    // Niri may already be gone, so hiding is best effort: release the control
+    // socket and pad grab before exiting cleanly. The unit uses
+    // `Restart=always` with `BindsTo=niri.service`, so systemd stops the
+    // daemon when Niri exits and restarts it after an unexpected exit while
+    // Niri is still running.
     if let Err(error) = surfaces.hide_all_popups() {
         tracing::debug!(%error, "failed to hide popups during shutdown");
     }
@@ -391,7 +426,9 @@ fn connected_outputs() -> Result<Vec<String>> {
     }
 }
 
-fn wait_for_snapshot(receiver: &crossbeam_channel::Receiver<Snapshot>) -> Option<Snapshot> {
+fn wait_for_snapshot(
+    receiver: &crossbeam_channel::Receiver<SnapshotUpdate>,
+) -> Option<SnapshotUpdate> {
     receiver.recv_timeout(Duration::from_secs(2)).ok()
 }
 
@@ -536,7 +573,7 @@ mod tests {
     }
 
     #[test]
-    fn bars_naming_disconnected_outputs_are_dropped() {
+    fn bars_naming_disconnected_outputs_are_preserved() {
         let mut config = Config {
             bars_enabled: true,
             bars: vec![
@@ -555,15 +592,16 @@ mod tests {
         resolve_bars(&mut config, &["eDP-1".to_string()]);
 
         let outputs: Vec<&str> = config.bars.iter().map(|bar| bar.output.as_str()).collect();
-        assert_eq!(outputs, vec!["eDP-1"]);
+        assert_eq!(outputs, vec!["HDMI-A-1", "eDP-1"]);
 
-        // Every bar disconnected must not silently re-auto-detect.
+        // Every explicit bar offline must stay retained and must not trigger auto-detect.
         config.bars = vec![BarConfig {
             output: "HDMI-A-1".to_string(),
             ..BarConfig::default()
         }];
         resolve_bars(&mut config, &["eDP-1".to_string()]);
-        assert!(config.bars.is_empty());
+        let outputs: Vec<&str> = config.bars.iter().map(|bar| bar.output.as_str()).collect();
+        assert_eq!(outputs, vec!["HDMI-A-1"]);
     }
 
     #[test]

@@ -35,6 +35,10 @@ struct HubState {
     /// Highest gamepad sequence stored in `latest_gamepad`; independent of
     /// `sequence` so a snapshot publish never hides a pending gamepad frame.
     gamepad_sequence: u64,
+    latest_popup: Option<Arc<Published>>,
+    /// Highest popup sequence stored in `latest_popup`; independent of
+    /// snapshot and gamepad sequences so none can hide another.
+    popup_sequence: u64,
     next_subscriber: u64,
     inputs: HashMap<u64, VecDeque<Arc<Published>>>,
 }
@@ -56,6 +60,7 @@ enum Published {
 pub struct SubscriptionHub {
     instance: String,
     next_gamepad_sequence: AtomicU64,
+    next_popup_sequence: AtomicU64,
     next_input_sequence: AtomicU64,
     state: Mutex<HubState>,
     signal: Condvar,
@@ -66,6 +71,7 @@ impl SubscriptionHub {
         Self {
             instance: generate_instance(),
             next_gamepad_sequence: AtomicU64::new(0),
+            next_popup_sequence: AtomicU64::new(0),
             next_input_sequence: AtomicU64::new(0),
             state: Mutex::new(HubState::default()),
             signal: Condvar::new(),
@@ -76,12 +82,12 @@ impl SubscriptionHub {
     ///
     /// Serialization happens once per generation regardless of how many
     /// subscribers exist.
-    pub fn publish(&self, generation: u64, snapshot_body: &str) {
+    pub fn publish(&self, generation: u64, epoch: u64, snapshot_body: &str) {
         // Built by hand because snapshot_body is already serialised JSON;
         // json! would encode it a second time as a string.
         let raw = format!(
             "{{\"type\":\"snapshot\",\"protocol\":{STREAM_PROTOCOL},\"schema\":{SNAPSHOT_SCHEMA},\
-             \"instance\":\"{}\",\"generation\":{generation},\"snapshot\":{snapshot_body}}}",
+             \"instance\":\"{}\",\"epoch\":{epoch},\"generation\":{generation},\"snapshot\":{snapshot_body}}}",
             self.instance
         );
         let published = if raw.len() > MAX_FRAME_BYTES {
@@ -124,6 +130,31 @@ impl SubscriptionHub {
         if sequence > state.gamepad_sequence {
             state.gamepad_sequence = sequence;
             state.latest_gamepad = Some(published);
+        }
+        drop(state);
+        self.signal.notify_all();
+    }
+
+    /// Store the newest popup mode and selection frame and wake every writer.
+    pub fn publish_popup(&self, popup_body: &str) {
+        let sequence = self.next_popup_sequence.fetch_add(1, Ordering::Relaxed) + 1;
+        let raw = format!(
+            "{{\"type\":\"popup\",\"protocol\":{STREAM_PROTOCOL},\
+             \"instance\":\"{}\",\"sequence\":{sequence},\"popup\":{popup_body}}}",
+            self.instance
+        );
+        let published = if raw.len() > MAX_FRAME_BYTES {
+            Published::Oversize
+        } else {
+            Published::Snapshot {
+                line: Arc::new(raw + "\n"),
+            }
+        };
+        let published = Arc::new(published);
+        let mut state = self.state.lock().unwrap();
+        if sequence > state.popup_sequence {
+            state.popup_sequence = sequence;
+            state.latest_popup = Some(published);
         }
         drop(state);
         self.signal.notify_all();
@@ -211,61 +242,103 @@ impl SubscriptionHub {
         })
         .to_string()
             + "\n";
-        let _ = writer.write_all(hello.as_bytes());
+        let _ = writer.set_write_timeout(Some(WRITE_TIMEOUT));
+        if let Err(error) = writer.write_all(hello.as_bytes()) {
+            tracing::warn!(%error, "failed to write subscribe hello");
+            closed.store(true, Ordering::SeqCst);
+            self.release(subscriber);
+            let _ = stream.shutdown(Shutdown::Both);
+            return;
+        }
         // Watch for the client hanging up. run_writer blocks on the condvar
         // until a newer generation exists, so without this a disconnected
         // subscriber would hold its slot until the next publish -- on an idle
         // desktop, forever.
-        if let Ok(reader) = stream.try_clone() {
-            // The control server leaves a short request read timeout on the
-            // socket. A subscriber sends nothing after its request, so that
-            // timeout would fire and look like EOF, disconnecting a healthy
-            // stream after one second.
-            let _ = reader.set_read_timeout(None);
-            let hub = Arc::clone(self);
-            let closed = Arc::clone(&closed);
-            thread::Builder::new()
-                .name("niri-xmb-subscribe-eof".into())
-                .spawn(move || {
-                    let mut reader = reader;
-                    let mut discard = [0u8; 64];
-                    // Subscribers are not expected to say anything; anything
-                    // they do send is ignored. Only EOF or a real error matters.
-                    loop {
-                        match reader.read(&mut discard) {
-                            Ok(0) => break,
-                            Ok(_) => {}
-                            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-                            Err(_) => break,
-                        }
+        let reader = match stream.try_clone() {
+            Ok(reader) => reader,
+            Err(error) => {
+                tracing::warn!(%error, "failed to clone subscription reader socket");
+                closed.store(true, Ordering::SeqCst);
+                self.release(subscriber);
+                let _ = stream.shutdown(Shutdown::Both);
+                self.signal.notify_all();
+                return;
+            }
+        };
+        // The control server leaves a short request read timeout on the
+        // socket. A subscriber sends nothing after its request, so that
+        // timeout would fire and look like EOF, disconnecting a healthy
+        // stream after one second.
+        let _ = reader.set_read_timeout(None);
+        let eof_hub = Arc::clone(self);
+        let eof_closed = Arc::clone(&closed);
+        if let Err(error) = thread::Builder::new()
+            .name("niri-xmb-subscribe-eof".into())
+            .spawn(move || {
+                let mut reader = reader;
+                let mut discard = [0u8; 64];
+                // Subscribers are not expected to say anything; anything
+                // they do send is ignored. Only EOF or a real error matters.
+                loop {
+                    match reader.read(&mut discard) {
+                        Ok(0) => break,
+                        Ok(_) => {}
+                        Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                        Err(_) => break,
                     }
-                    if !closed.swap(true, Ordering::SeqCst) {
-                        hub.release(subscriber);
-                    }
-                    // Wake the writer so it sees `closed` and exits; it is
-                    // parked waiting for a frame that may never be published.
-                    hub.signal.notify_all();
-                    let _ = reader.shutdown(Shutdown::Both);
-                })
-                .expect("failed to spawn subscription reader");
+                }
+                if !eof_closed.swap(true, Ordering::SeqCst) {
+                    eof_hub.release(subscriber);
+                }
+                // Wake the writer so it sees `closed` and exits; it is
+                // parked waiting for a frame that may never be published.
+                eof_hub.signal.notify_all();
+                let _ = reader.shutdown(Shutdown::Both);
+            })
+        {
+            tracing::warn!(%error, "failed to spawn subscription reader");
+            closed.store(true, Ordering::SeqCst);
+            self.release(subscriber);
+            let _ = stream.shutdown(Shutdown::Both);
+            self.signal.notify_all();
+            return;
         }
 
         let hub = Arc::clone(self);
-        thread::Builder::new()
+        let writer_closed = Arc::clone(&closed);
+        if let Err(error) = thread::Builder::new()
             .name("niri-xmb-subscribe".into())
             .spawn(move || {
-                hub.run_writer(writer, closed, subscriber);
+                hub.run_writer(writer, writer_closed, subscriber);
             })
-            .expect("failed to spawn subscription writer");
+        {
+            tracing::warn!(%error, "failed to spawn subscription writer");
+            if !closed.swap(true, Ordering::SeqCst) {
+                self.release(subscriber);
+            }
+            let _ = stream.shutdown(Shutdown::Both);
+            self.signal.notify_all();
+        }
     }
 
-    fn run_writer(&self, mut writer: UnixStream, closed: Arc<AtomicBool>, subscriber: u64) {
-        let _ = writer.set_write_timeout(Some(WRITE_TIMEOUT));
+    fn run_writer(&self, writer: UnixStream, closed: Arc<AtomicBool>, subscriber: u64) {
+        struct ShutdownOnDrop(UnixStream);
+        impl Drop for ShutdownOnDrop {
+            fn drop(&mut self) {
+                let _ = self.0.shutdown(Shutdown::Both);
+            }
+        }
+
+        // Shutting down the stream on every exit path unblocks the EOF reader
+        // thread immediately even when the peer leaves its socket open.
+        let mut writer = ShutdownOnDrop(writer);
+        let _ = writer.0.set_write_timeout(Some(WRITE_TIMEOUT));
         let mut last_sent: u64 = 0;
         let mut last_gamepad_sent: u64 = 0;
+        let mut last_popup_sent: u64 = 0;
         loop {
-            // Collect every pending frame kind; snapshot and gamepad have
-            // independent sequences, so neither can starve the other.
+            // Collect every pending frame kind; snapshot, gamepad, and popup
+            // have independent sequences so none can starve another.
             let pending: Vec<Arc<Published>> = {
                 let mut guard = self.state.lock().unwrap();
                 loop {
@@ -288,6 +361,12 @@ impl SubscriptionHub {
                         pending.push(Arc::clone(latest));
                         last_gamepad_sent = guard.gamepad_sequence;
                     }
+                    if guard.popup_sequence > last_popup_sent
+                        && let Some(latest) = guard.latest_popup.as_ref()
+                    {
+                        pending.push(Arc::clone(latest));
+                        last_popup_sent = guard.popup_sequence;
+                    }
                     if let Some(input) = guard
                         .inputs
                         .get_mut(&subscriber)
@@ -307,7 +386,7 @@ impl SubscriptionHub {
             for next in pending {
                 match next.as_ref() {
                     Published::Snapshot { line } => {
-                        if writer.write_all(line.as_bytes()).is_err() {
+                        if writer.0.write_all(line.as_bytes()).is_err() {
                             if !closed.swap(true, Ordering::SeqCst) {
                                 self.release(subscriber);
                             }
@@ -316,7 +395,7 @@ impl SubscriptionHub {
                     }
                     Published::Oversize => {
                         write_error(
-                            &writer,
+                            &writer.0,
                             "frame_too_large",
                             &format!("snapshot frame exceeds {MAX_FRAME_BYTES} bytes"),
                             false,
@@ -484,8 +563,8 @@ mod tests {
     fn subscriber_receives_hello_then_newest_snapshot() {
         let hub = hub();
         let (_client, mut read_frame) = attach_pair(&hub);
-        hub.publish(9, r#"{"generation":9}"#);
-        hub.publish(10, r#"{"generation":10}"#);
+        hub.publish(9, 1, r#"{"generation":9}"#);
+        hub.publish(10, 2, r#"{"generation":10}"#);
 
         let hello: serde_json::Value = serde_json::from_str(&read_frame()).unwrap();
         assert_eq!(hello["type"], "hello");
@@ -496,6 +575,7 @@ mod tests {
         // Generations published before the writer ran collapse to the newest.
         let frame: serde_json::Value = serde_json::from_str(&read_frame()).unwrap();
         assert_eq!(frame["type"], "snapshot");
+        assert_eq!(frame["epoch"], 2);
         assert_eq!(frame["generation"], 10);
         assert_eq!(frame["snapshot"]["generation"], 10);
     }
@@ -504,9 +584,9 @@ mod tests {
     fn later_generations_replace_older_unsent_frames() {
         let hub = hub();
         let (_client, mut read_frame) = attach_pair(&hub);
-        hub.publish(41, r#"{}"#);
-        hub.publish(42, r#"{}"#);
-        hub.publish(43, r#"{}"#);
+        hub.publish(41, 0, r#"{}"#);
+        hub.publish(42, 0, r#"{}"#);
+        hub.publish(43, 0, r#"{}"#);
 
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&read_frame()).unwrap()["type"],
@@ -521,7 +601,7 @@ mod tests {
         let hub = hub();
         let (_client, mut read_frame) = attach_pair(&hub);
         hub.publish_gamepad(r#"{"live":[]}"#);
-        hub.publish(7, r#"{"generation":7}"#);
+        hub.publish(7, 0, r#"{"generation":7}"#);
         hub.publish_gamepad(r#"{"live":[{"path":"/dev/input/event0"}]}"#);
 
         assert_eq!(
@@ -546,6 +626,41 @@ mod tests {
     }
 
     #[test]
+    fn subscriber_receives_popup_frames_independent_of_snapshots_and_gamepad() {
+        let hub = hub();
+        let (_client, mut read_frame) = attach_pair(&hub);
+        hub.publish(7, 0, r#"{"generation":7}"#);
+        hub.publish_gamepad(r#"{"live":[]}"#);
+        hub.publish_popup(r#"{"visible":false,"mode":"hidden","selection":null}"#);
+        hub.publish_popup(
+            r#"{"visible":true,"mode":"manual","selection":{"output":"DP-1","workspace_id":1,"window_id":42}}"#,
+        );
+
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&read_frame()).unwrap()["type"],
+            "hello"
+        );
+        let mut types = Vec::new();
+        let mut popup = serde_json::Value::Null;
+        for _ in 0..3 {
+            let frame: serde_json::Value = serde_json::from_str(&read_frame()).unwrap();
+            types.push(frame["type"].as_str().unwrap_or("").to_string());
+            if frame["type"] == "popup" {
+                popup = frame;
+            }
+        }
+        assert!(types.contains(&"snapshot".to_string()), "{types:?}");
+        assert!(types.contains(&"gamepad".to_string()), "{types:?}");
+        assert!(types.contains(&"popup".to_string()), "{types:?}");
+        assert_eq!(popup["protocol"], STREAM_PROTOCOL);
+        assert!(popup["instance"].is_string());
+        assert!(popup["sequence"].as_u64().unwrap_or(0) >= 2);
+        assert_eq!(popup["popup"]["visible"], true);
+        assert_eq!(popup["popup"]["mode"], "manual");
+        assert_eq!(popup["popup"]["selection"]["window_id"], 42);
+    }
+
+    #[test]
     fn unsupported_version_gets_structured_error() {
         let hub = hub();
         let (client, server) = UnixStream::pair().unwrap();
@@ -558,19 +673,43 @@ mod tests {
     }
 
     #[test]
-    fn oversized_snapshot_reports_frame_too_large() {
+    fn oversized_snapshot_reports_frame_too_large_and_shuts_down_stream() {
         let hub = hub();
-        let (_client, mut read_frame) = attach_pair(&hub);
-        let body = format!("\"{}\"", "x".repeat(MAX_FRAME_BYTES));
-        hub.publish(1, &body);
+        let (client, server) = UnixStream::pair().unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        hub.attach(server, STREAM_PROTOCOL);
+        let mut reader = BufReader::new(client);
 
+        let body = format!("\"{}\"", "x".repeat(MAX_FRAME_BYTES));
+        hub.publish(1, 0, &body);
+
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
         assert_eq!(
-            serde_json::from_str::<serde_json::Value>(&read_frame()).unwrap()["type"],
+            serde_json::from_str::<serde_json::Value>(&line).unwrap()["type"],
             "hello"
         );
-        let frame: serde_json::Value = serde_json::from_str(&read_frame()).unwrap();
+        line.clear();
+        reader.read_line(&mut line).unwrap();
+        let frame: serde_json::Value = serde_json::from_str(&line).unwrap();
         assert_eq!(frame["type"], "error");
         assert_eq!(frame["code"], "frame_too_large");
+
+        // Even while the client keeps its handle open, the server must shut down
+        // the stream so the client sees EOF and the subscriber slot is freed.
+        line.clear();
+        assert_eq!(
+            reader.read_line(&mut line).unwrap(),
+            0,
+            "oversized frame must close the stream promptly"
+        );
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while hub.subscriber_count() != 0 && std::time::Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(hub.subscriber_count(), 0);
     }
 
     #[test]
@@ -579,7 +718,7 @@ mod tests {
         assert_eq!(hub.subscriber_count(), 0);
         let (mut client, server) = UnixStream::pair().unwrap();
         hub.attach(server, STREAM_PROTOCOL);
-        hub.publish(1, r#"{}"#);
+        hub.publish(1, 0, r#"{}"#);
 
         let mut line = String::new();
         BufRead::read_line(&mut BufReader::new(&mut client), &mut line).unwrap();
@@ -591,7 +730,7 @@ mod tests {
         // how a local socket reports a vanished subscriber.
         drop(client);
         for generation in 2.. {
-            hub.publish(generation, r#"{}"#);
+            hub.publish(generation, 0, r#"{}"#);
             if hub.subscriber_count() == 0 {
                 break;
             }
@@ -719,7 +858,7 @@ mod tests {
         reader.read_line(&mut hello).expect("hello frame");
         assert!(hello.contains("\"type\":\"hello\""), "{hello}");
 
-        hub.publish(7, r#"{"generation":7,"content_revision":1}"#);
+        hub.publish(7, 0, r#"{"generation":7,"content_revision":1}"#);
         let mut first = String::new();
         assert!(
             reader.read_line(&mut first).unwrap_or(0) > 0,
@@ -727,7 +866,7 @@ mod tests {
         );
 
         // Same generation, higher content_revision: the title-only case.
-        hub.publish(7, r#"{"generation":7,"content_revision":2}"#);
+        hub.publish(7, 0, r#"{"generation":7,"content_revision":2}"#);
         let mut second = String::new();
         let read = reader.read_line(&mut second).unwrap_or(0);
         assert!(
@@ -767,7 +906,7 @@ mod tests {
         let second = hub.register().unwrap();
         hub.publish_input(PopupVerb::Confirm, 42);
         hub.publish_input(PopupVerb::Close, 43);
-        hub.publish(7, "{}");
+        hub.publish(7, 0, "{}");
         hub.publish_gamepad("{}");
         for (subscriber, expected) in [(first, vec![1, 2, 3]), (second, vec![2, 3])] {
             let mut reader = start_input_reader(&hub, subscriber);

@@ -382,15 +382,22 @@ impl Renderer {
                 .icons
                 .app_label(&window.app_id)
                 .unwrap_or_else(|| window.title.clone());
-            let title = truncate_label(&label, 18);
             let size = config.style.title_font_size;
+            let capped = truncate_label(&label, 18);
+            let title = truncate_label_to_width(
+                &mut self.text,
+                &capped,
+                (canvas.width - 8.0).max(0.0),
+                size,
+            );
             let width = self.text.measure(&title, size);
+            let title_x = clamp_title_x(center_x, width, canvas);
             let mut color = config.style.text.get();
             color.set_alpha(color.alpha() * focus);
             self.text.draw(
                 pixmap,
                 &title,
-                (center_x - width * 0.5) * self.render_scale,
+                title_x * self.render_scale,
                 ((rect.y + rect.height + 4.0).min(canvas.y + canvas.height - size - 1.0))
                     * self.render_scale,
                 size * self.render_scale,
@@ -535,5 +542,53 @@ impl Renderer {
             width: rect.width + 10.0,
             height: rect.height + 10.0,
         })
+    }
+}
+
+fn clamp_title_x(center_x: f32, width: f32, canvas: Rect) -> f32 {
+    let min_x = canvas.x + 4.0;
+    let max_x = (canvas.x + canvas.width - width - 4.0).max(min_x);
+    (center_x - width * 0.5).clamp(min_x, max_x)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::text::TextRenderer;
+
+    #[test]
+    fn narrow_canvas_title_truncates_and_clamps_within_canvas_bounds() {
+        let mut text = TextRenderer::new();
+        let canvas = Rect {
+            x: 20.0,
+            y: 10.0,
+            width: 56.0,
+            height: 120.0,
+        };
+        let size = 14.0;
+        let label = "WideApplicationTitle";
+        let capped = truncate_label(label, 18);
+        let title =
+            truncate_label_to_width(&mut text, &capped, (canvas.width - 8.0).max(0.0), size);
+        let width = text.measure(&title, size);
+        assert!(
+            width <= canvas.width - 8.0 + 0.5,
+            "title {title:?} width {width} must fit inside narrow canvas"
+        );
+
+        // Near left edge, right edge, and center: title stays inside [canvas.x + 4, canvas.x + canvas.width - 4].
+        for center_x in [
+            canvas.x + 2.0,
+            canvas.x + canvas.width * 0.5,
+            canvas.x + canvas.width - 2.0,
+        ] {
+            let x = clamp_title_x(center_x, width, canvas);
+            assert!(x >= canvas.x + 4.0 - 1e-4, "left overflow: {x}");
+            assert!(
+                x + width <= canvas.x + canvas.width - 4.0 + 0.5,
+                "right overflow: {x} + {width} > {}",
+                canvas.x + canvas.width - 4.0
+            );
+        }
     }
 }

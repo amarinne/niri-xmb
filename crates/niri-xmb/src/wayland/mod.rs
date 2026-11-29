@@ -126,6 +126,93 @@ fn ensure_popup_spec(specs: &mut Vec<SurfaceSpec>, output: &str) -> bool {
     true
 }
 
+/// Add a default bar specification for a hotplugged output when automatic bars
+/// are active and no bar spec already targets that connector.
+fn ensure_auto_bar_spec(specs: &mut Vec<SurfaceSpec>, output: &str, auto_bars: bool) -> bool {
+    if !auto_bars {
+        return false;
+    }
+    if specs
+        .iter()
+        .any(|spec| spec.output == output && matches!(&spec.kind, SurfaceSpecKind::Bar { .. }))
+    {
+        return false;
+    }
+    let next_index = specs
+        .iter()
+        .filter_map(|spec| match &spec.kind {
+            SurfaceSpecKind::Bar { index, .. } => Some(*index + 1),
+            SurfaceSpecKind::Popup => None,
+        })
+        .max()
+        .unwrap_or(0);
+    specs.push(SurfaceSpec {
+        output: output.to_string(),
+        kind: SurfaceSpecKind::Bar {
+            index: next_index,
+            config: BarConfig {
+                output: output.to_string(),
+                ..BarConfig::default()
+            },
+        },
+    });
+    true
+}
+
+fn sync_bar_specs(specs: &[SurfaceSpec], bars: &mut Vec<BarConfig>) {
+    for spec in specs {
+        let SurfaceSpecKind::Bar { index, config } = &spec.kind else {
+            continue;
+        };
+        if *index == bars.len() {
+            bars.push(config.clone());
+        } else if *index > bars.len() {
+            bars.resize_with(*index + 1, BarConfig::default);
+            bars[*index] = config.clone();
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WaylandIoDisposition {
+    Transient,
+    Fatal,
+}
+
+fn classify_wayland_error(error: &wayland_client::backend::WaylandError) -> WaylandIoDisposition {
+    match error {
+        wayland_client::backend::WaylandError::Io(io_err)
+            if matches!(
+                io_err.kind(),
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+            ) =>
+        {
+            WaylandIoDisposition::Transient
+        }
+        _ => WaylandIoDisposition::Fatal,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PollDisposition {
+    Idle,
+    Read,
+    ReadThenHangup,
+    Hangup,
+}
+
+fn classify_wayland_poll(revents: rustix::event::PollFlags) -> PollDisposition {
+    use rustix::event::PollFlags;
+    let has_in = revents.contains(PollFlags::IN);
+    let has_err = revents.intersects(PollFlags::ERR | PollFlags::HUP | PollFlags::NVAL);
+    match (has_in, has_err) {
+        (true, false) => PollDisposition::Read,
+        (true, true) => PollDisposition::ReadThenHangup,
+        (false, true) => PollDisposition::Hangup,
+        (false, false) => PollDisposition::Idle,
+    }
+}
+
 struct OutputRecord {
     output: wl_output::WlOutput,
     name: String,
@@ -178,6 +265,7 @@ impl SurfaceManager {
     pub fn new(
         bars: &[BarConfig],
         popup_outputs: &[String],
+        auto_bars: bool,
         event_tx: Sender<UiEvent>,
     ) -> Result<Self> {
         let connection = Connection::connect_to_env().context("failed to connect to Wayland")?;
@@ -215,6 +303,7 @@ impl SurfaceManager {
             shm,
             layer_shell,
             specs,
+            auto_bars,
             outputs: HashMap::new(),
             surfaces: Vec::new(),
             next_surface_id: 1,
@@ -242,6 +331,11 @@ impl SurfaceManager {
         Ok(manager)
     }
 
+    /// Keep the daemon's bar list aligned with specs added on output hotplug.
+    pub fn sync_bars(&self, bars: &mut Vec<BarConfig>) {
+        sync_bar_specs(&self.state.specs, bars);
+    }
+
     /// Allocate the two buffers needed by compositor frame pacing before the
     /// first hotkey press. The SHM pages remain untouched until rendered, so
     /// this reserves buffer objects without eagerly faulting full outputs into
@@ -260,11 +354,20 @@ impl SurfaceManager {
 
     pub fn dispatch(&mut self, wake: &WakePipe, timeout: Duration) -> Result<()> {
         if let Err(error) = self.queue.flush() {
-            tracing::debug!(%error, "Wayland flush failed");
+            match classify_wayland_error(&error) {
+                WaylandIoDisposition::Transient => {
+                    tracing::debug!(%error, "Wayland flush deferred");
+                }
+                WaylandIoDisposition::Fatal => {
+                    return Err(error).context("Wayland flush failed");
+                }
+            }
         }
+        let mut hangup = false;
         if let Some(guard) = self.queue.prepare_read() {
             use rustix::event::{PollFd, PollFlags, poll};
             use rustix::fd::{AsFd, BorrowedFd};
+            use rustix::io::Errno;
             use rustix::time::Timespec;
             use std::os::fd::AsRawFd;
             let raw = self.queue.as_fd().as_raw_fd();
@@ -278,17 +381,51 @@ impl SurfaceManager {
                 tv_sec: timeout.as_secs().try_into().unwrap_or(i64::MAX),
                 tv_nsec: timeout.subsec_nanos().into(),
             };
-            let _ = poll(&mut fds, Some(&timeout));
-            if fds[0].revents().contains(PollFlags::IN) {
-                let _ = guard.read();
-            } else {
-                drop(guard);
+            match poll(&mut fds, Some(&timeout)) {
+                Ok(_) => {}
+                Err(Errno::INTR) => {
+                    drop(guard);
+                    self.queue.dispatch_pending(&mut self.state)?;
+                    self.state.sync_surfaces(&self.queue.handle());
+                    return Ok(());
+                }
+                Err(error) => {
+                    drop(guard);
+                    return Err(error).context("Wayland poll failed");
+                }
             }
             if fds[1].revents().contains(PollFlags::IN) {
                 wake.drain();
             }
+            match classify_wayland_poll(fds[0].revents()) {
+                PollDisposition::Read => {
+                    if let Err(error) = guard.read()
+                        && classify_wayland_error(&error) == WaylandIoDisposition::Fatal
+                    {
+                        return Err(error).context("Wayland read failed");
+                    }
+                }
+                PollDisposition::ReadThenHangup => {
+                    if let Err(error) = guard.read()
+                        && classify_wayland_error(&error) == WaylandIoDisposition::Fatal
+                    {
+                        return Err(error).context("Wayland read failed");
+                    }
+                    hangup = true;
+                }
+                PollDisposition::Hangup => {
+                    drop(guard);
+                    anyhow::bail!("Wayland display connection closed ({:?})", fds[0].revents());
+                }
+                PollDisposition::Idle => {
+                    drop(guard);
+                }
+            }
         }
         self.queue.dispatch_pending(&mut self.state)?;
+        if hangup {
+            anyhow::bail!("Wayland display connection hung up");
+        }
         self.state.sync_surfaces(&self.queue.handle());
         Ok(())
     }
@@ -739,6 +876,7 @@ struct WaylandState {
     shm: Shm,
     layer_shell: LayerShell,
     specs: Vec<SurfaceSpec>,
+    auto_bars: bool,
     outputs: HashMap<u32, OutputRecord>,
     surfaces: Vec<SurfaceEntry>,
     next_surface_id: usize,
@@ -774,6 +912,9 @@ impl WaylandState {
         };
         if ensure_popup_spec(&mut self.specs, &name) {
             tracing::info!(output = %name, "registered popup surface for connected output");
+        }
+        if ensure_auto_bar_spec(&mut self.specs, &name, self.auto_bars) {
+            tracing::info!(output = %name, "registered automatic bar surface for connected output");
         }
         let (x, y) = info.logical_position.unwrap_or((0, 0));
         let (width, height) = info.logical_size.unwrap_or((1920, 1080));
@@ -1510,7 +1651,11 @@ wayland_client::delegate_noop!(WaylandState: ignore ZwlrVirtualPointerV1);
 
 #[cfg(test)]
 mod tests {
-    use super::{Anchor, SurfaceSpecKind, bar_placement, ensure_popup_spec};
+    use super::{
+        Anchor, PollDisposition, SurfaceSpec, SurfaceSpecKind, WaylandIoDisposition, bar_placement,
+        classify_wayland_error, classify_wayland_poll, ensure_auto_bar_spec, ensure_popup_spec,
+        sync_bar_specs,
+    };
 
     #[test]
     fn popup_spec_is_added_once_for_hotplugged_output() {
@@ -1638,5 +1783,92 @@ mod tests {
                 "{edge:?}/{align:?}"
             );
         }
+    }
+
+    #[test]
+    fn auto_bar_spec_is_created_on_hotplug_and_synced_to_config_bars() {
+        use crate::config::BarConfig;
+
+        let mut bars = vec![BarConfig {
+            output: "eDP-1".into(),
+            ..BarConfig::default()
+        }];
+        let mut specs = vec![SurfaceSpec {
+            output: "eDP-1".into(),
+            kind: SurfaceSpecKind::Bar {
+                index: 0,
+                config: bars[0].clone(),
+            },
+        }];
+
+        // Explicit bar mode (`auto_bars = false`) does not invent bars for new outputs.
+        assert!(!ensure_auto_bar_spec(&mut specs, "HDMI-A-1", false));
+        assert_eq!(specs.len(), 1);
+
+        // Auto bar mode creates a bar spec once for a hotplugged output and ignores duplicates.
+        assert!(!ensure_auto_bar_spec(&mut specs, "eDP-1", true));
+        assert!(ensure_auto_bar_spec(&mut specs, "HDMI-A-1", true));
+        assert!(!ensure_auto_bar_spec(&mut specs, "HDMI-A-1", true));
+
+        sync_bar_specs(&specs, &mut bars);
+        let outputs: Vec<&str> = bars.iter().map(|bar| bar.output.as_str()).collect();
+        assert_eq!(outputs, vec!["eDP-1", "HDMI-A-1"]);
+    }
+
+    #[test]
+    fn wayland_dispatch_error_and_poll_classification_propagates_fatal_states() {
+        use rustix::event::PollFlags;
+        use std::io;
+        use wayland_client::backend::{WaylandError, protocol::ProtocolError};
+
+        assert_eq!(
+            classify_wayland_error(&WaylandError::Io(io::Error::from(
+                io::ErrorKind::WouldBlock
+            ))),
+            WaylandIoDisposition::Transient
+        );
+        assert_eq!(
+            classify_wayland_error(&WaylandError::Io(io::Error::from(
+                io::ErrorKind::Interrupted
+            ))),
+            WaylandIoDisposition::Transient
+        );
+        assert_eq!(
+            classify_wayland_error(&WaylandError::Io(io::Error::from(
+                io::ErrorKind::BrokenPipe
+            ))),
+            WaylandIoDisposition::Fatal
+        );
+        assert_eq!(
+            classify_wayland_error(&WaylandError::Protocol(ProtocolError {
+                code: 1,
+                object_id: 2,
+                object_interface: "wl_surface".into(),
+                message: "invalid buffer".into(),
+            })),
+            WaylandIoDisposition::Fatal
+        );
+
+        assert_eq!(
+            classify_wayland_poll(PollFlags::empty()),
+            PollDisposition::Idle
+        );
+        assert_eq!(classify_wayland_poll(PollFlags::IN), PollDisposition::Read);
+        assert_eq!(
+            classify_wayland_poll(PollFlags::IN | PollFlags::HUP),
+            PollDisposition::ReadThenHangup
+        );
+        assert_eq!(
+            classify_wayland_poll(PollFlags::HUP),
+            PollDisposition::Hangup
+        );
+        assert_eq!(
+            classify_wayland_poll(PollFlags::ERR),
+            PollDisposition::Hangup
+        );
+        assert_eq!(
+            classify_wayland_poll(PollFlags::NVAL),
+            PollDisposition::Hangup
+        );
     }
 }

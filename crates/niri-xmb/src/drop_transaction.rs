@@ -18,6 +18,12 @@ pub(crate) const DROP_FAILURE_RECONCILE: Duration = Duration::from_millis(120);
 pub(crate) struct DropTransactionState {
     next_request_id: u64,
     pending: Option<PendingDropTransaction>,
+    /// Request whose action phase timed out locally while the worker may still
+    /// be running; new drops are rejected until its worker result arrives.
+    inflight_uncertain: Option<u64>,
+    /// Wayland cursor restoration outcome that arrived before the matching
+    /// worker transaction result.
+    pending_cursor_restoration: Option<(u64, RestorationStatus)>,
     last: Option<CompletedDropTransaction>,
 }
 
@@ -37,6 +43,15 @@ enum PendingPhase {
 
 impl PendingPhase {
     fn action_result(&self) -> Option<&ActionTransactionResult> {
+        match self {
+            Self::Executing { .. } => None,
+            Self::Confirming { result, .. } | Self::ReconcilingFailure { result, .. } => {
+                Some(result)
+            }
+        }
+    }
+
+    fn action_result_mut(&mut self) -> Option<&mut ActionTransactionResult> {
         match self {
             Self::Executing { .. } => None,
             Self::Confirming { result, .. } | Self::ReconcilingFailure { result, .. } => {
@@ -67,6 +82,13 @@ struct PendingDropTransaction {
     plan: drop_plan::DropPlan,
     phase: PendingPhase,
     reply: Option<crossbeam_channel::Sender<String>>,
+    close_popup_on_confirm: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DropFinished {
+    pub(crate) outcome: DropOutcome,
+    pub(crate) close_popup_on_confirm: bool,
 }
 
 struct CompletedDropTransaction {
@@ -97,9 +119,13 @@ impl DropTransactionState {
         reply: Option<crossbeam_channel::Sender<String>>,
         niri_tx: &crossbeam_channel::Sender<NiriRequest>,
         now: Instant,
+        close_popup_on_confirm: bool,
     ) -> std::result::Result<u64, &'static str> {
         if self.pending.is_some() {
             return Err("drop transaction already active");
+        }
+        if self.inflight_uncertain.is_some() {
+            return Err("previous drop still settling");
         }
         if plan.base_generation != snapshot.generation {
             return Err("stale drop plan");
@@ -117,14 +143,17 @@ impl DropTransactionState {
         niri_tx
             .send(NiriRequest {
                 request_id: Some(request_id),
+                deadline: Some(now + ipc::DROP_ACTION_BUDGET),
                 command,
             })
             .map_err(|_| "Niri command worker unavailable")?;
+        self.pending_cursor_restoration = None;
         self.pending = Some(PendingDropTransaction {
             request_id,
             plan,
             phase: PendingPhase::Executing { submitted_at: now },
             reply,
+            close_popup_on_confirm,
         });
         Ok(request_id)
     }
@@ -134,7 +163,58 @@ impl DropTransactionState {
         self.pending.is_some()
     }
 
-    pub(crate) fn record_action_result(&mut self, result: ActionTransactionResult, now: Instant) {
+    pub(crate) fn record_cursor_restoration(&mut self, request_id: u64, status: RestorationStatus) {
+        if let Some(pending) = self.pending.as_mut()
+            && pending.request_id == request_id
+        {
+            if let Some(result) = pending.phase.action_result_mut() {
+                result.cursor_restoration = status;
+            } else {
+                self.pending_cursor_restoration = Some((request_id, status));
+            }
+            return;
+        }
+        if let Some(last) = self.last.as_mut()
+            && last.request_id == request_id
+        {
+            if let Some(result) = last.action_result.as_mut() {
+                result.cursor_restoration = status;
+            } else {
+                self.pending_cursor_restoration = Some((request_id, status));
+            }
+            return;
+        }
+        if self.inflight_uncertain == Some(request_id) {
+            self.pending_cursor_restoration = Some((request_id, status));
+        }
+    }
+
+    pub(crate) fn record_action_result(
+        &mut self,
+        mut result: ActionTransactionResult,
+        now: Instant,
+    ) {
+        if self
+            .pending_cursor_restoration
+            .as_ref()
+            .is_some_and(|(id, _)| *id == result.request_id)
+            && let Some((_, status)) = self.pending_cursor_restoration.take()
+        {
+            result.cursor_restoration = status;
+        }
+        if self.inflight_uncertain == Some(result.request_id) {
+            self.inflight_uncertain = None;
+            tracing::info!(
+                request_id = result.request_id,
+                "late Niri transaction result settled after action timeout"
+            );
+            if let Some(last) = self.last.as_mut()
+                && last.request_id == result.request_id
+            {
+                last.action_result = Some(result);
+            }
+            return;
+        }
         let Some(pending) = self.pending.as_mut() else {
             tracing::warn!(
                 request_id = result.request_id,
@@ -186,10 +266,8 @@ impl DropTransactionState {
         snapshot: &Snapshot,
         event_stream_connected: bool,
         now: Instant,
-    ) {
-        let Some(pending) = self.pending.as_ref() else {
-            return;
-        };
+    ) -> Option<DropFinished> {
+        let pending = self.pending.as_ref()?;
         let outcome = match &pending.phase {
             PendingPhase::Executing { submitted_at } => (now.duration_since(*submitted_at)
                 >= ipc::DROP_ACTION_BUDGET)
@@ -218,15 +296,15 @@ impl DropTransactionState {
                 }
             }
         };
-        if let Some(outcome) = outcome {
-            self.finish(snapshot.generation, outcome);
-        }
+        outcome.and_then(|outcome| self.finish(snapshot.generation, outcome))
     }
 
-    fn finish(&mut self, final_generation: u64, outcome: DropOutcome) {
-        let Some(mut pending) = self.pending.take() else {
-            return;
-        };
+    fn finish(&mut self, final_generation: u64, outcome: DropOutcome) -> Option<DropFinished> {
+        let mut pending = self.pending.take()?;
+        let close_popup_on_confirm = pending.close_popup_on_confirm;
+        if matches!(outcome, DropOutcome::ActionTimedOut) {
+            self.inflight_uncertain = Some(pending.request_id);
+        }
         tracing::info!(
             request_id = pending.request_id,
             base_generation = pending.plan.base_generation,
@@ -246,6 +324,10 @@ impl DropTransactionState {
         if let Some(reply) = pending.reply.take() {
             let _ = reply.send(response);
         }
+        let finished = DropFinished {
+            outcome: outcome.clone(),
+            close_popup_on_confirm,
+        };
         self.last = Some(CompletedDropTransaction {
             request_id: pending.request_id,
             base_generation: pending.plan.base_generation,
@@ -253,6 +335,7 @@ impl DropTransactionState {
             outcome,
             action_result: pending.phase.into_action_result(),
         });
+        Some(finished)
     }
 
     pub(crate) fn next_deadline(&self) -> Option<Instant> {
@@ -330,6 +413,7 @@ fn drop_outcome_name(outcome: &DropOutcome) -> &'static str {
 fn restoration_name(status: &RestorationStatus) -> &'static str {
     match status {
         RestorationStatus::NotRequested => "not_requested",
+        RestorationStatus::Queued => "queued",
         RestorationStatus::Completed => "completed",
         RestorationStatus::Failed(_) => "failed",
     }
@@ -401,14 +485,16 @@ mod tests {
                 Some(reply_tx),
                 &niri_tx,
                 Instant::now(),
+                false,
             )
             .unwrap();
-        assert!(niri_rx.try_recv().is_ok());
+        let sent = niri_rx.try_recv().unwrap();
+        assert!(sent.deadline.is_some());
         assert!(reply_rx.try_recv().is_err(), "reply must stay deferred");
 
         let submitted_at = Instant::now();
         // Before the action worker reports, nothing may confirm or reply.
-        state.reconcile(&snapshot, true, submitted_at);
+        assert!(state.reconcile(&snapshot, true, submitted_at).is_none());
         assert!(reply_rx.try_recv().is_err());
 
         state.record_action_result(
@@ -422,7 +508,11 @@ mod tests {
             submitted_at,
         );
 
-        state.reconcile(&snapshot, true, submitted_at + Duration::from_millis(1));
+        let finished = state
+            .reconcile(&snapshot, true, submitted_at + Duration::from_millis(1))
+            .expect("confirmed transaction");
+        assert_eq!(finished.outcome, DropOutcome::Confirmed);
+        assert!(!finished.close_popup_on_confirm);
         assert_eq!(reply_rx.try_recv().unwrap(), "ok\n");
         assert!(state.next_deadline().is_none());
     }
@@ -441,6 +531,7 @@ mod tests {
                 Some(reply_tx),
                 &niri_tx,
                 Instant::now(),
+                false,
             )
             .unwrap();
 
@@ -476,6 +567,7 @@ mod tests {
                 Some(reply_tx),
                 &niri_tx,
                 Instant::now(),
+                false,
             )
             .unwrap();
 
@@ -518,6 +610,7 @@ mod tests {
                 Some(reply_tx),
                 &niri_tx,
                 Instant::now(),
+                false,
             )
             .unwrap();
 
@@ -552,6 +645,7 @@ mod tests {
                 None,
                 &niri_tx,
                 Instant::now(),
+                false,
             )
             .unwrap();
         assert_eq!(
@@ -560,7 +654,8 @@ mod tests {
                 &snapshot,
                 None,
                 &niri_tx,
-                Instant::now()
+                Instant::now(),
+                false,
             ),
             Err("drop transaction already active")
         );
@@ -572,7 +667,8 @@ mod tests {
                 &snapshot,
                 None,
                 &niri_tx,
-                Instant::now()
+                Instant::now(),
+                false,
             ),
             Err("stale drop plan")
         );
@@ -592,6 +688,7 @@ mod tests {
                 Some(reply_tx),
                 &niri_tx,
                 Instant::now(),
+                false,
             )
             .unwrap();
 
@@ -625,29 +722,130 @@ mod tests {
         let (reply_tx, reply_rx) = crossbeam_channel::bounded(1);
         let mut state = DropTransactionState::default();
 
-        state
+        let submitted_at = Instant::now();
+        let request_id = state
             .submit(
                 transaction_plan(snapshot.generation),
                 &snapshot,
                 Some(reply_tx),
                 &niri_tx,
-                Instant::now(),
+                submitted_at,
+                false,
             )
             .unwrap();
 
-        let submitted_at = Instant::now();
         // Still inside the action budget: nothing is decided yet.
         state.reconcile(&snapshot, true, submitted_at + Duration::from_millis(1));
         assert!(reply_rx.try_recv().is_err());
         // And the loop knows when to come back.
         assert!(state.next_deadline().is_some());
 
-        state.reconcile(
-            &snapshot,
-            true,
-            submitted_at + ipc::DROP_ACTION_BUDGET + Duration::from_millis(1),
-        );
+        let finished = state
+            .reconcile(
+                &snapshot,
+                true,
+                submitted_at + ipc::DROP_ACTION_BUDGET + Duration::from_millis(1),
+            )
+            .expect("action timeout finishes transaction");
+        assert_eq!(finished.outcome, DropOutcome::ActionTimedOut);
         assert_eq!(reply_rx.try_recv().unwrap(), "error: drop action timeout\n");
+        assert!(!state.is_active());
+
+        // New drops are serialized until the timed-out worker returns.
+        assert_eq!(
+            state.submit(
+                transaction_plan(snapshot.generation),
+                &snapshot,
+                None,
+                &niri_tx,
+                submitted_at + ipc::DROP_ACTION_BUDGET + Duration::from_millis(2),
+                false,
+            ),
+            Err("previous drop still settling")
+        );
+
+        // Once the worker reports for the timed-out request, a new drop can run.
+        state.record_action_result(
+            failed_result(request_id),
+            submitted_at + ipc::DROP_ACTION_BUDGET + Duration::from_millis(10),
+        );
+        assert_eq!(state.status_json()["state"], "action_timeout");
+        assert!(
+            state
+                .submit(
+                    transaction_plan(snapshot.generation),
+                    &snapshot,
+                    None,
+                    &niri_tx,
+                    submitted_at + ipc::DROP_ACTION_BUDGET + Duration::from_millis(11),
+                    false,
+                )
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn cursor_restoration_updates_in_either_order_and_reports_failure() {
+        let snapshot = protocol_snapshot();
+        let (niri_tx, _niri_rx) = crossbeam_channel::unbounded();
+        let now = Instant::now();
+
+        // Order 1: Wayland outcome arrives BEFORE record_action_result.
+        let mut state = DropTransactionState::default();
+        let id = state
+            .submit(
+                confirmed_plan(snapshot.generation),
+                &snapshot,
+                None,
+                &niri_tx,
+                now,
+                false,
+            )
+            .unwrap();
+        state.record_cursor_restoration(
+            id,
+            RestorationStatus::Failed("virtual-pointer unavailable".into()),
+        );
+        state.record_action_result(
+            ActionTransactionResult {
+                request_id: id,
+                completed_steps: vec![ActionStep::MoveColumn],
+                failure: None,
+                focus_restoration: RestorationStatus::NotRequested,
+                cursor_restoration: RestorationStatus::Queued,
+            },
+            now,
+        );
+        state.reconcile(&snapshot, true, now + Duration::from_millis(1));
+        assert_eq!(state.status_json()["cursor_restoration"], "failed");
+
+        // Order 2: Wayland outcome arrives AFTER finish() stored `last`.
+        let mut state = DropTransactionState::default();
+        let id = state
+            .submit(
+                confirmed_plan(snapshot.generation),
+                &snapshot,
+                None,
+                &niri_tx,
+                now,
+                false,
+            )
+            .unwrap();
+        state.record_action_result(
+            ActionTransactionResult {
+                request_id: id,
+                completed_steps: vec![ActionStep::MoveColumn],
+                failure: None,
+                focus_restoration: RestorationStatus::NotRequested,
+                cursor_restoration: RestorationStatus::Queued,
+            },
+            now,
+        );
+        state.reconcile(&snapshot, true, now + Duration::from_millis(1));
+        assert_eq!(state.status_json()["cursor_restoration"], "queued");
+
+        state.record_cursor_restoration(id, RestorationStatus::Completed);
+        assert_eq!(state.status_json()["cursor_restoration"], "completed");
     }
 }
 

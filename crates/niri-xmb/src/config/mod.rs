@@ -46,13 +46,29 @@ impl Config {
     }
 
     pub fn load(path: &Path) -> Result<Self> {
-        if !path.exists() {
-            let config = Self::default();
-            config.validate()?;
-            return Ok(config);
-        }
-        let source = std::fs::read_to_string(path)
-            .with_context(|| format!("failed to read {}", path.display()))?;
+        let source = match std::fs::read_to_string(path) {
+            Ok(source) => source,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                match std::fs::symlink_metadata(path) {
+                    Err(meta_err) if meta_err.kind() == std::io::ErrorKind::NotFound => {
+                        let config = Self::default();
+                        config.validate()?;
+                        return Ok(config);
+                    }
+                    Ok(_) => {
+                        return Err(error)
+                            .with_context(|| format!("broken symlink at {}", path.display()));
+                    }
+                    Err(meta_err) => {
+                        return Err(meta_err)
+                            .with_context(|| format!("failed to inspect {}", path.display()));
+                    }
+                }
+            }
+            Err(error) => {
+                return Err(error).with_context(|| format!("failed to read {}", path.display()));
+            }
+        };
         let value: toml::Value = toml::from_str(&source).context("failed to parse config")?;
         let config_dir = path.parent().unwrap_or_else(|| Path::new("."));
         let config = Self::resolve_toml_value(value, config_dir, false)
@@ -82,6 +98,19 @@ impl Config {
         }
         let value = toml::Value::try_from(config).context("failed to encode config")?;
         Self::resolve_toml_value(value, config_dir, true)
+    }
+
+    /// Validate an already-effective JSON config model without re-merging a
+    /// referenced theme file from disk over `style`.
+    pub fn from_effective_json_value(value: &serde_json::Value) -> Result<Self> {
+        let mut config: Self =
+            serde_json::from_value(value.clone()).context("failed to parse config")?;
+        if let Some(theme) = config.theme.as_deref() {
+            check_theme_reference(theme)?;
+        }
+        config.reconcile_legacy_switches();
+        config.validate().context("invalid configuration")?;
+        Ok(config)
     }
 
     /// Return the validated theme path and style keys for the active theme.
