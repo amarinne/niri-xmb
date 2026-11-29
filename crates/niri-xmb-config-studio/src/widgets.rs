@@ -1148,8 +1148,26 @@ pub(crate) fn combo_arrow_step(ui: &mut Ui, id_salt: impl std::hash::Hash) -> i3
     step
 }
 
+fn combo_display_label<'a>(value: &'a str, options: &[(&str, &'a str)]) -> &'a str {
+    options
+        .iter()
+        .find_map(|&(raw, display)| (raw == value).then_some(display))
+        .unwrap_or(value)
+}
+
 impl StudioApp {
     pub(super) fn combo_field(&mut self, ui: &mut Ui, path: &str, label: &str, options: &[&str]) {
+        let labeled: Vec<(&str, &str)> = options.iter().map(|&option| (option, option)).collect();
+        self.combo_labeled_field(ui, path, label, &labeled);
+    }
+
+    pub(super) fn combo_labeled_field(
+        &mut self,
+        ui: &mut Ui,
+        path: &str,
+        label: &str,
+        options: &[(&str, &str)],
+    ) {
         let mut value = get_path(&self.model, path)
             .and_then(Value::as_str)
             .unwrap_or("")
@@ -1162,22 +1180,22 @@ impl StudioApp {
             // focus, so keyboard users never need the pointer popup.
             let step = combo_arrow_step(ui, path);
             if step != 0 && !options.is_empty() {
-                let current = options.iter().position(|option| *option == value);
+                let current = options.iter().position(|&(raw, _)| raw == value);
                 let next = current.map_or(0, |index| {
                     (index as isize + step as isize).rem_euclid(options.len() as isize) as usize
                 });
-                if options[next] != value {
-                    value = options[next].to_string();
+                if options[next].0 != value {
+                    value = options[next].0.to_string();
                     changed = true;
                 }
             }
             let output = ComboBox::from_id_salt(path)
                 .width(input_width(ui).clamp(90.0, 280.0))
-                .selected_text(&value)
+                .selected_text(combo_display_label(&value, options))
                 .show_ui(ui, |ui| {
-                    for option in options {
+                    for &(raw, display) in options {
                         changed |= ui
-                            .selectable_value(&mut value, (*option).to_string(), *option)
+                            .selectable_value(&mut value, raw.to_string(), display)
                             .changed();
                     }
                 });
@@ -1884,6 +1902,16 @@ mod tests {
         }
         assert_eq!(seen.len(), SectionId::ALL.len());
         assert!(seen.iter().all(|id| !id.is_empty()));
+    }
+
+    #[test]
+    fn combo_display_label_maps_raw_values_and_falls_back_for_unknown() {
+        let options = [("top", "Top"), ("bottom", "Bottom"), ("left", "Left")];
+        assert_eq!(combo_display_label("top", &options), "Top");
+        assert_eq!(combo_display_label("bottom", &options), "Bottom");
+        assert_eq!(combo_display_label("left", &options), "Left");
+        assert_eq!(combo_display_label("diagonal", &options), "diagonal");
+        assert_eq!(combo_display_label("", &options), "");
     }
 
     #[test]
