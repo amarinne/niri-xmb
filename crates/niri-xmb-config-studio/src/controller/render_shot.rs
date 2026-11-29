@@ -455,15 +455,18 @@ fn render_studio_png() {
             "down" => {
                 live.stream_alive = false;
                 live.reconnects = 3;
+                live.consecutive_reconnects = 3;
             }
             "off" => {
                 live.stream_alive = true;
                 live.reconnects = 0;
+                live.consecutive_reconnects = 0;
                 live.status["gamepad"]["enabled"] = serde_json::json!(false);
             }
             "noreader" => {
                 live.stream_alive = true;
                 live.reconnects = 0;
+                live.consecutive_reconnects = 0;
                 live.status["gamepad"]["enabled"] = serde_json::json!(true);
                 live.status["gamepad"]["connected"] = serde_json::json!([{"path": "shot-pad"}]);
                 live.status["gamepad"]["readers"] = serde_json::json!([]);
