@@ -153,20 +153,22 @@ pub fn field_errors_with_dir(model: &Value, config_dir: &Path) -> Vec<FieldError
         }
     }
 
-    let open_scale_min = ANIMATION_OPEN_SCALE_MIN as f64;
-    let open_scale_max = ANIMATION_OPEN_SCALE_MAX as f64;
-    if let Some(value) = get(model, "animation.open_scale").and_then(Value::as_f64)
-        && (!value.is_finite() || !(open_scale_min..=open_scale_max).contains(&value))
-    {
-        push_unique(
-            &mut errors,
-            FieldError::new(
-                "animation.open_scale",
-                format!(
-                    "animation.open_scale must be between {ANIMATION_OPEN_SCALE_MIN} and {ANIMATION_OPEN_SCALE_MAX}; got {value}"
+    if let Some(value) = get(model, "animation.open_scale").and_then(Value::as_f64) {
+        let scale = value as f32;
+        if !value.is_finite()
+            || !scale.is_finite()
+            || !(ANIMATION_OPEN_SCALE_MIN..=ANIMATION_OPEN_SCALE_MAX).contains(&scale)
+        {
+            push_unique(
+                &mut errors,
+                FieldError::new(
+                    "animation.open_scale",
+                    format!(
+                        "animation.open_scale must be between {ANIMATION_OPEN_SCALE_MIN} and {ANIMATION_OPEN_SCALE_MAX}; got {value}"
+                    ),
                 ),
-            ),
-        );
+            );
+        }
     }
 
     // Theme: empty is the only free-text failure; a missing/null theme is fine.
@@ -203,28 +205,40 @@ pub fn field_errors_with_dir(model: &Value, config_dir: &Path) -> Vec<FieldError
     // Preserve typed numeric text in the model so it remains visible while
     // editing, but attribute parse and range failures to the exact field.
     // This keeps the global banner for model-wide failures only.
-    for (path, kind, min, max) in NUMERIC_RANGES {
+    for (path, range) in NUMERIC_RANGES {
         let Some(value) = get(model, path) else {
             continue;
         };
         let Some(text) = value.as_str() else { continue };
-        let parsed = match kind {
-            NumericKind::Unsigned => text.trim().parse::<u64>().ok().map(|n| n as f64),
-            NumericKind::Float => text.trim().parse::<f64>().ok(),
-        };
-        match parsed {
-            Some(number) if number.is_finite() && (*min..=*max).contains(&number) => {}
-            Some(number) => push_unique(
-                &mut errors,
-                FieldError::new(
-                    *path,
-                    format!("{path} must be between {min} and {max}; got {number}"),
+        match range {
+            NumericRange::Unsigned { min, max } => match text.trim().parse::<u64>() {
+                Ok(number) if (*min..=*max).contains(&number) => {}
+                Ok(number) => push_unique(
+                    &mut errors,
+                    FieldError::new(
+                        *path,
+                        format!("{path} must be between {min} and {max}; got {number}"),
+                    ),
                 ),
-            ),
-            None => push_unique(
-                &mut errors,
-                FieldError::new(*path, format!("{path} must be a number; got {text:?}")),
-            ),
+                Err(_) => push_unique(
+                    &mut errors,
+                    FieldError::new(*path, format!("{path} must be a number; got {text:?}")),
+                ),
+            },
+            NumericRange::Float32 { min, max } => match text.trim().parse::<f32>() {
+                Ok(number) if number.is_finite() && (*min..=*max).contains(&number) => {}
+                Ok(number) => push_unique(
+                    &mut errors,
+                    FieldError::new(
+                        *path,
+                        format!("{path} must be between {min} and {max}; got {number}"),
+                    ),
+                ),
+                Err(_) => push_unique(
+                    &mut errors,
+                    FieldError::new(*path, format!("{path} must be a number; got {text:?}")),
+                ),
+            },
         }
     }
     if let Some(items) = get(model, "popup.placements").and_then(Value::as_array) {
@@ -309,67 +323,76 @@ pub fn field_errors_with_dir(model: &Value, config_dir: &Path) -> Vec<FieldError
 }
 
 #[derive(Clone, Copy)]
-enum NumericKind {
-    Unsigned,
-    Float,
+enum NumericRange {
+    Unsigned { min: u64, max: u64 },
+    Float32 { min: f32, max: f32 },
 }
 
-const MAX_DURATION_MS_F64: f64 = MAX_DURATION_MS as f64;
+const MAX_DURATION_MS_F32: f32 = MAX_DURATION_MS as f32;
 
-const NUMERIC_RANGES: &[(&str, NumericKind, f64, f64)] = &[
+const NUMERIC_RANGES: &[(&str, NumericRange)] = &[
     (
         "gamepad.navi.xhb.tap_ms",
-        NumericKind::Unsigned,
-        niri_xmb::config::XHB_TAP_MIN_MS as f64,
-        niri_xmb::config::XHB_TAP_MAX_MS as f64,
+        NumericRange::Unsigned {
+            min: niri_xmb::config::XHB_TAP_MIN_MS,
+            max: niri_xmb::config::XHB_TAP_MAX_MS,
+        },
     ),
     (
         "popup.follow_delay_ms",
-        NumericKind::Unsigned,
-        0.0,
-        MAX_DURATION_MS_F64,
+        NumericRange::Unsigned {
+            min: 0,
+            max: MAX_DURATION_MS,
+        },
     ),
     (
         "peek.duration_ms",
-        NumericKind::Unsigned,
-        0.0,
-        MAX_DURATION_MS_F64,
+        NumericRange::Unsigned {
+            min: 0,
+            max: MAX_DURATION_MS,
+        },
     ),
     (
         "peek.click_through_delay_ms",
-        NumericKind::Unsigned,
-        0.0,
-        MAX_DURATION_MS_F64,
+        NumericRange::Unsigned {
+            min: 0,
+            max: MAX_DURATION_MS,
+        },
     ),
     (
         "peek.pointer_leave_delay_ms",
-        NumericKind::Unsigned,
-        0.0,
-        MAX_DURATION_MS_F64,
+        NumericRange::Unsigned {
+            min: 0,
+            max: MAX_DURATION_MS,
+        },
     ),
     (
         "animation.panel_ms",
-        NumericKind::Float,
-        0.0,
-        MAX_DURATION_MS_F64,
+        NumericRange::Float32 {
+            min: 0.0,
+            max: MAX_DURATION_MS_F32,
+        },
     ),
     (
         "animation.emphasis_ms",
-        NumericKind::Float,
-        0.0,
-        MAX_DURATION_MS_F64,
+        NumericRange::Float32 {
+            min: 0.0,
+            max: MAX_DURATION_MS_F32,
+        },
     ),
     (
         "animation.scroll_ms",
-        NumericKind::Float,
-        0.0,
-        MAX_DURATION_MS_F64,
+        NumericRange::Float32 {
+            min: 0.0,
+            max: MAX_DURATION_MS_F32,
+        },
     ),
     (
         "animation.open_scale",
-        NumericKind::Float,
-        ANIMATION_OPEN_SCALE_MIN as f64,
-        ANIMATION_OPEN_SCALE_MAX as f64,
+        NumericRange::Float32 {
+            min: ANIMATION_OPEN_SCALE_MIN,
+            max: ANIMATION_OPEN_SCALE_MAX,
+        },
     ),
 ];
 
@@ -695,5 +718,31 @@ mod tests {
                 .iter()
                 .any(|error| error.path == "gamepad.navi.xhb.tap_ms")
         );
+    }
+
+    #[test]
+    fn animation_open_scale_validates_bounds_at_daemon_f32_precision() {
+        for valid in [json!(0.1), json!("0.1"), json!(2.0), json!("2.0")] {
+            let mut model = serde_json::to_value(Config::default()).unwrap();
+            set_json_path(&mut model, "animation.open_scale", valid.clone());
+            let errors = field_errors(&model);
+            assert!(
+                errors
+                    .iter()
+                    .all(|error| error.path != "animation.open_scale"),
+                "expected {valid:?} to be valid, got {errors:?}"
+            );
+        }
+        for invalid in [json!(0.09), json!("0.09"), json!(2.01), json!("2.01")] {
+            let mut model = serde_json::to_value(Config::default()).unwrap();
+            set_json_path(&mut model, "animation.open_scale", invalid.clone());
+            let errors = field_errors(&model);
+            assert!(
+                errors
+                    .iter()
+                    .any(|error| error.path == "animation.open_scale"),
+                "expected {invalid:?} to fail validation, got {errors:?}"
+            );
+        }
     }
 }

@@ -60,8 +60,6 @@ use style::{
     NAV_RADIUS, NAV_SELECTED, NAV_TEXT, NAV_TEXT_SELECTED, OK, TEXT, TEXT_DIM, TEXT_MUTED, WARN,
 };
 
-const DEFAULT_CONFIG: &str = "~/.config/niri-xmb/config.toml";
-
 // Numeric rows cover the daemon's full validated range. Text boxes accept
 // every value the validator allows, so typing is never narrower than the slider.
 const TIMING_SLIDER_MIN_MS: u64 = 0;
@@ -1709,7 +1707,7 @@ fn main() -> Result<()> {
 }
 
 fn parse_args() -> Result<(PathBuf, PathBuf)> {
-    let mut config = PathBuf::from(DEFAULT_CONFIG);
+    let mut config = niri_xmb::paths::default_config_path();
     let mut niri_xmb = PathBuf::from(default_niri_xmb());
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
