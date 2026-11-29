@@ -47,7 +47,7 @@ impl DaemonCore {
             ControlCommand::Toggle => {
                 // A peek overlay is promoted rather than dismissed: the
                 // keybind means "let me drive this", not "hide it".
-                if input::popup_toggle_closes(self.panel.mode()) {
+                if panel::popup_toggle_closes(self.panel.mode()) {
                     self.hide(surfaces, renderer)?;
                 } else {
                     self.show_manual_popup(surfaces, renderer, config)?;

@@ -10,11 +10,10 @@ use crate::drag_preview::DragPreview;
 use crate::drop_transaction::DropTransactionState;
 use crate::focus::{FOCUS_SETTLE, FocusVerdict, FocusWatcher};
 use crate::gamepad::GamepadService;
-use crate::input;
 use crate::mirror;
 use crate::model::Snapshot;
 use crate::niri::{NiriCommand, NiriHealth, NiriRequest};
-use crate::panel::PanelState;
+use crate::panel::{PanelState, PopupMode, gamepad_popup_owns_input, panel_input_active};
 use crate::render::Renderer;
 use crate::selection::{
     Selection, normalize as normalize_selection, reset as reset_selection, selected_window,
@@ -23,8 +22,8 @@ use crate::selection::{
 use crate::status::publish_snapshot;
 use crate::subscribe::SubscriptionHub;
 use crate::surface_sink::SurfaceSink;
-use crate::wayland::{PopupInput, SurfaceKind};
 use anyhow::Result;
+use niri_xmb::surface::{PopupInput, SurfaceKind};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -46,35 +45,6 @@ pub(crate) const FREE_SPIN_PACKET_GAP: Duration = Duration::from_millis(30);
 pub(crate) const FREE_SPIN_IDLE: Duration = Duration::from_millis(140);
 
 pub(crate) const BTN_LEFT: u32 = 272;
-
-/// Why the popup is currently on screen.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum PopupMode {
-    #[default]
-    Hidden,
-    /// Opened by the user; takes input and stages a selection.
-    Manual,
-    /// Opened by itself to mirror Niri navigation; takes no input.
-    Peek,
-    /// A peek overlay the pointer has moved onto.
-    ///
-    /// Still a peek — no keyboard, no staged session — but it holds itself open
-    /// under the pointer and highlights what is under it, so reaching for it and
-    /// clicking is one continuous movement instead of a race against expiry.
-    PeekArmed,
-}
-
-impl PopupMode {
-    pub(crate) fn is_peek(self) -> bool {
-        matches!(self, Self::Peek | Self::PeekArmed)
-    }
-}
-
-/// Whether the border must show that XMB has an input path to the panel.
-/// Passive peek can be visible but must keep the normal border.
-pub(crate) fn panel_input_active(mode: PopupMode, peek_pointer_live: bool) -> bool {
-    mode == PopupMode::Manual || (mode == PopupMode::PeekArmed && peek_pointer_live)
-}
 
 /// Last workspace requested by wheel input on one output.
 #[derive(Default)]
@@ -495,7 +465,7 @@ impl DaemonCore {
         });
         service.set_context(
             focus,
-            input::gamepad_popup_owns_input(self.panel.mode(), surfaces.popup_has_keyboard_focus()),
+            gamepad_popup_owns_input(self.panel.mode(), surfaces.popup_has_keyboard_focus()),
         );
     }
 

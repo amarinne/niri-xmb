@@ -1,6 +1,5 @@
 //! Panel session and pointer-press state machines for the daemon loop.
 
-use crate::daemon_core::PopupMode;
 use crate::drag_preview::DragPreview;
 use crate::drop_plan::DropTarget;
 use crate::render::{DragVisual, InsertVisual};
@@ -9,6 +8,47 @@ use std::sync::LazyLock;
 use std::time::Instant;
 
 static EMPTY_OUTPUTS: LazyLock<HashSet<String>> = LazyLock::new(HashSet::new);
+
+/// Why the popup is currently on screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PopupMode {
+    #[default]
+    Hidden,
+    /// Opened by the user; takes input and stages a selection.
+    Manual,
+    /// Opened by itself to mirror Niri navigation; takes no input.
+    Peek,
+    /// A peek overlay the pointer has moved onto.
+    ///
+    /// Still a peek — no keyboard, no staged session — but it holds itself open
+    /// under the pointer and highlights what is under it, so reaching for it and
+    /// clicking is one continuous movement instead of a race against expiry.
+    PeekArmed,
+}
+
+impl PopupMode {
+    pub(crate) fn is_peek(self) -> bool {
+        matches!(self, Self::Peek | Self::PeekArmed)
+    }
+}
+
+/// Whether the border must show that XMB has an input path to the panel.
+/// Passive peek can be visible but must keep the normal border.
+pub(crate) fn panel_input_active(mode: PopupMode, peek_pointer_live: bool) -> bool {
+    mode == PopupMode::Manual || (mode == PopupMode::PeekArmed && peek_pointer_live)
+}
+
+/// Toggle dismisses an already-manual popup; hidden or peek popups open or
+/// promote into manual mode instead.
+pub(crate) fn popup_toggle_closes(mode: PopupMode) -> bool {
+    mode == PopupMode::Manual
+}
+
+/// Whether the popup currently owns gamepad input instead of the desktop or
+/// focused application.
+pub(crate) fn gamepad_popup_owns_input(mode: PopupMode, keyboard_focused: bool) -> bool {
+    mode == PopupMode::Manual && keyboard_focused
+}
 
 /// Pointer takeover phase for a peek overlay.
 ///

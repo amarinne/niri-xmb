@@ -30,9 +30,6 @@ use smithay_client_toolkit::{
     },
 };
 use std::collections::HashMap;
-use std::io::{ErrorKind, Read, Write};
-use std::os::unix::net::UnixStream;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 use wayland_client::{
     Connection, EventQueue, Proxy, QueueHandle,
@@ -44,7 +41,9 @@ use wayland_protocols_wlr::virtual_pointer::v1::client::{
     zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1,
 };
 
-pub use niri_xmb::surface::{DamageRect, SurfaceInfo, SurfaceKind};
+pub use niri_xmb::surface::{DamageRect, PopupInput, SurfaceInfo, SurfaceKind};
+
+use crate::wake::WakePipe;
 
 struct SurfaceBuffer {
     buffer: Buffer,
@@ -281,56 +280,6 @@ pub struct UiEvent {
     pub event: UiEventKind,
 }
 
-#[derive(Clone)]
-pub struct WakeHandle {
-    writer: Arc<UnixStream>,
-}
-
-impl WakeHandle {
-    pub fn wake(&self) {
-        let mut writer = &*self.writer;
-        match writer.write(&[1]) {
-            Ok(_) => {}
-            Err(error) if error.kind() == ErrorKind::WouldBlock => {}
-            Err(error) => tracing::debug!(%error, "event-loop wake failed"),
-        }
-    }
-}
-
-pub struct WakePipe {
-    reader: UnixStream,
-    handle: WakeHandle,
-}
-
-impl WakePipe {
-    pub fn new() -> Result<Self> {
-        let (reader, writer) =
-            UnixStream::pair().context("failed to create event-loop wake pipe")?;
-        reader
-            .set_nonblocking(true)
-            .context("failed to configure wake reader")?;
-        writer
-            .set_nonblocking(true)
-            .context("failed to configure wake writer")?;
-        Ok(Self {
-            reader,
-            handle: WakeHandle {
-                writer: Arc::new(writer),
-            },
-        })
-    }
-
-    pub fn handle(&self) -> WakeHandle {
-        self.handle.clone()
-    }
-
-    fn drain(&self) {
-        let mut reader = &self.reader;
-        let mut bytes = [0; 64];
-        while reader.read(&mut bytes).is_ok() {}
-    }
-}
-
 #[derive(Debug, Clone)]
 enum SurfaceSpecKind {
     Bar { index: usize, config: BarConfig },
@@ -370,35 +319,6 @@ struct OutputRecord {
     width: i32,
     height: i32,
     scale_factor: i32,
-}
-
-/// Which input classes a popup surface accepts.
-///
-/// Pointer and keyboard are separate because the peek overlay wants exactly one
-/// of them: it may follow the pointer so the panel can be grabbed by hand, while
-/// leaving the keyboard alone so the Niri keybinds that raised it keep working.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PopupInput {
-    pub pointer: bool,
-    pub keyboard: bool,
-}
-
-impl PopupInput {
-    /// A passive readout: clicks and keys pass straight through.
-    pub const NONE: Self = Self {
-        pointer: false,
-        keyboard: false,
-    };
-    /// Grabbable by pointer, but still transparent to the keyboard.
-    pub const POINTER: Self = Self {
-        pointer: true,
-        keyboard: false,
-    };
-    /// A session the user drives.
-    pub const FULL: Self = Self {
-        pointer: true,
-        keyboard: true,
-    };
 }
 
 struct SurfaceEntry {
@@ -534,9 +454,10 @@ impl SurfaceManager {
             use std::os::fd::AsRawFd;
             let raw = self.queue.as_fd().as_raw_fd();
             let borrowed = unsafe { BorrowedFd::borrow_raw(raw) };
+            let wake_fd = wake.as_fd();
             let mut fds = [
                 PollFd::new(&borrowed, PollFlags::IN),
-                PollFd::new(&wake.reader, PollFlags::IN),
+                PollFd::new(&wake_fd, PollFlags::IN),
             ];
             let timeout = Timespec {
                 tv_sec: timeout.as_secs().try_into().unwrap_or(i64::MAX),

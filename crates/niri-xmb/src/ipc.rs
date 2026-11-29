@@ -1,5 +1,5 @@
 use crate::subscribe::SubscriptionHub;
-use crate::wayland::WakeHandle;
+use crate::wake::WakeHandle;
 use anyhow::{Context, Result, bail};
 use crossbeam_channel::{Receiver, Sender, TrySendError, bounded};
 pub use niri_xmb::control_protocol::{
@@ -332,7 +332,7 @@ fn read_request(stream: &mut UnixStream) -> std::io::Result<String> {
 mod tests {
     use super::*;
     use crate::test_fixtures::SocketTestDir;
-    use crate::wayland::WakePipe;
+    use crate::wake::WakePipe;
     use crossbeam_channel::unbounded;
     use std::time::Duration;
 

@@ -39,6 +39,7 @@ fn all() -> &'static [Rule] {
         rules::studio_field_activation::RULE,
         rules::studio_process_boundary::RULE,
         rules::core_ambient_clock::RULE,
+        rules::daemon_layer_boundaries::RULE,
         rules::ux_inline_warning::RULE,
         rules::ux_scroll_write::RULE,
         rules::ux_palette_literal::RULE,
