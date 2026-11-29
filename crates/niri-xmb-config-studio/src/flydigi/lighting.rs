@@ -158,8 +158,7 @@ fn advanced_led(
         list::row_group(ui, &format!("flydigi.led.{group}"), &title, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 3.0;
-                for index in 0..LED_UNITS_PER_GROUP {
-                    let rgb = led.groups[group].units[index];
+                for (index, &rgb) in led.groups[group].units.iter().enumerate() {
                     let selected = *unit == (group, index);
                     let swatch = ui.add(
                         egui::Button::new("")

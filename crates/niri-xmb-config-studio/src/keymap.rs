@@ -243,12 +243,9 @@ impl Loader {
         // Niri rejects a repeated key inside one `binds` block. Separate blocks
         // (and included files) merge instead, so only check this block.
         let mut counts: HashMap<(Vec<String>, String), Vec<usize>> = HashMap::new();
-        for index in first..self.binds.len() {
+        for (index, bind) in self.binds.iter().enumerate().skip(first) {
             counts
-                .entry((
-                    self.binds[index].modifiers.clone(),
-                    self.binds[index].trigger.clone(),
-                ))
+                .entry((bind.modifiers.clone(), bind.trigger.clone()))
                 .or_default()
                 .push(index);
         }
