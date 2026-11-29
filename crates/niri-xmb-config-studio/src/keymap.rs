@@ -12,6 +12,7 @@
 
 use std::collections::HashMap;
 use std::env;
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -20,6 +21,39 @@ use kdl::{KdlDocument, KdlEntry, KdlNode, KdlValue};
 
 pub const CONFIG_PATH: &str = "~/.config/niri/config.kdl";
 const MAX_INCLUDE_DEPTH: usize = 16;
+
+/// Resolve the Niri config path following XDG precedence:
+/// 1. `NIRI_CONFIG` when set and non-empty
+/// 2. `$XDG_CONFIG_HOME/niri/config.kdl` when `XDG_CONFIG_HOME` is non-empty and absolute
+/// 3. `$HOME/.config/niri/config.kdl` (falling back to `expand_home(CONFIG_PATH)`)
+pub fn resolve_niri_config_path() -> PathBuf {
+    resolve_niri_config_path_with(|name| env::var_os(name))
+}
+
+fn resolve_niri_config_path_with(env_var: impl Fn(&str) -> Option<OsString>) -> PathBuf {
+    if let Some(path) = env_var("NIRI_CONFIG")
+        && !path.is_empty()
+    {
+        return PathBuf::from(path);
+    }
+    if let Some(xdg) = env_var("XDG_CONFIG_HOME")
+        && !xdg.is_empty()
+    {
+        let xdg_path = PathBuf::from(xdg);
+        if xdg_path.is_absolute() {
+            return xdg_path.join("niri").join("config.kdl");
+        }
+    }
+    if let Some(home) = env_var("HOME")
+        && !home.is_empty()
+    {
+        return PathBuf::from(home)
+            .join(".config")
+            .join("niri")
+            .join("config.kdl");
+    }
+    expand_home(CONFIG_PATH)
+}
 
 /// One bind row from the Niri config.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,11 +97,9 @@ pub struct NiriKeymap {
 }
 
 impl NiriKeymap {
-    /// Load the live Niri config, falling back to the standard path.
+    /// Load the live Niri config, falling back to XDG config and the standard path.
     pub fn load_default() -> Self {
-        let path = env::var_os("NIRI_CONFIG")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| expand_home(CONFIG_PATH));
+        let path = resolve_niri_config_path();
         Self::load(&path)
     }
 
@@ -990,5 +1022,69 @@ binds {
         let (modifiers, trigger) = split_hotkey("mod+SHIFT+Left");
         assert_eq!(modifiers, vec!["Super", "Shift"]);
         assert_eq!(trigger, "left");
+    }
+
+    #[test]
+    fn resolves_niri_config_path_by_xdg_precedence() {
+        let env_from = |pairs: &[(&str, &str)]| {
+            let map: HashMap<String, OsString> = pairs
+                .iter()
+                .map(|(k, v)| ((*k).to_string(), OsString::from(v)))
+                .collect();
+            move |key: &str| map.get(key).cloned()
+        };
+
+        // 1. Non-empty NIRI_CONFIG wins over XDG_CONFIG_HOME and HOME.
+        assert_eq!(
+            resolve_niri_config_path_with(env_from(&[
+                ("NIRI_CONFIG", "/custom/niri.kdl"),
+                ("XDG_CONFIG_HOME", "/xdg"),
+                ("HOME", "/home/user"),
+            ])),
+            PathBuf::from("/custom/niri.kdl")
+        );
+
+        // 2. Empty NIRI_CONFIG falls through to absolute XDG_CONFIG_HOME.
+        assert_eq!(
+            resolve_niri_config_path_with(env_from(&[
+                ("NIRI_CONFIG", ""),
+                ("XDG_CONFIG_HOME", "/xdg/config"),
+                ("HOME", "/home/user"),
+            ])),
+            PathBuf::from("/xdg/config/niri/config.kdl")
+        );
+
+        // 3. Unset NIRI_CONFIG with absolute XDG_CONFIG_HOME uses XDG_CONFIG_HOME.
+        assert_eq!(
+            resolve_niri_config_path_with(env_from(&[
+                ("XDG_CONFIG_HOME", "/etc/xdg-custom"),
+                ("HOME", "/home/user"),
+            ])),
+            PathBuf::from("/etc/xdg-custom/niri/config.kdl")
+        );
+
+        // 4. Relative XDG_CONFIG_HOME is ignored and falls back to $HOME/.config/niri/config.kdl.
+        assert_eq!(
+            resolve_niri_config_path_with(env_from(&[
+                ("XDG_CONFIG_HOME", "relative/config"),
+                ("HOME", "/home/user"),
+            ])),
+            PathBuf::from("/home/user/.config/niri/config.kdl")
+        );
+
+        // 5. Empty XDG_CONFIG_HOME falls back to $HOME/.config/niri/config.kdl.
+        assert_eq!(
+            resolve_niri_config_path_with(env_from(&[
+                ("XDG_CONFIG_HOME", ""),
+                ("HOME", "/home/user"),
+            ])),
+            PathBuf::from("/home/user/.config/niri/config.kdl")
+        );
+
+        // 6. Unset NIRI_CONFIG and XDG_CONFIG_HOME fall back to $HOME/.config/niri/config.kdl.
+        assert_eq!(
+            resolve_niri_config_path_with(env_from(&[("HOME", "/home/user")])),
+            PathBuf::from("/home/user/.config/niri/config.kdl")
+        );
     }
 }
