@@ -24,6 +24,7 @@ impl StudioApp {
                 "Button Glyphs",
                 &["auto", "xbox", "playstation", "nintendo"],
             );
+            self.bool_field(ui, "gamepad.studio_navigation", "Studio Navigation");
         });
         section_card_keyed(ui, "device-list", "Devices", |ui| self.device_rows(ui));
         section_card_keyed(ui, "device-defaults", "Rescue and Defaults", |ui| {

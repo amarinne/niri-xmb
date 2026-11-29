@@ -297,6 +297,7 @@ pub(crate) struct TakeoverController {
     last_error: Option<String>,
     next_retry: Option<Instant>,
     focused: bool,
+    enabled: bool,
     attempts: u32,
     buttons: HashMap<u16, PopupVerb>,
 }
@@ -308,6 +309,7 @@ impl Default for TakeoverController {
             last_error: None,
             next_retry: None,
             focused: true,
+            enabled: true,
             attempts: 0,
             buttons: saved_button_map(&Value::Null),
         }
@@ -318,6 +320,9 @@ impl TakeoverController {
     /// Update input only when the file loads or a save succeeds, as keyboard verbs do.
     pub(crate) fn set_saved_config(&mut self, saved: &Value) {
         self.buttons = saved_button_map(saved);
+        self.enabled = saved["gamepad"]["studio_navigation"]
+            .as_bool()
+            .unwrap_or(true);
     }
 
     pub(crate) fn is_active(&self) -> bool {
@@ -358,7 +363,7 @@ impl TakeoverController {
         configured: &[String],
         preset: GamepadPreset,
     ) -> Vec<TakeoverRole> {
-        if daemon_live {
+        if daemon_live || !self.enabled {
             self.active = None;
             self.last_error = None;
             self.next_retry = None;
@@ -665,5 +670,30 @@ mod tests {
         );
         assert!(matches!(cmds.try_recv(), Ok(WorkerCmd::Grab(true))));
         assert!(controller.is_active());
+    }
+
+    #[test]
+    fn disabled_studio_navigation_releases_and_skips_takeover() {
+        let mut controller = TakeoverController::default();
+        let candidate = PadCandidate {
+            display: "pad".to_string(),
+            name: "Test Pad".to_string(),
+            preset: GamepadPreset::Xbox,
+        };
+        let cmds = controller.inject_active(candidate);
+        let mut saved = serde_json::to_value(Config::default()).unwrap();
+        saved["gamepad"]["studio_navigation"] = serde_json::json!(false);
+        controller.set_saved_config(&saved);
+        let roles = controller.tick(
+            true,
+            false,
+            &["/dev/input/event-takeover-nonexistent".to_string()],
+            GamepadPreset::Auto,
+        );
+        assert!(roles.is_empty());
+        assert!(!controller.is_active());
+        assert!(matches!(cmds.try_recv(), Ok(WorkerCmd::Stop)));
+        assert_eq!(controller.attempts(), 0);
+        assert_eq!(controller.last_error(), None);
     }
 }

@@ -297,7 +297,8 @@ impl GamepadService {
         // Releases must never be dropped or block a reader being joined.
         let (tx, rx) = unbounded();
         let stop = Arc::new(AtomicBool::new(false));
-        let context = PadContext::new(navi.default_mode);
+        let context =
+            PadContext::new(navi.default_mode).with_studio_navigation(config.studio_navigation);
         let initial_generation = context.generation;
         let discovery = GamepadDiscoveryStatus {
             mode: if config.devices.is_empty() {

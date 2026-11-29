@@ -5,7 +5,7 @@ use evdev::{AbsoluteAxisCode, InputEvent, KeyCode};
 use std::{collections::HashMap, time::Duration};
 
 fn mapper(config: &GamepadConfig, studio: bool, popup: bool, mode: GamepadMode) -> PadMapper {
-    let mut context = PadContext::new(mode);
+    let mut context = PadContext::new(mode).with_studio_navigation(config.studio_navigation);
     context.focus(studio.then(|| (1, "niri-xmb-config-studio".into())), popup);
     PadMapper::new(config, context, HashMap::new())
 }
@@ -228,6 +228,16 @@ fn event_boundary_game_studio_routes_all_configured_verbs_and_grabs() {
                         vec![GamepadEvent::Studio { verb, window: 1 }]
                     );
                     assert!(feed(&mut mapper, key(KeyCode(code), 0)).is_empty());
+                }
+                let mut disabled_config = config.clone();
+                disabled_config.studio_navigation = false;
+                let mut disabled_mapper =
+                    self::mapper(&disabled_config, true, false, GamepadMode::Game);
+                assert!(!disabled_mapper.wants_grab());
+                for verb in PopupVerb::ALL {
+                    let code = *buttons.iter().find(|(_, value)| **value == verb).unwrap().0;
+                    assert!(feed(&mut disabled_mapper, key(KeyCode(code), 1)).is_empty());
+                    assert!(feed(&mut disabled_mapper, key(KeyCode(code), 0)).is_empty());
                 }
                 if !explicit {
                     let code = if confirm == PopupConfirmButton::Cross {
