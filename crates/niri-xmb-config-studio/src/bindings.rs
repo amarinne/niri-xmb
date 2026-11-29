@@ -413,18 +413,25 @@ impl Situation {
         }
     }
 
+    fn binding_table_path(&self) -> String {
+        match self {
+            Self::Desktop => "gamepad.navi.bindings".to_string(),
+            Self::Set(set) => format!("gamepad.navi.modset.{set}.bindings"),
+        }
+    }
+
+    /// The same table path relative to the `[gamepad]` table.
+    fn gamepad_table_path(&self) -> String {
+        match self {
+            Self::Desktop => "navi.bindings".to_string(),
+            Self::Set(set) => format!("navi.modset.{set}.bindings"),
+        }
+    }
+
     fn binding_path(&self, code: &str) -> String {
         match self {
             Self::Desktop => format!("gamepad.navi.bindings.{code}"),
             Self::Set(set) => format!("gamepad.navi.modset.{set}.bindings.{code}"),
-        }
-    }
-
-    /// The same path relative to the `[gamepad]` table, for defaults lookups.
-    fn gamepad_path(&self, code: &str) -> String {
-        match self {
-            Self::Desktop => format!("navi.bindings.{code}"),
-            Self::Set(set) => format!("navi.modset.{set}.bindings.{code}"),
         }
     }
 }
@@ -979,26 +986,84 @@ pub(crate) fn assign_pedal(model: &mut Value, code: &str, key: &str) {
     );
 }
 
+fn button_numeric_code(name: &str) -> Option<u16> {
+    niri_xmb::config::gamepad_button_code(name)
+        .ok()
+        .or_else(|| niri_xmb::config::gamepad_button_code(&name.to_ascii_uppercase()).ok())
+}
+
+fn same_button_identity(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    match (button_numeric_code(a), button_numeric_code(b)) {
+        (Some(lhs), Some(rhs)) => lhs == rhs,
+        _ => false,
+    }
+}
+
+fn canonical_button_key(code: &str) -> &str {
+    let Some(target) = button_numeric_code(code) else {
+        return code;
+    };
+    BUTTONS
+        .iter()
+        .find_map(|(canonical, _)| {
+            (button_numeric_code(canonical) == Some(target)).then_some(*canonical)
+        })
+        .unwrap_or(code)
+}
+
+fn resolve_map_key<'a>(map: &'a serde_json::Map<String, Value>, code: &str) -> Option<&'a str> {
+    if let Some((key, _)) = map.get_key_value(code) {
+        return Some(key.as_str());
+    }
+    let target = button_numeric_code(code)?;
+    map.keys()
+        .find(|key| button_numeric_code(key) == Some(target))
+        .map(String::as_str)
+}
+
+fn remove_matching_map_keys(model: &mut Value, path: &str, code: &str) {
+    let to_remove: Vec<String> = get_path(model, path)
+        .and_then(Value::as_object)
+        .map(|map| {
+            map.keys()
+                .filter(|key| same_button_identity(key, code))
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    for key in to_remove {
+        remove_map_key(model, path, &key);
+    }
+}
+
 fn current_action(model: &Value, situation: &Situation, code: &str) -> Option<String> {
-    get_path(&model["gamepad"], &situation.gamepad_path(code))
-        .and_then(Value::as_str)
-        .map(str::to_string)
+    let table = get_path(&model["gamepad"], &situation.gamepad_table_path())?.as_object()?;
+    let key = resolve_map_key(table, code)?;
+    table.get(key).and_then(Value::as_str).map(str::to_string)
 }
 
 fn default_action_for(model: &Value, situation: &Situation, code: &str) -> Option<String> {
+    let canonical = canonical_button_key(code);
     if let Situation::Set(index) = situation {
-        return xhb::default_set_action(model, *index, code);
+        return xhb::default_set_action(model, *index, canonical);
     }
-    default_action(situation, code)
+    default_action(situation, canonical)
 }
 
 fn default_action(situation: &Situation, code: &str) -> Option<String> {
     if matches!(situation, Situation::Set(_)) {
         return None;
     }
-    get_path(&template_model()["gamepad"], &situation.gamepad_path(code))
-        .and_then(Value::as_str)
-        .map(str::to_string)
+    let table = get_path(
+        &template_model()["gamepad"],
+        &situation.gamepad_table_path(),
+    )?
+    .as_object()?;
+    let key = resolve_map_key(table, code)?;
+    table.get(key).and_then(Value::as_str).map(str::to_string)
 }
 
 fn modset_count(model: &Value) -> usize {
@@ -1014,7 +1079,9 @@ fn visible_situations(model: &Value) -> Vec<Situation> {
 }
 
 fn member_of(model: &Value, path: &str, code: &str) -> bool {
-    codes(get_path(&model["gamepad"], path).unwrap_or(&Value::Null)).contains(code)
+    codes(get_path(&model["gamepad"], path).unwrap_or(&Value::Null))
+        .iter()
+        .any(|entry| same_button_identity(entry, code))
 }
 
 /// Trigger buttons and their axis share one physical control: a modset may name
@@ -1288,9 +1355,9 @@ fn seed_combo(kind: ComboKind, model: &Value) -> Option<Vec<String>> {
 }
 
 fn set_or_remove(model: &mut Value, path: &str, code: &str, action: Option<&str>) {
-    match action {
-        Some(action) => set_map_value(model, path, code, action),
-        None => remove_map_key(model, path, code),
+    remove_matching_map_keys(model, path, code);
+    if let Some(action) = action {
+        set_map_value(model, path, canonical_button_key(code), action);
     }
 }
 
@@ -1303,14 +1370,13 @@ fn apply_picker_choice(model: &mut Value, situation: &Situation, code: &str, cho
     {
         return;
     }
-    let path = situation.binding_path(code);
-    let (table, _) = path.rsplit_once('.').expect("binding paths end in a code");
+    let table = situation.binding_table_path();
     match choice {
-        PickerChoice::Nothing => remove_map_key(model, table, code),
-        PickerChoice::Action(action) => set_map_value(model, table, code, &action),
+        PickerChoice::Nothing => set_or_remove(model, &table, code, None),
+        PickerChoice::Action(action) => set_or_remove(model, &table, code, Some(&action)),
         PickerChoice::Default => {
             let action = default_action_for(model, situation, code);
-            set_or_remove(model, table, code, action.as_deref());
+            set_or_remove(model, &table, code, action.as_deref());
         }
     }
 }
@@ -1319,7 +1385,7 @@ fn apply_picker_choice(model: &mut Value, situation: &Situation, code: &str, cho
 /// land in one frame, so history records one undo step. Modset activators are
 /// not assignments in a layer and are left out.
 fn swap_bindings(model: &mut Value, situation: &Situation, from: &str, to: &str) -> bool {
-    if from == to || from.is_empty() || to.is_empty() {
+    if same_button_identity(from, to) || from.is_empty() || to.is_empty() {
         return false;
     }
     if let Situation::Set(set) = situation
@@ -1336,9 +1402,7 @@ fn swap_bindings(model: &mut Value, situation: &Situation, from: &str, to: &str)
     if from_action == to_action {
         return false;
     }
-    let path = situation.binding_path(to);
-    let (table, _) = path.rsplit_once('.').expect("binding paths end in a code");
-    let table = table.to_string();
+    let table = situation.binding_table_path();
     set_or_remove(model, &table, from, to_action.as_deref());
     set_or_remove(model, &table, to, from_action.as_deref());
     true
@@ -1369,3 +1433,158 @@ fn select_code_for(app: &mut StudioApp, code: &str) {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod numeric_identity_tests {
+    use super::*;
+
+    fn model_with_desktop_bindings(bindings: Value) -> Value {
+        let mut model = template_model().clone();
+        model["gamepad"]["navi"]["bindings"] = bindings;
+        model
+    }
+
+    #[test]
+    fn numeric_and_alias_keys_resolve_in_lookup_and_callout() {
+        let model = model_with_desktop_bindings(json!({
+            "304": "pointer.left",
+            "btn_east": "pointer.right",
+            "0x133": "key.space",
+        }));
+        assert_eq!(
+            current_action(&model, &Situation::Desktop, "BTN_SOUTH").as_deref(),
+            Some("pointer.left")
+        );
+        assert_eq!(
+            current_action(&model, &Situation::Desktop, "BTN_EAST").as_deref(),
+            Some("pointer.right")
+        );
+        assert_eq!(
+            current_action(&model, &Situation::Desktop, "BTN_NORTH").as_deref(),
+            Some("key.space")
+        );
+        let view = callout_view(Template::Xbox, &model, &Situation::Desktop, "BTN_SOUTH");
+        assert_eq!(view.raw.as_deref(), Some("pointer.left"));
+        assert!(!view.dimmed);
+    }
+
+    #[test]
+    fn edit_and_clear_replace_alias_keys_without_duplicates() {
+        let mut model = model_with_desktop_bindings(json!({
+            "304": "pointer.left",
+            "btn_east": "pointer.right",
+        }));
+        apply_picker_choice(
+            &mut model,
+            &Situation::Desktop,
+            "BTN_SOUTH",
+            PickerChoice::Action("key.enter".to_string()),
+        );
+        let map = model["gamepad"]["navi"]["bindings"].as_object().unwrap();
+        assert_eq!(
+            map.get("BTN_SOUTH").and_then(Value::as_str),
+            Some("key.enter")
+        );
+        assert!(!map.contains_key("304"));
+        assert_eq!(
+            map.keys()
+                .filter(|k| same_button_identity(k, "BTN_SOUTH"))
+                .count(),
+            1
+        );
+
+        apply_picker_choice(
+            &mut model,
+            &Situation::Desktop,
+            "BTN_EAST",
+            PickerChoice::Nothing,
+        );
+        let map = model["gamepad"]["navi"]["bindings"].as_object().unwrap();
+        assert!(!map.contains_key("btn_east"));
+        assert!(!map.contains_key("BTN_EAST"));
+        assert_eq!(
+            current_action(&model, &Situation::Desktop, "BTN_EAST"),
+            None
+        );
+    }
+
+    #[test]
+    fn swap_and_reset_handle_numeric_and_alias_keys_cleanly() {
+        let mut model = model_with_desktop_bindings(json!({
+            "304": "key.a",
+            "btn_east": "key.b",
+        }));
+        assert!(!swap_bindings(
+            &mut model,
+            &Situation::Desktop,
+            "304",
+            "BTN_SOUTH"
+        ));
+        assert!(swap_bindings(
+            &mut model,
+            &Situation::Desktop,
+            "BTN_SOUTH",
+            "BTN_EAST"
+        ));
+        let map = model["gamepad"]["navi"]["bindings"].as_object().unwrap();
+        assert_eq!(map.len(), 2);
+        assert_eq!(
+            current_action(&model, &Situation::Desktop, "BTN_SOUTH").as_deref(),
+            Some("key.b")
+        );
+        assert_eq!(
+            current_action(&model, &Situation::Desktop, "BTN_EAST").as_deref(),
+            Some("key.a")
+        );
+
+        // Reset via PickerChoice::Default replaces alias key cleanly with default.
+        model["gamepad"]["navi"]["bindings"] = json!({"304": "key.z"});
+        apply_picker_choice(
+            &mut model,
+            &Situation::Desktop,
+            "BTN_SOUTH",
+            PickerChoice::Default,
+        );
+        let expected = default_action(&Situation::Desktop, "BTN_SOUTH");
+        assert_eq!(
+            current_action(&model, &Situation::Desktop, "BTN_SOUTH"),
+            expected
+        );
+        let map = model["gamepad"]["navi"]["bindings"].as_object().unwrap();
+        assert!(!map.contains_key("304"));
+        assert_eq!(
+            map.keys()
+                .filter(|k| same_button_identity(k, "BTN_SOUTH"))
+                .count(),
+            usize::from(expected.is_some())
+        );
+    }
+
+    #[test]
+    fn modset_numeric_alias_lookup_edit_and_clear() {
+        let mut model = template_model().clone();
+        model["gamepad"]["navi"]["modset"][0]["bindings"] = json!({
+            "304": "key.f1"
+        });
+        assert_eq!(
+            current_action(&model, &Situation::Set(0), "BTN_SOUTH").as_deref(),
+            Some("key.f1")
+        );
+        apply_picker_choice(
+            &mut model,
+            &Situation::Set(0),
+            "BTN_SOUTH",
+            PickerChoice::Action("key.f2".to_string()),
+        );
+        let map = model["gamepad"]["navi"]["modset"][0]["bindings"]
+            .as_object()
+            .unwrap();
+        assert!(!map.contains_key("304"));
+        assert_eq!(map.get("BTN_SOUTH").and_then(Value::as_str), Some("key.f2"));
+        set_or_remove(&mut model, "gamepad.navi.modset.0.bindings", "304", None);
+        assert_eq!(
+            current_action(&model, &Situation::Set(0), "BTN_SOUTH"),
+            None
+        );
+    }
+}

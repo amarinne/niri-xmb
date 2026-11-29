@@ -12,7 +12,7 @@ use niri_xmb::control_protocol::{ControlCommand, send_to_with_timeout, serialize
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
-use std::io::{BufRead, BufReader, Write as _};
+use std::io::{Read as _, Write as _};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,10 +20,19 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+/// Subscribe protocol version accepted from the daemon.
+const STREAM_PROTOCOL: u64 = 1;
+/// Maximum single NDJSON frame size accepted from the subscribe stream.
+const MAX_FRAME_BYTES: usize = 256 * 1024 + 4096;
+
 #[derive(Clone, Default)]
 pub(super) struct LiveState {
     pub(super) status: Value,
     pub(super) snapshot: Value,
+    /// Monotonic counter bumped whenever `snapshot` updates.
+    pub(super) snapshot_revision: u64,
+    /// Monotonic counter bumped whenever popup `status` fields update.
+    pub(super) popup_revision: u64,
     pub(super) error: String,
     pub(super) updated_at: Option<Instant>,
     /// When the newest pushed gamepad frame arrived (local clock).
@@ -31,12 +40,14 @@ pub(super) struct LiveState {
     /// Smoothed pushed-gamepad frame rate, measured on arrival.
     pub(super) gamepad_hz: f32,
     pub(super) gamepad_frames: u64,
-    /// Whether the subscribe socket is currently open. Idle desktops push
-    /// no frames, so this — not frame age — is what proves the stream is
-    /// alive. Set by the stream thread on connect/disconnect.
+    /// Whether the subscribe socket has completed a validated `hello` handshake.
+    /// Idle desktops push no frames, so this — not frame age — is what proves
+    /// the stream is alive. Set on validated `hello` and cleared on disconnect.
     pub(super) stream_alive: bool,
-    /// How many times the stream thread has re-entered its connect loop.
+    /// Lifetime count of how many times the stream thread has re-entered its connect loop.
     pub(super) reconnects: u64,
+    /// Consecutive disconnects/errors since the last validated `hello`.
+    pub(super) consecutive_reconnects: u64,
     /// Daemon `verb` frames not yet applied, oldest first.
     pub(super) verbs: VecDeque<Verb>,
     /// Highest `seq` queued on this connection; a repeat or older one drops.
@@ -91,10 +102,10 @@ impl LiveState {
 
     /// Whether pad input can arrive, and the first reason it cannot. A dead
     /// stream makes status stale, so it only names the dead daemon after
-    /// ~1.5 s of failed reconnects (3 × 500 ms).
+    /// ~1.5 s of consecutive failed reconnects (3 × 500 ms).
     pub(super) fn studio_input_state(&self) -> StudioInputState {
         if !self.stream_alive {
-            return if self.reconnects >= 3 {
+            return if self.consecutive_reconnects >= 3 {
                 StudioInputState::DaemonDown
             } else {
                 StudioInputState::Ok
@@ -111,6 +122,98 @@ impl LiveState {
         } else {
             StudioInputState::Ok
         }
+    }
+
+    pub(super) fn set_status(&mut self, status: Value) {
+        self.status = status;
+        self.popup_revision = self.popup_revision.wrapping_add(1);
+    }
+
+    pub(super) fn set_snapshot(&mut self, snapshot: Value) {
+        self.snapshot = snapshot;
+        self.snapshot_revision = self.snapshot_revision.wrapping_add(1);
+    }
+
+    /// Apply one decoded NDJSON frame from the subscribe stream.
+    /// Returns `false` if the frame violates the subscribe handshake protocol.
+    pub(super) fn apply_stream_frame(
+        &mut self,
+        frame: &Value,
+        now: Instant,
+        last_gamepad: &mut Option<Instant>,
+    ) -> bool {
+        match frame["type"].as_str() {
+            Some("hello") => {
+                let valid_protocol = frame["protocol"].as_u64() == Some(STREAM_PROTOCOL);
+                let valid_instance = frame["instance"]
+                    .as_str()
+                    .is_some_and(|instance| !instance.is_empty());
+                if !valid_protocol || !valid_instance {
+                    self.stream_alive = false;
+                    self.error = "incompatible daemon stream hello".to_string();
+                    return false;
+                }
+                self.stream_alive = true;
+                self.consecutive_reconnects = 0;
+                self.error.clear();
+                self.updated_at = Some(now);
+            }
+            Some("snapshot") => {
+                self.set_snapshot(frame["snapshot"].clone());
+                self.error.clear();
+                self.updated_at = Some(now);
+            }
+            Some("popup") => {
+                if let Some(popup) = frame["popup"].as_object() {
+                    if !self.status.is_object() {
+                        self.status = json!({});
+                    }
+                    if let Some(visible) = popup.get("visible") {
+                        self.status["visible"] = visible.clone();
+                    }
+                    if let Some(mode) = popup.get("mode") {
+                        self.status["mode"] = mode.clone();
+                    }
+                    if let Some(selection) = popup.get("selection") {
+                        self.status["selection"] = selection.clone();
+                    }
+                    self.popup_revision = self.popup_revision.wrapping_add(1);
+                    self.error.clear();
+                    self.updated_at = Some(now);
+                }
+            }
+            Some("gamepad") => {
+                if !self.status.is_object() {
+                    self.status = json!({});
+                }
+                self.status["gamepad"] = frame["gamepad"].clone();
+                if let Some(previous) = *last_gamepad {
+                    let dt = now.duration_since(previous).as_secs_f32();
+                    if dt > 0.0 {
+                        let hz = (1.0 / dt).min(240.0);
+                        self.gamepad_hz = if self.gamepad_hz <= 0.0 {
+                            hz
+                        } else {
+                            self.gamepad_hz * 0.75 + hz * 0.25
+                        };
+                    }
+                }
+                *last_gamepad = Some(now);
+                self.gamepad_at = Some(now);
+                self.gamepad_frames += 1;
+                self.error.clear();
+                self.updated_at = Some(now);
+            }
+            Some("verb") => self.push_verb_frame(frame),
+            Some("error") => {
+                self.error = frame["message"]
+                    .as_str()
+                    .unwrap_or("daemon stream error")
+                    .to_string();
+            }
+            _ => {}
+        }
+        true
     }
 }
 
@@ -168,12 +271,12 @@ pub(super) fn spawn_live(
                     });
                 if let Ok(mut state) = live.lock() {
                     if let Some(status) = status {
-                        state.status = status;
+                        state.set_status(status);
                         state.error.clear();
                         state.updated_at = Some(Instant::now());
                     }
                     if let Some(snapshot) = snapshot {
-                        state.snapshot = snapshot;
+                        state.set_snapshot(snapshot);
                     }
                     if state.status.is_null() && state.snapshot.is_null() {
                         state.error = "daemon status unavailable".to_string();
@@ -190,6 +293,7 @@ pub(super) fn spawn_live(
                 if let Ok(mut state) = live.lock() {
                     state.stream_alive = false;
                     state.reconnects += 1;
+                    state.consecutive_reconnects += 1;
                 }
                 ctx.request_repaint();
                 for _ in 0..5 {
@@ -214,7 +318,17 @@ fn stream_live(
     let Ok(stream) = UnixStream::connect(socket) else {
         return false;
     };
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
+    stream_live_on(ctx, stream, live, stop, Duration::from_millis(250))
+}
+
+fn stream_live_on(
+    ctx: &egui::Context,
+    mut stream: UnixStream,
+    live: &Arc<Mutex<LiveState>>,
+    stop: &Arc<AtomicBool>,
+    read_timeout: Duration,
+) -> bool {
+    let _ = stream.set_read_timeout(Some(read_timeout));
     let Ok(mut writer) = stream.try_clone() else {
         return false;
     };
@@ -225,84 +339,63 @@ fn stream_live(
     if writer.write_all(subscribe.as_bytes()).is_err() {
         return false;
     }
-    // The socket is open and the subscribe request is sent: an idle desktop
-    // pushes no frames, but the stream is alive from here until EOF/error.
+    // Wait for a validated `hello` frame before marking `stream_alive`.
     if let Ok(mut state) = live.lock() {
-        state.stream_alive = true;
-        state.error.clear();
+        state.stream_alive = false;
         // A new connection, maybe to a restarted daemon, counts `seq` anew.
         state.last_verb_seq = None;
     }
-    let mut reader = BufReader::new(stream);
-    let mut line = String::new();
+    let mut read_buf = [0u8; 4096];
+    let mut pending: Vec<u8> = Vec::new();
     let mut last_gamepad: Option<Instant> = None;
     loop {
         if stop.load(Ordering::Relaxed) {
             return true;
         }
-        line.clear();
-        match reader.read_line(&mut line) {
+        match stream.read(&mut read_buf) {
             Ok(0) => return false,
-            Ok(_) => {}
+            Ok(n) => {
+                pending.extend_from_slice(&read_buf[..n]);
+                while let Some(newline) = pending.iter().position(|&byte| byte == b'\n') {
+                    if newline > MAX_FRAME_BYTES {
+                        return false;
+                    }
+                    let line_bytes: Vec<u8> = pending.drain(..=newline).collect();
+                    let trimmed = line_bytes[..newline]
+                        .strip_suffix(b"\r")
+                        .unwrap_or(&line_bytes[..newline]);
+                    let Ok(line) = std::str::from_utf8(trimmed) else {
+                        continue;
+                    };
+                    let Ok(frame) = serde_json::from_str::<Value>(line) else {
+                        continue;
+                    };
+                    let now = Instant::now();
+                    let keep_open = live
+                        .lock()
+                        .map(|mut state| state.apply_stream_frame(&frame, now, &mut last_gamepad))
+                        .unwrap_or(true);
+                    ctx.request_repaint();
+                    if !keep_open {
+                        return false;
+                    }
+                }
+                if pending.len() > MAX_FRAME_BYTES {
+                    return false;
+                }
+            }
             Err(error)
                 if matches!(
                     error.kind(),
-                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    std::io::ErrorKind::WouldBlock
+                        | std::io::ErrorKind::TimedOut
+                        | std::io::ErrorKind::Interrupted
                 ) =>
             {
                 continue;
             }
             Err(_) => return false,
         }
-        let Ok(frame) = serde_json::from_str::<Value>(&line) else {
-            continue;
-        };
-        let now = Instant::now();
-        if let Ok(mut state) = live.lock() {
-            match frame["type"].as_str() {
-                Some("hello") => {
-                    state.stream_alive = true;
-                    state.error.clear();
-                    state.updated_at = Some(now);
-                }
-                Some("snapshot") => {
-                    state.snapshot = frame["snapshot"].clone();
-                    state.error.clear();
-                    state.updated_at = Some(now);
-                }
-                Some("gamepad") => {
-                    if !state.status.is_object() {
-                        state.status = json!({});
-                    }
-                    state.status["gamepad"] = frame["gamepad"].clone();
-                    if let Some(previous) = last_gamepad {
-                        let dt = now.duration_since(previous).as_secs_f32();
-                        if dt > 0.0 {
-                            let hz = (1.0 / dt).min(240.0);
-                            state.gamepad_hz = if state.gamepad_hz <= 0.0 {
-                                hz
-                            } else {
-                                state.gamepad_hz * 0.75 + hz * 0.25
-                            };
-                        }
-                    }
-                    last_gamepad = Some(now);
-                    state.gamepad_at = Some(now);
-                    state.gamepad_frames += 1;
-                    state.error.clear();
-                    state.updated_at = Some(now);
-                }
-                Some("verb") => state.push_verb_frame(&frame),
-                Some("error") => {
-                    state.error = frame["message"]
-                        .as_str()
-                        .unwrap_or("daemon stream error")
-                        .to_string();
-                }
-                _ => {}
-            }
-        }
-        ctx.request_repaint();
     }
 }
 
@@ -754,7 +847,7 @@ mod tests {
         };
         assert_eq!(idle.studio_input_state(), StudioInputState::Ok);
         // Dead stream: status is stale and ignored until ~1.5 s of
-        // failed reconnects names the dead daemon.
+        // consecutive failed reconnects names the dead daemon.
         let stale = serde_json::json!({"gamepad": {
             "enabled": true,
             "connected": [{"path": "a"}],
@@ -762,16 +855,248 @@ mod tests {
         }});
         let dying = LiveState {
             reconnects: 2,
+            consecutive_reconnects: 2,
             status: stale.clone(),
             ..Default::default()
         };
         assert_eq!(dying.studio_input_state(), StudioInputState::Ok);
         let dead = LiveState {
             reconnects: 3,
+            consecutive_reconnects: 3,
             status: stale,
             ..Default::default()
         };
         assert_eq!(dead.studio_input_state(), StudioInputState::DaemonDown);
+    }
+
+    #[test]
+    fn historical_healthy_reconnects_do_not_trigger_daemon_down_on_transient_drop() {
+        let mut state = LiveState::default();
+        let mut last_gamepad = None;
+        for _ in 0..4 {
+            // Simulate a drop followed by a validated hello recovery.
+            state.stream_alive = false;
+            state.reconnects += 1;
+            state.consecutive_reconnects += 1;
+            let ok = state.apply_stream_frame(
+                &json!({"type": "hello", "protocol": 1, "instance": "daemon-1"}),
+                Instant::now(),
+                &mut last_gamepad,
+            );
+            assert!(ok);
+            assert!(state.stream_alive);
+            assert_eq!(state.consecutive_reconnects, 0);
+        }
+        assert_eq!(state.reconnects, 4);
+        // A single subsequent transient drop must not immediately trigger DaemonDown.
+        state.stream_alive = false;
+        state.reconnects += 1;
+        state.consecutive_reconnects += 1;
+        assert_eq!(state.reconnects, 5);
+        assert_eq!(state.consecutive_reconnects, 1);
+        assert_eq!(state.studio_input_state(), StudioInputState::Ok);
+        // Three consecutive drops without a validated hello report DaemonDown.
+        state.consecutive_reconnects = 3;
+        assert_eq!(state.studio_input_state(), StudioInputState::DaemonDown);
+    }
+
+    #[test]
+    fn popup_stream_frame_initializes_status_and_bumps_popup_revision() {
+        let mut state = LiveState::default();
+        let mut last_gamepad = None;
+        assert!(state.status.is_null());
+        assert_eq!(state.popup_revision, 0);
+        let ok = state.apply_stream_frame(
+            &json!({
+                "type": "popup",
+                "protocol": 1,
+                "instance": "daemon-1",
+                "sequence": 1,
+                "popup": {
+                    "visible": true,
+                    "mode": "manual",
+                    "selection": {"output": "DP-1", "workspace_id": 7, "window_id": 42}
+                }
+            }),
+            Instant::now(),
+            &mut last_gamepad,
+        );
+        assert!(ok);
+        assert_eq!(state.status["visible"], json!(true));
+        assert_eq!(state.status["mode"], json!("manual"));
+        assert_eq!(
+            state.status["selection"],
+            json!({"output": "DP-1", "workspace_id": 7, "window_id": 42})
+        );
+        assert_eq!(state.popup_revision, 1);
+
+        // Subsequent popup close clears selection and bumps popup_revision again.
+        let ok = state.apply_stream_frame(
+            &json!({
+                "type": "popup",
+                "protocol": 1,
+                "instance": "daemon-1",
+                "sequence": 2,
+                "popup": {
+                    "visible": false,
+                    "mode": "hidden",
+                    "selection": null
+                }
+            }),
+            Instant::now(),
+            &mut last_gamepad,
+        );
+        assert!(ok);
+        assert_eq!(state.status["visible"], json!(false));
+        assert_eq!(state.status["mode"], json!("hidden"));
+        assert!(state.status["selection"].is_null());
+        assert_eq!(state.popup_revision, 2);
+    }
+
+    #[test]
+    fn stream_preserves_partial_frames_across_wouldblock() {
+        let (client, mut server) = UnixStream::pair().expect("unix pair");
+        let live = Arc::new(Mutex::new(LiveState::default()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let ctx = egui::Context::default();
+
+        let live_worker = Arc::clone(&live);
+        let stop_worker = Arc::clone(&stop);
+        let ctx_worker = ctx.clone();
+        let worker = thread::spawn(move || {
+            stream_live_on(
+                &ctx_worker,
+                client,
+                &live_worker,
+                &stop_worker,
+                Duration::from_millis(20),
+            )
+        });
+
+        // Consume subscribe handshake line from client.
+        let mut sub_buf = [0u8; 64];
+        let n = server.read(&mut sub_buf).expect("read subscribe command");
+        assert!(
+            std::str::from_utf8(&sub_buf[..n])
+                .unwrap_or("")
+                .contains("subscribe 1")
+        );
+
+        // Send a hello frame split across a read timeout (> 20 ms) so the client hits WouldBlock.
+        let hello = r#"{"type":"hello","protocol":1,"instance":"split-test"}"#;
+        let (first, second) = hello.split_at(20);
+        server
+            .write_all(first.as_bytes())
+            .expect("write first half");
+        server.flush().expect("flush first half");
+        thread::sleep(Duration::from_millis(50));
+        assert!(
+            !live.lock().unwrap().stream_alive,
+            "partial hello must not mark stream_alive"
+        );
+        server
+            .write_all(format!("{second}\n").as_bytes())
+            .expect("write second half");
+        server.flush().expect("flush second half");
+
+        // Send a snapshot frame also split across a read timeout.
+        let snap = r#"{"type":"snapshot","protocol":1,"instance":"split-test","snapshot":{"outputs":[{"name":"DP-1"}]}}"#;
+        let (s1, s2) = snap.split_at(35);
+        server.write_all(s1.as_bytes()).expect("write snap part 1");
+        server.flush().expect("flush snap part 1");
+        thread::sleep(Duration::from_millis(50));
+        server
+            .write_all(format!("{s2}\n").as_bytes())
+            .expect("write snap part 2");
+        server.flush().expect("flush snap part 2");
+
+        // Close server to let the stream exit cleanly.
+        drop(server);
+        let stopped = worker.join().expect("worker joined");
+        assert!(!stopped);
+
+        let state = live.lock().unwrap();
+        assert!(state.stream_alive);
+        assert_eq!(state.snapshot_revision, 1);
+        assert_eq!(state.snapshot["outputs"][0]["name"], json!("DP-1"));
+    }
+
+    #[test]
+    fn connect_without_hello_does_not_mark_stream_alive() {
+        let (client, mut server) = UnixStream::pair().expect("unix pair");
+        let live = Arc::new(Mutex::new(LiveState::default()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let ctx = egui::Context::default();
+
+        let live_worker = Arc::clone(&live);
+        let stop_worker = Arc::clone(&stop);
+        let ctx_worker = ctx.clone();
+        let worker = thread::spawn(move || {
+            stream_live_on(
+                &ctx_worker,
+                client,
+                &live_worker,
+                &stop_worker,
+                Duration::from_millis(20),
+            )
+        });
+
+        let mut sub_buf = [0u8; 64];
+        let _ = server.read(&mut sub_buf).expect("read subscribe command");
+        // Wait across several read timeouts without sending hello.
+        thread::sleep(Duration::from_millis(60));
+        assert!(
+            !live.lock().unwrap().stream_alive,
+            "stream_alive must stay false until a validated hello arrives"
+        );
+
+        // Sending an invalid hello (wrong protocol or empty instance) must also
+        // keep stream_alive false and close the connection.
+        server
+            .write_all(b"{\"type\":\"hello\",\"protocol\":2,\"instance\":\"bad\"}\n")
+            .expect("write bad hello");
+        server.flush().expect("flush bad hello");
+
+        let stopped = worker.join().expect("worker joined");
+        assert!(!stopped);
+        assert!(!live.lock().unwrap().stream_alive);
+    }
+
+    #[test]
+    fn oversize_frame_terminates_stream_cleanly() {
+        let (client, mut server) = UnixStream::pair().expect("unix pair");
+        let live = Arc::new(Mutex::new(LiveState::default()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let ctx = egui::Context::default();
+
+        let live_worker = Arc::clone(&live);
+        let stop_worker = Arc::clone(&stop);
+        let ctx_worker = ctx.clone();
+        let worker = thread::spawn(move || {
+            stream_live_on(
+                &ctx_worker,
+                client,
+                &live_worker,
+                &stop_worker,
+                Duration::from_millis(20),
+            )
+        });
+
+        let mut sub_buf = [0u8; 64];
+        let _ = server.read(&mut sub_buf).expect("read subscribe command");
+        let chunk = vec![b'a'; 8192];
+        let mut sent = 0usize;
+        while sent <= MAX_FRAME_BYTES + 8192 {
+            if server.write_all(&chunk).is_err() {
+                break;
+            }
+            sent += chunk.len();
+        }
+        drop(server);
+
+        let stopped = worker.join().expect("worker joined");
+        assert!(!stopped);
+        assert!(!live.lock().unwrap().stream_alive);
     }
 
     #[test]
