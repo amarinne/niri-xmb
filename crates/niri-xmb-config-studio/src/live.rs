@@ -8,11 +8,11 @@ use crate::verbs::Verb;
 use crate::{ACCENT, BORDER, FIELD_BG, TEXT, TEXT_DIM};
 use eframe::egui;
 use egui::{Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2};
+use niri_xmb::control_protocol::{ControlCommand, send_to_with_timeout, serialize_command};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::env;
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Write as _};
+use std::io::{BufRead, BufReader, Write as _};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -115,27 +115,22 @@ impl LiveState {
 }
 
 /// One request/response round-trip on the control socket (no subprocess).
-fn socket_request(socket: &Path, request: &str) -> Option<Value> {
-    let mut stream = UnixStream::connect(socket).ok()?;
-    stream.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
-    stream
-        .set_write_timeout(Some(Duration::from_secs(2)))
-        .ok()?;
-    stream.write_all(request.as_bytes()).ok()?;
-    stream.shutdown(std::net::Shutdown::Write).ok()?;
-    let mut text = String::new();
-    stream.read_to_string(&mut text).ok()?;
+fn socket_json_request(socket: &Path, command: ControlCommand) -> Option<Value> {
+    let text = send_to_with_timeout(
+        socket,
+        command,
+        Duration::from_secs(2),
+        Duration::from_secs(2),
+    )
+    .ok()?;
     serde_json::from_str(&text).ok()
 }
 
-fn control_socket_path(status: Option<&Value>) -> PathBuf {
+pub(crate) fn control_socket_path(status: Option<&Value>) -> PathBuf {
     if let Some(path) = status.and_then(|status| status["socket"].as_str()) {
         return PathBuf::from(path);
     }
-    let runtime = env::var_os("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/run/user/1000"));
-    runtime.join("niri-xmb.sock")
+    niri_xmb::paths::control_socket_path()
 }
 
 /// Live data arrives on the daemon's push stream, never on a timer.
@@ -168,7 +163,9 @@ pub(super) fn spawn_live(
                     .map(PathBuf::from)
                     .and_then(|path| fs::read_to_string(path).ok())
                     .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-                    .or_else(|| socket_request(&socket, "snapshot"));
+                    .or_else(|| {
+                        socket_json_request(&socket, ControlCommand::Snapshot { output: None })
+                    });
                 if let Ok(mut state) = live.lock() {
                     if let Some(status) = status {
                         state.status = status;
@@ -221,7 +218,11 @@ fn stream_live(
     let Ok(mut writer) = stream.try_clone() else {
         return false;
     };
-    if writer.write_all(b"subscribe 1\n").is_err() {
+    let subscribe = format!(
+        "{}\n",
+        serialize_command(ControlCommand::Subscribe { version: 1 })
+    );
+    if writer.write_all(subscribe.as_bytes()).is_err() {
         return false;
     }
     // The socket is open and the subscribe request is sent: an idle desktop

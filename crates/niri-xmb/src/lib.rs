@@ -6,11 +6,13 @@
 
 pub mod anim;
 pub mod config;
+pub mod control_protocol;
 pub mod dinput;
 pub mod draw;
 pub mod flydigi;
 pub mod icons;
 pub mod model;
+pub mod paths;
 pub mod preview;
 pub mod render;
 pub mod surface;

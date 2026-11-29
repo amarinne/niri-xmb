@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-const HISTORY_FILE: &str = "niri-xmb/controllers.json";
+const HISTORY_FILE: &str = "controllers.json";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 struct ControllerProfile {
@@ -38,12 +38,7 @@ pub(super) fn binding_map_for(config: &GamepadConfig) -> Result<HashMap<u16, Pop
 }
 
 fn history_path() -> Option<PathBuf> {
-    let root = std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state"))
-        })?;
-    Some(root.join(HISTORY_FILE))
+    niri_xmb::paths::state_dir().map(|dir| dir.join(HISTORY_FILE))
 }
 
 pub(super) fn record_controller(_path: &Path, device: &Device, preset: GamepadPreset) {

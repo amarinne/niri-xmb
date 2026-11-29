@@ -17,11 +17,7 @@ pub const RULE: Rule = Rule {
 
 const ALLOWED_FILES: &[&str] = &["model.rs", "changes.rs"];
 
-const KNOWN_VIOLATIONS: &[Known] = &[Known {
-    file: "preview.rs",
-    function: "preview_click",
-    issue: "SLICE-4",
-}];
+const KNOWN_VIOLATIONS: &[Known] = &[];
 
 pub fn check(path: &Path, source: &str) -> Vec<Finding> {
     let Some(local) = studio_local(path) else {
