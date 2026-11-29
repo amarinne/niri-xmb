@@ -20,8 +20,10 @@ jobs:
       - name: Install native build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install --yes libxkbcommon-dev
+          sudo apt-get install --yes libxkbcommon-dev luajit
       - uses: Swatinem/rust-cache@v2
+      - name: Quick repo and Luau checks
+        run: ./scripts/check.sh --quick
       - name: Format
         run: cargo fmt --check
       - name: Clippy

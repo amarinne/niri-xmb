@@ -91,14 +91,16 @@ else
     test_runtime=$(mktemp -d)
     chmod 700 "$test_runtime"
     XDG_RUNTIME_DIR="$test_runtime" cargo test --locked --workspace ||
-        { rm -rf "$test_runtime"; fail 'step 3 (cargo test --locked --workspace).'; }
-    rm -rf "$test_runtime"
+        { rm -r -- "$test_runtime"; fail 'step 3 (cargo test --locked --workspace).'; }
+    rm -r -- "$test_runtime"
 fi
 
 step '4/7 Luau tests'
 if command -v luajit >/dev/null 2>&1; then
     luajit ports/noctalia-v5/plugins/niri-xmb/tests/run.lua ||
         fail 'step 4 (luajit ports/noctalia-v5/plugins/niri-xmb/tests/run.lua).'
+elif [ "${CI:-}" = "true" ] || [ "${CI:-}" = "1" ]; then
+    fail 'step 4 (luajit not found in CI).'
 else
     printf 'WARNING: luajit not found; skipping Luau tests (step 4).\n' >&2
 fi

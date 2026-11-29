@@ -16,10 +16,12 @@ Features:
 - Noctalia taskbar integration
 - persistent daemon for fast panel startup
 
-Popup movement is off by default. Enable `behavior.border_drag` to press and
-hold the configured border region, then move the pointer after the normal
-`behavior.drag_threshold`. The offset lasts for the current session only;
-`peek.border_drag` is a separate opt-in for an armed peek overlay.
+Popup border drag is enabled by default (`behavior.border_drag = true` for
+manual popups, `peek.border_drag = true` for armed peek overlays). Press and
+hold the configured border region, then drag past `behavior.drag_threshold`
+to move the panel for the current session. Set `behavior.border_drag = false`
+or `peek.border_drag = false` in `config.toml` to disable either mode
+([example config](config/niri-xmb.toml.example)).
 
 Gamepad input is enabled by default. The `[gamepad]` table selects a built-in
 `xbox`, `ds4`, or `flydigi` mapping preset (or `auto` detection). Flydigi
@@ -187,9 +189,9 @@ No config file is required. The default config detects connected outputs.
 
 ## Autostart with systemd
 
-The shipped `niri-xmb.service` ties the daemon to Niri: it starts with
-`niri.service`, stops when Niri stops, and is only restarted by systemd after
-an error. Enable it once:
+`niri-xmb.service` ties the daemon to `niri.service` with
+`BindsTo=niri.service` and `Restart=always`. It starts with Niri, stops when
+Niri stops, and restarts after any other exit. Enable it once:
 
 ```sh
 systemctl --user daemon-reload
