@@ -23,38 +23,24 @@ mod wake;
 mod wayland;
 
 use anyhow::{Context, Result};
-use config::{BarConfig, Config, GamepadMode, NaviAction, PopupPosition, PopupVerb};
+use config::{BarConfig, Config};
 use control::ControlSources;
 use crossbeam_channel::unbounded;
-use daemon_core::{
-    BAR_SCROLL_TARGET_GRACE, BTN_LEFT, BarScrollState, DaemonCore, FREE_SPIN_IDLE,
-    FREE_SPIN_PACKET_GAP, popup_capture_outside, should_close_manual_outside,
-    should_replay_outside_click, submit_niri_command,
-};
-use drop_plan::{DropPoint, DropPolicy, DropRequest, DropTarget, plan_drop};
-use gamepad::{GamepadEvent, GamepadStatus, KeyboardEmitter};
+use daemon_core::DaemonCore;
+use gamepad::KeyboardEmitter;
 use ipc::{ControlCommand, ControlRequest};
 use model::Snapshot;
-use niri::{NiriCommand, NiriLiveness, NiriRequest, NiriWatchdog, spawn as spawn_niri};
+use niri::{NiriLiveness, NiriWatchdog, spawn as spawn_niri};
 use niri_ipc::socket::Socket;
 use niri_ipc::{Request, Response};
-use niri_xmb::{config, flydigi, model, render, wire};
-use panel::PopupMode;
-use render::{HitTarget, Renderer};
-use selection::{
-    move_output as move_output_selection, move_within as move_selection, reset as reset_selection,
-    selected_window, selected_workspace, visual as selection_visual, wrap_index,
-};
+use niri_xmb::{config, flydigi, model, render};
+use render::Renderer;
 use status::publish_snapshot;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use surface_sink::SurfaceSink;
 use wake::WakePipe;
-use wayland::{
-    PopupInput, ScrollAxis, ScrollTarget, SurfaceInfo, SurfaceKind, SurfaceManager, UiEvent,
-    UiEventKind,
-};
+use wayland::SurfaceManager;
 
 fn main() -> Result<()> {
     cli::run()
@@ -414,13 +400,15 @@ mod tests {
     use super::*;
     use crate::config::PopupOutputs;
     use crate::daemon_core::{
-        Deadlines, SELF_FOCUS_GRACE, peek_deadline_reached, peek_should_skip, popup_output_targets,
-        should_close_on_external_focus_change,
+        Deadlines, SELF_FOCUS_GRACE, peek_deadline_reached, peek_should_skip,
+        popup_capture_outside, popup_output_targets, should_close_manual_outside,
+        should_close_on_external_focus_change, should_replay_outside_click,
     };
     use crate::focus::live_window_ids;
     use crate::model::OutputModel;
-    use crate::panel::panel_input_active;
+    use crate::panel::{PopupMode, panel_input_active};
     use crate::test_fixtures::{snapshot, window, workspace};
+    use crate::wayland::PopupInput;
 
     /// Manual capture follows `close_on_outside_click`, and replay remains
     /// an independent post-dismissal option.
