@@ -5,10 +5,27 @@ use super::icon::IconMetrics;
 use super::label::{truncate_label, truncate_label_to_width};
 use crate::anim::lerp;
 use crate::config::Config;
-use crate::draw::{fill_circle, fill_rounded_rect, stroke_rounded_rect};
+use crate::draw::{RoundedRect, fill_circle, fill_rounded_rect, stroke_rounded_rect};
 use crate::model::{OutputModel, WindowModel, WorkspaceModel};
 use crate::surface::SurfaceInfo;
-use tiny_skia::Pixmap;
+use tiny_skia::{Color, Pixmap};
+
+#[derive(Clone, Copy)]
+struct CanvasContext<'a> {
+    output: &'a OutputModel,
+    canvas: Rect,
+    config: &'a Config,
+    selection: Option<&'a SelectionVisual>,
+    metrics: IconMetrics,
+}
+
+#[derive(Clone, Copy)]
+struct WindowPlacement {
+    center_x: f32,
+    center_y: f32,
+    base_alpha: f32,
+    selected_window: Option<u64>,
+}
 
 impl Renderer {
     /// Draw one monitor's cross into `canvas`.
@@ -18,7 +35,6 @@ impl Renderer {
     /// horizontally through it. Changing the selection scrolls the content
     /// rather than moving a cursor, so the eye never has to track the
     /// selection across the panel.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn draw_output_canvas(
         &mut self,
         pixmap: &mut Pixmap,
@@ -29,6 +45,13 @@ impl Renderer {
         zones: &mut Vec<HitZone>,
     ) {
         let metrics = IconMetrics::new(config);
+        let ctx = CanvasContext {
+            output,
+            canvas,
+            config,
+            selection,
+            metrics,
+        };
         let focal_x = canvas.x + canvas.width * 0.5;
         let focal_y = canvas.y + canvas.height * 0.5;
         let scroll_y = self.anim.column_scroll(&output.name);
@@ -52,10 +75,22 @@ impl Renderer {
                 height: workspace_step,
             };
             if config.style.workspace_hover_outline && self.workspace_hovered(workspace.id) {
-                self.draw_hover_row(pixmap, clamp_rect(row, canvas), config);
+                self.draw_row_highlight(
+                    pixmap,
+                    clamp_rect(row, canvas),
+                    config.style.surface_hover.get(),
+                    (0.16, 0.75),
+                    config.style.radius,
+                );
             }
             if self.drag_source.is_some() && self.drag_target_workspace == Some(workspace.id) {
-                self.draw_drop_row_highlight(pixmap, clamp_rect(row, canvas), config);
+                self.draw_row_highlight(
+                    pixmap,
+                    clamp_rect(row, canvas),
+                    config.style.selection_border.get(),
+                    (0.14, 0.55),
+                    config.style.radius,
+                );
             }
             zones.push(HitZone {
                 rect: clamp_rect(row, canvas),
@@ -77,14 +112,10 @@ impl Renderer {
             let stack_offset = self.anim.stack_scroll(workspace.id);
             self.draw_canvas_row(
                 pixmap,
-                output,
+                &ctx,
                 workspace,
-                canvas,
-                focal_x - offset,
-                row_y - stack_offset,
+                (focal_x - offset, row_y - stack_offset),
                 emphasis,
-                config,
-                selection,
                 zones,
             );
         }
@@ -176,46 +207,37 @@ impl Renderer {
         let width = (canvas.width - 12.0).max(2.0);
         fill_rounded_rect(
             pixmap,
-            x,
-            y - 1.0,
-            width,
-            2.0,
-            1.0,
+            RoundedRect::new(x, y - 1.0, width, 2.0, 1.0),
             color,
             self.render_scale,
         );
     }
 
-    /// One workspace's windows, laid out rightward from `start_x`.
-    #[allow(clippy::too_many_arguments)]
+    /// One workspace's windows, laid out rightward from `origin.0`.
     fn draw_canvas_row(
         &mut self,
         pixmap: &mut Pixmap,
-        output: &OutputModel,
+        ctx: &CanvasContext<'_>,
         workspace: &WorkspaceModel,
-        canvas: Rect,
-        start_x: f32,
-        row_y: f32,
+        (start_x, row_y): (f32, f32),
         emphasis: f32,
-        config: &Config,
-        selection: Option<&SelectionVisual>,
         zones: &mut Vec<HitZone>,
     ) {
-        let metrics = IconMetrics::new(config);
-        let selected_window = selection
-            .filter(|selection| selection.output == output.name)
+        let selected_window = ctx
+            .selection
+            .filter(|selection| selection.output == ctx.output.name)
             .and_then(|selection| selection.window_id);
-        let base_alpha = lerp(config.style.dim_alpha.clamp(0.0, 1.0), 1.0, emphasis);
+        let base_alpha = lerp(ctx.config.style.dim_alpha.clamp(0.0, 1.0), 1.0, emphasis);
 
         if workspace.windows().next().is_none() {
             // An empty workspace still occupies a rung on the vertical axis.
-            let mut dot = config.style.border_soft.get();
+            let mut dot = ctx.config.style.border_soft.get();
             dot.set_alpha(dot.alpha() * base_alpha);
             fill_circle(
                 pixmap,
                 start_x,
                 row_y,
-                config.style.empty_dot_radius,
+                ctx.config.style.empty_dot_radius,
                 dot,
                 self.render_scale,
             );
@@ -225,22 +247,20 @@ impl Renderer {
         for (column, windows) in workspace.columns.values().enumerate() {
             for (stack_row, window) in windows.values().enumerate() {
                 let (slot_x, slot_y) = self.anim.window_slot(window.id).unwrap_or((
-                    column as f32 * metrics.column_step,
-                    stack_row as f32 * metrics.stack_step,
+                    column as f32 * ctx.metrics.column_step,
+                    stack_row as f32 * ctx.metrics.stack_step,
                 ));
-                let center_x = start_x + slot_x;
-                let center_y = row_y + slot_y;
                 self.draw_canvas_window(
                     pixmap,
+                    ctx,
                     workspace,
                     window,
-                    canvas,
-                    center_x,
-                    center_y,
-                    base_alpha,
-                    selected_window,
-                    metrics,
-                    config,
+                    WindowPlacement {
+                        center_x: start_x + slot_x,
+                        center_y: row_y + slot_y,
+                        base_alpha,
+                        selected_window,
+                    },
                     zones,
                 );
             }
@@ -249,40 +269,43 @@ impl Renderer {
         let floating_start = workspace.columns.len();
         for (index, window) in workspace.floating.iter().enumerate() {
             let slot_x = self.anim.window_slot(window.id).map_or(
-                (floating_start + index) as f32 * metrics.column_step,
+                (floating_start + index) as f32 * ctx.metrics.column_step,
                 |slot| slot.0,
             );
             self.draw_canvas_window(
                 pixmap,
+                ctx,
                 workspace,
                 window,
-                canvas,
-                start_x + slot_x,
-                row_y,
-                base_alpha,
-                selected_window,
-                metrics,
-                config,
+                WindowPlacement {
+                    center_x: start_x + slot_x,
+                    center_y: row_y,
+                    base_alpha,
+                    selected_window,
+                },
                 zones,
             );
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn draw_canvas_window(
         &mut self,
         pixmap: &mut Pixmap,
+        ctx: &CanvasContext<'_>,
         workspace: &WorkspaceModel,
         window: &WindowModel,
-        canvas: Rect,
-        center_x: f32,
-        center_y: f32,
-        base_alpha: f32,
-        selected_window: Option<u64>,
-        metrics: IconMetrics,
-        config: &Config,
+        placement: WindowPlacement,
         zones: &mut Vec<HitZone>,
     ) {
+        let WindowPlacement {
+            center_x,
+            center_y,
+            base_alpha,
+            selected_window,
+        } = placement;
+        let canvas = ctx.canvas;
+        let config = ctx.config;
+        let metrics = ctx.metrics;
         let focus = self.anim.window(window.id);
         let size = lerp(metrics.base, metrics.focused, focus);
         let rect = Rect {
@@ -376,58 +399,28 @@ impl Renderer {
         }
     }
 
-    fn draw_drop_row_highlight(&mut self, pixmap: &mut Pixmap, row: Rect, config: &Config) {
-        let mut fill = config.style.selection_border.get();
-        fill.set_alpha(fill.alpha() * 0.14);
-        let mut line = config.style.selection_border.get();
-        line.set_alpha(line.alpha() * 0.55);
+    fn draw_row_highlight(
+        &mut self,
+        pixmap: &mut Pixmap,
+        row: Rect,
+        base: Color,
+        (fill_alpha, line_alpha): (f32, f32),
+        radius: f32,
+    ) {
+        let mut fill = base;
+        fill.set_alpha(fill.alpha() * fill_alpha);
+        let mut line = base;
+        line.set_alpha(line.alpha() * line_alpha);
         let (x, y, w, h) = (row.x + 2.0, row.y + 2.0, row.width - 4.0, row.height - 4.0);
         fill_rounded_rect(
             pixmap,
-            x,
-            y,
-            w,
-            h,
-            config.style.radius,
+            RoundedRect::new(x, y, w, h, radius),
             fill,
             self.render_scale,
         );
         stroke_rounded_rect(
             pixmap,
-            x + 0.5,
-            y + 0.5,
-            w - 1.0,
-            h - 1.0,
-            config.style.radius,
-            line,
-            1.0,
-            self.render_scale,
-        );
-    }
-
-    fn draw_hover_row(&mut self, pixmap: &mut Pixmap, row: Rect, config: &Config) {
-        let mut fill = config.style.surface_hover.get();
-        fill.set_alpha(fill.alpha() * 0.16);
-        let mut line = config.style.surface_hover.get();
-        line.set_alpha(line.alpha() * 0.75);
-        let (x, y, w, h) = (row.x + 2.0, row.y + 2.0, row.width - 4.0, row.height - 4.0);
-        fill_rounded_rect(
-            pixmap,
-            x,
-            y,
-            w,
-            h,
-            config.style.radius,
-            fill,
-            self.render_scale,
-        );
-        stroke_rounded_rect(
-            pixmap,
-            x + 0.5,
-            y + 0.5,
-            w - 1.0,
-            h - 1.0,
-            config.style.radius,
+            RoundedRect::new(x + 0.5, y + 0.5, w - 1.0, h - 1.0, radius),
             line,
             1.0,
             self.render_scale,
@@ -435,31 +428,19 @@ impl Renderer {
     }
 
     fn draw_hover_window(&mut self, pixmap: &mut Pixmap, rect: Rect, config: &Config) {
+        let frame = RoundedRect::new(
+            rect.x - 3.0,
+            rect.y - 3.0,
+            rect.width + 6.0,
+            rect.height + 6.0,
+            config.style.radius,
+        );
         let mut fill = config.style.surface_hover.get();
         fill.set_alpha(fill.alpha() * 0.24);
-        fill_rounded_rect(
-            pixmap,
-            rect.x - 3.0,
-            rect.y - 3.0,
-            rect.width + 6.0,
-            rect.height + 6.0,
-            config.style.radius,
-            fill,
-            self.render_scale,
-        );
+        fill_rounded_rect(pixmap, frame, fill, self.render_scale);
         let mut line = config.style.surface_hover.get();
         line.set_alpha(line.alpha() * 0.9);
-        stroke_rounded_rect(
-            pixmap,
-            rect.x - 3.0,
-            rect.y - 3.0,
-            rect.width + 6.0,
-            rect.height + 6.0,
-            config.style.radius,
-            line,
-            1.0,
-            self.render_scale,
-        );
+        stroke_rounded_rect(pixmap, frame, line, 1.0, self.render_scale);
     }
 
     fn draw_drag_placeholder(
@@ -474,11 +455,13 @@ impl Renderer {
         outline.set_alpha(outline.alpha() * alpha);
         stroke_rounded_rect(
             pixmap,
-            rect.x - 3.5,
-            rect.y - 3.5,
-            rect.width + 7.0,
-            rect.height + 7.0,
-            config.style.radius,
+            RoundedRect::new(
+                rect.x - 3.5,
+                rect.y - 3.5,
+                rect.width + 7.0,
+                rect.height + 7.0,
+                config.style.radius,
+            ),
             outline,
             1.5,
             self.render_scale,
@@ -509,13 +492,16 @@ impl Renderer {
             width: size,
             height: size,
         };
-        fill_rounded_rect(
-            pixmap,
+        let ghost_frame = RoundedRect::new(
             rect.x - 5.0,
             rect.y - 5.0,
             rect.width + 10.0,
             rect.height + 10.0,
             config.style.radius,
+        );
+        fill_rounded_rect(
+            pixmap,
+            ghost_frame,
             config.style.floating_backing.get(),
             self.render_scale,
         );
@@ -537,11 +523,7 @@ impl Renderer {
         if drag.invalid {
             stroke_rounded_rect(
                 pixmap,
-                rect.x - 5.0,
-                rect.y - 5.0,
-                rect.width + 10.0,
-                rect.height + 10.0,
-                config.style.radius,
+                ghost_frame,
                 config.style.urgent.get(),
                 2.0,
                 self.render_scale,

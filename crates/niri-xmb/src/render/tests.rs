@@ -703,14 +703,17 @@ fn single_pass_opening_popup_preserves_hit_zones_and_pixels() {
     let mut settled_pixmap = Pixmap::new(surface.width, surface.height).unwrap();
     let mut settled_zones = Vec::new();
     let mut layer = None;
+    let frame_input = super::popup::PopupFrameInput {
+        host_output: &surface.output,
+        snapshot: &snapshot,
+        config: &config,
+        selection: None,
+    };
     let settled_panel = renderer
         .render_popup_layer(
             &mut settled_pixmap,
             &mut layer,
-            &surface.output,
-            &snapshot,
-            &config,
-            None,
+            frame_input,
             1.0,
             &mut settled_zones,
         )
@@ -722,10 +725,7 @@ fn single_pass_opening_popup_preserves_hit_zones_and_pixels() {
         .render_popup_layer(
             &mut opening_pixmap,
             &mut layer,
-            &surface.output,
-            &snapshot,
-            &config,
-            None,
+            frame_input,
             0.5,
             &mut opening_zones,
         )

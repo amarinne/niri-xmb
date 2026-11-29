@@ -87,18 +87,24 @@ pub fn fill_rect(pixmap: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, color: Col
     pixmap.fill_rect(rect, &paint, Transform::from_scale(scale, scale), None);
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct RoundedRect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub r: f32,
+}
+
+impl RoundedRect {
+    pub const fn new(x: f32, y: f32, w: f32, h: f32, r: f32) -> Self {
+        Self { x, y, w, h, r }
+    }
+}
+
 /// Fill a rounded rectangle.
-#[allow(clippy::too_many_arguments)]
-pub fn fill_rounded_rect(
-    pixmap: &mut Pixmap,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    r: f32,
-    color: Color,
-    scale: f32,
-) {
+pub fn fill_rounded_rect(pixmap: &mut Pixmap, rect: RoundedRect, color: Color, scale: f32) {
+    let RoundedRect { x, y, w, h, r } = rect;
     if w <= 0.0 || h <= 0.0 {
         return;
     }
@@ -118,15 +124,6 @@ pub fn fill_rounded_rect(
             None,
         );
     }
-}
-
-#[derive(Debug, Clone, Copy)]
-pub struct RoundedRect {
-    pub x: f32,
-    pub y: f32,
-    pub w: f32,
-    pub h: f32,
-    pub r: f32,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -151,14 +148,14 @@ pub fn fill_rounded_fill(pixmap: &mut Pixmap, rect: RoundedRect, fill: RoundedFi
     }
     let (start, end, angle, radial) = match fill {
         RoundedFill::Flat(color) => {
-            fill_rounded_rect(pixmap, x, y, w, h, r, color, scale);
+            fill_rounded_rect(pixmap, rect, color, scale);
             return;
         }
         RoundedFill::Linear { start, end, angle } => (start, end, angle, false),
         RoundedFill::Radial { start, end } => (start, end, 0.0, true),
     };
     if start == end {
-        fill_rounded_rect(pixmap, x, y, w, h, r, start, scale);
+        fill_rounded_rect(pixmap, rect, start, scale);
         return;
     }
     let center = Point::from_xy(x + w * 0.5, y + h * 0.5);
@@ -191,7 +188,7 @@ pub fn fill_rounded_fill(pixmap: &mut Pixmap, rect: RoundedRect, fill: RoundedFi
         )
     };
     let Some(shader) = shader else {
-        fill_rounded_rect(pixmap, x, y, w, h, r, start, scale);
+        fill_rounded_rect(pixmap, rect, start, scale);
         return;
     };
     let Some(path) = rounded_rect_path(x, y, w, h, r.max(0.0).min(w * 0.5).min(h * 0.5)) else {
@@ -212,18 +209,14 @@ pub fn fill_rounded_fill(pixmap: &mut Pixmap, rect: RoundedRect, fill: RoundedFi
 }
 
 /// Stroke a rounded rectangle outline.
-#[allow(clippy::too_many_arguments)]
 pub fn stroke_rounded_rect(
     pixmap: &mut Pixmap,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    r: f32,
+    rect: RoundedRect,
     color: Color,
     width: f32,
     scale: f32,
 ) {
+    let RoundedRect { x, y, w, h, r } = rect;
     if w <= 0.0 || h <= 0.0 {
         return;
     }
@@ -358,21 +351,31 @@ fn sample_bilinear_rgba(rgba: &[u8], src_w: u32, src_h: u32, x: f32, y: f32) -> 
     ]
 }
 
+/// Unpremultiplied RGBA source bitmap for [`blit_icon_alpha`].
+#[derive(Debug, Clone, Copy)]
+pub struct IconBitmap<'a> {
+    pub rgba: &'a [u8],
+    pub width: u32,
+    pub height: u32,
+}
+
 /// Blit an icon with its alpha scaled by `alpha` (0.0..=1.0).
 ///
 /// Dimming unfocused icons is what lets the focused one read as the focal
 /// point without drawing a container around it.
-#[allow(clippy::too_many_arguments)]
 pub fn blit_icon_alpha(
     pixmap: &mut Pixmap,
     x: i32,
     y: i32,
     size: u32,
-    rgba: &[u8],
-    src_w: u32,
-    src_h: u32,
+    bitmap: IconBitmap<'_>,
     alpha: f32,
 ) {
+    let IconBitmap {
+        rgba,
+        width: src_w,
+        height: src_h,
+    } = bitmap;
     let alpha = alpha.clamp(0.0, 1.0);
     if alpha <= 0.0 || size == 0 || src_w == 0 || src_h == 0 {
         return;

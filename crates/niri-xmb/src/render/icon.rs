@@ -3,7 +3,8 @@ use super::geometry::Rect;
 use crate::anim::lerp;
 use crate::config::{Config, UrgentIndicator};
 use crate::draw::{
-    blit_icon_alpha, fill_circle, fill_radial_glow, fill_rounded_rect, stroke_rounded_rect,
+    IconBitmap, RoundedRect, blit_icon_alpha, fill_circle, fill_radial_glow, fill_rounded_rect,
+    stroke_rounded_rect,
 };
 use crate::model::{OutputModel, WindowModel, WorkspaceModel};
 use tiny_skia::Pixmap;
@@ -97,9 +98,11 @@ impl Renderer {
                 (rect.x * self.render_scale).round() as i32,
                 (rect.y * self.render_scale).round() as i32,
                 icon_size.round() as u32,
-                pixels,
-                *width,
-                *height,
+                IconBitmap {
+                    rgba: pixels,
+                    width: *width,
+                    height: *height,
+                },
                 alpha,
             );
         } else {
@@ -107,11 +110,7 @@ impl Renderer {
             plate.set_alpha(plate.alpha() * alpha);
             fill_rounded_rect(
                 pixmap,
-                rect.x,
-                rect.y,
-                rect.width,
-                rect.height,
-                rect.width * 0.22,
+                RoundedRect::new(rect.x, rect.y, rect.width, rect.height, rect.width * 0.22),
                 plate,
                 self.render_scale,
             );
@@ -150,11 +149,13 @@ impl Renderer {
                 if width > 0.0 {
                     stroke_rounded_rect(
                         pixmap,
-                        rect.x - padding,
-                        rect.y - padding,
-                        rect.width + padding * 2.0,
-                        rect.height + padding * 2.0,
-                        config.style.radius + padding,
+                        RoundedRect::new(
+                            rect.x - padding,
+                            rect.y - padding,
+                            rect.width + padding * 2.0,
+                            rect.height + padding * 2.0,
+                            config.style.radius + padding,
+                        ),
                         urgent,
                         width,
                         self.render_scale,
