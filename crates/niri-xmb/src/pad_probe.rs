@@ -1,11 +1,8 @@
 //! Pad discovery, identity detection, and event normalization shared by the
 //! daemon binary and the config studio's D9 fallback takeover.
 //!
-//! The daemon's `gamepad` module tree cannot move into the library: its
-//! supervisor and status layers depend on the binary-only `subscribe` and
-//! `wayland` modules. This file stays lib-safe (config, evdev, std only) so
-//! both crates compile it — the binary through `gamepad/mod.rs`, the library
-//! through a `#[path]` include. Keep it dependency-free.
+//! This module lives in the `niri-xmb` library crate so both the daemon binary
+//! and the config studio share one compilation unit and one set of types.
 
 use crate::config::{GamepadHints, GamepadPreset};
 use anyhow::Result;

@@ -14,7 +14,7 @@ mod hat;
 mod navi;
 mod presets;
 mod reader;
-pub(crate) mod shared;
+pub(crate) use niri_xmb::pad_probe as shared;
 mod status;
 mod supervisor;
 #[cfg(test)]

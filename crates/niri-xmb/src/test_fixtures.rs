@@ -2,6 +2,43 @@
 
 use crate::model::{OutputModel, Snapshot, WindowModel, WorkspaceModel};
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT_SOCKET_DIR: AtomicU64 = AtomicU64::new(0);
+
+/// Short-path temporary directory for Unix domain socket tests.
+///
+/// Linux limits `sun_path` to 108 bytes, so a long `TMPDIR` (common in test
+/// harnesses) can make `UnixListener::bind` fail with `SUN_LEN`. When
+/// `std::env::temp_dir()` would crowd that limit, fall back to `/tmp`.
+pub(crate) struct SocketTestDir(PathBuf);
+
+impl SocketTestDir {
+    pub(crate) fn new(tag: &str) -> Self {
+        let sequence = NEXT_SOCKET_DIR.fetch_add(1, Ordering::Relaxed);
+        let temp = std::env::temp_dir();
+        let base = if temp.as_os_str().len() <= 48 {
+            temp
+        } else {
+            PathBuf::from("/tmp")
+        };
+        let path = base.join(format!("nxmb-{tag}-{}-{sequence}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+
+    pub(crate) fn join(&self, name: impl AsRef<Path>) -> PathBuf {
+        self.0.join(name)
+    }
+}
+
+impl Drop for SocketTestDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
 
 pub(crate) fn protocol_snapshot() -> Snapshot {
     let window = WindowModel {

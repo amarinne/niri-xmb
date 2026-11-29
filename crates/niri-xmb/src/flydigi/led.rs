@@ -75,7 +75,7 @@ impl LedConfigV2 {
             light_scale: input[6],
             rgb_num: input[7],
             led_mode: input[8],
-            reserve_hex: hex_encode(&input[9..LED_HEADER_BYTES]),
+            reserve_hex: super::hex_encode(&input[9..LED_HEADER_BYTES]),
             groups: units.map(|units| LedGroup { units }),
             raw: input.to_vec(),
         })
@@ -96,7 +96,7 @@ impl LedConfigV2 {
         out[6] = self.light_scale;
         out[7] = self.rgb_num;
         out[8] = self.led_mode;
-        let reserve = hex_decode(&self.reserve_hex)?;
+        let reserve = super::hex_decode(&self.reserve_hex)?;
         if reserve.len() != LED_HEADER_BYTES - 9 {
             bail!(
                 "LED reserve_hex is {} bytes, expected {}",
@@ -122,7 +122,6 @@ impl LedConfigV2 {
         self.raw.clone_from(&stored.raw);
     }
 
-    #[allow(dead_code)] // Used by the config studio, not the CLI binary.
     pub fn raw(&self) -> &[u8] {
         &self.raw
     }
@@ -134,31 +133,6 @@ impl LedConfigV2 {
             group.units.fill(rgb);
         }
     }
-}
-
-fn hex_encode(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        out.push_str(&format!("{byte:02x}"));
-    }
-    out
-}
-
-fn hex_decode(value: &str) -> Result<Vec<u8>> {
-    let compact: String = value.chars().filter(|c| !c.is_whitespace()).collect();
-    if !compact.len().is_multiple_of(2) {
-        bail!("hex string has an odd number of digits");
-    }
-    compact
-        .as_bytes()
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|pair| {
-            let pair = std::str::from_utf8(pair)?;
-            u8::from_str_radix(pair, 16).map_err(|_| anyhow::anyhow!("invalid hex byte {pair:?}"))
-        })
-        .collect()
 }
 
 #[cfg(test)]

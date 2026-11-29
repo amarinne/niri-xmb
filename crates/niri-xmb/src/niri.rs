@@ -1099,22 +1099,15 @@ mod tests {
     /// daemon alive, and removing it starts the countdown.
     #[test]
     fn a_fake_niri_socket_keeps_the_session_alive_until_it_is_removed() {
+        use crate::test_fixtures::SocketTestDir;
         use std::os::unix::net::UnixListener;
-        use std::sync::atomic::{AtomicU64, Ordering};
 
-        static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
-        let sequence = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "niri-xmb-watchdog-{}-{sequence}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("niri.wayland-1.sock");
+        let dir = SocketTestDir::new("wd");
+        let path = dir.join("niri.sock");
 
         let listener = match UnixListener::bind(&path) {
             Ok(listener) => listener,
             Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
-                let _ = std::fs::remove_dir_all(&dir);
                 return;
             }
             Err(error) => panic!("failed to bind fake Niri socket: {error}"),
@@ -1140,8 +1133,6 @@ mod tests {
             niri_liveness(false, path.exists(), Some(NIRI_GONE_TIMEOUT)),
             NiriLiveness::Gone
         );
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Records every action it is handed, and fails the next send once when
@@ -1277,19 +1268,17 @@ mod tests {
 
     #[test]
     fn query_socket_reuses_one_connection_and_reconnects_after_drop() {
+        use crate::test_fixtures::SocketTestDir;
         use std::io::{BufRead, BufReader, Write};
         use std::os::unix::net::UnixListener;
         use std::sync::Arc;
         use std::sync::atomic::{AtomicUsize, Ordering};
 
-        let dir = std::env::temp_dir().join(format!("niri-xmb-query-reuse-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = SocketTestDir::new("qr");
         let path = dir.join("niri.sock");
         let listener = match UnixListener::bind(&path) {
             Ok(listener) => listener,
             Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
-                let _ = std::fs::remove_dir_all(&dir);
                 return;
             }
             Err(error) => panic!("failed to bind fake Niri query socket: {error}"),
@@ -1352,6 +1341,5 @@ mod tests {
         assert!(state.snapshot().overview_open);
 
         server.join().unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

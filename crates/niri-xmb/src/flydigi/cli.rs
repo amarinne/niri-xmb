@@ -1075,7 +1075,7 @@ fn raw(slot: u8, output: Option<PathBuf>) -> Result<()> {
         std::fs::write(&path, &blob).with_context(|| format!("write {}", path.display()))?;
         println!("slot {slot}: {} bytes -> {}", blob.len(), path.display());
     } else {
-        println!("{}", hex_encode(&blob));
+        println!("{}", super::hex_encode(&blob));
     }
     Ok(())
 }
@@ -1439,14 +1439,6 @@ fn truncate(value: &str, width: usize) -> String {
     }
     let mut out: String = value.chars().take(width.saturating_sub(1)).collect();
     out.push('…');
-    out
-}
-
-fn hex_encode(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        out.push_str(&format!("{byte:02x}"));
-    }
     out
 }
 

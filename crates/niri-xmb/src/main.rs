@@ -4,7 +4,6 @@ mod daemon_core;
 mod drag_preview;
 mod drop_plan;
 mod drop_transaction;
-mod flydigi;
 mod focus;
 pub mod gamepad;
 mod input;
@@ -38,7 +37,7 @@ use model::Snapshot;
 use niri::{NiriCommand, NiriLiveness, NiriRequest, NiriWatchdog, spawn as spawn_niri};
 use niri_ipc::socket::Socket;
 use niri_ipc::{Request, Response};
-use niri_xmb::{config, model, render, wire};
+use niri_xmb::{config, flydigi, model, render, wire};
 use render::{HitTarget, Renderer};
 use selection::{
     move_output as move_output_selection, move_within as move_selection, reset as reset_selection,

@@ -30,6 +30,7 @@ pub struct Rule {
 
 fn all() -> &'static [Rule] {
     &[
+        rules::bin_no_lib_redeclare::RULE,
         rules::cli_signed_arg_negative::RULE,
         rules::ipc_command_parity::RULE,
         rules::studio_numeric_widget::RULE,
