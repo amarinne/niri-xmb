@@ -68,7 +68,7 @@ impl StudioApp {
                         let load = tt(ui.button("Load"), "ui.action.load");
                         self.chrome_stops.push((load.id, load.rect));
                         if load.clicked() {
-                            self.load();
+                            self.request_load();
                         }
                     });
                 } else {
@@ -86,7 +86,7 @@ impl StudioApp {
                         let load = tt(ui.button("Load"), "ui.action.load");
                         self.chrome_stops.push((load.id, load.rect));
                         if load.clicked() {
-                            self.load();
+                            self.request_load();
                         }
                     });
                 }
@@ -152,28 +152,53 @@ impl StudioApp {
             .register_chrome(Chrome::Actions, actions.response.rect);
     }
 
-    /// Status line: pending count, invalid-field count, or "All saved",
-    /// coloured to match. A save or restart error, and a lost controller
-    /// input path, show as hover cards on this line, so every problem is in
-    /// one place beside the actions. Clicking an error clears it.
-    fn action_status(&mut self, ui: &mut Ui) {
-        let has_error = !self.error.is_empty();
-        let (text, color) = if has_error || !self.field_errors.is_empty() {
-            (format!("{} to fix", self.field_errors.len().max(1)), ERROR)
+    /// Status text and palette colour for the action status line.
+    /// Validation errors strictly own `"{n} to fix"`; action errors name the
+    /// failed operation (`Save failed`, `Restart failed`, `Load failed`, or
+    /// `Action failed`).
+    pub(crate) fn action_status_display(&mut self) -> (String, Color32) {
+        if !self.field_errors.is_empty() {
+            (format!("{} to fix", self.field_errors.len()), ERROR)
+        } else if !self.error.is_empty() {
+            let label = self
+                .error_kind
+                .unwrap_or(crate::ActionErrorKind::Other)
+                .label();
+            (label.to_string(), ERROR)
         } else if let n @ 1.. = self.pending_count() {
             (format!("{n} unsaved"), WARN)
+        } else if self.create_pending {
+            ("Unsaved draft".to_string(), WARN)
         } else {
             ("All saved".to_string(), OK)
-        };
+        }
+    }
+
+    /// Status line: pending count, invalid-field count, action failure, or
+    /// "All saved", coloured to match. A save, load, or restart failure and a
+    /// lost controller input path show as hover cards on this line. Clicking an
+    /// error clears it.
+    fn action_status(&mut self, ui: &mut Ui) {
+        let has_action_error = !self.error.is_empty();
+        let (text, color) = self.action_status_display();
         ui.horizontal(|ui| {
-            let label = ui.label(RichText::new(text).size(11.5).color(color));
-            if has_error {
+            let label = ui.label(RichText::new(text.as_str()).size(11.5).color(color));
+            if has_action_error {
                 let response = ui.interact(label.rect, status_stop_id(), Sense::click());
                 crate::focus::mark_kind(ui, response.id, crate::focus::FieldKind::Action);
+                crate::focus::mark_row(
+                    ui,
+                    egui::Rect::from_min_max(
+                        response.rect.left_top(),
+                        egui::pos2(response.rect.left(), response.rect.bottom()),
+                    ),
+                    text.as_str(),
+                );
                 self.chrome_stops.push((response.id, response.rect));
                 crate::widgets::warn_hover(ui, response.rect, &self.error);
                 if response.clicked() {
-                    self.error.clear();
+                    self.clear_action_error();
+                    self.restart_failed = false;
                 }
             }
             self.input_notice(ui);
@@ -220,9 +245,12 @@ impl StudioApp {
         let before = self.hot_save;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
-            for (hot, label) in [(false, "Manual"), (true, "Hot Save")] {
+            for (hot, label, key) in [
+                (false, "Manual", "ui.action.save_manual"),
+                (true, "Hot Save", "ui.action.hot_save"),
+            ] {
                 let button = egui::Button::selectable(self.hot_save == hot, label);
-                let mode = ui.add_sized([width, 22.0], button);
+                let mode = tt(ui.add_sized([width, 22.0], button), key);
                 self.chrome_stops.push((mode.id, mode.rect));
                 if mode.clicked() {
                     self.hot_save = hot;
@@ -264,19 +292,11 @@ impl StudioApp {
         }
     }
 
-    /// Save button in Manual mode; a short note in Hot save mode, where the
-    /// button would only duplicate what happens on every edit.
+    /// Save button in Manual mode; reserves a fixed blank slot in Hot save
+    /// mode so switching modes never shifts the action bar.
     fn save_control(&mut self, ui: &mut Ui, width: f32) {
         if self.hot_save {
-            ui.add_sized(
-                [width, 28.0],
-                egui::Label::new(
-                    RichText::new("Saves and restarts after each valid edit")
-                        .size(10.5)
-                        .color(TEXT_DIM),
-                )
-                .wrap(),
-            );
+            ui.allocate_space(Vec2::new(width, 28.0));
             return;
         }
         let dirty = self.dirty() && self.field_errors.is_empty();
@@ -438,6 +458,94 @@ impl StudioApp {
         }
     }
 
+    /// Floating confirmation prompt before Load discards unsaved edits.
+    /// Keeps default focus on the safe "Keep Draft" choice (UX-R-049) without
+    /// shifting persistent chrome layout.
+    pub(crate) fn load_confirm_dialog(&mut self, ctx: &egui::Context) {
+        let Some(confirm) = self.load_confirm.clone() else {
+            return;
+        };
+        if confirm.rect != egui::Rect::NOTHING
+            && ctx.input(|input| {
+                input.pointer.primary_clicked()
+                    && input
+                        .pointer
+                        .interact_pos()
+                        .is_some_and(|pos| !confirm.rect.contains(pos))
+            })
+        {
+            self.cancel_load_confirm();
+            return;
+        }
+        let mut keep_clicked = false;
+        let mut discard_clicked = false;
+        let mut next_selected = confirm.selected;
+        let mut focus_default = confirm.focus_default;
+        let response = egui::Window::new("load-confirm")
+            .anchor(Align2::CENTER_TOP, [0.0, 48.0])
+            .resizable(false)
+            .collapsible(false)
+            .title_bar(false)
+            .frame(
+                egui::Frame::new()
+                    .fill(PANEL)
+                    .stroke(Stroke::new(1.0_f32, BORDER))
+                    .corner_radius(8.0)
+                    .inner_margin(egui::Margin::same(12)),
+            )
+            .show(ctx, |ui| {
+                let heading =
+                    crate::i18n::label_for_key("ui.action.confirm_load", "Discard Unsaved Edits?");
+                ui.label(RichText::new(heading).size(12.5).strong().color(TEXT));
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    let keep_label =
+                        crate::i18n::label_for_key("ui.action.keep_draft", "Keep Draft");
+                    let keep = ui.button(keep_label);
+                    if focus_default {
+                        keep.request_focus();
+                        focus_default = false;
+                    }
+                    if keep.hovered() {
+                        next_selected = 0;
+                    }
+                    if next_selected == 0 {
+                        paint_focus_ring(ui, keep.rect);
+                    }
+                    if keep.clicked() {
+                        keep_clicked = true;
+                    }
+
+                    let discard_label =
+                        crate::i18n::label_for_key("ui.action.discard_and_load", "Discard & Load");
+                    let discard = ui.add(
+                        egui::Button::new(RichText::new(discard_label).color(crate::style::WHITE))
+                            .fill(WARN.gamma_multiply(0.55)),
+                    );
+                    if discard.hovered() {
+                        next_selected = 1;
+                    }
+                    if next_selected == 1 {
+                        paint_focus_ring(ui, discard.rect);
+                    }
+                    if discard.clicked() {
+                        discard_clicked = true;
+                    }
+                });
+            });
+        if keep_clicked {
+            self.cancel_load_confirm();
+        } else if discard_clicked {
+            self.confirm_load_discard();
+        } else if let Some(state) = &mut self.load_confirm {
+            state.selected = next_selected;
+            state.focus_default = focus_default;
+            if let Some(response) = response {
+                state.rect = response.response.rect;
+            }
+        }
+    }
+
     /// Hint bar state: the level name plus input/meaning pairs. Inputs are
     /// each verb's first configured input from the last source: pad glyphs
     /// after a pad verb, key names after a keyboard verb. Pure over app
@@ -471,6 +579,16 @@ impl StudioApp {
         let confirm = label(Verb::Confirm);
         let close = label(Verb::Close);
         let pages = pair(Verb::Previous, Verb::Next);
+        if self.load_confirm.is_some() {
+            return (
+                "Confirm".to_string(),
+                vec![
+                    hint(moves, "choose"),
+                    hint(confirm, "confirm"),
+                    hint(close, "keep draft"),
+                ],
+            );
+        }
         if self.show_menu {
             return (
                 "Menu".to_string(),
@@ -669,8 +787,12 @@ impl StudioApp {
                         }
                     });
                 });
-                if rows.is_empty() {
+                if rows.is_empty() && !self.create_pending {
                     ui.label(RichText::new("Nothing to save.").color(TEXT_DIM));
+                } else if rows.is_empty() {
+                    ui.label(RichText::new("New config file").color(TEXT_DIM));
+                    ui.add_space(4.0);
+                    self.open_actions(ui);
                 } else {
                     let status = ui.label(RichText::new("Validation").size(10.5).color(TEXT_DIM));
                     crate::widgets::warn_hover(ui, status.rect, &self.error);
@@ -723,23 +845,23 @@ impl StudioApp {
                     .map_err(|error| format!("{}: {error}", path.display()))
                     .and_then(|()| changes::open_external(&path));
                 if let Err(error) = result {
-                    self.error = error;
+                    self.set_action_error(crate::ActionErrorKind::Other, error);
                 }
             }
             let open_config = ui.small_button("Open Config");
             self.chrome_stops.push((open_config.id, open_config.rect));
             if open_config.clicked()
-                && let Err(error) = changes::open_external(&expand_home(&self.config_path))
+                && let Err(error) = changes::open_external(&expand_home(self.active_config_path()))
             {
-                self.error = error;
+                self.set_action_error(crate::ActionErrorKind::Other, error);
             }
             let show_folder = ui.small_button("Show Folder");
             self.chrome_stops.push((show_folder.id, show_folder.rect));
             if show_folder.clicked()
-                && let Some(folder) = expand_home(&self.config_path).parent()
+                && let Some(folder) = expand_home(self.active_config_path()).parent()
                 && let Err(error) = changes::open_external(folder)
             {
-                self.error = error;
+                self.set_action_error(crate::ActionErrorKind::Other, error);
             }
         });
     }
@@ -931,15 +1053,22 @@ impl StudioApp {
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        match self.section {
-                            Section::Controller => self.controller_section(ui),
-                            Section::FlyDigi => {
-                                self.flydigi.show(ui, self.hot_save);
-                                let stops = std::mem::take(&mut self.flydigi.content_stops);
-                                self.content_focus.extend(stops);
+                        if self.model.is_null()
+                            && self.config_missing
+                            && matches!(self.section, Section::Controller | Section::Popup)
+                        {
+                            self.missing_config_empty_state(ui);
+                        } else {
+                            match self.section {
+                                Section::Controller => self.controller_section(ui),
+                                Section::FlyDigi => {
+                                    self.flydigi.show(ui, self.hot_save);
+                                    let stops = std::mem::take(&mut self.flydigi.content_stops);
+                                    self.content_focus.extend(stops);
+                                }
+                                Section::Popup => self.popup_section(ui),
+                                Section::Keyboard => self.keyboard_section(ui),
                             }
-                            Section::Popup => self.popup_section(ui),
-                            Section::Keyboard => self.keyboard_section(ui),
                         }
                         ui.add_space(24.0);
                         if let Some(id) = crate::sections::list::take_focus_request(ui.ctx()) {
@@ -963,6 +1092,48 @@ impl StudioApp {
                 self.content_scroll_max =
                     (output.content_size.y - output.inner_rect.height()).max(0.0);
             });
+    }
+
+    /// Clean empty state for a genuinely missing config file, offering a
+    /// keyboard-focusable action to load daemon defaults as a dirty draft.
+    fn missing_config_empty_state(&mut self, ui: &mut Ui) {
+        let target = if self.missing_config_path.is_empty() {
+            self.config_path.clone()
+        } else {
+            self.missing_config_path.clone()
+        };
+        let top = ui.cursor().min;
+        crate::widgets::section_card_keyed(ui, "missing-config", "Config", |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(format!("No config file at {target}"))
+                        .size(12.0)
+                        .color(TEXT_DIM),
+                );
+                let label =
+                    crate::i18n::label_for_key("ui.action.initialize_config", "Initialize Config");
+                let button = tt(ui.button(label), "ui.action.initialize_config");
+                crate::focus::mark_kind(ui, button.id, crate::focus::FieldKind::Action);
+                crate::focus::mark_row(
+                    ui,
+                    egui::Rect::from_min_max(
+                        button.rect.left_top(),
+                        egui::pos2(button.rect.left(), button.rect.bottom()),
+                    ),
+                    label,
+                );
+                self.note_content(&button);
+                if button.clicked() {
+                    self.initialize_config();
+                }
+            });
+        });
+        if let Some(page) = self.current_page() {
+            let label = self.section.pages().get(page).copied().unwrap_or("Config");
+            let rect = egui::Rect::from_min_max(top, ui.min_rect().max);
+            self.focus
+                .register_page(self.section.index(), page, rect, label);
+        }
     }
 
     /// The breadcrumb over the page: where the verbs act. It stays above
@@ -1066,7 +1237,7 @@ mod tests {
         std::fs::write(&broken, "not = [valid toml\n").expect("write broken config");
         {
             let app = harness.state_mut();
-            app.config_path = broken.display().to_string();
+            app.loaded_config_path = broken.display().to_string();
             app.restart_daemon();
             assert!(app.restart_in_flight);
         }

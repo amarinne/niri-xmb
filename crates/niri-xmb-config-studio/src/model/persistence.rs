@@ -4,16 +4,80 @@ use super::patch::expand_home;
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+fn next_scratch_id() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+fn non_empty_parent(path: &Path) -> &Path {
+    path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+}
+
+fn sync_parent_dir(path: &Path) {
+    let parent = non_empty_parent(path);
+    if let Ok(dir) = fs::File::open(parent) {
+        let _ = dir.sync_all();
+    }
+}
+
+/// Resolve `path` to its canonical target when `path` is a symlink so atomic
+/// renames update the target in place instead of replacing the symlink.
+fn resolve_write_target(path: &Path) -> Result<PathBuf, String> {
+    let meta =
+        fs::symlink_metadata(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    if meta.file_type().is_symlink() {
+        fs::canonicalize(path)
+            .map_err(|error| format!("{}: broken symlink: {error}", path.display()))
+    } else {
+        Ok(path.to_path_buf())
+    }
+}
 
 pub(crate) fn load_config(niri_xmb: &Path, payload: &Value) -> Value {
     let path = payload.get("path").and_then(Value::as_str).unwrap_or("");
     let path = expand_home(path);
+    match fs::symlink_metadata(&path) {
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            return json!({
+                "ok": false,
+                "missing": true,
+                "path": path.display().to_string(),
+                "error": format!("{}: {error}", path.display()),
+            });
+        }
+        Err(error) => {
+            return json!({
+                "ok": false,
+                "missing": false,
+                "error": format!("{}: {error}", path.display()),
+            });
+        }
+        Ok(meta) if meta.file_type().is_symlink() => {
+            if let Err(error) = fs::canonicalize(&path) {
+                return json!({
+                    "ok": false,
+                    "missing": false,
+                    "error": format!("{}: broken symlink: {error}", path.display()),
+                });
+            }
+        }
+        Ok(_) => {}
+    }
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
         Err(error) => {
-            return json!({"ok": false, "error": format!("{}: {error}", path.display())});
+            return json!({
+                "ok": false,
+                "missing": false,
+                "error": format!("{}: {error}", path.display()),
+            });
         }
     };
     match run_niri(
@@ -26,6 +90,43 @@ pub(crate) fn load_config(niri_xmb: &Path, payload: &Value) -> Value {
                 "path": path.display().to_string(),
                 "text": text,
                 "sha256": sha256(&text),
+                "config": config,
+            }),
+            Err(error) => {
+                json!({"ok": false, "missing": false, "error": format!("config-json returned invalid JSON: {error}")})
+            }
+        },
+        Err(error) => json!({"ok": false, "missing": false, "error": error}),
+    }
+}
+
+/// Load the daemon's default configuration template and its parsed JSON model
+/// without writing any file at the user's config path.
+pub(crate) fn load_default_config(niri_xmb: &Path) -> Value {
+    let text = match run_niri(niri_xmb, &["print-default-config"]) {
+        Ok(text) => text,
+        Err(error) => return json!({"ok": false, "error": error}),
+    };
+    let scratch = std::env::temp_dir().join(format!(
+        ".niri-xmb-studio-default-{}-{}.toml",
+        std::process::id(),
+        next_scratch_id()
+    ));
+    let _ = fs::remove_file(&scratch);
+    if let Err(error) = write_text(&scratch, &text) {
+        let _ = fs::remove_file(&scratch);
+        return json!({"ok": false, "error": error});
+    }
+    let output = run_niri(
+        niri_xmb,
+        &["--config", &scratch.to_string_lossy(), "config-json"],
+    );
+    let _ = fs::remove_file(&scratch);
+    match output {
+        Ok(json_text) => match serde_json::from_str::<Value>(&json_text) {
+            Ok(config) => json!({
+                "ok": true,
+                "text": text,
                 "config": config,
             }),
             Err(error) => {
@@ -73,6 +174,21 @@ fn patch_is_empty(patch: &Value) -> bool {
             .is_none_or(Vec::is_empty)
 }
 
+/// Extract the `[style]` keys and JSON values from patched theme TOML so a
+/// partial save can advance the editor's theme baseline without re-reading.
+fn theme_style_snapshot(theme_text: &str) -> (Vec<String>, Value) {
+    let Ok(parsed) = toml::from_str::<toml::Value>(theme_text) else {
+        return (Vec::new(), Value::Object(serde_json::Map::new()));
+    };
+    let Some(table) = parsed.get("style").and_then(toml::Value::as_table) else {
+        return (Vec::new(), Value::Object(serde_json::Map::new()));
+    };
+    let mut keys: Vec<String> = table.keys().cloned().collect();
+    keys.sort();
+    let style = serde_json::to_value(table).unwrap_or_else(|_| json!({}));
+    (keys, style)
+}
+
 /// Attach the saved theme file to a result so the editor can refresh the
 /// document it is editing.
 fn attach_theme(mut result: Value, theme: &Value) -> Value {
@@ -83,29 +199,81 @@ fn attach_theme(mut result: Value, theme: &Value) -> Value {
 }
 
 pub(crate) fn validate_patch(niri_xmb: &Path, payload: &Value, save: bool) -> Value {
+    validate_patch_with_hooks(niri_xmb, payload, save, || {}, || {})
+}
+
+fn validate_patch_with_hooks(
+    niri_xmb: &Path,
+    payload: &Value,
+    save: bool,
+    before_precommit_recheck: impl FnOnce(),
+    after_theme_rename: impl FnOnce(),
+) -> Value {
     let Some(path) = payload.get("path").and_then(Value::as_str) else {
         return json!({"ok": false, "error": "missing path"});
     };
     let path = expand_home(path);
-    let current = match fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(error) => {
-            return json!({"ok": false, "error": format!("{}: {error}", path.display())});
-        }
-    };
-    if let Some(expected) = payload.get("sha256").and_then(Value::as_str)
-        && sha256(&current) != expected
-    {
-        return json!({
-            "ok": false,
-            "conflict": true,
-            "error": "config changed on disk since it was loaded; reload before saving",
-        });
-    }
+    let create = payload
+        .get("create")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let Some(patch) = payload.get("patch") else {
         return json!({"ok": false, "error": "missing patch"});
     };
-    let config_edit = !patch_is_empty(patch);
+
+    let expected_config_sha = payload.get("sha256").and_then(Value::as_str);
+    let (config_target, current, config_edit) = if create {
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.file_type().is_symlink() && fs::canonicalize(&path).is_err() => {
+                return json!({
+                    "ok": false,
+                    "error": format!("{}: broken symlink", path.display()),
+                });
+            }
+            Ok(_) => {
+                return json!({
+                    "ok": false,
+                    "conflict": true,
+                    "error": format!("{}: file already exists; reload before saving", path.display()),
+                });
+            }
+            Err(error) if error.kind() != ErrorKind::NotFound => {
+                return json!({"ok": false, "error": format!("{}: {error}", path.display())});
+            }
+            Err(_) => {}
+        }
+        let base_text = if let Some(text) = payload.get("base_text").and_then(Value::as_str) {
+            text.to_string()
+        } else {
+            match run_niri(niri_xmb, &["print-default-config"]) {
+                Ok(text) => text,
+                Err(error) => return json!({"ok": false, "error": error}),
+            }
+        };
+        (path.clone(), base_text, true)
+    } else {
+        let target = match resolve_write_target(&path) {
+            Ok(target) => target,
+            Err(error) => return json!({"ok": false, "error": error}),
+        };
+        let current = match fs::read_to_string(&target) {
+            Ok(text) => text,
+            Err(error) => {
+                return json!({"ok": false, "error": format!("{}: {error}", path.display())});
+            }
+        };
+        if let Some(expected) = expected_config_sha
+            && sha256(&current) != expected
+        {
+            return json!({
+                "ok": false,
+                "conflict": true,
+                "error": "config changed on disk since it was loaded; reload before saving",
+            });
+        }
+        (target, current, !patch_is_empty(patch))
+    };
+
     let candidate = match apply_patch(&current, patch) {
         Ok(candidate) => candidate,
         Err(error) => return json!({"ok": false, "error": error.to_string()}),
@@ -113,13 +281,24 @@ pub(crate) fn validate_patch(niri_xmb: &Path, payload: &Value, save: bool) -> Va
 
     // Read the theme first: its content is merged into the candidate config,
     // so the validator must see the patched file, not the old one.
-    let mut theme_candidate: Option<(PathBuf, String)> = None;
+    struct StagedTheme {
+        edit: ThemeEdit,
+        target: PathBuf,
+        text: String,
+    }
+    let mut theme_candidate: Option<StagedTheme> = None;
     if let Some(theme) = payload.get("theme") {
         let edit = match read_theme_edit(theme) {
             Ok(edit) => edit,
             Err(error) => return json!({"ok": false, "error": error}),
         };
-        let source = match fs::read_to_string(&edit.path) {
+        let target = match resolve_write_target(&edit.path) {
+            Ok(target) => target,
+            Err(error) => {
+                return json!({"ok": false, "error": format!("theme {error}")});
+            }
+        };
+        let source = match fs::read_to_string(&target) {
             Ok(source) => source,
             Err(error) => {
                 return json!({
@@ -139,7 +318,9 @@ pub(crate) fn validate_patch(niri_xmb: &Path, payload: &Value, save: bool) -> Va
             });
         }
         match apply_patch(&source, &edit.patch) {
-            Ok(text) => theme_candidate = Some((edit.path.clone(), text)),
+            Ok(text) => {
+                theme_candidate = Some(StagedTheme { edit, target, text });
+            }
             Err(error) => {
                 return json!({
                     "ok": false,
@@ -148,110 +329,274 @@ pub(crate) fn validate_patch(niri_xmb: &Path, payload: &Value, save: bool) -> Va
             }
         }
     }
-    let theme_result = theme_candidate.as_ref().map_or(
-        Value::Null,
-        |(path, text)| json!({"path": path.display().to_string(), "sha256": sha256(text)}),
-    );
+    let theme_result = theme_candidate.as_ref().map_or(Value::Null, |staged| {
+        let (keys, style) = theme_style_snapshot(&staged.text);
+        json!({
+            "path": staged.edit.path.display().to_string(),
+            "sha256": sha256(&staged.text),
+            "keys": keys,
+            "style": style,
+        })
+    });
 
-    let config_dir = path.parent().unwrap_or_else(|| Path::new("."));
-    let temp = temp_path(&path);
-    let _ = fs::remove_file(&temp);
-    let check = if let Some((theme_path, theme_text)) = &theme_candidate {
-        validate_with_theme(niri_xmb, config_dir, &candidate, theme_path, theme_text)
+    let config_dir = non_empty_parent(&path);
+    let validation_dir = if config_dir.is_dir() {
+        config_dir.to_path_buf()
     } else {
-        write_and_validate(niri_xmb, &temp, &candidate)
+        std::env::temp_dir()
+    };
+    let check = if let Some(staged) = &theme_candidate {
+        validate_with_theme(
+            niri_xmb,
+            &validation_dir,
+            &path,
+            &candidate,
+            &staged.edit.path,
+            &staged.text,
+        )
+    } else {
+        let val_temp = validation_dir.join(format!(
+            ".niri-xmb-studio-val-{}-{}.toml",
+            std::process::id(),
+            next_scratch_id()
+        ));
+        let _ = fs::remove_file(&val_temp);
+        let res = write_and_validate(niri_xmb, &val_temp, &candidate);
+        let _ = fs::remove_file(&val_temp);
+        res
     };
     if let Err(error) = check {
-        let _ = fs::remove_file(&temp);
         return json!({"ok": false, "error": error, "candidate": candidate});
     }
     if !save {
-        let _ = fs::remove_file(&temp);
         return attach_theme(
             json!({"ok": true, "candidate": candidate, "sha256": sha256(&candidate)}),
             &theme_result,
         );
     }
 
-    // The theme is written first: if it fails, config.toml keeps its old
-    // content and no half-applied save is reported as success.
-    if let Some((theme_path, theme_text)) = &theme_candidate
-        && let Err(error) = write_theme(theme_path, theme_text)
-    {
-        let _ = fs::remove_file(&temp);
-        return json!({"ok": false, "error": error, "theme_saved": false});
+    if create {
+        let parent = non_empty_parent(&config_target);
+        if let Err(error) = fs::create_dir_all(parent) {
+            return json!({
+                "ok": false,
+                "error": format!("{}: {error}", parent.display()),
+                "theme_saved": false,
+            });
+        }
     }
+
+    // Stage and fsync BOTH temp files in their real targets' directories before
+    // rechecking hashes or committing either rename.
+    let theme_temp = if let Some(staged) = &theme_candidate {
+        let temp = temp_path(&staged.target);
+        let _ = fs::remove_file(&temp);
+        if let Err(error) = write_text(&temp, &staged.text) {
+            let _ = fs::remove_file(&temp);
+            return json!({
+                "ok": false,
+                "error": format!("theme {}: {error}", staged.edit.path.display()),
+                "theme_saved": false,
+            });
+        }
+        Some(temp)
+    } else {
+        None
+    };
+
+    let config_temp = if config_edit {
+        let temp = temp_path(&config_target);
+        let _ = fs::remove_file(&temp);
+        if let Err(error) = write_text(&temp, &candidate) {
+            let _ = fs::remove_file(&temp);
+            if let Some(theme_temp) = &theme_temp {
+                let _ = fs::remove_file(theme_temp);
+            }
+            return json!({"ok": false, "error": error, "theme_saved": false});
+        }
+        Some(temp)
+    } else {
+        None
+    };
+
+    let cleanup_temps = |theme_temp: &Option<PathBuf>, config_temp: &Option<PathBuf>| {
+        if let Some(temp) = theme_temp {
+            let _ = fs::remove_file(temp);
+        }
+        if let Some(temp) = config_temp {
+            let _ = fs::remove_file(temp);
+        }
+    };
+
+    before_precommit_recheck();
+
+    // Pre-commit dual hash recheck immediately before committing either rename.
+    if create {
+        match fs::symlink_metadata(&path) {
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Ok(_) => {
+                cleanup_temps(&theme_temp, &config_temp);
+                return json!({
+                    "ok": false,
+                    "conflict": true,
+                    "theme_saved": false,
+                    "error": format!("{}: file already exists; reload before saving", path.display()),
+                });
+            }
+            Err(error) => {
+                cleanup_temps(&theme_temp, &config_temp);
+                return json!({
+                    "ok": false,
+                    "theme_saved": false,
+                    "error": format!("{}: {error}", path.display()),
+                });
+            }
+        }
+    } else if let Some(expected) = expected_config_sha {
+        match fs::read_to_string(&config_target) {
+            Ok(latest) if sha256(&latest) == expected => {}
+            Ok(_) => {
+                cleanup_temps(&theme_temp, &config_temp);
+                return json!({
+                    "ok": false,
+                    "conflict": true,
+                    "theme_saved": false,
+                    "error": "config changed on disk since it was loaded; reload before saving",
+                });
+            }
+            Err(error) => {
+                cleanup_temps(&theme_temp, &config_temp);
+                return json!({
+                    "ok": false,
+                    "theme_saved": false,
+                    "error": format!("{}: {error}", path.display()),
+                });
+            }
+        }
+    }
+    if let Some(staged) = &theme_candidate
+        && !staged.edit.sha256.is_empty()
+    {
+        match fs::read_to_string(&staged.target) {
+            Ok(latest) if sha256(&latest) == staged.edit.sha256 => {}
+            Ok(_) => {
+                cleanup_temps(&theme_temp, &config_temp);
+                return json!({
+                    "ok": false,
+                    "conflict": true,
+                    "theme_saved": false,
+                    "error": format!(
+                        "theme {} changed on disk since it was loaded; reload before saving",
+                        staged.edit.path.display()
+                    ),
+                });
+            }
+            Err(error) => {
+                cleanup_temps(&theme_temp, &config_temp);
+                return json!({
+                    "ok": false,
+                    "theme_saved": false,
+                    "error": format!("theme {}: {error}", staged.edit.path.display()),
+                });
+            }
+        }
+    }
+
+    // Commit theme rename first so config never points at unpatched style keys.
+    let mut theme_saved = false;
+    if let (Some(staged), Some(temp)) = (&theme_candidate, &theme_temp) {
+        if let Err(error) = replace_atomically(&staged.target, temp) {
+            cleanup_temps(&theme_temp, &config_temp);
+            return json!({
+                "ok": false,
+                "error": format!("theme {}: {error}", staged.edit.path.display()),
+                "theme_saved": false,
+            });
+        }
+        theme_saved = true;
+        after_theme_rename();
+    }
+
     if !config_edit {
         // Only the theme file changed. config.toml already holds this text.
-        let _ = fs::remove_file(&temp);
-        return attach_theme(
-            json!({
-                "ok": true,
-                "path": path.display().to_string(),
-                "sha256": sha256(&current),
-                "candidate": candidate,
-            }),
-            &theme_result,
-        );
+        let mut response = json!({
+            "ok": true,
+            "path": path.display().to_string(),
+            "sha256": sha256(&current),
+            "candidate": candidate,
+        });
+        if theme_saved {
+            response["theme_saved"] = json!(true);
+            response["theme_sha256"] = theme_result["sha256"].clone();
+        }
+        return attach_theme(response, &theme_result);
     }
-    if !temp.exists()
-        && let Err(error) = write_text(&temp, &candidate)
-    {
-        let _ = fs::remove_file(&temp);
-        return attach_theme(
-            json!({"ok": false, "error": error, "theme_saved": true}),
-            &theme_result,
-        );
-    }
+
+    let Some(temp) = &config_temp else {
+        unreachable!("config_edit implies staged config temp");
+    };
     let expected = sha256(&candidate);
-    match replace_atomically(&path, &temp) {
-        Ok(()) => attach_theme(
-            json!({
+    let commit = if create {
+        create_atomically(&config_target, temp)
+    } else {
+        replace_atomically(&config_target, temp)
+    };
+    match commit {
+        Ok(()) => {
+            let mut response = json!({
                 "ok": true,
                 "path": path.display().to_string(),
                 "sha256": expected,
                 "candidate": candidate,
-            }),
-            &theme_result,
-        ),
+            });
+            if theme_saved {
+                response["theme_saved"] = json!(true);
+                response["theme_sha256"] = theme_result["sha256"].clone();
+            }
+            attach_theme(response, &theme_result)
+        }
         Err(error) => {
-            let _ = fs::remove_file(&temp);
-            attach_theme(
-                json!({
-                    "ok": false,
-                    "error": format!("{}: {error}", path.display()),
-                    "theme_saved": true,
-                }),
-                &theme_result,
-            )
+            let _ = fs::remove_file(temp);
+            let error_text = error.to_string();
+            let conflict = create && error_text.contains("already exists");
+            let mut response = json!({
+                "ok": false,
+                "error": format!("{}: {error}", path.display()),
+                "theme_saved": theme_saved,
+            });
+            if conflict {
+                response["conflict"] = json!(true);
+            }
+            if theme_saved {
+                response["theme_sha256"] = theme_result["sha256"].clone();
+                attach_theme(response, &theme_result)
+            } else {
+                response
+            }
         }
     }
 }
 
-/// Write the patched theme file beside the original, preserving its mode.
-fn write_theme(path: &Path, text: &str) -> Result<(), String> {
-    let temp = temp_path(path);
-    let _ = fs::remove_file(&temp);
-    write_text(&temp, text).map_err(|error| format!("theme {}: {error}", path.display()))?;
-    if let Err(error) = replace_atomically(path, &temp) {
-        let _ = fs::remove_file(&temp);
-        return Err(format!("theme {}: {error}", path.display()));
-    }
-    Ok(())
+fn rewrite_theme_error(error: &str, scratch_label: &str, real_label: &str) -> String {
+    const SENTINEL: &str = "\0__NIRI_XMB_THEME_LABEL__\0";
+    error
+        .replace(scratch_label, SENTINEL)
+        .replace("theme.toml", SENTINEL)
+        .replace(SENTINEL, real_label)
 }
 
 /// Validate a config candidate with its patched theme by pointing a scratch
-/// copy's `theme` reference at the patched file. The real files stay untouched.
+/// copy's `theme` reference at the staged sibling `theme.toml`. The real files
+/// stay untouched.
 fn validate_with_theme(
     niri_xmb: &Path,
     config_dir: &Path,
+    config_path: &Path,
     candidate_config: &str,
     theme_path: &Path,
     theme_text: &str,
 ) -> Result<(), String> {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    let id = next_scratch_id();
     let scratch = config_dir.join(format!(
         ".niri-xmb-studio-check-{}-{id}",
         std::process::id()
@@ -265,7 +610,7 @@ fn validate_with_theme(
         let mut document = candidate_config
             .parse::<toml_edit::DocumentMut>()
             .map_err(|error| error.to_string())?;
-        document["theme"] = toml_edit::value(theme_file.display().to_string());
+        document["theme"] = toml_edit::value("theme.toml");
         fs::write(&config_file, document.to_string())
             .map_err(|error| format!("{}: {error}", config_file.display()))?;
         run_niri(
@@ -275,10 +620,15 @@ fn validate_with_theme(
         .map(|_| ())
     })();
     let _ = fs::remove_dir_all(&scratch);
+    let scratch_config_label = config_file.display().to_string();
+    let real_config_label = config_path.display().to_string();
     let scratch_label = theme_file.display().to_string();
     let real_label = theme_path.display().to_string();
     result
-        .map_err(|error| error.replace(&scratch_label, &real_label))
+        .map_err(|error| {
+            rewrite_theme_error(&error, &scratch_label, &real_label)
+                .replace(&scratch_config_label, &real_config_label)
+        })
         .map_err(|error| format!("theme {real_label}: {error}"))
 }
 
@@ -335,12 +685,32 @@ pub(crate) fn replace_atomically(path: &Path, temp: &Path) -> Result<()> {
     fs::set_permissions(temp, metadata.permissions())
         .with_context(|| format!("{}", temp.display()))?;
     fs::rename(temp, path).with_context(|| format!("{}", path.display()))?;
-    if let Some(parent) = path.parent()
-        && let Ok(dir) = fs::File::open(parent)
-    {
-        let _ = dir.sync_all();
-    }
+    sync_parent_dir(path);
     Ok(())
+}
+
+/// Publish a staged file at a previously absent path without clobbering a file
+/// that appeared concurrently.
+fn create_atomically(path: &Path, temp: &Path) -> Result<()> {
+    match fs::hard_link(temp, path) {
+        Ok(()) => {
+            let _ = fs::remove_file(temp);
+            sync_parent_dir(path);
+            Ok(())
+        }
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+            anyhow::bail!("file already exists; reload before saving")
+        }
+        Err(error) if error.kind() == ErrorKind::Unsupported => {
+            if fs::symlink_metadata(path).is_ok() {
+                anyhow::bail!("file already exists; reload before saving");
+            }
+            fs::rename(temp, path).with_context(|| format!("{}", path.display()))?;
+            sync_parent_dir(path);
+            Ok(())
+        }
+        Err(error) => Err(error).with_context(|| format!("{}", path.display())),
+    }
 }
 
 pub(crate) fn temp_path(path: &Path) -> PathBuf {
@@ -975,6 +1345,420 @@ panel_radius = 20.0
         replace_atomically(&target, &temp).unwrap();
         assert_eq!(fs::read_to_string(&target).unwrap(), "new\n");
         assert!(!temp.exists());
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn relative_config_and_theme_validation_succeeds_and_rewrites_error_paths() {
+        let niri = crate::journey::daemon_binary();
+        if !niri.is_file() {
+            eprintln!("skipping real-schema test: build target/debug/niri-xmb first");
+            return;
+        }
+        let dir = test_dir("relative-theme-val");
+        let (config_body, _) = theme_documents(&dir);
+        let config_abs = dir.join("config.toml");
+        let config_source = format!("theme = \"themes/t.toml\"\n{}", config_body.trim_end());
+        fs::write(&config_abs, &config_source).unwrap();
+
+        let cwd = std::env::current_dir().expect("cwd");
+        let rel_dir = dir
+            .strip_prefix(&cwd)
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| {
+                PathBuf::from("../../target").join(dir.file_name().expect("dir name"))
+            });
+        let rel_config = rel_dir.join("config.toml");
+        assert!(
+            !rel_config.is_absolute(),
+            "expected relative path: {rel_config:?}"
+        );
+        assert!(
+            rel_config.is_file(),
+            "relative path must resolve: {rel_config:?}"
+        );
+        let rel_theme = rel_dir.join("themes/t.toml");
+        let theme = ThemeFile::load("themes/t.toml", &rel_dir).expect("load relative theme");
+
+        let ok = validate_patch(
+            &niri,
+            &json!({
+                "path": rel_config.display().to_string(),
+                "sha256": sha256(&config_source),
+                "patch": {"set": {}, "remove": []},
+                "theme": {
+                    "path": rel_theme.display().to_string(),
+                    "sha256": theme.sha256,
+                    "patch": {"set": {"style.background": "#FFAABBCC"}, "remove": []}
+                }
+            }),
+            false,
+        );
+        assert_eq!(ok["ok"], true, "relative theme validation failed: {ok}");
+
+        let bad = validate_patch(
+            &niri,
+            &json!({
+                "path": rel_config.display().to_string(),
+                "sha256": sha256(&config_source),
+                "patch": {"set": {}, "remove": []},
+                "theme": {
+                    "path": rel_theme.display().to_string(),
+                    "sha256": theme.sha256,
+                    "patch": {"set": {"style.background": "not-a-color"}, "remove": []}
+                }
+            }),
+            false,
+        );
+        assert_eq!(bad["ok"], false, "{bad}");
+        let err = bad["error"].as_str().unwrap_or("");
+        assert!(
+            err.contains(&rel_theme.display().to_string()),
+            "error must reference real theme label: {err}"
+        );
+        assert!(
+            !err.contains(".niri-xmb-studio-check"),
+            "scratch dir leaked into error: {err}"
+        );
+        assert!(
+            !err.contains("theme.toml"),
+            "staged theme.toml leaked into error: {err}"
+        );
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn saving_preserves_config_and_theme_symlinks_and_rejects_broken_symlinks() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let niri = crate::journey::daemon_binary();
+        if !niri.is_file() {
+            eprintln!("skipping real-schema test: build target/debug/niri-xmb first");
+            return;
+        }
+        let dir = test_dir("symlinks");
+        let real_dir = dir.join("real");
+        let link_dir = dir.join("links");
+        fs::create_dir_all(real_dir.join("themes")).unwrap();
+        fs::create_dir_all(link_dir.join("themes")).unwrap();
+
+        let real_config = real_dir.join("config.toml");
+        let real_theme = real_dir.join("themes/t.toml");
+        let config_source =
+            "theme = \"themes/t.toml\"\n[style]\nbackground = \"#FF000000\"\npanel_radius = 12.0\n";
+        let theme_source = "[style]\nbackground = \"#FF111111\"\n";
+        fs::write(&real_config, config_source).unwrap();
+        fs::write(&real_theme, theme_source).unwrap();
+        fs::set_permissions(&real_config, fs::Permissions::from_mode(0o640)).unwrap();
+        fs::set_permissions(&real_theme, fs::Permissions::from_mode(0o640)).unwrap();
+
+        let link_config = link_dir.join("config.toml");
+        let link_theme = link_dir.join("themes/t.toml");
+        symlink(&real_config, &link_config).unwrap();
+        symlink(&real_theme, &link_theme).unwrap();
+
+        let saved = validate_patch(
+            &niri,
+            &json!({
+                "path": link_config.display().to_string(),
+                "sha256": sha256(config_source),
+                "patch": {"set": {"style.panel_radius": 20.0}, "remove": []},
+                "theme": {
+                    "path": link_theme.display().to_string(),
+                    "sha256": sha256(theme_source),
+                    "patch": {"set": {"style.background": "#FFAABBCC"}, "remove": []}
+                }
+            }),
+            true,
+        );
+        assert_eq!(saved["ok"], true, "{saved}");
+        assert!(
+            fs::symlink_metadata(&link_config)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "config symlink was replaced by a regular file"
+        );
+        assert!(
+            fs::symlink_metadata(&link_theme)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "theme symlink was replaced by a regular file"
+        );
+        assert!(
+            fs::read_to_string(&real_config)
+                .unwrap()
+                .contains("panel_radius = 20.0")
+        );
+        assert!(
+            fs::read_to_string(&real_theme)
+                .unwrap()
+                .contains("#FFAABBCC")
+        );
+        assert_eq!(
+            fs::metadata(&real_config).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+        assert_eq!(
+            fs::metadata(&real_theme).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+
+        // Broken config symlink fails cleanly on both load and save (never treated as missing).
+        let broken_config = link_dir.join("broken-config.toml");
+        symlink(real_dir.join("missing-config.toml"), &broken_config).unwrap();
+        let broken_load = load_config(&niri, &json!({"path": broken_config.display().to_string()}));
+        assert_eq!(broken_load["ok"], false, "{broken_load}");
+        assert_eq!(
+            broken_load["missing"], false,
+            "broken symlink must not be treated as missing: {broken_load}"
+        );
+        let broken_save = validate_patch(
+            &niri,
+            &json!({
+                "path": broken_config.display().to_string(),
+                "sha256": "",
+                "patch": {"set": {"style.panel_radius": 18.0}, "remove": []}
+            }),
+            true,
+        );
+        assert_eq!(broken_save["ok"], false, "{broken_save}");
+        assert!(
+            broken_save["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("broken symlink"),
+            "{broken_save}"
+        );
+
+        // Broken theme symlink fails cleanly without touching config.
+        let broken_theme = link_dir.join("themes/broken.toml");
+        symlink(real_dir.join("themes/missing.toml"), &broken_theme).unwrap();
+        let cur_config = fs::read_to_string(&real_config).unwrap();
+        let broken_theme_save = validate_patch(
+            &niri,
+            &json!({
+                "path": link_config.display().to_string(),
+                "sha256": sha256(&cur_config),
+                "patch": {"set": {"style.panel_radius": 24.0}, "remove": []},
+                "theme": {
+                    "path": broken_theme.display().to_string(),
+                    "sha256": "",
+                    "patch": {"set": {"style.background": "#FF123456"}, "remove": []}
+                }
+            }),
+            true,
+        );
+        assert_eq!(broken_theme_save["ok"], false, "{broken_theme_save}");
+        assert!(
+            broken_theme_save["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("broken symlink"),
+            "{broken_theme_save}"
+        );
+        assert_eq!(fs::read_to_string(&real_config).unwrap(), cur_config);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn precommit_dual_hash_recheck_aborts_before_either_rename() {
+        let niri = crate::journey::daemon_binary();
+        if !niri.is_file() {
+            eprintln!("skipping real-schema test: build target/debug/niri-xmb first");
+            return;
+        }
+        let dir = test_dir("precommit-conflict");
+        let (config_body, theme_before) = theme_documents(&dir);
+        let config_path = dir.join("config.toml");
+        let theme_path = dir.join("themes/t.toml");
+        let config_source = format!("theme = \"themes/t.toml\"\n{}", config_body.trim_end());
+        fs::write(&config_path, &config_source).unwrap();
+
+        // Mutate config.toml after staging both temp files, before commit recheck.
+        let external_config = format!("{config_source}\n# external config edit\n");
+        let config_for_hook = config_path.clone();
+        let external_for_hook = external_config.clone();
+        let res = validate_patch_with_hooks(
+            &niri,
+            &json!({
+                "path": config_path.display().to_string(),
+                "sha256": sha256(&config_source),
+                "patch": {"set": {"style.panel_radius": 22.0}, "remove": []},
+                "theme": {
+                    "path": theme_path.display().to_string(),
+                    "sha256": sha256(&theme_before),
+                    "patch": {"set": {"style.background": "#FFAABBCC"}, "remove": []}
+                }
+            }),
+            true,
+            move || {
+                fs::write(&config_for_hook, &external_for_hook).unwrap();
+            },
+            || {},
+        );
+        assert_eq!(res["ok"], false, "{res}");
+        assert_eq!(res["conflict"], true, "{res}");
+        assert_eq!(res["theme_saved"], false, "{res}");
+        assert_eq!(fs::read_to_string(&config_path).unwrap(), external_config);
+        assert_eq!(
+            fs::read_to_string(&theme_path).unwrap(),
+            theme_before,
+            "theme must not be renamed when config conflicts pre-commit"
+        );
+        assert!(!temp_path(&config_path).exists());
+        assert!(!temp_path(&theme_path).exists());
+
+        // Now mutate theme.toml after staging both temp files, before commit recheck.
+        let external_theme = format!("{theme_before}# external theme edit\n");
+        let theme_for_hook = theme_path.clone();
+        let ext_theme_for_hook = external_theme.clone();
+        let res = validate_patch_with_hooks(
+            &niri,
+            &json!({
+                "path": config_path.display().to_string(),
+                "sha256": sha256(&external_config),
+                "patch": {"set": {"style.panel_radius": 22.0}, "remove": []},
+                "theme": {
+                    "path": theme_path.display().to_string(),
+                    "sha256": sha256(&theme_before),
+                    "patch": {"set": {"style.background": "#FFAABBCC"}, "remove": []}
+                }
+            }),
+            true,
+            move || {
+                fs::write(&theme_for_hook, &ext_theme_for_hook).unwrap();
+            },
+            || {},
+        );
+        assert_eq!(res["ok"], false, "{res}");
+        assert_eq!(res["conflict"], true, "{res}");
+        assert_eq!(res["theme_saved"], false, "{res}");
+        assert_eq!(fs::read_to_string(&config_path).unwrap(), external_config);
+        assert_eq!(fs::read_to_string(&theme_path).unwrap(), external_theme);
+        assert!(!temp_path(&config_path).exists());
+        assert!(!temp_path(&theme_path).exists());
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn partial_save_reports_updated_theme_hash_and_keys_when_config_rename_fails() {
+        let niri = crate::journey::daemon_binary();
+        if !niri.is_file() {
+            eprintln!("skipping real-schema test: build target/debug/niri-xmb first");
+            return;
+        }
+        let dir = test_dir("partial-save");
+        let (config_body, theme_before) = theme_documents(&dir);
+        let config_path = dir.join("config.toml");
+        let theme_path = dir.join("themes/t.toml");
+        let config_source = format!("theme = \"themes/t.toml\"\n{}", config_body.trim_end());
+        fs::write(&config_path, &config_source).unwrap();
+
+        let staged_config = temp_path(&config_path);
+        let res = validate_patch_with_hooks(
+            &niri,
+            &json!({
+                "path": config_path.display().to_string(),
+                "sha256": sha256(&config_source),
+                "patch": {"set": {"style.panel_radius": 22.0}, "remove": []},
+                "theme": {
+                    "path": theme_path.display().to_string(),
+                    "sha256": sha256(&theme_before),
+                    "patch": {"set": {"style.background": "#FFAABBCC"}, "remove": []}
+                }
+            }),
+            true,
+            || {},
+            move || {
+                // Simulate config rename failing after theme rename succeeded.
+                let _ = fs::remove_file(&staged_config);
+            },
+        );
+        assert_eq!(res["ok"], false, "{res}");
+        assert_eq!(res["theme_saved"], true, "{res}");
+        let saved_theme = fs::read_to_string(&theme_path).unwrap();
+        assert!(saved_theme.contains("#FFAABBCC"), "{saved_theme}");
+        assert_eq!(res["theme_sha256"], json!(sha256(&saved_theme)));
+        assert_eq!(res["theme"]["sha256"], json!(sha256(&saved_theme)));
+        assert_eq!(res["theme"]["keys"], json!(["background"]));
+        assert_eq!(res["theme"]["style"]["background"], json!("#FFAABBCC"));
+        assert_eq!(fs::read_to_string(&config_path).unwrap(), config_source);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn missing_config_detection_create_and_concurrent_creation_failure() {
+        let niri = crate::journey::daemon_binary();
+        if !niri.is_file() {
+            eprintln!("skipping real-schema test: build target/debug/niri-xmb first");
+            return;
+        }
+        let dir = test_dir("missing-create");
+        let nested = dir.join("nested/sub/config.toml");
+
+        let missing = load_config(&niri, &json!({"path": nested.display().to_string()}));
+        assert_eq!(missing["ok"], false, "{missing}");
+        assert_eq!(missing["missing"], true, "{missing}");
+
+        let defaults = load_default_config(&niri);
+        assert_eq!(defaults["ok"], true, "{defaults}");
+        assert!(defaults["config"].is_object());
+        assert!(!nested.exists(), "load_default_config must not touch disk");
+
+        // Concurrent creation race: file appears right before commit.
+        let race_path = dir.join("race/config.toml");
+        let race_for_hook = race_path.clone();
+        let race_res = validate_patch_with_hooks(
+            &niri,
+            &json!({
+                "path": race_path.display().to_string(),
+                "create": true,
+                "base_text": defaults["text"],
+                "patch": {"set": {"popup.height": 420}, "remove": []}
+            }),
+            true,
+            move || {
+                fs::write(&race_for_hook, "# concurrent creator\n").unwrap();
+            },
+            || {},
+        );
+        assert_eq!(race_res["ok"], false, "{race_res}");
+        assert_eq!(race_res["conflict"], true, "{race_res}");
+        assert_eq!(
+            fs::read_to_string(&race_path).unwrap(),
+            "# concurrent creator\n"
+        );
+
+        // Clean creation creates parent directories and writes patched default config.
+        let created = validate_patch(
+            &niri,
+            &json!({
+                "path": nested.display().to_string(),
+                "create": true,
+                "base_text": defaults["text"],
+                "patch": {"set": {"popup.height": 420}, "remove": []}
+            }),
+            true,
+        );
+        assert_eq!(created["ok"], true, "{created}");
+        assert!(nested.is_file());
+        let written = fs::read_to_string(&nested).unwrap();
+        assert!(written.contains("height = 420"), "{written}");
+
+        // Second create on the now-existing path fails cleanly as conflict.
+        let dup = validate_patch(
+            &niri,
+            &json!({
+                "path": nested.display().to_string(),
+                "create": true,
+                "base_text": defaults["text"],
+                "patch": {"set": {}, "remove": []}
+            }),
+            true,
+        );
+        assert_eq!(dup["ok"], false, "{dup}");
+        assert_eq!(dup["conflict"], true, "{dup}");
         fs::remove_dir_all(&dir).ok();
     }
 }

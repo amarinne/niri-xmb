@@ -579,13 +579,32 @@
     "ui.action.changes": {
       "label": "Changes"
     },
+    "ui.action.confirm_load": {
+      "label": "Discard Unsaved Edits?"
+    },
     "ui.action.convert_curve": {
       "description": "Delete all points to return to the power curve",
       "label": "Edit As Points",
       "reason": "special-value"
     },
+    "ui.action.discard_and_load": {
+      "label": "Discard & Load"
+    },
     "ui.action.dismiss": {
       "label": "Dismiss"
+    },
+    "ui.action.hot_save": {
+      "description": "Restarts daemon after each valid edit",
+      "label": "Hot Save",
+      "reason": "consequence"
+    },
+    "ui.action.initialize_config": {
+      "description": "Loads defaults as an unsaved draft",
+      "label": "Initialize Config",
+      "reason": "side-effect"
+    },
+    "ui.action.keep_draft": {
+      "label": "Keep Draft"
     },
     "ui.action.linear": {
       "description": "Removes custom points",
@@ -611,6 +630,9 @@
       "description": "Pending edits are not saved",
       "label": "Restart Daemon",
       "reason": "side-effect"
+    },
+    "ui.action.save_manual": {
+      "label": "Manual"
     },
     "ui.action.save_restart": {
       "label": "Save & Restart"
@@ -813,6 +835,9 @@
     "ui.flydigi.discard": {
       "label": "Discard Edits"
     },
+    "ui.flydigi.discard_and_switch": {
+      "label": "Discard & Switch"
+    },
     "ui.flydigi.edge": {
       "label": "Stick Edge"
     },
@@ -865,6 +890,9 @@
     },
     "ui.flydigi.import_slot": {
       "label": "Import Slot"
+    },
+    "ui.flydigi.keep_current": {
+      "label": "Keep Current"
     },
     "ui.flydigi.last_backup": {
       "label": "Last Backup"
@@ -1172,6 +1200,9 @@
     },
     "ui.flydigi.stored_value": {
       "label": "Stored"
+    },
+    "ui.flydigi.switch_controller": {
+      "label": "Switch Controller"
     },
     "ui.flydigi.title": {
       "label": "FlyDigi Vader 4"

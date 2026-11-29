@@ -95,7 +95,8 @@ use controller::{ControllerTab, Template};
 use live::{LiveState, StudioInputState, spawn_live};
 use model::{
     Consumer, ConsumerSource, DirectionBind, Patch, compute_patch, default_niri_xmb, expand_home,
-    get_path, load_config, restart, seed_missing_template_siblings, set_json_path, validate_patch,
+    get_path, load_config, load_default_config, restart, seed_missing_template_siblings,
+    set_json_path, validate_patch,
 };
 use niri_xmb::config::GamepadPreset;
 use preview::PreviewState;
@@ -162,6 +163,35 @@ struct SourcePrompt {
     cross: Vec<DirectionBind>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum ActionErrorKind {
+    Save,
+    Restart,
+    Load,
+    Other,
+}
+
+impl ActionErrorKind {
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::Save => "Save failed",
+            Self::Restart => "Restart failed",
+            Self::Load => "Load failed",
+            Self::Other => "Action failed",
+        }
+    }
+}
+
+/// Confirmation prompt shown before Load discards unsaved edits.
+#[derive(Clone, Debug)]
+pub(crate) struct LoadConfirm {
+    pub(crate) target_path: String,
+    /// Focused button: 0 = Keep Draft (safe default), 1 = Discard & Load.
+    pub(crate) selected: usize,
+    pub(crate) focus_default: bool,
+    pub(crate) rect: Rect,
+}
+
 struct SaveResult {
     generation: u64,
     model: Value,
@@ -180,6 +210,19 @@ impl Drop for StudioApp {
 struct StudioApp {
     niri_xmb: PathBuf,
     config_path: String,
+    /// Path of the currently loaded or initialized config; used for save,
+    /// validate, `config_dir`, and daemon restart so typing in the command bar
+    /// never redirects active operations before Load succeeds.
+    loaded_config_path: String,
+    /// True when the startup/loaded path was genuinely absent on disk (not a
+    /// broken symlink or parse error).
+    config_missing: bool,
+    missing_config_path: String,
+    /// True after "Initialize Config" loads defaults into memory before the
+    /// first Save creates the file on disk.
+    create_pending: bool,
+    create_base_text: String,
+    load_confirm: Option<LoadConfirm>,
     model: Value,
     loaded: Value,
     history_undo: Vec<Value>,
@@ -217,6 +260,7 @@ struct StudioApp {
     popup_tab: PopupTab,
     source_prompt: Option<SourcePrompt>,
     error: String,
+    error_kind: Option<ActionErrorKind>,
     candidate: String,
     hot_save: bool,
     collapsed: BTreeMap<String, bool>,
@@ -336,6 +380,12 @@ impl StudioApp {
         let mut app = Self {
             niri_xmb: niri_xmb.clone(),
             config_path: config.display().to_string(),
+            loaded_config_path: String::new(),
+            config_missing: false,
+            missing_config_path: String::new(),
+            create_pending: false,
+            create_base_text: String::new(),
+            load_confirm: None,
             model: Value::Null,
             loaded: Value::Null,
             history_undo: Vec::new(),
@@ -366,6 +416,7 @@ impl StudioApp {
             popup_tab: PopupTab::PanelPlacements,
             source_prompt: None,
             error: String::new(),
+            error_kind: None,
             candidate: String::new(),
             hot_save: prefs::load_hot_save(),
             collapsed: prefs::load_collapsed(),
@@ -478,35 +529,113 @@ impl StudioApp {
         }
     }
 
-    fn load(&mut self) {
-        self.invalidate_transient_ui();
-        let result = load_config(&self.niri_xmb, &json!({"path": self.config_path}));
-        if result["ok"] != true {
-            self.model = Value::Null;
-            self.loaded = Value::Null;
-            self.verb_keys = verbs::VerbKeys::default();
-            self.history_undo.clear();
-            self.history_redo.clear();
-            self.history_cursor = Value::Null;
-            self.sha256.clear();
-            self.numeric_text.clear();
-            self.color_drafts.clear();
-            self.candidate.clear();
-            self.field_errors.clear();
-            self.validated_model = Value::Null;
-            self.validated_path.clear();
-            self.theme_file = None;
-            self.config_base_style = Value::Null;
-            self.theme_style = Value::Null;
-            self.theme_style_key.clear();
-            self.cached_theme_patch = Patch::default();
-            self.error = result["error"]
-                .as_str()
-                .unwrap_or("load failed")
-                .to_string();
-            self.show_changes = false;
+    /// Active config path for save, validate, `config_dir`, and daemon restart.
+    pub(crate) fn active_config_path(&self) -> &str {
+        if self.loaded_config_path.is_empty() {
+            &self.config_path
+        } else {
+            &self.loaded_config_path
+        }
+    }
+
+    pub(crate) fn set_action_error(&mut self, kind: ActionErrorKind, message: impl Into<String>) {
+        self.error = message.into();
+        self.error_kind = Some(kind);
+    }
+
+    pub(crate) fn clear_action_error(&mut self) {
+        self.error.clear();
+        self.error_kind = None;
+    }
+
+    /// Trigger Load from the command bar: prompt first when edits are unsaved.
+    pub(crate) fn request_load(&mut self) {
+        if self.dirty() {
+            self.load_confirm = Some(LoadConfirm {
+                target_path: self.config_path.clone(),
+                selected: 0,
+                focus_default: true,
+                rect: Rect::NOTHING,
+            });
             return;
         }
+        let target = self.config_path.clone();
+        self.load_path(&target);
+    }
+
+    pub(crate) fn cancel_load_confirm(&mut self) {
+        self.load_confirm = None;
+    }
+
+    pub(crate) fn confirm_load_discard(&mut self) {
+        if let Some(confirm) = self.load_confirm.take() {
+            self.load_path(&confirm.target_path);
+        }
+    }
+
+    pub(crate) fn load_confirm_verb(&mut self, verb: verbs::Verb) {
+        use verbs::Verb;
+        let Some(confirm) = &mut self.load_confirm else {
+            return;
+        };
+        match verb {
+            Verb::Close => self.cancel_load_confirm(),
+            Verb::Left | Verb::Up | Verb::Previous | Verb::Right | Verb::Down | Verb::Next => {
+                confirm.selected = usize::from(confirm.selected == 0);
+            }
+            Verb::Confirm => {
+                if confirm.selected == 0 {
+                    self.cancel_load_confirm();
+                } else {
+                    self.confirm_load_discard();
+                }
+            }
+        }
+    }
+
+    fn load(&mut self) {
+        let target = self.config_path.clone();
+        self.load_path(&target);
+    }
+
+    /// Load `path` into a local result before mutating state so any failed load
+    /// preserves the current draft, undo/redo stacks, and `loaded_config_path`.
+    fn load_path(&mut self, path: &str) {
+        let result = load_config(&self.niri_xmb, &json!({"path": path}));
+        if result["ok"] != true {
+            if self.model == Value::Null {
+                if result["missing"] == true {
+                    self.config_missing = true;
+                    self.missing_config_path = result["path"].as_str().unwrap_or(path).to_string();
+                    self.loaded_config_path.clear();
+                    self.clear_action_error();
+                } else {
+                    self.config_missing = false;
+                    self.missing_config_path.clear();
+                    self.loaded_config_path.clear();
+                    self.set_action_error(
+                        ActionErrorKind::Load,
+                        result["error"].as_str().unwrap_or("load failed"),
+                    );
+                }
+                self.show_changes = false;
+            } else {
+                self.set_action_error(
+                    ActionErrorKind::Load,
+                    result["error"].as_str().unwrap_or("load failed"),
+                );
+            }
+            return;
+        }
+        self.invalidate_transient_ui();
+        let loaded_path = result["path"].as_str().unwrap_or(path).to_string();
+        self.loaded_config_path = loaded_path.clone();
+        self.config_path = loaded_path;
+        self.config_missing = false;
+        self.missing_config_path.clear();
+        self.create_pending = false;
+        self.create_base_text.clear();
+        self.load_confirm = None;
         self.model = result["config"].clone();
         self.loaded = self.model.clone();
         self.verb_keys = verbs::VerbKeys::from_saved(&self.loaded);
@@ -520,11 +649,8 @@ impl StudioApp {
         self.last_edit_at = None;
         self.hot_save_pending = false;
         self.sha256 = result["sha256"].as_str().unwrap_or("").to_string();
-        self.config_path = result["path"]
-            .as_str()
-            .unwrap_or(&self.config_path)
-            .to_string();
-        self.error.clear();
+        self.restart_failed = false;
+        self.clear_action_error();
         self.numeric_text.clear();
         self.color_drafts.clear();
         self.candidate.clear();
@@ -538,34 +664,99 @@ impl StudioApp {
             .cloned()
             .unwrap_or(Value::Null);
         self.theme_style_key = model_theme(&self.model).unwrap_or_default();
-        self.refresh_theme_info();
+        self.theme_file = if self.theme_style_key.is_empty() {
+            None
+        } else {
+            model::ThemeFile::load(&self.theme_style_key, &config_dir)
+        };
+        self.validated_model = Value::Null;
+        self.validated_path.clear();
+    }
+
+    /// Load daemon defaults into memory as a dirty draft for a missing config
+    /// path; nothing is written to disk until Save.
+    pub(crate) fn initialize_config(&mut self) {
+        let target = if !self.missing_config_path.is_empty() {
+            self.missing_config_path.clone()
+        } else {
+            expand_home(&self.config_path).display().to_string()
+        };
+        let result = load_default_config(&self.niri_xmb);
+        if result["ok"] != true {
+            self.set_action_error(
+                ActionErrorKind::Load,
+                result["error"].as_str().unwrap_or("initialize failed"),
+            );
+            return;
+        }
+        self.invalidate_transient_ui();
+        self.loaded_config_path = target.clone();
+        self.config_path = target;
+        self.config_missing = false;
+        self.missing_config_path.clear();
+        self.create_pending = true;
+        self.create_base_text = result["text"].as_str().unwrap_or("").to_string();
+        self.load_confirm = None;
+        self.model = result["config"].clone();
+        self.loaded = self.model.clone();
+        self.verb_keys = verbs::VerbKeys::from_saved(&self.loaded);
+        self.takeover.set_saved_config(&self.loaded);
+        self.history_undo.clear();
+        self.history_redo.clear();
+        self.history_cursor = self.model.clone();
+        self.model_revision = self.model_revision.wrapping_add(1);
+        self.cached_patch_revision = u64::MAX;
+        self.is_dirty = true;
+        self.last_edit_at = None;
+        self.hot_save_pending = false;
+        self.sha256.clear();
+        self.restart_failed = false;
+        self.clear_action_error();
+        self.numeric_text.clear();
+        self.color_drafts.clear();
+        self.candidate.clear();
         self.show_changes = false;
+        self.checked_patch.clear();
+        let config_dir = self.config_dir();
+        self.config_base_style = model::config_base_style(&self.create_base_text, &config_dir)
+            .unwrap_or_else(|| model::template_model()["style"].clone());
+        self.theme_style = get_path(&self.model, "style")
+            .cloned()
+            .unwrap_or(Value::Null);
+        self.theme_style_key = model_theme(&self.model).unwrap_or_default();
+        self.theme_file = if self.theme_style_key.is_empty() {
+            None
+        } else {
+            model::ThemeFile::load(&self.theme_style_key, &config_dir)
+        };
         self.validated_model = Value::Null;
         self.validated_path.clear();
     }
 
     fn dirty(&self) -> bool {
-        self.is_dirty && self.model != Value::Null
+        (self.is_dirty || self.create_pending) && self.model != Value::Null
     }
 
     /// Recompute inline field errors from the current model. Runs once per
     /// frame; the daemon validator is the single source of truth.
     fn refresh_validation(&mut self) {
+        let active_path = self.active_config_path().to_string();
         if !revision_cache_stale(self.validated_model_revision, self.model_revision)
-            && self.validated_path == self.config_path
+            && self.validated_path == active_path
         {
             return;
         }
         self.validated_model = self.model.clone();
         self.validated_model_revision = self.model_revision;
-        self.validated_path = self.config_path.clone();
-        let config_dir = expand_home(&self.config_path)
+        self.validated_path = active_path.clone();
+        let config_dir = expand_home(&active_path)
             .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("."));
         self.field_errors = validation::field_errors_with_dir(&self.model, &config_dir);
         if let Some(theme) = get_path(&self.model, "theme").and_then(Value::as_str)
-            && let Some(message) = validation::theme_error(theme, &self.config_path)
+            && let Some(message) = validation::theme_error(theme, &active_path)
             && !self.field_errors.iter().any(|error| error.path == "theme")
         {
             self.field_errors.push(validation::FieldError {
@@ -577,9 +768,9 @@ impl StudioApp {
         // Field errors are rendered beside their inputs. Do not repeat them
         // in the global banner, which is reserved for unattributed failures.
         if let Some(error) = self.field_errors.iter().find(|error| error.path.is_empty()) {
-            self.error = error.message.clone();
+            self.set_action_error(ActionErrorKind::Other, error.message.clone());
         } else if !self.field_errors.is_empty() {
-            self.error.clear();
+            self.clear_action_error();
         }
     }
 
@@ -591,27 +782,31 @@ impl StudioApp {
     }
 
     fn config_dir(&self) -> PathBuf {
-        expand_home(&self.config_path)
+        expand_home(self.active_config_path())
             .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("."))
     }
 
-    /// Refresh the theme file being edited, and re-resolve the displayed style
-    /// when the theme reference changed outside the selector (undo, reload).
+    /// Re-resolve the displayed style and paired `ThemeFile` snapshot only when
+    /// the active `theme` reference changed (e.g. undo/redo changing `theme`).
+    /// Never reloads `self.theme_file` from disk while `theme` stays unchanged,
+    /// so external theme edits are detected as conflicts on Save.
     fn refresh_theme_info(&mut self) {
-        let config_dir = self.config_dir();
         let theme = model_theme(&self.model);
+        let key = theme.clone().unwrap_or_default();
+        if key == self.theme_style_key {
+            return;
+        }
+        let config_dir = self.config_dir();
         self.theme_file = theme
             .as_deref()
             .and_then(|theme| model::ThemeFile::load(theme, &config_dir));
-        if theme.clone().unwrap_or_default() == self.theme_style_key {
-            return;
-        }
         self.theme_style =
             model::style_for_theme(&self.config_base_style, theme.as_deref(), &config_dir)
                 .unwrap_or_else(|_| self.config_base_style.clone());
-        self.theme_style_key = theme.unwrap_or_default();
+        self.theme_style_key = key;
     }
 
     /// Select a theme and show the values a reload would show. Pending edits
@@ -823,11 +1018,21 @@ impl StudioApp {
     fn save_payload(&mut self) -> Value {
         let config_patch = self.patch().to_json();
         let theme_patch = self.theme_patch().clone();
-        let mut payload = json!({
-            "path": self.config_path,
-            "sha256": self.sha256,
-            "patch": config_patch
-        });
+        let active_path = self.active_config_path().to_string();
+        let mut payload = if self.create_pending {
+            json!({
+                "path": active_path,
+                "create": true,
+                "base_text": self.create_base_text,
+                "patch": config_patch
+            })
+        } else {
+            json!({
+                "path": active_path,
+                "sha256": self.sha256,
+                "patch": config_patch
+            })
+        };
         if let Some(theme) = &self.theme_file
             && !theme_patch.is_empty()
         {
@@ -851,24 +1056,24 @@ impl StudioApp {
             return;
         }
         if let Some(error) = self.trigger_points_error_any() {
-            self.error = error;
+            self.set_action_error(ActionErrorKind::Save, error);
             return;
         }
-        if self.patch().is_empty() && self.theme_patch().is_empty() {
-            self.error.clear();
+        if !self.create_pending && self.patch().is_empty() && self.theme_patch().is_empty() {
+            self.clear_action_error();
             self.candidate.clear();
             return;
         }
         let payload = self.save_payload();
         let result = validate_patch(&self.niri_xmb, &payload, false);
         if result["ok"] == true {
-            self.error.clear();
+            self.clear_action_error();
             self.candidate = result["candidate"].as_str().unwrap_or("").to_string();
         } else {
-            self.error = result["error"]
-                .as_str()
-                .unwrap_or("validation failed")
-                .to_string();
+            self.set_action_error(
+                ActionErrorKind::Save,
+                result["error"].as_str().unwrap_or("validation failed"),
+            );
             self.candidate = result["candidate"].as_str().unwrap_or("").to_string();
         }
     }
@@ -881,13 +1086,13 @@ impl StudioApp {
             return;
         }
         if let Some(error) = self.trigger_points_error_any() {
-            self.error = error;
+            self.set_action_error(ActionErrorKind::Save, error);
             return;
         }
         if self.save_in_flight {
             return;
         }
-        if self.patch().is_empty() && self.theme_patch().is_empty() {
+        if !self.create_pending && self.patch().is_empty() && self.theme_patch().is_empty() {
             return;
         }
         let payload = self.save_payload();
@@ -903,6 +1108,7 @@ impl StudioApp {
                 let restart_result = restart(&niri_xmb, &json!({"path": payload["path"]}));
                 if restart_result["ok"] != true {
                     result["saved"] = json!(true);
+                    result["restart_failed"] = json!(true);
                     result["ok"] = json!(false);
                     result["error"] = restart_result["error"].clone();
                 }
@@ -913,6 +1119,40 @@ impl StudioApp {
                 result,
             });
         });
+    }
+
+    /// Apply structured theme-write metadata from `validate_patch` to
+    /// `self.theme_file`, keeping its hash and ownership keys paired with what
+    /// was actually written instead of re-reading unrelated disk edits.
+    fn apply_written_theme_meta(&mut self, theme_meta: &Value, theme_key: &str) {
+        let sha = theme_meta["sha256"].as_str();
+        let keys: Option<std::collections::BTreeSet<String>> =
+            theme_meta["keys"].as_array().map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            });
+        if let Some(theme) = &mut self.theme_file {
+            if let Some(sha) = sha {
+                theme.sha256 = sha.to_string();
+            }
+            if let Some(keys) = keys {
+                theme.keys = keys;
+            }
+        } else if !theme_key.is_empty() {
+            let config_dir = self.config_dir();
+            if let Some(mut loaded) = model::ThemeFile::load(theme_key, &config_dir) {
+                if let Some(sha) = sha {
+                    loaded.sha256 = sha.to_string();
+                }
+                if let Some(keys) = keys {
+                    loaded.keys = keys;
+                }
+                self.theme_file = Some(loaded);
+            }
+        }
     }
 
     fn poll_save(&mut self) {
@@ -931,50 +1171,112 @@ impl StudioApp {
         if let Some(candidate) = result.result["candidate"].as_str() {
             self.candidate = candidate.to_string();
         }
-        // The theme file was written, fully or before a config failure;
-        // re-read it so a retry compares against the new content.
-        if result.result.get("theme").is_some() {
-            let config_dir = self.config_dir();
-            self.theme_file = model_theme(&self.model)
-                .and_then(|theme| model::ThemeFile::load(&theme, &config_dir));
-        }
         if saved {
-            // Navigation follows the file on disk, even when edits made
-            // during the save keep the model dirty.
-            self.verb_keys = verbs::VerbKeys::from_saved(&result.model);
-            self.takeover.set_saved_config(&result.model);
+            // Unconditionally advance the saved baseline to what landed on
+            // disk, even if the user edited or undid while the save was in
+            // flight. Keep `self.model` untouched so `dirty()` stays true when
+            // `result.model != self.model`.
+            self.loaded = result.model.clone();
+            self.verb_keys = verbs::VerbKeys::from_saved(&self.loaded);
+            self.takeover.set_saved_config(&self.loaded);
             self.sha256 = result.result["sha256"]
                 .as_str()
                 .unwrap_or(&self.sha256)
                 .to_string();
+            self.create_pending = false;
+            self.create_base_text.clear();
+            self.config_missing = false;
+            self.cached_patch_revision = u64::MAX;
+            self.checked_patch.clear();
+            let config_dir = self.config_dir();
+            if let Some(base) = result.result["candidate"]
+                .as_str()
+                .and_then(|candidate| model::config_base_style(candidate, &config_dir))
+            {
+                self.config_base_style = base;
+            }
+            let prev_theme_key = self.theme_style_key.clone();
+            let saved_theme_key = model_theme(&result.model).unwrap_or_default();
+            self.theme_style = get_path(&result.model, "style")
+                .cloned()
+                .unwrap_or(Value::Null);
+            self.theme_style_key = saved_theme_key.clone();
+            if saved_theme_key.is_empty() {
+                self.theme_file = None;
+            } else if let Some(theme_meta) = result.result.get("theme").filter(|v| !v.is_null()) {
+                self.apply_written_theme_meta(theme_meta, &saved_theme_key);
+            } else if saved_theme_key != prev_theme_key || self.theme_file.is_none() {
+                self.theme_file = model::ThemeFile::load(&saved_theme_key, &config_dir);
+            }
             if result.model == self.model {
-                self.loaded = result.model.clone();
                 self.is_dirty = false;
-                self.cached_patch_revision = u64::MAX;
                 self.hot_save_pending = false;
                 self.last_edit_at = None;
                 self.show_changes = false;
-                self.checked_patch.clear();
-                self.theme_style = get_path(&self.model, "style")
-                    .cloned()
-                    .unwrap_or(Value::Null);
-                self.theme_style_key = model_theme(&self.model).unwrap_or_default();
-                let config_dir = self.config_dir();
-                if let Some(base) = result.result["candidate"]
-                    .as_str()
-                    .and_then(|candidate| model::config_base_style(candidate, &config_dir))
-                {
-                    self.config_base_style = base;
+            } else {
+                self.is_dirty = true;
+                if self.hot_save {
+                    self.hot_save_pending = true;
+                    if self.last_edit_at.is_none() {
+                        self.last_edit_at = Some(Instant::now());
+                    }
                 }
             }
+        } else if result.result["theme_saved"] == true {
+            // Partial save: the theme rename succeeded before config rename
+            // failed. Advance the saved theme baseline and hash so a retry
+            // patches only config.toml without a spurious theme conflict.
+            let theme_key = model_theme(&result.model).unwrap_or_default();
+            let mut theme_meta = result.result.get("theme").cloned().unwrap_or(Value::Null);
+            if theme_meta.is_null()
+                && let Some(sha) = result.result["theme_sha256"].as_str()
+            {
+                theme_meta = json!({"sha256": sha});
+            }
+            if !theme_meta.is_null() {
+                self.apply_written_theme_meta(&theme_meta, &theme_key);
+            }
+            let written_keys: Vec<String> = self
+                .theme_file
+                .as_ref()
+                .map(|theme| theme.keys.iter().cloned().collect())
+                .unwrap_or_default();
+            if let Some(baseline_style) = self.theme_style.as_object_mut() {
+                let model_style = get_path(&result.model, "style").and_then(Value::as_object);
+                let meta_style = theme_meta.get("style").and_then(Value::as_object);
+                for key in written_keys {
+                    if let Some(value) = model_style
+                        .and_then(|map| map.get(&key))
+                        .or_else(|| meta_style.and_then(|map| map.get(&key)))
+                    {
+                        baseline_style.insert(key, value.clone());
+                    }
+                }
+            }
+            self.cached_patch_revision = u64::MAX;
+            self.checked_patch.clear();
         }
         if result.result["ok"] != true {
-            self.error = result.result["error"]
-                .as_str()
-                .unwrap_or("save failed")
-                .to_string();
-        } else if result.model == self.model {
-            self.error.clear();
+            if result.result["restart_failed"] == true {
+                self.restart_failed = true;
+                self.set_action_error(
+                    ActionErrorKind::Restart,
+                    result.result["error"].as_str().unwrap_or("restart failed"),
+                );
+            } else {
+                self.set_action_error(
+                    ActionErrorKind::Save,
+                    result.result["error"].as_str().unwrap_or("save failed"),
+                );
+            }
+        } else if result.model == self.model
+            || matches!(
+                self.error_kind,
+                Some(ActionErrorKind::Save | ActionErrorKind::Restart)
+            )
+        {
+            self.restart_failed = false;
+            self.clear_action_error();
         }
     }
 
@@ -986,7 +1288,7 @@ impl StudioApp {
             return;
         }
         let niri_xmb = self.niri_xmb.clone();
-        let path = self.config_path.clone();
+        let path = self.active_config_path().to_string();
         let tx = self.restart_tx.clone();
         self.restart_in_flight = true;
         std::thread::spawn(move || {
@@ -1006,13 +1308,13 @@ impl StudioApp {
         self.restart_in_flight = false;
         if result["ok"] != true {
             self.restart_failed = true;
-            self.error = result["error"]
-                .as_str()
-                .unwrap_or("restart failed")
-                .to_string();
+            self.set_action_error(
+                ActionErrorKind::Restart,
+                result["error"].as_str().unwrap_or("restart failed"),
+            );
         } else if self.restart_failed {
             self.restart_failed = false;
-            self.error.clear();
+            self.clear_action_error();
         }
     }
 }
@@ -1156,6 +1458,7 @@ impl StudioApp {
             requested: false,
         };
         let acting = self.show_menu
+            || self.load_confirm.is_some()
             || self.osk.is_some()
             || self.colour_edit.is_some()
             || self.field_edit.is_some()
@@ -1205,11 +1508,21 @@ impl StudioApp {
             ctx.memory_mut(|memory| memory.surrender_focus(id));
         }
         for verb in pressed {
-            self.apply_verb(ctx, verb, verbs::VerbSource::Keyboard);
+            if self.load_confirm.is_some() {
+                self.last_source = verbs::VerbSource::Keyboard;
+                self.load_confirm_verb(verb);
+            } else {
+                self.apply_verb(ctx, verb, verbs::VerbSource::Keyboard);
+            }
         }
         for input in pad {
             let verbs::PadInput::Verb(verb) = input;
-            self.apply_verb(ctx, verb, verbs::VerbSource::Pad);
+            if self.load_confirm.is_some() {
+                self.last_source = verbs::VerbSource::Pad;
+                self.load_confirm_verb(verb);
+            } else {
+                self.apply_verb(ctx, verb, verbs::VerbSource::Pad);
+            }
         }
         // Native focus moves during the build, before this pass runs, so a
         // post-build consume cannot stop it. On frames where the tree acted,
@@ -1361,6 +1674,7 @@ impl eframe::App for StudioApp {
         let page_len = self.content_focus.len();
         self.content_focus.extend(chrome);
         self.main_menu(ctx);
+        self.load_confirm_dialog(ctx);
         self.osk_window(ctx);
         self.colour_window(ctx);
         self.register_tree(ctx, page_len);

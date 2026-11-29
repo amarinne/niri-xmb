@@ -37,6 +37,15 @@ fn device_list_rows_toggle_multiple_inputs_by_verbs() {
         });
         goto(&mut harness, id);
     }
+    assert!(
+        !harness
+            .state()
+            .focus
+            .nodes()
+            .iter()
+            .any(|node| node.label == "Button Glyphs"),
+        "Device Settings must not duplicate Button Glyphs (owned by Buttons > Display)"
+    );
 }
 
 #[test]

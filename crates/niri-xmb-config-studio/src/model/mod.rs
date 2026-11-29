@@ -18,7 +18,7 @@ pub(crate) use patch::{
     seed_missing_template_siblings, set_json_path, set_map_value, style_for_theme, template_model,
     theme_switch_base,
 };
-pub(crate) use persistence::{load_config, restart, run_niri, validate_patch};
+pub(crate) use persistence::{load_config, load_default_config, restart, run_niri, validate_patch};
 pub(crate) use sources::{
     ConflictSeverity, Consumer, ConsumerSource, DirectionBind, apply_consumer_source,
     consumer_conflicts, consumer_source, cross_map_direction_binds, direction_binds,
