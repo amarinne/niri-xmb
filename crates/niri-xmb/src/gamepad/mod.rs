@@ -10,7 +10,6 @@
 mod context;
 mod discovery;
 mod emitter;
-mod hat;
 mod navi;
 mod presets;
 mod reader;

@@ -10,6 +10,7 @@ pub mod control_protocol;
 pub mod dinput;
 pub mod draw;
 pub mod flydigi;
+pub mod gamepad_hat;
 pub mod icons;
 pub mod model;
 pub mod paths;

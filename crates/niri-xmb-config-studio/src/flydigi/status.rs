@@ -24,6 +24,7 @@ impl Page {
         // Field borrows stay disjoint so the card body can record stops
         // while it reads; the write jobs run after the borrow ends.
         let connected = self.summary.is_some();
+        let different_controller = self.different_controller;
         let busy = self.busy();
         let can_save = self.can_request_save_cached();
         let save_hint = self.save_block_reason();
@@ -36,6 +37,7 @@ impl Page {
         let mut read = false;
         let mut save = false;
         let mut retry = false;
+        let mut switch_controller = false;
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
@@ -176,6 +178,15 @@ impl Page {
                         read = true;
                     }
                 }
+                if different_controller {
+                    let switch_text = t("ui.flydigi.switch_controller", "Switch Controller");
+                    let switch_button = ui.add_enabled(!busy, egui::Button::new(switch_text));
+                    name_button(ui, &switch_button, switch_text);
+                    note_stop(stops, &switch_button);
+                    if switch_button.clicked() {
+                        switch_controller = true;
+                    }
+                }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if let Some(activity) = activity {
                         ui.add(egui::Spinner::new().size(13.0));
@@ -193,6 +204,9 @@ impl Page {
         }
         if retry {
             self.refresh();
+        }
+        if switch_controller {
+            self.request_switch_controller();
         }
         if save && !self.request_save() {
             // `request_save` only fails when the edit state is not writable;
@@ -353,10 +367,61 @@ impl Page {
         }
     }
 
-    /// Inline confirm row for a controller write. It is part of the page, never
-    /// a floating dialog, and no write job exists until Confirm is clicked.
+    /// Inline confirm row for a controller write or switch. It is part of the
+    /// page, never a floating dialog, and no write or switch job exists until
+    /// confirmed.
     pub(super) fn write_bar(&mut self, ui: &mut Ui) {
         let height = 52.0;
+        if self.pending_switch {
+            let busy = self.busy();
+            let stops = &mut self.content_stops;
+            let mut confirm = false;
+            let mut cancel = false;
+            egui::Frame::new()
+                .fill(egui::Color32::from_rgba_unmultiplied(
+                    WARN.r(),
+                    WARN.g(),
+                    WARN.b(),
+                    18,
+                ))
+                .stroke(Stroke::new(1.2_f32, WARN))
+                .corner_radius(8.0)
+                .inner_margin(egui::Margin::same(10))
+                .show(ui, |ui| {
+                    ui.set_min_height(height - 20.0);
+                    ui.set_width(ui.available_width());
+                    let warning = "Discard unsaved slot edits and load the connected controller";
+                    ui.horizontal_wrapped(|ui| {
+                        let confirm_text = t("ui.flydigi.discard_and_switch", "Discard & Switch");
+                        let button = egui::Button::new(
+                            RichText::new(confirm_text).color(crate::style::WHITE),
+                        )
+                        .fill(WARN.gamma_multiply(0.55));
+                        let confirm_button = ui.add_enabled(!busy, button);
+                        crate::widgets::warn_hover(ui, confirm_button.rect, warning);
+                        name_button(ui, &confirm_button, confirm_text);
+                        note_stop(stops, &confirm_button);
+                        if confirm_button.clicked() {
+                            confirm = true;
+                        }
+                        let cancel_text = t("ui.flydigi.keep_current", "Keep Current");
+                        let cancel_button = ui.add_enabled(!busy, egui::Button::new(cancel_text));
+                        name_button(ui, &cancel_button, cancel_text);
+                        note_stop(stops, &cancel_button);
+                        if cancel_button.clicked() {
+                            cancel = true;
+                        }
+                    });
+                });
+            ui.add_space(8.0);
+            if cancel {
+                self.cancel_switch_controller();
+            }
+            if confirm {
+                self.confirm_switch_controller();
+            }
+            return;
+        }
         let Some(slot) = self.pending_write else {
             ui.allocate_space(egui::Vec2::new(ui.available_width(), height));
             ui.add_space(8.0);
