@@ -5,9 +5,9 @@ use crate::widgets::{
     NumericSpec, SectionId, Unit, combo_arrow_step, field_row_path, input_width, responsive_table,
     section_card_keyed,
 };
-use crate::{StudioApp, TEXT_MUTED, tt};
+use crate::{ActionErrorKind, StudioApp, tt};
 use eframe::egui;
-use egui::{Align, ComboBox, Layout, RichText, Ui, Vec2};
+use egui::{Align, ComboBox, Layout, Sense, Ui, Vec2};
 use niri_xmb::config::{
     Config, STYLE_FONT_SIZE_MAX, STYLE_ICON_SIZE_MAX, STYLE_LENGTH_MAX, slider_typical,
 };
@@ -298,12 +298,14 @@ impl StudioApp {
         section_card_keyed(ui, SectionId::PopupStylePanel.key(), "Panel", |ui| {
             self.background_mode_field(ui);
             self.color_field(ui, "style.background", "Background");
+            self.theme_owner_hover(ui, "style.background");
             let mode = get_path(&self.model, "style.background_mode")
                 .and_then(Value::as_str)
                 .unwrap_or("linear");
             let (show_end, show_angle) = background_fields_visible(mode);
             if show_end {
                 self.color_field(ui, "style.background_end", "Background End");
+                self.theme_owner_hover(ui, "style.background_end");
             }
             self.style_colors(ui, PANEL_COLORS);
             self.style_numbers(ui, PANEL_NUMBERS);
@@ -320,6 +322,7 @@ impl StudioApp {
                         Unit::Deg,
                     ),
                 );
+                self.theme_owner_hover(ui, "style.background_angle");
             }
         });
         section_card_keyed(ui, SectionId::PopupItems.key(), "Items / Selection", |ui| {
@@ -331,7 +334,9 @@ impl StudioApp {
                 "style.workspace_hover_outline",
                 "Workspace Hover Outline",
             );
+            self.theme_owner_hover(ui, "style.workspace_hover_outline");
             self.bool_field(ui, "style.icon_outline", "Icon Outline");
+            self.theme_owner_hover(ui, "style.icon_outline");
         });
         section_card_keyed(ui, SectionId::PopupText.key(), "Text", |ui| {
             self.style_colors(ui, TEXT_COLORS);
@@ -348,6 +353,7 @@ impl StudioApp {
                 "Indicator",
                 &["none", "ring", "glow", "badge"],
             );
+            self.theme_owner_hover(ui, "style.urgent_indicator");
             let numbers =
                 match get_path(&self.model, "style.urgent_indicator").and_then(Value::as_str) {
                     Some("ring") => Some(URGENT_RING_NUMBERS),
@@ -373,21 +379,45 @@ impl StudioApp {
         });
     }
 
+    /// Per-field ownership cue only where a style key writes to the active
+    /// theme file instead of `config.toml`. Takes no layout space.
+    fn theme_owner_hover(&self, ui: &mut Ui, path: &str) {
+        if self.field_error(path).is_some() {
+            return;
+        }
+        let Some(key) = path.strip_prefix(concat!("style", ".")) else {
+            return;
+        };
+        let Some(theme) = &self.theme_file else {
+            return;
+        };
+        if !theme.keys.contains(key) {
+            return;
+        }
+        if let Some((_, rect)) = self.content_focus.last() {
+            ui.interact(*rect, ui.id().with(("theme-owner", path)), Sense::hover())
+                .on_hover_text(format!("Writes to {}", theme.label));
+        }
+    }
+
     fn style_colors(&mut self, ui: &mut Ui, fields: &[(&str, &str)]) {
         responsive_table(self, ui, 3, fields, |app, ui, &(path, label)| {
-            app.color_field(ui, path, label)
+            app.color_field(ui, path, label);
+            app.theme_owner_hover(ui, path);
         });
     }
 
     fn style_numbers(&mut self, ui: &mut Ui, fields: &[(&str, &str, NumericSpec<f64>)]) {
         responsive_table(self, ui, 3, fields, |app, ui, &(path, label, spec)| {
             app.numeric_field(ui, path, label, spec);
+            app.theme_owner_hover(ui, path);
         });
     }
 
     fn style_u64s(&mut self, ui: &mut Ui, fields: &[(&str, &str, NumericSpec<u64>)]) {
         responsive_table(self, ui, 3, fields, |app, ui, &(path, label, spec)| {
             app.numeric_field(ui, path, label, spec);
+            app.theme_owner_hover(ui, path);
         });
     }
 
@@ -439,6 +469,7 @@ impl StudioApp {
             );
         }
         self.show_field_error(ui, "style.background_mode");
+        self.theme_owner_hover(ui, "style.background_mode");
     }
 
     /// Theme picker: one `Theme file` dropdown listing the themes beside the
@@ -446,18 +477,19 @@ impl StudioApp {
     /// file and selects it. Style edits on this page are written to the
     /// selected theme file when it sets the key.
     fn theme_selector(&mut self, ui: &mut Ui) {
-        let candidates = theme_candidates(&self.config_path);
+        let active_path = self.active_config_path().to_string();
+        let candidates = theme_candidates(&active_path);
         let current = get_path(&self.model, "theme")
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
-        let normalized = normalize_theme_path(&current, &self.config_path);
+        let normalized = normalize_theme_path(&current, &active_path);
         let mut selected = if current.trim().is_empty() {
             String::new()
         } else {
             candidates
                 .iter()
-                .find(|candidate| normalize_theme_path(candidate, &self.config_path) == normalized)
+                .find(|candidate| normalize_theme_path(candidate, &active_path) == normalized)
                 .cloned()
                 .unwrap_or_else(|| current.clone())
         };
@@ -512,21 +544,17 @@ impl StudioApp {
             let next = (!selected.trim().is_empty()).then_some(selected);
             self.change_theme(next);
         }
-        if let Some(theme) = &self.theme_file {
-            ui.label(
-                RichText::new(format!("Style edits below are written to {}.", theme.label))
-                    .size(10.0)
-                    .color(TEXT_MUTED),
-            );
-        }
         ui.horizontal(|ui| {
             let new_theme = tt(ui.button("+ New Theme"), "ui.action.new_theme");
             self.content_focus.push((new_theme.id, new_theme.rect));
             if new_theme.clicked() {
-                match create_theme_file(&self.config_path, &self.model) {
+                match create_theme_file(&active_path, &self.model) {
                     Some(path) => self.change_theme(Some(path)),
                     None => {
-                        self.error = "Could not create a theme file beside the config".to_string();
+                        self.set_action_error(
+                            ActionErrorKind::Other,
+                            "Could not create a theme file beside the config",
+                        );
                     }
                 }
             }

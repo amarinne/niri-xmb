@@ -18,12 +18,6 @@ impl StudioApp {
                 "Preset",
                 &["none", "auto", "xbox", "ds4", "flydigi"],
             );
-            self.combo_field(
-                ui,
-                "gamepad.button_glyphs",
-                "Button Glyphs",
-                &["auto", "xbox", "playstation", "nintendo"],
-            );
             self.bool_field(ui, "gamepad.studio_navigation", "Studio Navigation");
         });
         section_card_keyed(ui, "device-list", "Devices", |ui| self.device_rows(ui));

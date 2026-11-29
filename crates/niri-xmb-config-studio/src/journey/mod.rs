@@ -1130,6 +1130,7 @@ mod tests {
     mod osk;
     mod popup_lists;
     mod popup_verbs;
+    mod save_ui_audit;
     mod tree;
     mod ux_lint;
     mod verbs;
@@ -1733,21 +1734,31 @@ mod tests {
         }
     }
 
-    /// D7 command bar, verbs only: Load swaps the config, a missing path
-    /// shows the banner with a Null model, and Load recovers back.
+    /// D7 command bar, verbs only: a failed Load preserves the loaded model
+    /// and surfaces a Load error, and Load swaps cleanly to another valid file.
     #[test]
     fn chrome_command_bar_keys_only() {
         let config = journey_config("chrome_bar");
+        let other = journey_config("chrome_bar_other");
         let mut harness = require_harness([1440.0, 920.0], config);
         open_controller_tab(&mut harness, ControllerTab::Analog);
         assert_eq!(harness.state().content_focus.len(), 35);
-        let good_path = harness.state().config_path.clone();
+        let good_path = harness.state().loaded_config_path.clone();
 
         let path = chrome_stop(&harness, 9, 0);
         edit_stop(&mut harness, path);
         retype_long_stop(&mut harness, path, "/nonexistent-dir-xyz/chrome.toml");
         press_chrome(&mut harness, 9, 1);
-        assert_eq!(harness.state().model, serde_json::Value::Null);
+        assert_ne!(
+            harness.state().model,
+            serde_json::Value::Null,
+            "failed load keeps the currently loaded model intact"
+        );
+        assert_eq!(harness.state().loaded_config_path, good_path);
+        assert_eq!(
+            harness.state().error_kind,
+            Some(crate::ActionErrorKind::Load)
+        );
         assert!(
             harness.state().error.contains("No such"),
             "missing file explains itself: {}",
@@ -1755,15 +1766,17 @@ mod tests {
         );
         dismiss_error_banner(&mut harness);
 
+        let other_path = other.display().to_string();
         let path = chrome_stop(&harness, 9, 0);
         edit_stop(&mut harness, path);
-        retype_long_stop(&mut harness, path, &good_path);
+        retype_long_stop(&mut harness, path, &other_path);
         press_chrome(&mut harness, 9, 1);
         assert!(
             harness.state().model != serde_json::Value::Null,
-            "load did not recover: {}",
+            "load did not swap: {}",
             harness.state().error
         );
+        assert_eq!(harness.state().loaded_config_path, other_path);
         assert!(harness.state().error.is_empty());
         assert_eq!(
             journey_value(&harness, "gamepad.navi.pointer.enabled"),
@@ -1950,8 +1963,8 @@ mod tests {
         assert!(!harness.state().show_changes);
     }
 
-    /// D7 first run, verbs only: a missing config opens with the banner
-    /// and a Null model instead of crashing, and Load recovers fully.
+    /// D7 first run, verbs only: a missing config opens in a clean empty state
+    /// with a keyboard-focusable Initialize Config action, and Load recovers.
     #[test]
     fn chrome_first_run_keys_only() {
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/journey");
@@ -1960,8 +1973,16 @@ mod tests {
         let _ = std::fs::remove_file(&missing);
         let mut harness = require_harness([1440.0, 920.0], missing);
         assert_eq!(harness.state().model, serde_json::Value::Null);
-        assert!(!harness.state().error.is_empty());
-        dismiss_error_banner(&mut harness);
+        assert!(harness.state().config_missing);
+        assert!(harness.state().error.is_empty());
+        let init = node_labelled(&harness, "Initialize Config", |node| {
+            matches!(node.kind, crate::focus::NodeKind::Field(_))
+        });
+        goto(&mut harness, init);
+        assert_eq!(
+            harness.state().focus.current().map(|node| node.id),
+            Some(init)
+        );
 
         let good = journey_config("chrome_first_run").display().to_string();
         let path = chrome_stop(&harness, 9, 0);
@@ -1973,6 +1994,7 @@ mod tests {
             "load did not recover: {}",
             harness.state().error
         );
+        assert!(!harness.state().config_missing);
         assert!(harness.state().error.is_empty());
         assert_eq!(
             journey_value(&harness, "gamepad.navi.pointer.enabled"),

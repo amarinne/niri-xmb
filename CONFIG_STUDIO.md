@@ -170,7 +170,7 @@ entry appears as **niri-xmb Config**.
   on Cancel; close cancels, and choosing Delete removes the point. Zero
   interior points uses Shape curve again. Pull deadzone, Pull cap, and Shape
   curve stay reachable. Mouse dragging edits the same values.
-- **Device Settings:** Input holds Enabled, Preset, Layout, and Studio
+- **Device Settings:** Input holds Enabled, Preset, and Studio
   Navigation. Devices is a
   list of path groups with independent selection toggles. Automatic discovery
   clears the path selection. + Device path seeds an unused absolute event
