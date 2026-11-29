@@ -61,10 +61,13 @@ local state = {
     -- When the in-flight poll must be considered lost. Without this a
     -- callback that never fires leaves `polling` true and freezes the widget.
     polling = false,
+    activePollSeq = nil,
     pollDeadline = nil,
     pollSeq = 0,
     lastPollResultSeq = 0,
     nextPollAt = nil,
+    backendGeneration = 0,
+    activeBackend = nil,
     -- Native stream state: idle | connecting | awaiting | reconnecting |
     -- healthy | stalled | retrying | unavailable.
     streamMode = "idle",
@@ -112,6 +115,8 @@ end
 local function backend()
     return tostring(config("backend_command", "niri-xmb"))
 end
+
+state.activeBackend = backend()
 
 local function command(arguments)
     local parts = { shellQuote(backend()) }
@@ -636,6 +641,15 @@ local function applyOptimisticDrop(sourceWindowId, workspaceId, targetWindowId, 
     if targetWindowId == sourceWindowId then
         return false
     end
+    if sourceWindow.floating == true then
+        return false
+    end
+    if targetWindowId ~= nil and targetWindowId > 0 then
+        local _, _, _, targetWindow = findWindow(targetWindowId)
+        if targetWindow ~= nil and targetWindow.floating == true then
+            return false
+        end
+    end
 
     table.remove(sourceWorkspace.windows, sourceIndex)
 
@@ -706,6 +720,14 @@ local function onDrop(payload, value, sceneX, sceneY)
         -- Released over the dragged window's own slot: the gesture is a
         -- cancel. The daemon would reject it, which showed an error glyph.
         return
+    end
+
+    if targetWindowId > 0 then
+        local _, _, _, targetWindow = findWindow(targetWindowId)
+        if targetWindow ~= nil and targetWindow.floating == true then
+            noctalia.log("niri-xmb: rejected floating window drop target")
+            return
+        end
     end
 
     local previewed = applyOptimisticDrop(sourceWindowId, workspaceId, targetWindowId, fraction)
@@ -933,8 +955,18 @@ local function workspaceNode(workspace, iconSize, allowDrag, allowJoin, indicato
     local rightFraction = allowJoin and 0.5 or 0.75
     local rowChildren = {}
 
+    local tiledCount = 0
+    local lastTiledIndex = nil
     for index, window in ipairs(windows) do
-        if allowDrag then
+        if window.floating ~= true then
+            tiledCount = tiledCount + 1
+            lastTiledIndex = index
+        end
+    end
+
+    for index, window in ipairs(windows) do
+        local isTiled = window.floating ~= true
+        if allowDrag and isTiled then
             table.insert(rowChildren, marker(
                 workspace.id,
                 window.id,
@@ -945,7 +977,7 @@ local function workspaceNode(workspace, iconSize, allowDrag, allowJoin, indicato
             ))
         end
         table.insert(rowChildren, windowItem(window, iconSize, allowDrag, indicatorMode))
-        if allowDrag and index == #windows then
+        if allowDrag and isTiled and index == lastTiledIndex then
             table.insert(rowChildren, marker(
                 workspace.id,
                 window.id,
@@ -955,6 +987,20 @@ local function workspaceNode(workspace, iconSize, allowDrag, allowJoin, indicato
                 slop
             ))
         end
+    end
+
+    if allowDrag and #windows > 0 and tiledCount == 0 then
+        -- All windows in this workspace are floating, which the daemon cannot
+        -- target without a canvas position. Keep a workspace-level drop zone
+        -- so drags still land on the workspace.
+        table.insert(rowChildren, marker(
+            workspace.id,
+            0,
+            0.5,
+            "workspace-drop-" .. idString(workspace.id),
+            itemHeight,
+            slop
+        ))
     end
 
     local urgent = workspace.urgent == true
@@ -1084,7 +1130,7 @@ render = function()
 
     for _, workspace in ipairs(output.workspaces or {}) do
         local windows = workspace.windows or {}
-        if not hideEmpty or allowDrag or workspace.active or #windows > 0 then
+        if not hideEmpty or workspace.active or #windows > 0 then
             table.insert(children, workspaceNode(
                 workspace,
                 iconSize,
@@ -1118,11 +1164,11 @@ end
 
 -- Frame identity -----------------------------------------------------------
 
--- Stream frames from one daemon run are ordered by generation and then by
--- content_revision, because a title-only change keeps the generation and
--- moves the revision. Poll frames have no instance, so they are deduplicated
--- by the tuple alone; a poll that started before a newer stream frame is
--- discarded by request time in poll().
+-- Stream frames from one daemon run are ordered by epoch, generation, and
+-- content_revision: an event reconnect increments epoch, while a title-only
+-- change keeps epoch and generation and moves the revision. Poll frames have
+-- no instance, so they are deduplicated by the tuple alone; a poll that
+-- started before a newer stream frame is discarded by request time in poll().
 local function frameIsNewer(frame, reference)
     if reference == nil then
         return true
@@ -1130,6 +1176,11 @@ local function frameIsNewer(frame, reference)
     if frame.instance ~= nil and reference.instance ~= nil then
         if frame.instance ~= reference.instance then
             return true
+        end
+        local fe = frame.epoch or 0
+        local re = reference.epoch or 0
+        if fe ~= re then
+            return fe > re
         end
         if frame.generation ~= reference.generation then
             return frame.generation > reference.generation
@@ -1265,11 +1316,13 @@ local function handleStreamLine(line)
             logOnce("stream-generation", "niri-xmb: rejected stream frame with a mismatched snapshot generation")
             return
         end
+        local epoch = nonNegativeInteger(decoded.epoch) or 0
         state.streamInstance = instance
         state.streamLastFrameAt = now
         markStreamHealthy(now)
         queueFrame({
             instance = instance,
+            epoch = epoch,
             generation = generation,
             contentRevision = nonNegativeInteger(body.content_revision) or 0,
             snapshot = body,
@@ -1504,6 +1557,7 @@ local function applyPendingFrame()
     end
     state.lastFrame = {
         instance = frame.instance,
+        epoch = frame.epoch,
         generation = frame.generation,
         contentRevision = frame.contentRevision,
     }
@@ -1522,21 +1576,25 @@ local function learnMirrorPath(now)
         return
     end
     state.learningMirror = true
+    local learnBackendGen = state.backendGeneration
     local started = noctalia.runAsync(command({ "status" }), function(result)
+        if learnBackendGen ~= state.backendGeneration then
+            return
+        end
         state.learningMirror = false
-        if result.exitCode ~= 0 then
+        if result == nil or result.exitCode ~= 0 then
             state.nextMirrorLearnAt = noctalia.nowMs() + 10000
             return
         end
-        local decoded = noctalia.json.decode(result.stdout or "")
-        if type(decoded) == "table" and type(decoded.snapshot_mirror) == "string" then
+        local ok, decoded = pcall(noctalia.json.decode, result.stdout or "")
+        if ok and type(decoded) == "table" and type(decoded.snapshot_mirror) == "string" then
             state.mirrorPath = decoded.snapshot_mirror
             state.nextMirrorLearnAt = nil
         else
             state.nextMirrorLearnAt = noctalia.nowMs() + 10000
         end
     end)
-    if not started then
+    if not started and learnBackendGen == state.backendGeneration then
         state.learningMirror = false
         state.nextMirrorLearnAt = now + 10000
     end
@@ -1550,6 +1608,7 @@ poll = function(force)
     if state.polling then
         if state.pollDeadline ~= nil and now >= state.pollDeadline then
             state.polling = false
+            state.activePollSeq = nil
             state.pollDeadline = nil
         else
             return
@@ -1563,12 +1622,22 @@ poll = function(force)
     state.nextPollAt = now + interval
     learnMirrorPath(now)
 
-    local function beginPoll()
+    local pollBackendGen = state.backendGeneration
+    local requestedAt = now
+    state.pollSeq = state.pollSeq + 1
+    local sequence = state.pollSeq
+
+    local function beginPoll(seq)
         state.polling = true
-        state.pollDeadline = now + math.max(interval * 4, 1000)
+        state.activePollSeq = seq
+        state.pollDeadline = noctalia.nowMs() + math.max(interval * 4, 1000)
     end
-    local function endPoll()
+    local function endPoll(seq)
+        if state.activePollSeq ~= seq then
+            return
+        end
         state.polling = false
+        state.activePollSeq = nil
         state.pollDeadline = nil
         state.nextPollAt = noctalia.nowMs() + interval
     end
@@ -1581,10 +1650,6 @@ poll = function(force)
         end
         queueFrame(frame)
     end
-
-    local requestedAt = now
-    state.pollSeq = state.pollSeq + 1
-    local sequence = state.pollSeq
 
     local function acceptPoll()
         if sequence < state.lastPollResultSeq then
@@ -1599,16 +1664,20 @@ poll = function(force)
     end
 
     local function pollByProcess()
-        beginPoll()
+        beginPoll(sequence)
         local started = noctalia.runAsync(command({ "snapshot" }), function(result)
-            endPoll()
-            if not acceptPoll() then
+            if pollBackendGen ~= state.backendGeneration then
                 return
             end
-            if result.exitCode ~= 0 then
+            local isActive = state.activePollSeq == sequence
+            endPoll(sequence)
+            if not isActive or not acceptPoll() then
+                return
+            end
+            if result == nil or result.exitCode ~= 0 then
                 logOnce(
                     "poll-process",
-                    "niri-xmb snapshot failed: " .. tostring(result.stderr or result.stdout or "snapshot failed")
+                    "niri-xmb snapshot failed: " .. tostring(result and (result.stderr or result.stdout) or "snapshot failed")
                 )
                 return
             end
@@ -1616,21 +1685,27 @@ poll = function(force)
             handleDecoded(decoded, errorMessage)
         end)
         if not started then
-            endPoll()
+            endPoll(sequence)
         end
     end
 
     if state.mirrorPath ~= nil and type(noctalia.readFileAsync) == "function" then
-        beginPoll()
+        beginPoll(sequence)
         local started = noctalia.readFileAsync(state.mirrorPath, function(contents, err)
-            endPoll()
-            if err ~= nil or contents == nil then
-                state.mirrorPath = nil
-                state.nextMirrorLearnAt = noctalia.nowMs() + 10000
-                pollByProcess()
+            if pollBackendGen ~= state.backendGeneration then
                 return
             end
-            if not acceptPoll() then
+            local isActive = state.activePollSeq == sequence
+            endPoll(sequence)
+            if err ~= nil or contents == nil then
+                if isActive then
+                    state.mirrorPath = nil
+                    state.nextMirrorLearnAt = noctalia.nowMs() + 10000
+                    pollByProcess()
+                end
+                return
+            end
+            if not isActive or not acceptPoll() then
                 return
             end
             local decoded, errorMessage = noctalia.json.decode(contents)
@@ -1639,7 +1714,7 @@ poll = function(force)
         if started then
             return
         end
-        endPoll()
+        endPoll(sequence)
     end
 
     pollByProcess()
@@ -1836,7 +1911,9 @@ function onScroll(axis, steps, startsGesture)
         return
     end
     state.pendingScroll[axis] = state.pendingScroll[axis] + dispatch
-    state.scrollFlushAt = noctalia.nowMs() + 40
+    if state.scrollFlushAt == nil then
+        state.scrollFlushAt = noctalia.nowMs() + 40
+    end
 end
 
 function onConfigChanged()
@@ -1858,10 +1935,23 @@ function onConfigChanged()
     state.scrollFlushAt = nil
     state.nextPollAt = nil
 
+    local currentBackend = backend()
+    if currentBackend ~= state.activeBackend then
+        state.backendGeneration = state.backendGeneration + 1
+        state.activeBackend = currentBackend
+        state.mirrorPath = nil
+        state.learningMirror = false
+        state.nextMirrorLearnAt = nil
+        state.snapshot = nil
+        state.polling = false
+        state.activePollSeq = nil
+        state.pollDeadline = nil
+    end
+
     -- The stream command captured the old backend. There is no stop handle in
     -- this API level, so detach the old callback and let the bounded launch
     -- path establish a new subscription.
-    if state.streamBackend ~= nil and state.streamBackend ~= backend() then
+    if state.streamBackend ~= nil and state.streamBackend ~= currentBackend then
         state.streamGeneration = state.streamGeneration + 1
         state.streamMode = "idle"
         state.streamInstance = nil

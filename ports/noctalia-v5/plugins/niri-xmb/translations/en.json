@@ -18,7 +18,7 @@
     },
     "hide_empty_workspaces": {
       "label": "Hide empty workspaces",
-      "description": "Keep active workspaces visible while hiding other empty workspaces."
+      "description": "Hide inactive empty workspaces even with drag enabled."
     },
     "hide_when_output_missing": {
       "label": "Hide missing output",
