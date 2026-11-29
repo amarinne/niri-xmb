@@ -2,9 +2,13 @@
 
 use crate::focus::{Chrome, NodeKind, paint_focus_ring, section_id};
 use crate::live::StudioInputState;
-use crate::*;
+use crate::model::expand_home;
+use crate::style::{
+    ACCENT, BG, BORDER, CARD, ERROR, FIELD_BG, OK, PANEL, TEXT, TEXT_DIM, TEXT_MUTED, WARN,
+};
+use crate::{Section, StudioApp, change_row, changes, history_icon_button, nav_item, prefs, tt};
 use eframe::egui;
-use egui::{Align, Align2, Color32, Layout, ScrollArea, Sense, Stroke, Ui, Vec2};
+use egui::{Align, Align2, Color32, Layout, RichText, ScrollArea, Sense, Stroke, Ui, Vec2};
 
 /// A key name in a keycap frame for the hint bar.
 fn keycap(ui: &mut Ui, label: &str) {

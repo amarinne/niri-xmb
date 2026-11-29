@@ -4,9 +4,12 @@
 //! this modal. It owns the verbs while open, like the main menu. Each key edits the field at once, the same way a native
 //! text box does, so validation shows under the field while typing.
 
-use crate::*;
+use crate::StudioApp;
+use crate::model::{get_path, set_json_path};
+use crate::style::{BORDER, FIELD_BG, PANEL, TEXT};
 use eframe::egui;
-use egui::{Align2, Stroke, Vec2};
+use egui::{Align2, RichText, Stroke, Vec2};
+use serde_json::Value;
 
 /// The text a keyboard edit lands in.
 #[derive(Clone, Debug, PartialEq)]

@@ -41,7 +41,7 @@ const KEYBOARD_TWINS: &[(&str, &str)] = &[
          right-click trash: Enter on the dock trash clears the same binding",
     ),
     (
-        "bindings.rs",
+        "bindings/page.rs",
         "drag-swap: pointer-only, the eight pad verbs have no pick-up/lift verb; \
          right-click trash twin is Enter on the dock trash",
     ),

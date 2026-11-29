@@ -1,4 +1,4 @@
-//! Acyclic daemon layer boundaries inside `crates/niri-xmb/src/`.
+//! Acyclic daemon layer boundaries and root-wildcard ban.
 //!
 //! Enforces the directional dependency graph established during architectural
 //! cleanup:
@@ -11,6 +11,8 @@
 //! * `daemon_core.rs` must not import `crate::input` or `crate::control`.
 //! * `subscribe.rs` must not import `crate::ipc` (breaks `ipc <-> subscribe`).
 //! * `control.rs` must not import `crate::input` (breaks `control <-> input`).
+//! * No crate module in live code may slurp the root namespace via `use crate::*`,
+//!   and root daemon modules must not slurp `main.rs` via `use super::*`.
 
 use std::path::Path;
 
@@ -70,18 +72,30 @@ const FORBIDDEN_IMPORTS: &[(&str, &str, &str)] = &[
 
 pub fn check(path: &Path, source: &str) -> Vec<Finding> {
     let relative = path.to_string_lossy().replace('\\', "/");
-    let Some(local) = relative.strip_prefix("crates/niri-xmb/src/") else {
-        return Vec::new();
-    };
-    let forbid_wayland = NO_WAYLAND_MODULES.contains(&local) || local.starts_with("gamepad/");
-    let extra_forbidden: Vec<_> = FORBIDDEN_IMPORTS
-        .iter()
-        .filter(|(file, _, _)| *file == local)
-        .copied()
-        .collect();
-    if !forbid_wayland && extra_forbidden.is_empty() {
+    let daemon_local = relative.strip_prefix("crates/niri-xmb/src/");
+    let studio_local = relative.strip_prefix("crates/niri-xmb-config-studio/src/");
+    if daemon_local.is_none() && studio_local.is_none() {
         return Vec::new();
     }
+    let is_test_file = relative.ends_with("/tests.rs")
+        || relative.ends_with("_tests.rs")
+        || studio_local.is_some_and(|local| local.starts_with("journey/"));
+    if is_test_file {
+        return Vec::new();
+    }
+
+    let forbid_wayland = daemon_local
+        .is_some_and(|local| NO_WAYLAND_MODULES.contains(&local) || local.starts_with("gamepad/"));
+    let forbid_root_super_glob = daemon_local.is_some_and(|local| !local.contains('/'));
+    let extra_forbidden: Vec<_> = daemon_local
+        .map(|local| {
+            FORBIDDEN_IMPORTS
+                .iter()
+                .filter(|(file, _, _)| *file == local)
+                .copied()
+                .collect()
+        })
+        .unwrap_or_default();
 
     let file = super::parse(path, source);
     let mut findings = Vec::new();
@@ -91,6 +105,18 @@ pub fn check(path: &Path, source: &str) -> Vec<Finding> {
         };
         if is_cfg_test(&item_use.attrs) {
             continue;
+        }
+        if has_glob_from(&item_use.tree, "crate") {
+            findings.push(Finding::at(
+                line_of_spanned(item_use),
+                "do not use `use crate::*` in live code; import dependencies explicitly",
+            ));
+        }
+        if forbid_root_super_glob && has_glob_from(&item_use.tree, "super") {
+            findings.push(Finding::at(
+                line_of_spanned(item_use),
+                "root daemon module must not use `use super::*`; import dependencies explicitly",
+            ));
         }
         let mut prefixes = Vec::new();
         collect_crate_roots(&item_use.tree, None, &mut prefixes);
@@ -109,6 +135,16 @@ pub fn check(path: &Path, source: &str) -> Vec<Finding> {
         }
     }
     findings
+}
+
+fn has_glob_from(tree: &syn::UseTree, root: &str) -> bool {
+    match tree {
+        syn::UseTree::Path(path) if path.ident == root => {
+            matches!(&*path.tree, syn::UseTree::Glob(_))
+        }
+        syn::UseTree::Group(group) => group.items.iter().any(|item| has_glob_from(item, root)),
+        _ => false,
+    }
 }
 
 fn collect_crate_roots(tree: &syn::UseTree, prev: Option<&str>, out: &mut Vec<String>) {
@@ -184,6 +220,33 @@ mod tests {
             )
             .len(),
             1
+        );
+    }
+
+    #[test]
+    fn bad_case_flags_root_wildcards() {
+        assert_eq!(
+            check(
+                Path::new("crates/niri-xmb-config-studio/src/ui.rs"),
+                "use crate::*;\n"
+            )
+            .len(),
+            1
+        );
+        assert_eq!(
+            check(
+                Path::new("crates/niri-xmb/src/control.rs"),
+                "use super::*;\n"
+            )
+            .len(),
+            1
+        );
+        assert!(
+            check(
+                Path::new("crates/niri-xmb/src/wayland/panels.rs"),
+                "use super::*;\n"
+            )
+            .is_empty()
         );
     }
 }

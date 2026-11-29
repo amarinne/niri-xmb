@@ -1,6 +1,14 @@
 //! Status and snapshot JSON for the control socket and stream subscribers.
 
-use super::*;
+use crate::daemon_core::DaemonCore;
+use crate::gamepad::{self, GamepadStatus};
+use crate::ipc;
+use crate::mirror;
+use crate::panel::PopupMode;
+use crate::selection::visual as selection_visual;
+use crate::subscribe;
+use niri_xmb::model::Snapshot;
+use niri_xmb::wire;
 
 fn snapshot_json(snapshot: &Snapshot, output_filter: Option<&str>) -> String {
     serde_json::to_string(&wire::SnapshotJson::from_snapshot(snapshot, output_filter))
@@ -89,7 +97,11 @@ impl DaemonCore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::niri;
     use crate::test_fixtures::protocol_snapshot;
+    use niri_xmb::config::GamepadMode;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
 
     #[test]
     fn a_new_subscriber_receives_the_last_snapshot_published_while_idle() {

@@ -1,10 +1,30 @@
 //! UI, panel, gamepad and wheel input handling.
 
-use super::control::{DropIntent, column_join_allowed, normalized_fraction, step_index};
-use super::panel::{
-    PressState, PressTarget, WindowDrag, gamepad_popup_owns_input, popup_toggle_closes,
+use crate::control::{self, DropIntent, column_join_allowed, normalized_fraction, step_index};
+use crate::daemon_core::{
+    BAR_SCROLL_TARGET_GRACE, BTN_LEFT, BarScrollState, DaemonCore, FREE_SPIN_IDLE,
+    FREE_SPIN_PACKET_GAP, popup_capture_outside, should_close_manual_outside,
+    should_replay_outside_click, submit_niri_command,
 };
-use super::*;
+use crate::drag_preview;
+use crate::drop_plan::{DropPoint, DropRequest, DropTarget};
+use crate::gamepad::{GamepadEvent, KeyboardEmitter};
+use crate::niri::{NiriCommand, NiriRequest};
+use crate::panel::{
+    PopupMode, PressState, PressTarget, WindowDrag, gamepad_popup_owns_input, popup_toggle_closes,
+};
+use crate::selection::{
+    move_output as move_output_selection, move_within as move_selection, reset as reset_selection,
+    selected_window, selected_workspace,
+};
+use crate::surface_sink::SurfaceSink;
+use crate::wayland::{ScrollAxis, ScrollTarget, UiEvent, UiEventKind};
+use anyhow::Result;
+use niri_xmb::config::{Config, GamepadMode, NaviAction, PopupPosition, PopupVerb};
+use niri_xmb::model::Snapshot;
+use niri_xmb::render::{self, HitTarget, Renderer};
+use niri_xmb::surface::{PopupInput, SurfaceInfo, SurfaceKind};
+use std::time::{Duration, Instant};
 
 fn drag_threshold_reached(start_x: f64, start_y: f64, x: f64, y: f64, threshold: f64) -> bool {
     (x - start_x).hypot(y - start_y) >= threshold
@@ -989,8 +1009,10 @@ fn normalized_drop_point(rect: render::Rect, local_x: f64, local_y: f64) -> Drop
 mod tests {
     use super::*;
     use crate::model::OutputModel;
+    use crate::subscribe;
     use crate::test_fixtures::{protocol_snapshot, snapshot, workspace};
     use std::collections::HashSet;
+    use std::sync::Arc;
 
     #[test]
     fn studio_verbs_publish_only_for_the_current_game_mode_recipient() {
@@ -1433,7 +1455,7 @@ mod context_release_tests {
 
 #[cfg(test)]
 mod popup_pad_focus_tests {
-    use super::panel::{PopupMode, gamepad_popup_owns_input};
+    use crate::panel::{PopupMode, gamepad_popup_owns_input};
     #[test]
     fn popup_pad_precedence_requires_manual_mode_and_actual_keyboard_focus() {
         assert!(!gamepad_popup_owns_input(PopupMode::Manual, false));

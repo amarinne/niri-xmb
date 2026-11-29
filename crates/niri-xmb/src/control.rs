@@ -1,7 +1,19 @@
 //! Control-socket commands: focus, cycling and drop requests.
 
-use super::status::{popup_mode_name, snapshot_response};
-use super::*;
+use crate::daemon_core::DaemonCore;
+use crate::drop_plan::{DropPoint, DropPolicy, DropRequest, DropTarget, plan_drop};
+use crate::gamepad;
+use crate::ipc::{ControlCommand, ControlRequest};
+use crate::niri::{NiriCommand, NiriRequest};
+use crate::panel;
+use crate::selection::wrap_index;
+use crate::status::{popup_mode_name, snapshot_response};
+use crate::subscribe;
+use crate::surface_sink::SurfaceSink;
+use anyhow::Result;
+use niri_xmb::config::{BarConfig, Config};
+use niri_xmb::model::Snapshot;
+use niri_xmb::render::Renderer;
 
 /// The live sources the status frame reports on, kept together so the control
 /// handler does not grow a parameter per source.
@@ -386,6 +398,7 @@ pub(super) fn normalized_fraction(value: f32, origin: f32, length: f32) -> f32 {
 mod tests {
     use super::*;
     use crate::test_fixtures::protocol_snapshot;
+    use std::time::Instant;
 
     #[test]
     fn rejected_drop_reply_names_the_exact_reason() {
