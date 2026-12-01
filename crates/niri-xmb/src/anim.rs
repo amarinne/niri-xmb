@@ -35,7 +35,13 @@ impl Timing {
                 scroll: 0.0,
             };
         }
-        let tau = |ms: f32| (ms.max(0.0) / 3000.0).max(0.0);
+        let tau = |ms: f32| {
+            if ms.is_finite() {
+                (ms.max(0.0) / 3000.0).max(0.0)
+            } else {
+                0.0
+            }
+        };
         Self {
             panel: tau(config.panel_ms),
             emphasis: tau(config.emphasis_ms),
@@ -61,14 +67,25 @@ impl Track {
     /// distance per unit time. Returns whether the track is still moving.
     fn advance(&mut self, dt: f32, tau: f32) -> bool {
         let delta = self.target - self.current;
+        if !delta.is_finite() {
+            self.current = if self.target.is_finite() {
+                self.target
+            } else {
+                0.0
+            };
+            return false;
+        }
         if delta.abs() < REST_EPSILON {
             self.current = self.target;
             return false;
         }
-        if tau <= 0.0 {
-            // Animation disabled: land on the target in one step.
+        if !tau.is_finite() || tau <= 0.0 {
+            // Animation disabled: land on the target in one step even when dt == 0.
             self.current = self.target;
             return false;
+        }
+        if !dt.is_finite() || dt <= 0.0 {
+            return true;
         }
         self.current += delta * (1.0 - (-dt / tau).exp());
         true
@@ -287,10 +304,6 @@ impl Animator {
     /// Advance every track by `dt` seconds. Split out from [`Animator::tick`]
     /// so behaviour can be exercised without depending on the wall clock.
     fn advance(&mut self, dt: f32, timing: Timing) -> bool {
-        if dt <= 0.0 {
-            return self.in_motion();
-        }
-
         let mut moving = false;
         for track in self.panels.values_mut() {
             moving |= track.advance(dt, timing.panel);
@@ -320,6 +333,7 @@ impl Animator {
         moving
     }
 
+    #[cfg(test)]
     fn in_motion(&self) -> bool {
         let moving = |track: &Track| (track.target - track.current).abs() >= REST_EPSILON;
         self.panels.values().any(moving)
@@ -534,5 +548,57 @@ mod tests {
         };
         track.advance(MAX_DELTA, Timing::default_timing().panel);
         assert!(track.current <= 1.0);
+    }
+
+    #[test]
+    fn zero_dt_snaps_instant_tracks_and_prunes_settled_entries() {
+        let instant = Timing::from_config(&AnimationConfig {
+            enabled: false,
+            ..AnimationConfig::default()
+        });
+        let mut animator = Animator::new();
+        animator.set_panel_open("DP-1", true);
+        animator.set_window_emphasis(7, true);
+        animator.set_workspace_emphasis(1, true);
+        animator.set_column_scroll("DP-1", 0.0);
+        animator.set_column_scroll("DP-1", 80.0);
+
+        // First tick has dt == 0.0 and must still snap instant tracks immediately.
+        assert!(!animator.tick(instant));
+        assert_eq!(animator.panel("DP-1"), 1.0);
+        assert_eq!(animator.window(7), 1.0);
+        assert_eq!(animator.workspace(1), 1.0);
+        assert_eq!(animator.column_scroll("DP-1"), 80.0);
+
+        // Clearing targets on a zero-dt advance snaps to zero and prunes settled tracks.
+        animator.begin_sync();
+        assert!(!animator.advance(0.0, instant));
+        assert!(animator.panels.is_empty());
+        assert!(animator.windows.is_empty());
+        assert!(animator.workspaces.is_empty());
+    }
+
+    #[test]
+    fn non_finite_track_values_settle_instead_of_spinning() {
+        let mut nan_current = Track {
+            current: f32::NAN,
+            target: 1.0,
+        };
+        assert!(!nan_current.advance(0.008, 0.05));
+        assert_eq!(nan_current.current, 1.0);
+
+        let mut nan_target = Track {
+            current: 0.5,
+            target: f32::NAN,
+        };
+        assert!(!nan_target.advance(0.008, 0.05));
+        assert_eq!(nan_target.current, 0.0);
+
+        let mut nan_tau = Track {
+            current: 0.0,
+            target: 1.0,
+        };
+        assert!(!nan_tau.advance(0.0, f32::NAN));
+        assert_eq!(nan_tau.current, 1.0);
     }
 }

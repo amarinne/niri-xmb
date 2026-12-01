@@ -250,6 +250,18 @@ impl Renderer {
             && self.hovered_target == Some(HoverTarget::Window(window_id))
     }
 
+    /// Hover checks for the global animation pass, which runs before any
+    /// individual surface sets `render_surface`.
+    pub(super) fn active_workspace_hovered(&self, workspace_id: u64) -> bool {
+        self.hovered_surface.is_some()
+            && self.hovered_target == Some(HoverTarget::Workspace(workspace_id))
+    }
+
+    pub(super) fn active_window_hovered(&self, window_id: u64) -> bool {
+        self.hovered_surface.is_some()
+            && self.hovered_target == Some(HoverTarget::Window(window_id))
+    }
+
     pub fn hit_test_global<'a>(
         &'a self,
         surfaces: &'a [SurfaceInfo],

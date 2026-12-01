@@ -1,13 +1,13 @@
 use super::Renderer;
 use super::geometry::{Rect, damage_for_rect};
 use super::hit::{HitTarget, HitZone, SelectionVisual};
-use super::label::truncate_label_to_width;
 use crate::anim::lerp;
 use crate::config::{AnchorX, AnchorY, BackgroundMode, Config, PopupOutputs, PopupPosition};
 use crate::draw::{
     RoundedFill, RoundedRect, fill_rect, fill_rounded_fill, fill_rounded_rect, stroke_rounded_rect,
 };
 use crate::model::{OutputModel, Snapshot};
+use crate::surface::DamageRect;
 use tiny_skia::{FilterQuality, Pixmap, PixmapPaint, Transform};
 
 /// Panel background: soft drop shadow, vertical gradient body, hairline edge.
@@ -94,6 +94,48 @@ pub(super) struct PopupFrameInput<'a> {
     pub selection: Option<&'a SelectionVisual>,
 }
 
+/// Device-pixel damage covering the popup panel, its shadow, and any open/close
+/// animation scale transform (including `open_scale > 1.0` overshoot).
+pub(super) fn popup_damage_rect(
+    panel: Rect,
+    config: &Config,
+    progress: f32,
+    render_scale: f32,
+    device_width: u32,
+    device_height: u32,
+) -> Option<DamageRect> {
+    let padding = config.style.shadow_spread + config.style.shadow_offset.abs() + 4.0;
+    let device_panel = Rect {
+        x: panel.x * render_scale,
+        y: panel.y * render_scale,
+        width: panel.width * render_scale,
+        height: panel.height * render_scale,
+    };
+    let base = damage_for_rect(
+        device_panel,
+        padding * render_scale,
+        device_width,
+        device_height,
+    )?;
+    if progress >= 0.996 {
+        return Some(base);
+    }
+    let scale = lerp(config.animation.open_scale, 1.0, progress).max(0.0);
+    let pivot_x = (panel.x + panel.width * 0.5) * render_scale;
+    let pivot_y = (panel.y + panel.height * 0.5) * render_scale;
+    let x0 = pivot_x + (base.x as f32 - pivot_x) * scale;
+    let y0 = pivot_y + (base.y as f32 - pivot_y) * scale;
+    let x1 = pivot_x + ((base.x + base.width) as f32 - pivot_x) * scale;
+    let y1 = pivot_y + ((base.y + base.height) as f32 - pivot_y) * scale;
+    let transformed = Rect {
+        x: x0.min(x1),
+        y: y0.min(y1),
+        width: (x1 - x0).abs(),
+        height: (y1 - y0).abs(),
+    };
+    damage_for_rect(transformed, 2.0, device_width, device_height)
+}
+
 impl Renderer {
     /// Draw the popup, applying the open/close transition.
     ///
@@ -157,10 +199,11 @@ impl Renderer {
         for zone in &mut zones[zone_start..] {
             zone.translate(origin_x, origin_y);
         }
-        // Grow into place from slightly small, pivoting on the panel centre.
+        // Grow into place from slightly small, pivoting on the panel centre
+        // in device pixels to match `animation_layer` and `damage`.
         let scale = lerp(config.animation.open_scale, 1.0, progress);
-        let pivot_x = panel.x + panel.width * 0.5;
-        let pivot_y = panel.y + panel.height * 0.5;
+        let pivot_x = (panel.x + panel.width * 0.5) * s;
+        let pivot_y = (panel.y + panel.height * 0.5) * s;
         let transform = Transform::from_translate(pivot_x, pivot_y)
             .pre_scale(scale, scale)
             .pre_translate(-pivot_x, -pivot_y);
@@ -207,6 +250,13 @@ impl Renderer {
         snapshot: &'a Snapshot,
         config: &Config,
     ) -> Option<PopupLayout<'a>> {
+        if !logical_width.is_finite()
+            || !logical_height.is_finite()
+            || logical_width <= 0.0
+            || logical_height <= 0.0
+        {
+            return None;
+        }
         let outputs = self.popup_outputs(host_output, snapshot, config);
         if outputs.is_empty() {
             return None;
@@ -236,7 +286,7 @@ impl Renderer {
             ((max_panel_width - padding * 2.0 - gap * (count - 1.0)) / count).max(1.0);
         let canvas_height_limit = (max_panel_height - padding * 2.0).max(1.0);
         let output_canvas_width_limit = ((logical_width - 64.0) / count).max(1.0);
-        let output_canvas_height_limit = logical_height - 64.0;
+        let output_canvas_height_limit = (logical_height - 64.0).max(1.0);
         let canvas_width = config
             .popup
             .canvas_width
@@ -367,25 +417,6 @@ impl Renderer {
                 selection,
                 zones,
             );
-            if config.popup.show_labels {
-                // Overlay the name in the canvas corner instead of reserving a
-                // header row, so toggling labels never shifts the content.
-                let size = config.style.label_font_size;
-                let label = truncate_label_to_width(
-                    &mut self.text,
-                    &output.name,
-                    (layout.canvas_width - 12.0).max(0.0),
-                    size,
-                );
-                self.text.draw(
-                    pixmap,
-                    &label,
-                    (origin_x + 6.0) * self.render_scale,
-                    (origin_y + 4.0) * self.render_scale,
-                    size * self.render_scale,
-                    config.style.muted.get(),
-                );
-            }
         }
     }
 

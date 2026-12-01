@@ -57,32 +57,43 @@ impl Default for TextRenderer {
 
 impl TextRenderer {
     pub fn new() -> Self {
-        let text_data = load_font(&[
-            "/usr/share/fonts/TTF/Inconsolata-Regular.ttf",
-            "/usr/share/fonts/TTF/Inconsolata.ttf",
-            "/usr/share/fonts/truetype/inconsolata/Inconsolata-Regular.ttf",
-            "/usr/share/fonts/TTF/DejaVuSans.ttf",
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-        ])
-        .unwrap_or_else(|| include_bytes!("../fonts/NotoSans-Regular.ttf").to_vec());
+        Self::from_font_paths(
+            &[
+                "/usr/share/fonts/TTF/Inconsolata-Regular.ttf",
+                "/usr/share/fonts/TTF/Inconsolata.ttf",
+                "/usr/share/fonts/truetype/inconsolata/Inconsolata-Regular.ttf",
+                "/usr/share/fonts/TTF/DejaVuSans.ttf",
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+            ],
+            &[
+                "/usr/share/fonts/TTF/JetBrainsMonoNerdFont-Regular.ttf",
+                "/usr/share/fonts/TTF/JetBrainsMono Nerd Font Regular.ttf",
+                "/usr/share/fonts/OTF/JetBrainsMonoNerdFont-Regular.otf",
+                "/usr/share/fonts/TTF/FiraCodeNerdFont-Regular.ttf",
+                "/usr/share/fonts/TTF/FiraMono-Regular.ttf",
+                "/usr/share/fonts/TTF/Hack-Regular.ttf",
+                "/usr/share/fonts/TTF/HackNerdFont-Regular.ttf",
+                "/usr/share/fonts/TTF/NerdFontsSymbolsOnly.ttf",
+                "/usr/share/fonts/TTF/SymbolsNerdFont-Regular.ttf",
+                "/usr/share/fonts/TTF/SymbolsNerdFontMono-Regular.ttf",
+                "~/.local/share/fonts/JetBrainsMonoNerdFont-Regular.ttf",
+                "~/.local/share/fonts/FiraCodeNerdFont-Regular.ttf",
+            ],
+        )
+    }
 
-        let icon_data = load_font(&[
-            "/usr/share/fonts/TTF/JetBrainsMonoNerdFont-Regular.ttf",
-            "/usr/share/fonts/TTF/JetBrainsMono Nerd Font Regular.ttf",
-            "/usr/share/fonts/OTF/JetBrainsMonoNerdFont-Regular.otf",
-            "/usr/share/fonts/TTF/FiraCodeNerdFont-Regular.ttf",
-            "/usr/share/fonts/TTF/FiraMono-Regular.ttf",
-            "/usr/share/fonts/TTF/Hack-Regular.ttf",
-            "/usr/share/fonts/TTF/HackNerdFont-Regular.ttf",
-            "/usr/share/fonts/TTF/NerdFontsSymbolsOnly.ttf",
-            "/usr/share/fonts/TTF/SymbolsNerdFont-Regular.ttf",
-            "/usr/share/fonts/TTF/SymbolsNerdFontMono-Regular.ttf",
-            "~/.local/share/fonts/JetBrainsMonoNerdFont-Regular.ttf",
-            "~/.local/share/fonts/FiraCodeNerdFont-Regular.ttf",
-        ]);
+    fn from_font_paths(text_paths: &[&str], icon_paths: &[&str]) -> Self {
+        let text_font = load_font(text_paths).unwrap_or_else(|| {
+            Font::from_bytes(
+                include_bytes!("../fonts/NotoSans-Regular.ttf").as_slice(),
+                FontSettings::default(),
+            )
+            .expect("embedded text font must parse")
+        });
 
-        let has_nerd_font = icon_data.is_some();
+        let icon_font = load_font(icon_paths);
+        let has_nerd_font = icon_font.is_some();
         if !has_nerd_font {
             tracing::warn!(
                 "No Nerd Font found — icons will show as placeholder boxes. \
@@ -90,16 +101,9 @@ impl TextRenderer {
             );
         }
 
-        let text_font = Font::from_bytes(text_data.as_slice(), FontSettings::default())
-            .expect("text font must parse");
-
-        let fonts = if let Some(icon_bytes) = icon_data {
-            match Font::from_bytes(icon_bytes.as_slice(), FontSettings::default()) {
-                Ok(icon_font) => vec![text_font, icon_font],
-                Err(_) => vec![text_font],
-            }
-        } else {
-            vec![text_font]
+        let fonts = match icon_font {
+            Some(icon_font) => vec![text_font, icon_font],
+            None => vec![text_font],
         };
 
         Self {
@@ -327,7 +331,7 @@ fn is_icon_codepoint(ch: char) -> bool {
     )
 }
 
-fn load_font(paths: &[&str]) -> Option<Vec<u8>> {
+fn load_font(paths: &[&str]) -> Option<Font> {
     for path in paths {
         let expanded = if path.starts_with("~/") {
             if let Ok(home) = std::env::var("HOME") {
@@ -338,9 +342,17 @@ fn load_font(paths: &[&str]) -> Option<Vec<u8>> {
         } else {
             path.to_string()
         };
-        if let Ok(data) = std::fs::read(&expanded) {
-            tracing::info!("font loaded: {}", expanded);
-            return Some(data);
+        let Ok(data) = std::fs::read(&expanded) else {
+            continue;
+        };
+        match Font::from_bytes(data.as_slice(), FontSettings::default()) {
+            Ok(font) => {
+                tracing::info!("font loaded: {}", expanded);
+                return Some(font);
+            }
+            Err(error) => {
+                tracing::warn!("ignoring unreadable font {}: {}", expanded, error);
+            }
         }
     }
     None
@@ -380,5 +392,33 @@ mod tests {
             "measure cache grew to {} with a bound of {STRING_CACHE_CAPACITY}",
             text.measure_cache_len()
         );
+    }
+
+    #[test]
+    fn unreadable_font_candidates_fall_back_and_keep_nerd_font_flag_accurate() {
+        let dir = std::env::temp_dir().join(format!("niri-xmb-fonts-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let corrupt = dir.join("corrupt.ttf");
+        let valid = dir.join("valid.ttf");
+        std::fs::write(&corrupt, b"not a valid font file").unwrap();
+        std::fs::write(&valid, include_bytes!("../fonts/NotoSans-Regular.ttf")).unwrap();
+        let corrupt_s = corrupt.to_string_lossy().into_owned();
+        let valid_s = valid.to_string_lossy().into_owned();
+
+        // Corrupt text and icon fonts skip invalid bytes, fall back to embedded
+        // text font, and leave `has_nerd_font == false`.
+        let mut fallback = TextRenderer::from_font_paths(&[&corrupt_s], &[&corrupt_s]);
+        assert!(!fallback.has_nerd_font);
+        assert_eq!(fallback.fonts.len(), 1);
+        assert!(fallback.measure("Hello", 14.0) > 0.0);
+
+        // When a valid candidate follows a corrupt one, both text and icon
+        // loaders skip the corrupt file and commit the valid one.
+        let recovered =
+            TextRenderer::from_font_paths(&[&corrupt_s, &valid_s], &[&corrupt_s, &valid_s]);
+        assert!(recovered.has_nerd_font);
+        assert_eq!(recovered.fonts.len(), 2);
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
