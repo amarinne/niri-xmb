@@ -46,7 +46,8 @@ OUT="$(cd -- "$OUT" && pwd)"
 JOBS="${UI_SHOTS_JOBS:-4}"
 LIVE_CONFIG="${UI_SHOTS_LIVE_CONFIG-$HOME/.config/niri-xmb/config.toml}"
 CONFIG="$ROOT_DIR/config/niri-xmb.toml.example"
-NIRI_XMB="$ROOT_DIR/target/debug/niri-xmb"
+TARGET_DIR="$(cargo metadata --no-deps --format-version 1 | jq -r .target_directory)"
+NIRI_XMB="$TARGET_DIR/debug/niri-xmb"
 
 step() {
     printf '\n==> %s\n' "$1"
@@ -69,7 +70,6 @@ STUDIO_SHOTS=(
     "controller-bindings-switch|SHOT_TEMPLATE=switch"
     "controller-modset-single|SHOT_SITUATION=0"
     "controller-modset-composed|SHOT_SITUATION=3"
-    "controller-popup-situation|SHOT_SITUATION=popup"
     "controller-modsets-lines|SHOT_LINES=1"
     "controller-dock-south|SHOT_DOCK=BTN_SOUTH"
     "controller-dock-combo|SHOT_COMBO=open"
@@ -84,6 +84,7 @@ STUDIO_SHOTS=(
     "popup-panel|SHOT_SECTION=popup|SHOT_POPUP_TAB=panel|SHOT_HOVER=seed"
     "popup-behavior|SHOT_SECTION=popup|SHOT_POPUP_TAB=behavior|SHOT_HOVER=seed"
     "popup-bars|SHOT_SECTION=popup|SHOT_POPUP_TAB=bars|SHOT_HOVER=seed"
+    "popup-inputs|SHOT_SECTION=popup|SHOT_POPUP_TAB=inputs|SHOT_HOVER=seed"
     "keyboard|SHOT_SECTION=keyboard"
     "flydigi-idle|SHOT_SECTION=flydigi|SHOT_FLYDIGI_STATE=idle"
     "flydigi-all|SHOT_SECTION=flydigi|SHOT_FLYDIGI_SECTION=all"
@@ -109,7 +110,7 @@ test_exe() {
 }
 STUDIO_EXE="$(test_exe niri-xmb-config-studio bin)"
 POPUP_EXE="$(test_exe ui_shots test)"
-for exe in "$STUDIO_EXE" "$POPUP_EXE"; do
+for exe in "$NIRI_XMB" "$STUDIO_EXE" "$POPUP_EXE"; do
     [ -x "$exe" ] || {
         printf 'Missing test executable: %s\n' "${exe:-<none>}" >&2
         exit 1
@@ -194,11 +195,12 @@ if command -v montage >/dev/null 2>&1; then
     # One row per style, states in matrix order.
     popup_states=(manual peek-armed peek hover-workspace hover-window urgent drag titles-stacked titles-off scale2)
     popup_pngs=()
-    for style in $(find "$OUT/popup" -name '*-peek.png' -printf '%f\n' | sed 's/-peek\.png$//' | sort); do
+    while IFS= read -r -d '' peek_file; do
+        style="${peek_file%-peek.png}"
         for state in "${popup_states[@]}"; do
             popup_pngs+=("$OUT/popup/$style-$state.png")
         done
-    done
+    done < <(find "$OUT/popup" -name '*-peek.png' -printf '%f\0' | sort -z)
     sheet popup "${#popup_states[@]}x" 320x "${popup_pngs[@]}"
 else
     printf 'WARNING: ImageMagick montage not found; skipping contact sheets.\n' >&2
@@ -223,9 +225,9 @@ shot_entry() {
     while IFS=$'\t' read -r name vars; do
         shot_entry studio "$OUT/studio/$name.png" "$vars"
     done <"$OUT/.jobs/studio.tsv"
-    find "$OUT/popup" -name '*.png' | sort | while read -r path; do
+    while IFS= read -r -d '' path; do
         shot_entry popup "$path" '{}'
-    done
+    done < <(find "$OUT/popup" -name '*.png' -print0 | sort -z)
 } >"$OUT/.jobs/shots.jsonl"
 head_sha="$(git rev-parse HEAD)"
 jq -s --arg head "$head_sha" --argjson dirty "$(if [ -n "$before_tree" ]; then echo true; else echo false; fi)" \

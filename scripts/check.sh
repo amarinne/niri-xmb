@@ -79,8 +79,8 @@ if [ "$QUICK" -eq 1 ]; then
     printf 'Skipping step 2 (clippy) and step 3 (tests) because --quick was passed.\n'
 else
     step '2/7 cargo clippy'
-    cargo clippy --workspace --all-targets --all-features -- -D warnings ||
-        fail 'step 2 (cargo clippy --workspace --all-targets --all-features -- -D warnings).'
+    cargo clippy --locked --workspace --all-targets --all-features -- -D warnings ||
+        fail 'step 2 (cargo clippy --locked --workspace --all-targets --all-features -- -D warnings).'
 
     # Includes the mechanical rules and the UX lint (UX_RULES.md).
     step '3/7 cargo test (mechanical rules and UX lint included)'
