@@ -1,336 +1,186 @@
 # niri-xmb
 
-Workspace navigator and bar integration for [Niri](https://github.com/YaLTeR/niri).
+Workspace Panel and per-output workspace bar daemon for [Niri](https://github.com/YaLTeR/niri).
+"XMB" refers to its cross-media-bar inspired 2D grid: workspaces run vertically and each workspace's windows run horizontally.
 
-![niri-xmb workspace navigator](assets/niri-xmb.png)
+![niri-xmb workspace Panel](assets/niri-xmb.png)
 
-Features:
+Core features:
 
-- workspace and window navigation
-- drag and drop between workspaces and columns
-- per-output workspace bars
-- cursor-positioned workspace navigator
-- passive workspace peek
-- themes and window urgency
-- optional evdev gamepad buttons for the manual popup
-- Noctalia taskbar integration
-- persistent daemon for fast panel startup
+- 2D workspace-by-window Panel (`niri-xmb toggle`) with automatic, cursor, centered, or anchored placement
+- drag and drop between workspaces, columns, and new-workspace gaps
+- native per-output workspace bars (`bars_enabled = true` by default)
+- passive workspace peek with optional pointer handover
+- themes, window urgency indicators, and a persistent daemon for instant opening
+- [Config Studio](CONFIG_STUDIO.md) (`niri-xmb gui`) for visual setup and live Panel preview
+- optional add-ons: [Noctalia v5 taskbar plugin](docs/noctalia.md), [gamepad and Navi desktop control](docs/gamepad.md), and [FlyDigi Vader 4 hardware configurator](docs/flydigi.md)
 
-Popup border drag is enabled by default (`behavior.border_drag = true` for
-manual popups, `peek.border_drag = true` for armed peek overlays). Press and
-hold the configured border region, then drag past `behavior.drag_threshold`
-to move the panel for the current session. Set `behavior.border_drag = false`
-or `peek.border_drag = false` in `config.toml` to disable either mode
-([example config](config/niri-xmb.toml.example)).
-
-Gamepad input is enabled by default. The `[gamepad]` table selects a built-in
-`xbox`, `ds4`, or `flydigi` mapping preset (or `auto` detection). Flydigi
-VADER4 devices in Xbox/xpad mode resolve to `xbox`; Sony controllers resolve
-to `ds4`. The preset controls device normalization, independently of popup inputs.
-
-Controllers start in **game** mode. Outside the popup and the focused config
-studio, games receive normal input without a grab. The mode toggle (`BTN_MODE` + `BTN_START` by default)
-switches to **navi** mode, which grabs the controller for desktop navigation.
-The manual popup accepts pad input and grabs the controller in either mode.
-Closing it restores the current mode's grab policy without changing the mode.
-Sticks continue moving the pointer while the popup is open.
-
-The config studio is an ordinary desktop window in **navi** mode. Base bindings
-and modsets apply: a button bound to a click clicks, D-pad bindings send their
-keys, and the stick moves the pointer. The studio does not force a mode.
-In **game** mode, focusing the studio grabs the controller and sends the eight
-popup verbs to that window through `subscribe`. Other buttons and analog inputs
-have no studio action. The popup takes priority when it owns keyboard focus.
-Leaving the studio releases its game-mode grab. The mode stays unchanged.
-If the daemon is unreachable, the studio reads the pad directly using the
-saved `[gamepad.popup]` buttons and `gamepad.popup_confirm_button`. Unsaved
-edits do not change these controls. Buttons without a verb are inert.
-The studio has no separate binding table. Configs containing the removed
-`[gamepad.navi.studio]` table fail to load; remove it or initialize the config.
-
-`[gamepad.popup]` defines eight verbs: `up`, `down`, `left`, `right`, `confirm`,
-`next`, `previous`, and `close`. Each row configures both inputs, for example
-`previous = { keys = ["ISO_Left_Tab"], buttons = ["BTN_TL"] }`. Keyboard keys use
-one to eight XKB names. ASCII letters ignore case, so `w` also handles
-Shift+w and Caps Lock+w. `ISO_Left_Tab` is Shift+Tab. Button lists accept evdev
-names or 16-bit codes. Set `gamepad.popup_confirm_button` to `"cross"` (default) or
-`"circle"` on any controller layout. Cross (Xbox A / South) confirms by default;
-Circle (Xbox B / East) closes. The circle setting reverses those two buttons.
-Confirm and Close can use `auto` to follow this setting. Explicit per-verb
-button lists override the setting and remain unchanged.
-
-The [example config](config/niri-xmb.toml.example) contains the complete default table. Edit both input lists in the studio's
-**Popup → Inputs** tab, separated by commas, for example `Up, w`. Unknown keys
-and duplicate keys show errors beside the field and block Save.
-
-In navi mode, analog triggers also shape pointer and scroll speed around the
-configured baseline: LT is a precision/deceleration control and RT is a boost.
-`trigger_deadzone`, `trigger_curve`, optional bounded `trigger_points`,
-`speed_socd`, and the separate `[gamepad.navi.pointer.accel]` /
-`scroll_accel` floors, caps, and smoothing values control the response.
-Trigger points are piecewise-linear `{ pull, output }` pairs; empty points fall
-back to the power curve. `speed_socd` resolves simultaneous LT/RT speed inputs:
-`last`, `first`, `cancel` (neither), `multiply`, `prio_decel`, or `prio_accel`.
-Trigger bindings and modsets are unaffected.
-
-`gamepad.navi.modset` is a list of binding maps. Each `activator` contains
-one to four distinct buttons or trigger axes (`ABS_Z`, `ABS_RZ`). Configure up
-to eight entries. All activator inputs must be held, in any order. The largest
-matching entry wins; list order breaks ties. An optional `name` wins over the
-derived button labels; new entries are named after the button they take (`LB`,
-`LB+RB`). Unbound inputs use Base directly. The studio adds, deletes, renames,
-and edits entries with inline validation.
-
-`gamepad.navi.xhb` keeps the shared activation settings. `hold`
-selects while pressed. `toggle` and `mixed` can latch single-button entries;
-composed and trigger entries are hold-only. `tap_ms` defaults to 280 and accepts
-150–500 ms. `return_after_action` clears only a latch. Old fixed set keys and
-`gamepad.navi.layers` are removed; convert them explicitly before loading.
-See [the example config](config/niri-xmb.toml.example) for the full defaults.
-
-`gamepad.open_combo` holds at least two unique buttons together on one
-controller to open the manual popup from hidden or peek in navi mode; it is
-disabled by default, does nothing when the manual popup is already open, and
-suppresses repeats until a combo button is released.
-
-Flydigi paddle events exposed as `BTN_TRIGGER_HAPPY1` through
-`BTN_TRIGGER_HAPPY4` can be assigned explicitly in popup or desktop bindings.
-Presets do not add popup bindings. Gyro and
-vendor-HID mode still require a separate virtual-gamepad path. Each unique
-controller identity is recorded in `$XDG_STATE_HOME/niri-xmb/controllers.json`
-(or `~/.local/state/niri-xmb/controllers.json`) with first/last seen times and
-connection count.
-
-A native config editor is available as `niri-xmb gui`: it edits the controller
-and XMB TOML, previews panel/bar geometry and bindings, validates through the
-real loader, and saves atomically. Restart is explicit. Install the desktop
-entry with `scripts/install-config-studio.sh`; see
-[CONFIG_STUDIO.md](CONFIG_STUDIO.md).
-
-The daemon watches `/dev/input/event*` and attaches/detaches controllers live;
-no restart is needed after plugging one in. Reading the event device still
-requires permission. To avoid the broad `input` group, install the project's
-per-gamepad uaccess rule:
-
-```sh
-sudo ./scripts/install-udev-rule.sh
-```
-
-The rule only grants the active seat user an ACL for joystick devices;
-niri-xmb itself still performs all enumeration, reading, decoding, hotplug,
-and action handling. The same installer also adds a USB uaccess rule for the
-FlyDigi controller's vendor interface.
-
-## FlyDigi Vader 4 configuration
-
-`niri-xmb controller` reads and writes the four profiles stored on the pad, so
-Space Station and Windows are not needed. Connect the controller in XInput mode
-with a USB cable or its receiver. Configuration access temporarily detaches
-`xpad`, which removes the game's input device. Pause gameplay before reading or
-writing settings. The driver reattaches after the transfer, but a running game
-may need to rediscover the controller. The studio and `controller status`
-report when input does not return.
-
-Status shows the selected USB device and prefers a responding wired connection
-over a receiver. Battery status uses the controller's discrete level out of five,
-with a separate charging state. It is not a percentage.
-
-```sh
-niri-xmb controller status
-niri-xmb controller list
-niri-xmb controller get 0
-niri-xmb controller set-key 0 M1 A --turbo 0
-niri-xmb controller set-name 0 "Shooter"
-niri-xmb controller set-stick 0 left --curve-type 3 --points 0,32,58,71,83,96,109,128,150
-niri-xmb controller led-get
-niri-xmb controller led-set --color 0074ff --brightness 50
-niri-xmb controller set-macros 0 macros.json
-niri-xmb controller backup ~/controller-backup
-niri-xmb controller restore ~/controller-backup
-```
-
-`export` writes JSON profiles and `import` accepts JSON or a raw 840-byte blob.
-Every write reads the stored data first and checks the result afterwards. A
-stale studio baseline aborts the write. A readback mismatch triggers an attempt
-to restore the previous bytes; errors report whether that attempt failed.
-Backups are kept under
-`$XDG_STATE_HOME/niri-xmb/controller-backups`.
-
-Profile reads temporarily select the requested slot. Operations restore the
-previous active slot before releasing USB access. Persistent saves advance a
-16-bit configuration revision. Raw restoration retains the backup's settings
-and padding, with a new revision for the save.
-
-The studio's **FlyDigi** page offers the same features: slot selection, the
-full 32-key mapping table with turbo, stick and trigger curves, motion, body and
-trigger vibration, macros, the basic LED block, and the advanced per-unit RGB
-lighting blob. **Export Slot** in the slot toolbar writes the editor's profile
-to the JSON path in **Profile File**; **Import Slot** loads that JSON (or an
-840-byte raw blob) back as an unsaved edit. Neither action touches the
-controller: only **Save Slot** writes.
-
-## Installation
+## 1. Install
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/amarinne/niri-xmb/main/setup.sh | sh
 ```
 
-The script will:
-- downloads and verifies the latest release
-- installs `niri-xmb` in `~/.local/bin`
-- installs the config example and themes in `~/.config/niri-xmb`
-- installs `niri-xmb.service` in the user systemd directory (not enabled)
-- adds `niri-xmb` to the Niri startup config
-- keeps existing config and theme files
+The installer:
 
-Reload Niri, then run `niri-xmb toggle` to open the navigator.
+- downloads and verifies the latest release (`niri-xmb`, Config Studio, desktop entry, and themes)
+- installs binaries in `~/.local/bin` and example config and themes in `~/.config/niri-xmb`
+- enables one autostart method automatically (`niri-xmb.service` when `niri.service` is active, otherwise Niri `spawn-at-startup`)
+- starts the daemon immediately and prints the `Mod+Z` keybind snippet
+- keeps existing config and theme files untouched
 
-No config file is required. The default config detects connected outputs.
+Piped `curl | sh` installs clean Panel-first defaults. Running `setup.sh` directly on a TTY offers one prompt for optional add-ons.
 
-## Autostart with systemd
+Optional flags (`sh -s -- <flags>`):
 
-`niri-xmb.service` ties the daemon to `niri.service` with
-`BindsTo=niri.service` and `Restart=always`. It starts with Niri, stops when
-Niri stops, and restarts after any other exit. Enable it once:
+- `--noctalia` — install the Noctalia v5 workspace-strip plugin to `~/.local/share/niri-xmb/noctalia-v5/plugins/niri-xmb`
+- `--gamepad` — install the evdev joystick udev rule and enable gamepad setup
+- `--flydigi` — install the FlyDigi Vader 4 USB udev rule
+- `--no-studio` — skip Config Studio
+- `--autostart=auto|systemd|niri|none` — override automatic autostart selection
+- `--init-config` — create a minimal Panel-first `~/.config/niri-xmb/config.toml` (never overwrites an existing file)
 
-```sh
-systemctl --user daemon-reload
-systemctl --user enable --now niri-xmb.service
+**RPM:** [niri-xmb.spec.rpkg](niri-xmb.spec.rpkg) packages `niri-xmb`, Config Studio, `niri-xmb.service`, both udev rules, themes, and the Noctalia v5 plugin under `/usr/share/niri-xmb/noctalia-v5/plugins`.
+
+## 2. Start & bind a key
+
+`setup.sh` starts the daemon during installation. For RPM or source installs, pick **one** autostart method only (do not run both `niri-xmb.service` and `spawn-at-startup`):
+
+- **systemd-managed Niri (`niri.service` active):**
+
+  ```sh
+  systemctl --user daemon-reload
+  systemctl --user enable --now niri-xmb.service
+  ```
+
+- **Niri KDL startup:** add `spawn-at-startup "niri-xmb" "daemon"` to `~/.config/niri/config.kdl`, then run `niri-xmb restart` inside Niri to start it now.
+
+Bind a key in `~/.config/niri/config.kdl` to open and close the Panel:
+
+```kdl
+binds {
+    Mod+Z { spawn "niri-xmb" "toggle"; }
+}
 ```
 
-The unit replaces the `spawn-at-startup` line. Remove any
-`spawn-at-startup "niri-xmb" "daemon"` line from the Niri config and point
-Niri keybinds at the same installed binary, for example
-`spawn "niri-xmb" "toggle"`. Do not run both. The unit starts
-`niri-xmb daemon` without `--config`, so it uses the default config path.
-
-The daemon exits after 10 seconds when Niri's socket path disappears and
-reconnection keeps failing. `BindsTo=niri.service` stops the unit with Niri, so
-a dead Niri cannot leave a stale daemon behind. `Restart=always` brings the
-daemon back after any other exit, including `niri-xmb quit`; use
-`systemctl --user stop niri-xmb.service` to keep it stopped. When the
-unit is active, `niri-xmb restart` restarts the unit instead of spawning
-through Niri, and `niri-xmb update` follows the same path.
-
-For custom settings, copy the example:
+Verify the running daemon and Panel:
 
 ```sh
-cp ~/.config/niri-xmb/config.toml.example ~/.config/niri-xmb/config.toml
+niri-xmb status
+niri-xmb toggle
 ```
 
-Edit the output names in the copied file. To copy the example during setup:
+## 3. Customize
 
-```sh
-curl -fsSL https://raw.githubusercontent.com/amarinne/niri-xmb/main/setup.sh | \
-  sh -s -- --init-config
-```
+No config file is required. Built-in defaults enable per-output bars (`bars_enabled = true`), detect connected outputs automatically, and keep optional gamepad input off (`gamepad.enabled = false`).
 
-## Updating
+- **Visual editor:** run `niri-xmb gui` or launch **niri-xmb Settings** (**Workspace Panel Settings**) from your app launcher. Opening Studio without a `config.toml` loads built-in defaults directly; the first **Save & Restart** (or **Hot Save**) writes `~/.config/niri-xmb/config.toml`.
+- **Manual config:** run `niri-xmb init` to write a minimal Panel-first `config.toml` without overwriting an existing file, or inspect [config/niri-xmb.toml.example](config/niri-xmb.toml.example).
+- **Table naming:** `[panel]` is accepted as an alias for `[popup]` in `config.toml`. Unknown top-level TOML keys fail `niri-xmb config-check`.
+- **Panel border drag:** press and hold the Panel border, then drag past `behavior.drag_threshold` to move the Panel for the current session (`behavior.border_drag` and `peek.border_drag`, both `true` by default).
+
+## 4. Optional add-ons
+
+| Add-on | Description | Guide |
+| --- | --- | --- |
+| **Noctalia v5 taskbar plugin** | Per-output workspace strip inside Noctalia v5 bars | [docs/noctalia.md](docs/noctalia.md) |
+| **Config Studio** | Native GUI for Panel, Bars, Keyboard, Controller, and FlyDigi settings | [CONFIG_STUDIO.md](CONFIG_STUDIO.md) |
+| **Gamepad & Navi control** | Evdev controller input, Panel verbs, modsets, analog speed pedals, and udev/uinput setup | [docs/gamepad.md](docs/gamepad.md) |
+| **FlyDigi Vader 4 configurator** | Read, edit, back up, and restore on-device Vader 4 profiles over USB | [docs/flydigi.md](docs/flydigi.md) |
+
+## 5. Update, uninstall & source builds
+
+### Update
 
 ```sh
 niri-xmb update
 ```
 
-This downloads the latest verified release, replaces the binary, and restarts
-the daemon. If a new version exists, the command shows both versions and asks
-for confirmation. If the versions match, it exits without downloading anything.
+Downloads the latest verified release, replaces the binary, and restarts the daemon. Use `--yes` to skip confirmation, `--no-restart` to restart later, `--version TAG` for a specific tag, or `--force` to downgrade. Re-running `setup.sh` also updates an existing install.
 
-Use `niri-xmb update --yes` to skip the confirmation. Use
-`niri-xmb update --no-restart` to restart the daemon later.
-
-The installation command also updates an existing install.
-
-## Uninstalling
+### Uninstall
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/amarinne/niri-xmb/main/setup.sh | \
-  sh -s -- uninstall
+curl -fsSL https://raw.githubusercontent.com/amarinne/niri-xmb/main/setup.sh | sh -s -- uninstall
 ```
 
-This keeps `~/.config/niri-xmb`. Add `--purge` to remove the config and themes.
+Keeps `~/.config/niri-xmb`. Pass `--purge` to delete config and themes as well.
 
-## Building from source
+### Build from source
 
-Requires a Rust toolchain with edition 2024 support and the xkbcommon development
-package for your distribution.
-
-Build and install:
+Requires a Rust toolchain with edition 2024 support and the `xkbcommon` development package.
 
 ```sh
-cargo build --release -p niri-xmb
+cargo build --release --bin niri-xmb --bin niri-xmb-config-studio
 install -Dm755 target/release/niri-xmb ~/.local/bin/niri-xmb
+scripts/install-config-studio.sh
 ```
 
-Install the user unit and enable it (see
-[Autostart with systemd](#autostart-with-systemd)), or add this line to the
-Niri config instead:
-
-```kdl
-spawn-at-startup "niri-xmb" "daemon"
-```
-
-Optional config:
-
-```sh
-mkdir -p ~/.config/niri-xmb
-cp config/niri-xmb.toml.example ~/.config/niri-xmb/config.toml
-```
-
-## Mechanical rules
+Enable `niri-xmb.service` or add `spawn-at-startup "niri-xmb" "daemon"` to `~/.config/niri/config.kdl` (one autostart only). Run the local test and lint gate before changes:
 
 ```sh
 scripts/check.sh
 ```
 
-See [MECHANICAL_RULES.md](MECHANICAL_RULES.md) for the rule list and targeted
-commands.
+Rules and targeted commands are listed in [MECHANICAL_RULES.md](MECHANICAL_RULES.md).
 
-## Commands
+## Commands & diagnostics
+
+Default config path: `~/.config/niri-xmb/config.toml` (override with `--config PATH`).
 
 ```sh
-niri-xmb daemon
-niri-xmb toggle
-niri-xmb restart
-niri-xmb update
-niri-xmb status
-niri-xmb subscribe
-niri-xmb print-default-config
+niri-xmb daemon                              # run the background daemon
+niri-xmb init                                # write a minimal Panel-first config.toml
+niri-xmb gui                                 # open Config Studio
+niri-xmb toggle | show | hide                # control the manual Panel
+niri-xmb status                              # inspect daemon, bars, drop, and gamepad state
+niri-xmb snapshot [--output NAME]            # inspect detected outputs, workspaces, and windows
+niri-xmb config-check                        # validate config.toml without restarting
+niri-xmb config-json                         # print effective config after defaults and theme merge
+niri-xmb print-default-config                # print the full commented example config
+niri-xmb restart                             # validate config and restart the daemon
+niri-xmb update                              # update to the latest release
+niri-xmb subscribe                           # stream daemon state as NDJSON frames
+niri-xmb quit                                # stop the daemon
+niri-xmb gamepad default-controls on|off|status
+niri-xmb controller <subcommand>             # FlyDigi Vader 4 hardware profile CLI
 ```
 
-`subscribe` streams daemon state as newline-delimited JSON frames until
-interrupted, reconnecting with bounded backoff while the daemon restarts.
-Snapshot and gamepad state frames coalesce to the newest state. Studio input
-frames use `{"type":"verb","verb":"confirm","seq":N,"window":42}`.
-`seq` increases for each verb within one daemon instance. Each subscriber has
-an independent FIFO of 32 verb frames. Repeated verbs stay separate and ordered;
-overflow drops the oldest unsent verb. New subscribers do not receive old input.
+### Daemon lifecycle (`systemd` vs Niri)
 
-The default configuration path is `~/.config/niri-xmb/config.toml`.
+`niri-xmb.service` binds to `niri.service` (`BindsTo=niri.service`, `Restart=always`). It starts and stops with Niri and recovers from unexpected exits.
 
-`restart` and `update` need `NIRI_SOCKET` to spawn a replacement daemon through
-Niri. With an active `niri-xmb.service` they restart the unit instead and need
-no Niri socket of their own.
+- When `niri-xmb.service` is active or failed, `niri-xmb restart` and `niri-xmb update` validate the unit's config and restart the unit directly without requiring `NIRI_SOCKET`. `niri-xmb quit` is brought back by `Restart=always`; use `systemctl --user stop niri-xmb.service` to keep it stopped.
+- Without an active systemd unit, `niri-xmb restart` validates the config, stops the running daemon, and spawns the replacement through `NIRI_SOCKET`.
 
-## Diagnostics
+### State stream (`subscribe`)
 
-Restart with raised verbosity to debug drops. `-v` enables debug logs, `-vv`
-enables trace logs including full drop plans; a set `RUST_LOG` always wins:
+`niri-xmb subscribe` streams newline-delimited JSON until interrupted, reconnecting with bounded backoff across daemon restarts. Snapshot and gamepad frames coalesce to the newest state. Studio verb frames use `{"type":"verb","verb":"confirm","seq":N,"window":42}` with a per-subscriber 32-frame FIFO (oldest dropped on overflow; new subscribers do not receive prior input).
+
+### Diagnostics
+
+Check connected outputs and window layout:
+
+```sh
+niri-xmb snapshot
+niri-xmb config-check
+```
+
+Inspect the last drag-and-drop transaction without raising log verbosity:
+
+```sh
+niri-xmb status | jq .drop_transaction
+```
+
+Raise daemon verbosity (`-v` debug, `-vv` trace including drop plans; `RUST_LOG` overrides flags and verbosity persists across `restart`):
 
 ```sh
 niri-xmb -v restart
 niri-xmb -vv restart
 ```
 
-Verbosity is carried through `restart`, so the replacement daemon keeps the
-selected level. Follow the daemon's drop lifecycle through the Noctalia log:
+When using the Noctalia v5 plugin, filter Noctalia logs for `niri-xmb`:
 
 ```sh
 tail -F ~/.cache/noctalia/noctalia.log | rg --line-buffered niri-xmb
-```
-
-Inspect the last drop transaction — request id, completed and failed steps,
-generations, and outcome — without raising verbosity:
-
-```sh
-niri-xmb status | jq .drop_transaction
 ```
