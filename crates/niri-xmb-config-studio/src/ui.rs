@@ -4,11 +4,279 @@ use crate::focus::{Chrome, NodeKind, paint_focus_ring, section_id};
 use crate::live::StudioInputState;
 use crate::model::expand_home;
 use crate::style::{
-    ACCENT, BG, BORDER, CARD, ERROR, FIELD_BG, OK, PANEL, TEXT, TEXT_DIM, TEXT_MUTED, WARN,
+    ACCENT, BG, BORDER, CARD, ERROR, FIELD_BG, NAV_BAR_RADIUS, NAV_RADIUS, NAV_SELECTED, NAV_TEXT,
+    NAV_TEXT_SELECTED, OK, PANEL, TEXT, TEXT_DIM, TEXT_MUTED, WARN,
 };
-use crate::{Section, StudioApp, change_row, changes, history_icon_button, nav_item, prefs, tt};
+use crate::{
+    Section, StudioApp, changes, prefs, snap_even_extent, snap_pos, snap_pos_center, snap_stroke,
+    snap_to_pixel, tt,
+};
 use eframe::egui;
-use egui::{Align, Align2, Color32, Layout, RichText, ScrollArea, Sense, Stroke, Ui, Vec2};
+use egui::{
+    Align, Align2, Color32, FontId, Layout, Pos2, Rect, RichText, ScrollArea, Sense, Stroke,
+    StrokeKind, Ui, Vec2,
+};
+use std::fs::{DirBuilder, OpenOptions};
+use std::io::Write as _;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+fn next_preview_nonce() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Write the pending TOML preview to an owner-private path (`$XDG_RUNTIME_DIR`
+/// when set, else a per-UID `0700` temp directory verified to be owned by the
+/// current user) using atomic `0600` temp-file replacement so multi-user `/tmp`
+/// collisions and symlink attacks are impossible.
+pub(crate) fn write_pending_preview(content: &str) -> Result<PathBuf, String> {
+    let default = changes::preview_path();
+    let name = default
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("niri-xmb-config-preview.toml");
+    let uid = unsafe { libc::geteuid() };
+    let dir = if let Some(runtime) = niri_xmb::paths::runtime_dir() {
+        runtime
+    } else {
+        let private_dir = std::env::temp_dir().join(format!("niri-xmb-studio-{uid}"));
+        if std::fs::symlink_metadata(&private_dir).is_err() {
+            let _ = DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&private_dir);
+        }
+        let verified = std::fs::symlink_metadata(&private_dir)
+            .ok()
+            .is_some_and(|meta| meta.file_type().is_dir() && meta.uid() == uid);
+        if verified {
+            private_dir
+        } else {
+            // Fallback: unique owner-only file created with O_EXCL in temp_dir.
+            let unique = std::env::temp_dir().join(format!(
+                "niri-xmb-preview-{uid}-{}-{}-{name}",
+                std::process::id(),
+                next_preview_nonce()
+            ));
+            let mut file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&unique)
+                .map_err(|error| format!("{}: {error}", unique.display()))?;
+            file.write_all(content.as_bytes())
+                .map_err(|error| format!("{}: {error}", unique.display()))?;
+            return Ok(unique);
+        }
+    };
+    let target = dir.join(name);
+    let temp = dir.join(format!(
+        ".{name}.tmp-{}-{}",
+        std::process::id(),
+        next_preview_nonce()
+    ));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&temp)
+        .map_err(|error| format!("{}: {error}", temp.display()))?;
+    if let Err(error) = file.write_all(content.as_bytes()) {
+        drop(file);
+        let _ = std::fs::remove_file(&temp);
+        return Err(format!("{}: {error}", target.display()));
+    }
+    drop(file);
+    if let Err(error) = std::fs::rename(&temp, &target) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(format!("{}: {error}", target.display()));
+    }
+    Ok(target)
+}
+
+pub(crate) fn metric_chip(ui: &mut Ui, label: &str, value: impl ToString) {
+    struct Chip {
+        label: String,
+        value: String,
+    }
+
+    impl egui::Widget for Chip {
+        fn ui(self, ui: &mut Ui) -> egui::Response {
+            let label =
+                ui.painter()
+                    .layout_no_wrap(self.label, FontId::proportional(8.5), TEXT_DIM);
+            let value = ui
+                .painter()
+                .layout_no_wrap(self.value, FontId::monospace(9.0), TEXT);
+            let padding = 6.0;
+            let gap = 4.0;
+            let size = Vec2::new(padding * 2.0 + label.size().x + gap + value.size().x, 18.0);
+            let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+            ui.painter().rect(
+                rect,
+                4.0,
+                FIELD_BG,
+                Stroke::new(1.0_f32, BORDER),
+                StrokeKind::Inside,
+            );
+            let label_pos = Pos2::new(
+                rect.left() + padding,
+                rect.center().y - label.size().y * 0.5,
+            );
+            let value_pos = Pos2::new(
+                rect.left() + padding + label.size().x + gap,
+                rect.center().y - value.size().y * 0.5,
+            );
+            ui.painter().galley(label_pos, label, TEXT_DIM);
+            ui.painter().galley(value_pos, value, TEXT);
+            response
+        }
+    }
+
+    ui.add(Chip {
+        label: label.to_string(),
+        value: value.to_string(),
+    });
+}
+
+/// Both consumer icons scale with the rect's shorter side so a pair on one
+/// line (pointer and wheel) has the same height and the same centre line.
+pub(crate) fn draw_cursor_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let center = snap_pos_center(painter, rect.center());
+    let size = snap_even_extent(painter, rect.width().min(rect.height()) * 0.9);
+    // The arrow's bounding box centre is (0.41, 0.54) of `size`; centre that,
+    // not the polygon origin, so it sits level with the wheel.
+    let origin = snap_pos(painter, center - Vec2::new(size * 0.41, size * 0.54));
+    let pts = [
+        origin + Vec2::new(0.0, 0.0),
+        origin + Vec2::new(size * 0.82, size * 0.60),
+        origin + Vec2::new(size * 0.48, size * 0.60),
+        origin + Vec2::new(size * 0.70, size * 1.02),
+        origin + Vec2::new(size * 0.52, size * 1.08),
+        origin + Vec2::new(size * 0.32, size * 0.68),
+        origin + Vec2::new(0.0, size * 0.85),
+    ]
+    .map(|point| snap_pos(painter, point));
+    painter.add(egui::Shape::convex_polygon(
+        pts.to_vec(),
+        Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 45),
+        Stroke::new(snap_stroke(painter, 1.4_f32), color),
+    ));
+}
+
+pub(crate) fn draw_scroll_wheel_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let center = snap_pos_center(painter, rect.center());
+    let h = snap_even_extent(painter, rect.width().min(rect.height()) * 0.96);
+    let w = snap_even_extent(painter, h * 0.62);
+    let body_rect = Rect::from_center_size(center, Vec2::new(w, h));
+    let stroke = snap_stroke(painter, 1.3_f32);
+    painter.rect_filled(
+        body_rect,
+        w * 0.42,
+        Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 30),
+    );
+    painter.rect_stroke(
+        body_rect,
+        w * 0.42,
+        Stroke::new(stroke, color),
+        StrokeKind::Inside,
+    );
+    // Upper centre wheel capsule
+    let wheel_center = snap_pos_center(painter, Pos2::new(center.x, center.y - h * 0.18));
+    let wheel_rect = Rect::from_center_size(
+        wheel_center,
+        Vec2::new(
+            snap_even_extent(painter, w * 0.25),
+            snap_even_extent(painter, h * 0.33),
+        ),
+    );
+    painter.rect_filled(wheel_rect, w * 0.125, color);
+    // Subtle tick line below the wheel
+    let tick_top = snap_pos_center(painter, Pos2::new(center.x, center.y + h * 0.14));
+    let tick_bottom = snap_pos_center(painter, Pos2::new(center.x, center.y + h * 0.31));
+    painter.line_segment(
+        [tick_top, tick_bottom],
+        Stroke::new(
+            snap_stroke(painter, 1.0_f32),
+            Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 120),
+        ),
+    );
+}
+
+/// Draw the history controls as vector icons instead of relying on a font's
+/// Unicode arrow coverage. This keeps the buttons visible across systems.
+fn history_icon_button(ui: &mut Ui, enabled: bool, redo: bool, key: &str) -> egui::Response {
+    let response = ui.add_enabled(
+        enabled,
+        egui::Button::new("").min_size(Vec2::new(28.0, 24.0)),
+    );
+    let rect = response.rect.shrink2(Vec2::new(7.0, 5.0));
+    let color = if enabled { TEXT } else { TEXT_DIM };
+    let stroke = Stroke::new(snap_stroke(ui.painter(), 1.7_f32), color);
+    let center = snap_pos_center(ui.painter(), rect.center());
+    let radius = snap_to_pixel(
+        ui.painter(),
+        (rect.width().min(rect.height()) * 0.48).max(3.0),
+    );
+    let arc_rect = Rect::from_center_size(center, Vec2::new(radius * 2.0, radius * 1.65));
+    let start = -std::f32::consts::FRAC_PI_2;
+    let sweep = std::f32::consts::PI * 1.5;
+    let mut points = Vec::with_capacity(25);
+    for index in 0..=24 {
+        let angle = start + sweep * index as f32 / 24.0;
+        let unit = Vec2::new(angle.cos(), angle.sin());
+        let point = Pos2::new(
+            if redo {
+                arc_rect.center().x - unit.x * arc_rect.width() * 0.5
+            } else {
+                arc_rect.center().x + unit.x * arc_rect.width() * 0.5
+            },
+            arc_rect.center().y + unit.y * arc_rect.height() * 0.5,
+        );
+        points.push(snap_pos(ui.painter(), point));
+    }
+    ui.painter().add(egui::Shape::line(points.clone(), stroke));
+    let tip = points[points.len() - 1];
+    let direction = if redo { 1.0 } else { -1.0 };
+    let arrow = |dx: f32, dy: f32| snap_pos(ui.painter(), tip + Vec2::new(-direction * dx, dy));
+    ui.painter().line_segment([tip, arrow(4.0, -3.0)], stroke);
+    ui.painter().line_segment([tip, arrow(4.0, 3.0)], stroke);
+    tt(response, key)
+}
+
+fn nav_item(ui: &mut Ui, selected: bool, label: &str) -> egui::Response {
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 34.0), Sense::click());
+    if selected {
+        ui.painter().rect_filled(rect, NAV_RADIUS, NAV_SELECTED);
+        let bar = Rect::from_min_max(
+            Pos2::new(rect.min.x, rect.min.y + 9.0),
+            Pos2::new(rect.min.x + 3.0, rect.max.y - 9.0),
+        );
+        ui.painter().rect_filled(bar, NAV_BAR_RADIUS, ACCENT);
+    } else if response.hovered() {
+        ui.painter()
+            .rect_filled(rect, NAV_RADIUS, crate::style::nav_hovered());
+    }
+    ui.painter().text(
+        Pos2::new(rect.min.x + 13.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(13.5),
+        if selected {
+            NAV_TEXT_SELECTED
+        } else {
+            NAV_TEXT
+        },
+    );
+    if response.hovered() {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    }
+}
 
 /// A key name in a keycap frame for the hint bar.
 fn keycap(ui: &mut Ui, label: &str) {
@@ -261,8 +529,18 @@ impl StudioApp {
         });
         if self.hot_save != before {
             prefs::store_hot_save(self.hot_save);
-            if self.hot_save && self.dirty() && self.field_errors.is_empty() {
-                self.save(true);
+            if self.hot_save {
+                if self.dirty() && self.field_errors.is_empty() {
+                    if self.save(true) {
+                        self.hot_save_pending = false;
+                    } else if self.is_busy() {
+                        self.hot_save_pending = true;
+                        if self.last_edit_at.is_none() {
+                            self.last_edit_at = Some(std::time::Instant::now());
+                        }
+                    }
+                }
+            } else {
                 self.hot_save_pending = false;
             }
         }
@@ -281,7 +559,7 @@ impl StudioApp {
         } else {
             restart_daemon_label(running)
         };
-        let busy = self.save_in_flight || self.restart_in_flight;
+        let busy = self.is_busy();
         let restart = tt(
             ui.add_enabled(
                 !busy,
@@ -302,19 +580,19 @@ impl StudioApp {
             ui.allocate_space(Vec2::new(width, 28.0));
             return;
         }
-        let dirty = self.dirty() && self.field_errors.is_empty();
-        let save = egui::Button::new(RichText::new("Save & Restart").strong().color(if dirty {
+        let can_save = self.dirty() && self.field_errors.is_empty() && !self.is_busy();
+        let save = egui::Button::new(RichText::new("Save & Restart").strong().color(if can_save {
             crate::style::WHITE
         } else {
             TEXT_DIM
         }))
-        .fill(if dirty {
+        .fill(if can_save {
             ACCENT.gamma_multiply(0.55)
         } else {
             FIELD_BG
         });
         let save_button = tt(
-            ui.add_enabled(dirty, save.min_size(Vec2::new(width, 28.0))),
+            ui.add_enabled(can_save, save.min_size(Vec2::new(width, 28.0))),
             "ui.action.save_restart",
         );
         self.chrome_stops.push((save_button.id, save_button.rect));
@@ -327,7 +605,7 @@ impl StudioApp {
     /// the sidebar controls exactly, so the menu never offers what a button
     /// would refuse.
     fn menu_items(&self) -> Vec<(String, bool)> {
-        let busy = self.save_in_flight || self.restart_in_flight;
+        let busy = self.is_busy();
         let running = self
             .live
             .lock()
@@ -341,7 +619,7 @@ impl StudioApp {
         vec![
             (
                 "Save & Restart".to_string(),
-                self.dirty() && self.field_errors.is_empty(),
+                self.dirty() && self.field_errors.is_empty() && !busy,
             ),
             ("Undo".to_string(), self.can_undo()),
             ("Redo".to_string(), !self.history_redo.is_empty()),
@@ -362,6 +640,7 @@ impl StudioApp {
     /// Toggle the menu. Opening selects the first enabled row.
     pub(crate) fn toggle_menu(&mut self) {
         self.show_menu = !self.show_menu;
+        self.menu_rect = Rect::NOTHING;
         if self.show_menu {
             let items = self.menu_items();
             self.menu_index = items.iter().position(|(_, enabled)| *enabled).unwrap_or(0);
@@ -387,8 +666,19 @@ impl StudioApp {
 
     /// Run the selected menu row, then close the menu.
     pub(crate) fn menu_activate(&mut self) {
+        let items = self.menu_items();
+        if !items
+            .get(self.menu_index)
+            .is_some_and(|(_, enabled)| *enabled)
+        {
+            return;
+        }
         match self.menu_index {
-            0 => self.save(true),
+            0 => {
+                if self.save(true) {
+                    self.hot_save_pending = false;
+                }
+            }
             1 => self.undo(),
             2 => self.redo(),
             3 => self.restart_daemon(),
@@ -399,6 +689,7 @@ impl StudioApp {
             }
         }
         self.show_menu = false;
+        self.menu_rect = Rect::NOTHING;
     }
 
     /// The main menu (close at the rail). It floats over the content; a click outside closes
@@ -407,14 +698,17 @@ impl StudioApp {
         if !self.show_menu {
             return;
         }
-        if ctx.input(|input| {
-            input.pointer.primary_clicked()
-                && input
-                    .pointer
-                    .interact_pos()
-                    .is_some_and(|pos| !self.menu_rect.contains(pos))
-        }) {
+        if self.menu_rect != Rect::NOTHING
+            && ctx.input(|input| {
+                input.pointer.primary_clicked()
+                    && input
+                        .pointer
+                        .interact_pos()
+                        .is_some_and(|pos| !self.menu_rect.contains(pos))
+            })
+        {
             self.show_menu = false;
+            self.menu_rect = Rect::NOTHING;
             return;
         }
         // The model may have changed while the menu stood open; keep the
@@ -748,11 +1042,10 @@ impl StudioApp {
         }
         let patch = self.patch().clone();
         let theme_patch = self.theme_patch().clone();
-        let key = format!("{}\n{}", patch.to_json(), theme_patch.to_json());
+        let key = self.current_patch_key();
         let settled = !ctx.input(|input| input.pointer.any_down());
         if settled && self.checked_patch != key {
-            self.validate();
-            self.checked_patch = key;
+            self.start_validate(key, false);
         }
         let mut rows = changes::change_rows(&self.loaded, &patch, "config.toml");
         rows.extend(changes::change_rows(
@@ -820,7 +1113,7 @@ impl StudioApp {
                                     ui.add_space(2.0);
                                     last_file = Some(row.file.as_str());
                                 }
-                                change_row(ui, row);
+                                crate::change_row(ui, row);
                             }
                         });
                     ui.add_space(4.0);
@@ -832,6 +1125,14 @@ impl StudioApp {
         }
     }
 
+    pub(crate) fn open_pending_preview_file(&mut self) {
+        let result =
+            write_pending_preview(&self.candidate).and_then(|path| changes::open_external(&path));
+        if let Err(error) = result {
+            self.set_action_error(crate::ActionErrorKind::Other, error);
+        }
+    }
+
     /// Open the validated candidate or the live file in the default editor, or
     /// the config folder in the file manager.
     fn open_actions(&mut self, ui: &mut Ui) {
@@ -840,15 +1141,11 @@ impl StudioApp {
             let open_preview = ui.small_button("Open Pending TOML");
             self.chrome_stops.push((open_preview.id, open_preview.rect));
             if open_preview.clicked() {
-                if self.candidate.is_empty() {
-                    self.validate();
-                }
-                let path = changes::preview_path();
-                let result = std::fs::write(&path, &self.candidate)
-                    .map_err(|error| format!("{}: {error}", path.display()))
-                    .and_then(|()| changes::open_external(&path));
-                if let Err(error) = result {
-                    self.set_action_error(crate::ActionErrorKind::Other, error);
+                let key = self.current_patch_key();
+                if !self.candidate.is_empty() && self.candidate_patch_key == key {
+                    self.open_pending_preview_file();
+                } else {
+                    self.start_validate(key, true);
                 }
             }
             let open_config = ui.small_button("Open Config");
@@ -1277,21 +1574,31 @@ mod tests {
         // A validation error from pending edits survives a successful restart.
         app.error = "some field error".to_string();
         app.restart_failed = false;
+        let generation = app.restart_generation;
         app.restart_tx
-            .send(json!({"ok": true}))
+            .send(crate::RestartResult {
+                generation,
+                result: json!({"ok": true}),
+            })
             .expect("restart channel open");
         app.poll_restart();
         assert_eq!(app.error, "some field error");
         assert!(!app.restart_failed);
         // A failed restart records its error; the next success clears it.
         app.restart_tx
-            .send(json!({"ok": false, "error": "daemon did not become ready within 5 seconds"}))
+            .send(crate::RestartResult {
+                generation,
+                result: json!({"ok": false, "error": "daemon did not become ready within 5 seconds"}),
+            })
             .expect("restart channel open");
         app.poll_restart();
         assert!(app.restart_failed);
         assert!(!app.error.is_empty());
         app.restart_tx
-            .send(json!({"ok": true}))
+            .send(crate::RestartResult {
+                generation,
+                result: json!({"ok": true}),
+            })
             .expect("restart channel open");
         app.poll_restart();
         assert!(app.error.is_empty());

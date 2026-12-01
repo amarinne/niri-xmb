@@ -23,21 +23,34 @@
 
 use anyhow::{Context, Result};
 use std::fs::{File, OpenOptions};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{Seek, SeekFrom, Write};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::io::AsRawFd;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 const LOCK_NAME: &str = "niri-xmb-config-studio.lock";
 const PROCESS_NAME: &str = "niri-xmb-config-studio";
 const TAKEOVER_GRACE: Duration = Duration::from_secs(5);
 const KILL_WAIT: Duration = Duration::from_secs(2);
+const MAX_TAKEOVER_ROUNDS: usize = 4;
+
+fn current_euid() -> u32 {
+    unsafe { libc::geteuid() }
+}
+
+fn proc_uid(pid: u32) -> Option<u32> {
+    std::fs::metadata(format!("/proc/{pid}"))
+        .ok()
+        .map(|meta| meta.uid())
+}
 
 /// Absolute lock path for this user session.
 pub fn studio_lock_path() -> PathBuf {
-    niri_xmb::paths::runtime_dir()
-        .unwrap_or_else(std::env::temp_dir)
-        .join(LOCK_NAME)
+    if let Some(dir) = niri_xmb::paths::runtime_dir() {
+        return dir.join(LOCK_NAME);
+    }
+    std::env::temp_dir().join(format!("niri-xmb-config-studio-{}.lock", current_euid()))
 }
 
 /// Parse `<pid> <starttime>` written by the lock holder.
@@ -91,13 +104,17 @@ fn is_self(pid: u32) -> bool {
     pid == std::process::id()
 }
 
-/// Whether `pid` currently looks like a running studio process.
+/// Whether `pid` currently looks like a running studio process owned by the
+/// current user.
 ///
 /// When `expected_starttime` is known the `/proc` start time must match, so a
 /// recycled PID is treated as unrelated. The current process is never its own
 /// predecessor.
 pub fn is_studio_process(pid: u32, expected_starttime: Option<u64>) -> bool {
     if is_self(pid) {
+        return false;
+    }
+    if proc_uid(pid) != Some(current_euid()) {
         return false;
     }
     let cmdline = match proc_cmdline(pid) {
@@ -110,10 +127,12 @@ pub fn is_studio_process(pid: u32, expected_starttime: Option<u64>) -> bool {
     let argv0_name = cmdline
         .split_whitespace()
         .next()
-        .and_then(|arg| std::path::Path::new(arg).file_name())
+        .and_then(|arg| Path::new(arg).file_name())
         .and_then(|name| name.to_str());
     let executable = proc_executable_name(pid);
-    let executable_name = executable.as_deref();
+    let executable_name = executable
+        .as_deref()
+        .map(|name| name.strip_suffix(" (deleted)").unwrap_or(name));
     if argv0_name != Some(PROCESS_NAME) && executable_name != Some(PROCESS_NAME) {
         return false;
     }
@@ -130,8 +149,9 @@ pub fn is_owner_alive(pid: u32, starttime: u64) -> bool {
 
 /// Whether a starter may signal this owner during takeover.
 ///
-/// True only for a live studio process that is not ourselves. Stale PIDs,
-/// recycled PIDs, and unrelated processes are never signalled.
+/// True only for a live studio process owned by the current user that is not
+/// ourselves. Stale PIDs, recycled PIDs, and unrelated processes are never
+/// signalled.
 pub fn should_terminate_owner(pid: u32, starttime: u64) -> bool {
     is_owner_alive(pid, starttime) && is_studio_process(pid, Some(starttime))
 }
@@ -148,7 +168,7 @@ fn try_lock_nb(file: &File) -> Result<bool> {
     anyhow::bail!("flock on studio lock failed: errno {errno}");
 }
 
-fn read_identity_file(path: &std::path::Path) -> Option<(u32, u64)> {
+fn read_identity_file(path: &Path) -> Option<(u32, u64)> {
     let text = std::fs::read_to_string(path).ok()?;
     parse_lock_identity(&text)
 }
@@ -176,13 +196,21 @@ fn kill_owner(pid: u32) {
     }
 }
 
-/// Find studio processes that predate the lock protocol.
-///
-/// Older installed binaries did not create the lock file. A new binary must
-/// still take over those instances, but only after checking the executable
-/// command line and recording the process start time so a recycled PID cannot
-/// be signalled accidentally.
-fn legacy_studio_processes() -> Vec<(u32, u64)> {
+/// Whether `pid` already has `lock_path` open, meaning it participates in the
+/// flock takeover protocol rather than being a pre-lock legacy process.
+fn process_holds_lock_file_open(pid: u32, lock_path: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(format!("/proc/{pid}/fd")) else {
+        return false;
+    };
+    entries
+        .filter_map(|entry| entry.ok())
+        .any(|entry| std::fs::read_link(entry.path()).ok().as_deref() == Some(lock_path))
+}
+
+/// Find pre-lock studio processes owned by the current user that started before
+/// this process and do not participate in the lock file protocol.
+fn legacy_studio_processes(lock_path: &Path) -> Vec<(u32, u64)> {
+    let own_starttime = proc_starttime(std::process::id());
     let Ok(entries) = std::fs::read_dir("/proc") else {
         return Vec::new();
     };
@@ -190,15 +218,20 @@ fn legacy_studio_processes() -> Vec<(u32, u64)> {
         .filter_map(|entry| entry.ok())
         .filter_map(|entry| entry.file_name().to_str()?.parse::<u32>().ok())
         .filter(|pid| is_studio_process(*pid, None))
+        .filter(|pid| !process_holds_lock_file_open(*pid, lock_path))
         .filter_map(|pid| proc_starttime(pid).map(|starttime| (pid, starttime)))
+        .filter(|(_, starttime)| own_starttime.is_none_or(|own| *starttime < own))
         .collect()
 }
 
-/// Terminate compatible pre-lock studio instances before acquiring our lock.
-fn terminate_legacy_studio_processes() {
-    let targets = legacy_studio_processes();
+/// Terminate compatible pre-lock studio instances after we hold the flock.
+fn terminate_legacy_studio_processes(lock_path: &Path) {
+    let targets = legacy_studio_processes(lock_path);
+    if targets.is_empty() {
+        return;
+    }
     for (pid, starttime) in &targets {
-        if is_owner_alive(*pid, *starttime) && is_studio_process(*pid, Some(*starttime)) {
+        if should_terminate_owner(*pid, *starttime) {
             terminate_owner(*pid);
         }
     }
@@ -215,7 +248,7 @@ fn terminate_legacy_studio_processes() {
     }
 
     for (pid, starttime) in targets {
-        if is_owner_alive(pid, starttime) && is_studio_process(pid, Some(starttime)) {
+        if should_terminate_owner(pid, starttime) {
             kill_owner(pid);
         }
     }
@@ -232,99 +265,152 @@ pub struct SingleInstanceGuard {
 ///
 /// At most one studio holds the lock. A starter that finds it held verifies
 /// the recorded owner is a live studio process, asks it to exit, waits for the
-/// lock, escalates once, then becomes the active instance. Unrelated or stale
-/// owners are never signalled; if the lock stays held by something else this
-/// returns an error instead of killing it.
+/// lock, re-verifies identity before escalating once, then becomes the active
+/// instance. Unrelated or stale owners are never signalled; if the lock stays
+/// held by something else this returns an error instead of killing it.
 pub fn acquire_single_instance() -> Result<SingleInstanceGuard> {
-    // Compatibility path for a studio started before takeover support was
-    // installed. New instances use the flock below; this scan only matches
-    // the studio process identity and never signals unrelated processes.
-    terminate_legacy_studio_processes();
-
     let path = studio_lock_path();
+    let guard =
+        acquire_single_instance_at(&path, TAKEOVER_GRACE, KILL_WAIT, should_terminate_owner)?;
+    // Compatibility path for a studio started before takeover support was
+    // installed. Run strictly after acquiring the flock so concurrent modern
+    // starters serialize through the lock file instead of killing each other.
+    terminate_legacy_studio_processes(&path);
+    Ok(guard)
+}
+
+fn acquire_single_instance_at<F>(
+    path: &Path,
+    takeover_grace: Duration,
+    kill_wait: Duration,
+    verify_owner: F,
+) -> Result<SingleInstanceGuard>
+where
+    F: Fn(u32, u64) -> bool,
+{
     let mut file = OpenOptions::new()
         .create(true)
         .truncate(false)
         .read(true)
         .write(true)
-        .open(&path)
+        .mode(0o600)
+        .open(path)
         .with_context(|| format!("cannot open studio lock {}", path.display()))?;
+    let meta = file
+        .metadata()
+        .with_context(|| format!("cannot stat studio lock {}", path.display()))?;
+    if !meta.is_file() || meta.uid() != current_euid() {
+        anyhow::bail!(
+            "studio lock {} is not an owner-owned regular file; refusing takeover",
+            path.display()
+        );
+    }
 
     if try_lock_nb(&file)? {
         write_identity(&mut file)?;
         return Ok(SingleInstanceGuard { _file: file });
     }
 
-    // The lock is held. The holder writes its identity right after acquiring,
-    // so allow a brief window for a racing starter to publish it.
-    let mut owner = read_identity_file(&path);
-    for _ in 0..10 {
-        if owner.is_some() {
-            break;
+    let mut last_pid = 0u32;
+    for _round in 0..MAX_TAKEOVER_ROUNDS {
+        // The lock is held. The holder writes its identity right after
+        // acquiring, so allow a brief window for a racing starter to publish it.
+        let mut owner = read_identity_file(path);
+        for _ in 0..10 {
+            if owner.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+            if try_lock_nb(&file)? {
+                write_identity(&mut file)?;
+                return Ok(SingleInstanceGuard { _file: file });
+            }
+            owner = read_identity_file(path);
         }
-        std::thread::sleep(Duration::from_millis(50));
+
+        // A second quick attempt covers a holder that just exited: the kernel
+        // released the lock but we raced the read.
         if try_lock_nb(&file)? {
             write_identity(&mut file)?;
             return Ok(SingleInstanceGuard { _file: file });
         }
-        owner = read_identity_file(&path);
+
+        let Some((pid, starttime)) = owner else {
+            anyhow::bail!(
+                "studio lock {} is held but has no owner identity; not signalling",
+                path.display()
+            );
+        };
+        last_pid = pid;
+        if !verify_owner(pid, starttime) {
+            anyhow::bail!(
+                "studio lock {} is held by pid {pid} which is not a live studio process; not signalling",
+                path.display()
+            );
+        }
+
+        terminate_owner(pid);
+        let start = Instant::now();
+        let mut owner_gone = false;
+        loop {
+            if try_lock_nb(&file)? {
+                write_identity(&mut file)?;
+                return Ok(SingleInstanceGuard { _file: file });
+            }
+            if !is_owner_alive(pid, starttime) {
+                owner_gone = true;
+                break;
+            }
+            if start.elapsed() >= takeover_grace {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+
+        if owner_gone {
+            // The verified owner exited, yet another starter may have taken
+            // the lock in between. Re-read and re-verify the new owner.
+            continue;
+        }
+
+        // Grace period expired: re-verify the exact process identity before
+        // escalating to SIGKILL so a recycled PID is never signalled.
+        if verify_owner(pid, starttime) {
+            kill_owner(pid);
+        } else {
+            continue;
+        }
+        let start = Instant::now();
+        loop {
+            if try_lock_nb(&file)? {
+                write_identity(&mut file)?;
+                return Ok(SingleInstanceGuard { _file: file });
+            }
+            if !is_owner_alive(pid, starttime) {
+                owner_gone = true;
+                break;
+            }
+            if start.elapsed() >= kill_wait {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+
+        // One last non-blocking attempt before retrying or giving up.
+        if try_lock_nb(&file)? {
+            write_identity(&mut file)?;
+            return Ok(SingleInstanceGuard { _file: file });
+        }
+        if !owner_gone {
+            break;
+        }
     }
 
-    // A second quick attempt covers a holder that just exited: the kernel
-    // released the lock but we raced the read.
     if try_lock_nb(&file)? {
         write_identity(&mut file)?;
         return Ok(SingleInstanceGuard { _file: file });
     }
-
-    let Some((pid, starttime)) = owner else {
-        anyhow::bail!(
-            "studio lock {} is held but has no owner identity; not signalling",
-            path.display()
-        );
-    };
-    if !should_terminate_owner(pid, starttime) {
-        anyhow::bail!(
-            "studio lock {} is held by pid {pid} which is not a live studio process; not signalling",
-            path.display()
-        );
-    }
-
-    terminate_owner(pid);
-    let start = Instant::now();
-    loop {
-        if try_lock_nb(&file)? {
-            write_identity(&mut file)?;
-            return Ok(SingleInstanceGuard { _file: file });
-        }
-        if start.elapsed() >= TAKEOVER_GRACE {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-
-    // Grace period expired: one escalation, then a final wait. A clean exit
-    // closes the holder's subscribe stream, freeing its daemon slot before
-    // the new instance connects.
-    kill_owner(pid);
-    let start = Instant::now();
-    loop {
-        if try_lock_nb(&file)? {
-            write_identity(&mut file)?;
-            return Ok(SingleInstanceGuard { _file: file });
-        }
-        if start.elapsed() >= KILL_WAIT {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-
-    // The old process may have exited without the lock releasing yet if we
-    // raced its close; one last non-blocking attempt before giving up.
-    let mut probe = String::new();
-    file.seek(SeekFrom::Start(0)).ok();
-    file.read_to_string(&mut probe).ok();
-    anyhow::bail!("previous config studio (pid {pid}) did not exit; lock still held")
+    anyhow::bail!("previous config studio (pid {last_pid}) did not exit; lock still held")
 }
 
 #[cfg(test)]
@@ -378,5 +464,128 @@ mod tests {
         assert_eq!(pid, own);
         assert_eq!(parsed_start, starttime);
         assert!(is_owner_alive(pid, parsed_start));
+    }
+
+    fn temp_lock_path(tag: &str) -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "niri-xmb-single-instance-{tag}-{}-{}.lock",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ))
+    }
+
+    fn spawn_lock_holder(lock_path: &Path, ignore_sigterm: bool) -> std::process::Child {
+        let trap = if ignore_sigterm { "trap '' TERM; " } else { "" };
+        let script = format!(
+            "{trap}exec 9>\"$1\"; flock -x 9; \
+             st=$(awk '{{sub(/.*\\) /, \"\"); print $20}}' /proc/$$/stat); \
+             printf '%s %s\\n' \"$$\" \"$st\" >&9; \
+             exec sleep 30"
+        );
+        let mut child = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(script)
+            .arg("sh")
+            .arg(lock_path)
+            .spawn()
+            .expect("spawn disposable lock holder");
+        // Wait until the child holds the flock and writes its identity.
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            if let Some((pid, _)) = read_identity_file(lock_path)
+                && pid == child.id()
+            {
+                return child;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("lock holder did not publish its identity");
+    }
+
+    #[test]
+    fn unrelated_lock_holder_is_refused_and_never_killed() {
+        let lock_path = temp_lock_path("unrelated");
+        let mut child = spawn_lock_holder(&lock_path, false);
+        let pid = child.id();
+        let starttime = proc_starttime(pid).expect("child starttime");
+
+        let result = acquire_single_instance_at(
+            &lock_path,
+            Duration::from_millis(100),
+            Duration::from_millis(100),
+            should_terminate_owner,
+        );
+        assert!(result.is_err(), "unrelated holder must not be killed");
+        assert!(
+            is_owner_alive(pid, starttime),
+            "unrelated child process must still be alive"
+        );
+
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = std::fs::remove_file(&lock_path);
+    }
+
+    #[test]
+    fn sigkill_escalation_rechecks_owner_identity_before_signalling() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let lock_path = temp_lock_path("reverify-kill");
+        // Child ignores SIGTERM so takeover reaches the SIGKILL escalation path.
+        let mut child = spawn_lock_holder(&lock_path, true);
+        let pid = child.id();
+        let starttime = proc_starttime(pid).expect("child starttime");
+
+        // Verify succeeds on the initial SIGTERM check, then returns false on
+        // re-check before SIGKILL (simulating PID recycling or identity loss).
+        let calls = AtomicUsize::new(0);
+        let result = acquire_single_instance_at(
+            &lock_path,
+            Duration::from_millis(120),
+            Duration::from_millis(120),
+            |p, s| {
+                let n = calls.fetch_add(1, Ordering::Relaxed);
+                n == 0 && p == pid && s == starttime
+            },
+        );
+        assert!(
+            result.is_err(),
+            "escalation without verified identity must abort"
+        );
+        assert!(
+            is_owner_alive(pid, starttime),
+            "child must NOT receive SIGKILL when re-verification fails"
+        );
+
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = std::fs::remove_file(&lock_path);
+    }
+
+    #[test]
+    fn verified_lock_holder_is_replaced_cleanly() {
+        let lock_path = temp_lock_path("verified-takeover");
+        let mut child = spawn_lock_holder(&lock_path, false);
+        let pid = child.id();
+        let starttime = proc_starttime(pid).expect("child starttime");
+
+        let guard = acquire_single_instance_at(
+            &lock_path,
+            Duration::from_secs(2),
+            Duration::from_secs(1),
+            |p, s| p == pid && s == starttime && is_owner_alive(p, s),
+        )
+        .expect("verified owner should be replaced cleanly");
+
+        let _ = child.wait();
+        let (holder_pid, _) = read_identity_file(&lock_path).expect("own identity written");
+        assert_eq!(holder_pid, std::process::id());
+        drop(guard);
+        let _ = std::fs::remove_file(&lock_path);
     }
 }
