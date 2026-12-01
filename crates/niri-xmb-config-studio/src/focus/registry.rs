@@ -36,6 +36,9 @@ pub(crate) struct FrameMarks {
     pub kinds: HashMap<Id, FieldKind>,
     /// Exact names for fields whose painted label is not row text.
     pub labels: HashMap<Id, String>,
+    /// Text inputs that edit local UI state rather than the config model, so
+    /// Ctrl+Z/Y stay inside the text box instead of triggering studio history.
+    pub local_text: Vec<Id>,
 }
 
 fn marks_id() -> Id {
@@ -110,6 +113,12 @@ pub(crate) fn mark_label(ui: &Ui, id: Id, label: &str) {
     with_marks(ui.ctx(), |marks| {
         marks.labels.insert(id, label.to_string());
     });
+}
+
+/// Mark a text input as local (non-model) so global undo/redo does not steal
+/// Ctrl+Z/Y from it or hold back Hot Save.
+pub(crate) fn mark_local_text(ui: &Ui, id: Id) {
+    with_marks(ui.ctx(), |marks| marks.local_text.push(id));
 }
 
 /// Ask the widget `id` to step its value by `delta` on the next build.

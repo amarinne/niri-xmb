@@ -41,10 +41,12 @@ impl Page {
                                 .text_color(TEXT_MUTED)
                                 .interactive(false),
                         );
+                        crate::focus::mark_local_text(ui, preview_box.id);
                         note_stop(stops, &preview_box);
                     } else {
                         let name_box = ui
                             .add(egui::TextEdit::singleline(&mut config.name).desired_width(width));
+                        crate::focus::mark_local_text(ui, name_box.id);
                         note_stop(stops, &name_box);
                     }
                     let units = config.name.encode_utf16().count();

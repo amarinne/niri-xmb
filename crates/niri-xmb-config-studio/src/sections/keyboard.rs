@@ -229,6 +229,7 @@ impl StudioApp {
                     .hint_text("Filter chord, action, owner, source, or context")
                     .desired_width(260.0),
             );
+            crate::focus::mark_local_text(ui, filter.id);
             self.text_stops.push((
                 self.content_focus.len(),
                 crate::osk::OskTarget::KeymapSearch,

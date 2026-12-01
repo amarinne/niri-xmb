@@ -15,8 +15,8 @@ mod registry;
 mod tests;
 
 pub(crate) use registry::{
-    FrameMarks, GroupMark, begin_marks, clear_steps, close_group, mark_kind, mark_label, mark_row,
-    open_group, request_step, take_marks, take_step,
+    FrameMarks, GroupMark, begin_marks, clear_steps, close_group, mark_kind, mark_label,
+    mark_local_text, mark_row, open_group, request_step, take_marks, take_step,
 };
 
 use eframe::egui::{self, Id, Rect};

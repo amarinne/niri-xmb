@@ -311,12 +311,14 @@ fn dock_search_field(ui: &mut Ui, rect: Rect, text: &mut String, enabled: bool) 
             .max_rect(rect)
             .layout(Layout::centered_and_justified(egui::Direction::TopDown)),
     );
-    child.add_enabled(
+    let response = child.add_enabled(
         enabled,
         egui::TextEdit::singleline(text)
             .hint_text(i18n::label_for_key("ui.buttons.search", "Search Actions"))
             .desired_width(rect.width()),
-    )
+    );
+    crate::focus::mark_local_text(ui, response.id);
+    response
 }
 
 /// A fixed square icon button: background, painted icon, and the accessible

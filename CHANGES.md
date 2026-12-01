@@ -1,5 +1,9 @@
 # Changes
 
+## Unreleased
+
+- Fix Config Studio `Ctrl+Z`/`Ctrl+Shift+Z` and `Hot Save` editing: clear cached numeric and colour drafts on undo/redo, coalesce slider drags and typing into single undo steps, keep `Ctrl+Z` local inside non-model text fields, fix `Ctrl+Shift+Z` redo, and batch Hot Save settles across typing and undo bursts without retrying failed saves.
+
 ## 0.3.0 (2026-11-29)
 
 - Add `gamepad.studio_navigation` and the Device `Studio Navigation` toggle to inspect controller input without moving Config Studio focus or switching pages.

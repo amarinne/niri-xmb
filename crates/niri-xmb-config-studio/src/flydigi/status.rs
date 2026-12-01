@@ -326,6 +326,7 @@ impl Page {
                     .desired_width(width)
                     .hint_text("~/.local/state/niri-xmb/controller-profiles/slot1.json"),
             );
+            crate::focus::mark_local_text(ui, path_box.id);
             note_stop(stops, &path_box);
             changed = path_box.changed();
             if let Some(error) = error.as_deref() {

@@ -70,6 +70,7 @@ impl StudioApp {
     /// splits the stop list into page stops and chrome stops.
     pub(crate) fn register_tree(&mut self, ctx: &egui::Context, page_len: usize) {
         let mut marks = focus::take_marks(ctx);
+        self.local_text_ids = std::mem::take(&mut marks.local_text);
         for group in &marks.groups {
             self.focus.register_group(group);
         }
@@ -359,6 +360,7 @@ impl StudioApp {
             self.model = edit.model;
             self.numeric_text = edit.numeric_text;
             self.flydigi.restore(edit.flydigi);
+            self.sync_after_cancel();
         }
     }
 
