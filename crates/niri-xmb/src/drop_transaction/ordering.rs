@@ -163,6 +163,7 @@ fn missing_snapshot() -> Snapshot {
 /// projection matches. See `transaction_plan`.
 fn matching_snapshot() -> Snapshot {
     let mut snapshot = protocol_snapshot();
+    snapshot.generation += 1;
     let output = snapshot.outputs.get_mut("eDP-1").unwrap();
     output.workspaces[0].id = u64::MAX;
     snapshot

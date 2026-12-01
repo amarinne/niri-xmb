@@ -38,10 +38,27 @@ pub fn state_dir() -> Option<PathBuf> {
     .map(|base| base.join(APP_DIR))
 }
 
-/// Persistent state directory, falling back to `/tmp/niri-xmb` when no XDG or
-/// home directory is available.
+/// Persistent state directory, falling back to an owner-private runtime or
+/// UID-scoped temporary directory when no XDG state or home directory is set.
 pub fn state_dir_or_tmp() -> PathBuf {
-    state_dir().unwrap_or_else(|| PathBuf::from("/tmp").join(APP_DIR))
+    state_dir_or_tmp_with(
+        std::env::var_os("XDG_STATE_HOME"),
+        std::env::var_os("HOME"),
+        std::env::var_os("XDG_RUNTIME_DIR"),
+        unsafe { libc::geteuid() },
+    )
+}
+
+fn state_dir_or_tmp_with(
+    xdg_state: Option<OsString>,
+    home: Option<OsString>,
+    xdg_runtime: Option<OsString>,
+    uid: libc::uid_t,
+) -> PathBuf {
+    resolve_xdg_dir(xdg_state, home, ".local/state")
+        .map(|base| base.join(APP_DIR))
+        .or_else(|| absolute_env_path(xdg_runtime).map(|dir| dir.join(APP_DIR)))
+        .unwrap_or_else(|| PathBuf::from(format!("/tmp/{APP_DIR}-{uid}")))
 }
 
 /// Directory storing pre-write FlyDigi controller profile and LED backups.
@@ -176,6 +193,31 @@ mod tests {
         assert_eq!(
             expand_home_with(Path::new("relative/theme.toml"), home),
             PathBuf::from("relative/theme.toml")
+        );
+    }
+
+    #[test]
+    fn state_dir_fallback_prefers_runtime_dir_and_scopes_tmp_by_uid() {
+        assert_eq!(
+            state_dir_or_tmp_with(
+                Some(OsString::from("/custom/state")),
+                Some(OsString::from("/home/alice")),
+                Some(OsString::from("/run/user/1000")),
+                1000,
+            ),
+            PathBuf::from("/custom/state/niri-xmb")
+        );
+        assert_eq!(
+            state_dir_or_tmp_with(None, None, Some(OsString::from("/run/user/1000")), 1000,),
+            PathBuf::from("/run/user/1000/niri-xmb")
+        );
+        assert_eq!(
+            state_dir_or_tmp_with(None, None, Some(OsString::from("relative")), 1042),
+            PathBuf::from("/tmp/niri-xmb-1042")
+        );
+        assert_eq!(
+            state_dir_or_tmp_with(None, None, None, 1042),
+            PathBuf::from("/tmp/niri-xmb-1042")
         );
     }
 }

@@ -7,7 +7,7 @@
 //! itself the day the stream lands.
 
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
@@ -22,6 +22,7 @@ struct MirrorSlot {
     pending: Option<String>,
     writing: bool,
     closed: bool,
+    published_identity: Option<(u64, u64)>,
 }
 
 /// A snapshot file rewritten atomically by a background worker so disk I/O
@@ -69,7 +70,7 @@ impl SnapshotMirror {
     /// bursts collapse to the newest frame.
     pub fn write(&self, body: impl Into<String>) {
         let (lock, signal) = &*self.shared;
-        let mut slot = lock.lock().unwrap();
+        let mut slot = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if slot.closed {
             return;
         }
@@ -81,7 +82,7 @@ impl SnapshotMirror {
     #[cfg(test)]
     pub(crate) fn flush(&self) {
         let (lock, signal) = &*self.shared;
-        let mut slot = lock.lock().unwrap();
+        let mut slot = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         while slot.pending.is_some() || slot.writing {
             slot = signal
                 .wait(slot)
@@ -94,7 +95,7 @@ fn mirror_worker(shared: Arc<(Mutex<MirrorSlot>, Condvar)>, path: PathBuf, temp:
     let (lock, signal) = &*shared;
     loop {
         let body = {
-            let mut slot = lock.lock().unwrap();
+            let mut slot = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             loop {
                 if slot.closed {
                     return;
@@ -108,10 +109,17 @@ fn mirror_worker(shared: Arc<(Mutex<MirrorSlot>, Condvar)>, path: PathBuf, temp:
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
             }
         };
-        if let Err(error) = write_atomic(&path, &temp, &body) {
-            tracing::debug!(%error, path = %path.display(), "failed to mirror snapshot");
+        let written_identity = match write_atomic(&path, &temp, &body) {
+            Ok(identity) => Some(identity),
+            Err(error) => {
+                tracing::debug!(%error, path = %path.display(), "failed to mirror snapshot");
+                None
+            }
+        };
+        let mut slot = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(identity) = written_identity {
+            slot.published_identity = Some(identity);
         }
-        let mut slot = lock.lock().unwrap();
         slot.writing = false;
         signal.notify_all();
     }
@@ -120,7 +128,7 @@ fn mirror_worker(shared: Arc<(Mutex<MirrorSlot>, Condvar)>, path: PathBuf, temp:
 /// Write to a private temporary file in the same directory and rename into
 /// place, so readers see either the previous complete snapshot or the new one.
 /// Mode 0600: a snapshot carries window titles.
-fn write_atomic(path: &Path, temp: &Path, body: &str) -> std::io::Result<()> {
+fn write_atomic(path: &Path, temp: &Path, body: &str) -> std::io::Result<(u64, u64)> {
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
@@ -130,15 +138,18 @@ fn write_atomic(path: &Path, temp: &Path, body: &str) -> std::io::Result<()> {
     file.write_all(body.as_bytes())?;
     file.write_all(b"\n")?;
     file.sync_data()?;
+    let metadata = file.metadata()?;
+    let identity = (metadata.dev(), metadata.ino());
     drop(file);
-    std::fs::rename(temp, path)
+    std::fs::rename(temp, path)?;
+    Ok(identity)
 }
 
 impl Drop for SnapshotMirror {
     fn drop(&mut self) {
         let (lock, signal) = &*self.shared;
         {
-            let mut slot = lock.lock().unwrap();
+            let mut slot = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             slot.closed = true;
             slot.pending = None;
         }
@@ -147,7 +158,17 @@ impl Drop for SnapshotMirror {
             let _ = worker.join();
         }
         let _ = std::fs::remove_file(&self.temp);
-        let _ = std::fs::remove_file(&self.path);
+        let published_identity = lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .published_identity;
+        if let Some((dev, ino)) = published_identity
+            && std::fs::symlink_metadata(&self.path).is_ok_and(|metadata| {
+                metadata.file_type().is_file() && metadata.dev() == dev && metadata.ino() == ino
+            })
+        {
+            let _ = std::fs::remove_file(&self.path);
+        }
     }
 }
 
@@ -211,6 +232,41 @@ mod tests {
         drop(mirror);
         assert!(!path.exists());
         assert!(!temp.exists());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn mirror_drop_preserves_unowned_or_replaced_snapshot_files() {
+        let dir =
+            std::env::temp_dir().join(format!("niri-xmb-mirror-identity-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("snapshot.json");
+        std::fs::write(&path, "{\"generation\":99}\n").unwrap();
+
+        // A mirror that never wrote must not delete an active daemon's mirror.
+        let idle = SnapshotMirror::at(path.clone(), dir.join("idle.tmp")).unwrap();
+        drop(idle);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap().trim(),
+            "{\"generation\":99}"
+        );
+
+        // A mirror whose file was replaced by a newer daemon must leave the new file intact.
+        let old = SnapshotMirror::at(path.clone(), dir.join("old.tmp")).unwrap();
+        old.write("{\"generation\":1}");
+        old.flush();
+        let replacement = SnapshotMirror::at(path.clone(), dir.join("new.tmp")).unwrap();
+        replacement.write("{\"generation\":2}");
+        replacement.flush();
+
+        drop(old);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap().trim(),
+            "{\"generation\":2}"
+        );
+
+        drop(replacement);
+        assert!(!path.exists());
         std::fs::remove_dir_all(&dir).ok();
     }
 }
