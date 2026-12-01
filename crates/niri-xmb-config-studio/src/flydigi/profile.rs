@@ -21,6 +21,7 @@ impl Page {
             t("ui.flydigi.section.profile", "Slot Profile"),
             |ui| {
                 let needs_cleaning = name_needs_cleaning(&config.name);
+                let mut name_rect = ui.min_rect();
                 ui.horizontal_wrapped(|ui| {
                     ui.label(
                         RichText::new(t("ui.flydigi.profile_name", "Name"))
@@ -31,8 +32,8 @@ impl Page {
                     if needs_cleaning {
                         // The studio font has no glyphs for the stored name,
                         // so the field shows a read-only printable preview.
-                        // The raw value stays in the model until Clear/Use
-                        // printable is clicked.
+                        // The raw value stays in the model until Use Printable
+                        // Name is clicked; the preview is not an interactive stop.
                         let mut preview = sanitize_profile_name(&config.name)
                             .unwrap_or_else(|| t("ui.flydigi.unnamed", "Unnamed").to_string());
                         let preview_box = ui.add(
@@ -41,13 +42,13 @@ impl Page {
                                 .text_color(TEXT_MUTED)
                                 .interactive(false),
                         );
-                        crate::focus::mark_local_text(ui, preview_box.id);
-                        note_stop(stops, &preview_box);
+                        name_rect = preview_box.rect;
                     } else {
                         let name_box = ui
                             .add(egui::TextEdit::singleline(&mut config.name).desired_width(width));
                         crate::focus::mark_local_text(ui, name_box.id);
                         note_stop(stops, &name_box);
+                        name_rect = name_box.rect;
                     }
                     let units = config.name.encode_utf16().count();
                     ui.label(
@@ -56,7 +57,6 @@ impl Page {
                             .color(TEXT_DIM),
                     );
                 });
-                let name_rect = stops.last().map_or(ui.min_rect(), |(_, rect)| *rect);
                 if config.name.encode_utf16().count() > NAME_MAX_UTF16_UNITS {
                     crate::widgets::warn_hover(
                         ui,

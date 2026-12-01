@@ -1047,6 +1047,535 @@ fn failed_profile_worker_reports_input_restore_on_open_and_slot_read() {
 }
 
 #[test]
+fn auto_trigger_edit_dirties_and_round_trips_through_to_bytes() {
+    let (mut page, _events, _jobs) = manual();
+    assert!(!page.dirty());
+    {
+        let auto = &mut page.config.as_mut().unwrap().auto_triggers[0];
+        auto.mode = auto.mode.wrapping_add(1);
+        auto.mixed_border = auto.mixed_border.wrapping_add(3);
+    }
+    page.invalidate();
+    page.update_derived();
+    assert!(page.dirty());
+    assert!(
+        page.write_summary().contains("triggers"),
+        "write confirmation must report triggers, not 0 changes: {}",
+        page.write_summary()
+    );
+    let encoded = page.config.as_ref().unwrap().to_bytes().unwrap();
+    let reparsed = ControllerConfig::parse(&encoded).unwrap();
+    assert_eq!(
+        reparsed.auto_triggers[0],
+        page.config.as_ref().unwrap().auto_triggers[0]
+    );
+}
+
+#[test]
+fn partial_save_clears_slot_cache_and_updates_tab_name() {
+    let (mut page, events, jobs) = manual();
+    assert!(page.slots[0].is_some());
+    page.config.as_mut().unwrap().name = "Updated".into();
+    page.led.as_mut().unwrap().light_scale ^= 1;
+    assert!(page.request_save());
+    page.confirm_save();
+    let Job::Save {
+        id, slot, config, ..
+    } = jobs.try_recv().unwrap()
+    else {
+        panic!("save");
+    };
+    events
+        .send(Event::Saved {
+            id,
+            slot,
+            result: Err(SaveFailure {
+                error: "lighting: device busy".into(),
+                profile_written: true,
+                lighting_written: false,
+                profile_uncertain: false,
+                lighting_uncertain: false,
+                backup: None,
+                input: Some(fixture::restored_input()),
+                written: Some(Box::new(Snapshot {
+                    config: config.map(|c| *c),
+                    led: None,
+                })),
+            }),
+        })
+        .unwrap();
+    page.poll();
+    assert!(
+        page.slots[0].is_none(),
+        "partial write must invalidate stale cached slot snapshot"
+    );
+    assert_eq!(
+        page.summary.as_ref().unwrap().slots[0].name,
+        "Updated",
+        "slot tab name must reflect written profile"
+    );
+    // Discard the remaining lighting edit and switch away + back: must re-read USB.
+    page.discard_edits();
+    assert!(!page.dirty());
+    page.read_slot(1);
+    let _ = jobs.try_recv().unwrap();
+    let load1 = page.request_id;
+    events.send(profile(load1, 1)).unwrap();
+    events.send(lighting(load1, 1)).unwrap();
+    page.poll();
+    page.read_slot(0);
+    assert!(
+        matches!(jobs.try_recv().unwrap(), Job::Load { slot: 0, .. }),
+        "returning to slot 0 after partial write must read USB, not stale cache"
+    );
+}
+
+struct CountingReader {
+    config_reads: usize,
+    led_reads: usize,
+    fail_led: bool,
+}
+
+impl ConfigReader for CountingReader {
+    fn identify(&mut self) -> anyhow::Result<DeviceInfo> {
+        unreachable!()
+    }
+    fn read_config(&mut self, slot: u8) -> anyhow::Result<Vec<u8>> {
+        self.config_reads += 1;
+        fixture::config(usize::from(slot))
+            .and_then(|c| c.to_bytes().map_err(|e| format!("{e:#}")))
+            .map_err(anyhow::Error::msg)
+    }
+    fn read_led_config(&mut self, _slot: u8) -> anyhow::Result<Vec<u8>> {
+        self.led_reads += 1;
+        if self.fail_led {
+            anyhow::bail!("led readback failed");
+        }
+        fixture::led()
+            .and_then(|l| l.to_bytes().map_err(|e| format!("{e:#}")))
+            .map_err(anyhow::Error::msg)
+    }
+}
+
+#[test]
+fn lighting_only_save_skips_profile_read_and_reports_lighting_saved_on_error() {
+    let mut reader = CountingReader {
+        config_reads: 0,
+        led_reads: 0,
+        fail_led: false,
+    };
+    let snap = read_saved_sections(&mut reader, 0, false, true).expect("lighting readback");
+    assert_eq!(
+        reader.config_reads, 0,
+        "lighting-only save must not read profile over USB"
+    );
+    assert_eq!(reader.led_reads, 2); // read_led_stable reads twice
+    assert!(snap.config.is_none());
+    assert!(snap.led.is_some());
+
+    // Simulate Event::Saved failure after lighting already wrote.
+    let (mut page, events, jobs) = manual();
+    page.led.as_mut().unwrap().light_scale ^= 1;
+    assert!(page.request_save());
+    page.confirm_save();
+    let Job::Save { id, slot, led, .. } = jobs.try_recv().unwrap() else {
+        panic!("save");
+    };
+    events
+        .send(Event::Saved {
+            id,
+            slot,
+            result: Err(SaveFailure {
+                error: "lighting readback failed".into(),
+                profile_written: false,
+                lighting_written: true,
+                profile_uncertain: false,
+                lighting_uncertain: false,
+                backup: None,
+                input: Some(fixture::restored_input()),
+                written: Some(Box::new(Snapshot {
+                    config: None,
+                    led: led.map(|l| *l),
+                })),
+            }),
+        })
+        .unwrap();
+    page.poll();
+    assert!(page.slots[0].is_none());
+    assert!(!page.dirty());
+    let notice = page.notice.as_ref().expect("error notice");
+    assert!(notice.error);
+    assert!(
+        notice.text.contains("lighting saved"),
+        "notice must report lighting saved: {}",
+        notice.text
+    );
+}
+
+#[test]
+fn discard_edits_restores_baselines_offline_and_while_swapped_without_usb() {
+    let (mut page, _events, jobs) = manual();
+    let orig_name = page.config.as_ref().unwrap().name.clone();
+    let orig_scale = page.led.as_ref().unwrap().light_scale;
+    page.config.as_mut().unwrap().name = "Unsaved".into();
+    page.led.as_mut().unwrap().light_scale ^= 1;
+    page.summary = None;
+    page.different_controller = true;
+    page.pending_switch = true;
+    page.invalidate();
+    page.update_derived();
+    assert!(page.dirty());
+
+    // Busy blocks discard.
+    page.activity = Some(Activity::Read(0));
+    page.discard_edits();
+    assert!(page.dirty(), "discard must be ignored while busy");
+
+    // Not busy: restores baselines cleanly offline with zero USB jobs.
+    page.activity = None;
+    page.discard_edits();
+    assert!(!page.dirty());
+    assert_eq!(page.config.as_ref().unwrap().name, orig_name);
+    assert_eq!(page.led.as_ref().unwrap().light_scale, orig_scale);
+    assert!(!page.pending_switch);
+    assert!(page.pending_write.is_none());
+    assert!(jobs.try_recv().is_err(), "discard must not open USB");
+}
+
+#[test]
+fn refresh_disconnect_and_controller_mismatch_clear_pending_write_and_block_save() {
+    let (mut page, events, jobs) = manual();
+    page.config.as_mut().unwrap().name = "Edited".into();
+    page.invalidate();
+    page.update_derived();
+
+    // Refresh clears open pending_write.
+    assert!(page.request_save());
+    assert_eq!(page.pending_write, Some(0));
+    page.refresh();
+    assert_eq!(page.pending_write, None);
+    let Job::Refresh { id, .. } = jobs.try_recv().unwrap() else {
+        panic!("refresh");
+    };
+    // Even if pending_write were somehow set, Summary Err clears it and blocks save.
+    page.pending_write = Some(0);
+    events
+        .send(Event::Summary {
+            id,
+            result: Err("disconnected".into()),
+            continues: None,
+        })
+        .unwrap();
+    page.poll();
+    assert_eq!(page.pending_write, None);
+    assert!(!page.can_request_save());
+    assert!(!page.can_request_save_cached());
+    page.pending_write = Some(0);
+    page.confirm_save();
+    assert_eq!(page.pending_write, None);
+    assert!(jobs.try_recv().is_err());
+
+    // different_controller with Some(summary) still blocks save and confirm_save.
+    page.summary = fixture::summary().ok();
+    page.different_controller = true;
+    page.invalidate();
+    page.update_derived();
+    assert!(!page.can_request_save());
+    assert!(!page.can_request_save_cached());
+    page.pending_write = Some(0);
+    page.confirm_save();
+    assert_eq!(page.pending_write, None);
+    assert!(jobs.try_recv().is_err());
+
+    // pending_switch also blocks save.
+    page.different_controller = false;
+    page.pending_switch = true;
+    page.invalidate();
+    page.update_derived();
+    assert!(!page.can_request_save());
+    assert!(!page.can_request_save_cached());
+    page.pending_write = Some(0);
+    page.confirm_save();
+    assert_eq!(page.pending_write, None);
+    assert!(jobs.try_recv().is_err());
+}
+
+#[test]
+fn default_profile_path_follows_slot_switches_and_preserves_custom_path() {
+    let (mut page, events, jobs) = manual();
+    assert_eq!(page.profile_path, io::default_profile_path(0));
+
+    // Switching slots advances the default path.
+    page.read_slot(2);
+    assert_eq!(page.profile_path, io::default_profile_path(2));
+    let Job::Load { id, .. } = jobs.try_recv().unwrap() else {
+        panic!("load");
+    };
+    events.send(profile(id, 2)).unwrap();
+    events.send(lighting(id, 2)).unwrap();
+    page.poll();
+
+    // Initial active-slot load advances the default path too.
+    page.config = None;
+    page.baseline_config = None;
+    page.refresh();
+    let Job::Refresh { id, .. } = jobs.try_recv().unwrap() else {
+        panic!("refresh");
+    };
+    let mut summary = fixture::summary().unwrap();
+    summary.active = 3;
+    events
+        .send(Event::Summary {
+            id,
+            result: Ok(Box::new(PageLoad {
+                summary,
+                input: fixture::restored_input(),
+                slot: None,
+            })),
+            continues: Some(3),
+        })
+        .unwrap();
+    events.send(profile(id, 3)).unwrap();
+    events.send(lighting(id, 3)).unwrap();
+    page.poll();
+    assert_eq!(page.selected, 3);
+    assert_eq!(page.profile_path, io::default_profile_path(3));
+
+    // Explicit custom path is preserved across slot switches.
+    page.set_profile_path("/tmp/my-custom-profile.json");
+    page.read_slot(1);
+    assert_eq!(page.profile_path, "/tmp/my-custom-profile.json");
+}
+
+#[test]
+fn macro_delay_max_round_trips_without_staying_dirty() {
+    let (mut page, events, jobs) = manual();
+    page.config
+        .as_mut()
+        .unwrap()
+        .macros
+        .push(niri_xmb::flydigi::config::Macro {
+            button: 18,
+            trigger_type: 1,
+            steps: vec![niri_xmb::flydigi::config::MacroStep {
+                time_ms: fields::MS_MAX,
+                button: 4,
+                state: 1,
+            }],
+        });
+    assert!(page.request_save());
+    page.confirm_save();
+    let Job::Save {
+        id, slot, config, ..
+    } = jobs.try_recv().unwrap()
+    else {
+        panic!("save");
+    };
+    let written = Snapshot {
+        config: config.map(|c| *c),
+        led: None,
+    }
+    .normalize()
+    .unwrap();
+    assert_eq!(
+        written.config.as_ref().unwrap().macros[0].steps[0].time_ms,
+        fields::MS_MAX
+    );
+    events
+        .send(Event::Saved {
+            id,
+            slot,
+            result: Ok((
+                SaveReport {
+                    message: "Saved".into(),
+                    backup: None,
+                    input: fixture::restored_input(),
+                    stored: None,
+                },
+                Box::new(written),
+            )),
+        })
+        .unwrap();
+    page.poll();
+    assert!(!page.dirty());
+}
+
+#[test]
+fn import_slot_bounds_files_clears_pending_switch_and_matches_json_vs_bin_dirty() {
+    let (mut page, _events, _jobs) = manual();
+    // Trailing-slash directory path is rejected.
+    page.set_profile_path("/tmp/some-dir/");
+    page.import_slot();
+    assert!(
+        page.profile_error()
+            .expect("trailing slash error")
+            .contains("is not a file path")
+    );
+
+    // Oversized file (> 1 MiB) is rejected before reading into memory.
+    let big = temp_file("oversized");
+    std::fs::write(&big, vec![b' '; 1024 * 1024 + 16]).unwrap();
+    page.set_profile_path(big.display().to_string());
+    page.import_slot();
+    assert!(
+        page.profile_error()
+            .expect("oversized error")
+            .contains("is too large")
+    );
+    let _ = std::fs::remove_file(&big);
+
+    // Importing slot 0 raw .bin clears pending_switch and matches JSON dirty semantics.
+    let raw_path = temp_file("slot0-raw");
+    let raw = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../niri-xmb/tests/fixtures/flydigi/slot0.bin"),
+    )
+    .unwrap();
+    std::fs::write(&raw_path, &raw).unwrap();
+    page.pending_switch = true;
+    page.set_profile_path(raw_path.display().to_string());
+    page.import_slot();
+    assert!(page.profile_error().is_none());
+    assert!(!page.pending_switch);
+    assert!(
+        page.dirty(),
+        "raw .bin import must match JSON import dirty semantics"
+    );
+    assert_eq!(page.write_summary(), "imported profile");
+    page.discard_edits();
+    assert!(!page.dirty());
+    let _ = std::fs::remove_file(&raw_path);
+}
+
+#[test]
+fn mapping_delete_and_turbo_off_clear_hidden_turbo_type() {
+    let stored = niri_xmb::flydigi::config::KeyMapping {
+        key: "A".into(),
+        target: niri_xmb::flydigi::config::KeyTarget::Identity,
+        turbo_type: 1,
+        turbo: 0,
+    };
+    let mut edited = stored.clone();
+    mapping::toggle_key_turbo(&mut edited, Some(&stored));
+    assert!(edited.turbo > 0);
+    edited.turbo_type = 2;
+    mapping::toggle_key_turbo(&mut edited, Some(&stored));
+    assert_eq!(edited.turbo, 0);
+    assert_eq!(edited.turbo_type, 1);
+    assert!(!mapping::key_changed(&edited, &stored));
+
+    edited.target = niri_xmb::flydigi::config::KeyTarget::Button(5);
+    edited.turbo = 15;
+    edited.turbo_type = 2;
+    mapping::reset_deleted_key(&mut edited, Some(&stored));
+    assert_eq!(
+        edited.target,
+        niri_xmb::flydigi::config::KeyTarget::Identity
+    );
+    assert_eq!(edited.turbo, 0);
+    assert_eq!(edited.turbo_type, 1);
+    assert!(!mapping::key_changed(&edited, &stored));
+}
+
+#[test]
+fn macro_add_encode_error_persists_across_frames_until_edited() {
+    let (mut page, _events, _jobs) = manual();
+    page.config.as_mut().unwrap().name = "a".repeat(20);
+    let err = macros::try_add_macro(page.config.as_mut().unwrap()).unwrap_err();
+    page.macro_error = Some(err);
+    let ctx = egui::Context::default();
+    for _ in 0..3 {
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                page.show(ui, false);
+            });
+        });
+    }
+    assert!(
+        page.macro_error.is_some(),
+        "macro add failure must survive subsequent frames"
+    );
+    page.discard_edits();
+    assert!(page.macro_error.is_none());
+}
+
+#[test]
+fn unprintable_profile_name_skips_readonly_preview_stop() {
+    let mut page = Page::fixture(FixtureOptions {
+        state: FixtureState::Idle,
+        slot: 1, // Slot 2 has CJK name "枪战游戏配置"
+        focus: Some("profile".to_string()),
+    });
+    let ctx = egui::Context::default();
+    let _ = ctx.run(egui::RawInput::default(), |ctx| {
+        crate::focus::begin_marks(ctx);
+        egui::CentralPanel::default().show(ctx, |ui| {
+            page.profile_card(ui);
+        });
+        let marks = crate::focus::take_marks(ctx);
+        assert!(
+            marks.local_text.is_empty(),
+            "non-interactive preview box must not register as a local_text target"
+        );
+    });
+    assert!(
+        !page.content_stops.is_empty(),
+        "Use Printable Name button remains registered as a focus stop"
+    );
+}
+
+#[test]
+fn worker_skips_obsolete_refresh_and_switch_and_write_timeout_invalidates_slot_cache() {
+    // 1. Worker skips obsolete Refresh and SwitchController jobs.
+    let (source, _saves, loads) = super::tests::TestSource::new();
+    let (job_tx, jobs) = mpsc::channel();
+    let (event_tx, events) = mpsc::channel();
+    job_tx
+        .send(Job::Refresh {
+            id: 1,
+            target: OpenTarget::Active,
+        })
+        .unwrap();
+    job_tx.send(Job::SwitchController { id: 2 }).unwrap();
+    job_tx
+        .send(Job::Refresh {
+            id: 3,
+            target: OpenTarget::Active,
+        })
+        .unwrap();
+    drop(job_tx);
+    worker(
+        Box::new(source),
+        jobs,
+        event_tx,
+        std::sync::Arc::new(std::sync::atomic::AtomicU64::new(3)),
+    );
+    assert_eq!(
+        loads.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "only the latest Refresh (id 3) should run"
+    );
+    let received: Vec<Event> = events.try_iter().collect();
+    assert_eq!(received.len(), 3); // Summary + Profile + Lighting for id 3 only
+
+    // 2. Timed-out write invalidates cached slot snapshot.
+    let (mut page, _events, _jobs) = manual();
+    assert!(page.slots[0].is_some());
+    page.config.as_mut().unwrap().name = "Timeout".into();
+    assert!(page.request_save());
+    page.confirm_save();
+    assert_eq!(page.activity, Some(Activity::Write(0)));
+    page.started = Some(std::time::Instant::now() - std::time::Duration::from_secs(121));
+    page.poll();
+    assert!(!page.busy());
+    assert!(
+        page.slots[0].is_none(),
+        "write timeout must invalidate cached slot 0"
+    );
+    assert!(page.notice.as_ref().is_some_and(|notice| notice.error));
+}
+
+#[test]
 fn hardware_write_error_info_classifies_uncertainty_and_preserves_backup() {
     let backup = std::path::PathBuf::from("/tmp/backups/100-1-0/slot0.bin");
     let unchanged = anyhow::Error::new(HardwareWriteError {
@@ -1369,4 +1898,28 @@ fn worker_switch_controller_rebinds_pinned_uid() {
 
     drop(jobs);
     handle.join().unwrap();
+}
+
+#[test]
+fn lighting_card_colour_controls_register_controller_operable_text_stops() {
+    let mut page = Page::fixture(FixtureOptions {
+        state: FixtureState::Idle,
+        slot: 0,
+        focus: Some("lighting".to_string()),
+    });
+    let ctx = egui::Context::default();
+    let _ = ctx.run(egui::RawInput::default(), |ctx| {
+        crate::focus::begin_marks(ctx);
+        egui::CentralPanel::default().show(ctx, |ui| {
+            page.lighting_card(ui);
+        });
+        let marks = crate::focus::take_marks(ctx);
+        // Basic LED Colour 0, Colour 1, Advanced All Units, and Selected Unit
+        // all register local_text stops so pad Confirm opens OSK.
+        assert!(
+            marks.local_text.len() >= 4,
+            "expected at least 4 hex colour local_text stops, got {}",
+            marks.local_text.len()
+        );
+    });
 }

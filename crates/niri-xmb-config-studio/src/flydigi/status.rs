@@ -35,6 +35,7 @@ impl Page {
         let stops = &mut self.content_stops;
         let mut refresh = false;
         let mut read = false;
+        let mut discard = false;
         let mut save = false;
         let mut retry = false;
         let mut switch_controller = false;
@@ -172,10 +173,13 @@ impl Page {
                     save = true;
                 }
                 if dirty {
-                    let discard_button = ui.small_button(t("ui.flydigi.discard", "Discard Edits"));
+                    let discard_button = ui.add_enabled(
+                        !busy,
+                        egui::Button::new(t("ui.flydigi.discard", "Discard Edits")).small(),
+                    );
                     note_stop(stops, &discard_button);
                     if discard_button.clicked() {
-                        read = true;
+                        discard = true;
                     }
                 }
                 if different_controller {
@@ -201,6 +205,9 @@ impl Page {
         }
         if read {
             self.read_selected();
+        }
+        if discard {
+            self.discard_edits();
         }
         if retry {
             self.refresh();
@@ -428,6 +435,12 @@ impl Page {
             ui.add_space(8.0);
             return;
         };
+        if self.summary.is_none() || self.different_controller {
+            self.pending_write = None;
+            ui.allocate_space(egui::Vec2::new(ui.available_width(), height));
+            ui.add_space(8.0);
+            return;
+        }
         let active = self
             .summary
             .as_ref()
@@ -442,7 +455,7 @@ impl Page {
                     .unwrap_or_else(|| t("ui.flydigi.unnamed", "Unnamed").to_string())
             })
             .unwrap_or_else(|| t("ui.flydigi.unnamed", "Unnamed").to_string());
-        let changes = self.key_changes();
+        let changes_summary = self.write_summary();
         let busy = self.busy();
         let stops = &mut self.content_stops;
         let mut confirm = false;
@@ -461,28 +474,28 @@ impl Page {
                 ui.set_min_height(height - 20.0);
                 ui.set_width(ui.available_width());
                 let target = slot + 1;
-                let change_word = if changes == 1 { "change" } else { "changes" };
                 let backup = crate::i18n::hover_for_key("ui.flydigi.write_backup")
                     .unwrap_or("Backs up profile and lighting; rolls back on mismatch");
                 let warning = format!(
-                    "{} {target}?\n{backup}\n{name} · {changes} {change_word} · {} {active}",
+                    "{} {target}?\n{backup}\n{name} · {changes_summary} · {} {active}",
                     t("ui.flydigi.write_title", "Write Slot"),
                     t("ui.flydigi.active_slot", "Active Slot"),
                 );
                 ui.horizontal_wrapped(|ui| {
-                    let button = egui::Button::new(
-                        RichText::new(t("ui.flydigi.confirm_write", "Confirm Write"))
-                            .color(crate::style::WHITE),
-                    )
-                    .fill(WARN.gamma_multiply(0.55));
+                    let confirm_text = t("ui.flydigi.confirm_write", "Confirm Write");
+                    let button =
+                        egui::Button::new(RichText::new(confirm_text).color(crate::style::WHITE))
+                            .fill(WARN.gamma_multiply(0.55));
                     let confirm_button = ui.add_enabled(!busy, button);
                     crate::widgets::warn_hover(ui, confirm_button.rect, &warning);
+                    name_button(ui, &confirm_button, confirm_text);
                     note_stop(stops, &confirm_button);
                     if confirm_button.clicked() {
                         confirm = true;
                     }
-                    let cancel_button =
-                        ui.add_enabled(!busy, egui::Button::new(t("ui.flydigi.cancel", "Cancel")));
+                    let cancel_text = t("ui.flydigi.keep_current", "Keep Current");
+                    let cancel_button = ui.add_enabled(!busy, egui::Button::new(cancel_text));
+                    name_button(ui, &cancel_button, cancel_text);
                     note_stop(stops, &cancel_button);
                     if cancel_button.clicked() {
                         cancel = true;
