@@ -33,13 +33,80 @@ pub fn parse(path: &Path, source: &str) -> syn::File {
     syn::parse_file(source).unwrap_or_else(|error| panic!("parse {}: {error}", path.display()))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CfgWhenNotTest {
+    True,
+    False,
+    Unknown,
+}
+
+fn eval_cfg_when_not_test(meta: &syn::Meta) -> CfgWhenNotTest {
+    match meta {
+        syn::Meta::Path(path) if path.is_ident("test") => CfgWhenNotTest::False,
+        syn::Meta::List(list) => {
+            let Ok(args) = list.parse_args_with(
+                syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+            ) else {
+                return CfgWhenNotTest::Unknown;
+            };
+            if list.path.is_ident("not") {
+                if args.len() != 1 {
+                    return CfgWhenNotTest::Unknown;
+                }
+                match eval_cfg_when_not_test(&args[0]) {
+                    CfgWhenNotTest::True => CfgWhenNotTest::False,
+                    CfgWhenNotTest::False => CfgWhenNotTest::True,
+                    CfgWhenNotTest::Unknown => CfgWhenNotTest::Unknown,
+                }
+            } else if list.path.is_ident("all") {
+                let mut all_true = true;
+                for arg in &args {
+                    match eval_cfg_when_not_test(arg) {
+                        CfgWhenNotTest::False => return CfgWhenNotTest::False,
+                        CfgWhenNotTest::True => {}
+                        CfgWhenNotTest::Unknown => all_true = false,
+                    }
+                }
+                if all_true {
+                    CfgWhenNotTest::True
+                } else {
+                    CfgWhenNotTest::Unknown
+                }
+            } else if list.path.is_ident("any") {
+                if args.is_empty() {
+                    return CfgWhenNotTest::Unknown;
+                }
+                let mut all_false = true;
+                for arg in &args {
+                    match eval_cfg_when_not_test(arg) {
+                        CfgWhenNotTest::True => return CfgWhenNotTest::True,
+                        CfgWhenNotTest::False => {}
+                        CfgWhenNotTest::Unknown => all_false = false,
+                    }
+                }
+                if all_false {
+                    CfgWhenNotTest::False
+                } else {
+                    CfgWhenNotTest::Unknown
+                }
+            } else {
+                CfgWhenNotTest::Unknown
+            }
+        }
+        _ => CfgWhenNotTest::Unknown,
+    }
+}
+
 /// Whether an attribute list marks an item as test-only code.
 pub fn is_cfg_test(attrs: &[syn::Attribute]) -> bool {
     attrs.iter().any(|attr| {
         attr.path().is_ident("cfg")
             && matches!(
                 &attr.meta,
-                syn::Meta::List(list) if list.tokens.to_string().contains("test")
+                syn::Meta::List(list)
+                    if list
+                        .parse_args::<syn::Meta>()
+                        .is_ok_and(|meta| eval_cfg_when_not_test(&meta) == CfgWhenNotTest::False)
             )
     })
 }
@@ -279,5 +346,72 @@ impl syn::visit::Visit<'_> for Walker<'_> {
 
     fn visit_lit_str(&mut self, node: &syn::LitStr) {
         (self.on)(&self.function, Node::Lit(node));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fn_is_cfg_test(item: &str) -> bool {
+        let file = syn::parse_file(item).expect("valid rust snippet");
+        let syn::Item::Fn(func) = &file.items[0] else {
+            panic!("expected fn item");
+        };
+        is_cfg_test(&func.attrs)
+    }
+
+    #[test]
+    fn cfg_test_predicates_distinguish_test_only_from_live_code() {
+        assert!(fn_is_cfg_test("#[cfg(test)] fn f() {}"));
+        assert!(fn_is_cfg_test("#[cfg(all(unix, test))] fn f() {}"));
+        assert!(fn_is_cfg_test("#[cfg(not(not(test)))] fn f() {}"));
+        assert!(fn_is_cfg_test(
+            "#[cfg(any(test, all(unix, test)))] fn f() {}"
+        ));
+        assert!(fn_is_cfg_test(
+            "#[cfg(not(any(unix, not(test))))] fn f() {}"
+        ));
+        assert!(fn_is_cfg_test("#[cfg(unix)] #[cfg(test)] fn f() {}"));
+
+        assert!(!fn_is_cfg_test("#[cfg(not(test))] fn f() {}"));
+        assert!(!fn_is_cfg_test("#[cfg(all(unix, not(test)))] fn f() {}"));
+        assert!(!fn_is_cfg_test(
+            "#[cfg(any(test, feature = \"bench\"))] fn f() {}"
+        ));
+        assert!(!fn_is_cfg_test("#[cfg(any(unix, not(test)))] fn f() {}"));
+        assert!(!fn_is_cfg_test("#[cfg(not(all(unix, test)))] fn f() {}"));
+        assert!(!fn_is_cfg_test("#[cfg(feature = \"test\")] fn f() {}"));
+        assert!(!fn_is_cfg_test(
+            "#[cfg(feature = \"test_helpers\")] fn f() {}"
+        ));
+        assert!(!fn_is_cfg_test(
+            "#[cfg_attr(test, allow(unused))] fn f() {}"
+        ));
+    }
+
+    #[test]
+    fn walk_live_code_visits_cfg_not_test_and_skips_cfg_test() {
+        let file = syn::parse_file(
+            r#"
+            #[cfg(not(test))]
+            fn live() {
+                let _ = "live-lit";
+            }
+
+            #[cfg(test)]
+            fn helper() {
+                let _ = "test-lit";
+            }
+            "#,
+        )
+        .expect("valid rust");
+        let mut lits = Vec::new();
+        walk_live_code(&file, |func, node| {
+            if let Node::Lit(lit) = node {
+                lits.push((func.to_string(), lit.value()));
+            }
+        });
+        assert_eq!(lits, vec![("live".to_string(), "live-lit".to_string())]);
     }
 }
