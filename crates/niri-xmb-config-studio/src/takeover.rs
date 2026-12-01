@@ -11,6 +11,7 @@
 //! are inert. The pad is released as soon as the daemon
 //! returns.
 
+use eframe::egui;
 use evdev::{Device, EventType, InputEvent, KeyCode};
 use niri_xmb::config::{Config, GamepadPreset, PopupVerb, popup_button_map};
 use niri_xmb::gamepad_hat::{HatMachine, NAVI, dpad_code, dpad_index, hat_axis};
@@ -18,7 +19,10 @@ use niri_xmb::pad_probe::{discover_snapshot, normalize_event_for_preset, resolve
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use serde_json::Value;
 use std::collections::HashMap;
+use std::io::{Read as _, Write as _};
+use std::os::unix::net::UnixStream;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 /// Engine verbs a fallback pad can drive.
@@ -104,6 +108,13 @@ fn open_takeover_pad(
     for candidate in &snapshot.candidates {
         match Device::open(&candidate.node.path) {
             Ok(device) => {
+                if let Err(error) = device.set_nonblocking(true) {
+                    last_error = format!(
+                        "could not configure {} non-blocking: {error}",
+                        candidate.display_path.display()
+                    );
+                    continue;
+                }
                 let input_id = device.input_id();
                 let name = device.name().unwrap_or("gamepad").to_string();
                 let has_face_buttons = device.supported_keys().is_some_and(|keys| {
@@ -138,13 +149,19 @@ fn open_takeover_pad(
 }
 
 pub(crate) enum WorkerCmd {
-    Grab(bool),
+    Grab { grab: bool, generation: u64 },
     Stop,
 }
 
 enum WorkerEvent {
-    Button { code: u16, repeat: bool },
-    Ended { error: Option<String> },
+    Button {
+        code: u16,
+        repeat: bool,
+        generation: u64,
+    },
+    Ended {
+        error: Option<String>,
+    },
 }
 
 /// A held direction starts repeating after the initial delay, then fires at
@@ -201,31 +218,111 @@ fn translate_takeover_event(
     out
 }
 
-fn worker_loop(
-    mut device: Device,
+fn drain_wakeup(wake_rx: &mut UnixStream) {
+    let mut buf = [0u8; 64];
+    loop {
+        match wake_rx.read(&mut buf) {
+            Ok(0) => break,
+            Ok(_) => continue,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+                ) =>
+            {
+                break;
+            }
+            Err(_) => break,
+        }
+    }
+}
+
+fn discard_pending_device_events(device: &mut Device) {
+    loop {
+        match device.fetch_events() {
+            Ok(batch) => {
+                let mut saw_any = false;
+                for _ in batch {
+                    saw_any = true;
+                }
+                if !saw_any {
+                    break;
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+}
+
+fn notify_repaint(ctx: Option<&egui::Context>) {
+    if let Some(ctx) = ctx {
+        ctx.request_repaint();
+    }
+}
+
+struct WorkerArgs {
+    device: Device,
     preset: GamepadPreset,
     cmd: Receiver<WorkerCmd>,
     events: Sender<WorkerEvent>,
+    wake_rx: UnixStream,
+    ctx: Option<egui::Context>,
     grabbed: bool,
-) {
+    initial_generation: u64,
+}
+
+fn worker_loop(args: WorkerArgs) {
+    let WorkerArgs {
+        mut device,
+        preset,
+        cmd,
+        events,
+        mut wake_rx,
+        ctx,
+        grabbed,
+        initial_generation,
+    } = args;
+    let mut is_grabbed = false;
     if grabbed {
-        let _ = device.grab();
+        if let Err(error) = device.grab() {
+            let _ = events.send(WorkerEvent::Ended {
+                error: Some(format!("could not grab gamepad: {error}")),
+            });
+            notify_repaint(ctx.as_ref());
+            return;
+        }
+        is_grabbed = true;
+        discard_pending_device_events(&mut device);
     }
     let mut held: HashMap<u16, (Instant, Instant)> = HashMap::new();
     let mut hat = HatMachine::new(NAVI);
-    let mut want_grab = grabbed;
+    let mut want_grab = is_grabbed;
+    let mut grab_generation = initial_generation;
     let mut stopped = false;
     while !stopped {
         for cmd in cmd.try_iter() {
             match cmd {
-                WorkerCmd::Grab(grab) => {
+                WorkerCmd::Grab { grab, generation } => {
+                    grab_generation = generation;
                     want_grab = grab;
+                    held.clear();
+                    hat.reset();
                     if grab {
-                        let _ = device.grab();
-                    } else {
-                        held.clear();
-                        hat.reset();
+                        if !is_grabbed {
+                            if let Err(error) = device.grab() {
+                                let _ = events.send(WorkerEvent::Ended {
+                                    error: Some(format!("could not grab gamepad: {error}")),
+                                });
+                                notify_repaint(ctx.as_ref());
+                                return;
+                            }
+                            is_grabbed = true;
+                        }
+                        discard_pending_device_events(&mut device);
+                    } else if is_grabbed {
                         let _ = device.ungrab();
+                        is_grabbed = false;
                     }
                 }
                 WorkerCmd::Stop => stopped = true,
@@ -238,34 +335,58 @@ fn worker_loop(
             tv_sec: 0,
             tv_nsec: 50_000_000,
         };
-        let mut fds = [PollFd::new(&device, PollFlags::IN)];
+        let mut fds = [
+            PollFd::new(&device, PollFlags::IN),
+            PollFd::new(&wake_rx, PollFlags::IN),
+        ];
         match poll(&mut fds, Some(&timeout)) {
             Ok(0) => {}
             Ok(_) => {
                 let ready = fds[0].revents();
+                let wake_ready = fds[1].revents();
+                if wake_ready.contains(PollFlags::IN) {
+                    drain_wakeup(&mut wake_rx);
+                }
+                if wake_ready.intersects(PollFlags::HUP | PollFlags::ERR | PollFlags::NVAL) {
+                    stopped = true;
+                    continue;
+                }
                 if ready.intersects(PollFlags::ERR | PollFlags::HUP | PollFlags::NVAL) {
                     let _ = events.send(WorkerEvent::Ended {
                         error: Some("gamepad disconnected".to_string()),
                     });
-                    return;
+                    notify_repaint(ctx.as_ref());
+                    break;
                 }
                 if ready.contains(PollFlags::IN) {
                     match device.fetch_events() {
                         Ok(batch) => {
-                            let now = Instant::now();
-                            for event in batch {
-                                for (code, pressed) in
-                                    translate_takeover_event(&event, preset, &mut hat)
-                                {
-                                    if pressed {
-                                        held.insert(code, (now, now));
-                                        let _ = events.send(WorkerEvent::Button {
-                                            code,
-                                            repeat: false,
-                                        });
-                                    } else {
-                                        held.remove(&code);
+                            if !want_grab {
+                                // Discard unfocused kernel events without tracking holds or
+                                // emitting buttons so nothing replays when Studio regains focus.
+                                for _ in batch {}
+                            } else {
+                                let now = Instant::now();
+                                let mut emitted = false;
+                                for event in batch {
+                                    for (code, pressed) in
+                                        translate_takeover_event(&event, preset, &mut hat)
+                                    {
+                                        if pressed {
+                                            held.insert(code, (now, now));
+                                            let _ = events.send(WorkerEvent::Button {
+                                                code,
+                                                repeat: false,
+                                                generation: grab_generation,
+                                            });
+                                            emitted = true;
+                                        } else {
+                                            held.remove(&code);
+                                        }
                                     }
+                                }
+                                if emitted {
+                                    notify_repaint(ctx.as_ref());
                                 }
                             }
                         }
@@ -278,7 +399,8 @@ fn worker_loop(
                             let _ = events.send(WorkerEvent::Ended {
                                 error: Some(format!("gamepad read failed: {error}")),
                             });
-                            return;
+                            notify_repaint(ctx.as_ref());
+                            break;
                         }
                     }
                 }
@@ -288,21 +410,30 @@ fn worker_loop(
                 let _ = events.send(WorkerEvent::Ended {
                     error: Some(format!("gamepad poll failed: {error}")),
                 });
-                return;
+                notify_repaint(ctx.as_ref());
+                break;
             }
         }
-        let now = Instant::now();
-        for (code, (pressed_at, last_fire)) in held.iter_mut() {
-            if repeat_due(*pressed_at, *last_fire, now) {
-                *last_fire = now;
-                let _ = events.send(WorkerEvent::Button {
-                    code: *code,
-                    repeat: true,
-                });
+        if want_grab {
+            let now = Instant::now();
+            let mut emitted = false;
+            for (code, (pressed_at, last_fire)) in held.iter_mut() {
+                if repeat_due(*pressed_at, *last_fire, now) {
+                    *last_fire = now;
+                    let _ = events.send(WorkerEvent::Button {
+                        code: *code,
+                        repeat: true,
+                        generation: grab_generation,
+                    });
+                    emitted = true;
+                }
+            }
+            if emitted {
+                notify_repaint(ctx.as_ref());
             }
         }
     }
-    if want_grab {
+    if is_grabbed {
         let _ = device.ungrab();
     }
 }
@@ -311,9 +442,18 @@ pub(crate) struct ActiveTakeover {
     candidate: PadCandidate,
     cmd: Sender<WorkerCmd>,
     events: Receiver<WorkerEvent>,
+    wake_tx: Option<UnixStream>,
+    worker: Option<JoinHandle<()>>,
+    grab_generation: u64,
 }
 
 impl ActiveTakeover {
+    fn wake(&mut self) {
+        if let Some(wake) = self.wake_tx.as_mut() {
+            let _ = wake.write_all(&[1]);
+        }
+    }
+
     #[cfg(test)]
     fn for_test(candidate: PadCandidate) -> (Self, Receiver<WorkerCmd>) {
         let (cmd_tx, cmd_rx) = channel();
@@ -323,6 +463,9 @@ impl ActiveTakeover {
                 candidate,
                 cmd: cmd_tx,
                 events: event_rx,
+                wake_tx: None,
+                worker: None,
+                grab_generation: 0,
             },
             cmd_rx,
         )
@@ -332,6 +475,11 @@ impl ActiveTakeover {
 impl Drop for ActiveTakeover {
     fn drop(&mut self) {
         let _ = self.cmd.send(WorkerCmd::Stop);
+        self.wake();
+        self.wake_tx = None;
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
     }
 }
 
@@ -408,12 +556,24 @@ impl TakeoverController {
     /// `daemon_live` must already include the D9 reconnect grace: true means
     /// the daemon answered recently enough that the studio must not touch a
     /// pad. `preset` is the configured gamepad preset for identity mapping.
+    #[cfg(test)]
     pub(crate) fn tick(
         &mut self,
         focused: bool,
         daemon_live: bool,
         configured: &[String],
         preset: GamepadPreset,
+    ) -> Vec<TakeoverRole> {
+        self.tick_with_ctx(focused, daemon_live, configured, preset, None)
+    }
+
+    pub(crate) fn tick_with_ctx(
+        &mut self,
+        focused: bool,
+        daemon_live: bool,
+        configured: &[String],
+        preset: GamepadPreset,
+        ctx: Option<egui::Context>,
     ) -> Vec<TakeoverRole> {
         if daemon_live || !self.enabled {
             self.active = None;
@@ -425,13 +585,26 @@ impl TakeoverController {
         if let Some(active) = self.active.as_mut() {
             if focused != self.focused {
                 self.focused = focused;
-                let _ = active.cmd.send(WorkerCmd::Grab(focused));
+                active.grab_generation = active.grab_generation.wrapping_add(1);
+                let _ = active.cmd.send(WorkerCmd::Grab {
+                    grab: focused,
+                    generation: active.grab_generation,
+                });
+                active.wake();
             }
+            let expected_generation = active.grab_generation;
             let mut roles = Vec::new();
             for event in active.events.try_iter() {
                 match event {
-                    WorkerEvent::Button { code, repeat } => {
-                        if focused && let Some(verb) = self.buttons.get(&code) {
+                    WorkerEvent::Button {
+                        code,
+                        repeat,
+                        generation,
+                    } => {
+                        if focused
+                            && generation == expected_generation
+                            && let Some(verb) = self.buttons.get(&code)
+                        {
                             let role = TakeoverRole::from(*verb);
                             if !repeat || role.repeats() {
                                 roles.push(role);
@@ -461,23 +634,41 @@ impl TakeoverController {
         self.attempts += 1;
         match open_takeover_pad(configured, preset) {
             Ok((device, candidate)) => {
+                let Ok((wake_tx, wake_rx)) = UnixStream::pair() else {
+                    self.last_error = Some("could not create fallback wakeup channel".to_string());
+                    self.next_retry = Some(Instant::now() + Duration::from_secs(5));
+                    return Vec::new();
+                };
+                let _ = wake_tx.set_nonblocking(true);
+                let _ = wake_rx.set_nonblocking(true);
                 let (cmd_tx, cmd_rx) = channel();
                 let (event_tx, event_rx) = channel();
                 let preset = candidate.preset;
                 let name = format!("takeover-{}", candidate.name);
-                if std::thread::Builder::new()
-                    .name(name)
-                    .spawn(move || worker_loop(device, preset, cmd_rx, event_tx, true))
-                    .is_err()
-                {
+                let initial_generation = 1u64;
+                let Ok(worker) = std::thread::Builder::new().name(name).spawn(move || {
+                    worker_loop(WorkerArgs {
+                        device,
+                        preset,
+                        cmd: cmd_rx,
+                        events: event_tx,
+                        wake_rx,
+                        ctx,
+                        grabbed: true,
+                        initial_generation,
+                    })
+                }) else {
                     self.last_error = Some("could not start fallback input thread".to_string());
                     self.next_retry = Some(Instant::now() + Duration::from_secs(5));
                     return Vec::new();
-                }
+                };
                 self.active = Some(ActiveTakeover {
                     candidate,
                     cmd: cmd_tx,
                     events: event_rx,
+                    wake_tx: Some(wake_tx),
+                    worker: Some(worker),
+                    grab_generation: initial_generation,
                 });
                 self.last_error = None;
                 self.next_retry = None;
@@ -587,6 +778,9 @@ mod tests {
             },
             cmd,
             events: event_rx,
+            wake_tx: None,
+            worker: None,
+            grab_generation: 0,
         });
         for (code, repeat) in [
             (KeyCode::BTN_WEST, false),
@@ -601,6 +795,7 @@ mod tests {
                 .send(WorkerEvent::Button {
                     code: code.0,
                     repeat,
+                    generation: 0,
                 })
                 .unwrap();
         }
@@ -617,6 +812,7 @@ mod tests {
             .send(WorkerEvent::Button {
                 code: KeyCode::BTN_EAST.0,
                 repeat: false,
+                generation: 0,
             })
             .unwrap();
         assert!(
@@ -714,13 +910,19 @@ mod tests {
                 .tick(false, false, &[], GamepadPreset::Auto)
                 .is_empty()
         );
-        assert!(matches!(cmds.try_recv(), Ok(WorkerCmd::Grab(false))));
+        assert!(matches!(
+            cmds.try_recv(),
+            Ok(WorkerCmd::Grab { grab: false, .. })
+        ));
         assert!(
             controller
                 .tick(true, false, &[], GamepadPreset::Auto)
                 .is_empty()
         );
-        assert!(matches!(cmds.try_recv(), Ok(WorkerCmd::Grab(true))));
+        assert!(matches!(
+            cmds.try_recv(),
+            Ok(WorkerCmd::Grab { grab: true, .. })
+        ));
         assert!(controller.is_active());
     }
 
@@ -860,6 +1062,121 @@ mod tests {
         assert_eq!(
             translate_takeover_event(&hat_y_zero, GamepadPreset::Xbox, &mut hat),
             vec![(KeyCode::BTN_DPAD_UP.0, false)]
+        );
+    }
+
+    #[test]
+    fn focus_regain_discards_stale_generation_button_events() {
+        let mut controller = TakeoverController::default();
+        let (cmd_tx, cmd_rx) = channel();
+        let (event_tx, event_rx) = channel();
+        controller.active = Some(ActiveTakeover {
+            candidate: PadCandidate {
+                display: "pad".into(),
+                name: "Test Pad".into(),
+                preset: GamepadPreset::Xbox,
+            },
+            cmd: cmd_tx,
+            events: event_rx,
+            wake_tx: None,
+            worker: None,
+            grab_generation: 1,
+        });
+
+        // Lose focus (generation advances 1 -> 2).
+        assert!(
+            controller
+                .tick(false, false, &[], GamepadPreset::Auto)
+                .is_empty()
+        );
+        assert!(matches!(
+            cmd_rx.try_recv(),
+            Ok(WorkerCmd::Grab {
+                grab: false,
+                generation: 2
+            })
+        ));
+
+        // Events queued while unfocused (old generation 1 or unfocused generation 2)
+        // sit in the channel before Studio regains focus.
+        event_tx
+            .send(WorkerEvent::Button {
+                code: KeyCode::BTN_SOUTH.0,
+                repeat: false,
+                generation: 1,
+            })
+            .unwrap();
+        event_tx
+            .send(WorkerEvent::Button {
+                code: KeyCode::BTN_EAST.0,
+                repeat: false,
+                generation: 2,
+            })
+            .unwrap();
+
+        // Regain focus (generation advances 2 -> 3): stale events must NOT replay!
+        let roles = controller.tick(true, false, &[], GamepadPreset::Auto);
+        assert!(
+            roles.is_empty(),
+            "stale unfocused buttons must be discarded on focus regain: {roles:?}"
+        );
+        assert!(matches!(
+            cmd_rx.try_recv(),
+            Ok(WorkerCmd::Grab {
+                grab: true,
+                generation: 3
+            })
+        ));
+
+        // Fresh input tagged with the post-focus-gain generation 3 IS accepted.
+        event_tx
+            .send(WorkerEvent::Button {
+                code: KeyCode::BTN_SOUTH.0,
+                repeat: false,
+                generation: 3,
+            })
+            .unwrap();
+        assert_eq!(
+            controller.tick(true, false, &[], GamepadPreset::Auto),
+            vec![TakeoverRole::Confirm]
+        );
+    }
+
+    #[test]
+    fn active_takeover_drop_wakes_and_joins_worker_synchronously() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let (wake_tx, mut wake_rx) = UnixStream::pair().unwrap();
+        let _ = wake_tx.set_nonblocking(true);
+        let (cmd_tx, cmd_rx) = channel();
+        let (_event_tx, event_rx) = channel();
+        let exited = Arc::new(AtomicBool::new(false));
+        let exited_worker = Arc::clone(&exited);
+
+        let worker = std::thread::spawn(move || {
+            let mut buf = [0u8; 8];
+            let _ = wake_rx.read(&mut buf);
+            assert!(matches!(cmd_rx.try_recv(), Ok(WorkerCmd::Stop)));
+            exited_worker.store(true, Ordering::Release);
+        });
+
+        let active = ActiveTakeover {
+            candidate: PadCandidate {
+                display: "pad".into(),
+                name: "Test Pad".into(),
+                preset: GamepadPreset::Xbox,
+            },
+            cmd: cmd_tx,
+            events: event_rx,
+            wake_tx: Some(wake_tx),
+            worker: Some(worker),
+            grab_generation: 1,
+        };
+        drop(active);
+        assert!(
+            exited.load(Ordering::Acquire),
+            "ActiveTakeover::drop must join worker before returning"
         );
     }
 }

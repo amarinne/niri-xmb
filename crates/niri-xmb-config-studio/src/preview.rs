@@ -437,7 +437,9 @@ impl StudioApp {
             stage_size: (max.x.round() as i32, max.y.round() as i32),
         };
         if self.preview.key.as_ref() != Some(&key)
-            || (self.preview.texture.is_none() && !self.preview.render_pending)
+            || (self.preview.texture.is_none()
+                && !self.preview.render_pending
+                && self.preview.render_error.is_none())
         {
             self.preview.key = Some(key);
             if let Some(render_snapshot) = self.preview_render_snapshot(selection.as_ref()) {
@@ -582,23 +584,43 @@ impl StudioApp {
         self.preview.render_generation = generation;
         self.preview.render_pending = true;
         self.preview.render_error = None;
-        let _ = self.preview.render_tx.send(PreviewRequest {
-            generation,
-            ctx: ctx.clone(),
-            config: config.clone(),
-            snapshot: snapshot.clone(),
-            selection: selection.cloned(),
-            input_active,
-            pointer,
-        });
+        if self
+            .preview
+            .render_tx
+            .send(PreviewRequest {
+                generation,
+                ctx: ctx.clone(),
+                config: config.clone(),
+                snapshot: snapshot.clone(),
+                selection: selection.cloned(),
+                input_active,
+                pointer,
+            })
+            .is_err()
+        {
+            self.preview.render_pending = false;
+            self.preview.render_error = Some("preview worker stopped".to_string());
+        }
     }
 
     fn poll_preview(&mut self, ctx: &egui::Context) {
         let mut latest = None;
-        while let Ok(result) = self.preview.render_rx.try_recv() {
-            latest = Some(result);
+        let mut disconnected = false;
+        loop {
+            match self.preview.render_rx.try_recv() {
+                Ok(result) => latest = Some(result),
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    disconnected = true;
+                    break;
+                }
+            }
         }
         let Some(result) = latest else {
+            if disconnected && self.preview.render_pending {
+                self.preview.render_pending = false;
+                self.preview.render_error = Some("preview worker stopped".to_string());
+            }
             return;
         };
         if result.generation != self.preview.render_generation {
@@ -956,21 +978,29 @@ mod tests {
 
         // A popup stream frame bumps popup_revision: refreshes preview without reparsing snapshot.
         let mut last_gamepad = None;
-        harness.state().live.lock().unwrap().apply_stream_frame(
-            &json!({
-                "type": "popup",
-                "protocol": 1,
-                "instance": "daemon-1",
-                "sequence": 1,
-                "popup": {
-                    "visible": true,
-                    "mode": "manual",
-                    "selection": {"output": "DP-1", "workspace_id": 7, "window_id": 12}
-                }
-            }),
-            Instant::now(),
-            &mut last_gamepad,
-        );
+        {
+            let mut live = harness.state().live.lock().unwrap();
+            assert!(live.apply_stream_frame(
+                &json!({"type": "hello", "protocol": 1, "instance": "daemon-1"}),
+                Instant::now(),
+                &mut last_gamepad,
+            ));
+            assert!(live.apply_stream_frame(
+                &json!({
+                    "type": "popup",
+                    "protocol": 1,
+                    "instance": "daemon-1",
+                    "sequence": 1,
+                    "popup": {
+                        "visible": true,
+                        "mode": "manual",
+                        "selection": {"output": "DP-1", "workspace_id": 7, "window_id": 12}
+                    }
+                }),
+                Instant::now(),
+                &mut last_gamepad,
+            ));
+        }
         let _ = run_preview_frame(&mut harness, size);
         assert_eq!(
             harness.state().preview.snapshot_parse_count,
@@ -1142,5 +1172,79 @@ mod tests {
             .expect("worker delivered focus-window command");
         assert_eq!(line, "focus-window 42");
         server.join().expect("server thread finished");
+    }
+
+    #[test]
+    fn none_frame_latches_error_per_key_without_looping_and_recovers_on_change() {
+        let dir = TempConfigDir::new("none-frame-latch");
+        let config_path = dir.0.join("config.toml");
+        std::fs::write(&config_path, "").unwrap();
+
+        let mut harness = build_preview_test_app(config_path);
+        harness
+            .state()
+            .live
+            .lock()
+            .unwrap()
+            .set_snapshot(test_snapshot_json());
+
+        // Replace preview worker channels with a controllable stub that returns None once.
+        let (req_tx, req_rx) = mpsc::channel::<PreviewRequest>();
+        let (res_tx, res_rx) = mpsc::channel::<PreviewResult>();
+        {
+            let app = harness.state_mut();
+            app.preview.render_tx = req_tx;
+            app.preview.render_rx = res_rx;
+        }
+
+        let size = Vec2::new(640.0, 320.0);
+        let _ = run_preview_frame(&mut harness, size);
+        let first_req = req_rx.try_recv().expect("initial render requested");
+        let first_gen = first_req.generation;
+        assert!(harness.state().preview.render_pending);
+
+        // Deliver a None frame (renderer could not produce pixels).
+        res_tx
+            .send(PreviewResult {
+                generation: first_gen,
+                frame: None,
+            })
+            .unwrap();
+
+        // Repeated frames with the same key must NOT resubmit requests in a loop.
+        for _ in 0..5 {
+            let _ = run_preview_frame(&mut harness, size);
+        }
+        assert!(
+            req_rx.try_recv().is_err(),
+            "failed None render must not retry while PreviewRenderKey is unchanged"
+        );
+        assert_eq!(harness.state().preview.render_generation, first_gen);
+        assert!(!harness.state().preview.render_pending);
+        assert!(harness.state().preview.render_error.is_some());
+
+        // Changing model_revision changes PreviewRenderKey and retries once.
+        harness.state_mut().model_revision = harness.state().model_revision.wrapping_add(1);
+        let _ = run_preview_frame(&mut harness, size);
+        let retry_req = req_rx
+            .try_recv()
+            .expect("changing key after failed render must retry once");
+        assert!(retry_req.generation > first_gen);
+        assert!(harness.state().preview.render_error.is_none());
+
+        // Disconnecting the worker clears render_pending and surfaces an error.
+        drop(res_tx);
+        drop(req_rx);
+        let ctx = harness.ctx.clone();
+        harness.state_mut().poll_preview(&ctx);
+        assert!(!harness.state().preview.render_pending);
+        assert!(
+            harness
+                .state()
+                .preview
+                .render_error
+                .as_deref()
+                .is_some_and(|msg| msg.contains("stopped"))
+        );
     }
 }
