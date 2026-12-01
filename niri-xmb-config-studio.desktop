@@ -1,11 +1,11 @@
 [Desktop Entry]
 Type=Application
-Name=niri-xmb Config
-GenericName=Controller and XMB Configuration
-Comment=Edit niri-xmb controller and XMB settings
+Name=niri-xmb Settings
+GenericName=Workspace Panel Settings
+Comment=Configure niri-xmb workspace panel, bars, themes, and optional controller input
 Exec=niri-xmb gui
 Icon=niri-xmb-config-studio
 Terminal=false
 Categories=Settings;
 StartupWMClass=niri-xmb-config-studio
-Keywords=niri;xmb;gamepad;controller;config;
+Keywords=niri;workspace;panel;bar;xmb;theme;controller;gamepad;flydigi;
