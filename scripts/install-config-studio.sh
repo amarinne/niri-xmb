@@ -3,20 +3,25 @@ set -eu
 
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 prefix=${PREFIX:-$HOME/.local}
+data_dir=${XDG_DATA_HOME:-$prefix/share}
 
 nl='
 '
 cr=$(printf '\r')
-case "$prefix" in
-    "")
-        echo "error: PREFIX must not be empty" >&2
-        exit 2
-        ;;
-    *"$nl"*|*"$cr"*)
-        echo "error: PREFIX must not contain newline or carriage return characters" >&2
-        exit 2
-        ;;
-esac
+for check_pair in "PREFIX:$prefix" "XDG_DATA_HOME:$data_dir"; do
+    var_name=${check_pair%%:*}
+    var_val=${check_pair#*:}
+    case "$var_val" in
+        "")
+            echo "error: $var_name must not be empty" >&2
+            exit 2
+            ;;
+        *"$nl"*|*"$cr"*)
+            echo "error: $var_name must not contain newline or carriage return characters" >&2
+            exit 2
+            ;;
+    esac
+done
 
 normalize_abs_path() {
     path=$1
@@ -69,6 +74,7 @@ desktop_escape() {
 }
 
 prefix=$(normalize_abs_path "$prefix")
+data_dir=$(normalize_abs_path "$data_dir")
 if [ -n "${BINARY:-}" ]; then
     binary=$BINARY
 else
@@ -81,24 +87,31 @@ if [ ! -x "$binary" ]; then
     exit 1
 fi
 
+target_niri_xmb="$prefix/bin/niri-xmb"
+if [ ! -x "$target_niri_xmb" ]; then
+    echo "error: niri-xmb binary not found at $target_niri_xmb" >&2
+    echo "hint: install niri-xmb first (for example: cargo build --release -p niri-xmb && install -Dm755 target/release/niri-xmb \"$target_niri_xmb\")" >&2
+    exit 1
+fi
+
 tmp_dir=$(mktemp -d)
 trap '[ ! -d "$tmp_dir" ] || rm -r -- "$tmp_dir"' EXIT HUP INT TERM
 
 install -Dm755 -- "$binary" "$prefix/bin/niri-xmb-config-studio"
 install -Dm644 -- "$root/assets/niri-xmb-config-studio.svg" \
-    "$prefix/share/icons/hicolor/scalable/apps/niri-xmb-config-studio.svg"
-escaped_desktop_binary=$(desktop_escape "$prefix/bin/niri-xmb")
+    "$data_dir/icons/hicolor/scalable/apps/niri-xmb-config-studio.svg"
+escaped_desktop_binary=$(desktop_escape "$target_niri_xmb")
 DESKTOP_EXEC="Exec=\"${escaped_desktop_binary}\" gui" \
     awk '/^Exec=/{ print ENVIRON["DESKTOP_EXEC"]; next } { print }' \
     "$root/niri-xmb-config-studio.desktop" >"$tmp_dir/niri-xmb-config-studio.desktop"
 install -Dm644 -- "$tmp_dir/niri-xmb-config-studio.desktop" \
-    "$prefix/share/applications/niri-xmb-config-studio.desktop"
+    "$data_dir/applications/niri-xmb-config-studio.desktop"
 
 if command -v update-desktop-database >/dev/null 2>&1; then
-    update-desktop-database "$prefix/share/applications" >/dev/null 2>&1 || true
+    update-desktop-database "$data_dir/applications" >/dev/null 2>&1 || true
 fi
 if command -v gtk-update-icon-cache >/dev/null 2>&1; then
-    gtk-update-icon-cache -f -t "$prefix/share/icons/hicolor" >/dev/null 2>&1 || true
+    gtk-update-icon-cache -f -t "$data_dir/icons/hicolor" >/dev/null 2>&1 || true
 fi
 
-echo "installed niri-xmb config studio helper in $prefix; launch it with: niri-xmb gui"
+echo "installed niri-xmb config studio helper in $prefix/bin (desktop data in $data_dir); launch it with: niri-xmb gui"

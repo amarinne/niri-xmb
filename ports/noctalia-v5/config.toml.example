@@ -1,40 +1,34 @@
-# Noctalia v5 plugin port for niri-xmb.
-#
-# Point the path source at this repository on the target machine.
+# Noctalia v5 plugin config snippet for niri-xmb.
+# Merge these sections into your Noctalia v5 config.toml.
 
 [plugins]
 enabled = ["amarinne/niri-xmb"]
 
 [[plugins.source]]
-name = "niri-xmb-local"
+name = "niri-xmb"
 kind = "path"
-location = "/path/to/niri-xmb/ports/noctalia-v5/plugins"
+# Point at the installed plugins directory (setup.sh --noctalia installs to
+# ~/.local/share/niri-xmb/noctalia-v5/plugins; RPM installs to
+# /usr/share/niri-xmb/noctalia-v5/plugins).
+location = "/home/USER/.local/share/niri-xmb/noctalia-v5/plugins"
 
 [bar.main]
-start = ["niri-xmb-hdmi1", "niri-xmb-hdmi2"]
+start = ["niri-xmb"]
 
-[widget.niri-xmb-hdmi1]
+[widget.niri-xmb]
 type = "amarinne/niri-xmb:workspace-strip"
-target_output = "HDMI-A-1"
+capsule = false
+# Leave empty to follow the bar's host output; set a connector name such as
+# "HDMI-A-1" to pin a specific output.
+target_output = ""
+# Use an absolute path such as "/home/USER/.local/bin/niri-xmb" if niri-xmb is
+# not on PATH.
 backend_command = "niri-xmb"
 poll_interval_ms = 250
 hide_empty_workspaces = false
 allow_drag = true
 allow_column_join = false
 preserve_cursor_after_drag = true
-show_active_indicator = true
+active_indicator_mode = "dot"
 icon_size = 22
-group_opacity = 0.72
-
-[widget.niri-xmb-hdmi2]
-type = "amarinne/niri-xmb:workspace-strip"
-target_output = "HDMI-A-2"
-backend_command = "niri-xmb"
-poll_interval_ms = 250
-hide_empty_workspaces = false
-allow_drag = true
-allow_column_join = false
-preserve_cursor_after_drag = true
-show_active_indicator = true
-icon_size = 22
-group_opacity = 0.72
+group_opacity = 0.95
