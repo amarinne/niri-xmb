@@ -16,7 +16,8 @@ use smithay_client_toolkit::{
         Capability, SeatHandler, SeatState,
         keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers, RepeatInfo},
         pointer::{
-            CursorIcon, PointerEvent, PointerEventKind, PointerHandler, ThemeSpec, ThemedPointer,
+            AxisScroll, CursorIcon, PointerEvent, PointerEventKind, PointerHandler, ThemeSpec,
+            ThemedPointer,
         },
     },
     shell::{
@@ -246,6 +247,9 @@ struct SurfaceEntry {
     buffers: Vec<SurfaceBuffer>,
     last_damage: Option<DamageRect>,
     scale_factor: i32,
+    /// Per-surface `wl_surface.preferred_buffer_scale`, which takes precedence
+    /// over `wl_output.scale` until the surface is destroyed or updated again.
+    preferred_scale_factor: Option<i32>,
     needs_full_redraw: bool,
 }
 
@@ -254,6 +258,175 @@ fn invalidate_surface_resources(surface: &mut SurfaceEntry) {
     surface.last_damage = None;
     surface.input_rect = None;
     surface.needs_full_redraw = true;
+}
+
+fn can_prime_popup_buffer(kind: SurfaceKind, configured: bool, width: u32, height: u32) -> bool {
+    kind == SurfaceKind::Popup && configured && width > 0 && height > 0
+}
+
+/// Apply a layer-shell configure size with zero-size fallback, returning true
+/// when the effective dimensions changed and buffers/redraw state must reset.
+fn apply_layer_configure(
+    width: &mut u32,
+    height: &mut u32,
+    configured: &mut bool,
+    new_size: (u32, u32),
+) -> bool {
+    let old_width = *width;
+    let old_height = *height;
+    let next_width = if new_size.0 > 0 {
+        new_size.0
+    } else {
+        old_width
+    };
+    let next_height = if new_size.1 > 0 {
+        new_size.1
+    } else {
+        old_height
+    };
+    *width = next_width;
+    *height = next_height;
+    *configured = true;
+    next_width != old_width || next_height != old_height
+}
+
+fn apply_preferred_scale(
+    scale_factor: &mut i32,
+    preferred_scale_factor: &mut Option<i32>,
+    new_factor: i32,
+) -> bool {
+    let next = new_factor.max(1);
+    *preferred_scale_factor = Some(next);
+    if *scale_factor == next {
+        return false;
+    }
+    *scale_factor = next;
+    true
+}
+
+fn apply_output_scale(
+    scale_factor: &mut i32,
+    preferred_scale_factor: Option<i32>,
+    output_scale: i32,
+) -> bool {
+    let effective = preferred_scale_factor.unwrap_or(output_scale).max(1);
+    if *scale_factor == effective {
+        return false;
+    }
+    *scale_factor = effective;
+    true
+}
+
+/// Pointer and keyboard surface ownership for the seat.
+///
+/// Kept in one small state machine so surface destruction, layer close, and
+/// seat capability removal cannot leave stale focus IDs behind.
+#[derive(Default)]
+struct SeatFocusState {
+    pointer_surface: Option<usize>,
+    keyboard_surface: Option<usize>,
+}
+
+impl SeatFocusState {
+    fn on_pointer_enter(&mut self, surface_id: Option<usize>) {
+        self.pointer_surface = surface_id;
+    }
+
+    fn on_pointer_leave(&mut self, surface_id: Option<usize>) -> Option<usize> {
+        let id = surface_id.or(self.pointer_surface);
+        if surface_id.is_none() || self.pointer_surface == surface_id {
+            self.pointer_surface = None;
+        }
+        id
+    }
+
+    fn resolve_pointer_surface(&self, surface_id: Option<usize>) -> Option<usize> {
+        surface_id.or(self.pointer_surface)
+    }
+
+    fn on_keyboard_enter(&mut self, surface_id: Option<usize>) {
+        self.keyboard_surface = surface_id;
+    }
+
+    fn on_keyboard_leave(&mut self, surface_id: Option<usize>) {
+        if surface_id.is_none() || self.keyboard_surface == surface_id {
+            self.keyboard_surface = None;
+        }
+    }
+
+    fn on_surface_removed(&mut self, surface_id: usize) -> bool {
+        if self.keyboard_surface == Some(surface_id) {
+            self.keyboard_surface = None;
+        }
+        if self.pointer_surface == Some(surface_id) {
+            self.pointer_surface = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn on_pointer_capability_removed(&mut self) -> Option<usize> {
+        self.pointer_surface.take()
+    }
+
+    fn on_keyboard_capability_removed(&mut self) {
+        self.keyboard_surface = None;
+    }
+}
+
+/// Per-`wl_pointer.frame` axis state. `wl_pointer.axis_source` is defined only
+/// for the current pointer frame, so it must never persist across frames.
+#[derive(Default)]
+struct PointerFrameAxes {
+    vertical: AxisFrame,
+    horizontal: AxisFrame,
+    source: Option<ScrollSource>,
+    surface: Option<usize>,
+}
+
+impl PointerFrameAxes {
+    fn record(
+        &mut self,
+        surface_id: Option<usize>,
+        vertical_scroll: AxisScroll,
+        horizontal_scroll: AxisScroll,
+        source: Option<wl_pointer::AxisSource>,
+    ) {
+        if let Some(source) = source {
+            self.source = Some(scroll_source(source));
+        }
+        self.vertical.add(
+            vertical_scroll.value120,
+            vertical_scroll.discrete,
+            vertical_scroll.absolute,
+            vertical_scroll.stop,
+        );
+        self.horizontal.add(
+            horizontal_scroll.value120,
+            horizontal_scroll.discrete,
+            horizontal_scroll.absolute,
+            horizontal_scroll.stop,
+        );
+        self.surface = surface_id.or(self.surface);
+    }
+
+    fn is_empty(&self) -> bool {
+        self.vertical.is_empty() && self.horizontal.is_empty()
+    }
+
+    fn resolve_steps(&self, wheel_steps: &mut WheelStepAccumulators) -> [(ScrollAxis, i32); 2] {
+        [
+            (
+                ScrollAxis::Vertical,
+                wheel_steps.steps(ScrollAxis::Vertical, self.vertical, self.source),
+            ),
+            (
+                ScrollAxis::Horizontal,
+                wheel_steps.steps(ScrollAxis::Horizontal, self.horizontal, self.source),
+            ),
+        ]
+    }
 }
 
 pub struct SurfaceManager {
@@ -312,10 +485,8 @@ impl SurfaceManager {
             event_tx,
             pointer_x: 0.0,
             pointer_y: 0.0,
-            pointer_surface: None,
+            focus: SeatFocusState::default(),
             wheel_steps: WheelStepAccumulators::default(),
-            axis_source: None,
-            keyboard_surface: None,
             _virtual_pointer_manager: virtual_pointer_manager,
             virtual_pointer,
             started_at: Instant::now(),
@@ -342,7 +513,12 @@ impl SurfaceManager {
     /// resident memory.
     fn prime_popup_buffers(&mut self) -> Result<()> {
         for surface in &mut self.state.surfaces {
-            if surface.kind != SurfaceKind::Popup || !surface.configured {
+            if !can_prime_popup_buffer(
+                surface.kind,
+                surface.configured,
+                surface.width,
+                surface.height,
+            ) {
                 continue;
             }
             while surface.buffers.len() < 2 {
@@ -457,7 +633,7 @@ impl SurfaceManager {
     /// A manual popup may be visible while another client owns the keyboard.
     pub fn popup_has_keyboard_focus(&self) -> bool {
         self.state.surfaces.iter().any(|surface| {
-            self.state.keyboard_surface == Some(surface.id)
+            self.state.focus.keyboard_surface == Some(surface.id)
                 && surface.kind == SurfaceKind::Popup
                 && surface.visible
                 && surface.input.keyboard
@@ -885,18 +1061,14 @@ struct WaylandState {
     event_tx: Sender<UiEvent>,
     pointer_x: f64,
     pointer_y: f64,
-    pointer_surface: Option<usize>,
-    wheel_steps: WheelStepAccumulators,
-    /// The last `axis_source` from the compositor. It applies to following
-    /// axis events until the compositor reports a different source.
-    axis_source: Option<ScrollSource>,
-    /// Where key events go, tracked separately from the pointer.
+    /// Pointer and keyboard surface focuses, tracked independently.
     ///
     /// The two focuses move independently: the pointer leaves the panel while
     /// the panel still holds the keyboard. Routing keys by pointer instead
     /// silently dropped them, and an exclusive layer surface holding a keyboard
     /// it then ignores swallows Escape along with everything else.
-    keyboard_surface: Option<usize>,
+    focus: SeatFocusState,
+    wheel_steps: WheelStepAccumulators,
     _virtual_pointer_manager: Option<ZwlrVirtualPointerManagerV1>,
     virtual_pointer: Option<ZwlrVirtualPointerV1>,
     started_at: Instant,
@@ -918,31 +1090,35 @@ impl WaylandState {
         }
         let (x, y) = info.logical_position.unwrap_or((0, 0));
         let (width, height) = info.logical_size.unwrap_or((1920, 1080));
+        let output_scale = info.scale_factor.max(1);
         let output_id = output.id().protocol_id();
-        let resources_changed = self.outputs.get(&output_id).is_some_and(|previous| {
-            previous.name == name
-                && (previous.width != width
-                    || previous.height != height
-                    || previous.scale_factor != info.scale_factor)
+        let output_size_changed = self.outputs.get(&output_id).is_some_and(|previous| {
+            previous.name == name && (previous.width != width || previous.height != height)
         });
+        let mut invalidated_any = false;
         for surface in &mut self.surfaces {
             if surface.output == name {
                 surface.output_x = x;
                 surface.output_y = y;
                 surface.output_width = width;
                 surface.output_height = height;
-                surface.scale_factor = info.scale_factor;
-                if resources_changed {
+                let scale_changed = apply_output_scale(
+                    &mut surface.scale_factor,
+                    surface.preferred_scale_factor,
+                    output_scale,
+                );
+                if output_size_changed || scale_changed {
                     invalidate_surface_resources(surface);
+                    invalidated_any = true;
                 }
             }
         }
-        if resources_changed {
+        if invalidated_any {
             tracing::info!(
                 output = %name,
                 width,
                 height,
-                scale_factor = info.scale_factor,
+                scale_factor = output_scale,
                 "output scale or logical size changed; rebuilding render buffers"
             );
         }
@@ -955,7 +1131,7 @@ impl WaylandState {
                 y,
                 width,
                 height,
-                scale_factor: info.scale_factor,
+                scale_factor: output_scale,
             },
         );
     }
@@ -1040,7 +1216,8 @@ impl WaylandState {
                 frame_ready: true,
                 buffers: Vec::new(),
                 last_damage: None,
-                scale_factor: output.scale_factor,
+                scale_factor: output.scale_factor.max(1),
+                preferred_scale_factor: None,
                 needs_full_redraw: true,
             });
         }
@@ -1053,6 +1230,12 @@ impl WaylandState {
                 .as_ref()
                 .is_some_and(|layer_surface| layer_surface.wl_surface() == wl_surface)
         })
+    }
+
+    fn clear_surface_focus(&mut self, surface_id: usize) {
+        if self.focus.on_surface_removed(surface_id) {
+            self.emit(surface_id, UiEventKind::Leave);
+        }
     }
 
     fn emit(&self, surface_id: usize, event: UiEventKind) {
@@ -1214,16 +1397,20 @@ impl CompositorHandler for WaylandState {
         }) else {
             return;
         };
-        if surface.scale_factor == new_factor {
+        let old_factor = surface.scale_factor;
+        if !apply_preferred_scale(
+            &mut surface.scale_factor,
+            &mut surface.preferred_scale_factor,
+            new_factor,
+        ) {
             return;
         }
         tracing::info!(
             output = %surface.output,
-            old_factor = surface.scale_factor,
-            new_factor,
+            old_factor,
+            new_factor = surface.scale_factor,
             "Wayland surface scale changed; rebuilding render buffers"
         );
-        surface.scale_factor = new_factor;
         invalidate_surface_resources(surface);
     }
     fn transform_changed(
@@ -1305,6 +1492,15 @@ impl OutputHandler for WaylandState {
     ) {
         let id = output.id().protocol_id();
         if let Some(record) = self.outputs.remove(&id) {
+            let removed_ids: Vec<usize> = self
+                .surfaces
+                .iter()
+                .filter(|surface| surface.output == record.name)
+                .map(|surface| surface.id)
+                .collect();
+            for surface_id in removed_ids {
+                self.clear_surface_focus(surface_id);
+            }
             self.surfaces
                 .retain(|surface| surface.output != record.name);
         }
@@ -1352,9 +1548,13 @@ impl SeatHandler for WaylandState {
     ) {
         if capability == Capability::Pointer {
             self.pointer = None;
+            if let Some(surface_id) = self.focus.on_pointer_capability_removed() {
+                self.emit(surface_id, UiEventKind::Leave);
+            }
         }
         if capability == Capability::Keyboard {
             self.keyboard = None;
+            self.focus.on_keyboard_capability_removed();
         }
     }
 }
@@ -1367,9 +1567,7 @@ impl PointerHandler for WaylandState {
         _: &wl_pointer::WlPointer,
         events: &[PointerEvent],
     ) {
-        let mut vertical = AxisFrame::default();
-        let mut horizontal = AxisFrame::default();
-        let mut axis_surface = None;
+        let mut axes = PointerFrameAxes::default();
 
         for event in events {
             let surface_id = self
@@ -1382,30 +1580,30 @@ impl PointerHandler for WaylandState {
                     }
                     self.pointer_x = event.position.0;
                     self.pointer_y = event.position.1;
-                    self.pointer_surface = surface_id;
+                    self.focus.on_pointer_enter(surface_id);
                     if let Some(id) = surface_id {
                         self.emit(id, UiEventKind::Enter);
                     }
                 }
                 PointerEventKind::Leave { .. } => {
-                    if let Some(id) = self.pointer_surface.take().or(surface_id) {
+                    if let Some(id) = self.focus.on_pointer_leave(surface_id) {
                         self.emit(id, UiEventKind::Leave);
                     }
                 }
                 PointerEventKind::Motion { .. } => {
                     self.pointer_x = event.position.0;
                     self.pointer_y = event.position.1;
-                    if let Some(id) = self.pointer_surface.or(surface_id) {
+                    if let Some(id) = self.focus.resolve_pointer_surface(surface_id) {
                         self.emit(id, UiEventKind::Motion);
                     }
                 }
                 PointerEventKind::Press { button, .. } => {
-                    if let Some(id) = self.pointer_surface.or(surface_id) {
+                    if let Some(id) = self.focus.resolve_pointer_surface(surface_id) {
                         self.emit(id, UiEventKind::Press { button });
                     }
                 }
                 PointerEventKind::Release { button, .. } => {
-                    if let Some(id) = self.pointer_surface.or(surface_id) {
+                    if let Some(id) = self.focus.resolve_pointer_surface(surface_id) {
                         self.emit(id, UiEventKind::Release { button });
                     }
                 }
@@ -1415,40 +1613,20 @@ impl PointerHandler for WaylandState {
                     source,
                     ..
                 } => {
-                    if let Some(source) = source {
-                        self.axis_source = Some(scroll_source(source));
-                    }
-                    vertical.add(
-                        vertical_scroll.value120,
-                        vertical_scroll.discrete,
-                        vertical_scroll.absolute,
-                        vertical_scroll.stop,
-                    );
-                    horizontal.add(
-                        horizontal_scroll.value120,
-                        horizontal_scroll.discrete,
-                        horizontal_scroll.absolute,
-                        horizontal_scroll.stop,
-                    );
-                    axis_surface = surface_id.or(axis_surface);
+                    axes.record(surface_id, vertical_scroll, horizontal_scroll, source);
                 }
             }
         }
 
-        if vertical.is_empty() && horizontal.is_empty() {
+        if axes.is_empty() {
             return;
         }
 
         let hovered = self
-            .pointer_surface
-            .or(axis_surface)
+            .focus
+            .resolve_pointer_surface(axes.surface)
             .filter(|id| self.is_hovered_target(*id));
-        let source = self.axis_source;
-        for (axis, frame) in [
-            (ScrollAxis::Vertical, vertical),
-            (ScrollAxis::Horizontal, horizontal),
-        ] {
-            let steps = self.wheel_steps.steps(axis, frame, source);
+        for (axis, steps) in axes.resolve_steps(&mut self.wheel_steps) {
             if steps == 0 {
                 continue;
             }
@@ -1480,7 +1658,8 @@ impl KeyboardHandler for WaylandState {
         _: &[u32],
         _: &[Keysym],
     ) {
-        self.keyboard_surface = self.surface_for_wl(surface).map(|surface| surface.id);
+        let surface_id = self.surface_for_wl(surface).map(|surface| surface.id);
+        self.focus.on_keyboard_enter(surface_id);
     }
     fn leave(
         &mut self,
@@ -1490,9 +1669,8 @@ impl KeyboardHandler for WaylandState {
         surface: &wl_surface::WlSurface,
         _: u32,
     ) {
-        if self.surface_for_wl(surface).map(|surface| surface.id) == self.keyboard_surface {
-            self.keyboard_surface = None;
-        }
+        let surface_id = self.surface_for_wl(surface).map(|surface| surface.id);
+        self.focus.on_keyboard_leave(surface_id);
     }
     fn press_key(
         &mut self,
@@ -1502,7 +1680,7 @@ impl KeyboardHandler for WaylandState {
         _: u32,
         event: KeyEvent,
     ) {
-        if let Some(id) = self.keyboard_surface {
+        if let Some(id) = self.focus.keyboard_surface {
             self.emit(
                 id,
                 UiEventKind::Key {
@@ -1539,7 +1717,7 @@ impl KeyboardHandler for WaylandState {
         _: u32,
         event: KeyEvent,
     ) {
-        if let Some(id) = self.keyboard_surface {
+        if let Some(id) = self.focus.keyboard_surface {
             self.emit(
                 id,
                 UiEventKind::Key {
@@ -1560,6 +1738,20 @@ impl KeyboardHandler for WaylandState {
 
 impl LayerShellHandler for WaylandState {
     fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, layer_surface: &SctLayerSurface) {
+        let closed_ids: Vec<usize> = self
+            .surfaces
+            .iter()
+            .filter(|surface| {
+                surface
+                    .layer_surface
+                    .as_ref()
+                    .is_some_and(|candidate| candidate == layer_surface)
+            })
+            .map(|surface| surface.id)
+            .collect();
+        for surface_id in closed_ids {
+            self.clear_surface_focus(surface_id);
+        }
         self.surfaces.retain(|surface| {
             !surface
                 .layer_surface
@@ -1584,31 +1776,22 @@ impl LayerShellHandler for WaylandState {
         }) {
             let old_width = surface.width;
             let old_height = surface.height;
-            let width = if configure.new_size.0 > 0 {
-                configure.new_size.0
-            } else {
-                old_width
-            };
-            let height = if configure.new_size.1 > 0 {
-                configure.new_size.1
-            } else {
-                old_height
-            };
-            if width != old_width || height != old_height {
+            if apply_layer_configure(
+                &mut surface.width,
+                &mut surface.height,
+                &mut surface.configured,
+                configure.new_size,
+            ) {
                 tracing::debug!(
                     output = %surface.output,
                     old_width,
                     old_height,
-                    width,
-                    height,
+                    width = surface.width,
+                    height = surface.height,
                     "layer surface size changed"
                 );
-                surface.last_damage = None;
-                surface.input_rect = None;
+                invalidate_surface_resources(surface);
             }
-            surface.width = width;
-            surface.height = height;
-            surface.configured = true;
         }
     }
 }
@@ -1652,9 +1835,11 @@ wayland_client::delegate_noop!(WaylandState: ignore ZwlrVirtualPointerV1);
 #[cfg(test)]
 mod tests {
     use super::{
-        Anchor, PollDisposition, SurfaceSpec, SurfaceSpecKind, WaylandIoDisposition, bar_placement,
-        classify_wayland_error, classify_wayland_poll, ensure_auto_bar_spec, ensure_popup_spec,
-        sync_bar_specs,
+        Anchor, AxisScroll, PointerFrameAxes, PollDisposition, ScrollAxis, SeatFocusState,
+        SurfaceKind, SurfaceSpec, SurfaceSpecKind, WaylandIoDisposition, WheelStepAccumulators,
+        apply_layer_configure, apply_output_scale, apply_preferred_scale, bar_placement,
+        can_prime_popup_buffer, classify_wayland_error, classify_wayland_poll,
+        ensure_auto_bar_spec, ensure_popup_spec, sync_bar_specs,
     };
 
     #[test]
@@ -1870,5 +2055,145 @@ mod tests {
             classify_wayland_poll(PollFlags::NVAL),
             PollDisposition::Hangup
         );
+    }
+
+    #[test]
+    fn seat_focus_clears_on_surface_removal_capability_loss_and_prefers_live_surface() {
+        let mut focus = SeatFocusState::default();
+        focus.on_pointer_enter(Some(1));
+        focus.on_keyboard_enter(Some(1));
+
+        // Removing an unrelated surface keeps ownership intact.
+        assert!(!focus.on_surface_removed(2));
+        assert_eq!(focus.pointer_surface, Some(1));
+        assert_eq!(focus.keyboard_surface, Some(1));
+
+        // Removing the owned surface (output_destroyed / closed) clears both
+        // focuses and reports that a Leave event should be emitted.
+        assert!(focus.on_surface_removed(1));
+        assert_eq!(focus.pointer_surface, None);
+        assert_eq!(focus.keyboard_surface, None);
+
+        // Capability loss clears pointer and keyboard focus independently.
+        focus.on_pointer_enter(Some(3));
+        focus.on_keyboard_enter(Some(3));
+        assert_eq!(focus.on_pointer_capability_removed(), Some(3));
+        assert_eq!(focus.pointer_surface, None);
+        assert_eq!(focus.keyboard_surface, Some(3));
+        focus.on_keyboard_capability_removed();
+        assert_eq!(focus.keyboard_surface, None);
+
+        // Live event surface ID takes precedence over any cached pointer surface.
+        focus.on_pointer_enter(Some(4));
+        assert_eq!(focus.resolve_pointer_surface(Some(5)), Some(5));
+        assert_eq!(focus.resolve_pointer_surface(None), Some(4));
+    }
+
+    #[test]
+    fn pointer_frame_axis_source_resets_between_frames() {
+        use wayland_client::protocol::wl_pointer::AxisSource;
+
+        let mut accumulators = WheelStepAccumulators::default();
+
+        // Frame 1: touchpad Finger event with 15.0 continuous units -> 1 step.
+        let mut finger_frame = PointerFrameAxes::default();
+        finger_frame.record(
+            Some(1),
+            AxisScroll {
+                absolute: 15.0,
+                ..AxisScroll::default()
+            },
+            AxisScroll::default(),
+            Some(AxisSource::Finger),
+        );
+        assert_eq!(
+            finger_frame.resolve_steps(&mut accumulators),
+            [(ScrollAxis::Vertical, 1), (ScrollAxis::Horizontal, 0)]
+        );
+
+        // Frame 2: legacy wheel omits `axis_source` (`None`) and reports a small
+        // delta (1.0). Must default to Wheel (1 step) instead of inheriting Finger (0 steps).
+        let mut legacy_frame = PointerFrameAxes::default();
+        legacy_frame.record(
+            Some(1),
+            AxisScroll {
+                absolute: 1.0,
+                ..AxisScroll::default()
+            },
+            AxisScroll::default(),
+            None,
+        );
+        assert_eq!(
+            legacy_frame.resolve_steps(&mut accumulators),
+            [(ScrollAxis::Vertical, 1), (ScrollAxis::Horizontal, 0)]
+        );
+    }
+
+    #[test]
+    fn configure_resize_scale_invalidation_and_zero_size_fallback_stay_distinct() {
+        // Initial configure(0, 0) keeps 0x0 and is skipped by popup buffer priming.
+        let (mut width, mut height, mut configured) = (0, 0, false);
+        assert!(!apply_layer_configure(
+            &mut width,
+            &mut height,
+            &mut configured,
+            (0, 0),
+        ));
+        assert!(configured);
+        assert_eq!((width, height), (0, 0));
+        assert!(!can_prime_popup_buffer(
+            SurfaceKind::Popup,
+            configured,
+            width,
+            height,
+        ));
+
+        // First real configure resizes and enables priming.
+        assert!(apply_layer_configure(
+            &mut width,
+            &mut height,
+            &mut configured,
+            (1920, 1080),
+        ));
+        assert_eq!((width, height), (1920, 1080));
+        assert!(can_prime_popup_buffer(
+            SurfaceKind::Popup,
+            configured,
+            width,
+            height,
+        ));
+
+        // Subsequent configure(0, 0) preserves current dimensions without spurious invalidation.
+        assert!(!apply_layer_configure(
+            &mut width,
+            &mut height,
+            &mut configured,
+            (0, 0),
+        ));
+        assert_eq!((width, height), (1920, 1080));
+
+        // Actual resize triggers invalidation / full redraw.
+        assert!(apply_layer_configure(
+            &mut width,
+            &mut height,
+            &mut configured,
+            (2560, 1440),
+        ));
+        assert_eq!((width, height), (2560, 1440));
+
+        // Preferred buffer scale overrides wl_output scale and survives output refresh.
+        let mut scale = 1;
+        let mut preferred = None;
+        assert!(apply_preferred_scale(&mut scale, &mut preferred, 2));
+        assert_eq!(scale, 2);
+        assert_eq!(preferred, Some(2));
+        assert!(!apply_output_scale(&mut scale, preferred, 1));
+        assert_eq!(scale, 2);
+
+        // Without preferred scale, wl_output scale changes update and invalidate.
+        let mut fallback_scale = 1;
+        assert!(apply_output_scale(&mut fallback_scale, None, 2));
+        assert_eq!(fallback_scale, 2);
+        assert!(!apply_output_scale(&mut fallback_scale, None, 2));
     }
 }

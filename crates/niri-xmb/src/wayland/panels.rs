@@ -49,6 +49,7 @@ impl SurfaceManager {
                 || self.state.surfaces[index].layer_surface.is_some()
             {
                 let surface = &mut self.state.surfaces[index];
+                let surface_id = surface.id;
                 surface.visible = false;
                 surface.input = PopupInput::NONE;
                 surface.capture_outside = false;
@@ -56,15 +57,11 @@ impl SurfaceManager {
                 surface.configured = false;
                 surface.frame_ready = true;
                 surface.last_damage = None;
-                if self.state.pointer_surface == Some(surface.id) {
-                    self.state.pointer_surface = None;
-                }
-                if self.state.keyboard_surface == Some(surface.id) {
-                    self.state.keyboard_surface = None;
-                }
+                surface.preferred_scale_factor = None;
                 // Dropping the layer role also destroys its wl_surface. Keep
                 // the SHM pool and buffers in SurfaceEntry for a cheap remap.
                 surface.layer_surface.take();
+                let _ = self.state.focus.on_surface_removed(surface_id);
             }
         }
         // Keep the daemon and buffer pools alive, but destroy hidden popup

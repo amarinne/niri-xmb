@@ -57,15 +57,15 @@ pub(super) fn damage_for_rect(
     width: u32,
     height: u32,
 ) -> Option<DamageRect> {
-    let x0 = (rect.x - padding).floor().max(0.0) as u32;
-    let y0 = (rect.y - padding).floor().max(0.0) as u32;
+    let x0 = (rect.x - padding).floor().clamp(0.0, width as f32) as u32;
+    let y0 = (rect.y - padding).floor().clamp(0.0, height as f32) as u32;
     let x1 = (rect.x + rect.width + padding)
         .ceil()
         .clamp(0.0, width as f32) as u32;
     let y1 = (rect.y + rect.height + padding)
         .ceil()
         .clamp(0.0, height as f32) as u32;
-    (x1 > x0 && y1 > y0).then_some(DamageRect {
+    (x1 > x0 && y1 > y0).then(|| DamageRect {
         x: x0,
         y: y0,
         width: x1 - x0,
