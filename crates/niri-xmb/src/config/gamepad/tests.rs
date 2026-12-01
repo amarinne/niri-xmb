@@ -31,9 +31,9 @@ fn scroll_only_and_modset_only_configs_are_valid_navi_input() {
 }
 
 #[test]
-fn gamepad_is_enabled_by_default() {
+fn gamepad_is_disabled_by_default() {
     let config = Config::default();
-    assert!(config.gamepad.enabled);
+    assert!(!config.gamepad.enabled);
     assert_eq!(config.gamepad.preset, GamepadPreset::None);
     assert!(config.gamepad.devices.is_empty());
     assert_eq!(config.gamepad.popup, default_popup_bindings());
@@ -737,9 +737,18 @@ fn gamepad_rejects_relative_device_paths() {
 
 #[test]
 fn controller_studio_enabled_compatibility_matrix() {
+    // Missing file defaults to gamepad.enabled = false.
+    let missing = std::env::temp_dir().join(format!(
+        "niri-xmb-missing-gamepad-{}.toml",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&missing);
+    let from_missing = Config::load(&missing).unwrap();
+    assert!(!from_missing.gamepad.enabled);
+
     for (text, enabled) in [
-        ("", true),
-        ("[gamepad]", true),
+        ("", false),
+        ("[gamepad]", false),
         ("[gamepad]\nenabled = true", true),
         ("[gamepad]\nenabled = false", false),
     ] {
@@ -747,6 +756,9 @@ fn controller_studio_enabled_compatibility_matrix() {
         assert_eq!(config.gamepad.enabled, enabled, "{text}");
         assert_eq!(config.gamepad.mode.default, GamepadMode::Game);
         assert!(config.gamepad.devices.is_empty());
+
+        let loaded = load_source(text, None).unwrap();
+        assert_eq!(loaded.gamepad.enabled, enabled, "load_source: {text}");
     }
 }
 

@@ -1,3 +1,8 @@
+# ==============================================================================
+# Panel, Bars, Behavior, Peek, Animation, and Style
+# ==============================================================================
+# Every active value below matches the built-in default.
+
 # Merge a theme file's [style] table over the one below, key by key. A theme
 # must contain only [style]. Unknown style keys cause an error. See
 # themes/dank.toml, themes/noctalia.toml, themes/material-3-expressive.toml,
@@ -7,33 +12,30 @@
 bars_enabled = true # false runs only the popup/peek daemon
 
 # With no [[bars]] entries, one bar is created per connected output using the
-# defaults below. That is what a fresh install wants, so leave this list empty
-# unless you need per-monitor settings.
+# defaults below. Leave this list empty unless you need per-monitor settings.
 #
 # To configure bars explicitly, uncomment a block and replace the connector
-# name with one from `niri msg --json outputs`. A connector that is not
-# connected is dropped, so a stale name means no bar on that monitor.
+# name with one from `niri msg --json outputs`.
 #
 # [[bars]]
-# output = "HDMI-A-1"          # exact Niri connector name
-# edge = "top"                 # "top", "bottom", "left", or "right"
-# align = "center"             # "start", "center", or "end" along that edge
-# width = 1000                 # 1-8192 px horizontal; 1-512 px vertical
-# height = 42                  # 1-512 px horizontal; 1-8192 px vertical
-# margin = 56                  # edge distance, 0-8192 logical pixels
-# offset = 0                   # aligned shift, -8192 to 8192 logical pixels
-# allow_column_join = false    # center drops join a Niri column when true
+# output = "HDMI-A-1"           # exact Niri connector name
+# edge = "top"                  # "top", "bottom", "left", or "right"
+# align = "center"              # "start", "center", or "end" along that edge
+# width = 1000                  # 1-8192 px horizontal; 1-512 px vertical
+# height = 42                   # 1-512 px horizontal; 1-8192 px vertical
+# margin = 56                   # edge distance, 0-8192 logical pixels
+# offset = 0                    # aligned shift, -8192 to 8192 logical pixels
+# allow_column_join = false     # center drops join a Niri column when true
 # show_workspace_labels = false # show workspace names/numbers beside icons
 # hide_empty_workspaces = false # omit empty workspaces when true
-# show_capsule = true          # draw each workspace as its own pill
-# show_active_indicator = true # mark the active window in each workspace
-# scroll_to_switch = true      # one ratchet click changes one workspace
-# scroll_wrap = true           # wheel navigation wraps at the ends
-# scroll_reverse = false       # reverse the wheel direction
-# scroll_repeat_ms = 75        # free-spin limit, 0-5000 milliseconds
+# show_capsule = true           # draw each workspace as its own pill
+# show_active_indicator = true  # mark the active window in each workspace
+# scroll_to_switch = true       # one ratchet click changes one workspace
+# scroll_wrap = true            # wheel navigation wraps at the ends
+# scroll_reverse = false        # reverse the wheel direction
+# scroll_repeat_ms = 75         # free-spin limit, 0-5000 milliseconds
 #
-# Additional bars use the same parameters and can differ per monitor. A
-# portrait output can opt into the center join zone independently.
+# Additional bars use the same parameters and can differ per monitor.
 #
 # [[bars]]
 # output = "HDMI-A-2"
@@ -53,104 +55,164 @@ bars_enabled = true # false runs only the popup/peek daemon
 # scroll_reverse = false
 # scroll_repeat_ms = 75
 
+# `[panel]` is an accepted alias for `[popup]` (do not specify both).
 [popup]
-outputs = "combined" # "focused", "all", or "combined"
+outputs = "combined"    # "focused", "all", or "combined"
 surface_mode = "mirror" # "fixed", "follow_active", or "mirror"
-follow_delay_ms = 250 # follow delay, 0-60000 milliseconds
-position = "anchored" # "anchored", "cursor", "center", or "fixed"
+follow_delay_ms = 250   # follow delay, 0-60000 milliseconds
+position = "anchored"   # "anchored", "cursor", "center", or "fixed"
 # Popup spatial values accept logical-pixel numbers or percentage strings.
 # Percentages resolve against each host monitor's logical width or height.
 # Sizes use 0.1%-100% or 1-8192 px. Fixed positions use -100%-100% or
 # -8192-8192 px.
-width = "30%"      # maximum panel width
-height = 370       # maximum panel height; for example "70%"
-fixed_x = 96       # X origin for position = "fixed"; for example "10%"
-fixed_y = 80       # Y origin for position = "fixed"; for example "5%"
+width = "30%"        # maximum panel width
+height = 370         # maximum panel height; for example "70%"
+fixed_x = 96         # X origin for position = "fixed"; for example "10%"
+fixed_y = 80         # Y origin for position = "fixed"; for example "5%"
 # width/height cap the panel; each monitor gets a canvas of the size below and
 # they are laid out side by side.
-canvas_width = "25%" # width per output map
+canvas_width = "25%"  # width per output map
 canvas_height = "17%" # height per output map
-show_labels = false # overlay output names in the canvas corners
-show_titles = true # selected app name, with window-title fallback
+show_labels = false   # overlay output names in the canvas corners
+show_titles = true    # selected app name, with window-title fallback
 
-# Where the panel sits on each monitor, for position = "anchored". The combined
-# panel follows focus between monitors, so the anchor is per output. These stay
-# last in [popup]: once a [[popup.placements]] table opens, any bare key after
-# it belongs to that table rather than to [popup].
-[[popup.placements]]
-output = "HDMI-A-1" # exact Niri connector name
-x = "right"  # "left", "center", "right"
-y = "center" # "top", "center", "bottom"
-margin = 48.0 # edge gap, 0-8192 px or 0%-100%
-
-[[popup.placements]]
-output = "HDMI-A-2"
-x = "left"
-y = "center"
-margin = 48.0
+# Per-monitor panel anchors for position = "anchored". Outputs without an entry
+# default to centered. Keep [[popup.placements]] last under [popup]: any bare
+# key after it belongs to that table rather than [popup].
+#
+# [[popup.placements]]
+# output = "HDMI-A-1" # exact Niri connector name
+# x = "right"         # "left", "center", "right"
+# y = "center"        # "top", "center", "bottom"
+# margin = 48.0       # edge gap, 0-8192 px or 0%-100%
+#
+# [[popup.placements]]
+# output = "HDMI-A-2"
+# x = "left"
+# y = "center"
+# margin = 48.0
 
 # Passive overlay while navigating Niri with its own keybinds. Takes no input.
 [peek]
-enabled = true          # automatically show on matching Niri focus changes
-duration_ms = 1550      # linger time, 0-60000 milliseconds
+enabled = true                # automatically show on matching Niri focus changes
+duration_ms = 1550            # linger time, 0-60000 milliseconds
 # Peek only follows Niri focused-workspace changes. Window focus, dialogs, and
 # pointer crossings do not show it.
 # With pointer_takeover the panel rectangle takes pointer input while the overlay
 # is up: moving onto it holds it open, and clicking it becomes a full manual
 # session in place. The keyboard is never taken, so navigation keybinds keep
 # working while the pointer rests on it.
-pointer_takeover = true # let the pointer grab the overlay instead of passing through
-click_through_delay_ms = 500 # click-through grace, 0-60000 milliseconds
+pointer_takeover = true       # let the pointer grab the overlay instead of passing through
+click_through_delay_ms = 500  # click-through grace, 0-60000 milliseconds
 pointer_leave_delay_ms = 1500 # pointer-leave linger, 0-60000 milliseconds
-border_drag = true      # allow border movement while an armed peek is active
+border_drag = true            # allow border movement while an armed peek is active
 
 [behavior]
 # "deferred": arrows stage a selection, Enter or a click applies it.
 # "live":     arrows move Niri's focus immediately, alt-tab style.
 navigation = "live"
-drag_threshold = 6.0         # drag distance, 0-8192 logical pixels
-border_drag = true            # allow pressing and holding the popup border to move it
-popup_grab_region = 400.0     # border inset in logical pixels used for popup movement
-empty_drop_floats = false    # drop on empty map space creates floating windows
-floating_drop_tiles = false  # dropping a floating window on icons tiles it
-focus_after_drop = false     # focus the moved window after rearranging
-snap_cursor_after_drop = true # keep pointer at release point after a drop
-close_on_window_click = true # close after activating a window
-close_on_workspace_click = false # close after activating a workspace
-close_on_drop = false        # close after a successful drag-and-drop
+drag_threshold = 6.0                   # drag distance, 0-8192 logical pixels
+border_drag = true                     # allow pressing and holding the popup border to move it
+popup_grab_region = 400.0              # border inset in logical pixels used for popup movement
+empty_drop_floats = false              # drop on empty map space creates floating windows
+floating_drop_tiles = false            # dropping a floating window on icons tiles it
+focus_after_drop = false               # focus the moved window after rearranging
+snap_cursor_after_drop = true          # keep pointer at release point after a drop
+close_on_window_click = true           # close after activating a window
+close_on_workspace_click = false       # close after activating a workspace
+close_on_drop = false                  # close after a successful drag-and-drop
 close_on_external_focus_change = false # close after another surface changes Niri focus
-# close_on_outside_click closes the manual popup when a click lands outside it.
-replay_outside_click = false # replay the captured click when virtual pointer support exists
-close_on_escape = true       # Escape closes the popup
+close_on_outside_click = true          # close the manual popup on an outside click
+replay_outside_click = false           # replay the captured click when virtual pointer support exists
+close_on_escape = true                 # Escape closes the popup
 
-# Evdev gamepad input is enabled by default. Desktop starts in game mode
-# without grabbing the pad. Navigation applies in navi mode. Prefer
-# stable /dev/input/by-id paths; leave devices empty to discover gamepad event
-# nodes by their input capabilities. Hotplug is automatic. Reading
-# /dev/input needs access: install the project udev uaccess rule
-# (udev/60-niri-xmb-gamepad.rules) or use the "input" group.
+[animation]
+enabled = true     # false applies every visual change immediately
+panel_ms = 100.0   # panel transition, 0-60000 milliseconds
+emphasis_ms = 30.0 # emphasis transition, 0-60000 milliseconds
+scroll_ms = 110.0  # scroll transition, 0-60000 milliseconds
+open_scale = 0.7   # opening scale, 0.1-2.0; 1.0 disables scale
+
+# Primary popup colours and proportions. Colours are #RRGGBB or #AARRGGBB.
+# Style lengths use 0-2048 px. Font sizes use 1-512 px. Icon sizes use
+# 1-1024 px. Alpha values use 0.0-1.0.
+[style]
+background = "#f21b2530"        # popup gradient, top stop
+background_end = "#f20d1117"    # popup gradient, bottom stop
+background_mode = "radial"      # flat, linear, or radial
+background_angle = 180.0        # linear angle in degrees; 180 is top to bottom
+surface = "#661d2022"           # secondary surface/floating backing colour
+surface_hover = "#266ed2ff"     # pointer-hover overlay
+border = "#5c8aa5c0"            # primary outline
+border_soft = "#2a8aa5c0"       # canvas dividers, inactive marks
+accent = "#ff6ed2ff"            # manual or armed-peek input border
+selection_border = "#666ed2ff"  # retained selection-outline colour
+text = "#ffe1e2e5"              # primary labels and selected title
+muted = "#ffc0c7cd"             # secondary labels
+urgent = "#ffffb4ab"            # urgent-window indicator and workspace marker colour
+urgent_indicator = "badge"      # expected value: "none", "ring", "glow", or "badge"
+urgent_ring_width = 1.5         # urgent ring stroke width in logical pixels
+urgent_ring_padding = 4.0       # gap between an urgent icon and its ring
+urgent_glow_spread = 8.0        # glow distance behind icon, in logical pixels
+urgent_glow_alpha = 0.8         # glow opacity from 0.0 to 1.0
+urgent_badge_radius = 6.0       # top-right badge-dot radius in logical pixels
+shadow = "#4e000000"            # panel drop shadow
+floating_backing = "#be0c1016"  # disc behind floating icons and the drag ghost
+workspace_hover_outline = true  # outline the hovered workspace row
+icon_outline = true             # outline the hovered window icon
+
+radius = 12.0          # small elements, e.g. the urgency ring
+panel_radius = 32.0    # the popup panel itself
+border_width = 1.5     # logical-pixel outline thickness
+icon_size = 32         # normal app icon size in logical pixels
+icon_size_focused = 40 # selected icon; emphasis by scale, not by outline
+dim_alpha = 0.5        # opacity of icons outside the selected workspace
+gap = 10.0             # bar spacing
+
+# Popup proportions.
+panel_padding = 10.0   # panel edge to canvas
+canvas_gap = 12.0      # between one monitor's canvas and the next
+column_gap = 10.0      # added to icon_size_focused for the horizontal step
+stack_gap = 16.0       # added to icon_size inside a vertically stacked column
+row_gap = 16.0         # added to icon_size_focused for the vertical step
+shadow_offset = 0.0    # shadow displacement in logical pixels
+shadow_spread = 4.0    # extra size of the softer shadow pass
+empty_dot_radius = 1.0 # stands in for an empty workspace
+label_font_size = 12.0 # workspace/output label size
+title_font_size = 12.0 # selected application title size
+
+# --- Optional: Gamepad & Navi ---
+# Evdev gamepad input is disabled by default so Panel-only installs do not
+# poll /dev/input or open /dev/uinput. Set enabled = true (or run
+# `niri-xmb init --gamepad`) to enable controller support.
 #
-# preset selects device mapping and event normalization only. button_glyphs
-# selects controller labels. Popup inputs do not
-# depend on the preset. D-pad hat axes use the BTN_DPAD_* bindings.
-# open_combo holds at least two unique button names/codes together; empty
-# disables it. The completing press opens the popup instead of running that
-# button's action, and repeats are suppressed until a combo button is released.
+# Reading /dev/input and /dev/uinput requires permissions: install the project
+# udev rule (udev/60-niri-xmb-gamepad.rules) or add your user to the "input"
+# group. Desktop starts in game mode without grabbing the pad. Prefer stable
+# /dev/input/by-id paths; leave devices empty to discover gamepad event nodes
+# by their input capabilities. Hotplug is automatic.
+#
+# preset selects device mapping and event normalization only ("none", "auto",
+# "xbox", "ds4", or "flydigi"). button_glyphs selects controller labels. Popup
+# inputs do not depend on the preset. D-pad hat axes use BTN_DPAD_* bindings.
+# open_combo holds at least two unique button names/codes together (for example
+# ["BTN_SELECT", "BTN_START"]); empty disables it.
 [gamepad]
-enabled = true
+enabled = false
 studio_navigation = true # Allow controller popup verbs to navigate Config Studio in game mode.
-button_glyphs = "auto" # auto, xbox, playstation, nintendo
-rescue_combo = true # Hold L3 + R3 for 10 seconds to restore default controls.
-preset = "auto"
+button_glyphs = "auto"   # auto, xbox, playstation, nintendo
+rescue_combo = true      # Hold L3 + R3 for 10 seconds to restore default controls.
+preset = "none"          # none, auto, xbox, ds4, flydigi
 devices = []
-open_combo = ["BTN_SELECT", "BTN_START"]
+open_combo = []          # e.g. ["BTN_SELECT", "BTN_START"]
 # Cross (South / Xbox A) confirms on every layout. Circle (East / Xbox B)
 # reverses Confirm and Close. Only auto entries follow this setting.
 popup_confirm_button = "cross"
 
-# The fixed popup verbs apply in every mode. Keys are XKB keysym names;
-# ISO_Left_Tab is Shift+Tab. Button lists preserve optional aliases.
-# auto follows popup_confirm_button. Explicit button lists override the setting.
+# The fixed popup verbs apply in every mode. Keyboard `.keys` always work even
+# when gamepad.enabled = false. Keys are XKB keysym names; ISO_Left_Tab is
+# Shift+Tab. Button lists preserve optional aliases. `auto` follows
+# popup_confirm_button; explicit button lists override it.
 # Each keys list accepts 1-8 XKB names, for example ["Up", "w"].
 # ASCII letters ignore case, including Shift and Caps Lock. Keys must be unique
 # across all verbs. ISO_Left_Tab remains separate from Tab.
@@ -179,6 +241,7 @@ reset_on_disconnect = true
 # that is also a popup verb keeps the verb. Desktop keys do not pass through.
 [gamepad.navi.pointer]
 enabled = true
+scroll_enabled = true
 # Explicit input source for pointer motion: "auto" | "stick" | "dpad".
 # "auto" keeps the legacy additive behaviour where the stick and any
 # pointer.move-* bindings both contribute. "stick" ignores the digital
@@ -190,21 +253,21 @@ stick = "left"
 deadzone = 0.05
 curve = 1.8
 speed = 2400.0
-max_step = 32.0           # pointer pixels per frame cap; 0 disables the cap
+max_step = 32.0 # pointer pixels per frame cap; 0 disables the cap
 invert_x = false
 invert_y = false
 scroll_stick = "right"
 scroll_deadzone = 0.05
-scroll_curve = 1.8      # 0.05-5.0; 1.0 is linear
+scroll_curve = 1.8 # 0.05-5.0; 1.0 is linear
 scroll_speed = 3000.0
 # The scroll stick's X axis scrolls horizontally; Y scrolls vertically.
 scroll_invert_x = false
 scroll_invert_y = false
-trigger_threshold = 0.3   # shared pull point for ABS_Z/ABS_RZ modset activators
-trigger_deadzone = 0.10   # analog trigger speed curve
-full_pull = 1.0           # pull treated as fully pressed by the speed curve
-trigger_curve = 2.05      # fallback when trigger_points is empty
-speed_socd = "last" # last|first|cancel|multiply|prio_decel|prio_accel
+trigger_threshold = 0.3 # shared pull point for ABS_Z/ABS_RZ modset activators
+trigger_deadzone = 0.10 # analog trigger speed curve
+full_pull = 1.0         # pull treated as fully pressed by the speed curve
+trigger_curve = 2.05    # fallback when trigger_points is empty
+speed_socd = "last"     # last|first|cancel|multiply|prio_decel|prio_accel
 # Which analog trigger input decelerates and which accelerates pointer/scroll speed.
 # ABS_Z is the left trigger (LT), ABS_RZ the right trigger (RT). Either can also be any
 # button (e.g. "BTN_TL"), read as a binary 0/1 pedal. The two must differ.
@@ -219,9 +282,9 @@ accel_axis = "ABS_RZ"
 #   { pull = 0.50, output = 0.35 },
 #   { pull = 0.75, output = 0.68 },
 # ]
-scroll_trigger_deadzone = 0.10  # analog trigger scroll-speed curve
-scroll_full_pull = 1.0          # pull treated as fully pressed by the scroll curve
-scroll_trigger_curve = 2.05     # fallback when scroll_trigger_points is empty
+scroll_trigger_deadzone = 0.10 # analog trigger scroll-speed curve
+scroll_full_pull = 1.0         # pull treated as fully pressed by the scroll curve
+scroll_trigger_curve = 2.05    # fallback when scroll_trigger_points is empty
 # scroll_trigger_points = [
 #   { pull = 0.25, output = 0.12 },
 #   { pull = 0.50, output = 0.35 },
@@ -271,8 +334,8 @@ BTN_DPAD_RIGHT = "key.right"
 # Shared modset settings. Trigger axes use pointer.trigger_threshold.
 [gamepad.navi.xhb]
 enabled = true
-activation = "hold" # Single-button entries: hold, toggle, or mixed.
-tap_ms = 280 # Clean tap window in Mixed mode; valid range: 150-500 ms.
+activation = "hold"         # Single-button entries: hold, toggle, or mixed.
+tap_ms = 280                # Clean tap window in Mixed mode; valid range: 150-500 ms.
 return_after_action = false # Clear a latch after a modset binding. Held activators stay active.
 
 # At most 8 entries; each activator has 1-4 distinct buttons or trigger axes.
@@ -313,58 +376,3 @@ BTN_DPAD_LEFT = "niri.move-window-workspace-prev"
 BTN_DPAD_RIGHT = "niri.move-window-workspace-next"
 BTN_DPAD_UP = "niri.move-column-left"
 BTN_DPAD_DOWN = "niri.move-column-right"
-
-[animation]
-enabled = true      # false applies every visual change immediately
-panel_ms = 100.0    # panel transition, 0-60000 milliseconds
-emphasis_ms = 30.0  # emphasis transition, 0-60000 milliseconds
-scroll_ms = 110.0   # scroll transition, 0-60000 milliseconds
-open_scale = 0.7    # opening scale, 0.1-2.0; 1.0 disables scale
-
-# Primary popup colours and proportions. Colours are #RRGGBB or #AARRGGBB.
-# Style lengths use 0-2048 px. Font sizes use 1-512 px. Icon sizes use
-# 1-1024 px. Alpha values use 0.0-1.0.
-[style]
-background = "#f21b2530"       # popup gradient, top stop
-background_end = "#f20d1117"   # popup gradient, bottom stop
-background_mode = "radial"       # flat, linear, or radial
-background_angle = 180.0         # linear angle in degrees; 180 is top to bottom
-surface = "#661d2022"           # secondary surface/floating backing colour
-surface_hover = "#266ed2ff"     # pointer-hover overlay
-border = "#5c8aa5c0"            # primary outline
-border_soft = "#2a8aa5c0"      # canvas dividers, inactive marks
-accent = "#ff6ed2ff"            # manual or armed-peek input border
-selection_border = "#666ed2ff" # retained selection-outline colour
-text = "#ffe1e2e5"              # primary labels and selected title
-muted = "#ffc0c7cd"             # secondary labels
-urgent = "#ffffb4ab"            # urgent-window indicator and workspace marker colour
-urgent_indicator = "badge"      # expected value: "none", "ring", "glow", or "badge"
-urgent_ring_width = 1.5         # urgent ring stroke width in logical pixels
-urgent_ring_padding = 4.0       # gap between an urgent icon and its ring
-urgent_glow_spread = 8.0        # glow distance behind icon, in logical pixels
-urgent_glow_alpha = 0.8         # glow opacity from 0.0 to 1.0
-urgent_badge_radius = 6.0       # top-right badge-dot radius in logical pixels
-shadow = "#4e000000"           # panel drop shadow
-floating_backing = "#be0c1016" # disc behind floating icons and the drag ghost
-workspace_hover_outline = true # outline the hovered workspace row
-icon_outline = true            # outline the hovered window icon
-
-radius = 12.0       # small elements, e.g. the urgency ring
-panel_radius = 32.0 # the popup panel itself
-border_width = 1.5  # logical-pixel outline thickness
-icon_size = 32      # normal app icon size in logical pixels
-icon_size_focused = 40 # selected icon; emphasis by scale, not by outline
-dim_alpha = 0.5        # opacity of icons outside the selected workspace
-gap = 10.0             # bar spacing
-
-# Popup proportions.
-panel_padding = 10.0   # panel edge to canvas
-canvas_gap = 12.0      # between one monitor's canvas and the next
-column_gap = 10.0      # added to icon_size_focused for the horizontal step
-stack_gap = 16.0       # added to icon_size inside a vertically stacked column
-row_gap = 16.0         # added to icon_size_focused for the vertical step
-shadow_offset = 0.0    # shadow displacement in logical pixels
-shadow_spread = 4.0    # extra size of the softer shadow pass
-empty_dot_radius = 1.0 # stands in for an empty workspace
-label_font_size = 12.0 # workspace/output label size
-title_font_size = 12.0 # selected application title size

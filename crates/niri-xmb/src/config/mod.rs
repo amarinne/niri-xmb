@@ -21,10 +21,11 @@ pub use validate::{validate_length, validate_length_json, validate_output_name};
 mod tests;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub bars_enabled: bool,
     pub bars: Vec<BarConfig>,
+    #[serde(alias = "panel")]
     pub popup: PopupConfig,
     pub peek: PeekConfig,
     pub animation: AnimationConfig,
@@ -89,6 +90,7 @@ impl Config {
     /// Resolve and validate a JSON editor model for preview after edits that
     /// have not yet been written to a TOML file.
     pub fn from_json_value(value: &serde_json::Value, config_dir: &Path) -> Result<Self> {
+        reject_duplicate_popup_panel_json(value)?;
         let mut config: Self =
             serde_json::from_value(value.clone()).context("failed to parse config")?;
         if config.theme.is_none() {
@@ -103,6 +105,7 @@ impl Config {
     /// Validate an already-effective JSON config model without re-merging a
     /// referenced theme file from disk over `style`.
     pub fn from_effective_json_value(value: &serde_json::Value) -> Result<Self> {
+        reject_duplicate_popup_panel_json(value)?;
         let mut config: Self =
             serde_json::from_value(value.clone()).context("failed to parse config")?;
         if let Some(theme) = config.theme.as_deref() {
@@ -130,6 +133,12 @@ impl Config {
         config_dir: &Path,
         validate: bool,
     ) -> Result<Self> {
+        if let Some(table) = value.as_table()
+            && table.contains_key("popup")
+            && table.contains_key("panel")
+        {
+            anyhow::bail!("config cannot contain both [popup] and [panel]; use one section name");
+        }
         let theme_path = value
             .get("theme")
             .and_then(toml::Value::as_str)
@@ -204,6 +213,17 @@ impl Default for Config {
             theme: None,
         }
     }
+}
+
+/// Reject configs that specify both `[popup]` and its `[panel]` alias.
+fn reject_duplicate_popup_panel_json(value: &serde_json::Value) -> Result<()> {
+    if let Some(map) = value.as_object()
+        && map.contains_key("popup")
+        && map.contains_key("panel")
+    {
+        anyhow::bail!("config cannot contain both [popup] and [panel]; use one section name");
+    }
+    Ok(())
 }
 
 /// Resolve a theme path relative to the config file that referenced it.
