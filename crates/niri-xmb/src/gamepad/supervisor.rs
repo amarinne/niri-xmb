@@ -792,6 +792,14 @@ mod tests {
     }
 
     #[test]
+    fn default_gamepad_config_does_not_start_a_service() {
+        let wake = WakePipe::new().unwrap().handle();
+        let default = GamepadConfig::default();
+        assert!(!default.enabled);
+        assert!(GamepadService::start(&default, wake, None).is_none());
+    }
+
+    #[test]
     fn debounce_still_applies_after_all_devices_unplug() {
         let mut sup = SupervisorState::new();
         let now = Instant::now();
