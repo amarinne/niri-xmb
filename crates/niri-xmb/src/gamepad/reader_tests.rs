@@ -577,3 +577,128 @@ fn reconcile_grab_updates_ownership_across_failures_retries_and_ungrab() {
     assert!(reader.owns_pad);
     assert!(reader.grab_error.is_none());
 }
+
+#[test]
+fn event_boundary_popup_hat_modset_toggle_beats_popup_verb_and_skips_hidden_holds() {
+    use crate::config::{NaviAction, PointerSource};
+    use std::time::Instant;
+
+    let mut config = GamepadConfig::default();
+    config.navi.pointer.source = PointerSource::Auto;
+    config
+        .navi
+        .bindings
+        .insert("BTN_DPAD_UP".into(), "pointer.move-up".into());
+    config.navi.modset[0]
+        .bindings
+        .insert("BTN_DPAD_LEFT".into(), "xmb.toggle".into());
+
+    let mut context = PadContext::new(GamepadMode::Navi);
+    let mut mapper = PadMapper::new(&config, context.clone(), HashMap::new());
+
+    // Hold L1 across popup open (carried chord) and push ABS_HAT0X=-1:
+    // modset XmbToggle beats the popup's Left verb just like BTN_DPAD_LEFT.
+    assert!(feed(&mut mapper, key(KeyCode::BTN_TL, 1)).is_empty());
+    context.focus(None, true);
+    mapper.sync(context.clone());
+    assert_eq!(
+        feed(&mut mapper, abs(AbsoluteAxisCode::ABS_HAT0X, -1)),
+        vec![GamepadEvent::Navi(NaviAction::XmbToggle)]
+    );
+    assert!(feed(&mut mapper, abs(AbsoluteAxisCode::ABS_HAT0X, 0)).is_empty());
+    assert!(feed(&mut mapper, key(KeyCode::BTN_TL, 0)).is_empty());
+
+    // Without L1 held, ABS_HAT0X=-1 dispatches the popup Left verb normally.
+    assert_eq!(
+        feed(&mut mapper, abs(AbsoluteAxisCode::ABS_HAT0X, -1)),
+        vec![GamepadEvent::Popup(PopupVerb::Left)]
+    );
+    assert!(feed(&mut mapper, abs(AbsoluteAxisCode::ABS_HAT0X, 0)).is_empty());
+
+    // Pressing popup-owned buttons with Base pointer/move/key bindings must not
+    // record hidden pointer/keyboard holds or drive pointer motion while popup is open.
+    assert_eq!(
+        feed(&mut mapper, key(KeyCode::BTN_SOUTH, 1)),
+        vec![GamepadEvent::Popup(PopupVerb::Confirm)]
+    );
+    assert_eq!(
+        feed(&mut mapper, key(KeyCode::BTN_DPAD_UP, 1)),
+        vec![GamepadEvent::Popup(PopupVerb::Up)]
+    );
+    let now = Instant::now();
+    assert!(mapper.tick(now, true).is_empty());
+    assert!(
+        mapper
+            .tick(now + Duration::from_millis(20), true)
+            .is_empty(),
+        "popup-owned D-pad Up must not leak continuous pointer motion"
+    );
+
+    // Closing the popup must not emit unmatched pointer/keyboard releases from hidden holds.
+    context.focus(None, false);
+    assert!(
+        mapper.sync(context).is_empty(),
+        "no hidden holds should exist to release when closing popup"
+    );
+}
+
+#[test]
+fn mode_toggle_combo_notifies_live_stream_when_grab_in_navi_is_false() {
+    use super::reader::apply_mode_toggle;
+    use super::status::{
+        GamepadDiscoveryStatus, GamepadReaderStatus, GamepadShared, GamepadSharedState,
+        build_status,
+    };
+    use crate::config::{GamepadHints, GamepadPreset};
+    use crate::wake::WakePipe;
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU64},
+    };
+
+    let wake = WakePipe::new().unwrap();
+    let (live_notify, notify_rx) = crossbeam_channel::bounded::<()>(1);
+    let reader_status = GamepadReaderStatus {
+        path: "/dev/input/event0".into(),
+        owns_pad: true,
+        grabbed: false,
+        grab_error: None,
+    };
+    let shared = GamepadShared {
+        stop: Arc::new(AtomicBool::new(false)),
+        generation: Arc::new(AtomicU64::new(0)),
+        revision: Arc::new(AtomicU64::new(0)),
+        state: Arc::new(Mutex::new(GamepadSharedState {
+            context: PadContext::new(GamepadMode::Game),
+            readers: HashMap::from([(reader_status.path.clone(), reader_status.clone())]),
+            connected: Vec::new(),
+            live: HashMap::new(),
+            discovery: GamepadDiscoveryStatus {
+                mode: "automatic".into(),
+                last_scan_ms: 0,
+                candidates: 1,
+                accepted: 1,
+                rejected: 0,
+                errors: vec![],
+            },
+        })),
+        hints: GamepadHints::Auto,
+        preset: GamepadPreset::Auto,
+        open_combo: true,
+        live_notify,
+        wake: wake.handle(),
+    };
+
+    // With grab_in_navi = false, readers stay identical across Game <-> Navi toggle,
+    // so the mode-toggle combo itself must notify live_notify.
+    apply_mode_toggle(&shared);
+    assert!(
+        notify_rx.try_recv().is_ok(),
+        "mode toggle combo must wake live stream publisher"
+    );
+    let status = build_status(&shared);
+    assert_eq!(status.mode, GamepadMode::Navi);
+    assert_eq!(status.readers, vec![reader_status]);
+    assert_eq!(shared.generation(), 1);
+    assert_eq!(shared.revision(), 1);
+}
