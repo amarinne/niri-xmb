@@ -102,13 +102,23 @@ impl RoundedRect {
     }
 }
 
+/// Clamp corner radius to half the shortest edge so rounded primitives never
+/// drop rounding or emit self-intersecting segments.
+fn clamp_corner_radius(w: f32, h: f32, r: f32) -> f32 {
+    if !r.is_finite() {
+        return 0.0;
+    }
+    r.max(0.0).min(w * 0.5).min(h * 0.5)
+}
+
 /// Fill a rounded rectangle.
 pub fn fill_rounded_rect(pixmap: &mut Pixmap, rect: RoundedRect, color: Color, scale: f32) {
     let RoundedRect { x, y, w, h, r } = rect;
-    if w <= 0.0 || h <= 0.0 {
+    if !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0 {
         return;
     }
-    if r <= 0.0 || w < r * 2.0 || h < r * 2.0 {
+    let r = clamp_corner_radius(w, h, r);
+    if r <= 0.0 {
         fill_rect(pixmap, x, y, w, h, color, scale);
         return;
     }
@@ -217,9 +227,16 @@ pub fn stroke_rounded_rect(
     scale: f32,
 ) {
     let RoundedRect { x, y, w, h, r } = rect;
-    if w <= 0.0 || h <= 0.0 {
+    if !w.is_finite()
+        || !h.is_finite()
+        || !width.is_finite()
+        || w <= 0.0
+        || h <= 0.0
+        || width <= 0.0
+    {
         return;
     }
+    let r = clamp_corner_radius(w, h, r);
     let mut paint = Paint::default();
     paint.set_color(color);
     paint.anti_alias = true;
@@ -417,7 +434,16 @@ pub fn blit_icon_alpha(
 }
 
 fn rounded_rect_path(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia::Path> {
+    if !x.is_finite() || !y.is_finite() || !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0
+    {
+        return None;
+    }
+    let r = clamp_corner_radius(w, h, r);
     let mut pb = PathBuilder::new();
+    if r <= 0.0 {
+        pb.push_rect(Rect::from_xywh(x, y, w, h)?);
+        return pb.finish();
+    }
     pb.move_to(x + r, y);
     pb.line_to(x + w - r, y);
     pb.quad_to(x + w, y, x + w, y + r);
@@ -486,5 +512,76 @@ mod tests {
 
         assert!(StyleColor::parse("1e1e2e").is_err());
         assert!(StyleColor::parse("#xyzxyz").is_err());
+    }
+
+    #[test]
+    fn rounded_rect_primitives_clamp_excessive_radius_and_guard_stroke_width() {
+        let color = Color::from_rgba8(240, 80, 90, 255);
+
+        // Fill with radius exceeding min(w, h)/2 clamps to a pill/circle instead
+        // of falling back to a sharp square.
+        let mut clamped_fill = Pixmap::new(32, 32).unwrap();
+        fill_rounded_rect(
+            &mut clamped_fill,
+            RoundedRect::new(2.0, 2.0, 28.0, 28.0, 50.0),
+            color,
+            1.0,
+        );
+        let mut exact_fill = Pixmap::new(32, 32).unwrap();
+        fill_rounded_rect(
+            &mut exact_fill,
+            RoundedRect::new(2.0, 2.0, 28.0, 28.0, 14.0),
+            color,
+            1.0,
+        );
+        assert_eq!(clamped_fill.data(), exact_fill.data());
+        assert_eq!(
+            clamped_fill.pixel(2, 2).unwrap().alpha(),
+            0,
+            "excessive radius must stay rounded, not fall back to square corners"
+        );
+
+        // Stroke with radius > min(w, h)/2 (e.g. default urgent ring 30x30 with r=16)
+        // clamps to half-dimension instead of constructing a self-intersecting bowtie.
+        let mut clamped_stroke = Pixmap::new(40, 40).unwrap();
+        stroke_rounded_rect(
+            &mut clamped_stroke,
+            RoundedRect::new(5.0, 5.0, 30.0, 30.0, 16.0),
+            color,
+            2.0,
+            1.0,
+        );
+        let mut exact_stroke = Pixmap::new(40, 40).unwrap();
+        stroke_rounded_rect(
+            &mut exact_stroke,
+            RoundedRect::new(5.0, 5.0, 30.0, 30.0, 15.0),
+            color,
+            2.0,
+            1.0,
+        );
+        assert_eq!(clamped_stroke.data(), exact_stroke.data());
+        assert_eq!(
+            clamped_stroke.pixel(20, 20).unwrap().alpha(),
+            0,
+            "clamped stroke must keep its interior clear"
+        );
+
+        // Zero or negative stroke width paints nothing.
+        let mut empty = Pixmap::new(20, 20).unwrap();
+        stroke_rounded_rect(
+            &mut empty,
+            RoundedRect::new(2.0, 2.0, 16.0, 16.0, 4.0),
+            color,
+            0.0,
+            1.0,
+        );
+        stroke_rounded_rect(
+            &mut empty,
+            RoundedRect::new(2.0, 2.0, 16.0, 16.0, 4.0),
+            color,
+            -3.0,
+            1.0,
+        );
+        assert!(empty.data().iter().all(|&b| b == 0));
     }
 }

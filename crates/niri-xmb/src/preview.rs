@@ -192,10 +192,8 @@ impl PopupPreview {
         let mut still = config.clone();
         still.animation.enabled = false;
         let open_outputs = snapshot.outputs.keys().cloned().collect();
-        for _ in 0..3 {
-            self.renderer
-                .update_animations(snapshot, &still, visual.as_ref(), &open_outputs);
-        }
+        self.renderer
+            .update_animations(snapshot, &still, visual.as_ref(), &open_outputs);
 
         let surface = SurfaceInfo {
             id: self.surface_id,
@@ -232,16 +230,24 @@ impl PopupPreview {
         let y1 = (panel.y + panel.height + padding)
             .ceil()
             .clamp(0.0, height as f32);
-        let crop_width = (x1 - x0).max(1.0) as u32;
-        let crop_height = (y1 - y0).max(1.0) as u32;
+        if x1 <= x0 || y1 <= y0 {
+            return None;
+        }
+        let x0_u = x0 as usize;
+        let y0_u = y0 as usize;
+        let x1_u = x1 as usize;
+        let y1_u = y1 as usize;
+        let crop_width = (x1_u - x0_u) as u32;
+        let crop_height = (y1_u - y0_u) as u32;
         self.crop_x = x0;
         self.crop_y = y0;
 
         let stride = width as usize * 4;
-        let mut rgba = Vec::with_capacity(crop_width as usize * crop_height as usize * 4);
-        for row in 0..crop_height {
-            let start = (y0 as usize + row as usize) * stride + x0 as usize * 4;
-            rgba.extend_from_slice(&pixels[start..start + crop_width as usize * 4]);
+        let row_bytes = crop_width as usize * 4;
+        let mut rgba = Vec::with_capacity(row_bytes * crop_height as usize);
+        for row in 0..crop_height as usize {
+            let start = (y0_u + row) * stride + x0_u * 4;
+            rgba.extend_from_slice(pixels.get(start..start + row_bytes)?);
         }
 
         let mut cropped = Vec::new();
@@ -571,6 +577,33 @@ mod tests {
                 floating: Vec::new(),
             });
         snapshot
+    }
+
+    #[test]
+    fn tiny_synthetic_output_geometry_does_not_panic_on_crop_or_layout() {
+        // Output narrower than the 12px panel clamp forces the panel origin past
+        // the output edge; with zero shadow padding the crop collapses and must
+        // return `None` instead of slicing past the pixmap buffer.
+        let mut tiny = snapshot();
+        let output = tiny.outputs.get_mut("DP-1").unwrap();
+        output.width = 6;
+        output.height = 6;
+        let mut config = Config::default();
+        config.style.shadow_spread = 0.0;
+        config.style.shadow_offset = 0.0;
+        let mut preview = PopupPreview::new();
+        assert!(preview.render(&config, &tiny, None).is_none());
+
+        // Short output below 64px must keep positive layout dimensions and valid crop bounds.
+        let mut short = snapshot();
+        let output = short.outputs.get_mut("DP-1").unwrap();
+        output.width = 200;
+        output.height = 40;
+        let mut preview = PopupPreview::new();
+        if let Some(frame) = preview.render(&config, &short, None) {
+            assert!(frame.width > 0 && frame.height > 0);
+            assert_eq!(frame.rgba.len(), (frame.width * frame.height * 4) as usize);
+        }
     }
 
     #[test]

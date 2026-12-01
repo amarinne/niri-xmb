@@ -472,21 +472,39 @@ fn load_svg_rgba(path: &Path, icon_size: u32) -> Option<IconData> {
 
 fn load_png_rgba(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
     let file = std::fs::File::open(path).ok()?;
-    let decoder = png::Decoder::new(file);
+    decode_png_rgba(std::io::BufReader::new(file))
+}
+
+fn decode_png_rgba(reader: impl std::io::Read) -> Option<(u32, u32, Vec<u8>)> {
+    let mut decoder = png::Decoder::new(reader);
+    // Expand palette-indexed, sub-byte grayscale (1/2/4-bit), and tRNS chunks
+    // into 8-bit samples, and strip 16-bit channels down to 8-bit.
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = decoder.read_info().ok()?;
     let buf_size = reader.output_buffer_size();
     let mut buf = vec![0u8; buf_size];
     let info = reader.next_frame(&mut buf).ok()?;
 
+    if info.bit_depth != png::BitDepth::Eight || info.width == 0 || info.height == 0 {
+        return None;
+    }
+
     let w = info.width;
     let h = info.height;
-    let n = (w * h) as usize;
+    let pixels = usize::try_from(w)
+        .ok()?
+        .checked_mul(usize::try_from(h).ok()?)?;
+    let frame = buf.get(..info.buffer_size())?;
 
     let rgba: Vec<u8> = match info.color_type {
-        png::ColorType::Rgba => buf[..n * 4].to_vec(),
+        png::ColorType::Rgba => {
+            let required = pixels.checked_mul(4)?;
+            frame.get(..required)?.to_vec()
+        }
         png::ColorType::Rgb => {
-            let src = &buf[..n * 3];
-            let mut out = Vec::with_capacity(n * 4);
+            let required = pixels.checked_mul(3)?;
+            let src = frame.get(..required)?;
+            let mut out = Vec::with_capacity(pixels.checked_mul(4)?);
             for chunk in src.as_chunks::<3>().0 {
                 out.push(chunk[0]);
                 out.push(chunk[1]);
@@ -496,8 +514,9 @@ fn load_png_rgba(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
             out
         }
         png::ColorType::GrayscaleAlpha => {
-            let src = &buf[..n * 2];
-            let mut out = Vec::with_capacity(n * 4);
+            let required = pixels.checked_mul(2)?;
+            let src = frame.get(..required)?;
+            let mut out = Vec::with_capacity(pixels.checked_mul(4)?);
             for chunk in src.as_chunks::<2>().0 {
                 let v = chunk[0];
                 out.push(v);
@@ -508,8 +527,8 @@ fn load_png_rgba(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
             out
         }
         png::ColorType::Grayscale => {
-            let src = &buf[..n];
-            let mut out = Vec::with_capacity(n * 4);
+            let src = frame.get(..pixels)?;
+            let mut out = Vec::with_capacity(pixels.checked_mul(4)?);
             for &v in src {
                 out.push(v);
                 out.push(v);
@@ -518,7 +537,6 @@ fn load_png_rgba(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
             }
             out
         }
-        // Indexed (palette) not handled — too rare in practice for app icons
         _ => return None,
     };
 
@@ -608,5 +626,118 @@ mod tests {
             Some(device)
         );
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    fn encode_png(
+        width: u32,
+        height: u32,
+        color: png::ColorType,
+        depth: png::BitDepth,
+        palette: Option<&[u8]>,
+        trns: Option<&[u8]>,
+        data: &[u8],
+    ) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut encoder = png::Encoder::new(&mut out, width, height);
+        encoder.set_color(color);
+        encoder.set_depth(depth);
+        if let Some(palette) = palette {
+            encoder.set_palette(palette.to_vec());
+        }
+        if let Some(trns) = trns {
+            encoder.set_trns(trns.to_vec());
+        }
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(data).unwrap();
+        drop(writer);
+        out
+    }
+
+    #[test]
+    fn png_decode_normalizes_packed_grayscale_16bit_and_indexed_palettes() {
+        // 1-bit grayscale (4x1 packed into 1 byte: 1, 0, 1, 0 -> 255, 0, 255, 0)
+        let gray1 = encode_png(
+            4,
+            1,
+            png::ColorType::Grayscale,
+            png::BitDepth::One,
+            None,
+            None,
+            &[0b1010_0000],
+        );
+        let (w, h, rgba) = decode_png_rgba(gray1.as_slice()).expect("1-bit grayscale decodes");
+        assert_eq!((w, h), (4, 1));
+        assert_eq!(
+            rgba,
+            vec![
+                255, 255, 255, 255, 0, 0, 0, 255, 255, 255, 255, 255, 0, 0, 0, 255,
+            ]
+        );
+
+        // 2-bit grayscale (4x1 packed into 1 byte: 0, 1, 2, 3 -> 0, 85, 170, 255)
+        let gray2 = encode_png(
+            4,
+            1,
+            png::ColorType::Grayscale,
+            png::BitDepth::Two,
+            None,
+            None,
+            &[0b00_01_10_11],
+        );
+        let (w, h, rgba) = decode_png_rgba(gray2.as_slice()).expect("2-bit grayscale decodes");
+        assert_eq!((w, h), (4, 1));
+        assert_eq!(
+            rgba,
+            vec![
+                0, 0, 0, 255, 85, 85, 85, 255, 170, 170, 170, 255, 255, 255, 255, 255,
+            ]
+        );
+
+        // 4-bit grayscale (2x1 packed into 1 byte: 0x0, 0xF -> 0, 255)
+        let gray4 = encode_png(
+            2,
+            1,
+            png::ColorType::Grayscale,
+            png::BitDepth::Four,
+            None,
+            None,
+            &[0x0F],
+        );
+        let (w, h, rgba) = decode_png_rgba(gray4.as_slice()).expect("4-bit grayscale decodes");
+        assert_eq!((w, h), (2, 1));
+        assert_eq!(rgba, vec![0, 0, 0, 255, 255, 255, 255, 255]);
+
+        // 16-bit RGBA (big-endian high/low bytes per channel: R=0x1234, G=0x5678, B=0x9ABC, A=0xDEF0)
+        let rgba16 = encode_png(
+            1,
+            1,
+            png::ColorType::Rgba,
+            png::BitDepth::Sixteen,
+            None,
+            None,
+            &[0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC, 0xDE, 0xF0],
+        );
+        let (w, h, rgba) = decode_png_rgba(rgba16.as_slice()).expect("16-bit RGBA decodes");
+        assert_eq!((w, h), (1, 1));
+        assert_eq!(rgba, vec![0x12, 0x56, 0x9A, 0xDE]);
+
+        // Indexed palette with tRNS alpha
+        let palette = [10, 20, 30, 200, 150, 100];
+        let trns = [128, 255];
+        let indexed = encode_png(
+            2,
+            1,
+            png::ColorType::Indexed,
+            png::BitDepth::Eight,
+            Some(&palette),
+            Some(&trns),
+            &[0, 1],
+        );
+        let (w, h, rgba) = decode_png_rgba(indexed.as_slice()).expect("indexed PNG decodes");
+        assert_eq!((w, h), (2, 1));
+        assert_eq!(rgba, vec![10, 20, 30, 128, 200, 150, 100, 255]);
+
+        // Corrupt bytes fail cleanly without panicking.
+        assert!(decode_png_rgba(b"not a png".as_slice()).is_none());
     }
 }

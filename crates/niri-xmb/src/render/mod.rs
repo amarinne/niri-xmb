@@ -64,6 +64,8 @@ pub struct Renderer {
     /// Scratch sets reused by `update_animations` so slot/scroll pruning is O(W).
     live_windows: std::collections::HashSet<u64>,
     live_workspaces: std::collections::HashSet<u64>,
+    /// Reusable canvas-sized scratch pixmap for hard-clipping canvas draws.
+    canvas_scratch: Option<Pixmap>,
 }
 
 #[derive(Default)]
@@ -119,6 +121,7 @@ impl Renderer {
             blanked: std::collections::HashSet::new(),
             live_windows: std::collections::HashSet::new(),
             live_workspaces: std::collections::HashSet::new(),
+            canvas_scratch: None,
         }
     }
 
@@ -174,7 +177,7 @@ impl Renderer {
                 let is_selected =
                     selected.is_some_and(|selection| selection.workspace_id == workspace.id);
                 let emphasized = is_selected
-                    || self.workspace_hovered(workspace.id)
+                    || self.active_workspace_hovered(workspace.id)
                     || workspace.active
                     || workspace.focused;
                 self.anim.set_workspace_emphasis(workspace.id, emphasized);
@@ -194,8 +197,10 @@ impl Renderer {
                     let focused = selected
                         .and_then(|selection| selection.window_id)
                         .is_some_and(|id| id == window.id);
-                    self.anim
-                        .set_window_emphasis(window.id, focused || self.window_hovered(window.id));
+                    self.anim.set_window_emphasis(
+                        window.id,
+                        focused || self.active_window_hovered(window.id),
+                    );
                     if is_selected && focused {
                         focal_slot = workspace.window_slot(window.id).unwrap_or(focal_slot);
                     }
@@ -272,6 +277,13 @@ impl Renderer {
         self.surfaces.retain(|id, _| live.contains(id));
         self.hit_zones.retain(|id, _| live.contains(id));
         self.blanked.retain(|id| live.contains(id));
+        if self.hovered_surface.is_some_and(|id| !live.contains(&id)) {
+            self.hovered_surface = None;
+            self.hovered_target = None;
+        }
+        if self.render_surface.is_some_and(|id| !live.contains(&id)) {
+            self.render_surface = None;
+        }
     }
 
     /// Render `surface`, returning its pixels, or `None` when there is nothing
@@ -388,17 +400,11 @@ impl Renderer {
                         &mut zones,
                     );
                     damage = panel.and_then(|panel| {
-                        let padding =
-                            config.style.shadow_spread + config.style.shadow_offset.abs() + 4.0;
-                        let device_panel = Rect {
-                            x: panel.x * self.render_scale,
-                            y: panel.y * self.render_scale,
-                            width: panel.width * self.render_scale,
-                            height: panel.height * self.render_scale,
-                        };
-                        damage_for_rect(
-                            device_panel,
-                            padding * self.render_scale,
+                        popup::popup_damage_rect(
+                            panel,
+                            config,
+                            progress,
+                            self.render_scale,
                             device_width,
                             device_height,
                         )
