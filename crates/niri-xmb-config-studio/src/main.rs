@@ -69,6 +69,15 @@ const ANIMATION_SLIDER_MIN_MS: f64 = TIMING_SLIDER_MIN_MS as f64;
 const ANIMATION_SLIDER_MAX_MS: f64 = TIMING_SLIDER_MAX_MS as f64;
 const ANIMATION_SLIDER_STEP_MS: f64 = TIMING_SLIDER_STEP_MS as f64;
 const HOT_SAVE_SETTLE: Duration = Duration::from_millis(150);
+const HOT_SAVE_HISTORY_SETTLE: Duration = Duration::from_millis(450);
+const HOT_SAVE_TEXT_SETTLE: Duration = Duration::from_millis(600);
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+enum HotSaveWait {
+    #[default]
+    Default,
+    History,
+}
 
 const _: () = {
     assert!(TIMING_SLIDER_MIN_MS == 0);
@@ -80,15 +89,38 @@ fn revision_cache_stale(cached: u64, current: u64) -> bool {
     cached != current
 }
 
+fn hot_save_ready_after(
+    pending: bool,
+    last_edit_at: Option<Instant>,
+    pointer_down: bool,
+    now: Instant,
+    settle: Duration,
+) -> bool {
+    pending
+        && !pointer_down
+        && last_edit_at.is_some_and(|at| now.saturating_duration_since(at) >= settle)
+}
+
+#[cfg(test)]
 fn hot_save_ready(
     pending: bool,
     last_edit_at: Option<Instant>,
     pointer_down: bool,
     now: Instant,
 ) -> bool {
-    pending
-        && !pointer_down
-        && last_edit_at.is_some_and(|at| now.saturating_duration_since(at) >= HOT_SAVE_SETTLE)
+    hot_save_ready_after(pending, last_edit_at, pointer_down, now, HOT_SAVE_SETTLE)
+}
+
+fn reset_focused_text_edit(ctx: &egui::Context, id: egui::Id) {
+    if let Some(mut state) = egui::text_edit::TextEditState::load(ctx, id) {
+        state
+            .cursor
+            .set_char_range(Some(egui::text::CCursorRange::one(
+                egui::text::CCursor::new(usize::MAX),
+            )));
+        state.clear_undoer();
+        state.store(ctx, id);
+    }
 }
 
 use controller::{ControllerTab, Template};
@@ -228,16 +260,23 @@ struct StudioApp {
     history_undo: Vec<Value>,
     history_redo: Vec<Value>,
     history_cursor: Value,
+    /// Latest observed model value, used to detect per-frame mutations even
+    /// while a continuous drag or text edit defers pushing a history step.
+    synced_model: Value,
     model_revision: u64,
     cached_patch_revision: u64,
     cached_patch: Patch,
     is_dirty: bool,
     last_edit_at: Option<Instant>,
     hot_save_pending: bool,
+    hot_save_wait: HotSaveWait,
     save_generation: u64,
     save_in_flight: bool,
     save_tx: Sender<SaveResult>,
     save_rx: Receiver<SaveResult>,
+    repaint_ctx: Option<egui::Context>,
+    local_text_ids: Vec<egui::Id>,
+    last_focused_model_text: Option<egui::Id>,
     /// Standalone daemon restart (D9): same `niri-xmb restart` path as
     /// Save & Restart, but without writing pending edits first.
     restart_in_flight: bool,
@@ -391,16 +430,21 @@ impl StudioApp {
             history_undo: Vec::new(),
             history_redo: Vec::new(),
             history_cursor: Value::Null,
+            synced_model: Value::Null,
             model_revision: 0,
             cached_patch_revision: u64::MAX,
             cached_patch: Patch::default(),
             is_dirty: false,
             last_edit_at: None,
             hot_save_pending: false,
+            hot_save_wait: HotSaveWait::Default,
             save_generation: 0,
             save_in_flight: false,
             save_tx,
             save_rx,
+            repaint_ctx: None,
+            local_text_ids: Vec::new(),
+            last_focused_model_text: None,
             restart_in_flight: false,
             restart_failed: false,
             restart_tx,
@@ -643,11 +687,13 @@ impl StudioApp {
         self.history_undo.clear();
         self.history_redo.clear();
         self.history_cursor = self.model.clone();
+        self.synced_model = self.model.clone();
         self.model_revision = self.model_revision.wrapping_add(1);
         self.cached_patch_revision = u64::MAX;
         self.is_dirty = false;
         self.last_edit_at = None;
         self.hot_save_pending = false;
+        self.hot_save_wait = HotSaveWait::Default;
         self.sha256 = result["sha256"].as_str().unwrap_or("").to_string();
         self.restart_failed = false;
         self.clear_action_error();
@@ -704,11 +750,13 @@ impl StudioApp {
         self.history_undo.clear();
         self.history_redo.clear();
         self.history_cursor = self.model.clone();
+        self.synced_model = self.model.clone();
         self.model_revision = self.model_revision.wrapping_add(1);
         self.cached_patch_revision = u64::MAX;
         self.is_dirty = true;
         self.last_edit_at = None;
         self.hot_save_pending = false;
+        self.hot_save_wait = HotSaveWait::Default;
         self.sha256.clear();
         self.restart_failed = false;
         self.clear_action_error();
@@ -839,6 +887,8 @@ impl StudioApp {
         } else {
             model::ThemeFile::load(&self.theme_style_key, &config_dir)
         };
+        self.numeric_text.clear();
+        self.color_drafts.clear();
         self.invalidate_validation_cache();
     }
 
@@ -932,44 +982,130 @@ impl StudioApp {
             .unwrap_or_default()
     }
 
-    /// Capture one completed UI edit. Field editors mutate `model` directly;
-    /// comparing once per frame keeps history centralized and groups a drag
-    /// or text edit into a single useful step.
+    pub(crate) fn can_undo(&self) -> bool {
+        !self.history_undo.is_empty() || self.model != self.history_cursor
+    }
+
+    /// Capture one completed UI edit immediately (used by direct tests).
+    #[cfg(test)]
     fn sync_history(&mut self) {
-        if self.model != self.history_cursor {
+        self.sync_model_changes(false);
+    }
+
+    /// Track live model edits every frame for preview, validation, and Hot Save
+    /// while deferring history commits during continuous drags, text typing, or
+    /// step-editor sessions so each gesture lands as one undo step.
+    fn sync_model_changes(&mut self, defer_commit: bool) {
+        if self.model != self.synced_model {
             // Seed omitted keys in the edited table before recording the step,
             // so one edit writes a complete table and matches what the editor
             // displayed. Skipped when the daemon already supplied every key.
             let patch = compute_patch(&self.history_cursor, &self.model);
             seed_missing_template_siblings(&mut self.model, &self.history_cursor, &patch);
+            self.synced_model = self.model.clone();
             self.invalidate_validation_cache();
+            self.history_redo.clear();
+            self.mark_edited();
+        }
+        if !defer_commit {
+            self.commit_pending_history();
+        }
+    }
+
+    /// Flush any deferred gesture delta into a single undo entry.
+    fn commit_pending_history(&mut self) {
+        if self.model != self.history_cursor {
             self.history_undo.push(self.history_cursor.clone());
             if self.history_undo.len() > 50 {
                 self.history_undo.remove(0);
             }
             self.history_cursor = self.model.clone();
+            self.synced_model = self.model.clone();
             self.history_redo.clear();
-            self.mark_edited();
         }
     }
 
-    /// Record that `model` changed: bump the caches, mark the file dirty, and
-    /// arm the hot save.
-    fn mark_edited(&mut self) {
+    /// Re-sync live tracking after cancelling a step-editor session.
+    pub(crate) fn sync_after_cancel(&mut self) {
+        self.synced_model = self.model.clone();
+        self.invalidate_validation_cache();
         self.model_revision = self.model_revision.wrapping_add(1);
         self.cached_patch_revision = u64::MAX;
-        self.is_dirty = true;
-        self.last_edit_at = Some(Instant::now());
-        self.hot_save_pending = true;
+        self.reconcile_dirty_state();
+    }
+
+    /// Recompute dirty and Hot Save state against the saved baseline. When an
+    /// edit or undo returns `model` to the saved baseline while no save is in
+    /// flight, clear dirty and disarm Hot Save instead of writing a no-op.
+    fn reconcile_dirty_state(&mut self) {
+        if !self.save_in_flight
+            && !self.create_pending
+            && self.patch().is_empty()
+            && self.theme_patch().is_empty()
+        {
+            self.is_dirty = false;
+            self.hot_save_pending = false;
+            self.last_edit_at = None;
+        } else {
+            self.is_dirty = true;
+            self.last_edit_at = Some(Instant::now());
+            self.hot_save_pending = true;
+        }
+    }
+
+    /// Record that `model` changed: bump the caches, reconcile dirty state, and
+    /// arm Hot Save.
+    fn mark_edited(&mut self) {
+        self.hot_save_wait = HotSaveWait::Default;
+        self.model_revision = self.model_revision.wrapping_add(1);
+        self.cached_patch_revision = u64::MAX;
+        self.reconcile_dirty_state();
+    }
+
+    fn mark_history_change(&mut self) {
+        self.hot_save_wait = HotSaveWait::History;
+        self.model_revision = self.model_revision.wrapping_add(1);
+        self.cached_patch_revision = u64::MAX;
+        self.reconcile_dirty_state();
+    }
+
+    fn hot_save_settle(&self, editing_model_text: bool) -> Duration {
+        if self.hot_save_wait == HotSaveWait::History {
+            HOT_SAVE_HISTORY_SETTLE
+        } else if editing_model_text {
+            HOT_SAVE_TEXT_SETTLE
+        } else {
+            HOT_SAVE_SETTLE
+        }
+    }
+
+    fn focused_text_kind(&self, ctx: &egui::Context) -> (Option<egui::Id>, bool) {
+        let Some(id) = ctx.memory(|memory| memory.focused()) else {
+            return (None, false);
+        };
+        if egui::text_edit::TextEditState::load(ctx, id).is_none() {
+            return (None, false);
+        }
+        if self.local_text_ids.contains(&id) {
+            (None, true)
+        } else {
+            (Some(id), false)
+        }
     }
 
     fn undo(&mut self) {
+        // Flush any uncommitted drag/typing gesture so Ctrl+Z undoes it in one
+        // step and preserves it on the redo stack.
+        self.commit_pending_history();
         if let Some(previous) = self.history_undo.pop() {
             self.history_redo.push(self.model.clone());
             self.model = previous;
+            self.synced_model = self.model.clone();
             self.history_cursor = self.model.clone();
+            self.numeric_text.clear();
+            self.color_drafts.clear();
             self.candidate.clear();
-            self.mark_edited();
+            self.mark_history_change();
             self.invalidate_transient_ui();
         }
     }
@@ -978,9 +1114,12 @@ impl StudioApp {
         if let Some(next) = self.history_redo.pop() {
             self.history_undo.push(self.model.clone());
             self.model = next;
+            self.synced_model = self.model.clone();
             self.history_cursor = self.model.clone();
+            self.numeric_text.clear();
+            self.color_drafts.clear();
             self.candidate.clear();
-            self.mark_edited();
+            self.mark_history_change();
             self.invalidate_transient_ui();
         }
     }
@@ -1095,10 +1234,14 @@ impl StudioApp {
         if !self.create_pending && self.patch().is_empty() && self.theme_patch().is_empty() {
             return;
         }
+        // Every saved checkpoint is a clean undo boundary even when Hot Save
+        // fires while a model text box still holds focus.
+        self.commit_pending_history();
         let payload = self.save_payload();
         let niri_xmb = self.niri_xmb.clone();
         let model = self.model.clone();
         let tx = self.save_tx.clone();
+        let repaint_ctx = self.repaint_ctx.clone();
         let generation = self.save_generation.wrapping_add(1);
         self.save_generation = generation;
         self.save_in_flight = true;
@@ -1118,6 +1261,9 @@ impl StudioApp {
                 model,
                 result,
             });
+            if let Some(ctx) = repaint_ctx {
+                ctx.request_repaint();
+            }
         });
     }
 
@@ -1290,10 +1436,14 @@ impl StudioApp {
         let niri_xmb = self.niri_xmb.clone();
         let path = self.active_config_path().to_string();
         let tx = self.restart_tx.clone();
+        let repaint_ctx = self.repaint_ctx.clone();
         self.restart_in_flight = true;
         std::thread::spawn(move || {
             let result = restart(&niri_xmb, &json!({"path": path}));
             let _ = tx.send(result);
+            if let Some(ctx) = repaint_ctx {
+                ctx.request_repaint();
+            }
         });
     }
 
@@ -1632,25 +1782,41 @@ impl eframe::App for StudioApp {
         self.focus.begin();
         focus::begin_marks(ctx);
         self.focus.set_content_root(self.content_root_id());
+        self.repaint_ctx = Some(ctx.clone());
         self.poll_save();
         self.poll_restart();
-        // Capture command-handler and harness edits before derived state is read.
-        self.sync_history();
+        let pointer_down = ctx.input(|input| input.pointer.any_down());
+        let (focused_model_text, focused_local_text) = self.focused_text_kind(ctx);
+        if focused_model_text != self.last_focused_model_text {
+            self.commit_pending_history();
+            self.last_focused_model_text = focused_model_text;
+        }
+        // Capture command-handler and harness edits before derived state is read,
+        // without splitting an ongoing drag or focused text-edit gesture.
+        self.sync_model_changes(
+            pointer_down || focused_model_text.is_some() || self.field_edit.is_some(),
+        );
         let (undo, redo, save) = ctx.input_mut(|input| {
-            let ctrl = input.modifiers.matches_logically(Modifiers::CTRL);
-            (
-                ctrl && !input.modifiers.shift && input.consume_key(Modifiers::CTRL, Key::Z),
-                ctrl && (input.consume_key(Modifiers::CTRL, Key::Y)
-                    || (input.modifiers.shift && input.consume_key(Modifiers::CTRL, Key::Z))),
-                ctrl && input.consume_key(Modifiers::CTRL, Key::S),
-            )
+            let redo = !focused_local_text
+                && (input.consume_key(Modifiers::CTRL, Key::Y)
+                    || input.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::Z));
+            let undo = !focused_local_text && input.consume_key(Modifiers::CTRL, Key::Z);
+            let save = input.consume_key(Modifiers::CTRL, Key::S);
+            (undo, redo, save)
         });
         if redo {
             self.redo();
+            if let Some(id) = focused_model_text {
+                reset_focused_text_edit(ctx, id);
+            }
         } else if undo {
             self.undo();
+            if let Some(id) = focused_model_text {
+                reset_focused_text_edit(ctx, id);
+            }
         } else if save && self.dirty() {
             self.save(true);
+            self.hot_save_pending = false;
         }
         self.refresh_validation();
         self.ensure_textures(ctx);
@@ -1694,16 +1860,33 @@ impl eframe::App for StudioApp {
             self.collapsed = collapsed;
             prefs::store_collapsed(&self.collapsed);
         }
-        self.sync_history();
-        if hot_save_ready(
-            self.hot_save_pending,
-            self.last_edit_at,
-            ctx.input(|input| input.pointer.any_down()),
-            Instant::now(),
-        ) && self.hot_save
-        {
-            self.save(true);
-            self.hot_save_pending = self.save_in_flight;
+        let (focused_model_text_after, _) = self.focused_text_kind(ctx);
+        if focused_model_text_after != self.last_focused_model_text {
+            self.commit_pending_history();
+            self.last_focused_model_text = focused_model_text_after;
+        }
+        let pointer_down_after = ctx.input(|input| input.pointer.any_down());
+        self.sync_model_changes(
+            pointer_down_after || focused_model_text_after.is_some() || self.field_edit.is_some(),
+        );
+        if self.hot_save && self.hot_save_pending && !self.save_in_flight {
+            let settle = self.hot_save_settle(focused_model_text_after.is_some());
+            let now = Instant::now();
+            if hot_save_ready_after(
+                self.hot_save_pending,
+                self.last_edit_at,
+                pointer_down_after,
+                now,
+                settle,
+            ) {
+                self.save(true);
+                self.hot_save_pending = false;
+            } else if !pointer_down_after && let Some(at) = self.last_edit_at {
+                let elapsed = now.saturating_duration_since(at);
+                if let Some(remaining) = settle.checked_sub(elapsed) {
+                    ctx.request_repaint_after(remaining.max(Duration::from_millis(16)));
+                }
+            }
         }
         // Live frames wake egui from the stream thread as they arrive.
         // This slow tick only ages the "last frame" readout and covers the

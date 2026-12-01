@@ -144,6 +144,7 @@ fn force_hints_for_shot(app: &mut StudioApp, hints: &str) {
     app.set_hints(hints);
     app.loaded = app.model.clone();
     app.history_cursor = app.model.clone();
+    app.synced_model = app.model.clone();
     app.history_undo.clear();
     app.history_redo.clear();
     app.model_revision = app.model_revision.wrapping_add(1);

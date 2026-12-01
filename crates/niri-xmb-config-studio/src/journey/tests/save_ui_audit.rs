@@ -496,3 +496,244 @@ fn action_status_distinguishes_validation_errors_from_action_errors_and_hot_save
         assert_eq!(app.action_status_display(), ("1 unsaved".to_string(), WARN));
     }
 }
+
+fn press_shortcut(harness: &mut Harness<StudioApp>, modifiers: egui::Modifiers, key: egui::Key) {
+    harness.input_mut().modifiers = modifiers;
+    harness.input_mut().events.push(egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    });
+    harness.step();
+    harness.input_mut().modifiers = egui::Modifiers::NONE;
+    harness.step();
+}
+
+/// Ctrl+Z / Ctrl+Shift+Z clear cached numeric/color drafts so widgets show the
+/// restored model immediately, and undoing back to the saved baseline disarms
+/// Hot Save instead of running a no-op write and daemon restart.
+#[test]
+fn ctrl_z_and_ctrl_shift_z_clear_drafts_and_disarm_hot_save_when_clean() {
+    let config = journey_config("audit_ctrl_z_drafts");
+    let mut harness = require_harness([1440.0, 920.0], config);
+    let initial_height = harness.state().model["popup"]["height"].clone();
+    let initial_bg = harness.state().model["style"]["background"].clone();
+
+    {
+        let app = harness.state_mut();
+        app.hot_save = true;
+        app.model["popup"]["height"] = json!(444);
+        app.numeric_text
+            .insert("popup.height".to_string(), "444".to_string());
+        app.model["style"]["background"] = json!("#FF223344");
+        app.color_drafts.insert(
+            "style.background".to_string(),
+            ("#FF223344".to_string(), std::time::Instant::now()),
+        );
+        app.sync_history();
+        assert!(app.dirty());
+        assert!(app.hot_save_pending);
+    }
+
+    // Ctrl+Z restores the model, clears stale widget drafts, and disarms Hot Save
+    // because the reverted model matches the saved baseline with no save in flight.
+    press_shortcut(&mut harness, egui::Modifiers::CTRL, egui::Key::Z);
+    {
+        let app = harness.state();
+        assert_eq!(app.model["popup"]["height"], initial_height);
+        assert_eq!(app.model["style"]["background"], initial_bg);
+        assert!(app.numeric_text.is_empty());
+        assert!(app.color_drafts.is_empty());
+        assert!(!app.dirty());
+        assert!(!app.hot_save_pending);
+        assert!(!app.save_in_flight);
+    }
+
+    // Ctrl+Shift+Z redoes the edit (previously broken by matches_logically(CTRL))
+    // and arms Hot Save with the history settle window.
+    press_shortcut(
+        &mut harness,
+        egui::Modifiers::CTRL | egui::Modifiers::SHIFT,
+        egui::Key::Z,
+    );
+    {
+        let app = harness.state();
+        assert_eq!(app.model["popup"]["height"], json!(444));
+        assert_eq!(app.model["style"]["background"], json!("#FF223344"));
+        assert!(app.numeric_text.is_empty());
+        assert!(app.dirty());
+        assert!(app.hot_save_pending);
+        assert_eq!(app.hot_save_settle(false), crate::HOT_SAVE_HISTORY_SETTLE);
+    }
+}
+
+/// Multi-frame slider drags and multi-keystroke typing in a model text box each
+/// coalesce into a single undo step; pressing Ctrl+Z while still focused inside
+/// the text box reverts the whole edit and clears its cached text draft.
+#[test]
+fn slider_drag_and_focused_typing_coalesce_into_single_undo_steps() {
+    let config = journey_config("audit_gesture_coalesce");
+    let mut harness = require_harness([1440.0, 920.0], config);
+    harness.state_mut().hot_save = false;
+    let initial_height = harness.state().model["popup"]["height"].clone();
+
+    // Simulate a multi-frame pointer drag mutating popup.height across frames.
+    harness.input_mut().events.push(egui::Event::PointerButton {
+        pos: egui::pos2(10.0, 10.0),
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    for value in [380, 395, 410, 425] {
+        harness.state_mut().model["popup"]["height"] = json!(value);
+        harness.step();
+        assert!(
+            harness.state().history_undo.is_empty(),
+            "mid-drag frame {value} must not split undo history"
+        );
+        assert!(harness.state().can_undo());
+    }
+    // Release pointer: commits exactly one undo entry for the entire drag.
+    harness.input_mut().events.push(egui::Event::PointerButton {
+        pos: egui::pos2(10.0, 10.0),
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    harness.step();
+    assert_eq!(harness.state().history_undo.len(), 1);
+    assert_eq!(harness.state().model["popup"]["height"], json!(425));
+
+    // One Ctrl+Z returns straight to the pre-drag value.
+    press_shortcut(&mut harness, egui::Modifiers::CTRL, egui::Key::Z);
+    assert_eq!(harness.state().model["popup"]["height"], initial_height);
+    assert!(harness.state().history_undo.is_empty());
+
+    // Focus a numeric field on Controller > Analog and type a multi-digit value.
+    open_controller_tab(&mut harness, crate::controller::ControllerTab::Analog);
+    let initial_speed = harness.state().model["gamepad"]["navi"]["pointer"]["speed"].clone();
+    edit_stop(&mut harness, 5);
+    retype_numeric_stop(&mut harness, 5, "1800");
+    assert_eq!(
+        harness.state().model["gamepad"]["navi"]["pointer"]["speed"],
+        json!(1800.0)
+    );
+    // Still focused in the numeric box: Ctrl+Z reverts the typing edit and
+    // clears numeric_text so the widget displays the restored value.
+    press_shortcut(&mut harness, egui::Modifiers::CTRL, egui::Key::Z);
+    assert_eq!(
+        harness.state().model["gamepad"]["navi"]["pointer"]["speed"],
+        initial_speed
+    );
+    assert!(harness.state().history_undo.is_empty());
+    assert!(harness.state().numeric_text.is_empty());
+    // Ctrl+Shift+Z restores the typed value.
+    press_shortcut(
+        &mut harness,
+        egui::Modifiers::CTRL | egui::Modifiers::SHIFT,
+        egui::Key::Z,
+    );
+    assert_eq!(
+        harness.state().model["gamepad"]["navi"]["pointer"]["speed"],
+        json!(1800.0)
+    );
+}
+
+/// Pressing Ctrl+Z while typing in a local (non-model) text box such as the
+/// keyboard search filter keeps Ctrl+Z inside the box instead of undoing a
+/// config model change.
+#[test]
+fn ctrl_z_in_local_text_field_does_not_undo_config_model() {
+    let config = journey_config("audit_local_text_ctrl_z");
+    let mut harness = require_harness([1440.0, 920.0], config);
+    {
+        let app = harness.state_mut();
+        app.hot_save = false;
+        app.model["popup"]["height"] = json!(432);
+        app.sync_history();
+        app.section = crate::Section::Keyboard;
+    }
+    harness.step();
+    let search_id = *harness
+        .state()
+        .local_text_ids
+        .last()
+        .expect("keyboard search marked as local text");
+    harness
+        .ctx
+        .memory_mut(|memory| memory.request_focus(search_id));
+    harness.step();
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::Text("focus".to_string()));
+    harness.step();
+    assert_eq!(harness.state().keymap_search, "focus");
+
+    press_shortcut(&mut harness, egui::Modifiers::CTRL, egui::Key::Z);
+    assert_eq!(
+        harness.state().model["popup"]["height"],
+        json!(432),
+        "Ctrl+Z in a local search box must not undo config model history"
+    );
+    assert_eq!(harness.state().history_undo.len(), 1);
+}
+
+/// Hot Save uses distinct settle delays for pointer edits, active text typing,
+/// and undo/redo bursts, and never loops forever after a failed save.
+#[test]
+fn hot_save_settles_distinctly_and_does_not_retry_failed_saves() {
+    let config = journey_config("audit_hot_save_settle");
+    let mut harness = require_harness([1440.0, 920.0], config);
+    let now = std::time::Instant::now();
+    {
+        let app = harness.state_mut();
+        app.hot_save = true;
+        app.model["popup"]["height"] = json!(418);
+        app.sync_history();
+        assert_eq!(app.hot_save_settle(false), crate::HOT_SAVE_SETTLE);
+        assert_eq!(app.hot_save_settle(true), crate::HOT_SAVE_TEXT_SETTLE);
+        assert!(!crate::hot_save_ready_after(
+            true,
+            Some(now),
+            false,
+            now + crate::HOT_SAVE_SETTLE,
+            crate::HOT_SAVE_TEXT_SETTLE,
+        ));
+        assert!(crate::hot_save_ready_after(
+            true,
+            Some(now),
+            false,
+            now + crate::HOT_SAVE_TEXT_SETTLE,
+            crate::HOT_SAVE_TEXT_SETTLE,
+        ));
+
+        // Simulate a dispatched save that fails on disk conflict.
+        let generation = app.save_generation.wrapping_add(1);
+        app.save_generation = generation;
+        app.save_in_flight = true;
+        app.hot_save_pending = false;
+        app.last_edit_at = Some(now - std::time::Duration::from_secs(5));
+        app.save_tx
+            .send(crate::SaveResult {
+                generation,
+                model: app.model.clone(),
+                result: json!({
+                    "ok": false,
+                    "saved": false,
+                    "error": "config changed on disk",
+                }),
+            })
+            .expect("save channel open");
+        app.poll_save();
+        assert!(!app.save_in_flight);
+        assert!(!app.hot_save_pending);
+        assert_eq!(app.error, "config changed on disk");
+    }
+    // Stepping again must not re-dispatch an infinite retry loop.
+    harness.step();
+    assert!(!harness.state().save_in_flight);
+    assert!(!harness.state().hot_save_pending);
+}

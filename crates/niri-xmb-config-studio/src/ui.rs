@@ -64,6 +64,7 @@ impl StudioApp {
                                 .desired_width(path_width)
                                 .hint_text("~/.config/niri-xmb/config.toml"),
                         );
+                        crate::focus::mark_local_text(ui, path.id);
                         self.chrome_stops.push((path.id, path.rect));
                         let load = tt(ui.button("Load"), "ui.action.load");
                         self.chrome_stops.push((load.id, load.rect));
@@ -82,6 +83,7 @@ impl StudioApp {
                                 .desired_width(path_width)
                                 .hint_text("~/.config/niri-xmb/config.toml"),
                         );
+                        crate::focus::mark_local_text(ui, path.id);
                         self.chrome_stops.push((path.id, path.rect));
                         let load = tt(ui.button("Load"), "ui.action.load");
                         self.chrome_stops.push((load.id, load.rect));
@@ -215,7 +217,7 @@ impl StudioApp {
         ui.horizontal(|ui| {
             // Three controls must fit the 184 px rail without widening it.
             ui.spacing_mut().item_spacing.x = 4.0;
-            let can_undo = !self.history_undo.is_empty();
+            let can_undo = self.can_undo();
             let can_redo = !self.history_redo.is_empty();
             let undo = history_icon_button(ui, can_undo, false, "ui.action.undo");
             self.chrome_stops.push((undo.id, undo.rect));
@@ -261,6 +263,7 @@ impl StudioApp {
             prefs::store_hot_save(self.hot_save);
             if self.hot_save && self.dirty() && self.field_errors.is_empty() {
                 self.save(true);
+                self.hot_save_pending = false;
             }
         }
     }
@@ -340,7 +343,7 @@ impl StudioApp {
                 "Save & Restart".to_string(),
                 self.dirty() && self.field_errors.is_empty(),
             ),
-            ("Undo".to_string(), !self.history_undo.is_empty()),
+            ("Undo".to_string(), self.can_undo()),
             ("Redo".to_string(), !self.history_redo.is_empty()),
             (restart, !busy),
             ("Changes".to_string(), true),
