@@ -14,7 +14,11 @@ pub(super) enum VerbTarget {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct PadContext {
+    /// Emission ownership generation; increments only on meaningful context changes.
     pub generation: u64,
+    /// Monotonic context revision; increments on every focus/popup/mode update so
+    /// readers clear toggle-set latches without draining held outputs.
+    pub revision: u64,
     pub requested: GamepadMode,
     pub default_controls: bool,
     pub studio_navigation: bool,
@@ -26,6 +30,7 @@ impl PadContext {
     pub fn new(requested: GamepadMode) -> Self {
         Self {
             generation: 0,
+            revision: 0,
             requested,
             default_controls: false,
             studio_navigation: true,
@@ -65,9 +70,13 @@ impl PadContext {
 
     pub fn focus(&mut self, focus: Option<(u64, String)>, popup: bool) {
         if self.focus != focus || self.popup != popup {
+            let prev_target = self.verb_target();
             self.focus = focus;
             self.popup = popup;
-            self.generation += 1;
+            self.revision += 1;
+            if prev_target != self.verb_target() {
+                self.generation += 1;
+            }
         }
     }
 
@@ -84,6 +93,7 @@ impl PadContext {
     pub fn defaults(&mut self, enabled: bool) {
         if self.default_controls != enabled {
             self.default_controls = enabled;
+            self.revision += 1;
             self.generation += 1;
         }
     }
@@ -94,7 +104,19 @@ impl PadContext {
         } else {
             GamepadMode::Game
         };
+        self.revision += 1;
         self.generation += 1;
+    }
+
+    pub fn reset_requested_to_game(&mut self) -> bool {
+        if self.requested != GamepadMode::Game {
+            self.requested = GamepadMode::Game;
+            self.revision += 1;
+            self.generation += 1;
+            true
+        } else {
+            false
+        }
     }
 }
 
@@ -229,6 +251,16 @@ pub(super) struct QueuedEvent {
     pub event: GamepadEvent,
 }
 
+#[derive(Debug, Clone)]
+pub(super) enum QueuedItem {
+    Event(QueuedEvent),
+    /// Sent when a reader stops or unwinds so orphaned holds are released even
+    /// if the reader epilogue did not run.
+    SourceClosed {
+        source: String,
+    },
+}
+
 /// Count actual queued holds by reader and generation, so one pad cannot release
 /// another pad's key. An old release never cancels a newer generation's hold.
 #[derive(Default)]
@@ -296,6 +328,38 @@ impl OutputLedger {
                 .keys()
                 .any(|(_, _, k, c)| *k == keyboard && *c == code))
             .then_some(queued.event)
+        }
+    }
+
+    /// Release every hold owned by `source` that no other source still holds.
+    pub fn release_source(&mut self, source: &str) {
+        let mut removed = BTreeSet::new();
+        self.holds.retain(|(src, _, keyboard, code), _| {
+            if src == source {
+                removed.insert((*keyboard, *code));
+                false
+            } else {
+                true
+            }
+        });
+        for (keyboard, code) in removed {
+            let still_held = self
+                .holds
+                .keys()
+                .any(|(_, _, k, c)| *k == keyboard && *c == code);
+            if !still_held {
+                self.releases.push_back(if keyboard {
+                    GamepadEvent::Keyboard {
+                        code,
+                        pressed: false,
+                    }
+                } else {
+                    GamepadEvent::PointerButton {
+                        button: code,
+                        pressed: false,
+                    }
+                });
+            }
         }
     }
 }

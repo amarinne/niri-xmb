@@ -82,6 +82,7 @@ pub(super) struct GamepadLive {
     axes: BTreeMap<u16, f32>,
     pub(super) last_input: Option<Instant>,
     deliberate_since: Option<Instant>,
+    deliberate_notified: bool,
 }
 
 impl GamepadLive {
@@ -136,24 +137,36 @@ impl GamepadLive {
         }
     }
 
-    pub(super) fn deliberate_tick(&mut self, now: Instant) {
+    /// Mark deliberate stick input once after 100 ms of deflection past 0.25.
+    ///
+    /// Re-arms only after sticks return within 0.25 so a held or drifted stick
+    /// does not continuously advance `last_input` and spam telemetry/wakes.
+    pub(super) fn deliberate_tick(&mut self, now: Instant) -> bool {
         let active = self.axes.iter().any(|(code, value)| {
             !is_trigger_axis(*code) && !is_hat_axis(*code) && value.abs() > 0.25
         });
         if active {
             let since = self.deliberate_since.get_or_insert(now);
-            if now.saturating_duration_since(*since) >= Duration::from_millis(100) {
+            if !self.deliberate_notified
+                && now.saturating_duration_since(*since) >= Duration::from_millis(100)
+            {
                 self.last_input = Some(now);
+                self.deliberate_notified = true;
+                return true;
             }
         } else {
             self.deliberate_since = None;
+            self.deliberate_notified = false;
         }
+        false
     }
 
     #[cfg(test)]
     pub(super) fn clear(&mut self) {
         self.buttons.clear();
         self.axes.clear();
+        self.deliberate_since = None;
+        self.deliberate_notified = false;
     }
 }
 
@@ -177,9 +190,12 @@ pub(super) struct GamepadSharedState {
 #[derive(Clone)]
 pub(super) struct GamepadShared {
     pub(super) stop: Arc<AtomicBool>,
-    /// Lock-free mirror of `state.context.generation` for hot-path checks in
-    /// `try_recv` and per-event reader loops.
+    /// Lock-free mirror of `state.context.generation` (emission ownership) for
+    /// hot-path checks in `try_recv` and reader loops.
     pub(super) generation: Arc<AtomicU64>,
+    /// Lock-free mirror of `state.context.revision` (all focus/mode updates)
+    /// for hot-path reader latch invalidation.
+    pub(super) revision: Arc<AtomicU64>,
     pub(super) state: Arc<Mutex<GamepadSharedState>>,
     pub(super) hints: GamepadHints,
     pub(super) preset: GamepadPreset,
@@ -193,9 +209,28 @@ impl GamepadShared {
         self.generation.load(Ordering::Acquire)
     }
 
-    pub(super) fn publish_generation(&self, generation: u64) {
-        self.generation.store(generation, Ordering::Release);
+    pub(super) fn revision(&self) -> u64 {
+        self.revision.load(Ordering::Acquire)
     }
+
+    pub(super) fn publish_context(&self, context: &PadContext) {
+        self.generation.store(context.generation, Ordering::Release);
+        self.revision.store(context.revision, Ordering::Release);
+    }
+}
+
+pub(super) fn active_device_in(state: &GamepadSharedState) -> Option<String> {
+    state
+        .connected
+        .iter()
+        .filter(|device| state.live.contains_key(&device.path))
+        .min_by_key(|device| {
+            (
+                std::cmp::Reverse(state.live[&device.path].last_input),
+                &device.path,
+            )
+        })
+        .map(|device| device.path.clone())
 }
 
 /// Whether a live entry should be kept while its reader is still active.
@@ -262,17 +297,7 @@ pub(super) fn build_status(shared: &GamepadShared) -> GamepadStatus {
     let state = shared.state.lock().unwrap();
     let mode = state.context.mode();
     let default_controls = state.context.default_controls;
-    let active_device = state
-        .connected
-        .iter()
-        .filter(|device| state.live.contains_key(&device.path))
-        .min_by_key(|device| {
-            (
-                std::cmp::Reverse(state.live[&device.path].last_input),
-                &device.path,
-            )
-        })
-        .map(|device| device.path.clone());
+    let active_device = active_device_in(&state);
     let hints_resolved = if shared.hints == GamepadHints::Auto {
         state
             .connected
@@ -325,6 +350,7 @@ pub(super) fn gamepad_publisher_loop(
     shared: GamepadShared,
 ) {
     let mut last_publish: Option<Instant> = None;
+    let mut last_payload: Option<String> = None;
     loop {
         if shared.stop.load(Ordering::Relaxed) {
             return;
@@ -346,7 +372,11 @@ pub(super) fn gamepad_publisher_loop(
             return;
         }
         let status = build_status(&shared);
-        hub.publish_gamepad(&gamepad_status_json(Some(&status)).to_string());
+        let payload = gamepad_status_json(Some(&status)).to_string();
+        if last_payload.as_deref() != Some(payload.as_str()) {
+            hub.publish_gamepad(&payload);
+            last_payload = Some(payload);
+        }
         last_publish = Some(Instant::now());
     }
 }
@@ -471,6 +501,7 @@ mod studio_status_tests {
         let shared = GamepadShared {
             stop: Arc::new(AtomicBool::new(false)),
             generation: Arc::new(AtomicU64::new(0)),
+            revision: Arc::new(AtomicU64::new(0)),
             state: Arc::new(Mutex::new(GamepadSharedState {
                 context: PadContext::new(GamepadMode::Game),
                 connected: vec![
@@ -565,15 +596,93 @@ mod studio_status_tests {
         let now = Instant::now();
         let mut live = GamepadLive::default();
         live.axes.insert(evdev::AbsoluteAxisCode::ABS_X.0, 0.2);
-        live.deliberate_tick(now);
-        live.deliberate_tick(now + Duration::from_secs(1));
+        assert!(!live.deliberate_tick(now));
+        assert!(!live.deliberate_tick(now + Duration::from_secs(1)));
         assert!(live.last_input.is_none());
         live.axes.insert(evdev::AbsoluteAxisCode::ABS_X.0, 0.8);
-        live.deliberate_tick(now + Duration::from_secs(2));
-        live.deliberate_tick(now + Duration::from_millis(2099));
+        assert!(!live.deliberate_tick(now + Duration::from_secs(2)));
+        assert!(!live.deliberate_tick(now + Duration::from_millis(2099)));
         assert!(live.last_input.is_none());
-        live.deliberate_tick(now + Duration::from_millis(2100));
-        assert!(live.last_input.is_some());
+        assert!(live.deliberate_tick(now + Duration::from_millis(2100)));
+        let first_stamp = live.last_input;
+        assert!(first_stamp.is_some());
+
+        // Continued holding must not re-fire or keep advancing last_input.
+        assert!(!live.deliberate_tick(now + Duration::from_millis(2108)));
+        assert!(!live.deliberate_tick(now + Duration::from_secs(5)));
+        assert_eq!(live.last_input, first_stamp);
+
+        // Returning within 0.25 re-arms deliberate detection for the next hold.
+        live.axes.insert(evdev::AbsoluteAxisCode::ABS_X.0, 0.1);
+        assert!(!live.deliberate_tick(now + Duration::from_secs(6)));
+        live.axes.insert(evdev::AbsoluteAxisCode::ABS_X.0, -0.7);
+        assert!(!live.deliberate_tick(now + Duration::from_secs(7)));
+        assert!(live.deliberate_tick(now + Duration::from_millis(7100)));
+        assert!(live.last_input > first_stamp);
+    }
+
+    #[test]
+    fn held_stick_on_one_pad_does_not_steal_active_device_from_second_pad() {
+        let now = Instant::now();
+        let device = |path: &str| GamepadDeviceStatus {
+            path: path.into(),
+            name: "pad".into(),
+            preset: GamepadPreset::Xbox,
+            vendor: 0,
+            product: 0,
+            hints: GamepadHints::Xbox,
+        };
+        let mut state = GamepadSharedState {
+            context: PadContext::new(GamepadMode::Game),
+            readers: HashMap::new(),
+            connected: vec![device("pad-a"), device("pad-b")],
+            live: HashMap::from([
+                ("pad-a".into(), GamepadLive::default()),
+                ("pad-b".into(), GamepadLive::default()),
+            ]),
+            discovery: GamepadDiscoveryStatus {
+                mode: "automatic".into(),
+                last_scan_ms: 0,
+                candidates: 2,
+                accepted: 2,
+                rejected: 0,
+                errors: vec![],
+            },
+        };
+        // Pad A holds stick past 0.25 -> crosses 100 ms once and becomes active.
+        state
+            .live
+            .get_mut("pad-a")
+            .unwrap()
+            .axes
+            .insert(evdev::AbsoluteAxisCode::ABS_X.0, 0.6);
+        assert!(!state.live.get_mut("pad-a").unwrap().deliberate_tick(now));
+        assert!(
+            state
+                .live
+                .get_mut("pad-a")
+                .unwrap()
+                .deliberate_tick(now + Duration::from_millis(100))
+        );
+        assert_eq!(active_device_in(&state).as_deref(), Some("pad-a"));
+
+        // Pad B presses a button -> takes over active_device.
+        state.live.get_mut("pad-b").unwrap().record(
+            &InputEvent::new(EventType::KEY.0, KeyCode::BTN_SOUTH.0, 1),
+            &HashMap::new(),
+            now + Duration::from_millis(200),
+        );
+        assert_eq!(active_device_in(&state).as_deref(), Some("pad-b"));
+
+        // Further ticks while Pad A stays held/drifted do not steal active_device back.
+        assert!(
+            !state
+                .live
+                .get_mut("pad-a")
+                .unwrap()
+                .deliberate_tick(now + Duration::from_millis(300))
+        );
+        assert_eq!(active_device_in(&state).as_deref(), Some("pad-b"));
     }
 
     #[test]
@@ -600,6 +709,7 @@ mod studio_status_tests {
         let shared = GamepadShared {
             stop: Arc::new(AtomicBool::new(false)),
             generation: Arc::new(AtomicU64::new(0)),
+            revision: Arc::new(AtomicU64::new(0)),
             state: Arc::new(Mutex::new(GamepadSharedState {
                 context: PadContext::new(GamepadMode::Navi),
                 connected: vec![

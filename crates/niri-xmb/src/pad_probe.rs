@@ -66,64 +66,76 @@ pub(crate) fn is_gamepad_event_name(name: &str) -> bool {
 
 fn parse_hex_bits(s: &str) -> std::collections::BTreeSet<u16> {
     let mut bits = std::collections::BTreeSet::new();
-    let words: Vec<u64> = s
+    let Some(words): Option<Vec<usize>> = s
         .split_whitespace()
-        .filter_map(|word| u64::from_str_radix(word.trim_start_matches("0x"), 16).ok())
-        .collect();
+        .map(|word| {
+            let hex = word
+                .strip_prefix("0x")
+                .or_else(|| word.strip_prefix("0X"))
+                .unwrap_or(word);
+            usize::from_str_radix(hex, 16).ok()
+        })
+        .collect()
+    else {
+        return bits;
+    };
+    // Linux prints input bitmaps in MSB-first `unsigned long` order, omitting
+    // leading zero words; the last word always holds bits 0..BITS_PER_LONG.
+    let bits_per_word = usize::BITS as usize;
     for (word_index, value) in words.iter().copied().enumerate() {
-        for bit in 0..64u16 {
-            if value & (1u64 << bit) != 0 {
-                let code = word_index as u16 * 64 + bit;
+        let offset = (words.len() - 1 - word_index) * bits_per_word;
+        for bit in 0..bits_per_word {
+            if value & (1usize << bit) != 0
+                && let Ok(code) = u16::try_from(offset + bit)
+            {
                 bits.insert(code);
-            }
-        }
-    }
-    // Linux prints input bitmaps with the highest non-zero word first and
-    // omits trailing zero words. Try the compact reverse layout as well;
-    // the capability predicate still requires a complete stick/button set.
-    for word_count in words.len().max(1)..=8 {
-        for (word_index, value) in words.iter().copied().enumerate() {
-            let offset = word_count.saturating_sub(word_index + 1) * 64;
-            for bit in 0..64u16 {
-                if value & (1u64 << bit) != 0 {
-                    bits.insert(offset as u16 + bit);
-                }
             }
         }
     }
     bits
 }
 
-fn parse_u16_hex_or_dec(s: &str) -> u16 {
+fn parse_u16_hex(s: &str) -> u16 {
     let s = s.trim();
-    if let Some(rest) = s.strip_prefix("0x") {
-        u16::from_str_radix(rest, 16).unwrap_or(0)
-    } else {
-        s.parse::<u16>().unwrap_or(0)
-    }
+    let hex = s
+        .strip_prefix("0x")
+        .or_else(|| s.strip_prefix("0X"))
+        .unwrap_or(s);
+    u16::from_str_radix(hex, 16).unwrap_or(0)
 }
 
 fn read_sysfs_metadata(node_path: &Path) -> Result<SysfsMetadata, String> {
+    read_sysfs_metadata_from(Path::new("/sys/class/input"), node_path)
+}
+
+fn read_sysfs_metadata_from(
+    sysfs_input_root: &Path,
+    node_path: &Path,
+) -> Result<SysfsMetadata, String> {
     let name = node_path
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("")
         .to_string();
-    let sysfs_path = PathBuf::from(format!("/sys/class/input/{}/device", name));
-    if !sysfs_path.exists() {
+    let event_sysfs = sysfs_input_root.join(&name);
+    let raw_device_path = event_sysfs.join("device");
+    if !raw_device_path.exists() {
         return Err("sysfs not found".to_string());
     }
-    let read = |rel: &str| -> String {
-        std::fs::read_to_string(sysfs_path.join(rel))
+    let sysfs_path =
+        std::fs::canonicalize(&raw_device_path).unwrap_or_else(|_| raw_device_path.clone());
+    let read_file = |path: PathBuf| -> String {
+        std::fs::read_to_string(path)
             .map(|s| s.trim().to_string())
             .unwrap_or_default()
     };
-    let dev = read("dev");
+    let read = |rel: &str| -> String { read_file(sysfs_path.join(rel)) };
+    let dev = read_file(event_sysfs.join("dev"));
     let devname = read("name");
     let phys = read("phys");
     let properties = read("properties");
     let properties_bits = parse_hex_bits(&properties);
-    let bustype = parse_u16_hex_or_dec(&read("id/bustype"));
+    let bustype = parse_u16_hex(&read("id/bustype"));
     let ev = parse_hex_bits(&read("capabilities/ev"));
     let key = parse_hex_bits(&read("capabilities/key"));
     let abs = parse_hex_bits(&read("capabilities/abs"));
@@ -167,20 +179,15 @@ pub fn is_accepted_capability(meta: &SysfsMetadata) -> bool {
     if meta.bustype == 0x06 || phys_lc.contains("uinput") || name_lc.contains("uinput") {
         return false;
     }
-    // Reject keyboard/mouse/tablet/touch/accelerometer properties.
-    if meta.properties.contains("ID_INPUT_KEYBOARD")
-        || meta.properties.contains("ID_INPUT_MOUSE")
-        || meta.properties.contains("ID_INPUT_TABLET")
-        || meta.properties.contains("ID_INPUT_TOUCHPAD")
-        || meta.properties.contains("ID_INPUT_TOUCHSCREEN")
-        || meta.properties.contains("ID_INPUT_ACCELEROMETER")
-        || meta.properties_bits.contains(&1) // INPUT_PROP_DIRECT (touchscreen/tablet)
+    // Reject touchscreen/tablet, touchpad, and accelerometer input properties.
+    if meta.properties_bits.contains(&1) // INPUT_PROP_DIRECT (touchscreen/tablet)
         || meta.properties_bits.contains(&2) // INPUT_PROP_BUTTONPAD (touchpad)
         || meta.properties_bits.contains(&6)
+    // INPUT_PROP_ACCELEROMETER
     {
         return false;
     }
-    if !meta.ev.contains(&0) || !meta.ev.contains(&1) {
+    if !meta.ev.contains(&0) || !meta.ev.contains(&1) || !meta.ev.contains(&3) {
         return false;
     }
     // Stick pair.
@@ -404,7 +411,7 @@ mod tests {
 
     fn meta_with(abs: &[u16], key: &[u16], props: &str) -> SysfsMetadata {
         SysfsMetadata {
-            sysfs_path: PathBuf::from("/sys/class/input/event0/device"),
+            sysfs_path: PathBuf::from("/sys/devices/pci0000:00/input/input0"),
             dev: "13:64".into(),
             name: "test".into(),
             phys: "usb-phys".into(),
@@ -413,7 +420,7 @@ mod tests {
             ev: [0, 1, 3].into_iter().collect(),
             key: key.iter().copied().collect(),
             abs: abs.iter().copied().collect(),
-            properties_bits: std::collections::BTreeSet::new(),
+            properties_bits: parse_hex_bits(props),
             by_id_path: None,
         }
     }
@@ -466,14 +473,23 @@ mod tests {
 
     #[test]
     fn capability_predicate_accepts_xbox_and_rejects_others() {
-        let xbox = meta_with(&[0, 1, 3, 4], &[304, 305, 307, 308], "ID_INPUT_JOYSTICK=1");
+        let xbox = meta_with(&[0, 1, 3, 4], &[304, 305, 307, 308], "0");
         assert!(is_accepted_capability(&xbox));
-        let motion = meta_with(&[0, 1, 2, 3, 4, 5], &[], "ID_INPUT_ACCELEROMETER=1");
+        // INPUT_PROP_ACCELEROMETER (bit 6 = 0x40) rejected even with stick and button bits.
+        let motion = meta_with(&[0, 1, 2, 3, 4, 5], &[304], "40");
         assert!(!is_accepted_capability(&motion));
-        let touchpad = meta_with(&[0, 1], &[330], "ID_INPUT_TOUCHPAD=1");
+        // INPUT_PROP_BUTTONPAD (bit 2 = 0x4) rejected even with stick and button bits.
+        let touchpad = meta_with(&[0, 1], &[304, 330], "4");
         assert!(!is_accepted_capability(&touchpad));
-        let keyboard = meta_with(&[], &[30], "ID_INPUT_KEYBOARD=1");
+        // INPUT_PROP_DIRECT (bit 1 = 0x2) rejected even with stick and button bits.
+        let touchscreen = meta_with(&[0, 1], &[304], "2");
+        assert!(!is_accepted_capability(&touchscreen));
+        let keyboard = meta_with(&[], &[30], "0");
         assert!(!is_accepted_capability(&keyboard));
+        // Missing EV_ABS (bit 3) is rejected even if abs/key sets are populated.
+        let mut no_ev_abs = meta_with(&[0, 1], &[304], "0");
+        no_ev_abs.ev.remove(&3);
+        assert!(!is_accepted_capability(&no_ev_abs));
     }
 
     #[test]
@@ -481,9 +497,96 @@ mod tests {
         let key = parse_hex_bits("7fdb000000000000 0 0 0 0");
         assert!(key.contains(&304));
         assert!(key.contains(&318));
+        assert!(!key.contains(&48), "MSB word must not smear into word 0");
         let abs = parse_hex_bits("3003f");
         assert!(abs.contains(&0));
         assert!(abs.contains(&5));
+    }
+
+    #[test]
+    fn sysfs_bitmap_decodes_multi_word_over_eight_words_without_smearing() {
+        // 9-word key bitmap with BTN_DPAD_UP (544 = 8*64 + 32) and BTN_SOUTH..BTN_THUMBR (304..=318).
+        let dpad_9words = parse_hex_bits("100000000 0 0 0 7fdb000000000000 0 0 0 0");
+        assert!(dpad_9words.contains(&544));
+        assert!(dpad_9words.contains(&304));
+        assert!(dpad_9words.contains(&318));
+        assert!(!dpad_9words.contains(&32));
+
+        // 12-word key bitmap with BTN_TRIGGER_HAPPY1 (704 = 11*64 + 0) and BTN_SOUTH (304 = 4*64 + 48).
+        let happy_12words = parse_hex_bits("1 0 0 0 0 0 0 1000000000000 0 0 0 0");
+        assert!(happy_12words.contains(&704));
+        assert!(happy_12words.contains(&304));
+        assert!(!happy_12words.contains(&0));
+        assert!(!happy_12words.contains(&48));
+
+        // Single-word keyboard bitmap with bits 48..=62 (KEY_B..KEY_F4) must never smear into 304..=318.
+        let kbd_word0 = parse_hex_bits("7fff000000000000");
+        assert!(kbd_word0.contains(&48));
+        assert!(kbd_word0.contains(&62));
+        assert!(
+            !kbd_word0.iter().any(|&k| (304..=318).contains(&k)),
+            "word 0 bits must not smear into gamepad range: {kbd_word0:?}"
+        );
+    }
+
+    #[test]
+    fn read_sysfs_metadata_reads_event_dev_canonical_path_and_bare_hex_bustype() {
+        let root = std::env::temp_dir().join(format!("niri-xmb-sysfs-meta-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let sysfs_input = root.join("class_input");
+        let event_dir = sysfs_input.join("event5");
+        let phys_input1 = root.join("devices/usb1/input/input11");
+        let phys_input2 = root.join("devices/usb1/input/input12");
+
+        let write_device = |dir: &Path, bustype: &str, key_bits: &str| {
+            std::fs::create_dir_all(dir.join("id")).unwrap();
+            std::fs::create_dir_all(dir.join("capabilities")).unwrap();
+            std::fs::write(dir.join("name"), "Flydigi VADER4\n").unwrap();
+            std::fs::write(dir.join("phys"), "usb-0000:00:14.0-1/input0\n").unwrap();
+            std::fs::write(dir.join("properties"), "0\n").unwrap();
+            std::fs::write(dir.join("id/bustype"), format!("{bustype}\n")).unwrap();
+            std::fs::write(dir.join("capabilities/ev"), "b\n").unwrap();
+            std::fs::write(dir.join("capabilities/key"), format!("{key_bits}\n")).unwrap();
+            std::fs::write(dir.join("capabilities/abs"), "3003f\n").unwrap();
+        };
+
+        std::fs::create_dir_all(&event_dir).unwrap();
+        std::fs::write(event_dir.join("dev"), "13:69\n").unwrap();
+        write_device(
+            &phys_input1,
+            "0019",
+            "1 0 0 0 0 0 0 7fdb000000000000 0 0 0 0",
+        );
+        std::os::unix::fs::symlink(&phys_input1, event_dir.join("device")).unwrap();
+
+        let first = read_sysfs_metadata_from(&sysfs_input, Path::new("/dev/input/event5")).unwrap();
+        assert_eq!(first.dev, "13:69");
+        assert_eq!(first.bustype, 0x0019);
+        assert_eq!(
+            first.sysfs_path,
+            std::fs::canonicalize(&phys_input1).unwrap()
+        );
+        assert!(is_accepted_capability(&first));
+
+        // Replug onto the same event5 path with a new kernel input instance and bare hex bustype 001a.
+        std::fs::remove_file(event_dir.join("device")).unwrap();
+        write_device(&phys_input2, "001a", "7fdb000000000000 0 0 0 0");
+        std::os::unix::fs::symlink(&phys_input2, event_dir.join("device")).unwrap();
+
+        let second =
+            read_sysfs_metadata_from(&sysfs_input, Path::new("/dev/input/event5")).unwrap();
+        assert_eq!(second.dev, "13:69");
+        assert_eq!(second.bustype, 0x001a);
+        assert_eq!(
+            second.sysfs_path,
+            std::fs::canonicalize(&phys_input2).unwrap()
+        );
+        assert_ne!(
+            first.sysfs_path, second.sysfs_path,
+            "replugged controller on same eventN must resolve to a distinct canonical sysfs path"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
