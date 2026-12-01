@@ -273,7 +273,7 @@ end
 
 -- Fixtures -------------------------------------------------------------------
 
-local function window(id, title, focused, floating)
+local function window(id, title, focused, floating, column, row)
     return {
         id = id,
         title = title or ("window " .. tostring(id)),
@@ -281,6 +281,8 @@ local function window(id, title, focused, floating)
         focused = focused or false,
         urgent = false,
         floating = floating or false,
+        column = column,
+        row = row,
     }
 end
 
@@ -387,8 +389,12 @@ local function newEnvironment()
         deferSnapshots = false,
         mirrorContents = nil,
         mirrorError = nil,
+        statusExitCode = 0,
         statusStdout = '{"snapshot_mirror":"/run/niri-xmb.snapshot.json"}\n',
+        statusStderr = "",
+        snapshotExitCode = 0,
         snapshotStdout = nil,
+        snapshotStderr = "",
         instance = "instance-a",
         iconPath = nil,
     }
@@ -415,14 +421,22 @@ local function newEnvironment()
                         env.pendingStatus[#env.pendingStatus + 1] = record
                     else
                         record.called = true
-                        callback({ exitCode = 0, stdout = env.statusStdout, stderr = "" })
+                        callback({
+                            exitCode = env.statusExitCode,
+                            stdout = env.statusStdout,
+                            stderr = env.statusStderr,
+                        })
                     end
                 elseif commandText:find("'snapshot'", 1, true) then
                     if env.deferSnapshots then
                         env.pendingSnapshots[#env.pendingSnapshots + 1] = record
                     else
                         record.called = true
-                        callback({ exitCode = 0, stdout = env.snapshotStdout or "", stderr = "" })
+                        callback({
+                            exitCode = env.snapshotExitCode,
+                            stdout = env.snapshotStdout or "",
+                            stderr = env.snapshotStderr,
+                        })
                     end
                 end
             end
@@ -876,7 +890,11 @@ test("a stale poll result cannot roll back a newer stream frame", function()
     pending.completed = true
     pending.callback(json.encode(snapshot(2, 0, { activeWorkspace = 2, focusedWindow = 20 })), nil)
     update()
-    assertTrue(containsKey(env.lastTree, "workspace-auto-3"), "the older poll result was discarded")
+    assertEqual(
+        findNode(env.lastTree, "workspace-auto-3").fill,
+        "surface_variant/0.52",
+        "the older poll result was discarded"
+    )
 end)
 
 test("focus dispatch is immediate and confirms from the next snapshot", function()
@@ -1571,6 +1589,793 @@ test("hide_empty_workspaces hides inactive empty workspaces even with drag enabl
     assertFalse(containsKey(env.lastTree, "workspace-empty-2"), "inactive empty workspace is hidden")
     assertFalse(containsKey(env.lastTree, "workspace-auto-2"), "inactive empty workspace is not rendered")
     assertTrue(containsKey(env.lastTree, "workspace-auto-3"), "occupied inactive workspace stays visible")
+end)
+
+-- A7-01: terminal errors, non-JSON, unsupported hello, and stream_end detach callback
+test("terminal stream shutdown fences late connection, hello, snapshot, and stream_end frames", function()
+    local env = newEnvironment()
+    setMirror(env, snapshot(1, 0, { activeWorkspace = 1, focusedWindow = 10 }))
+    loadPlugin(env)
+    update()
+    emitHello(env)
+    local liveGen2 = snapshot(2, 0, { activeWorkspace = 2, focusedWindow = 20, title = "live-gen-2" })
+    setMirror(env, liveGen2)
+    emitSnapshot(env, liveGen2)
+    update()
+    assertEqual(lastInterval(env), 16)
+
+    local startsBefore = env.streamStarts
+    local rendersBefore = env.renders
+    emit(env, {
+        type = "error",
+        protocol = 1,
+        code = "frame_too_large",
+        message = "exceeds limit",
+        retryable = false,
+    })
+    update()
+    assertEqual(lastInterval(env), 250, "non-retryable error switches to polling interval")
+    assertTrue(hasLog(env, "stream unavailable (frame_too_large"), "terminal error logged")
+
+    -- Late frames on the detached callback must not revive streaming or spawn children.
+    emitConnectionLost(env)
+    emitHello(env)
+    emitSnapshot(env, snapshot(3, 0, { activeWorkspace = 3, focusedWindow = 30, title = "late" }))
+    emit(env, { type = "stream_end" })
+    update()
+    advance(env, 5000)
+    assertEqual(lastInterval(env), 250, "late frames keep polling fallback active")
+    assertEqual(env.streamStarts, startsBefore, "late stream_end does not relaunch after terminal error")
+    assertRenderDelta(env, rendersBefore, 0, "late snapshot from detached stream is ignored")
+    assertEqual(findNode(env.lastTree, "window-10").tooltip, "live-gen-2", "state stayed at gen 2")
+
+    -- Unsupported hello also detaches the stream callback permanently.
+    local env2 = newEnvironment()
+    setMirror(env2, snapshot(1, 0, { activeWorkspace = 1, focusedWindow = 10 }))
+    loadPlugin(env2)
+    update()
+    emit(env2, { type = "hello", protocol = 99, schema = 1, instance = "future" })
+    update()
+    assertEqual(lastInterval(env2), 250, "unsupported hello falls back to polling")
+    local starts2 = env2.streamStarts
+    emitHello(env2)
+    emitSnapshot(env2, snapshot(2, 0, { activeWorkspace = 2, focusedWindow = 20 }))
+    emit(env2, { type = "stream_end" })
+    advance(env2, 5000)
+    assertEqual(lastInterval(env2), 250, "late frames after unsupported hello stay fenced")
+    assertEqual(env2.streamStarts, starts2, "no relaunch after unsupported hello")
+
+    -- Non-JSON line also detaches the stream callback permanently.
+    local env3 = newEnvironment()
+    setMirror(env3, snapshot(1, 0, { activeWorkspace = 1, focusedWindow = 10 }))
+    loadPlugin(env3)
+    update()
+    env3.streamCallback("error: daemon busy")
+    update()
+    assertEqual(lastInterval(env3), 250)
+    local starts3 = env3.streamStarts
+    emitHello(env3)
+    emit(env3, { type = "stream_end" })
+    advance(env3, 5000)
+    assertEqual(lastInterval(env3), 250, "late frames after non-JSON stay fenced")
+    assertEqual(env3.streamStarts, starts3, "no relaunch after non-JSON")
+end)
+
+test("stream_end fences trailing frames on the ended stream callback", function()
+    local env = newEnvironment()
+    setMirror(env, snapshot(1, 0, { activeWorkspace = 1, focusedWindow = 10 }))
+    loadPlugin(env)
+    update()
+    emitHello(env, "instance-a")
+    emitSnapshot(env, snapshot(2, 0, { activeWorkspace = 2, focusedWindow = 20, title = "live" }), "instance-a")
+    update()
+
+    local oldCallback = env.streamCallback
+    emit(env, { type = "stream_end" })
+    local rendersBefore = env.renders
+    -- Late frame emitted on the ended callback before backoff finishes must be fenced.
+    oldCallback(json.encode({
+        type = "snapshot",
+        protocol = 1,
+        schema = 1,
+        instance = "instance-a",
+        generation = 3,
+        snapshot = snapshot(3, 0, { activeWorkspace = 3, focusedWindow = 30, title = "ghost" }),
+    }))
+    update()
+    assertRenderDelta(env, rendersBefore, 0, "trailing frame after stream_end is ignored")
+    assertEqual(findNode(env.lastTree, "window-10").tooltip, "live", "same-ms lagging mirror also did not roll back")
+    assertEqual(lastInterval(env), 250, "ended stream stays in polling fallback until relaunch")
+end)
+
+-- A7-02: 30 s resync never rolls back newer stream state or wipes stream watermark
+test("30s resync rejects lagging and identical mirror frames and preserves stream watermark", function()
+    local env = newEnvironment()
+    setMirror(env, snapshot(2, 0, { activeWorkspace = 2, focusedWindow = 20, title = "mirror-gen-2" }))
+    loadPlugin(env)
+    update()
+    emitHello(env, "instance-a")
+    emitSnapshot(env, snapshot(3, 0, { activeWorkspace = 3, focusedWindow = 30, title = "stream-gen-3" }), "instance-a", 1)
+    update()
+    assertEqual(findNode(env.lastTree, "window-10").tooltip, "stream-gen-3")
+    assertEqual(findNode(env.lastTree, "workspace-auto-3").fill, "surface_variant/0.52")
+
+    -- Lagging mirror (gen 2) at 30 s resync must NOT roll back stream gen 3.
+    local rendersBefore = env.renders
+    local readsBefore = #env.reads
+    advance(env, 30000)
+    assertTrue(#env.reads > readsBefore, "30 s resync read the mirror")
+    assertRenderDelta(env, rendersBefore, 0, "lagging mirror gen 2 does not re-render or roll back")
+    assertEqual(findNode(env.lastTree, "window-10").tooltip, "stream-gen-3", "stream gen 3 title survived")
+    assertEqual(findNode(env.lastTree, "workspace-auto-3").fill, "surface_variant/0.52", "stream gen 3 workspace survived")
+
+    -- Identical mirror (gen 3, rev 0) at next 30 s resync must NOT re-render.
+    setMirror(env, snapshot(3, 0, { activeWorkspace = 3, focusedWindow = 30, title = "stream-gen-3" }))
+    rendersBefore = env.renders
+    advance(env, 30000)
+    assertRenderDelta(env, rendersBefore, 0, "identical mirror tuple does not re-render every 30 s")
+
+    -- Newer mirror (gen 4, e.g. oversized stream frame recovery) applies AND preserves (instance, epoch).
+    setMirror(env, snapshot(4, 0, { activeWorkspace = 1, focusedWindow = 10, title = "mirror-gen-4" }))
+    rendersBefore = env.renders
+    advance(env, 30000)
+    assertRenderDelta(env, rendersBefore, 1, "newer mirror gen 4 applies")
+    assertEqual(findNode(env.lastTree, "window-10").tooltip, "mirror-gen-4")
+
+    -- Subsequent stale stream frame (lower gen in same epoch, or older epoch) must be rejected.
+    rendersBefore = env.renders
+    emitSnapshot(env, snapshot(3, 9, { activeWorkspace = 2, focusedWindow = 20, title = "stale-gen-3" }), "instance-a", 1)
+    emitSnapshot(env, snapshot(99, 0, { activeWorkspace = 2, focusedWindow = 20, title = "stale-epoch-0" }), "instance-a", 0)
+    update()
+    assertRenderDelta(env, rendersBefore, 0, "preserved watermark rejects stale stream frames")
+    assertEqual(findNode(env.lastTree, "window-10").tooltip, "mirror-gen-4")
+
+    -- Higher epoch or newer generation from stream still advances normally.
+    rendersBefore = env.renders
+    emitSnapshot(env, snapshot(1, 0, { activeWorkspace = 2, focusedWindow = 20, title = "epoch-2" }), "instance-a", 2)
+    update()
+    assertRenderDelta(env, rendersBefore, 1, "higher epoch advances past mirror watermark")
+    assertEqual(findNode(env.lastTree, "window-10").tooltip, "epoch-2")
+end)
+
+-- A7-04: allow_column_join preserves left/right edge direction and reconciles join or fallback
+test("allow_column_join preserves edge direction and reconciles joined or edge-inserted outcomes", function()
+    local env = newEnvironment()
+    env.settings.allow_column_join = true
+    local base = snapshot(1, 0, {
+        activeWorkspace = 1,
+        focusedWindow = 10,
+        workspaceIds = { 1, 2 },
+        windowsByWorkspace = {
+            [1] = {
+                window(10, "col1", true, false, 1, 1),
+                window(11, "col2", false, false, 2, 1),
+            },
+            [2] = {
+                window(20, "other", false, false, 1, 1),
+            },
+        },
+    })
+    setMirror(env, base)
+    loadPlugin(env)
+    update()
+    emitHello(env)
+    emitSnapshot(env, base)
+    update()
+
+    local before11 = findNode(env.lastTree, "before-11")
+    local after11 = findNode(env.lastTree, "after-11")
+    assertEqual(before11.value, "1|11|0.4", "before marker stays in [1/3, 2/3] and < 0.5")
+    assertEqual(after11.value, "1|11|0.6", "after marker stays in [1/3, 2/3] and >= 0.5")
+
+    -- Dropping on before-11 optimistically places window 20 BEFORE window 11 (not after).
+    before11.onDrop("20", before11.value, 10, 10)
+    local dropCmd = lastCommand(env, "'drop'")
+    assertTrue(dropCmd.command:find("'--fraction' '0.4'", 1, true) ~= nil, "CLI receives 0.4")
+    local row = findNode(findNode(env.lastTree, "workspace-auto-1"), "windows")
+    local order = {}
+    for index, child in ipairs(row.children) do
+        order[child.key] = index
+    end
+    assertTrue(order["window-20"] < order["window-11"], "0.4 previews before target")
+
+    -- Confirming with a joined column (same column as window 11) clears pendingDrop immediately.
+    local joined = snapshot(2, 0, {
+        activeWorkspace = 1,
+        focusedWindow = 20,
+        workspaceIds = { 1, 2 },
+        windowsByWorkspace = {
+            [1] = {
+                window(10, "col1", false, false, 1, 1),
+                window(11, "col2-top", false, false, 2, 1),
+                window(20, "col2-joined", true, false, 2, 2),
+            },
+            [2] = {},
+        },
+    })
+    emitSnapshot(env, joined)
+    update()
+    assertEqual(findNode(env.lastTree, "window-20").tooltip, "col2-joined", "joined snapshot confirmed pendingDrop")
+
+    -- When daemon has join disabled, 0.4 falls back to left-edge insert and still confirms immediately.
+    local before10 = findNode(env.lastTree, "before-10")
+    before10.onDrop("20", before10.value, 10, 10)
+    local leftInserted = snapshot(3, 0, {
+        activeWorkspace = 1,
+        focusedWindow = 20,
+        workspaceIds = { 1, 2 },
+        windowsByWorkspace = {
+            [1] = {
+                window(20, "left-of-10", true, false, 1, 1),
+                window(10, "col1", false, false, 2, 1),
+                window(11, "col2-top", false, false, 3, 1),
+            },
+            [2] = {},
+        },
+    })
+    emitSnapshot(env, leftInserted)
+    update()
+    assertEqual(findNode(env.lastTree, "window-20").tooltip, "left-of-10", "left-edge fallback confirmed pendingDrop")
+end)
+
+-- A7-05: stderr-only CLI failure when stdout is empty, and stdout-only on snapshot failure
+test("stderr-only CLI failures and stdout-only snapshot failures surface real error text", function()
+    local env = newEnvironment()
+    local base = snapshot(1, 0, { activeWorkspace = 1, focusedWindow = 10 })
+    setMirror(env, base)
+    loadPlugin(env)
+    update()
+    emitHello(env)
+    emitSnapshot(env, base)
+    update()
+
+    -- Focus window with empty stdout and non-empty stderr.
+    findNode(env.lastTree, "window-11").onClick()
+    lastCommand(env, "focus-window").callback({ exitCode = 1, stdout = "", stderr = "socket connect refused\n" })
+    assertTrue(hasLog(env, "window focus failed: socket connect refused"), "focus surfaces stderr when stdout is empty")
+
+    -- Cycle with empty stdout and non-empty stderr.
+    onScroll("vertical", 1, true)
+    advance(env, 41)
+    lastCommand(env, "cycle-workspace").callback({ exitCode = 1, stdout = "  \n", stderr = "daemon not running\n" })
+    assertTrue(hasLog(env, "workspace cycle failed: daemon not running"), "cycle surfaces stderr when stdout is blank")
+
+    -- Drop with empty stdout and non-empty stderr.
+    findNode(env.lastTree, "workspace-auto-2").onDrop("10", "2|0|0.5", 10, 10)
+    lastCommand(env, "'drop'").callback({ exitCode = 1, stdout = "", stderr = "ipc timeout\n" })
+    assertTrue(hasLog(env, "response=ipc timeout"), "drop logs stderr instead of (empty)")
+
+    -- Exit code 0 with empty stdout and stderr starting with error: is still detected as failure.
+    findNode(env.lastTree, "workspace-auto-2").onDrop("10", "2|0|0.5", 10, 10)
+    lastCommand(env, "'drop'").callback({ exitCode = 0, stdout = "", stderr = "error: rejected on stderr\n" })
+    assertTrue(hasLog(env, "response=error: rejected on stderr"), "actionFailed checks stderr when stdout is empty")
+
+    -- Inverse: pollByProcess non-zero exit with empty stderr and stdout error text.
+    local env2 = newEnvironment()
+    env2.noctalia.runStream = nil
+    env2.statusExitCode = 1
+    env2.snapshotExitCode = 1
+    env2.snapshotStdout = "error: daemon busy\n"
+    env2.snapshotStderr = ""
+    loadPlugin(env2)
+    update()
+    assertTrue(hasLog(env2, "niri-xmb snapshot failed: error: daemon busy"), "pollByProcess falls back to stdout when stderr is empty")
+end)
+
+-- A7-06: forced poll supersedes in-flight pre-action poll
+test("forced poll supersedes an in-flight pre-action poll instead of being dropped", function()
+    local env = newEnvironment()
+    local base = snapshot(1, 0, { activeWorkspace = 1, focusedWindow = 10, title = "pre-drop" })
+    setMirror(env, base)
+    loadPlugin(env)
+    update()
+    emitHello(env)
+    emitSnapshot(env, base)
+    update()
+
+    -- Start a deferred resync poll before the drop finishes.
+    env.deferReads = true
+    advance(env, 30000)
+    assertEqual(#env.pendingReads, 1, "pre-drop poll is in flight")
+    local preDropPoll = env.pendingReads[1]
+
+    -- Perform a drop and complete it while preDropPoll is still in flight.
+    findNode(env.lastTree, "workspace-auto-2").onDrop("10", "2|0|0.5", 10, 10)
+    local dropCmd = lastCommand(env, "'drop'")
+    dropCmd.callback({ exitCode = 0, stdout = "ok\n", stderr = "" })
+    assertEqual(#env.pendingReads, 2, "finishDrop forced poll was not dropped")
+    local postDropPoll = env.pendingReads[2]
+
+    -- Post-drop poll returns generation 2; late pre-drop poll returns generation 1.
+    postDropPoll.callback(json.encode(snapshot(2, 0, { activeWorkspace = 2, focusedWindow = 10, title = "post-drop" })), nil)
+    update()
+    assertEqual(findNode(env.lastTree, "window-10").tooltip, "post-drop", "forced post-drop poll applied")
+
+    local rendersBefore = env.renders
+    preDropPoll.callback(json.encode(base), nil)
+    update()
+    assertRenderDelta(env, rendersBefore, 0, "superseded pre-drop poll is discarded")
+    assertEqual(findNode(env.lastTree, "window-10").tooltip, "post-drop", "post-drop state survived")
+end)
+
+-- A7-07: startup before daemon discovers mirror path once stream becomes healthy
+test("startup before daemon learns mirror path when stream becomes healthy and enables 30s resync", function()
+    local env = newEnvironment()
+    env.statusExitCode = 1
+    env.statusStdout = ""
+    env.statusStderr = "daemon not running"
+    env.snapshotExitCode = 1
+    env.snapshotStdout = ""
+    env.snapshotStderr = "daemon not running"
+    loadPlugin(env)
+    update()
+    assertEqual(#env.reads, 0, "no mirror read before daemon exists")
+    local statusBefore = countCommands(env, "'status'")
+
+    -- Daemon starts up and stream delivers hello + snapshot.
+    env.statusExitCode = 0
+    env.statusStdout = '{"snapshot_mirror":"/run/niri-xmb.snapshot.json"}\n'
+    env.statusStderr = ""
+    setMirror(env, snapshot(2, 0, { activeWorkspace = 2, focusedWindow = 20, title = "resynced" }))
+    emitHello(env)
+    emitSnapshot(env, snapshot(1, 0, { activeWorkspace = 1, focusedWindow = 10, title = "initial" }))
+    update()
+    assertTrue(countCommands(env, "'status'") > statusBefore, "stream becoming healthy discovers mirror path")
+
+    -- 30 s resync now reads the learned mirror path and recovers missed gen 2.
+    local readsBefore = #env.reads
+    advance(env, 30000)
+    assertTrue(#env.reads > readsBefore, "30 s resync is active after late daemon startup")
+    assertEqual(findNode(env.lastTree, "window-10").tooltip, "resynced", "30 s resync recovered missed update")
+end)
+
+test("dropped status callback expires via mirrorLearnDeadline so mirror discovery recovers", function()
+    local env = newEnvironment()
+    env.noctalia.runStream = nil
+    env.deferStatus = true
+    env.snapshotStdout = json.encode(snapshot(1, 0, { activeWorkspace = 1, focusedWindow = 10 }))
+    loadPlugin(env)
+    update()
+    assertEqual(#env.pendingStatus, 1, "initial status call hangs")
+
+    -- Advance past MIRROR_LEARN_TIMEOUT_MS (5000 ms); a fresh status call is issued.
+    env.deferStatus = false
+    setMirror(env, snapshot(2, 0, { activeWorkspace = 2, focusedWindow = 20 }))
+    advance(env, 5000)
+    assertEqual(countCommands(env, "'status'"), 2, "hung status call timed out and retried")
+    assertTrue(#env.reads >= 1, "mirror path learned after retry")
+end)
+
+-- A7-08: dropErrorUntil warning glyph clears on an idle desktop
+test("drop error glyph clears automatically after 2500ms on an idle desktop", function()
+    local env = newEnvironment()
+    local base = snapshot(1, 0, { activeWorkspace = 1, focusedWindow = 10 })
+    setMirror(env, base)
+    loadPlugin(env)
+    update()
+    emitHello(env)
+    emitSnapshot(env, base)
+    update()
+
+    findNode(env.lastTree, "workspace-auto-2").onDrop("10", "2|0|0.5", 10, 10)
+    lastCommand(env, "'drop'").callback({ exitCode = 1, stdout = "", stderr = "rejected\n" })
+    assertTrue(containsKey(env.lastTree, "drop-error"), "error glyph appears on failure")
+
+    advance(env, 2400)
+    assertTrue(containsKey(env.lastTree, "drop-error"), "error glyph stays visible before 2500ms")
+
+    advance(env, 100)
+    assertFalse(containsKey(env.lastTree, "drop-error"), "error glyph clears on idle desktop at expiry")
+end)
+
+-- A7-09: stacked columns, same-workspace canvas drops, and cross-output onSourceDrop
+test("pendingDropMatches handles multi-row columns and same-workspace canvas drops", function()
+    local env = newEnvironment()
+    local base = snapshot(1, 0, {
+        activeWorkspace = 1,
+        focusedWindow = 10,
+        workspaceIds = { 1, 2 },
+        windowsByWorkspace = {
+            [1] = {
+                window(10, "c1-r1", true, false, 1, 1),
+                window(11, "c1-r2", false, false, 1, 2),
+                window(12, "c2-r1", false, false, 2, 1),
+            },
+            [2] = {
+                window(20, "src", false, false, 1, 1),
+            },
+        },
+    })
+    setMirror(env, base)
+    loadPlugin(env)
+    update()
+    emitHello(env)
+    emitSnapshot(env, base)
+    update()
+
+    -- Drag window 20 after window 10 (in stacked column 1); new column 2 separates flat indices.
+    findNode(env.lastTree, "before-10").onDrop("20", "1|10|0.75", 10, 10)
+    local afterStacked = snapshot(2, 0, {
+        activeWorkspace = 1,
+        focusedWindow = 20,
+        workspaceIds = { 1, 2 },
+        windowsByWorkspace = {
+            [1] = {
+                window(10, "c1-r1", false, false, 1, 1),
+                window(11, "c1-r2", false, false, 1, 2),
+                window(20, "moved-col2", true, false, 2, 1),
+                window(12, "c3-r1", false, false, 3, 1),
+            },
+            [2] = {},
+        },
+    })
+    emitSnapshot(env, afterStacked)
+    update()
+    assertEqual(findNode(env.lastTree, "window-20").tooltip, "moved-col2", "stacked column drop confirmed via column rank")
+
+    -- Same-workspace workspace-pill drop (targetWindowId == 0) does not prematurely match pre-drop order.
+    findNode(env.lastTree, "workspace-auto-1").onDrop("10", "1|0|0.5", 10, 10)
+    -- Pre-drop unrelated title update where window 10 is still at the start must not revert preview.
+    local preDropUpdate = snapshot(3, 0, {
+        activeWorkspace = 1,
+        focusedWindow = 20,
+        workspaceIds = { 1, 2 },
+        windowsByWorkspace = {
+            [1] = {
+                window(10, "still-first", false, false, 1, 1),
+                window(11, "c1-r2", false, false, 1, 2),
+                window(20, "moved-col2", true, false, 2, 1),
+                window(12, "c3-r1", false, false, 3, 1),
+            },
+            [2] = {},
+        },
+    })
+    emitSnapshot(env, preDropUpdate)
+    update()
+    local row = findNode(findNode(env.lastTree, "workspace-auto-1"), "windows")
+    local lastWinKey
+    for _, child in ipairs(row.children) do
+        if child.key:find("^window%-") then
+            lastWinKey = child.key
+        end
+    end
+    assertEqual(lastWinKey, "window-10", "pre-drop snapshot did not revert same-workspace canvas preview")
+
+    -- Confirmed snapshot with window 10 at the trailing tiled position clears pendingDrop.
+    local confirmedTail = snapshot(4, 0, {
+        activeWorkspace = 1,
+        focusedWindow = 10,
+        workspaceIds = { 1, 2 },
+        windowsByWorkspace = {
+            [1] = {
+                window(11, "c1-r1", false, false, 1, 1),
+                window(20, "c2-r1", false, false, 2, 1),
+                window(12, "c3-r1", false, false, 3, 1),
+                window(10, "confirmed-tail", true, false, 4, 1),
+            },
+            [2] = {},
+        },
+    })
+    emitSnapshot(env, confirmedTail)
+    update()
+    assertEqual(findNode(env.lastTree, "window-10").tooltip, "confirmed-tail", "trailing position confirmed canvas drop")
+end)
+
+test("cross-output onSourceDrop yields immediately to newer generations and expires promptly on failure", function()
+    local function twoOutputSnapshot(generation, win10InWs1, title10)
+        return {
+            generation = generation,
+            content_revision = 0,
+            focused_window = 10,
+            outputs = {
+                {
+                    name = "eDP-1",
+                    x = 0,
+                    y = 0,
+                    width = 1920,
+                    height = 1080,
+                    workspaces = {
+                        {
+                            id = 1,
+                            name = "1",
+                            active = true,
+                            active_window = win10InWs1 and 10 or nil,
+                            windows = win10InWs1 and { window(10, title10 or "alpha", true, false, 1, 1) } or {},
+                        },
+                    },
+                },
+                {
+                    name = "DP-1",
+                    x = 1920,
+                    y = 0,
+                    width = 1920,
+                    height = 1080,
+                    workspaces = {
+                        {
+                            id = 2,
+                            name = "2",
+                            active = true,
+                            active_window = 20,
+                            windows = win10InWs1
+                                and { window(20, "beta", false, false, 1, 1) }
+                                or { window(20, "beta", false, false, 1, 1), window(10, title10 or "alpha", true, false, 2, 1) },
+                        },
+                    },
+                },
+            },
+        }
+    end
+
+    local env = newEnvironment()
+    local base = twoOutputSnapshot(1, true, "alpha-v1")
+    setMirror(env, base)
+    loadPlugin(env)
+    update()
+    emitHello(env)
+    emitSnapshot(env, base)
+    update()
+
+    -- Dragging window 10 to DP-1 triggers onDragEnd (onSourceDrop) on eDP-1.
+    local win10Node = findNode(env.lastTree, "window-10")
+    win10Node.onDragEnd("10", "2|20|0.75", 0, 0)
+    assertFalse(containsKey(env.lastTree, "window-10"), "source widget optimistically hides moved window")
+
+    -- Any newer authoritative generation supersedes source-only preview immediately (no 3s freeze).
+    emitSnapshot(env, twoOutputSnapshot(2, true, "alpha-v2"))
+    update()
+    assertTrue(containsKey(env.lastTree, "window-10"), "newer generation immediately ended source-only preview")
+    assertEqual(findNode(env.lastTree, "window-10").tooltip, "alpha-v2")
+
+    -- Silent failure with no new generation expires in 600ms (not 3000ms) and restores canonical state.
+    env.deferReads = true
+    findNode(env.lastTree, "window-10").onDragEnd("10", "2|20|0.75", 0, 0)
+    assertFalse(containsKey(env.lastTree, "window-10"), "source preview active again")
+    advance(env, 601)
+    assertTrue(containsKey(env.lastTree, "window-10"), "source-only preview rolled back cleanly at 600ms")
+end)
+
+-- A7-10: onConfigChanged clears stale drop/error/hover state and preserves streamLaunches cap
+test("onConfigChanged clears stale drop, error, and hover state and enforces stream launch cap across backend edits", function()
+    local env = newEnvironment()
+    local base = snapshot(1, 0, {
+        activeWorkspace = 1,
+        focusedWindow = 10,
+        workspaceIds = { 1, 2 },
+        windowsByWorkspace = {
+            [1] = { window(10, "alpha", true), window(11, "beta", false) },
+            [2] = { window(20, "gamma", false) },
+        },
+    })
+    setMirror(env, base)
+    loadPlugin(env)
+    update()
+    emitHello(env)
+    emitSnapshot(env, base)
+    update()
+
+    -- Activate hover, drop error, and an optimistic pending drop.
+    findNode(env.lastTree, "window-11").onHover("true")
+    assertEqual(findNode(env.lastTree, "window-11").fill, "on_surface/0.10", "hover highlight active")
+    findNode(env.lastTree, "workspace-auto-2").onDrop("10", "2|0|0.5", 10, 10)
+    lastCommand(env, "'drop'").callback({ exitCode = 1, stdout = "", stderr = "rejected\n" })
+    assertTrue(containsKey(env.lastTree, "drop-error"), "drop error active")
+    findNode(env.lastTree, "workspace-auto-2").onDrop("10", "2|0|0.5", 10, 10)
+
+    -- Config change clears hover, drop error, and pendingDrop, restoring canonical order.
+    onConfigChanged()
+    assertFalse(containsKey(env.lastTree, "drop-error"), "config change cleared drop error")
+    assertEqual(findNode(env.lastTree, "window-11").fill, "#00000000", "config change cleared hover")
+    assertTrue(findNode(findNode(env.lastTree, "workspace-auto-1"), "window-10") ~= nil, "canonical order restored")
+
+    -- Incoming snapshots are no longer blocked by the old pendingDrop.
+    emitSnapshot(env, snapshot(2, 0, { activeWorkspace = 1, focusedWindow = 11, title = "after-config" }))
+    update()
+    assertEqual(findNode(env.lastTree, "window-10").tooltip, "after-config", "snapshot accepted immediately")
+
+    -- Repeated backend_command switches must NOT reset streamLaunches past STREAM_MAX_LAUNCHES (3).
+    assertEqual(env.streamStarts, 1, "initial stream launch")
+    env.settings.backend_command = "niri-xmb-2"
+    onConfigChanged()
+    assertEqual(env.streamStarts, 2, "second launch on backend switch")
+    env.settings.backend_command = "niri-xmb-3"
+    onConfigChanged()
+    assertEqual(env.streamStarts, 3, "third launch reaches STREAM_MAX_LAUNCHES")
+    env.settings.backend_command = "niri-xmb-4"
+    onConfigChanged()
+    assertEqual(env.streamStarts, 3, "fourth backend switch respects STREAM_MAX_LAUNCHES cap")
+    assertEqual(lastInterval(env), 250, "cap switches to polling fallback")
+end)
+
+-- A7-11: update() applies queued confirming frames before expiring intents and updates tick interval immediately
+test("update applies queued confirming frame before expiring intents and adjusts tick interval on same tick", function()
+    local env = newEnvironment()
+    local base = snapshot(1, 0, { activeWorkspace = 1, focusedWindow = 10 })
+    setMirror(env, base)
+    loadPlugin(env)
+    update()
+    emitHello(env)
+    emitSnapshot(env, base)
+    update()
+
+    -- Queue focus intent, then deliver confirming snapshot before deadline, then tick past deadline.
+    findNode(env.lastTree, "window-11").onClick()
+    env.now = env.now + 1900
+    emitSnapshot(env, snapshot(2, 0, { activeWorkspace = 1, focusedWindow = 11 }))
+    local readsBefore = #env.reads
+    env.now = env.now + 200
+    update()
+    assertFalse(hasLog(env, "focus was not confirmed"), "queued confirming frame applied before expiry")
+    assertEqual(#env.reads, readsBefore, "no redundant forced poll on confirmed focus")
+
+    -- Same for wheel cycle intent.
+    onScroll("vertical", 1, true)
+    advance(env, 41)
+    env.now = env.now + 1900
+    emitSnapshot(env, snapshot(3, 0, { activeWorkspace = 2, focusedWindow = 11 }))
+    readsBefore = #env.reads
+    env.now = env.now + 200
+    update()
+    assertFalse(hasLog(env, "workspace cycle was not confirmed"), "queued cycle frame applied before expiry")
+    assertEqual(#env.reads, readsBefore, "no redundant forced poll on confirmed cycle")
+
+    -- manageStream transitioning connecting -> retrying updates tick interval on the very same tick.
+    local env2 = newEnvironment()
+    setMirror(env2, base)
+    loadPlugin(env2)
+    update()
+    assertEqual(lastInterval(env2), 16, "connecting uses fast tick")
+    advance(env2, 1600)
+    assertEqual(lastInterval(env2), 250, "retrying switches to poll interval on the same tick")
+    advance(env2, 2100)
+    assertEqual(lastInterval(env2), 16, "relaunch switches back to fast tick on the same tick")
+end)
+
+-- A7-13: IEEE-754 10 * 0.1 touchpad accumulation and prompt scroll flush in polling fallback
+test("ten 0.1 touchpad deltas trigger on the tenth event and polling fallback tightens tick for flush", function()
+    local env = scrollEnvironment()
+    for _ = 1, 9 do
+        onScroll("vertical", 0.1, false)
+    end
+    advance(env, 41)
+    assertEqual(countCommands(env, "cycle-workspace"), 0, "nine 0.1 deltas stay below one step")
+
+    onScroll("vertical", 0.1, false)
+    advance(env, 41)
+    assertEqual(countCommands(env, "cycle-workspace"), 1, "tenth 0.1 delta triggers despite IEEE-754 rounding")
+    assertCycleDelta(env, "cycle-workspace", 1)
+
+    -- 0.3 + 0.3 + 0.3 + 0.1 also sums to 0.99999999999999989 in binary64.
+    onScroll("horizontal", 0.3, true)
+    onScroll("horizontal", 0.3, false)
+    onScroll("horizontal", 0.3, false)
+    onScroll("horizontal", 0.1, false)
+    advance(env, 41)
+    assertEqual(countCommands(env, "cycle-window"), 1, "0.3*3 + 0.1 triggers cleanly")
+    assertCycleDelta(env, "cycle-window", 1)
+
+    -- Polling fallback with slow poll_interval_ms still flushes scroll promptly via 16ms tick.
+    local env2 = newEnvironment()
+    env2.noctalia.runStream = nil
+    env2.settings.poll_interval_ms = 2000
+    setMirror(env2, snapshot(1, 0, { activeWorkspace = 1, focusedWindow = 10 }))
+    loadPlugin(env2)
+    update()
+    assertEqual(lastInterval(env2), 2000, "idle polling fallback uses 2000ms")
+
+    onScroll("vertical", 1, true)
+    assertEqual(lastInterval(env2), 16, "armed scroll flush immediately tightens tick to 16ms")
+    advance(env2, 41)
+    assertEqual(countCommands(env2, "cycle-workspace"), 1, "scroll flushed after 41ms, not 2000ms")
+    assertEqual(lastInterval(env2), 2000, "poll interval restored on the flush tick")
+end)
+
+-- A7-19: tooltips stay present when allow_drag = false and hover leave only clears matching window
+test("tooltips remain when allow_drag is false and hover leave matches window id", function()
+    local env = newEnvironment()
+    env.settings.allow_drag = false
+    local base = snapshot(1, 0, { activeWorkspace = 1, focusedWindow = 10, title = "editor" })
+    setMirror(env, base)
+    loadPlugin(env)
+    update()
+    emitHello(env)
+    emitSnapshot(env, base)
+    update()
+
+    local win10 = findNode(env.lastTree, "window-10")
+    local win11 = findNode(env.lastTree, "window-11")
+    assertEqual(win10.tooltip, "editor", "tooltip stays present with allow_drag = false")
+    assertEqual(win11.tooltip, "beta", "second window keeps tooltip with allow_drag = false")
+
+    -- Enter window 10, then enter window 11, then receive stale leave for window 10.
+    win10.onHover("true")
+    findNode(env.lastTree, "window-11").onHover("true")
+    assertEqual(findNode(env.lastTree, "window-11").fill, "on_surface/0.10", "window 11 is hovered")
+
+    local rendersBefore = env.renders
+    findNode(env.lastTree, "window-10").onHover("false")
+    assertRenderDelta(env, rendersBefore, 0, "stale leave from window 10 does not repaint")
+    assertEqual(findNode(env.lastTree, "window-11").fill, "on_surface/0.10", "window 11 hover survived")
+
+    findNode(env.lastTree, "window-11").onHover("false")
+    assertEqual(findNode(env.lastTree, "window-11").fill, "#00000000", "matching leave clears window 11 hover")
+end)
+
+-- A7-21: canonical snapshot rollback on failure/expiry and independent floating drop tokens
+test("failed or expired optimistic drop restores canonical order immediately even without daemon", function()
+    local env = newEnvironment()
+    local base = snapshot(1, 0, {
+        activeWorkspace = 1,
+        focusedWindow = 10,
+        workspaceIds = { 1, 2 },
+        windowsByWorkspace = {
+            [1] = { window(10, "alpha", true) },
+            [2] = { window(20, "beta", false) },
+        },
+    })
+    setMirror(env, base)
+    loadPlugin(env)
+    update()
+    emitHello(env)
+    emitSnapshot(env, base)
+    update()
+
+    -- Freeze reads so no async poll completes after failure or expiry.
+    env.deferReads = true
+    findNode(env.lastTree, "workspace-auto-2").onDrop("10", "2|0|0.5", 10, 10)
+    assertTrue(findNode(findNode(env.lastTree, "workspace-auto-2"), "window-10") ~= nil, "optimistic preview moved window 10")
+
+    -- Failure restores canonical order immediately without waiting for poll.
+    lastCommand(env, "'drop'").callback({ exitCode = 1, stdout = "", stderr = "daemon down\n" })
+    assertTrue(findNode(findNode(env.lastTree, "workspace-auto-1"), "window-10") ~= nil, "canonical order restored on failure")
+    assertTrue(findNode(findNode(env.lastTree, "workspace-auto-2"), "window-10") == nil, "preview removed from workspace 2")
+
+    -- Expiry also restores canonical order immediately without waiting for poll.
+    findNode(env.lastTree, "workspace-auto-2").onDrop("10", "2|0|0.5", 10, 10)
+    assertTrue(findNode(findNode(env.lastTree, "workspace-auto-2"), "window-10") ~= nil, "second preview active")
+    advance(env, 3001)
+    assertTrue(findNode(findNode(env.lastTree, "workspace-auto-1"), "window-10") ~= nil, "canonical order restored on expiry")
+    assertTrue(findNode(findNode(env.lastTree, "workspace-auto-2"), "window-10") == nil, "expired preview removed")
+end)
+
+test("floating drop completion is not swallowed by an active tiled pendingDrop", function()
+    local env = newEnvironment()
+    local base = snapshot(1, 0, {
+        activeWorkspace = 1,
+        focusedWindow = 10,
+        workspaceIds = { 1, 2 },
+        windowsByWorkspace = {
+            [1] = {
+                window(10, "tiled-a", true, false),
+                window(11, "float-b", false, true),
+            },
+            [2] = {
+                window(20, "tiled-c", false, false),
+            },
+        },
+    })
+    setMirror(env, base)
+    loadPlugin(env)
+    update()
+    emitHello(env)
+    emitSnapshot(env, base)
+    update()
+
+    -- First drop: tiled window 10 -> workspace 2 (creates pendingDrop).
+    findNode(env.lastTree, "workspace-auto-2").onDrop("10", "2|0|0.5", 10, 10)
+    local tiledDrop = lastCommand(env, "'drop'")
+    assertTrue(tiledDrop ~= nil, "tiled drop dispatched")
+
+    -- Second drop while first is pending: floating window 11 -> workspace 2 (skips optimistic preview).
+    findNode(env.lastTree, "workspace-auto-2").onDrop("11", "2|0|0.5", 10, 10)
+    local floatDrop = lastCommand(env, "'drop'")
+    assertTrue(floatDrop ~= tiledDrop, "floating drop dispatched independently")
+
+    -- Floating drop failure must NOT be swallowed by the earlier tiled pendingDrop.
+    local readsBefore = #env.reads
+    floatDrop.callback({ exitCode = 1, stdout = "", stderr = "floating move rejected\n" })
+    assertTrue(hasLog(env, "response=floating move rejected"), "floating drop failure was logged")
+    assertTrue(containsKey(env.lastTree, "drop-error"), "floating drop failure showed error glyph")
+    assertTrue(#env.reads > readsBefore, "floating drop failure triggered canonical refresh")
 end)
 
 -- Run ------------------------------------------------------------------------
