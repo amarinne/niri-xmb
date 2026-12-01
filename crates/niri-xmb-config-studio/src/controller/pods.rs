@@ -24,7 +24,8 @@ use egui::{
 };
 use niri_xmb::config::{
     ACCEL_BOOST_MAX, ACCEL_DECEL_MAX, ACCEL_DECEL_MIN, ACCEL_SMOOTHING_MAX, POINTER_CURVE_MAX,
-    POINTER_CURVE_MIN, POINTER_MAX_STEP_MAX, POINTER_SPEED_MAX, SCROLL_SPEED_MAX, slider_typical,
+    POINTER_CURVE_MIN, POINTER_MAX_STEP_MAX, POINTER_SPEED_MAX, SCROLL_SPEED_MAX, SpeedSocd,
+    slider_typical,
 };
 use serde_json::Value;
 
@@ -389,7 +390,7 @@ impl StudioApp {
         let rows = self.acceleration_section(ui, view, synced);
         self.keep_synced(synced);
         // A clicked trigger links to its pedal input row; a stick to its card.
-        if matches!(self.selected, "LT" | "RT" | "L2" | "R2") {
+        if matches!(self.selected, "LT" | "RT" | "L2" | "R2" | "ZL" | "ZR") {
             self.trigger_link_target(&rows).or(target)
         } else {
             target
@@ -400,8 +401,8 @@ impl StudioApp {
     /// trigger's axis. `None` when no pedal uses it.
     fn trigger_link_target(&self, rows: &PedalRows) -> Option<Rect> {
         let axis = match self.selected {
-            "LT" | "L2" => "ABS_Z",
-            "RT" | "R2" => "ABS_RZ",
+            "LT" | "L2" | "ZL" => "ABS_Z",
+            "RT" | "R2" | "ZR" => "ABS_RZ",
             _ => return None,
         };
         if self.trigger_axis("decel_axis") == axis {
@@ -468,6 +469,7 @@ impl StudioApp {
         self.note_content(&toggle);
         if toggle.changed() && synced {
             copy_pointer_response_to_scroll(&mut self.model);
+            self.clear_curve_delete(ui.ctx());
         }
         let sync_id = egui::Id::new(("analog-sync", self.sha256.clone(), self.ui_epoch));
         ui.data_mut(|data| data.insert_temp(sync_id, synced));
@@ -926,6 +928,7 @@ impl StudioApp {
         let pointer = "gamepad.navi.pointer";
         let lt = pedal_pull(view, &self.trigger_axis("decel_axis"));
         let rt = pedal_pull(view, &self.trigger_axis("accel_axis"));
+        let speed_socd = self.configured_speed_socd();
         egui::Grid::new("rate-meter")
             .num_columns(5)
             .spacing(Vec2::new(8.0, 4.0))
@@ -943,7 +946,19 @@ impl StudioApp {
                     let enabled = get_path(&self.model, &format!("{accel}.enabled"))
                         .and_then(Value::as_bool)
                         .unwrap_or(true);
-                    let (lt_shape, rt_shape) = self.pedal_shapes(consumer, lt, rt);
+                    let deadzone = get_path(&self.model, &shape_path(consumer, "deadzone"))
+                        .and_then(Value::as_f64)
+                        .unwrap_or_else(crate::model::defaults::trigger_deadzone)
+                        as f32;
+                    let socd_id = egui::Id::new(("live-speed-socd", consumer.label()));
+                    let mut memory = ui
+                        .ctx()
+                        .data(|data| data.get_temp::<LiveSpeedSocdState>(socd_id))
+                        .unwrap_or_default();
+                    let (eff_lt, eff_rt) =
+                        resolve_speed_socd(speed_socd, deadzone, lt, rt, &mut memory);
+                    ui.ctx().data_mut(|data| data.insert_temp(socd_id, memory));
+                    let (lt_shape, rt_shape) = self.pedal_shapes(consumer, eff_lt, eff_rt);
                     let net = if enabled {
                         decel_multiplier(read("decel_floor", 0.3), lt_shape)
                             * read("boost_cap", 2.5).powf(rt_shape)
@@ -1225,6 +1240,87 @@ fn shape_points(model: &Value, scroll: bool) -> Value {
         .unwrap_or_else(|| Value::Array(Vec::new()))
 }
 
+impl StudioApp {
+    fn configured_speed_socd(&self) -> SpeedSocd {
+        get_path(&self.model, "gamepad.navi.pointer.speed_socd")
+            .cloned()
+            .and_then(|value| serde_json::from_value(value).ok())
+            .unwrap_or(SpeedSocd::Last)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum LiveSpeedSide {
+    Left,
+    Right,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+struct LiveSpeedSocdState {
+    prev_left: bool,
+    prev_right: bool,
+    last: Option<LiveSpeedSide>,
+    first: Option<LiveSpeedSide>,
+}
+
+/// Resolve simultaneous decel/accel trigger pulls using the daemon's
+/// `SpeedSocd` rules against the given consumer's deadzone.
+fn resolve_speed_socd(
+    policy: SpeedSocd,
+    deadzone: f32,
+    lt: f32,
+    rt: f32,
+    state: &mut LiveSpeedSocdState,
+) -> (f32, f32) {
+    let lt_active = lt > deadzone;
+    let rt_active = rt > deadzone;
+    if !lt_active && !rt_active {
+        *state = LiveSpeedSocdState::default();
+        return (0.0, 0.0);
+    }
+    if lt_active != rt_active {
+        let side = if lt_active {
+            LiveSpeedSide::Left
+        } else {
+            LiveSpeedSide::Right
+        };
+        state.prev_left = lt_active;
+        state.prev_right = rt_active;
+        state.last = Some(side);
+        state.first = Some(side);
+        return if lt_active { (lt, 0.0) } else { (0.0, rt) };
+    }
+    let fallback = if lt >= rt {
+        LiveSpeedSide::Left
+    } else {
+        LiveSpeedSide::Right
+    };
+    let last = if !state.prev_left && state.prev_right {
+        LiveSpeedSide::Left
+    } else if state.prev_left && !state.prev_right {
+        LiveSpeedSide::Right
+    } else {
+        state.last.unwrap_or(fallback)
+    };
+    let first = state.first.unwrap_or(last);
+    state.prev_left = true;
+    state.prev_right = true;
+    state.last = Some(last);
+    state.first = Some(first);
+    let pick = |side: LiveSpeedSide| match side {
+        LiveSpeedSide::Left => (lt, 0.0),
+        LiveSpeedSide::Right => (0.0, rt),
+    };
+    match policy {
+        SpeedSocd::Last => pick(last),
+        SpeedSocd::First => pick(first),
+        SpeedSocd::Cancel => (0.0, 0.0),
+        SpeedSocd::Multiply => (lt, rt),
+        SpeedSocd::PrioDecel => (lt, 0.0),
+        SpeedSocd::PrioAccel => (0.0, rt),
+    }
+}
+
 fn responses_match(model: &Value) -> bool {
     shared_response(model, false)
         .iter()
@@ -1480,5 +1576,43 @@ mod tests {
         ] {
             crate::widgets::assert_slider_typical(label, spec, default);
         }
+    }
+
+    #[test]
+    fn live_speed_socd_matches_daemon_policies_and_consumer_deadzones() {
+        // Left held first, then right pulled: Last picks right, First picks left,
+        // Cancel outputs (0, 0), Multiply keeps both, PrioDecel picks left, PrioAccel picks right.
+        for (policy, expected) in [
+            (SpeedSocd::Last, (0.0, 0.8)),
+            (SpeedSocd::First, (0.6, 0.0)),
+            (SpeedSocd::Cancel, (0.0, 0.0)),
+            (SpeedSocd::Multiply, (0.6, 0.8)),
+            (SpeedSocd::PrioDecel, (0.6, 0.0)),
+            (SpeedSocd::PrioAccel, (0.0, 0.8)),
+        ] {
+            let mut state = LiveSpeedSocdState::default();
+            assert_eq!(
+                resolve_speed_socd(policy, 0.1, 0.6, 0.0, &mut state),
+                (0.6, 0.0)
+            );
+            assert_eq!(
+                resolve_speed_socd(policy, 0.1, 0.6, 0.8, &mut state),
+                expected,
+                "policy {policy:?}"
+            );
+        }
+
+        // Different deadzones for Pointer (0.1) vs Scroll (0.5): lt=0.3 is active for
+        // Pointer but inactive for Scroll.
+        let mut ptr_state = LiveSpeedSocdState::default();
+        let mut scr_state = LiveSpeedSocdState::default();
+        assert_eq!(
+            resolve_speed_socd(SpeedSocd::Cancel, 0.1, 0.3, 0.7, &mut ptr_state),
+            (0.0, 0.0)
+        );
+        assert_eq!(
+            resolve_speed_socd(SpeedSocd::Cancel, 0.5, 0.3, 0.7, &mut scr_state),
+            (0.0, 0.7)
+        );
     }
 }

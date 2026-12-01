@@ -137,7 +137,10 @@ impl StudioApp {
         let choice = match key.as_str() {
             "nothing" => PickerChoice::Nothing,
             "default" => PickerChoice::Default,
-            action => PickerChoice::Action(action.to_string()),
+            action if niri_xmb::config::parse_navi_action(action).is_ok() => {
+                PickerChoice::Action(action.to_string())
+            }
+            _ => return,
         };
         apply_picker_choice(&mut self.model, &situation, &code, choice);
         select_code_for(self, &code);

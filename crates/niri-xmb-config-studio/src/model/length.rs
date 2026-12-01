@@ -22,19 +22,27 @@ pub(crate) fn parse_length_value(value: &Value) -> (LengthUnit, String, Option<f
     match value {
         Value::String(text) if text.trim_end().ends_with('%') => {
             let number = text.trim_end().trim_end_matches('%').trim().to_string();
-            (LengthUnit::Percent, number.clone(), number.parse().ok())
+            (
+                LengthUnit::Percent,
+                number.clone(),
+                number.parse::<f64>().ok().filter(|v| v.is_finite()),
+            )
         }
         Value::String(text) => {
             let number = text.clone();
             (
                 LengthUnit::Pixels,
                 number.clone(),
-                number.trim().parse().ok(),
+                number.trim().parse::<f64>().ok().filter(|v| v.is_finite()),
             )
         }
         Value::Number(number) => {
             let number = format_numeric_number(number);
-            (LengthUnit::Pixels, number.clone(), number.parse().ok())
+            (
+                LengthUnit::Pixels,
+                number.clone(),
+                number.parse::<f64>().ok().filter(|v| v.is_finite()),
+            )
         }
         _ => (LengthUnit::Pixels, String::new(), None),
     }
@@ -45,7 +53,19 @@ pub(crate) fn format_length_value(unit: LengthUnit, number: &str) -> Value {
         LengthUnit::Pixels => number
             .trim()
             .parse::<f64>()
-            .map_or_else(|_| Value::String(number.to_string()), |value| json!(value)),
+            .ok()
+            .filter(|value| value.is_finite())
+            .map_or_else(
+                || Value::String(number.to_string()),
+                |value| {
+                    if value.fract() == 0.0 && value >= i64::MIN as f64 && value < (i64::MAX as f64)
+                    {
+                        json!(value as i64)
+                    } else {
+                        json!(value)
+                    }
+                },
+            ),
         LengthUnit::Percent => Value::String(format!("{}%", number.trim())),
     }
 }
@@ -140,8 +160,24 @@ mod tests {
 
     #[test]
     fn length_values_format_without_changing_static_pixel_fields() {
-        assert_eq!(format_length_value(LengthUnit::Pixels, "320"), json!(320.0));
+        assert_eq!(format_length_value(LengthUnit::Pixels, "320"), json!(320));
+        assert_eq!(
+            format_length_value(LengthUnit::Pixels, "320.5"),
+            json!(320.5)
+        );
         assert_eq!(format_length_value(LengthUnit::Percent, "25"), json!("25%"));
+    }
+
+    #[test]
+    fn non_finite_pixel_length_stays_string_not_null() {
+        for raw in ["inf", "-inf", "NaN", "infinity"] {
+            assert_eq!(
+                format_length_value(LengthUnit::Pixels, raw),
+                Value::String(raw.to_string()),
+                "non-finite input {raw} must stay a string"
+            );
+            assert_eq!(parse_length_value(&Value::String(raw.to_string())).2, None);
+        }
     }
 
     #[test]

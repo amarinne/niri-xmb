@@ -40,11 +40,15 @@ pub(super) fn default_changes(template: Template, model: &Value) -> Vec<DefaultC
         let codes = current
             .keys()
             .chain(expected.keys())
-            .cloned()
+            .map(|key| canonical_button_key(key).to_string())
             .collect::<BTreeSet<_>>();
         for code in codes {
-            let now = current.get(&code).and_then(Value::as_str);
-            let was = expected.get(&code).and_then(Value::as_str);
+            let now = resolve_map_key(&current, &code)
+                .and_then(|key| current.get(key))
+                .and_then(Value::as_str);
+            let was = resolve_map_key(&expected, &code)
+                .and_then(|key| expected.get(key))
+                .and_then(Value::as_str);
             if now == was {
                 continue;
             }
@@ -69,7 +73,7 @@ pub(super) fn default_changes(template: Template, model: &Value) -> Vec<DefaultC
     for kind in [ComboKind::Open, ComboKind::Toggle] {
         let now = codes(combo_value(&model["gamepad"], kind));
         let was = codes(combo_value(defaults, kind));
-        if now == was {
+        if button_identity_set(&now) == button_identity_set(&was) {
             continue;
         }
         changes.push(DefaultChange {

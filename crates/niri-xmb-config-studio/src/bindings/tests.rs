@@ -1997,20 +1997,33 @@ fn dock_region_follows_the_search_filter() {
     harness.state_mut().buttons.search = "scroll".to_string();
     harness.step();
     let items = dock_items(&harness);
+    assert!(
+        !items.iter().any(|(key, _)| key == "title"),
+        "static dock title must not be registered as a focusable dock item: {items:?}"
+    );
     let (index, action) = items
         .iter()
         .enumerate()
-        .find(|(_, (key, _))| {
-            !["nothing", "default", "search", "reset", "close"].contains(&key.as_str())
-        })
+        .find(|(_, (key, _))| !["nothing", "default"].contains(&key.as_str()))
         .map(|(index, (key, _))| (index, key.clone()))
         .expect("the filter leaves a scroll action");
+    assert!(
+        action.contains("scroll"),
+        "expected a filtered scroll action, got {action:?}"
+    );
     focus_dock_item(&mut harness, index);
     harness.key_press(egui::Key::Enter);
     harness.step();
     assert_eq!(
         harness.state().model["gamepad"]["navi"]["bindings"]["BTN_SOUTH"],
         serde_json::json!(action)
+    );
+    let config = niri_xmb::config::Config::from_effective_json_value(&harness.state().model)
+        .expect("dock confirmation must produce a valid config");
+    assert!(
+        config.validate_all().is_empty(),
+        "dock confirmation failed daemon validation: {:?}",
+        config.validate_all()
     );
 }
 

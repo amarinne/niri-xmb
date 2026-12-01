@@ -29,14 +29,7 @@ pub(super) fn page_modifiers(model: &Value, situation: &Situation) -> Vec<&'stat
         Situation::Set(set) => BUTTONS
             .iter()
             .map(|(code, _)| *code)
-            .filter(|code| {
-                codes(&model["gamepad"]["navi"]["modset"][*set]["activator"])
-                    .iter()
-                    .any(|input| {
-                        let (first, second) = input_aliases(code);
-                        input == first || second == Some(input.as_str())
-                    })
-            })
+            .filter(|code| super::xhb::selected_activator(model, *set, code))
             .collect(),
         Situation::Desktop => Vec::new(),
     }
@@ -147,11 +140,11 @@ impl StudioApp {
         // Rows with a button code. The left column faces right, the right
         // column faces left.
         for (code, controls, left) in [
-            ("BTN_TL2", &["LT", "L2"][..], true),
-            ("BTN_TL", &["LB", "L1"][..], true),
+            ("BTN_TL2", &["LT", "L2", "ZL"][..], true),
+            ("BTN_TL", &["LB", "L1", "L"][..], true),
             ("BTN_THUMBL", &["L STICK", "L3"][..], true),
-            ("BTN_TR2", &["RT", "R2"][..], false),
-            ("BTN_TR", &["RB", "R1"][..], false),
+            ("BTN_TR2", &["RT", "R2", "ZR"][..], false),
+            ("BTN_TR", &["RB", "R1", "R"][..], false),
             ("BTN_THUMBR", &["R STICK", "R3"][..], false),
         ] {
             let (Some(geometry), Some(target)) =
