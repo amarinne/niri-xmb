@@ -380,12 +380,53 @@ fn kdl_child_string(node: &KdlNode, name: &str) -> Option<String> {
 type XkbEntry = (&'static str, &'static str, String);
 type XkbEntries = (Vec<XkbEntry>, Vec<String>, Vec<String>);
 
+fn strip_xkb_line_comment(line: &str) -> &str {
+    let mut in_quotes = false;
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' => in_quotes = !in_quotes,
+            b'/' if !in_quotes && i + 1 < bytes.len() && bytes[i + 1] == b'/' => {
+                return &line[..i];
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    line
+}
+
+fn is_cleared_caps_lock_modifier_map(line: &str) -> bool {
+    let Some(rest) = line.strip_prefix("modifier_map") else {
+        return false;
+    };
+    let Some(first_char) = rest.chars().next() else {
+        return false;
+    };
+    if !first_char.is_ascii_whitespace() {
+        return false;
+    }
+    let rest = rest.trim_start();
+    let Some((modifier, body)) = rest.split_once('{') else {
+        return false;
+    };
+    modifier.trim().eq_ignore_ascii_case("none")
+        && body
+            .split('}')
+            .next()
+            .is_some_and(|keys| keys.contains("Caps_Lock"))
+}
+
 fn xkb_entries(text: &str, _file: &Path) -> XkbEntries {
     let mut entries = Vec::new();
     let mut base = Vec::new();
     let mut unknown = Vec::new();
     for line in text.lines() {
-        let trimmed = line.trim();
+        let trimmed = strip_xkb_line_comment(line).trim();
+        if trimmed.is_empty() {
+            continue;
+        }
         if trimmed.contains("include")
             && trimmed.contains('"')
             && let Some(include) = first_quoted(trimmed)
@@ -407,7 +448,7 @@ fn xkb_entries(text: &str, _file: &Path) -> XkbEntries {
                 }
             }
         }
-        if trimmed.contains("modifier_map") && trimmed.contains("Caps_Lock") {
+        if is_cleared_caps_lock_modifier_map(trimmed) {
             entries.push((
                 "caps_lock",
                 "Caps Lock modifier map cleared",
@@ -516,7 +557,11 @@ fn add_noctalia(builder: &mut Builder, paths: &Paths) {
                 let Some(keys) = keys.as_array() else {
                     continue;
                 };
-                for key in keys.iter().filter_map(Value::as_str) {
+                for key in keys
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .filter(|key| !key.trim().is_empty())
+                {
                     builder.add_or_merge(Entry {
                         id: String::new(),
                         owner: "Noctalia".into(),
@@ -572,7 +617,7 @@ fn add_noctalia(builder: &mut Builder, paths: &Paths) {
             continue;
         };
         let mut add_plugin = |value: &Value, path: &str| {
-            let Some(keybind) = value.as_str() else {
+            let Some(keybind) = value.as_str().filter(|key| !key.trim().is_empty()) else {
                 return;
             };
             if !(path.ends_with(".keybind") || path.ends_with(".shortcut")) {
@@ -844,16 +889,18 @@ fn add_eglo(builder: &mut Builder, paths: &Paths) {
         CoverageState::Partial,
         detail,
     )
-    .source(&config_path)
-    .evidence("Matched installed Echoglossian plugin manifest/version");
+    .source(&config_path);
     if let Some(manifest) = &manifest {
-        coverage = coverage.source(&manifest.path).evidence(format!(
-            "manifest {}: Disabled={}",
-            manifest.path.display(),
-            manifest
-                .disabled
-                .map_or("unknown".to_string(), |value| value.to_string())
-        ));
+        coverage = coverage
+            .source(&manifest.path)
+            .evidence("Matched installed Echoglossian plugin manifest/version")
+            .evidence(format!(
+                "manifest {}: Disabled={}",
+                manifest.path.display(),
+                manifest
+                    .disabled
+                    .map_or("unknown".to_string(), |value| value.to_string())
+            ));
     }
     builder.coverage.push(coverage);
 }
@@ -1471,6 +1518,171 @@ const NVIM_0126_DEFAULTS: &[(&str, &str, &str)] = &[
     ),
 ];
 
+/// Strip JSONC comments (`//`, `/* ... */`) and trailing commas before `]`/`}`
+/// while preserving string literals verbatim.
+fn strip_jsonc(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut no_comments = String::with_capacity(input.len());
+    let mut i = 0;
+    let mut in_string = false;
+    while i < bytes.len() {
+        if in_string {
+            let ch = input[i..].chars().next().unwrap();
+            no_comments.push(ch);
+            if ch == '\\' && i + 1 < bytes.len() {
+                i += ch.len_utf8();
+                let next = input[i..].chars().next().unwrap();
+                no_comments.push(next);
+                i += next.len_utf8();
+                continue;
+            }
+            if ch == '"' {
+                in_string = false;
+            }
+            i += ch.len_utf8();
+            continue;
+        }
+        if bytes[i] == b'"' {
+            in_string = true;
+            no_comments.push('"');
+            i += 1;
+        } else if bytes[i] == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+        } else if bytes[i] == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
+        } else {
+            let ch = input[i..].chars().next().unwrap();
+            no_comments.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    let bytes = no_comments.as_bytes();
+    let mut out = String::with_capacity(no_comments.len());
+    let mut i = 0;
+    let mut in_string = false;
+    while i < bytes.len() {
+        if in_string {
+            let ch = no_comments[i..].chars().next().unwrap();
+            out.push(ch);
+            if ch == '\\' && i + 1 < bytes.len() {
+                i += ch.len_utf8();
+                let next = no_comments[i..].chars().next().unwrap();
+                out.push(next);
+                i += next.len_utf8();
+                continue;
+            }
+            if ch == '"' {
+                in_string = false;
+            }
+            i += ch.len_utf8();
+            continue;
+        }
+        if bytes[i] == b'"' {
+            in_string = true;
+            out.push('"');
+            i += 1;
+        } else if bytes[i] == b',' {
+            let mut j = i + 1;
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if j < bytes.len() && matches!(bytes[j], b']' | b'}') {
+                i += 1;
+            } else {
+                out.push(',');
+                i += 1;
+            }
+        } else {
+            let ch = no_comments[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
+}
+
+fn read_jsonc(path: &Path) -> Result<Value, String> {
+    let text = fs::read_to_string(path).map_err(|error| error.to_string())?;
+    let stripped = strip_jsonc(&text);
+    serde_json::from_str(&stripped).map_err(|error| error.to_string())
+}
+
+/// Translate Vim angle-bracket mapping notation (e.g. `<C-l>`, `<C-W><C-D>`,
+/// `<S-Tab>`, `<M-x>`, `<leader>ff`) into canonical `Chord::from_text` syntax.
+fn vim_lhs_to_chord_text(lhs: &str) -> String {
+    let mut tokens = Vec::new();
+    let mut rest = lhs.trim();
+    while !rest.is_empty() {
+        if let Some(after_open) = rest.strip_prefix('<')
+            && let Some(end) = after_open.find('>')
+        {
+            let inner = &after_open[..end];
+            tokens.push(translate_vim_bracket(inner));
+            rest = &after_open[end + 1..];
+            continue;
+        }
+        let next_bracket = rest.find('<').unwrap_or(rest.len());
+        let plain = rest[..next_bracket].trim();
+        if !plain.is_empty() {
+            tokens.push(plain.to_string());
+        }
+        rest = &rest[next_bracket..];
+    }
+    tokens.join(" ")
+}
+
+fn translate_vim_bracket(inner: &str) -> String {
+    let mut mods = Vec::new();
+    let mut tail = inner;
+    while let Some((prefix, rest)) = tail.split_once('-') {
+        let mapped = match prefix.to_ascii_uppercase().as_str() {
+            "C" => Some("Ctrl"),
+            "M" | "A" => Some("Alt"),
+            "S" => Some("Shift"),
+            "D" => Some("Super"),
+            _ => None,
+        };
+        if let Some(m) = mapped {
+            if !mods.contains(&m) {
+                mods.push(m);
+            }
+            tail = rest;
+        } else {
+            break;
+        }
+    }
+    let key = match tail.to_ascii_lowercase().as_str() {
+        "cr" | "enter" | "return" => "Return",
+        "esc" | "escape" => "Escape",
+        "bs" | "backspace" => "Backspace",
+        "space" => "Space",
+        "tab" => "Tab",
+        "up" => "Up",
+        "down" => "Down",
+        "left" => "Left",
+        "right" => "Right",
+        "del" | "delete" => "Delete",
+        "home" => "Home",
+        "end" => "End",
+        "pageup" => "Page_Up",
+        "pagedown" => "Page_Down",
+        "leader" | "localleader" => "Leader",
+        _ => tail,
+    };
+    if mods.is_empty() {
+        key.to_string()
+    } else {
+        format!("{}+{key}", mods.join("+"))
+    }
+}
+
 fn add_editors(builder: &mut Builder, paths: &Paths) {
     let vscode = paths.config.join("Code/User/keybindings.json");
     let nvim = paths.config.join("nvim/lua/mappings.lua");
@@ -1480,28 +1692,41 @@ fn add_editors(builder: &mut Builder, paths: &Paths) {
     let mut sources = Vec::new();
     let mut notes: Vec<String> = Vec::new();
     let mut vscode_detected = false;
-    if let Ok(value) = read_json(&vscode) {
+    if let Ok(value) = read_jsonc(&vscode) {
         vscode_detected = true;
         detected.push("VS Code");
         sources.push(vscode.clone());
         if let Some(bindings) = value.as_array() {
+            let mut vscode_entries: Vec<Entry> = Vec::new();
             for (index, binding) in bindings.iter().enumerate() {
                 let Some(key) = binding.get("key").and_then(Value::as_str) else {
                     continue;
                 };
+                if key.trim().is_empty() {
+                    continue;
+                }
                 let command = binding
                     .get("command")
                     .and_then(Value::as_str)
                     .unwrap_or("command");
                 let when = binding.get("when").and_then(Value::as_str);
-                builder.add(Entry {
+                let chord = Chord::from_text(key);
+                if let Some(unbound) = command.strip_prefix('-') {
+                    vscode_entries.retain(|existing| {
+                        !(existing.action == unbound
+                            && existing.chord.overlaps(&chord)
+                            && (when.is_none() || existing.detail.as_deref() == when))
+                    });
+                    continue;
+                }
+                vscode_entries.push(Entry {
                     id: String::new(),
                     owner: "VS Code".into(),
                     component: "editors".into(),
                     kind: EntryKind::Action,
                     action: command.into(),
                     detail: when.map(str::to_string),
-                    chord: Chord::from_text(key),
+                    chord,
                     scope: when.map_or_else(
                         || Scope::App("VS Code".into()),
                         |condition| Scope::Mode(format!("VS Code when {condition}")),
@@ -1519,6 +1744,9 @@ fn add_editors(builder: &mut Builder, paths: &Paths) {
                     uncertainty: Vec::new(),
                     conflicts: Vec::new(),
                 });
+            }
+            for entry in vscode_entries {
+                builder.add(entry);
             }
         }
     }
@@ -1549,12 +1777,13 @@ fn add_editors(builder: &mut Builder, paths: &Paths) {
             };
             let parts: Vec<&str> = rest
                 .split(',')
-                .map(|part| part.trim().trim_matches('"'))
+                .map(|part| part.trim().trim_matches(|ch| ch == '"' || ch == '\''))
                 .collect();
             if parts.len() < 3 {
                 continue;
             }
-            let chord = Chord::from_text(&format!("{} {}", parts[0], parts[1]));
+            let chord_text = vim_lhs_to_chord_text(parts[1]);
+            let chord = Chord::from_text(&chord_text);
             nvim_user.push((parts[0].to_string(), chord.clone()));
             builder.add(Entry {
                 id: String::new(),
@@ -1993,6 +2222,22 @@ impl ManifestInfo {
     }
 }
 
+fn version_sort_key(path: &Path) -> (Vec<u64>, String) {
+    let name = path
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or("")
+        .to_string();
+    let numeric = name
+        .split('.')
+        .map(|part| {
+            let digits: String = part.chars().take_while(char::is_ascii_digit).collect();
+            digits.parse::<u64>().unwrap_or(0)
+        })
+        .collect();
+    (numeric, name)
+}
+
 /// Read an installed Dalamud plugin manifest. A missing or unreadable manifest
 /// returns `None`; callers report `PluginState::Unknown` instead of assuming
 /// the plugin is active.
@@ -2003,7 +2248,7 @@ fn plugin_manifest(xlcore: &Path, plugin: &str) -> Option<ManifestInfo> {
         .filter_map(Result::ok)
         .map(|entry| entry.path())
         .collect();
-    versions.sort();
+    versions.sort_by_key(|path| version_sort_key(path));
     for version in versions.into_iter().rev() {
         let manifest = version.join(format!("{plugin}.json"));
         let Ok(value) = read_json(&manifest) else {

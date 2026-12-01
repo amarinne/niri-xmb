@@ -463,6 +463,9 @@ impl NumericValue for f64 {
     }
 
     fn to_json(text: &str) -> Value {
+        if Self::parse(text).is_none() {
+            return Value::String(text.to_string());
+        }
         parse_number_value(text)
     }
 }
@@ -626,10 +629,14 @@ impl<T: NumericValue> NumericSpec<T> {
         if scale == 1.0 {
             return T::to_json(text);
         }
-        text.trim().parse::<f64>().map_or_else(
-            |_| Value::String(text.to_string()),
-            |value| json!(value / scale),
-        )
+        text.trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|value| value.is_finite())
+            .map_or_else(
+                || Value::String(text.to_string()),
+                |value| json!(value / scale),
+            )
     }
 }
 
@@ -804,20 +811,21 @@ fn numeric_text_box(ui: &mut Ui, text: &mut String, width: f32) -> egui::Respons
     )
 }
 
-/// Slider plus drag value for a value that is always valid, plus the slider
-/// `Response` for Content focus recording. The row response is inert; the
-/// slider holds native focus, so Enter on the stop operates the slider and
-/// Tab reaches the value. The slider spans the typical range; the drag
-/// value accepts the full daemon range.
+/// Slider plus drag value for a value that is always valid, plus the drag
+/// value `Response` for Content focus recording. The slider spans the typical
+/// range and snaps to `spec.step`; the drag value accepts the full daemon
+/// range (preserving exact typed precision) and is reachable without a pointer.
 pub(super) fn numeric_slider_tracked<T: NumericValue>(
     ui: &mut Ui,
     value: &mut T,
     spec: NumericSpec<T>,
 ) -> (bool, egui::Response) {
     let before = *value;
-    let mut shown = value.to_f64() * spec.unit.scale();
+    let initial_shown = value.to_f64() * spec.unit.scale();
+    let mut shown = initial_shown;
     let daemon = spec.display_range();
-    let mut slider_response = None;
+    let mut drag_response = None;
+    let mut snapped_change = false;
     ui.horizontal(|ui| {
         let (width, value_width) = numeric_widths(ui, spec.unit);
         let mut slider_value = spec.slider_position(shown);
@@ -830,37 +838,102 @@ pub(super) fn numeric_slider_tracked<T: NumericValue>(
                 .step_by(spec.step)
                 .show_value(false),
         );
-        let slider_changed = slider.changed();
-        crate::focus::mark_kind(ui, slider.id, crate::focus::FieldKind::Number);
-        let step = crate::focus::take_step(ui, slider.id);
-        slider_response = Some(slider);
-        if slider_changed {
-            shown = slider_value;
-        }
-        if step != 0 {
-            shown = (shown + f64::from(step) * spec.step).clamp(*daemon.start(), *daemon.end());
+        if slider.changed() {
+            shown = snap_to_step(T::from_f64(slider_value), spec).to_f64();
+            snapped_change = true;
         }
         // Right-to-left layout makes the drag value right-align its digits,
         // matching the text box in `numeric_editor`.
-        ui.allocate_ui_with_layout(
-            Vec2::new(value_width, 20.0),
-            egui::Layout::right_to_left(egui::Align::Center),
-            |ui| {
-                ui.add_sized(
-                    [value_width, 20.0],
-                    egui::DragValue::new(&mut shown)
-                        .speed(spec.step)
-                        .range(daemon.clone()),
-                );
-            },
-        );
+        let drag = ui
+            .allocate_ui_with_layout(
+                Vec2::new(value_width, 20.0),
+                egui::Layout::right_to_left(egui::Align::Center),
+                |ui| {
+                    let slot_id = ui.id().with("drag-value-id");
+                    let typing_id = slot_id.with("typing");
+                    let prev_drag_id = ui.data(|data| data.get_temp::<egui::Id>(slot_id));
+                    if let Some(drag_id) = prev_drag_id {
+                        let focused = ui.memory(|memory| memory.has_focus(drag_id));
+                        if focused {
+                            let mut typing = ui
+                                .data(|data| data.get_temp::<bool>(typing_id))
+                                .unwrap_or(false);
+                            let started_text = ui.input(|input| {
+                                input.events.iter().any(|event| {
+                                    matches!(event, egui::Event::Text(_))
+                                        || matches!(
+                                            event,
+                                            egui::Event::Key {
+                                                key: Key::Backspace | Key::Delete,
+                                                pressed: true,
+                                                ..
+                                            }
+                                        )
+                                })
+                            });
+                            if started_text {
+                                typing = true;
+                            }
+                            if !typing {
+                                let arrow_step = ui.input_mut(|input| {
+                                    let right = input
+                                        .count_and_consume_key(Modifiers::NONE, Key::ArrowRight)
+                                        as i32;
+                                    let left = input
+                                        .count_and_consume_key(Modifiers::NONE, Key::ArrowLeft)
+                                        as i32;
+                                    right - left
+                                });
+                                if arrow_step != 0 {
+                                    shown = snap_to_step(
+                                        T::from_f64(
+                                            (shown + f64::from(arrow_step) * spec.step)
+                                                .clamp(*daemon.start(), *daemon.end()),
+                                        ),
+                                        spec,
+                                    )
+                                    .to_f64();
+                                    snapped_change = true;
+                                    ui.data_mut(|data| data.remove_temp::<String>(drag_id));
+                                }
+                            }
+                            ui.data_mut(|data| data.insert_temp(typing_id, typing));
+                        } else {
+                            ui.data_mut(|data| data.remove_temp::<bool>(typing_id));
+                        }
+                    }
+                    let response = ui.add_sized(
+                        [value_width, 20.0],
+                        egui::DragValue::new(&mut shown)
+                            .speed(spec.step)
+                            .range(daemon.clone()),
+                    );
+                    ui.data_mut(|data| data.insert_temp(slot_id, response.id));
+                    response
+                },
+            )
+            .inner;
+        crate::focus::mark_kind(ui, drag.id, crate::focus::FieldKind::Number);
+        let step = crate::focus::take_step(ui, drag.id);
+        if step != 0 {
+            shown = snap_to_step(
+                T::from_f64(
+                    (shown + f64::from(step) * spec.step).clamp(*daemon.start(), *daemon.end()),
+                ),
+                spec,
+            )
+            .to_f64();
+            snapped_change = true;
+        }
+        drag_response = Some(drag);
         static_unit_label(ui, spec.unit);
     });
-    if shown != before.to_f64() * spec.unit.scale() {
-        *value = spec.to_stored(snap_to_step(T::from_f64(shown), spec).to_f64());
+    if snapped_change || shown != initial_shown {
+        let clamped = shown.clamp(*daemon.start(), *daemon.end());
+        *value = spec.to_stored(clamped);
     }
-    let slider = slider_response.expect("slider builds exactly once");
-    (*value != before, slider)
+    let drag = drag_response.expect("drag value builds exactly once");
+    (*value != before, drag)
 }
 
 pub(super) fn static_unit_label(ui: &mut Ui, unit: Unit) {
@@ -1080,7 +1153,46 @@ impl StudioApp {
             set_json_path(&mut self.model, path, Value::Bool(value));
         }
     }
+}
 
+/// Whether a cached `numeric_text` entry still matches the current model value.
+/// Programmatic writes (graph drags, consumer reset, Sync copy, array shifts)
+/// change `self.model` without going through the text box, so comparing the
+/// cached text's encoded value against the model discards stale drafts while
+/// preserving typed precision (e.g. `"12."`) and invalid text (e.g. `"abc"`).
+fn numeric_draft_matches_model(encoded: &Value, model_value: &Value) -> bool {
+    if encoded == model_value {
+        return true;
+    }
+    match (encoded.as_f64(), model_value.as_f64()) {
+        (Some(a), Some(b)) => (a - b).abs() <= 1e-12 * a.abs().max(b.abs()).max(1.0),
+        _ => false,
+    }
+}
+
+/// Drop cached `numeric_text` entries for array items at or after `removed_index`
+/// so shifting item `i + 1` into slot `i` never inherits the deleted item's draft.
+pub(crate) fn clear_indexed_numeric_text(
+    numeric_text: &mut std::collections::HashMap<String, String>,
+    segments: &[&str],
+    removed_index: usize,
+) {
+    let prefix = format!("{}.", segments.join("."));
+    numeric_text.retain(|key, _| {
+        let Some(rest) = key.strip_prefix(&prefix) else {
+            return true;
+        };
+        let Some(index_text) = rest.split('.').next() else {
+            return true;
+        };
+        match index_text.parse::<usize>() {
+            Ok(idx) => idx < removed_index,
+            Err(_) => true,
+        }
+    });
+}
+
+impl StudioApp {
     pub(super) fn numeric_field<T: NumericValue>(
         &mut self,
         ui: &mut Ui,
@@ -1088,9 +1200,21 @@ impl StudioApp {
         label: &str,
         spec: NumericSpec<T>,
     ) {
-        let raw = get_path(&self.model, path).map_or_else(|| "0".to_string(), numeric_value_text);
+        let model_value = get_path(&self.model, path);
+        let raw = model_value.map_or_else(|| "0".to_string(), numeric_value_text);
         let initial = T::parse(&raw).map_or(raw, |value| spec.display(value));
-        let mut text = self.numeric_text.get(path).cloned().unwrap_or(initial);
+        let mut text = if let Some(cached) = self.numeric_text.get(path) {
+            let matches = model_value
+                .is_some_and(|current| numeric_draft_matches_model(&spec.to_json(cached), current));
+            if matches {
+                cached.clone()
+            } else {
+                self.numeric_text.remove(path);
+                initial
+            }
+        } else {
+            initial
+        };
         let (changed, editor) = field_row_tracked(ui, Some(path), label, |ui| {
             numeric_editor_tracked(ui, &mut text, spec)
         });
@@ -1285,7 +1409,16 @@ impl StudioApp {
         let bounds = kind.bounds();
         let source = get_path(&self.model, path).unwrap_or(&Value::Null);
         let (mut unit, initial_text, _parsed) = parse_length_value(source);
-        let mut text = self.numeric_text.get(path).cloned().unwrap_or(initial_text);
+        let mut text = if let Some(cached) = self.numeric_text.get(path) {
+            if numeric_draft_matches_model(&format_length_value(unit, cached), source) {
+                cached.clone()
+            } else {
+                self.numeric_text.remove(path);
+                initial_text
+            }
+        } else {
+            initial_text
+        };
         let reference_extent = self.length_reference_extent(path);
         let mut unit_stop = None;
         let (changed, editor) = field_row_tracked(ui, Some(path), label, |ui| {
@@ -1320,7 +1453,7 @@ impl StudioApp {
                     LengthUnit::Pixels => LengthUnit::Percent,
                     LengthUnit::Percent => LengthUnit::Pixels,
                 };
-                if let Ok(number) = text.trim().parse::<f64>() {
+                if let Some(number) = text.trim().parse::<f64>().ok().filter(|v| v.is_finite()) {
                     let (next_unit, converted) =
                         toggle_length_value(unit, number, reference_extent, bounds);
                     unit = next_unit;
@@ -1347,12 +1480,18 @@ impl StudioApp {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
+        let sync_id = egui::Id::new(("studio_color_draft_model", path));
+        let last_model = ui.ctx().data(|data| data.get_temp::<String>(sync_id));
         let draft = self
             .color_drafts
             .entry(path.to_string())
             .or_insert_with(|| (model_value.clone(), std::time::Instant::now()));
-        if draft.0 != model_value && !ui.input(|input| input.pointer.any_down()) {
+        let external_change = last_model
+            .as_deref()
+            .is_some_and(|recorded| recorded != model_value);
+        if external_change {
             draft.0 = model_value.clone();
+            draft.1 = std::time::Instant::now();
         }
         let mut value = draft.0.clone();
         let slots = &mut self.content_focus;
@@ -1389,10 +1528,14 @@ impl StudioApp {
         if changed && !pointer_down {
             draft.1 = now;
         }
+        let mut final_model_value = model_value.clone();
         if draft.0 != model_value && should_commit_color_draft(pointer_down, draft.1, now) {
             set_json_path(&mut self.model, path, Value::String(draft.0.clone()));
+            final_model_value = draft.0.clone();
             draft.1 = now;
         }
+        ui.ctx()
+            .data_mut(|data| data.insert_temp(sync_id, final_model_value));
         self.show_field_error(ui, path);
     }
 }
@@ -1937,5 +2080,147 @@ mod tests {
                 MIN_COLUMN_WIDTH
             );
         }
+    }
+
+    #[test]
+    fn non_finite_numeric_spec_inputs_stay_strings_not_null() {
+        let percent = NumericSpec::new(0.0, 100.0, 0.0..=100.0, 1.0, Unit::Percent);
+        let plain = NumericSpec::new(0.0, 100.0, 0.0..=100.0, 1.0, Unit::Px);
+        for raw in ["inf", "-inf", "NaN", "Infinity"] {
+            assert_eq!(
+                percent.to_json(raw),
+                Value::String(raw.to_string()),
+                "percent to_json({raw}) must stay a string"
+            );
+            assert_eq!(
+                plain.to_json(raw),
+                Value::String(raw.to_string()),
+                "plain f64 to_json({raw}) must stay a string"
+            );
+        }
+    }
+
+    #[test]
+    fn numeric_draft_discards_stale_text_and_indexed_clear_shifts_cleanly() {
+        assert!(numeric_draft_matches_model(&json!(50.0), &json!(50)));
+        assert!(numeric_draft_matches_model(
+            &Value::String("abc".into()),
+            &Value::String("abc".into())
+        ));
+        assert!(!numeric_draft_matches_model(&json!(0.10), &json!(0.25)));
+
+        let mut drafts = std::collections::HashMap::new();
+        drafts.insert("bars.0.width".to_string(), "100".to_string());
+        drafts.insert("bars.1.width".to_string(), "200".to_string());
+        drafts.insert("bars.2.width".to_string(), "300".to_string());
+        drafts.insert("popup.width".to_string(), "900".to_string());
+        clear_indexed_numeric_text(&mut drafts, &["bars"], 1);
+        assert!(drafts.contains_key("bars.0.width"));
+        assert!(!drafts.contains_key("bars.1.width"));
+        assert!(!drafts.contains_key("bars.2.width"));
+        assert!(drafts.contains_key("popup.width"));
+    }
+
+    fn build_test_harness() -> egui_kittest::Harness<'static, crate::StudioApp> {
+        let config = std::path::PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../config/niri-xmb.toml.example"
+        ));
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size([1200.0, 900.0])
+            .build_eframe(|cc| crate::StudioApp::new(cc, config, crate::journey::daemon_binary()));
+        harness.step();
+        harness
+    }
+
+    #[test]
+    fn color_field_commits_throttled_drag_on_pointer_release_and_resyncs_external_changes() {
+        let mut harness = build_test_harness();
+        let ctx = egui::Context::default();
+        let app = harness.state_mut();
+        let path = "style.accent";
+        set_json_path(&mut app.model, path, Value::String("#ff112233".into()));
+
+        // Frame 1: seed initial sync state.
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                app.color_field(ui, path, "Accent");
+            });
+        });
+
+        // Simulate a color-picker drag ending within the 50 ms throttle window:
+        // draft holds the new color while model still has the previous throttled value.
+        app.color_drafts.insert(
+            path.to_string(),
+            ("#ffaabbcc".to_string(), std::time::Instant::now()),
+        );
+
+        // Frame 2: pointer released (any_down() == false) -> must commit draft instead of wiping it.
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                app.color_field(ui, path, "Accent");
+            });
+        });
+        assert_eq!(
+            get_path(&app.model, path).and_then(Value::as_str),
+            Some("#ffaabbcc")
+        );
+
+        // Frame 3: external model mutation (e.g. pad colour editor or reset) must resync draft.
+        set_json_path(&mut app.model, path, Value::String("#ff445566".into()));
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                app.color_field(ui, path, "Accent");
+            });
+        });
+        assert_eq!(
+            app.color_drafts.get(path).map(|(draft, _)| draft.as_str()),
+            Some("#ff445566")
+        );
+    }
+
+    #[test]
+    fn numeric_slider_tracked_preserves_exact_typed_drag_value_and_steps_by_arrow() {
+        let ctx = egui::Context::default();
+        let spec = NumericSpec::new(0.0, 100.0, 20.0..=80.0, 1.0, Unit::Percent);
+        let mut value = 0.50_f64;
+        let mut drag_id = None;
+
+        // Frame 1: render widget and capture returned DragValue focus stop id.
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let (_, resp) = numeric_slider_tracked(ui, &mut value, spec);
+                drag_id = Some(resp.id);
+            });
+        });
+        let drag_id = drag_id.expect("drag value id");
+
+        // Frame 2: focus DragValue and type an exact un-snapped value outside typical (91.5%).
+        ctx.memory_mut(|memory| memory.request_focus(drag_id));
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                numeric_slider_tracked(ui, &mut value, spec);
+            });
+        });
+        let mut input = egui::RawInput::default();
+        for _ in 0..4 {
+            input.events.push(egui::Event::Key {
+                key: egui::Key::Backspace,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+        input.events.push(egui::Event::Text("91.5".to_string()));
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                numeric_slider_tracked(ui, &mut value, spec);
+            });
+        });
+        assert!(
+            (value - 0.915).abs() < 1e-6,
+            "typed DragValue precision must not snap to step or clamp to typical; got {value}"
+        );
     }
 }

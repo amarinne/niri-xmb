@@ -261,6 +261,17 @@ impl StudioApp {
         });
         ui.horizontal_wrapped(|ui| {
             let owners = self.shortcuts.owners();
+            let owner_step = crate::widgets::combo_arrow_step(ui, "keymap-owner-filter");
+            if owner_step != 0 {
+                let total = (owners.len() + 1) as isize;
+                let current = self
+                    .shortcut_owner
+                    .as_deref()
+                    .and_then(|active| owners.iter().position(|owner| owner == active))
+                    .map_or(0_isize, |index| index as isize + 1);
+                let next = (current + owner_step as isize).rem_euclid(total) as usize;
+                self.shortcut_owner = next.checked_sub(1).and_then(|i| owners.get(i).cloned());
+            }
             let owner_label = self.shortcut_owner.as_deref().unwrap_or("All Owners");
             let owner_response = egui::ComboBox::from_id_salt("keymap-owner-filter")
                 .width(130.0)
@@ -287,6 +298,23 @@ impl StudioApp {
                 .response;
             self.content_focus
                 .push((owner_response.id, owner_response.rect));
+            let context_choices = [
+                None,
+                Some(ScopeCategory::Global),
+                Some(ScopeCategory::App),
+                Some(ScopeCategory::Mode),
+                Some(ScopeCategory::Unknown),
+            ];
+            let context_step = crate::widgets::combo_arrow_step(ui, "keymap-context-filter");
+            if context_step != 0 {
+                let total = context_choices.len() as isize;
+                let current = context_choices
+                    .iter()
+                    .position(|choice| *choice == self.shortcut_context)
+                    .unwrap_or(0) as isize;
+                let next = (current + context_step as isize).rem_euclid(total) as usize;
+                self.shortcut_context = context_choices[next];
+            }
             let context_label = self
                 .shortcut_context
                 .map_or("All Contexts", ScopeCategory::label);
@@ -1162,5 +1190,54 @@ mod tests {
         let cell = keyboard_cell(narrow);
         assert_eq!(cell, KEYBOARD_MIN_KEY);
         assert!(keyboard_board_size(cell).x > narrow.x);
+    }
+
+    #[test]
+    fn keyboard_owner_and_context_filter_combos_register_choice_and_step() {
+        let config = std::path::PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../config/niri-xmb.toml.example"
+        ));
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size([1200.0, 900.0])
+            .build_eframe(|cc| StudioApp::new(cc, config, crate::journey::daemon_binary()));
+        harness.state_mut().section = crate::Section::Keyboard;
+        harness.step();
+        harness.step();
+
+        let owner_id = harness
+            .state()
+            .focus
+            .nodes()
+            .iter()
+            .find(|node| {
+                node.field_kind() == Some(crate::focus::FieldKind::Choice)
+                    && harness.ctx.read_response(node.id).is_some()
+            })
+            .expect("owner filter combo registered as FieldKind::Choice")
+            .id;
+        let choice_ids: Vec<egui::Id> = harness
+            .state()
+            .focus
+            .nodes()
+            .iter()
+            .filter(|node| node.field_kind() == Some(crate::focus::FieldKind::Choice))
+            .map(|node| node.id)
+            .collect();
+        assert!(
+            choice_ids.len() >= 2,
+            "both owner and context filter combos must register FieldKind::Choice: {choice_ids:?}"
+        );
+        let context_id = choice_ids[1];
+        let _ = owner_id;
+
+        // Stepping context filter cycles from None ("All Contexts") to Global.
+        assert_eq!(harness.state().shortcut_context, None);
+        crate::focus::request_step(&harness.ctx, context_id, 1);
+        harness.step();
+        assert_eq!(
+            harness.state().shortcut_context,
+            Some(ScopeCategory::Global)
+        );
     }
 }

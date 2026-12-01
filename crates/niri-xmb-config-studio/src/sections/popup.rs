@@ -422,6 +422,11 @@ impl StudioApp {
             && let Some(items) = self.model["popup"]["placements"].as_array_mut()
         {
             items.remove(index);
+            crate::widgets::clear_indexed_numeric_text(
+                &mut self.numeric_text,
+                &["popup", "placements"],
+                index,
+            );
         }
         ui.add_space(6.0);
         let add = tt(ui.button("+ Add Placement"), "ui.action.add_placement");
