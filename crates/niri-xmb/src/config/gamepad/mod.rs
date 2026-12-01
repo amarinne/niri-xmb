@@ -624,7 +624,7 @@ pub(super) fn default_navi_bindings() -> BTreeMap<String, String> {
 impl Default for GamepadConfig {
     fn default() -> Self {
         Self {
-            enabled: true,
+            enabled: false,
             studio_navigation: true,
             button_glyphs: GamepadHints::Auto,
             rescue_combo: true,

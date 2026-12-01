@@ -390,13 +390,7 @@ fn run_daemon(config_path: PathBuf) -> Result<()> {
         wake.handle(),
         Some(Arc::clone(&subscriptions)),
     );
-    let mut keyboard_emitter = match KeyboardEmitter::new(&config.gamepad) {
-        Ok(emitter) => emitter,
-        Err(error) => {
-            tracing::warn!(%error, "gamepad keyboard bindings unavailable");
-            None
-        }
-    };
+    let mut keyboard_emitter = init_keyboard_emitter(&config.gamepad, KeyboardEmitter::new);
     if gamepad.is_none() {
         // No readers will ever notify; subscribers still deserve one
         // (disabled/empty) gamepad frame instead of silence.
@@ -589,6 +583,26 @@ fn run_daemon(config_path: PathBuf) -> Result<()> {
     drop(gamepad);
     drop(control_server);
     loop_result
+}
+
+/// Initialize the virtual keyboard emitter only when gamepad input is enabled.
+///
+/// Panel-only installs skip `/dev/uinput` altogether so no open attempts or
+/// warnings occur unless the user opts into gamepad navigation.
+fn init_keyboard_emitter(
+    config: &config::GamepadConfig,
+    open: impl FnOnce(&config::GamepadConfig) -> Result<Option<KeyboardEmitter>>,
+) -> Option<KeyboardEmitter> {
+    if !config.enabled {
+        return None;
+    }
+    match open(config) {
+        Ok(emitter) => emitter,
+        Err(error) => {
+            tracing::warn!(%error, "gamepad keyboard bindings unavailable");
+            None
+        }
+    }
 }
 
 fn connected_outputs() -> Result<Vec<String>> {
@@ -1040,5 +1054,46 @@ mod tests {
 
         drop(guard);
         SHUTDOWN_SIGNAL.store(0, Ordering::Release);
+    }
+
+    #[test]
+    fn keyboard_emitter_is_skipped_when_gamepad_is_disabled() {
+        let default_config = Config::default();
+        assert!(!default_config.gamepad.enabled);
+        let emitter = init_keyboard_emitter(&default_config.gamepad, |_| {
+            panic!("must not attempt to open /dev/uinput when gamepad.enabled is false");
+        });
+        assert!(emitter.is_none());
+
+        let mut enabled_config = Config::default();
+        enabled_config.gamepad.enabled = true;
+        let mut called = false;
+        let emitter = init_keyboard_emitter(&enabled_config.gamepad, |_| {
+            called = true;
+            Err(anyhow::anyhow!("simulated /dev/uinput error"))
+        });
+        assert!(called, "opener must run when gamepad.enabled is true");
+        assert!(emitter.is_none());
+    }
+
+    #[test]
+    fn keyboard_popup_verbs_work_when_gamepad_is_disabled() {
+        let config = Config::default();
+        assert!(!config.gamepad.enabled);
+        for (keysym, expected) in [
+            (0xff52, crate::config::PopupVerb::Up),
+            (0xff54, crate::config::PopupVerb::Down),
+            (0xff51, crate::config::PopupVerb::Left),
+            (0xff53, crate::config::PopupVerb::Right),
+            (0xff0d, crate::config::PopupVerb::Confirm),
+            (0xff09, crate::config::PopupVerb::Next),
+            (0xfe20, crate::config::PopupVerb::Previous),
+            (0xff1b, crate::config::PopupVerb::Close),
+        ] {
+            assert_eq!(
+                crate::config::popup_verb_for_keysym(&config.gamepad.popup, keysym),
+                Some(expected)
+            );
+        }
     }
 }

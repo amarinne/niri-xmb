@@ -232,24 +232,8 @@ fn flatten_toml(value: &toml::Value, prefix: &str, out: &mut BTreeMap<String, St
     }
 }
 
-/// Fields the shipped example deliberately sets away from
-/// [`Config::default`], as `(path, example value, default value)`.
-const EXAMPLE_DIFFERENCES: &[(&str, &str, &str)] = &[
-    ("gamepad.open_combo.0", "BTN_SELECT", "<unset>"),
-    ("gamepad.open_combo.1", "BTN_START", "<unset>"),
-    ("gamepad.preset", "auto", "none"),
-    ("popup.placements.0.margin", "48", "<unset>"),
-    ("popup.placements.0.output", "HDMI-A-1", "<unset>"),
-    ("popup.placements.0.x", "right", "<unset>"),
-    ("popup.placements.0.y", "center", "<unset>"),
-    ("popup.placements.1.margin", "48", "<unset>"),
-    ("popup.placements.1.output", "HDMI-A-2", "<unset>"),
-    ("popup.placements.1.x", "left", "<unset>"),
-    ("popup.placements.1.y", "center", "<unset>"),
-];
-
 #[test]
-fn shipped_example_config_matches_defaults_except_documented_fields() {
+fn shipped_example_config_matches_defaults_strictly() {
     let source = include_str!("../../../../config/niri-xmb.toml.example");
     let example: toml::Value = toml::from_str(source).unwrap();
     let defaults = toml::Value::try_from(Config::default()).unwrap();
@@ -268,9 +252,16 @@ fn shipped_example_config_matches_defaults_except_documented_fields() {
             (default != value).then_some((path.as_str(), value.as_str(), default))
         })
         .collect::<Vec<_>>();
+    assert!(
+        differences.is_empty(),
+        "shipped example drifted from Config::default: {differences:?}"
+    );
+
+    let parsed = Config::from_toml_str(source, Path::new(".")).unwrap();
     assert_eq!(
-        differences, EXAMPLE_DIFFERENCES,
-        "shipped example drifted from Config::default; update the example or its documented differences"
+        serde_json::to_value(&parsed).unwrap(),
+        serde_json::to_value(Config::default()).unwrap(),
+        "parsing shipped example must produce the exact same effective JSON as Config::default()"
     );
 }
 
@@ -1243,5 +1234,118 @@ fn renamed_keys_are_rejected_as_unknown_fields_and_new_keys_load() {
         );
         let new_source = format!("[{table}]\n{new} = {value}\n");
         Config::from_toml_str(&new_source, Path::new(".")).expect("new key loads");
+    }
+}
+
+#[test]
+fn panel_alias_loads_and_serializes_as_popup() {
+    let source = r#"
+        [panel]
+        outputs = "focused"
+        show_labels = true
+
+        [[panel.placements]]
+        output = "DP-1"
+        x = "left"
+        y = "top"
+        margin = 24.0
+    "#;
+    let config = Config::from_toml_str(source, Path::new(".")).unwrap();
+    assert_eq!(config.popup.outputs, PopupOutputs::Focused);
+    assert!(config.popup.show_labels);
+    assert_eq!(config.popup.placements.len(), 1);
+    assert_eq!(config.popup.placements[0].output, "DP-1");
+    assert_eq!(config.popup.placements[0].x, AnchorX::Left);
+    assert_eq!(config.popup.placements[0].y, AnchorY::Top);
+
+    // Serialized output preserves `popup` for backward compatibility.
+    let json = serde_json::to_value(&config).unwrap();
+    assert!(json.get("popup").is_some());
+    assert!(json.get("panel").is_none());
+    assert_eq!(json["popup"]["outputs"], "focused");
+}
+
+#[test]
+fn specifying_both_popup_and_panel_is_rejected() {
+    let source = "[popup]\nshow_labels = true\n\n[panel]\nshow_titles = false\n";
+    let err = Config::from_toml_str(source, Path::new(".")).unwrap_err();
+    let msg = format!("{err:#}");
+    assert!(
+        msg.contains("both [popup] and [panel]"),
+        "unexpected error: {msg}"
+    );
+
+    let err = load_source(source, None).unwrap_err();
+    let msg = format!("{err:#}");
+    assert!(
+        msg.contains("both [popup] and [panel]"),
+        "unexpected error: {msg}"
+    );
+
+    let json = serde_json::json!({
+        "popup": { "show_labels": true },
+        "panel": { "show_titles": false },
+    });
+    for result in [
+        Config::from_json_value(&json, Path::new(".")),
+        Config::from_effective_json_value(&json),
+    ] {
+        let msg = format!("{:#}", result.unwrap_err());
+        assert!(
+            msg.contains("both [popup] and [panel]"),
+            "unexpected json error: {msg}"
+        );
+    }
+}
+
+#[test]
+fn top_level_unknown_fields_are_rejected_across_all_loaders() {
+    for (source, bad_key) in [
+        ("[popupp]\nshow_labels = true\n", "popupp"),
+        ("bar_enabled = false\n", "bar_enabled"),
+    ] {
+        let err = Config::from_toml_str(source, Path::new(".")).unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains(&format!("unknown field `{bad_key}`")),
+            "{source}: {msg}"
+        );
+
+        let err = load_source(source, None).unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains(&format!("unknown field `{bad_key}`")),
+            "{source}: {msg}"
+        );
+    }
+
+    // Theme merging still works alongside deny_unknown_fields, and still rejects typos.
+    let ok = load_source(
+        "theme = \"theme.toml\"\n[panel]\nshow_labels = true\n",
+        Some("[style]\naccent = \"#ff112233\"\n"),
+    )
+    .unwrap();
+    assert!(ok.popup.show_labels);
+    assert_eq!(ok.style.accent, StyleColor::parse("#ff112233").unwrap());
+
+    let err = load_source(
+        "theme = \"theme.toml\"\nbar_enabled = false\n",
+        Some("[style]\naccent = \"#ff112233\"\n"),
+    )
+    .unwrap_err();
+    assert!(format!("{err:#}").contains("unknown field `bar_enabled`"));
+
+    // JSON loaders also reject unknown top-level keys.
+    let mut json = serde_json::to_value(Config::default()).unwrap();
+    json["bar_enabled"] = serde_json::json!(false);
+    for result in [
+        Config::from_json_value(&json, Path::new(".")),
+        Config::from_effective_json_value(&json),
+    ] {
+        let msg = format!("{:#}", result.unwrap_err());
+        assert!(
+            msg.contains("unknown field `bar_enabled`"),
+            "unexpected json error: {msg}"
+        );
     }
 }
