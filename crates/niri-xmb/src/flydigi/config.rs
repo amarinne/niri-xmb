@@ -282,8 +282,6 @@ pub struct Sticks {
 pub struct Trigger {
     #[serde(flatten)]
     pub curve: TriggerCurve,
-    pub auto_trigger: AutoTrigger,
-    pub motor: TriggerMotor,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -400,7 +398,7 @@ pub struct Macro {
 ///
 /// The macro area is decoded into [`Macro`] records. It is regenerated from
 /// `macros` on write, so the 540-byte region does not need a hex fallback.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ControllerConfig {
     #[serde(default = "default_version")]
     pub version: [u8; 2],
@@ -421,6 +419,114 @@ pub struct ControllerConfig {
     pub reserved_hex: String,
     #[serde(skip)]
     raw: Vec<u8>,
+}
+
+#[derive(Deserialize)]
+struct TriggerWire {
+    #[serde(flatten)]
+    curve: TriggerCurve,
+    #[serde(default)]
+    auto_trigger: Option<AutoTrigger>,
+    #[serde(default)]
+    motor: Option<TriggerMotor>,
+}
+
+#[derive(Deserialize)]
+struct TriggersWire {
+    left: TriggerWire,
+    right: TriggerWire,
+}
+
+#[derive(Deserialize)]
+struct ControllerConfigWire {
+    #[serde(default = "default_version")]
+    version: [u8; 2],
+    name: String,
+    led: LedConfig,
+    keys: [KeyMapping; 32],
+    sticks: Sticks,
+    triggers: TriggersWire,
+    motion: MotionConfig,
+    vibration: VibrationConfig,
+    trigger_motors: TriggerMotors,
+    #[serde(default)]
+    auto_triggers: Option<[AutoTrigger; 2]>,
+    lunpan: LunpanConfig,
+    random: u16,
+    #[serde(default)]
+    macros: Vec<Macro>,
+    #[serde(default = "default_reserved_hex")]
+    reserved_hex: String,
+}
+
+impl<'de> Deserialize<'de> for ControllerConfig {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let wire = ControllerConfigWire::deserialize(deserializer)?;
+        let auto_triggers = match wire.auto_triggers {
+            Some(auto_triggers) => {
+                if let Some(legacy) = wire.triggers.left.auto_trigger
+                    && legacy != auto_triggers[0]
+                {
+                    return Err(serde::de::Error::custom(
+                        "conflicting legacy triggers.left.auto_trigger and auto_triggers[0]",
+                    ));
+                }
+                if let Some(legacy) = wire.triggers.right.auto_trigger
+                    && legacy != auto_triggers[1]
+                {
+                    return Err(serde::de::Error::custom(
+                        "conflicting legacy triggers.right.auto_trigger and auto_triggers[1]",
+                    ));
+                }
+                auto_triggers
+            }
+            None => match (
+                wire.triggers.left.auto_trigger,
+                wire.triggers.right.auto_trigger,
+            ) {
+                (Some(left), Some(right)) => [left, right],
+                _ => return Err(serde::de::Error::missing_field("auto_triggers")),
+            },
+        };
+        if let Some(legacy) = wire.triggers.left.motor
+            && legacy != wire.trigger_motors.left
+        {
+            return Err(serde::de::Error::custom(
+                "conflicting legacy triggers.left.motor and trigger_motors.left",
+            ));
+        }
+        if let Some(legacy) = wire.triggers.right.motor
+            && legacy != wire.trigger_motors.right
+        {
+            return Err(serde::de::Error::custom(
+                "conflicting legacy triggers.right.motor and trigger_motors.right",
+            ));
+        }
+        Ok(Self {
+            version: wire.version,
+            name: wire.name,
+            led: wire.led,
+            keys: wire.keys,
+            sticks: wire.sticks,
+            triggers: Triggers {
+                left: Trigger {
+                    curve: wire.triggers.left.curve,
+                },
+                right: Trigger {
+                    curve: wire.triggers.right.curve,
+                },
+            },
+            motion: wire.motion,
+            vibration: wire.vibration,
+            trigger_motors: wire.trigger_motors,
+            auto_triggers,
+            lunpan: wire.lunpan,
+            random: wire.random,
+            macros: wire.macros,
+            reserved_hex: wire.reserved_hex,
+            raw: Vec::new(),
+        })
+    }
 }
 
 fn default_reserved_hex() -> String {
@@ -503,14 +609,8 @@ impl ControllerConfig {
             }
         };
         let trigger = |index: usize| -> Trigger {
-            let motor = OFF_TRIGGER_MOTOR + 1 + index * 14;
             Trigger {
                 curve: trigger_curve(index),
-                auto_trigger: auto_trigger(index),
-                motor: TriggerMotor {
-                    line: trigger_motor_set(motor),
-                    micro: trigger_motor_set(motor + 7),
-                },
             }
         };
 
@@ -733,6 +833,24 @@ impl ControllerConfig {
     pub fn rebase_raw(&mut self, stored: &Self) {
         self.raw.clone_from(&stored.raw);
         self.random = stored.random;
+    }
+
+    /// Compare user-visible profile settings, ignoring rollback `raw` bytes and
+    /// flash revision metadata (`random`).
+    pub fn same_settings(&self, other: &Self) -> bool {
+        self.version == other.version
+            && self.name == other.name
+            && self.led == other.led
+            && self.keys == other.keys
+            && self.sticks == other.sticks
+            && self.triggers == other.triggers
+            && self.motion == other.motion
+            && self.vibration == other.vibration
+            && self.trigger_motors == other.trigger_motors
+            && self.auto_triggers == other.auto_triggers
+            && self.lunpan == other.lunpan
+            && self.macros == other.macros
+            && self.reserved_hex == other.reserved_hex
     }
 
     /// Raw blob this profile was parsed from, if any.
@@ -1044,5 +1162,88 @@ mod tests {
                 .contains("profile name is too long (11 UTF-16 units, maximum 10)"),
             "unexpected message: {error}"
         );
+    }
+
+    #[test]
+    fn auto_trigger_and_trigger_motor_edits_round_trip_through_to_bytes() {
+        let raw = fixture("slot0.bin");
+        let mut config = ControllerConfig::parse(&raw).expect("parse");
+        config.auto_triggers[0].mode = 3;
+        config.auto_triggers[0].vibration_type = 4;
+        config.auto_triggers[0].min_filter = 12;
+        config.auto_triggers[0].scale = 88;
+        config.auto_triggers[0].mixed_border = 42;
+        config.auto_triggers[1].mode = 2;
+        config.auto_triggers[1].scale = 77;
+        config.trigger_motors.main_switch = !config.trigger_motors.main_switch;
+        config.trigger_motors.left.line.scale = 91;
+        config.trigger_motors.right.micro.time_limit = 64;
+
+        let encoded = config.to_bytes().expect("encode");
+        let reparsed = ControllerConfig::parse(&encoded).expect("reparse");
+        assert_eq!(reparsed.auto_triggers, config.auto_triggers);
+        assert_eq!(reparsed.trigger_motors, config.trigger_motors);
+        assert!(reparsed.same_settings(&config));
+    }
+
+    #[test]
+    fn legacy_exported_json_deserializes_cleanly_and_rejects_conflicts() {
+        let raw = fixture("slot0.bin");
+        let config = ControllerConfig::parse(&raw).expect("parse");
+        let mut json = serde_json::to_value(&config).expect("serialize");
+        // New exports emit only the canonical top-level fields.
+        assert!(json["triggers"]["left"].get("auto_trigger").is_none());
+        assert!(json["triggers"]["left"].get("motor").is_none());
+
+        // Add matching legacy nested copies (pre-fix export format).
+        json["triggers"]["left"]["auto_trigger"] = json["auto_triggers"][0].clone();
+        json["triggers"]["right"]["auto_trigger"] = json["auto_triggers"][1].clone();
+        json["triggers"]["left"]["motor"] = json["trigger_motors"]["left"].clone();
+        json["triggers"]["right"]["motor"] = json["trigger_motors"]["right"].clone();
+        let decoded: ControllerConfig =
+            serde_json::from_value(json.clone()).expect("matching legacy JSON parses");
+        assert!(decoded.same_settings(&config));
+        let mut rebased = decoded.clone();
+        rebased.rebase_raw(&config);
+        assert_eq!(rebased.to_bytes().expect("encode"), raw);
+
+        // Divergent legacy nested field is rejected instead of silently dropped.
+        let mut bad_auto = json.clone();
+        bad_auto["triggers"]["left"]["auto_trigger"]["mode"] =
+            serde_json::json!(config.auto_triggers[0].mode.wrapping_add(1));
+        let err = serde_json::from_value::<ControllerConfig>(bad_auto)
+            .expect_err("conflicting legacy auto_trigger must fail");
+        assert!(
+            err.to_string()
+                .contains("conflicting legacy triggers.left.auto_trigger"),
+            "{err}"
+        );
+
+        let mut bad_motor = json;
+        bad_motor["triggers"]["right"]["motor"]["line"]["scale"] =
+            serde_json::json!(config.trigger_motors.right.line.scale.wrapping_add(1));
+        let err = serde_json::from_value::<ControllerConfig>(bad_motor)
+            .expect_err("conflicting legacy motor must fail");
+        assert!(
+            err.to_string()
+                .contains("conflicting legacy triggers.right.motor"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn same_settings_ignores_raw_and_random_revision() {
+        let raw = fixture("slot0.bin");
+        let parsed = ControllerConfig::parse(&raw).expect("parse");
+        let json = serde_json::to_string(&parsed).expect("json");
+        let mut from_json: ControllerConfig = serde_json::from_str(&json).expect("decode");
+        from_json.random = parsed.random.wrapping_add(5);
+        assert_ne!(parsed, from_json, "raw and random differ in Derived Eq");
+        assert!(
+            parsed.same_settings(&from_json),
+            "semantic settings match across JSON and raw parse"
+        );
+        from_json.auto_triggers[0].scale ^= 1;
+        assert!(!parsed.same_settings(&from_json));
     }
 }

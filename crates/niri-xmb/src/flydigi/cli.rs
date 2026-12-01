@@ -650,9 +650,17 @@ fn import(file: &Path, slot: Option<u8>, dry_run: bool, no_backup: bool) -> Resu
     if profiles.is_empty() {
         bail!("{} contains no profiles", file.display());
     }
+    let start = slot.unwrap_or(0) as usize;
+    if start + profiles.len() > PROFILE_SLOTS {
+        bail!(
+            "{} profiles starting at slot {start} would exceed {} slots",
+            profiles.len(),
+            PROFILE_SLOTS
+        );
+    }
     if dry_run {
         for (index, config) in profiles.iter().enumerate() {
-            let slot = slot.unwrap_or(0) as usize + index;
+            let slot = start + index;
             println!(
                 "would write slot {slot}: {} ({}.{}, {} bytes)",
                 config.display_name(),
@@ -663,14 +671,8 @@ fn import(file: &Path, slot: Option<u8>, dry_run: bool, no_backup: bool) -> Resu
         }
         return Ok(());
     }
-
-    let start = slot.unwrap_or(0) as usize;
-    if start + profiles.len() > PROFILE_SLOTS {
-        bail!(
-            "{} profiles starting at slot {start} would exceed {} slots",
-            profiles.len(),
-            PROFILE_SLOTS
-        );
+    for config in &profiles {
+        config.to_bytes()?;
     }
 
     with_transport(|transport| {
@@ -1017,25 +1019,47 @@ fn led_set(slot: u8, args: LedSetArgs) -> Result<()> {
         if let Some(loop_time) = loop_time {
             config.loop_time = loop_time;
         }
-        let backup = write_led(transport, slot, &config, Some(&original))?;
-        println!(
-            "LED config written and verified: mode {} brightness {} (backup {})",
-            config.led_mode,
-            config.light_scale,
-            backup.display()
-        );
+        match write_led(transport, slot, &config, Some(&original))? {
+            Some(backup) => println!(
+                "LED config written and verified: mode {} brightness {} (backup {})",
+                config.led_mode,
+                config.light_scale,
+                backup.display()
+            ),
+            None => println!(
+                "LED config unchanged: mode {} brightness {}",
+                config.led_mode, config.light_scale
+            ),
+        }
         Ok(())
     })
 }
 
+fn prepare_led_write(config: &LedConfigV2, original: &[u8]) -> Result<Option<Vec<u8>>> {
+    let mut config = config.clone();
+    config.rebase_raw(&LedConfigV2::parse(original)?);
+    let blob = config.to_bytes()?;
+    if blob.len() != LED_BYTES {
+        bail!(
+            "serialized LED config is {} bytes, expected {LED_BYTES}",
+            blob.len()
+        );
+    }
+    if blob == original {
+        return Ok(None);
+    }
+    Ok(Some(blob))
+}
+
 /// Write and verify the advanced LED configuration, restoring the previous
-/// blob if the controller reports different bytes. Returns the backup path.
+/// blob if the controller reports different bytes. Returns the backup path
+/// when a write was made, or `None` when the serialized bytes already matched.
 pub fn write_led(
     transport: &mut FlydigiTransport,
     slot: u8,
     config: &LedConfigV2,
     original: Option<&[u8]>,
-) -> Result<PathBuf> {
+) -> Result<Option<PathBuf>> {
     // Read the stored lighting now; a cached editor baseline may be stale and
     // must not be used to overwrite fields the editor never showed.
     let fresh = read_led_stable(transport, slot)?;
@@ -1048,15 +1072,9 @@ pub fn write_led(
         );
     }
     let original = fresh;
-    let mut config = config.clone();
-    config.rebase_raw(&LedConfigV2::parse(&original)?);
-    let blob = config.to_bytes()?;
-    if blob.len() != LED_BYTES {
-        bail!(
-            "serialized LED config is {} bytes, expected {LED_BYTES}",
-            blob.len()
-        );
-    }
+    let Some(blob) = prepare_led_write(config, &original)? else {
+        return Ok(None);
+    };
     let backup = led_backup_path(slot);
     if let Some(parent) = backup.parent() {
         std::fs::create_dir_all(parent)
@@ -1065,9 +1083,6 @@ pub fn write_led(
     std::fs::write(&backup, &original)
         .with_context(|| format!("write backup {}", backup.display()))?;
 
-    if blob == original {
-        return Ok(backup);
-    }
     let mut io = LedIo { transport, slot };
     write_and_verify_blob(
         &mut io,
@@ -1077,7 +1092,7 @@ pub fn write_led(
         Some(backup.clone()),
         |expected, actual| expected == actual,
     )?;
-    Ok(backup)
+    Ok(Some(backup))
 }
 
 fn raw(slot: u8, output: Option<PathBuf>) -> Result<()> {
@@ -1117,13 +1132,17 @@ fn backup(directory: &Path, only_slot: Option<u8>) -> Result<()> {
     })
 }
 
-fn restore(directory: &Path, only_slot: Option<u8>) -> Result<()> {
+struct RestorePlan {
+    leds: Vec<(u8, LedConfigV2)>,
+    profiles: Vec<(u8, Vec<u8>)>,
+}
+
+fn preflight_restore(directory: &Path, only_slot: Option<u8>) -> Result<RestorePlan> {
     let slots: Vec<u8> = only_slot.map_or_else(|| (0..PROFILE_SLOTS as u8).collect(), |s| vec![s]);
-    with_transport(|transport| {
-        for slot in &slots {
-            let Some(path) = led_restore_path(directory, *slot) else {
-                continue;
-            };
+    let mut leds = Vec::new();
+    let mut profiles = Vec::new();
+    for slot in &slots {
+        if let Some(path) = led_restore_path(directory, *slot) {
             let blob = std::fs::read(&path).with_context(|| format!("read {}", path.display()))?;
             if blob.len() != LED_BYTES {
                 bail!(
@@ -1133,37 +1152,121 @@ fn restore(directory: &Path, only_slot: Option<u8>) -> Result<()> {
                 );
             }
             let config = LedConfigV2::parse(&blob)?;
-            write_led(transport, *slot, &config, None)?;
-            println!("LED slot {slot}: restored and verified");
+            config.to_bytes()?;
+            leds.push((*slot, config));
         }
-        for slot in &slots {
-            let path = directory.join(format!("slot{slot}.bin"));
-            let mut blob =
-                std::fs::read(&path).with_context(|| format!("read {}", path.display()))?;
-            if blob.len() != PROFILE_BYTES {
-                bail!(
-                    "{} is {} bytes, expected {PROFILE_BYTES}",
-                    path.display(),
-                    blob.len()
-                );
-            }
-            ControllerConfig::parse(&blob)?;
-            let original = read_stable(transport, *slot)?;
-            let revision = ControllerConfig::parse(&original)?.random.wrapping_add(1);
-            let offset = super::config::PROFILE_REVISION_OFFSET;
-            blob[offset..offset + 2].copy_from_slice(&revision.to_be_bytes());
-            write_profile_blob(transport, usize::from(*slot), &blob, &original, true)?;
-            println!("slot {slot}: restored and verified");
+        let path = directory.join(format!("slot{slot}.bin"));
+        let blob = std::fs::read(&path).with_context(|| format!("read {}", path.display()))?;
+        if blob.len() != PROFILE_BYTES {
+            bail!(
+                "{} is {} bytes, expected {PROFILE_BYTES}",
+                path.display(),
+                blob.len()
+            );
         }
+        ControllerConfig::parse(&blob)?;
+        profiles.push((*slot, blob));
+    }
+    Ok(RestorePlan { leds, profiles })
+}
+
+trait RestoreIo {
+    fn write_led_slot(&mut self, slot: u8, config: &LedConfigV2) -> Result<()>;
+    fn write_profile_slot(&mut self, slot: u8, blob: Vec<u8>) -> Result<()>;
+}
+
+struct TransportRestoreIo<'a> {
+    transport: &'a mut FlydigiTransport,
+}
+
+impl RestoreIo for TransportRestoreIo<'_> {
+    fn write_led_slot(&mut self, slot: u8, config: &LedConfigV2) -> Result<()> {
+        write_led(self.transport, slot, config, None)?;
         Ok(())
+    }
+
+    fn write_profile_slot(&mut self, slot: u8, mut blob: Vec<u8>) -> Result<()> {
+        let original = read_stable(self.transport, slot)?;
+        let revision = ControllerConfig::parse(&original)?.random.wrapping_add(1);
+        let offset = PROFILE_REVISION_OFFSET;
+        blob[offset..offset + 2].copy_from_slice(&revision.to_be_bytes());
+        write_profile_blob(self.transport, usize::from(slot), &blob, &original, true)?;
+        Ok(())
+    }
+}
+
+fn format_partial_restore_failure(
+    stage: &str,
+    error: &anyhow::Error,
+    restored_leds: &[u8],
+    restored_profiles: &[u8],
+) -> anyhow::Error {
+    if restored_leds.is_empty() && restored_profiles.is_empty() {
+        return anyhow::anyhow!(
+            "restore failed at {stage} ({error:#}); no earlier slots were written"
+        );
+    }
+    let mut parts = Vec::new();
+    if !restored_leds.is_empty() {
+        parts.push(format!("LED slot(s) {restored_leds:?}"));
+    }
+    if !restored_profiles.is_empty() {
+        parts.push(format!("profile slot(s) {restored_profiles:?}"));
+    }
+    anyhow::anyhow!(
+        "partial restore failure at {stage} ({error:#}); already restored: {}",
+        parts.join(", ")
+    )
+}
+
+fn execute_restore(plan: RestorePlan, io: &mut impl RestoreIo) -> Result<()> {
+    let mut restored_leds = Vec::new();
+    let mut restored_profiles = Vec::new();
+    for (slot, config) in plan.leds {
+        if let Err(error) = io.write_led_slot(slot, &config) {
+            return Err(format_partial_restore_failure(
+                &format!("LED slot {slot}"),
+                &error,
+                &restored_leds,
+                &restored_profiles,
+            ));
+        }
+        restored_leds.push(slot);
+        println!("LED slot {slot}: restored and verified");
+    }
+    for (slot, blob) in plan.profiles {
+        if let Err(error) = io.write_profile_slot(slot, blob) {
+            return Err(format_partial_restore_failure(
+                &format!("profile slot {slot}"),
+                &error,
+                &restored_leds,
+                &restored_profiles,
+            ));
+        }
+        restored_profiles.push(slot);
+        println!("slot {slot}: restored and verified");
+    }
+    Ok(())
+}
+
+fn restore(directory: &Path, only_slot: Option<u8>) -> Result<()> {
+    let plan = preflight_restore(directory, only_slot)?;
+    with_transport(|transport| {
+        let mut io = TransportRestoreIo { transport };
+        execute_restore(plan, &mut io)
     })
 }
 
-/// Prefer a per-slot LED backup; older backups stored slot 0 in `led.bin`.
+/// Prefer a per-slot LED backup (`ledN.bin` from `backup`, then `slotN-led.bin`
+/// from pre-write auto-backups); older backups stored slot 0 in `led.bin`.
 fn led_restore_path(directory: &Path, slot: u8) -> Option<PathBuf> {
     let per_slot = directory.join(format!("led{slot}.bin"));
     if per_slot.is_file() {
         return Some(per_slot);
+    }
+    let auto_backup = directory.join(format!("slot{slot}-led.bin"));
+    if auto_backup.is_file() {
+        return Some(auto_backup);
     }
     if slot == 0 {
         let legacy = directory.join("led.bin");
@@ -1223,6 +1326,30 @@ pub fn read_led_stable(transport: &mut impl ConfigReader, slot: u8) -> Result<Ve
     result
 }
 
+fn prepare_profile_write(config: &ControllerConfig, original: &[u8]) -> Result<Option<Vec<u8>>> {
+    let mut config = config.clone();
+    config.rebase_raw(&ControllerConfig::parse(original)?);
+    let unchanged = config.to_bytes()?;
+    if unchanged.len() != PROFILE_BYTES {
+        bail!(
+            "serialized profile is {} bytes, expected {PROFILE_BYTES}",
+            unchanged.len()
+        );
+    }
+    if unchanged == original {
+        return Ok(None);
+    }
+    config.random = config.random.wrapping_add(1);
+    let blob = config.to_bytes()?;
+    if blob.len() != PROFILE_BYTES {
+        bail!(
+            "serialized profile is {} bytes, expected {PROFILE_BYTES}",
+            blob.len()
+        );
+    }
+    Ok(Some(blob))
+}
+
 pub fn write_slot(
     transport: &mut FlydigiTransport,
     slot: usize,
@@ -1246,16 +1373,10 @@ pub fn write_slot(
         );
     }
     let original = fresh;
-    let mut config = config.clone();
-    config.rebase_raw(&ControllerConfig::parse(&original)?);
-    config.random = config.random.wrapping_add(1);
-    let blob = config.to_bytes()?;
-    if blob.len() != PROFILE_BYTES {
-        bail!(
-            "serialized profile is {} bytes, expected {PROFILE_BYTES}",
-            blob.len()
-        );
-    }
+    let Some(blob) = prepare_profile_write(config, &original)? else {
+        println!("slot {slot}: unchanged ({})", config.display_name());
+        return Ok(None);
+    };
     let backup_path = write_profile_blob(transport, slot, &blob, &original, backup)?;
     println!(
         "slot {slot}: written and verified ({})",
@@ -1548,7 +1669,7 @@ fn apply_curve(curve: &mut super::config::Curve, args: CurveArgs) {
 
 fn parse_rgb(value: &str) -> Result<[u8; 3]> {
     let value = value.trim().trim_start_matches('#');
-    if value.len() != 6 {
+    if value.len() != 6 || !value.is_ascii() {
         bail!("color {value:?} must be six hexadecimal digits (RRGGBB)");
     }
     let byte = |range: std::ops::Range<usize>| -> Result<u8> {
@@ -1727,6 +1848,8 @@ mod tests {
         assert_eq!(parse_rgb("#102030").unwrap(), [16, 32, 48]);
         assert!(parse_rgb("12345").is_err());
         assert!(parse_rgb("zz0000").is_err());
+        // Six-byte UTF-8 input must fail cleanly without slicing mid-character.
+        assert!(parse_rgb("车手").is_err());
     }
 
     #[test]
@@ -2048,5 +2171,129 @@ mod tests {
         let hw = err.downcast_ref::<HardwareWriteError>().expect("hw error");
         assert_eq!(hw.uncertainty, WriteUncertainty::Unknown);
         assert_eq!(hw.backup, backup);
+    }
+
+    struct MockRestoreIo {
+        led_results: std::collections::VecDeque<Result<()>>,
+        profile_results: std::collections::VecDeque<Result<()>>,
+        led_writes: Vec<u8>,
+        profile_writes: Vec<u8>,
+    }
+
+    impl RestoreIo for MockRestoreIo {
+        fn write_led_slot(&mut self, slot: u8, _config: &LedConfigV2) -> Result<()> {
+            self.led_writes.push(slot);
+            self.led_results
+                .pop_front()
+                .unwrap_or_else(|| bail!("unexpected LED write"))
+        }
+
+        fn write_profile_slot(&mut self, slot: u8, _blob: Vec<u8>) -> Result<()> {
+            self.profile_writes.push(slot);
+            self.profile_results
+                .pop_front()
+                .unwrap_or_else(|| bail!("unexpected profile write"))
+        }
+    }
+
+    #[test]
+    fn restore_preflight_validates_all_files_and_supports_auto_led_backup_names() {
+        let root = std::env::temp_dir().join(format!(
+            "niri-xmb-restore-preflight-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+
+        // Valid LED file + missing profile file must fail in preflight before any write.
+        let led_raw = fixture("led0.bin");
+        let slot0_raw = fixture("slot0.bin");
+        std::fs::write(root.join("slot0-led.bin"), &led_raw).unwrap();
+        assert_eq!(
+            led_restore_path(&root, 0).as_deref(),
+            Some(root.join("slot0-led.bin").as_path())
+        );
+        let err = preflight_restore(&root, Some(0))
+            .err()
+            .expect("missing slot0.bin must fail preflight");
+        assert!(err.to_string().contains("slot0.bin"), "{err:#}");
+
+        // Corrupt profile file also fails preflight before any hardware write.
+        std::fs::write(root.join("slot0.bin"), vec![0u8; 10]).unwrap();
+        let err = preflight_restore(&root, Some(0))
+            .err()
+            .expect("short slot0.bin must fail preflight");
+        assert!(err.to_string().contains("expected 840"), "{err:#}");
+
+        // Valid slot0.bin + slot0-led.bin passes preflight and reports partial transport failure.
+        std::fs::write(root.join("slot0.bin"), &slot0_raw).unwrap();
+        let plan = preflight_restore(&root, Some(0)).expect("valid preflight");
+        assert_eq!(plan.leds.len(), 1);
+        assert_eq!(plan.profiles.len(), 1);
+
+        let mut io = MockRestoreIo {
+            led_results: vec![Ok(())].into(),
+            profile_results: vec![Err(anyhow::anyhow!("usb timeout"))].into(),
+            led_writes: Vec::new(),
+            profile_writes: Vec::new(),
+        };
+        let err = execute_restore(plan, &mut io).unwrap_err();
+        let text = format!("{err:#}");
+        assert!(text.contains("partial restore failure"), "{text}");
+        assert!(text.contains("profile slot 0"), "{text}");
+        assert!(text.contains("LED slot(s) [0]"), "{text}");
+        assert_eq!(io.led_writes, vec![0]);
+        assert_eq!(io.profile_writes, vec![0]);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn prepare_write_skips_unchanged_profile_and_led_without_bumping_revision() {
+        let profile_raw = fixture("slot0.bin");
+        let mut profile = ControllerConfig::parse(&profile_raw).unwrap();
+        assert!(
+            prepare_profile_write(&profile, &profile_raw)
+                .unwrap()
+                .is_none(),
+            "unchanged profile must short-circuit without bumping revision"
+        );
+        let old_rev = profile.random;
+        profile.name = "Changed".to_string();
+        let blob = prepare_profile_write(&profile, &profile_raw)
+            .unwrap()
+            .expect("changed profile produces a blob");
+        assert_eq!(
+            ControllerConfig::parse(&blob).unwrap().random,
+            old_rev.wrapping_add(1)
+        );
+
+        let led_raw = fixture("led0.bin");
+        let mut led = LedConfigV2::parse(&led_raw).unwrap();
+        assert!(
+            prepare_led_write(&led, &led_raw).unwrap().is_none(),
+            "unchanged LED config must short-circuit before creating a backup"
+        );
+        led.light_scale ^= 1;
+        assert!(prepare_led_write(&led, &led_raw).unwrap().is_some());
+    }
+
+    #[test]
+    fn import_dry_run_rejects_slot_overflow() {
+        let path = std::env::temp_dir().join(format!(
+            "niri-xmb-import-overflow-{}-{:?}.json",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let config = ControllerConfig::parse(&fixture("slot0.bin")).unwrap();
+        let payload = serde_json::to_vec(&[&config, &config, &config, &config]).unwrap();
+        std::fs::write(&path, payload).unwrap();
+        let err = import(&path, Some(2), true, true).unwrap_err();
+        assert!(
+            err.to_string().contains("would exceed 4 slots"),
+            "dry-run must validate slot bounds: {err:#}"
+        );
+        let _ = std::fs::remove_file(&path);
     }
 }

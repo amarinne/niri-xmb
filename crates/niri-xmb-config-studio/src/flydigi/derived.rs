@@ -41,6 +41,8 @@ impl Page {
 
     pub(super) fn can_request_save_cached(&self) -> bool {
         self.summary.is_some()
+            && !self.different_controller
+            && !self.pending_switch
             && self.config.is_some()
             && self.derived.dirty
             && self.derived.validation.is_none()

@@ -232,30 +232,9 @@ impl ConfigReader for FlydigiTransport {
     fn identify(&mut self) -> Result<DeviceInfo> {
         self.drain_replies();
         self.write_packet(&frame(CMD_IDENTIFY, &[]))?;
-        let deadline = Instant::now() + Duration::from_millis(800);
-        while Instant::now() < deadline {
-            let Some(data) = self.read_reply(REPLY_TIMEOUT)? else {
-                continue;
-            };
-            let Some(reply) = find_reply(&data, CMD_IDENTIFY) else {
-                continue;
-            };
-            if reply.len() < 14 {
-                continue;
-            }
-            return Ok(DeviceInfo {
-                device_id: reply[2],
-                uid: [reply[3], reply[4], reply[5], reply[6]],
-                firmware_minor: reply[7],
-                firmware_major: reply[8],
-                battery: reply[9],
-                cpu_type: reply[10],
-                connect_type: reply[11],
-                motion: reply[12] != 0,
-                selected_profile: reply[13],
-            });
-        }
-        bail!("the controller did not answer the identify request")
+        identify_from(Duration::from_millis(800), |timeout| {
+            self.read_reply(timeout)
+        })
     }
     fn read_config(&mut self, slot: u8) -> Result<Vec<u8>> {
         FlydigiTransport::read_config(self, slot)
@@ -445,11 +424,13 @@ impl FlydigiTransport {
 
     fn write_packet(&mut self, packet: &[u8; PACKET_BYTES]) -> Result<()> {
         let timeout = remaining_timeout(self.read_deadline, REPLY_TIMEOUT)?;
-        self.ep_out
-            .transfer_blocking(packet.to_vec().into(), timeout)
-            .into_result()
-            .map(|_| ())
-            .map_err(|error| anyhow::anyhow!("USB write failed: {error}"))
+        let completion = self
+            .ep_out
+            .transfer_blocking(packet.to_vec().into(), timeout);
+        completion
+            .status
+            .map_err(|error| anyhow::anyhow!("USB write failed: {error}"))?;
+        check_write_len(completion.actual_len)
     }
 
     fn read_reply(&mut self, timeout: Duration) -> Result<Option<Vec<u8>>> {
@@ -675,7 +656,7 @@ impl FlydigiTransport {
         // revision as its token; readback determines the stored revision.
         self.write_packet(&frame(CMD_FLASH, &[3, random_id[0], random_id[1]]))?;
         let reply = self
-            .wait_for_ack(&[CMD_FLASH], 3)?
+            .wait_for_ack(&[CMD_FLASH], AckMatch::ExactSubcommand(3))?
             .context("controller did not acknowledge flash save; persistence is unknown")?;
         if reply.get(2) != Some(&3) || reply.get(3) != Some(&1) {
             bail!("controller rejected flash save; persistence is unknown");
@@ -691,7 +672,7 @@ impl FlydigiTransport {
         self.drain_replies();
         self.write_packet(&frame(CMD_FLASH, &[5, slot]))?;
         let reply = self
-            .wait_for_ack(&[CMD_FLASH], 5)?
+            .wait_for_ack(&[CMD_FLASH], AckMatch::ExactSubcommand(5))?
             .context("controller did not acknowledge the active slot change")?;
         if reply.get(2) != Some(&5) {
             bail!("controller returned an unrelated slot-change reply");
@@ -741,31 +722,122 @@ impl FlydigiTransport {
     ) -> Result<bool> {
         for _ in 0..MAX_WRITE_ATTEMPTS {
             self.write_packet(packet)?;
-            if self.wait_for_ack(commands, min_index)?.is_some() {
+            if self
+                .wait_for_ack(commands, AckMatch::MinIndex(min_index))?
+                .is_some()
+            {
                 return Ok(true);
             }
         }
         Ok(false)
     }
 
-    fn wait_for_ack(&mut self, commands: &[u8], min_index: u8) -> Result<Option<Vec<u8>>> {
-        let deadline = Instant::now() + WRITE_ACK_TIMEOUT;
-        while Instant::now() < deadline {
-            let Some(data) = self.read_reply(WRITE_ACK_TIMEOUT)? else {
-                break;
-            };
-            for command in commands {
-                let Some(reply) = find_reply(&data, *command) else {
-                    continue;
-                };
-                let index = reply.get(2).copied().unwrap_or(0);
-                if index >= min_index {
-                    return Ok(Some(reply.to_vec()));
-                }
+    fn wait_for_ack(&mut self, commands: &[u8], matcher: AckMatch) -> Result<Option<Vec<u8>>> {
+        wait_for_ack_from(commands, matcher, WRITE_ACK_TIMEOUT, |timeout| {
+            self.read_reply(timeout)
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AckMatch {
+    /// Monotonic packet index (or 0 for write-start ACKs): `reply[2] >= min`.
+    MinIndex(u8),
+    /// Exact subcommand opcode (used by `CMD_FLASH` subcommands): `reply[2] == expected`.
+    ExactSubcommand(u8),
+}
+
+impl AckMatch {
+    fn matches(self, byte: u8) -> bool {
+        match self {
+            Self::MinIndex(min) => byte >= min,
+            Self::ExactSubcommand(expected) => byte == expected,
+        }
+    }
+}
+
+fn check_write_len(actual_len: usize) -> Result<()> {
+    if actual_len != PACKET_BYTES {
+        bail!("short USB write: sent {actual_len} of {PACKET_BYTES} bytes");
+    }
+    Ok(())
+}
+
+fn is_bcd(byte: u8) -> bool {
+    (byte >> 4) <= 9 && (byte & 0x0F) <= 9
+}
+
+fn parse_identify_reply(reply: &[u8]) -> Option<DeviceInfo> {
+    if reply.len() < 14 {
+        return None;
+    }
+    if reply[2] == 0
+        || !is_bcd(reply[7])
+        || !is_bcd(reply[8])
+        || reply[12] > 1
+        || usize::from(reply[13]) >= super::config::PROFILE_SLOTS
+    {
+        return None;
+    }
+    Some(DeviceInfo {
+        device_id: reply[2],
+        uid: [reply[3], reply[4], reply[5], reply[6]],
+        firmware_minor: reply[7],
+        firmware_major: reply[8],
+        battery: reply[9],
+        cpu_type: reply[10],
+        connect_type: reply[11],
+        motion: reply[12] != 0,
+        selected_profile: reply[13],
+    })
+}
+
+fn identify_from(
+    timeout: Duration,
+    mut read_reply: impl FnMut(Duration) -> Result<Option<Vec<u8>>>,
+) -> Result<DeviceInfo> {
+    let deadline = Instant::now() + timeout;
+    while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+        if remaining.is_zero() {
+            break;
+        }
+        let Some(data) = read_reply(REPLY_TIMEOUT.min(remaining))? else {
+            continue;
+        };
+        if let Some(reply) = find_reply_matching(&data, CMD_IDENTIFY, 14, |reply| {
+            parse_identify_reply(reply).is_some()
+        }) && let Some(info) = parse_identify_reply(reply)
+        {
+            return Ok(info);
+        }
+    }
+    bail!("the controller did not answer the identify request")
+}
+
+fn wait_for_ack_from(
+    commands: &[u8],
+    matcher: AckMatch,
+    timeout: Duration,
+    mut read_reply: impl FnMut(Duration) -> Result<Option<Vec<u8>>>,
+) -> Result<Option<Vec<u8>>> {
+    let deadline = Instant::now() + timeout;
+    while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+        if remaining.is_zero() {
+            break;
+        }
+        let Some(data) = read_reply(remaining)? else {
+            break;
+        };
+        for &command in commands {
+            let min_len = if command == CMD_FLASH { 4 } else { 3 };
+            if let Some(reply) =
+                find_reply_matching(&data, command, min_len, |reply| matcher.matches(reply[2]))
+            {
+                return Ok(Some(reply.to_vec()));
             }
         }
-        Ok(None)
     }
+    Ok(None)
 }
 
 fn profile_write_start(slot: u8) -> [u8; PACKET_BYTES] {
@@ -861,23 +933,29 @@ fn collect_packets(
     let mut packets: BTreeMap<u8, Vec<u8>> = BTreeMap::new();
     let mut last_packet = Instant::now();
     let deadline = last_packet + Duration::from_secs(3);
-    while Instant::now() < deadline {
-        let Some(data) = read_reply(READ_TIMEOUT)? else {
+    while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+        if remaining.is_zero() {
+            break;
+        }
+        let Some(data) = read_reply(READ_TIMEOUT.min(remaining))? else {
             if last_packet.elapsed() >= READ_TIMEOUT {
                 break;
             }
             continue;
         };
-        let Some(reply) = find_reply(&data, command) else {
+        let reply = if let Some(reply) = find_reply_matching(&data, command, 13, |reply| {
+            usize::from(reply[2]) < packet_count
+        }) {
+            reply
+        } else if let Some(reply) = find_reply_matching(&data, command, 13, |reply| {
+            usize::from(reply[2]) >= packet_count
+                && (reply.len() == data.len() || has_valid_checksum(reply))
+        }) {
+            bail!("{description} returned invalid packet index {}", reply[2]);
+        } else {
             continue;
         };
-        if reply.len() < 13 {
-            continue;
-        }
         let index = reply[2];
-        if usize::from(index) >= packet_count {
-            bail!("{description} returned invalid packet index {index}");
-        }
         packets.insert(index, reply[3..13].to_vec());
         if packets.len() == packet_count {
             break;
@@ -906,10 +984,16 @@ fn collect_packets(
 
 /// Build a 15-byte legacy packet with a trailing checksum.
 pub fn frame(command: u8, args: &[u8]) -> [u8; PACKET_BYTES] {
+    debug_assert!(
+        args.len() <= PACKET_BYTES - 3,
+        "frame args length {} exceeds payload capacity {}",
+        args.len(),
+        PACKET_BYTES - 3
+    );
     let mut packet = [0u8; PACKET_BYTES];
     packet[0] = 0xA5;
     packet[1] = command;
-    let count = args.len().min(PACKET_BYTES - 2);
+    let count = args.len().min(PACKET_BYTES - 3);
     packet[2..2 + count].copy_from_slice(&args[..count]);
     packet[PACKET_BYTES - 1] = packet[..PACKET_BYTES - 1]
         .iter()
@@ -917,11 +1001,55 @@ pub fn frame(command: u8, args: &[u8]) -> [u8; PACKET_BYTES] {
     packet
 }
 
+fn has_valid_checksum(reply: &[u8]) -> bool {
+    if reply.len() < PACKET_BYTES {
+        return false;
+    }
+    let sum = reply[..PACKET_BYTES - 1]
+        .iter()
+        .fold(0u8, |sum, byte| sum.wrapping_add(*byte));
+    reply[PACKET_BYTES - 1] == sum
+}
+
+/// Locate a reply payload whose opcode-specific predicate matches.
+///
+/// Input reports carry live gamepad bytes before the reply, so every `[0xA5,
+/// command]` candidate is checked rather than stopping at the first prefix
+/// match. A checksum-valid 15-byte frame takes precedence, and otherwise the
+/// rightmost matching candidate wins over any earlier prefix bytes.
+fn find_reply_matching<'a>(
+    data: &'a [u8],
+    command: u8,
+    min_len: usize,
+    mut predicate: impl FnMut(&[u8]) -> bool,
+) -> Option<&'a [u8]> {
+    let min_len = min_len.max(2);
+    if data.len() < min_len {
+        return None;
+    }
+    let mut best_checksum: Option<&'a [u8]> = None;
+    let mut best_plain: Option<&'a [u8]> = None;
+    for index in 0..=data.len() - min_len {
+        if data[index] != 0xA5 || data[index + 1] != command {
+            continue;
+        }
+        let candidate = &data[index..];
+        if !predicate(candidate) {
+            continue;
+        }
+        if has_valid_checksum(candidate) {
+            best_checksum = Some(candidate);
+        } else {
+            best_plain = Some(candidate);
+        }
+    }
+    best_checksum.or(best_plain)
+}
+
+#[cfg(test)]
 /// Locate a reply payload and return everything from the `0xA5` marker on.
 fn find_reply(data: &[u8], command: u8) -> Option<&[u8]> {
-    data.windows(2)
-        .position(|pair| pair[0] == 0xA5 && pair[1] == command)
-        .map(|index| &data[index..])
+    find_reply_matching(data, command, 2, |_| true)
 }
 
 #[cfg(test)]
@@ -1241,5 +1369,116 @@ mod deadline_tests {
         assert!(
             remaining_timeout(Some(Instant::now() - Duration::from_secs(1)), READ_TIMEOUT).is_err()
         );
+    }
+
+    #[test]
+    fn prefix_noise_is_skipped_for_identify_packets_and_acks() {
+        // Real identify reply after a 15-byte joystick prefix that contains a
+        // coincidental [0xA5, CMD_IDENTIFY] with invalid BCD/slot bytes.
+        let mut report = vec![
+            0x00,
+            0x01,
+            0xA5,
+            CMD_IDENTIFY,
+            85,
+            1,
+            2,
+            3,
+            4,
+            0xFF, // invalid BCD
+            0xFF, // invalid BCD
+            4,
+            0,
+            1,
+            0,
+        ];
+        let valid_identify = frame(
+            CMD_IDENTIFY,
+            &[85, 0x8F, 0x89, 0x90, 0x38, 0x33, 0x69, 4, 0, 1, 0, 2],
+        );
+        report.extend_from_slice(&valid_identify);
+        let mut reports = vec![report].into_iter();
+        let info = identify_from(Duration::from_millis(200), |_| Ok(reports.next())).unwrap();
+        assert_eq!(info.device_id, 85);
+        assert_eq!(info.firmware(), "6.9.3.3");
+        assert_eq!(info.selected_profile, 2);
+
+        // collect_packets skips coincidental [0xA5, CMD_READ_CONFIG_ACK, 255]
+        // in the joystick prefix and accepts the real packet at offset 15.
+        let blob = include_bytes!("../../tests/fixtures/flydigi/slot0.bin");
+        let mut replies: Vec<Vec<u8>> = blob
+            .as_chunks::<PACKET_DATA>()
+            .0
+            .iter()
+            .enumerate()
+            .map(|(index, bytes)| {
+                let mut buf = vec![0u8; 15];
+                buf[2] = 0xA5;
+                buf[3] = CMD_READ_CONFIG_ACK;
+                buf[4] = 255; // bogus prefix index
+                let mut args = vec![index as u8];
+                args.extend_from_slice(bytes);
+                buf.extend_from_slice(&frame(CMD_READ_CONFIG_ACK, &args));
+                buf
+            })
+            .collect();
+        // Also prepend a report that contains ONLY prefix noise (no valid packet).
+        let mut noise_only = vec![0u8; 32];
+        noise_only[4] = 0xA5;
+        noise_only[5] = CMD_READ_CONFIG_ACK;
+        noise_only[6] = 255;
+        replies.insert(0, noise_only);
+        let mut replies = replies.into_iter();
+        let assembled = collect_packets(
+            CMD_READ_CONFIG_ACK,
+            PROFILE_PACKETS,
+            PROFILE_BYTES,
+            "fixture",
+            |_| Ok(replies.next()),
+        )
+        .expect("prefix noise must not corrupt or abort packet reads");
+        assert_eq!(assembled, blob);
+    }
+
+    #[test]
+    fn wait_for_ack_matches_exact_flash_subcommand_and_bounds_remaining_timeout() {
+        // A stale CMD_FLASH subcommand 5 (slot switch) must not satisfy
+        // commit_flash's ExactSubcommand(3) wait.
+        let stale_switch = frame(CMD_FLASH, &[5, 0]).to_vec();
+        let commit_ok = frame(CMD_FLASH, &[3, 1]).to_vec();
+        let mut replies = vec![stale_switch, commit_ok].into_iter();
+        let mut observed_timeouts = Vec::new();
+        let reply = wait_for_ack_from(
+            &[CMD_FLASH],
+            AckMatch::ExactSubcommand(3),
+            Duration::from_millis(120),
+            |timeout| {
+                observed_timeouts.push(timeout);
+                std::thread::sleep(Duration::from_millis(15));
+                Ok(replies.next())
+            },
+        )
+        .unwrap()
+        .expect("must keep waiting past stale subcommand 5");
+        assert_eq!(reply[2], 3);
+        assert_eq!(reply[3], 1);
+        assert_eq!(observed_timeouts.len(), 2);
+        assert!(
+            observed_timeouts[1] < observed_timeouts[0],
+            "second wait must use remaining time: {observed_timeouts:?}"
+        );
+        assert!(observed_timeouts[0] <= Duration::from_millis(120));
+    }
+
+    #[test]
+    fn write_length_check_rejects_short_writes_and_frame_preserves_checksum() {
+        assert!(check_write_len(PACKET_BYTES).is_ok());
+        let err = check_write_len(PACKET_BYTES - 1).unwrap_err();
+        assert!(err.to_string().contains("short USB write"), "{err}");
+
+        let args = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 0xA0, 12];
+        let packet = frame(CMD_WRITE_DATA, &args);
+        assert_eq!(&packet[2..14], &args);
+        assert!(has_valid_checksum(&packet));
     }
 }

@@ -4,7 +4,10 @@
 //! 500-byte `LedConfigV2` blob. A swatch selects its unit; the editor sets it
 //! by picker or by red, green and blue numbers.
 
-use crate::flydigi::fields::{LEVEL_SPEC, advanced, byte_row, byte_row_spec, note_stop, rgb_row};
+use crate::flydigi::fields::{
+    LEVEL_SPEC, advanced, byte_row, byte_row_spec, note_stop, rgb_controls, rgb_row,
+    rgb_row_with_tip,
+};
 use crate::flydigi::{ContentStops, Page, SECTION_LIGHTING, t, with_tip};
 use crate::sections::list;
 use crate::widgets::{responsive_group_columns_min, section_card_keyed};
@@ -76,12 +79,14 @@ fn basic_led(stops: &mut ContentStops, ui: &mut egui::Ui, led: &mut LedConfig) {
     rgb_row(
         stops,
         ui,
+        "flydigi.led.rgb0",
         t("ui.flydigi.led_colour_0", "Colour 0"),
         &mut led.rgb0,
     );
     rgb_row(
         stops,
         ui,
+        "flydigi.led.rgb1",
         t("ui.flydigi.led_colour_1", "Colour 1"),
         &mut led.rgb1,
     );
@@ -119,26 +124,21 @@ fn advanced_led(
         &mut led.loop_time,
     );
     ui.add_space(6.0);
-    ui.horizontal_wrapped(|ui| {
-        ui.label(
-            RichText::new(t("ui.flydigi.all_units", "All Units"))
-                .size(10.5)
-                .color(TEXT_MUTED),
-        );
-        let mut color = [
-            led.groups[0].units[0].r,
-            led.groups[0].units[0].g,
-            led.groups[0].units[0].b,
-        ];
-        let all_units = with_tip(
-            ui.color_edit_button_srgb(&mut color),
-            "ui.flydigi.all_units",
-        );
-        note_stop(stops, &all_units);
-        if all_units.changed() {
-            led.set_all(Rgb::new(color[0], color[1], color[2]));
-        }
-    });
+    let mut color = [
+        led.groups[0].units[0].r,
+        led.groups[0].units[0].g,
+        led.groups[0].units[0].b,
+    ];
+    if rgb_row_with_tip(
+        stops,
+        ui,
+        "flydigi.led.all-units",
+        t("ui.flydigi.all_units", "All Units"),
+        Some("ui.flydigi.all_units"),
+        &mut color,
+    ) {
+        led.set_all(Rgb::new(color[0], color[1], color[2]));
+    }
     ui.add_space(6.0);
     ui.label(
         RichText::new(t("ui.flydigi.per_unit", "Per-Unit Colours"))
@@ -246,9 +246,13 @@ fn selected_unit(
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(&title).size(10.5).color(TEXT_MUTED));
             let mut color = [rgb.r, rgb.g, rgb.b];
-            let picker = ui.color_edit_button_srgb(&mut color);
-            note_stop(stops, &picker);
-            if picker.changed() {
+            if rgb_controls(
+                stops,
+                ui,
+                ("flydigi.led.unit", group, index),
+                None,
+                &mut color,
+            ) {
                 *rgb = Rgb::new(color[0], color[1], color[2]);
             }
         });
