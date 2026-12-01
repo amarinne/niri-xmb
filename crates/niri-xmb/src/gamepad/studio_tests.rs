@@ -528,3 +528,171 @@ fn context_meaning_depends_on_verb_recipient_not_navi_studio_focus() {
         assert!(studio.means_same_as(&second)); // Popup owns both contexts.
     }
 }
+
+#[test]
+fn ordinary_focus_change_keeps_held_keys_and_buttons_in_ledger_while_clearing_latches() {
+    use super::context::{OutputLedger, PadContext, QueuedEvent};
+    use crate::config::{GamepadConfig, GamepadMode, NaviAction, NaviNiriAction, XhbActivation};
+    use evdev::AbsoluteAxisCode;
+    use std::time::{Duration, Instant};
+
+    let mut config = GamepadConfig::default();
+    config.navi.xhb.activation = XhbActivation::Toggle;
+    let mut context = PadContext::new(GamepadMode::Navi);
+    context.focus(Some((1, "kitty".into())), false);
+    let initial_gen = context.generation;
+    let mut mapper = mapper(&config, context.clone());
+    let mut ledger = OutputLedger::default();
+    assert!(ledger.next_release(context.generation).is_none());
+
+    // Hold a Base pointer button (BTN_SOUTH -> BTN_LEFT) and keyboard key (BTN_DPAD_UP -> KEY_UP),
+    // then tap BTN_TL to latch Modset 0.
+    let press_btn = mapper
+        .feed(&key(KeyCode::BTN_SOUTH, 1), Duration::ZERO, true)
+        .1;
+    let press_key = mapper
+        .feed(&key(KeyCode::BTN_DPAD_UP, 1), Duration::ZERO, true)
+        .1;
+    assert_eq!(
+        press_btn,
+        vec![GamepadEvent::PointerButton {
+            button: KeyCode::BTN_LEFT.0,
+            pressed: true,
+        }]
+    );
+    assert_eq!(
+        press_key,
+        vec![GamepadEvent::Keyboard {
+            code: KeyCode::KEY_UP.0,
+            pressed: true,
+        }]
+    );
+    mapper.feed(&key(KeyCode::BTN_TL, 1), Duration::ZERO, true);
+    mapper.feed(&key(KeyCode::BTN_TL, 0), Duration::ZERO, true);
+    for event in press_btn.into_iter().chain(press_key) {
+        assert!(
+            ledger
+                .accept(
+                    QueuedEvent {
+                        source: "pad-a".into(),
+                        generation: context.generation,
+                        event,
+                    },
+                    context.generation,
+                )
+                .is_some()
+        );
+    }
+
+    // Push stick before focus crosses a window edge.
+    mapper.feed(&abs(AbsoluteAxisCode::ABS_X, 32767), Duration::ZERO, true);
+    let now = Instant::now();
+    assert!(mapper.tick(now, true).is_empty());
+    let pre_motion = mapper.tick(now + Duration::from_millis(20), true);
+    assert!(!pre_motion.is_empty());
+
+    // Ordinary focus-follows-mouse change between two windows in Navi mode.
+    let prev_rev = context.revision;
+    context.focus(Some((2, "firefox".into())), false);
+    assert_eq!(
+        context.generation, initial_gen,
+        "ordinary focus change must not bump output ownership generation"
+    );
+    assert_ne!(
+        context.revision, prev_rev,
+        "ordinary focus change must bump revision so readers clear latches"
+    );
+
+    // OutputLedger must NOT force-release held keys/buttons or drop queued motion.
+    assert!(ledger.next_release(context.generation).is_none());
+    for event in pre_motion {
+        assert!(
+            ledger
+                .accept(
+                    QueuedEvent {
+                        source: "pad-a".into(),
+                        generation: initial_gen,
+                        event,
+                    },
+                    context.generation,
+                )
+                .is_some()
+        );
+    }
+
+    // Reader sync clears the toggle latch without releasing held outputs.
+    assert!(mapper.sync(context.clone()).is_empty());
+    assert_ne!(
+        mapper
+            .feed(&key(KeyCode::BTN_DPAD_LEFT, 1), Duration::ZERO, true)
+            .1,
+        vec![GamepadEvent::Navi(NaviAction::Niri(
+            NaviNiriAction::FocusWorkspacePrev
+        ))],
+        "toggle-set latch must clear on focus change"
+    );
+    mapper.feed(&key(KeyCode::BTN_DPAD_LEFT, 0), Duration::ZERO, true);
+
+    // Releasing the still-held button and key emits matching releases accepted by the ledger.
+    let rel_btn = mapper
+        .feed(&key(KeyCode::BTN_SOUTH, 0), Duration::ZERO, true)
+        .1;
+    let rel_key = mapper
+        .feed(&key(KeyCode::BTN_DPAD_UP, 0), Duration::ZERO, true)
+        .1;
+    assert_eq!(
+        rel_btn,
+        vec![GamepadEvent::PointerButton {
+            button: KeyCode::BTN_LEFT.0,
+            pressed: false,
+        }]
+    );
+    assert_eq!(
+        rel_key,
+        vec![GamepadEvent::Keyboard {
+            code: KeyCode::KEY_UP.0,
+            pressed: false,
+        }]
+    );
+    for event in rel_btn.into_iter().chain(rel_key) {
+        assert_eq!(
+            ledger.accept(
+                QueuedEvent {
+                    source: "pad-a".into(),
+                    generation: context.generation,
+                    event,
+                },
+                context.generation,
+            ),
+            Some(event)
+        );
+    }
+
+    // Opening the popup changes verb_target -> bumps generation and drains any new hold.
+    let re_press = mapper
+        .feed(&key(KeyCode::BTN_SOUTH, 1), Duration::ZERO, true)
+        .1;
+    for event in re_press {
+        assert!(
+            ledger
+                .accept(
+                    QueuedEvent {
+                        source: "pad-a".into(),
+                        generation: context.generation,
+                        event,
+                    },
+                    context.generation,
+                )
+                .is_some()
+        );
+    }
+    context.focus(Some((2, "firefox".into())), true);
+    assert_eq!(context.generation, initial_gen + 1);
+    assert_eq!(
+        ledger.next_release(context.generation),
+        Some(GamepadEvent::PointerButton {
+            button: KeyCode::BTN_LEFT.0,
+            pressed: false,
+        })
+    );
+}
