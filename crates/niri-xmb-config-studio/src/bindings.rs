@@ -16,6 +16,8 @@ use crate::widgets::{
 use crate::{ACCENT, BORDER, OK, StudioApp, TEXT, TEXT_DIM, TEXT_MUTED, card_frame, i18n, tt};
 
 mod activator;
+#[cfg(test)]
+mod audit_regression_tests;
 mod layer_paint;
 use layer_paint::resolved_set_or_base;
 mod combo;
@@ -529,6 +531,10 @@ pub(crate) struct PageState {
     pub(crate) stick_menu: Option<bool>,
     /// Rect of the open stick menu in the last frame.
     stick_menu_rect: Option<Rect>,
+    /// True right after keyboard/pad opens `stick_menu` so focus lands inside it.
+    stick_menu_focus_pending: bool,
+    /// `StudioApp::ui_epoch` when an anchored overlay (`stick_menu` / `trash_overlay`) opened.
+    pub(crate) overlay_epoch: Option<u64>,
 }
 
 /// First/Second draft for one combo dock target.
@@ -582,8 +588,17 @@ impl PageState {
 
     pub(crate) fn close_dock(&mut self) {
         self.dock = None;
+        self.combo_draft = None;
         self.search.clear();
         self.explored = None;
+    }
+
+    pub(crate) fn close_overlays(&mut self) {
+        self.close_trash();
+        self.stick_menu = None;
+        self.stick_menu_rect = None;
+        self.stick_menu_focus_pending = false;
+        self.overlay_epoch = None;
     }
 
     /// Show the floating trash button beside a callout.
@@ -643,13 +658,14 @@ const PAGE_RECTS_KEY: &str = "niri-xmb-studio-buttons-page-rects";
 const DOCK_DESKTOP_SCROLL_KEY: &str = "niri-xmb-studio-dock-desktop-scroll";
 
 /// Focusable dock items in draw order: the header's Nothing and Default plus
-/// every pickable action. Container rects such as the keyboard board are not
-/// pickable and stay out.
+/// every pickable action. Static titles, header chrome, and container rects
+/// stay out so keyboard/pad confirm can never write a non-action key.
 fn dock_focus_items(rects: &PageRects) -> Vec<(&str, Rect)> {
     rects
         .picks
         .iter()
         .filter_map(|(name, rect)| name.strip_prefix("dock:").map(|key| (key, *rect)))
+        .filter(|(key, _)| !matches!(*key, "title" | "search" | "reset" | "close"))
         .collect()
 }
 
@@ -1322,16 +1338,31 @@ pub(crate) fn dock_columns(
         .collect()
 }
 
+/// Normalized button set keyed by evdev code when parseable, falling back to
+/// raw string so aliases like `BTN_A`/`BTN_SOUTH` and `0x13a`/`BTN_SELECT`
+/// compare equal.
+fn button_identity_set<S: AsRef<str>>(
+    inputs: impl IntoIterator<Item = S>,
+) -> BTreeSet<Result<u16, String>> {
+    inputs
+        .into_iter()
+        .map(|entry| {
+            let text = entry.as_ref();
+            button_numeric_code(text).ok_or_else(|| text.to_string())
+        })
+        .collect()
+}
+
 /// The daemon's own error for a combo draft, shown under the Second field.
 pub(crate) fn combo_draft_error(
     first: &str,
     second: &str,
     other: &BTreeSet<String>,
 ) -> Option<String> {
-    if first.is_empty() || second.is_empty() || first == second {
+    if first.is_empty() || second.is_empty() || same_button_identity(first, second) {
         return Some("Choose two different buttons".to_string());
     }
-    if BTreeSet::from([first.to_string(), second.to_string()]) == *other {
+    if button_identity_set([first, second]) == button_identity_set(other) {
         return Some("Game / Desktop must differ from Open Popup".to_string());
     }
     None
@@ -1339,7 +1370,7 @@ pub(crate) fn combo_draft_error(
 
 /// Two-button seed for a press-together combo that differs from the other one.
 fn seed_combo(kind: ComboKind, model: &Value) -> Option<Vec<String>> {
-    let other = codes(combo_value(&model["gamepad"], kind.other()));
+    let other = button_identity_set(codes(combo_value(&model["gamepad"], kind.other())));
     let pairs = [
         ["BTN_SELECT", "BTN_START"],
         ["BTN_MODE", "BTN_START"],
@@ -1348,8 +1379,7 @@ fn seed_combo(kind: ComboKind, model: &Value) -> Option<Vec<String>> {
         ["BTN_TL", "BTN_START"],
     ];
     for pair in pairs {
-        let set = BTreeSet::from([pair[0].to_string(), pair[1].to_string()]);
-        if set != other {
+        if button_identity_set(pair) != other {
             return Some(pair.iter().map(|code| (*code).to_string()).collect());
         }
     }

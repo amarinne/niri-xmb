@@ -392,6 +392,7 @@ impl StudioApp {
         if outcome.response.secondary_clicked() {
             if !code.is_empty() {
                 self.buttons.open_trash(code, outcome.response.rect);
+                self.buttons.overlay_epoch = Some(self.ui_epoch);
             }
             return;
         }
@@ -407,6 +408,8 @@ impl StudioApp {
         if let Some(left) = sources::stick_of(code) {
             let open = self.buttons.stick_menu == Some(left);
             self.buttons.stick_menu = (!open).then_some(left);
+            self.buttons.stick_menu_focus_pending = !open && self.focus.is_active();
+            self.buttons.overlay_epoch = (!open).then_some(self.ui_epoch);
             self.source_prompt = None;
             return;
         }
@@ -544,6 +547,7 @@ impl StudioApp {
         } else if let Some(index) = outcome.secondary_clicked {
             self.buttons
                 .open_trash(codes[index], outcome.cell_rects[index]);
+            self.buttons.overlay_epoch = Some(self.ui_epoch);
         } else if let Some(index) = outcome.clicked {
             self.buttons.callout_clicked = Some(codes[index].to_string());
             self.handle_code_click(codes[index]);
@@ -707,6 +711,14 @@ impl StudioApp {
             self.buttons.trash_rect = None;
             return;
         }
+        if self
+            .buttons
+            .overlay_epoch
+            .is_some_and(|epoch| epoch != self.ui_epoch)
+        {
+            self.buttons.close_trash();
+            return;
+        }
         let escape = ui
             .ctx()
             .input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
@@ -728,7 +740,7 @@ impl StudioApp {
 
     /// The floating trash button beside a right-clicked callout. It sits on a
     /// foreground layer and takes no layout space, so no row moves.
-    fn callout_trash_overlay(&mut self, ui: &mut Ui) {
+    pub(super) fn callout_trash_overlay(&mut self, ui: &mut Ui) {
         let Some((code, stored)) = self.buttons.trash_overlay.clone() else {
             return;
         };
@@ -741,10 +753,15 @@ impl StudioApp {
             .map(|(_, rect)| *rect)
             .unwrap_or(stored);
         let size = Vec2::splat(22.0);
-        let rect = Rect::from_min_size(
-            Pos2::new(anchor.right() + 4.0, anchor.center().y - size.y * 0.5),
-            size,
-        );
+        let screen = ui.ctx().screen_rect();
+        let x = if anchor.right() + 4.0 + size.x > screen.right() {
+            (anchor.left() - size.x - 4.0).max(screen.left())
+        } else {
+            anchor.right() + 4.0
+        };
+        let y = (anchor.center().y - size.y * 0.5)
+            .clamp(screen.top(), (screen.bottom() - size.y).max(screen.top()));
+        let rect = Rect::from_min_size(Pos2::new(x, y), size);
         self.buttons.trash_rect = Some(rect);
         let response = egui::Area::new(egui::Id::new("callout-trash-overlay"))
             .order(egui::Order::Foreground)

@@ -135,13 +135,18 @@ pub(super) fn layer_tooltip(model: &Value, index: usize) -> Option<String> {
 /// still keep their Base taps, as enforced by the daemon validator.
 pub(super) fn selected_activator(model: &Value, index: usize, code: &str) -> bool {
     let (button, axis) = input_aliases(code);
+    let parsed_button = niri_xmb::config::gamepad_modset_input(button).ok();
+    let parsed_axis = axis.and_then(|name| niri_xmb::config::gamepad_modset_input(name).ok());
     codes(&model["gamepad"]["navi"]["modset"][index]["activator"])
         .iter()
         .any(|input| {
             input == button
                 || axis == Some(input.as_str())
-                || niri_xmb::config::gamepad_modset_input(input).ok()
-                    == niri_xmb::config::gamepad_modset_input(button).ok()
+                || niri_xmb::config::gamepad_modset_input(input)
+                    .ok()
+                    .is_some_and(|parsed| {
+                        Some(parsed) == parsed_button || Some(parsed) == parsed_axis
+                    })
         })
 }
 

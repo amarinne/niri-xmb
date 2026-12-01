@@ -33,6 +33,17 @@ impl StudioApp {
             self.buttons.stick_menu_rect = None;
             return;
         }
+        if self
+            .buttons
+            .overlay_epoch
+            .is_some_and(|epoch| epoch != self.ui_epoch)
+        {
+            self.buttons.stick_menu = None;
+            self.buttons.stick_menu_rect = None;
+            self.buttons.stick_menu_focus_pending = false;
+            self.source_prompt = None;
+            return;
+        }
         let escape = ui
             .ctx()
             .input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
@@ -50,6 +61,8 @@ impl StudioApp {
             });
         if escape || outside {
             self.buttons.stick_menu = None;
+            self.buttons.stick_menu_rect = None;
+            self.buttons.stick_menu_focus_pending = false;
             self.source_prompt = None;
         }
     }
@@ -78,26 +91,41 @@ impl StudioApp {
             (anchor.right_bottom(), egui::Align2::RIGHT_TOP)
         };
         let mut pick = None;
+        let mut first_chip = None;
         let response = egui::Area::new(egui::Id::new("stick-menu"))
             .order(egui::Order::Foreground)
             .pivot(pivot)
             .fixed_pos(pos + Vec2::new(0.0, 2.0))
             .show(ui.ctx(), |ui| {
-                egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    ui.horizontal(|ui| {
+                let frame = egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    let group = crate::focus::open_group(ui, "stick-menu", "Stick Source", false);
+                    let row = ui.horizontal(|ui| {
                         for consumer in Consumer::ALL {
                             let active = self.stick_has(consumer, side);
                             let chip = chip_button(ui, consumer.label(), active);
+                            crate::focus::mark_label(ui, chip.id, consumer.label());
+                            self.note_content(&chip);
+                            if first_chip.is_none() {
+                                first_chip = Some(chip.id);
+                            }
                             if chip.clicked() {
                                 pick = Some((consumer, active));
                             }
                         }
                     });
                     self.source_prompt_ui(ui);
+                    crate::focus::close_group(ui, group, ui.min_rect().union(row.response.rect));
                 });
+                frame.response
             })
             .response;
         self.buttons.stick_menu_rect = Some(response.rect);
+        if self.buttons.stick_menu_focus_pending {
+            self.buttons.stick_menu_focus_pending = false;
+            if let Some(id) = first_chip {
+                self.focus.sync(id);
+            }
+        }
         match pick {
             Some((consumer, true)) => {
                 set_json_path(&mut self.model, consumer.enabled_path(), Value::Bool(false));

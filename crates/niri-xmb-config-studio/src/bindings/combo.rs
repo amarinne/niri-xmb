@@ -46,9 +46,9 @@ impl StudioApp {
             ui.label(RichText::new("First").size(10.5).color(TEXT_MUTED));
             let current = first.clone();
             let partner = second.clone();
+            let other_ids = button_identity_set(&other);
             let blocked = |candidate: &str| {
-                !partner.is_empty()
-                    && BTreeSet::from([candidate.to_string(), partner.clone()]) == other
+                !partner.is_empty() && button_identity_set([candidate, &partner]) == other_ids
             };
             let step = combo_arrow_step(ui, ("combo-button", "first"));
             if step != 0
@@ -68,9 +68,9 @@ impl StudioApp {
             ui.label(RichText::new("Second").size(10.5).color(TEXT_MUTED));
             let current = second.clone();
             let partner = first.clone();
+            let other_ids = button_identity_set(&other);
             let blocked = |candidate: &str| {
-                !partner.is_empty()
-                    && BTreeSet::from([candidate.to_string(), partner.clone()]) == other
+                !partner.is_empty() && button_identity_set([candidate, &partner]) == other_ids
             };
             let step = combo_arrow_step(ui, ("combo-button", "second"));
             if step != 0
@@ -156,7 +156,7 @@ fn combo_cycle(current: &str, step: isize, blocked: &dyn Fn(&str) -> bool) -> Op
     }
     let start = BUTTONS
         .iter()
-        .position(|(code, _)| *code == current)
+        .position(|(code, _)| same_button_identity(code, current))
         .map_or(if step > 0 { -1 } else { 0 }, |index| index as isize);
     for offset in 1..=len {
         let index = (start + step * offset).rem_euclid(len) as usize;

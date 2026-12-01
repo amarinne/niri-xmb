@@ -651,6 +651,7 @@ fn render_studio_png() {
             row: 1,
             col: 2,
             shift: false,
+            draft: None,
         });
         harness.step();
     }

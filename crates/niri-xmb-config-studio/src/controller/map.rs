@@ -287,7 +287,8 @@ impl StudioApp {
                 }
             }
             let is_pressed = self.hotspot_pressed(hotspot, live);
-            let hovered = response.hovered() || hover_code.as_deref() == hotspot.code;
+            let hovered = response.hovered()
+                || (hotspot.code.is_some() && hover_code.as_deref() == hotspot.code);
             let drop_hover = drop_highlight(ui, interact_rect, hotspot.code.is_some());
             let (shape_fill, shape_stroke) = if drop_hover {
                 (
@@ -371,11 +372,12 @@ impl StudioApp {
                     }
                 }
                 HotspotShape::Rect { corner_radius } => {
-                    let is_trigger = matches!(hotspot.control, "LT" | "RT" | "L2" | "R2");
+                    let is_trigger =
+                        matches!(hotspot.control, "LT" | "RT" | "L2" | "R2" | "ZL" | "ZR");
                     let trigger_val = if is_trigger {
                         match hotspot.control {
-                            "LT" | "L2" => live.trigger("ABS_Z", "BTN_TL2"),
-                            "RT" | "R2" => live.trigger("ABS_RZ", "BTN_TR2"),
+                            "LT" | "L2" | "ZL" => live.trigger("ABS_Z", "BTN_TL2"),
+                            "RT" | "R2" | "ZR" => live.trigger("ABS_RZ", "BTN_TR2"),
                             _ => 0.0,
                         }
                     } else {

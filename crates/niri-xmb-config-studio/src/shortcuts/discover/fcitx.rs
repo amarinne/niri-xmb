@@ -127,50 +127,82 @@ pub(super) fn add_fcitx(builder: &mut Builder, paths: &Paths) {
     );
     let hint = || Scope::Mode("fcitx keyboard hints".into());
     let candidate_scope = || Scope::Mode("fcitx candidate list".into());
-    let mut add_keyboard_section = |section: &str, action: &str, scope: Scope| {
-        let Some(values) = keyboard.get(section) else {
-            return;
-        };
-        for (key, value) in values {
-            if value.trim().is_empty() {
-                continue;
-            }
-            builder.add_or_merge(Entry {
-                id: String::new(),
-                owner: owner.into(),
-                component: "fcitx5".into(),
-                kind: EntryKind::Action,
-                action: action.into(),
-                detail: Some("Keyboard addon hint trigger".into()),
-                chord: Chord::from_text(value),
-                scope: scope.clone(),
-                enabled: Enabled::Yes,
-                plugin_state: PluginState::NotPlugin,
-                shadowed: false,
-                duplicate: false,
-                provenance: Provenance::Configured,
-                sources: vec![SourceRef::new(
-                    &keyboard_path,
-                    format!("{section}/{key}"),
-                    "fcitx5 keyboard addon ini",
-                )],
-                uncertainty: vec![
-                    "Registered in fcitx5 config; active only while fcitx5 runs".into(),
-                    "EnableHintByDefault=False: hints start off, this trigger still toggles them"
-                        .into(),
-                ],
-                conflicts: Vec::new(),
-            });
+    let hint_default_note = match ini_value(&keyboard, "EnableHintByDefault") {
+        Some(value) if value.eq_ignore_ascii_case("true") => {
+            Some("EnableHintByDefault=True: hints start on".to_string())
         }
+        Some(value) if value.eq_ignore_ascii_case("false") => Some(
+            "EnableHintByDefault=False: hints start off, this trigger still toggles them"
+                .to_string(),
+        ),
+        _ => None,
     };
-    add_keyboard_section("Hint Trigger", "Toggle keyboard word hints", hint());
+    let mut add_keyboard_section =
+        |section: &str, action: &str, scope: Scope, detail: &str, include_hint_note: bool| {
+            let Some(values) = keyboard.get(section) else {
+                return;
+            };
+            for (key, value) in values {
+                if value.trim().is_empty() {
+                    continue;
+                }
+                let mut uncertainty =
+                    vec!["Registered in fcitx5 config; active only while fcitx5 runs".into()];
+                if include_hint_note && let Some(note) = &hint_default_note {
+                    uncertainty.push(note.clone());
+                }
+                builder.add_or_merge(Entry {
+                    id: String::new(),
+                    owner: owner.into(),
+                    component: "fcitx5".into(),
+                    kind: EntryKind::Action,
+                    action: action.into(),
+                    detail: Some(detail.into()),
+                    chord: Chord::from_text(value),
+                    scope: scope.clone(),
+                    enabled: Enabled::Yes,
+                    plugin_state: PluginState::NotPlugin,
+                    shadowed: false,
+                    duplicate: false,
+                    provenance: Provenance::Configured,
+                    sources: vec![SourceRef::new(
+                        &keyboard_path,
+                        format!("{section}/{key}"),
+                        "fcitx5 keyboard addon ini",
+                    )],
+                    uncertainty,
+                    conflicts: Vec::new(),
+                });
+            }
+        };
+    add_keyboard_section(
+        "Hint Trigger",
+        "Toggle keyboard word hints",
+        hint(),
+        "Keyboard addon hint trigger",
+        true,
+    );
     add_keyboard_section(
         "One Time Hint Trigger",
         "Show one-time keyboard word hints",
         hint(),
+        "Keyboard addon hint trigger",
+        true,
     );
-    add_keyboard_section("PrevCandidate", "Previous candidate", candidate_scope());
-    add_keyboard_section("NextCandidate", "Next candidate", candidate_scope());
+    add_keyboard_section(
+        "PrevCandidate",
+        "Previous candidate",
+        candidate_scope(),
+        "Keyboard addon candidate navigation",
+        false,
+    );
+    add_keyboard_section(
+        "NextCandidate",
+        "Next candidate",
+        candidate_scope(),
+        "Keyboard addon candidate navigation",
+        false,
+    );
 
     let addon_dir = paths.share.join("fcitx5/addon");
     let inputmethod_dir = paths.share.join("fcitx5/inputmethod");

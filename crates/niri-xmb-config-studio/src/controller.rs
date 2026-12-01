@@ -351,6 +351,7 @@ impl StudioApp {
             self.source_prompt = None;
             self.selected_point = None;
             self.buttons.close_dock();
+            self.buttons.close_overlays();
             self.deselect_control();
         }
         self.controller_tab = tab;
