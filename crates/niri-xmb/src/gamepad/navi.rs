@@ -32,6 +32,73 @@ fn selected_inputs(side: SpeedSide, lt: f32, rt: f32) -> (f32, f32) {
     }
 }
 
+/// Independent SOCD side ordering for one trigger consumer (pointer or scroll).
+#[derive(Debug, Default, Clone, Copy)]
+struct SpeedSocdState {
+    last: Option<SpeedSide>,
+    first: Option<SpeedSide>,
+}
+
+impl SpeedSocdState {
+    fn reset(&mut self) {
+        self.last = None;
+        self.first = None;
+    }
+
+    fn note_press(&mut self, side: SpeedSide) {
+        self.last = Some(side);
+        self.first.get_or_insert(side);
+    }
+
+    fn note_axis(&mut self, side: SpeedSide, previous: f32, normalized: f32, deadzone: f32) {
+        if normalized > deadzone && previous <= deadzone {
+            self.note_press(side);
+        }
+    }
+
+    fn resolve(&mut self, lt: f32, rt: f32, deadzone: f32, mode: SpeedSocd) -> (f32, f32) {
+        let lt_active = lt > deadzone;
+        let rt_active = rt > deadzone;
+        if !lt_active && !rt_active {
+            self.reset();
+            return (0.0, 0.0);
+        }
+        if lt_active != rt_active {
+            let side = if lt_active {
+                SpeedSide::Left
+            } else {
+                SpeedSide::Right
+            };
+            self.last = Some(side);
+            self.first = Some(side);
+            return if lt_active { (lt, 0.0) } else { (0.0, rt) };
+        }
+
+        let active = |side: SpeedSide| match side {
+            SpeedSide::Left => lt_active,
+            SpeedSide::Right => rt_active,
+        };
+        let fallback = if lt >= rt {
+            SpeedSide::Left
+        } else {
+            SpeedSide::Right
+        };
+        let last = self.last.filter(|side| active(*side)).unwrap_or(fallback);
+        let first = self.first.filter(|side| active(*side)).unwrap_or(last);
+        self.last = Some(last);
+        self.first = Some(first);
+
+        match mode {
+            SpeedSocd::Last => selected_inputs(last, lt, rt),
+            SpeedSocd::First => selected_inputs(first, lt, rt),
+            SpeedSocd::Cancel => (0.0, 0.0),
+            SpeedSocd::Multiply => (lt, rt),
+            SpeedSocd::PrioDecel => (lt, 0.0),
+            SpeedSocd::PrioAccel => (0.0, rt),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 struct AccelRuntime {
     enabled: bool,
@@ -287,8 +354,8 @@ pub(super) struct NaviTracker {
     keyboard_hold: HashMap<u16, u16>,
     axes: HashMap<u16, f32>,
     dpad: HatMachine,
-    last_speed_side: Option<SpeedSide>,
-    first_speed_side: Option<SpeedSide>,
+    pointer_socd: SpeedSocdState,
+    scroll_socd: SpeedSocdState,
     last_tick: Option<Instant>,
     scroll_remainder: f32,
     scroll_remainder_x: f32,
@@ -328,8 +395,8 @@ impl NaviTracker {
             keyboard_hold: HashMap::new(),
             axes: HashMap::new(),
             dpad: HatMachine::new(NAVI),
-            last_speed_side: None,
-            first_speed_side: None,
+            pointer_socd: SpeedSocdState::default(),
+            scroll_socd: SpeedSocdState::default(),
             last_tick: None,
             scroll_remainder: 0.0,
             scroll_remainder_x: 0.0,
@@ -377,8 +444,8 @@ impl NaviTracker {
         self.scroll_remainder_x = 0.0;
         self.pointer_accel.reset();
         self.scroll_accel.reset();
-        self.last_speed_side = None;
-        self.first_speed_side = None;
+        self.pointer_socd.reset();
+        self.scroll_socd.reset();
         released
     }
 
@@ -399,11 +466,34 @@ impl NaviTracker {
         event: &InputEvent,
         timestamp: Duration,
     ) -> Vec<GamepadEvent> {
+        self.update_inner(event, timestamp, false)
+    }
+
+    /// Popup-open Navi update: keeps modset/chord state and emits only
+    /// `XmbToggle` without mutating pointer/keyboard/continuous holds.
+    pub(super) fn update_popup_at(
+        &mut self,
+        event: &InputEvent,
+        timestamp: Duration,
+    ) -> Vec<GamepadEvent> {
+        self.update_inner(event, timestamp, true)
+    }
+
+    fn update_inner(
+        &mut self,
+        event: &InputEvent,
+        timestamp: Duration,
+        toggles_only: bool,
+    ) -> Vec<GamepadEvent> {
         self.event_time = timestamp;
         let mut events = Vec::new();
         match event.event_type() {
-            EventType::KEY => self.key_event(event.code(), event.value(), &mut events),
-            EventType::ABSOLUTE => self.absolute_event(event.code(), event.value(), &mut events),
+            EventType::KEY => {
+                self.key_event(event.code(), event.value(), toggles_only, &mut events);
+            }
+            EventType::ABSOLUTE => {
+                self.absolute_event(event.code(), event.value(), toggles_only, &mut events);
+            }
             _ => {}
         }
         events
@@ -420,7 +510,7 @@ impl NaviTracker {
 
     /// Track a button configured as the brake or gas pedal. It also keeps
     /// its own binding; the two are independent.
-    fn pedal_button_event(&mut self, code: u16, value: i32) {
+    fn pedal_button_event(&mut self, code: u16, pressed: bool) {
         let input = PedalInput::Button(code);
         let side = if input == self.navi.pointer.decel_input {
             SpeedSide::Left
@@ -429,49 +519,40 @@ impl NaviTracker {
         } else {
             return;
         };
-        match value {
-            1 if self.pedal_buttons.insert(code) => {
-                self.last_speed_side = Some(side);
-                self.first_speed_side.get_or_insert(side);
+        if pressed {
+            if self.pedal_buttons.insert(code) {
+                self.pointer_socd.note_press(side);
+                self.scroll_socd.note_press(side);
             }
-            0 => {
-                self.pedal_buttons.remove(&code);
-            }
-            _ => {}
+        } else {
+            self.pedal_buttons.remove(&code);
         }
     }
 
-    fn key_event(&mut self, code: u16, value: i32, events: &mut Vec<GamepadEvent>) {
-        self.pedal_button_event(code, value);
+    fn key_event(
+        &mut self,
+        code: u16,
+        value: i32,
+        toggles_only: bool,
+        events: &mut Vec<GamepadEvent>,
+    ) {
         if dpad_index(code).is_some() {
             let bound = self.action_for(code).is_some();
             let delta = self.dpad.key(code, value, bound);
             if let Some(index) = delta.release {
-                events.extend(self.button_events(dpad_code(index), false));
+                events.extend(self.button_events(dpad_code(index), false, toggles_only));
             }
             if let Some(index) = delta.press {
-                events.extend(self.button_events(dpad_code(index), true));
+                events.extend(self.button_events(dpad_code(index), true, toggles_only));
             }
             return;
         }
 
         match value {
-            1 => self.press_key(code, events),
-            0 => self.release_key(code, events),
+            1 => events.extend(self.button_events(code, true, toggles_only)),
+            0 => events.extend(self.button_events(code, false, toggles_only)),
             _ => {}
         }
-    }
-
-    /// Press path shared by key events and D-pad translation.
-    ///
-    /// An activator input or combo member keeps its own action for release. That is
-    /// what makes LB a mouse Back tap without sending Back during LB + D-pad.
-    fn press_key(&mut self, code: u16, events: &mut Vec<GamepadEvent>) {
-        events.extend(self.button_events(code, true));
-    }
-
-    fn release_key(&mut self, code: u16, events: &mut Vec<GamepadEvent>) {
-        events.extend(self.button_events(code, false));
     }
 
     /// Mark a deferred button as used by its modset or combo.
@@ -554,15 +635,19 @@ impl NaviTracker {
                 .collect(),
             NaviAction::Niri(action) => vec![GamepadEvent::Navi(NaviAction::Niri(action))],
             NaviAction::XmbToggle => vec![GamepadEvent::Navi(NaviAction::XmbToggle)],
-            // Held movement already ran from `tick` while the button was down.
+            // Directional movement is hold-driven; deferred buttons wait for
+            // release and have no discrete tap step.
             NaviAction::Move(..) => Vec::new(),
         }
     }
 
-    fn button_events(&mut self, code: u16, pressed: bool) -> Vec<GamepadEvent> {
+    fn button_events(&mut self, code: u16, pressed: bool, toggles_only: bool) -> Vec<GamepadEvent> {
         if pressed {
             if !self.pressed.insert(code) {
                 return Vec::new();
+            }
+            if !toggles_only {
+                self.pedal_button_event(code, true);
             }
             if self.navi.xhb_enabled {
                 self.xhb.press(code, self.event_time, self.navi.tap_window);
@@ -583,20 +668,24 @@ impl NaviTracker {
                 } else {
                     self.set_action(code)
                 };
-                if own.is_some() && self.navi.xhb_return_after_action {
-                    self.pending_sets
-                        .insert(code, self.xhb.active().expect("set action"));
-                }
-                if let Some(action) = own.or_else(|| self.navi.bindings.get(&code).copied()) {
+                let resolved = own.or_else(|| self.navi.bindings.get(&code).copied());
+                if let Some(action) = resolved
+                    && (!toggles_only || action == NaviAction::XmbToggle)
+                {
+                    if own.is_some() && self.navi.xhb_return_after_action {
+                        self.pending_sets
+                            .insert(code, self.xhb.active().expect("set action"));
+                    }
                     self.pending.insert(code, action);
                 }
                 return Vec::new();
             }
-            self.button_press(code).into_iter().collect()
+            self.button_press(code, toggles_only).into_iter().collect()
         } else {
             if !self.pressed.remove(&code) {
                 return Vec::new();
             }
+            self.pedal_button_event(code, false);
             if self.navi.open_combo.contains(&code) {
                 self.combo_down.remove(&code);
                 self.combo_fired = false;
@@ -609,13 +698,18 @@ impl NaviTracker {
         }
     }
 
-    fn button_press(&mut self, code: u16) -> Option<GamepadEvent> {
+    fn button_press(&mut self, code: u16, toggles_only: bool) -> Option<GamepadEvent> {
         let (action, from_set) = self.action_and_source(code);
         let action = action?;
+        if toggles_only && action != NaviAction::XmbToggle {
+            return None;
+        }
         if from_set && self.navi.xhb_return_after_action {
             self.xhb.note_set_action();
         }
-        self.held_actions.insert(code, action);
+        if !toggles_only {
+            self.held_actions.insert(code, action);
+        }
         self.dispatch_action(code, action)
     }
 
@@ -661,7 +755,7 @@ impl NaviTracker {
     /// Treat `code` as already held, without emitting anything: a modset
     /// activator that stays down across a popup open or close.
     pub(super) fn carry_held(&mut self, code: u16) {
-        let _ = self.button_events(code, true);
+        let _ = self.button_events(code, true, false);
     }
 
     /// The action the currently held modset binds to `code`, if any.
@@ -701,13 +795,18 @@ impl NaviTracker {
         })
     }
 
-    fn absolute_event(&mut self, code: u16, value: i32, events: &mut Vec<GamepadEvent>) {
+    fn absolute_event(
+        &mut self,
+        code: u16,
+        value: i32,
+        toggles_only: bool,
+        events: &mut Vec<GamepadEvent>,
+    ) {
         if let Some(axis) = hat_axis(code) {
-            self.hat_event(axis, value, events);
+            self.hat_event(axis, value, toggles_only, events);
         } else if is_trigger_axis(code) {
             let (min, max) = self.ranges.get(&code).copied().unwrap_or((0, 255));
             let normalized = normalize_unsigned(value, min, max);
-            let deadzone = self.navi.pointer.trigger_deadzone;
             let previous = self.axes.get(&code).copied().unwrap_or(0.0);
             let side = if PedalInput::Axis(code) == self.navi.pointer.decel_input {
                 Some(SpeedSide::Left)
@@ -716,12 +815,19 @@ impl NaviTracker {
             } else {
                 None
             };
-            if let Some(side) = side
-                && normalized > deadzone
-                && previous <= deadzone
-            {
-                self.last_speed_side = Some(side);
-                self.first_speed_side.get_or_insert(side);
+            if let Some(side) = side {
+                self.pointer_socd.note_axis(
+                    side,
+                    previous,
+                    normalized,
+                    self.navi.pointer.trigger_deadzone,
+                );
+                self.scroll_socd.note_axis(
+                    side,
+                    previous,
+                    normalized,
+                    self.navi.pointer.scroll_trigger_deadzone,
+                );
             }
             self.axes.insert(code, normalized);
             if self.navi.xhb_enabled {
@@ -738,68 +844,44 @@ impl NaviTracker {
         }
     }
 
-    fn hat_event(&mut self, axis: HatAxis, value: i32, events: &mut Vec<GamepadEvent>) {
+    fn hat_event(
+        &mut self,
+        axis: HatAxis,
+        value: i32,
+        toggles_only: bool,
+        events: &mut Vec<GamepadEvent>,
+    ) {
         let bound = hat_direction(axis, value)
             .is_some_and(|index| self.action_for(dpad_code(index)).is_some());
         let delta = self.dpad.axis(axis, value, bound);
         // If the corresponding key is still held it takes ownership, and its
         // release will emit the button-up.
         if let Some(index) = delta.release {
-            events.extend(self.button_events(dpad_code(index), false));
+            events.extend(self.button_events(dpad_code(index), false, toggles_only));
         }
         if let Some(index) = delta.press {
-            events.extend(self.button_events(dpad_code(index), true));
+            events.extend(self.button_events(dpad_code(index), true, toggles_only));
         }
     }
 
+    #[cfg(test)]
     fn speed_socd_inputs(&mut self, lt: f32, rt: f32) -> (f32, f32) {
-        let deadzone = self.navi.pointer.trigger_deadzone;
-        let lt_active = lt > deadzone;
-        let rt_active = rt > deadzone;
-        if !lt_active && !rt_active {
-            self.last_speed_side = None;
-            self.first_speed_side = None;
-            return (0.0, 0.0);
-        }
-        if lt_active != rt_active {
-            let side = if lt_active {
-                SpeedSide::Left
-            } else {
-                SpeedSide::Right
-            };
-            self.last_speed_side = Some(side);
-            self.first_speed_side = Some(side);
-            return if lt_active { (lt, 0.0) } else { (0.0, rt) };
-        }
+        self.pointer_socd.resolve(
+            lt,
+            rt,
+            self.navi.pointer.trigger_deadzone,
+            self.navi.pointer.speed_socd,
+        )
+    }
 
-        let active = |side: SpeedSide| match side {
-            SpeedSide::Left => lt_active,
-            SpeedSide::Right => rt_active,
-        };
-        let fallback = if lt >= rt {
-            SpeedSide::Left
-        } else {
-            SpeedSide::Right
-        };
-        let last = self
-            .last_speed_side
-            .filter(|side| active(*side))
-            .unwrap_or(fallback);
-        let first = self
-            .first_speed_side
-            .filter(|side| active(*side))
-            .unwrap_or(last);
-        self.last_speed_side = Some(last);
-        self.first_speed_side = Some(first);
-
-        match self.navi.pointer.speed_socd {
-            SpeedSocd::Last => selected_inputs(last, lt, rt),
-            SpeedSocd::First => selected_inputs(first, lt, rt),
-            SpeedSocd::Cancel => (0.0, 0.0),
-            SpeedSocd::Multiply => (lt, rt),
-            SpeedSocd::PrioDecel => (lt, 0.0),
-            SpeedSocd::PrioAccel => (0.0, rt),
-        }
+    #[cfg(test)]
+    fn scroll_speed_socd_inputs(&mut self, lt: f32, rt: f32) -> (f32, f32) {
+        self.scroll_socd.resolve(
+            lt,
+            rt,
+            self.navi.pointer.scroll_trigger_deadzone,
+            self.navi.pointer.speed_socd,
+        )
     }
 
     pub(super) fn tick(&mut self, now: Instant) -> Vec<GamepadEvent> {
@@ -817,14 +899,19 @@ impl NaviTracker {
         }
 
         let mut events = Vec::with_capacity(2);
-        let lt = self.pedal_value(self.navi.pointer.decel_input);
-        let rt = self.pedal_value(self.navi.pointer.accel_input);
+        let raw_lt = self.pedal_value(self.navi.pointer.decel_input);
+        let raw_rt = self.pedal_value(self.navi.pointer.accel_input);
         let trigger_deadzone = self.navi.pointer.trigger_deadzone;
         let trigger_curve = self.navi.pointer.trigger_curve;
-        let (lt, rt) = self.speed_socd_inputs(lt, rt);
+        let (pointer_lt, pointer_rt) = self.pointer_socd.resolve(
+            raw_lt,
+            raw_rt,
+            trigger_deadzone,
+            self.navi.pointer.speed_socd,
+        );
         let pointer_multiplier = self.pointer_accel.step(
-            lt,
-            rt,
+            pointer_lt,
+            pointer_rt,
             trigger_deadzone,
             self.navi.pointer.full_pull,
             trigger_curve,
@@ -849,23 +936,17 @@ impl NaviTracker {
 
         // Button bindings share the stick's time-based motion path. Keeping
         // the direction in `pressed` makes a press start motion and release
-        // stop it without synthetic key repeats. An explicit stick source
-        // ignores these bindings, and an explicit D-pad source parks the
-        // stick above, so the two can never drive the pointer together.
+        // stop it without synthetic key repeats. Deferred chord buttons wait in
+        // `pending` and never drive continuous motion while held. An explicit
+        // stick source ignores these bindings, and an explicit D-pad source
+        // parks the stick above, so the two can never drive the pointer together.
         if self.navi.pointer.source != PointerSource::Stick {
             let (button_x, button_y) = self
                 .pressed
                 .iter()
-                .filter_map(|code| {
-                    match self
-                        .held_actions
-                        .get(code)
-                        .or_else(|| self.pending.get(code))
-                        .copied()
-                    {
-                        Some(NaviAction::Move(dx, dy)) => Some((dx, dy)),
-                        _ => None,
-                    }
+                .filter_map(|code| match self.held_actions.get(code).copied() {
+                    Some(NaviAction::Move(dx, dy)) => Some((dx, dy)),
+                    _ => None,
                 })
                 .fold((0_i16, 0_i16), |(x, y), (dx, dy)| {
                     (x.saturating_add(dx), y.saturating_add(dy))
@@ -914,16 +995,12 @@ impl NaviTracker {
             };
             // Held digital scroll joins the same time-based path as the
             // stick. The press itself still credits one step in
-            // `button_event`/`action_event`, so a quick tap is unchanged.
+            // `button_press`/`dispatch_action`, while deferred chord buttons
+            // wait in `pending` until an unused release.
             if scroll_source != PointerSource::Stick {
                 let (mut digital, mut digital_x) = (0_i32, 0_i32);
                 for code in &self.pressed {
-                    match self
-                        .held_actions
-                        .get(code)
-                        .or_else(|| self.pending.get(code))
-                        .copied()
-                    {
+                    match self.held_actions.get(code).copied() {
                         Some(NaviAction::Scroll(direction)) => {
                             digital = digital.saturating_add(i32::from(direction));
                         }
@@ -942,10 +1019,17 @@ impl NaviTracker {
             if self.navi.pointer.scroll_invert_y {
                 scroll = -scroll;
             }
+            let scroll_deadzone = self.navi.pointer.scroll_trigger_deadzone;
+            let (scroll_lt, scroll_rt) = self.scroll_socd.resolve(
+                raw_lt,
+                raw_rt,
+                scroll_deadzone,
+                self.navi.pointer.speed_socd,
+            );
             let scroll_multiplier = self.scroll_accel.step(
-                lt,
-                rt,
-                self.navi.pointer.scroll_trigger_deadzone,
+                scroll_lt,
+                scroll_rt,
+                scroll_deadzone,
                 self.navi.pointer.scroll_full_pull,
                 self.navi.pointer.scroll_trigger_curve,
                 dt,
@@ -1901,6 +1985,185 @@ mod tests {
         let base = 0.5 * GamepadConfig::default().navi.pointer.scroll_speed * 0.05;
         assert!((linear - base).abs() < 1e-3 * base, "{linear}");
         assert!((squared - base / 2.0).abs() < 1e-3 * base, "{squared}");
+    }
+
+    #[test]
+    fn scroll_socd_uses_scroll_trigger_deadzone_independently_of_pointer() {
+        // Case 1: scroll_trigger_deadzone (0.05) < trigger_deadzone (0.40).
+        // A 0.25 RT pull is inside pointer deadzone but above scroll deadzone.
+        let mut config = GamepadConfig::default();
+        config.navi.pointer.accel.smoothing_ms = 0.0;
+        config.navi.pointer.scroll_accel.smoothing_ms = 0.0;
+        config.navi.pointer.trigger_deadzone = 0.40;
+        config.navi.pointer.scroll_trigger_deadzone = 0.05;
+        let mut tracker = navi_tracker_from(config);
+        tracker.update(&abs(AbsoluteAxisCode::ABS_X, 32767));
+        tracker.update(&abs(AbsoluteAxisCode::ABS_RY, 32767));
+        tracker.update(&abs(AbsoluteAxisCode::ABS_RZ, 64)); // ~0.251
+        tick_dt(&mut tracker, 20);
+        assert!(
+            (tracker.pointer_accel.multiplier - 1.0).abs() < 1e-5,
+            "pointer should stay unboosted below its deadzone: {}",
+            tracker.pointer_accel.multiplier
+        );
+        assert!(
+            tracker.scroll_accel.multiplier > 1.05,
+            "scroll should boost above its own deadzone: {}",
+            tracker.scroll_accel.multiplier
+        );
+
+        // Case 2: scroll_trigger_deadzone (0.40) > trigger_deadzone (0.05) under Cancel SOCD.
+        // LT at 0.20 cancels pointer against RT at 0.80, but must NOT cancel scroll.
+        let mut cancel_cfg = GamepadConfig::default();
+        cancel_cfg.navi.pointer.accel.smoothing_ms = 0.0;
+        cancel_cfg.navi.pointer.scroll_accel.smoothing_ms = 0.0;
+        cancel_cfg.navi.pointer.trigger_deadzone = 0.05;
+        cancel_cfg.navi.pointer.scroll_trigger_deadzone = 0.40;
+        cancel_cfg.navi.pointer.speed_socd = SpeedSocd::Cancel;
+        let mut cancel_tracker = navi_tracker_from(cancel_cfg);
+        cancel_tracker.update(&abs(AbsoluteAxisCode::ABS_Z, 51)); // ~0.20
+        cancel_tracker.update(&abs(AbsoluteAxisCode::ABS_RZ, 204)); // ~0.80
+        tick_dt(&mut cancel_tracker, 20);
+        assert!(
+            (cancel_tracker.pointer_accel.multiplier - 1.0).abs() < 1e-5,
+            "pointer should cancel when both triggers exceed pointer deadzone: {}",
+            cancel_tracker.pointer_accel.multiplier
+        );
+        assert!(
+            cancel_tracker.scroll_accel.multiplier > 1.2,
+            "sub-deadzone LT must not cancel scroll RT: {}",
+            cancel_tracker.scroll_accel.multiplier
+        );
+
+        // Case 3: independent First/Last tracking across differing deadzones.
+        let mut first_cfg = GamepadConfig::default();
+        first_cfg.navi.pointer.trigger_deadzone = 0.05;
+        first_cfg.navi.pointer.scroll_trigger_deadzone = 0.40;
+        first_cfg.navi.pointer.speed_socd = SpeedSocd::First;
+        let mut first_tracker = navi_tracker_from(first_cfg);
+        // LT crosses 0.05 first (0.20), then RT crosses 0.40 first (0.80), then LT crosses 0.40 (0.80).
+        first_tracker.update(&abs(AbsoluteAxisCode::ABS_Z, 51));
+        first_tracker.update(&abs(AbsoluteAxisCode::ABS_RZ, 204));
+        first_tracker.update(&abs(AbsoluteAxisCode::ABS_Z, 204));
+        let (p_lt, p_rt) = first_tracker.speed_socd_inputs(0.8, 0.8);
+        let (s_lt, s_rt) = first_tracker.scroll_speed_socd_inputs(0.8, 0.8);
+        assert_eq!((p_lt, p_rt), (0.8, 0.0), "pointer saw LT cross 0.05 first");
+        assert_eq!((s_lt, s_rt), (0.0, 0.8), "scroll saw RT cross 0.40 first");
+    }
+
+    #[test]
+    fn deferred_move_and_scroll_bindings_do_not_fire_on_tick_during_chords() {
+        let mut config = GamepadConfig::default();
+        config.navi.pointer.source = PointerSource::Auto;
+        config.navi.pointer.scroll_source = PointerSource::Auto;
+        config
+            .navi
+            .bindings
+            .insert("BTN_TL".into(), "pointer.move-up".into());
+        config
+            .navi
+            .bindings
+            .insert("BTN_TR".into(), "pointer.scroll-down".into());
+        config
+            .navi
+            .bindings
+            .insert("BTN_DPAD_UP".into(), "pointer.move-up".into());
+        config
+            .navi
+            .bindings
+            .insert("BTN_DPAD_DOWN".into(), "pointer.scroll-down".into());
+        let mut tracker = navi_tracker_from(config);
+
+        // Holding deferred modset activator BTN_TL (bound to Move) must not move
+        // the pointer on tick before or after a chord marks it used.
+        assert!(tracker.update(&key(KeyCode::BTN_TL, 1)).is_empty());
+        assert!(tick_dt(&mut tracker, 30).is_empty());
+        // Chord action marks BTN_TL as used.
+        let _ = tracker.update(&key(KeyCode::BTN_SOUTH, 1));
+        let _ = tracker.update(&key(KeyCode::BTN_SOUTH, 0));
+        assert!(tick_dt(&mut tracker, 30).is_empty());
+        assert!(tracker.update(&key(KeyCode::BTN_TL, 0)).is_empty());
+
+        // Holding deferred activator BTN_TR (bound to Scroll): no continuous scroll on tick;
+        // unused release emits exactly one tap step (no double-emit).
+        assert!(tracker.update(&key(KeyCode::BTN_TR, 1)).is_empty());
+        assert!(tick_dt(&mut tracker, 60).is_empty());
+        assert_eq!(
+            tracker.update(&key(KeyCode::BTN_TR, 0)),
+            vec![GamepadEvent::PointerScroll {
+                steps: 1.0,
+                horizontal: 0.0,
+            }]
+        );
+
+        // Used deferred scroll chord emits zero scroll on tick and zero on release.
+        assert!(tracker.update(&key(KeyCode::BTN_TR, 1)).is_empty());
+        let _ = tracker.update(&key(KeyCode::BTN_SOUTH, 1));
+        let _ = tracker.update(&key(KeyCode::BTN_SOUTH, 0));
+        assert!(tick_dt(&mut tracker, 60).is_empty());
+        assert!(tracker.update(&key(KeyCode::BTN_TR, 0)).is_empty());
+
+        // Ordinary non-deferred Move and Scroll bindings still hold continuously on tick.
+        assert!(tracker.update(&key(KeyCode::BTN_DPAD_UP, 1)).is_empty());
+        assert_eq!(
+            tracker.update(&key(KeyCode::BTN_DPAD_DOWN, 1)),
+            vec![GamepadEvent::PointerScroll {
+                steps: 1.0,
+                horizontal: 0.0,
+            }]
+        );
+        let held = tick_dt(&mut tracker, 60);
+        assert!(
+            held.iter()
+                .any(|e| matches!(e, GamepadEvent::PointerMotion { dy, .. } if *dy < 0.0)),
+            "ordinary held Move keeps running: {held:?}"
+        );
+        assert!(
+            scroll_steps(&held) > 0.1,
+            "ordinary held Scroll keeps running: {held:?}"
+        );
+    }
+
+    #[test]
+    fn dpad_hat_axes_drive_button_pedals_with_same_parity_as_keys() {
+        let mut config = GamepadConfig::default();
+        config.navi.pointer.accel.smoothing_ms = 0.0;
+        config.navi.pointer.accel.decel_floor = 0.0;
+        config.navi.pointer.decel_axis = "BTN_DPAD_LEFT".into();
+        config.navi.pointer.accel_axis = "BTN_DPAD_RIGHT".into();
+        let mut tracker = navi_tracker_from(config);
+        tracker.update(&abs(AbsoluteAxisCode::ABS_X, 32767));
+        let base = pointer_dx(&tick_dt(&mut tracker, 8));
+        assert!(base > 0.0);
+
+        // Hat left engages brake -> stops pointer.
+        tracker.update(&abs(AbsoluteAxisCode::ABS_HAT0X, -1));
+        assert!(
+            tick_dt(&mut tracker, 8).is_empty(),
+            "ABS_HAT0X = -1 must engage BTN_DPAD_LEFT brake pedal"
+        );
+
+        // Direct reversal on hat axis releases brake and engages boost.
+        tracker.update(&abs(AbsoluteAxisCode::ABS_HAT0X, 1));
+        assert!(
+            pointer_dx(&tick_dt(&mut tracker, 8)) > base,
+            "ABS_HAT0X = 1 must engage BTN_DPAD_RIGHT accel pedal"
+        );
+
+        // Neutral releases boost and restores base speed.
+        tracker.update(&abs(AbsoluteAxisCode::ABS_HAT0X, 0));
+        assert!((pointer_dx(&tick_dt(&mut tracker, 8)) - base).abs() < 1e-3);
+
+        // Hybrid pad emitting both hat and key keeps brake active until both release.
+        tracker.update(&abs(AbsoluteAxisCode::ABS_HAT0X, -1));
+        tracker.update(&key(KeyCode::BTN_DPAD_LEFT, 1));
+        tracker.update(&key(KeyCode::BTN_DPAD_LEFT, 0));
+        assert!(
+            tick_dt(&mut tracker, 8).is_empty(),
+            "hat still held must keep pedal active after key release"
+        );
+        tracker.update(&abs(AbsoluteAxisCode::ABS_HAT0X, 0));
+        assert!((pointer_dx(&tick_dt(&mut tracker, 8)) - base).abs() < 1e-3);
     }
 }
 

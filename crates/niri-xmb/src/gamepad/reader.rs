@@ -1,11 +1,13 @@
 //! Per-device mapping and nonblocking evdev reader.
 use super::GamepadEvent;
-use super::context::{GrabRetry, InputGate, PadContext, QueuedEvent, RescueHold, VerbTarget};
+use super::context::{
+    GrabRetry, InputGate, PadContext, QueuedEvent, QueuedItem, RescueHold, VerbTarget,
+};
 use super::discovery::device_axis_ranges;
 use super::navi::{NaviRuntime, NaviTracker};
 use super::presets::binding_map_for;
 use super::shared::normalize_event_for_preset;
-use super::status::{GamepadReaderStatus, GamepadShared};
+use super::status::{GamepadReaderStatus, GamepadShared, active_device_in};
 use super::xmb::{ComboTracker, HatTracker};
 use crate::config::{GamepadConfig, GamepadMode, GamepadPreset, NaviAction, PopupVerb};
 use crossbeam_channel::Sender;
@@ -67,7 +69,9 @@ impl PadMapper {
     }
 
     pub fn sync(&mut self, context: PadContext) -> Vec<GamepadEvent> {
-        if context.generation == self.context.generation {
+        if context.revision == self.context.revision
+            && context.generation == self.context.generation
+        {
             return Vec::new();
         }
         // Focus moving between ordinary windows keeps held buttons, a held
@@ -184,14 +188,11 @@ impl PadMapper {
             // on a button that is also a popup verb leaves the verb in charge.
             let navi = popup && !analog && self.context.mode() == GamepadMode::Navi;
             let modset_toggle = navi
-                && event.event_type() == EventType::KEY
-                && self.tracker.modset_action(event.code()) == Some(NaviAction::XmbToggle);
+                && event_button_code(event).is_some_and(|code| {
+                    self.tracker.modset_action(code) == Some(NaviAction::XmbToggle)
+                });
             let toggles = if navi {
-                self.tracker
-                    .update_at(event, timestamp)
-                    .into_iter()
-                    .filter(|event| matches!(event, GamepadEvent::Navi(NaviAction::XmbToggle)))
-                    .collect::<Vec<_>>()
+                self.tracker.update_popup_at(event, timestamp)
             } else {
                 Vec::new()
             };
@@ -242,16 +243,30 @@ impl PadMapper {
     }
 }
 
+/// Normalize key and hat events into the same button code space for popup precedence.
+fn event_button_code(event: &InputEvent) -> Option<u16> {
+    match event.event_type() {
+        EventType::KEY => Some(event.code()),
+        EventType::ABSOLUTE => hat_axis(event.code())
+            .and_then(|axis| hat_direction(axis, event.value()))
+            .map(dpad_code),
+        _ => None,
+    }
+}
+
 /// Whether the popup verb table owns this input, in which case a navi toggle
 /// binding on the same button does not run while the popup is open.
 fn popup_owns_event(event: &InputEvent, bindings: &HashMap<u16, PopupVerb>) -> bool {
-    match event.event_type() {
-        EventType::KEY => bindings.contains_key(&event.code()),
-        EventType::ABSOLUTE => hat_axis(event.code())
-            .and_then(|axis| hat_direction(axis, event.value()))
-            .is_some_and(|index| bindings.contains_key(&dpad_code(index))),
-        _ => false,
-    }
+    event_button_code(event).is_some_and(|code| bindings.contains_key(&code))
+}
+
+pub(super) fn apply_mode_toggle(shared: &GamepadShared) {
+    let mut state = shared.state.lock().unwrap();
+    state.context.toggle();
+    shared.publish_context(&state.context);
+    drop(state);
+    let _ = shared.live_notify.try_send(());
+    shared.wake.wake();
 }
 
 pub(super) fn reconcile_grab_with(
@@ -312,7 +327,7 @@ pub(super) fn reader_loop(
     config: GamepadConfig,
     shared: &GamepadShared,
     stop: Arc<AtomicBool>,
-    tx: Sender<QueuedEvent>,
+    tx: Sender<QueuedItem>,
 ) {
     let ranges = device_axis_ranges(&device);
     let source = path.display().to_string();
@@ -347,11 +362,11 @@ pub(super) fn reader_loop(
         let sent = !events.is_empty();
         for event in events {
             if tx
-                .send(QueuedEvent {
+                .send(QueuedItem::Event(QueuedEvent {
                     source: source.clone(),
                     generation,
                     event,
-                })
+                }))
                 .is_err()
             {
                 return;
@@ -370,21 +385,24 @@ pub(super) fn reader_loop(
             let mut state = shared.state.lock().unwrap();
             let enabled = !state.context.default_controls;
             state.context.defaults(enabled);
-            shared.publish_generation(state.context.generation);
+            shared.publish_context(&state.context);
             drop(state);
             let _ = shared.live_notify.try_send(());
             shared.wake.wake();
         }
-        if shared.generation() != context.generation {
+        if shared.revision() != context.revision || shared.generation() != context.generation {
             let next = shared.state.lock().unwrap().context.clone();
-            if next.generation != context.generation {
+            if next.revision != context.revision || next.generation != context.generation {
+                let generation_changed = next.generation != context.generation;
                 send(context.generation, mapper.sync(next.clone()));
                 context = next;
-                grab_retry.reset(now);
-                send(
-                    context.generation,
-                    vec![GamepadEvent::ModeChanged(context.mode())],
-                );
+                if generation_changed {
+                    grab_retry.reset(now);
+                    send(
+                        context.generation,
+                        vec![GamepadEvent::ModeChanged(context.mode())],
+                    );
+                }
             }
         }
         let was_owned = reader.owns_pad;
@@ -406,13 +424,14 @@ pub(super) fn reader_loop(
                 state.readers.insert(source.clone(), reader.clone());
                 notify_live = true;
             }
-            if let Some(live) = state.live.get_mut(&source) {
-                let previous_input = live.last_input;
-                live.deliberate_tick(now);
-                if live.last_input != previous_input {
-                    notify_live = true;
-                    wake_daemon = true;
-                }
+            let prev_active = active_device_in(&state);
+            let deliberate_updated = state
+                .live
+                .get_mut(&source)
+                .is_some_and(|live| live.deliberate_tick(now));
+            if deliberate_updated && active_device_in(&state) != prev_active {
+                notify_live = true;
+                wake_daemon = true;
             }
         }
         if notify_live {
@@ -466,35 +485,38 @@ pub(super) fn reader_loop(
         let batch_now = Instant::now();
         for raw in events {
             // Do not map a batch with a context superseded during the poll.
-            if shared.generation() != context.generation {
+            if shared.revision() != context.revision || shared.generation() != context.generation {
                 let next = shared.state.lock().unwrap().context.clone();
-                if next.generation != context.generation {
+                if next.revision != context.revision || next.generation != context.generation {
+                    let generation_changed = next.generation != context.generation;
                     send(context.generation, mapper.sync(next.clone()));
                     context = next;
-                    grab_retry.reset(batch_now);
-                    let was_owned = reader.owns_pad;
-                    reconcile_grab(
-                        &mut device,
-                        &path,
-                        mapper.wants_grab(),
-                        &mut grab_retry,
-                        &mut reader,
-                        batch_now,
-                    );
-                    if !was_owned && reader.owns_pad {
-                        mapper.gate.transition();
+                    if generation_changed {
+                        grab_retry.reset(batch_now);
+                        let was_owned = reader.owns_pad;
+                        reconcile_grab(
+                            &mut device,
+                            &path,
+                            mapper.wants_grab(),
+                            &mut grab_retry,
+                            &mut reader,
+                            batch_now,
+                        );
+                        if !was_owned && reader.owns_pad {
+                            mapper.gate.transition();
+                        }
+                        if let Ok(mut state) = shared.state.lock()
+                            && state.readers.get(&source) != Some(&reader)
+                        {
+                            state.readers.insert(source.clone(), reader.clone());
+                            drop(state);
+                            let _ = shared.live_notify.try_send(());
+                        }
+                        send(
+                            context.generation,
+                            vec![GamepadEvent::ModeChanged(context.mode())],
+                        );
                     }
-                    if let Ok(mut state) = shared.state.lock()
-                        && state.readers.get(&source) != Some(&reader)
-                    {
-                        state.readers.insert(source.clone(), reader.clone());
-                        drop(state);
-                        let _ = shared.live_notify.try_send(());
-                    }
-                    send(
-                        context.generation,
-                        vec![GamepadEvent::ModeChanged(context.mode())],
-                    );
                 }
             }
             let event = normalize_event_for_preset(&raw, preset);
@@ -513,21 +535,11 @@ pub(super) fn reader_loop(
                 .unwrap_or_default();
             let (toggle, events) = mapper.feed(&event, timestamp, reader.owns_pad);
             if toggle {
-                let mut state = shared.state.lock().unwrap();
-                state.context.toggle();
-                shared.publish_generation(state.context.generation);
-                drop(state);
-                shared.wake.wake();
+                apply_mode_toggle(shared);
                 continue;
             }
             send(context.generation, events);
         }
     }
     send(context.generation, mapper.tracker.reset());
-    // Closing the file descriptor always releases its EVIOCGRAB.
-    if let Ok(mut state) = shared.state.lock() {
-        state.readers.remove(&source);
-    }
-    let _ = shared.live_notify.try_send(());
-    shared.wake.wake();
 }

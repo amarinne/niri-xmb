@@ -1,7 +1,7 @@
 //! Hotplug supervisor, reader threads, and the public gamepad service.
 
 use super::GamepadEvent;
-use super::context::{OutputLedger, PadContext, QueuedEvent};
+use super::context::{OutputLedger, PadContext, QueuedItem};
 use super::discovery::hotplug_diff;
 use super::navi::NaviRuntime;
 use super::presets::{binding_map_for, has_gamepad_input, record_controller};
@@ -36,11 +36,40 @@ const MAX_DISCOVERY_ERRORS: usize = 8;
 /// Dropping the service stops the watcher and joins every reader. The receiver
 /// is drained by the daemon loop after it is woken.
 pub struct GamepadService {
-    rx: Receiver<QueuedEvent>,
+    rx: Receiver<QueuedItem>,
     outputs: Mutex<OutputLedger>,
     shared: GamepadShared,
     supervisor: Option<JoinHandle<()>>,
     publisher: Option<JoinHandle<()>>,
+}
+
+/// Centrally retire a stopped or panicked reader's registration and output ownership.
+pub(super) fn retire_reader_source(source: &str, shared: &GamepadShared, tx: &Sender<QueuedItem>) {
+    let mut removed = false;
+    if let Ok(mut state) = shared.state.lock() {
+        removed |= state.readers.remove(source).is_some();
+        removed |= state.live.remove(source).is_some();
+    }
+    let _ = tx.send(QueuedItem::SourceClosed {
+        source: source.to_string(),
+    });
+    if removed {
+        let _ = shared.live_notify.try_send(());
+    }
+    shared.wake.wake();
+}
+
+/// Ensures reader exit—including panic unwind—retires registration and held outputs.
+struct ReaderCleanupGuard {
+    source: String,
+    shared: GamepadShared,
+    tx: Sender<QueuedItem>,
+}
+
+impl Drop for ReaderCleanupGuard {
+    fn drop(&mut self) {
+        retire_reader_source(&self.source, &self.shared, &self.tx);
+    }
 }
 
 struct ActiveReader {
@@ -300,6 +329,7 @@ impl GamepadService {
         let context =
             PadContext::new(navi.default_mode).with_studio_navigation(config.studio_navigation);
         let initial_generation = context.generation;
+        let initial_revision = context.revision;
         let discovery = GamepadDiscoveryStatus {
             mode: if config.devices.is_empty() {
                 "automatic".to_string()
@@ -320,6 +350,7 @@ impl GamepadService {
         let shared = GamepadShared {
             stop,
             generation: Arc::new(AtomicU64::new(initial_generation)),
+            revision: Arc::new(AtomicU64::new(initial_revision)),
             state: Arc::new(Mutex::new(GamepadSharedState {
                 context,
                 readers: HashMap::new(),
@@ -383,14 +414,16 @@ impl GamepadService {
 
     pub fn set_context(&self, focus: Option<(u64, String)>, popup: bool) {
         let mut state = self.shared.state.lock().unwrap();
-        let generation = state.context.generation;
+        let prev_generation = state.context.generation;
+        let prev_revision = state.context.revision;
         state.context.focus(focus, popup);
-        let changed = generation != state.context.generation;
-        if changed {
-            self.shared.publish_generation(state.context.generation);
+        let generation_changed = prev_generation != state.context.generation;
+        let revision_changed = prev_revision != state.context.revision;
+        if revision_changed {
+            self.shared.publish_context(&state.context);
         }
         drop(state);
-        if changed {
+        if generation_changed {
             let _ = self.shared.live_notify.try_send(());
         }
     }
@@ -399,7 +432,7 @@ impl GamepadService {
         let mut state = self.shared.state.lock().unwrap();
         if let Some(enabled) = enabled {
             state.context.defaults(enabled);
-            self.shared.publish_generation(state.context.generation);
+            self.shared.publish_context(&state.context);
         }
         let active = state.context.default_controls;
         drop(state);
@@ -415,9 +448,15 @@ impl GamepadService {
             if let Some(event) = outputs.next_release(generation) {
                 return Some(event);
             }
-            let queued = self.rx.try_recv().ok()?;
-            if let Some(event) = outputs.accept(queued, generation) {
-                return Some(event);
+            match self.rx.try_recv().ok()? {
+                QueuedItem::Event(queued) => {
+                    if let Some(event) = outputs.accept(queued, generation) {
+                        return Some(event);
+                    }
+                }
+                QueuedItem::SourceClosed { source } => {
+                    outputs.release_source(&source);
+                }
             }
         }
     }
@@ -443,7 +482,7 @@ fn supervisor_loop(
     combo_codes: Arc<HashSet<u16>>,
     navi: Arc<NaviRuntime>,
     shared: GamepadShared,
-    tx: Sender<QueuedEvent>,
+    tx: Sender<QueuedItem>,
 ) {
     let mut active: HashMap<NodeId, ActiveReader> = HashMap::new();
     let mut supervisor = SupervisorState::new();
@@ -471,15 +510,23 @@ fn supervisor_loop(
 
         for node in finished {
             if let Some(reader) = active.remove(&node) {
-                let _ = reader.handle.join();
-                tracing::info!(path = %node.path.display(), "gamepad reader stopped");
+                let source = reader.path.display().to_string();
+                let panicked = reader.handle.join().is_err();
+                retire_reader_source(&source, &shared, &tx);
+                if panicked {
+                    tracing::error!(path = %node.path.display(), "gamepad reader panicked");
+                } else {
+                    tracing::info!(path = %node.path.display(), "gamepad reader stopped");
+                }
             }
         }
 
         for node in plan.stop_nodes {
             if let Some(reader) = active.remove(&node) {
+                let source = reader.path.display().to_string();
                 reader.stop.store(true, Ordering::Relaxed);
                 let _ = reader.handle.join();
+                retire_reader_source(&source, &shared, &tx);
                 tracing::info!(path = %node.path.display(), "gamepad disconnected");
             }
         }
@@ -547,13 +594,18 @@ fn supervisor_loop(
                 state.connected = next_connected;
                 notify_live = true;
             }
+            let prev_readers = state.readers.len();
+            state
+                .readers
+                .retain(|path, _| live_session_is_active(path, &reader_paths));
+            if state.readers.len() != prev_readers {
+                notify_live = true;
+            }
             state
                 .live
                 .retain(|path, _| live_session_is_active(path, &reader_paths));
-            if reset_mode && state.context.requested != GamepadMode::Game {
-                state.context.requested = GamepadMode::Game;
-                state.context.generation += 1;
-                shared.publish_generation(state.context.generation);
+            if reset_mode && state.context.reset_requested_to_game() {
+                shared.publish_context(&state.context);
                 wake_daemon = true;
                 notify_live = true;
             }
@@ -572,8 +624,10 @@ fn supervisor_loop(
     }
 
     for (node, reader) in active.drain() {
+        let source = reader.path.display().to_string();
         reader.stop.store(true, Ordering::Relaxed);
         let _ = reader.handle.join();
+        retire_reader_source(&source, &shared, &tx);
         tracing::debug!(path = %node.path.display(), "gamepad reader stopped");
     }
     if let Ok(mut state) = shared.state.lock() {
@@ -590,7 +644,7 @@ fn start_reader(
     combo_codes: &HashSet<u16>,
     navi: &NaviRuntime,
     shared: &GamepadShared,
-    tx: &Sender<QueuedEvent>,
+    tx: &Sender<QueuedItem>,
 ) -> Result<Option<ActiveReader>> {
     let device =
         Device::open(path).with_context(|| format!("cannot open gamepad {}", path.display()))?;
@@ -633,6 +687,11 @@ fn start_reader(
     let handle = thread::Builder::new()
         .name("niri-xmb-gamepad".into())
         .spawn(move || {
+            let _cleanup = ReaderCleanupGuard {
+                source: live_key.clone(),
+                shared: shared.clone(),
+                tx: tx.clone(),
+            };
             if let Ok(mut state) = shared.state.lock() {
                 state.live.insert(live_key.clone(), GamepadLive::default());
             }
@@ -646,11 +705,6 @@ fn start_reader(
                 thread_stop,
                 tx,
             );
-            if let Ok(mut state) = shared.state.lock() {
-                state.live.remove(&live_key);
-                shared.wake.wake();
-            }
-            let _ = shared.live_notify.try_send(());
         })
         .context("failed to spawn gamepad reader")?;
     tracing::info!(
@@ -674,6 +728,7 @@ fn start_reader(
 
 #[cfg(test)]
 mod tests {
+    use super::super::context::QueuedEvent;
     use super::*;
     use crate::wake::WakePipe;
     use std::collections::BTreeSet;
@@ -1252,6 +1307,218 @@ mod tests {
                 "OS keys/buttons stuck after unplug-all: {os_held:?} seed={seed}"
             );
         }
+    }
+
+    #[test]
+    fn reader_panic_retires_readers_map_live_and_output_ledger_holds() {
+        use super::super::status::GamepadReaderStatus;
+        use evdev::KeyCode;
+
+        let wake = WakePipe::new().unwrap();
+        let (live_notify, notify_rx) = bounded::<()>(1);
+        let (tx, rx) = unbounded::<QueuedItem>();
+        let shared = GamepadShared {
+            stop: Arc::new(AtomicBool::new(false)),
+            generation: Arc::new(AtomicU64::new(0)),
+            revision: Arc::new(AtomicU64::new(0)),
+            state: Arc::new(Mutex::new(GamepadSharedState {
+                context: PadContext::new(GamepadMode::Navi),
+                readers: HashMap::from([
+                    (
+                        "pad-a".into(),
+                        GamepadReaderStatus {
+                            path: "pad-a".into(),
+                            owns_pad: true,
+                            grabbed: true,
+                            grab_error: None,
+                        },
+                    ),
+                    (
+                        "pad-b".into(),
+                        GamepadReaderStatus {
+                            path: "pad-b".into(),
+                            owns_pad: true,
+                            grabbed: true,
+                            grab_error: None,
+                        },
+                    ),
+                ]),
+                connected: Vec::new(),
+                live: HashMap::from([
+                    ("pad-a".into(), GamepadLive::default()),
+                    ("pad-b".into(), GamepadLive::default()),
+                ]),
+                discovery: GamepadDiscoveryStatus {
+                    mode: "automatic".into(),
+                    last_scan_ms: 0,
+                    candidates: 2,
+                    accepted: 2,
+                    rejected: 0,
+                    errors: vec![],
+                },
+            })),
+            hints: GamepadHints::Auto,
+            preset: GamepadPreset::Auto,
+            open_combo: true,
+            live_notify,
+            wake: wake.handle(),
+        };
+
+        // Both pads hold KEY_A; pad-a also holds exclusive KEY_B and BTN_LEFT.
+        let mut ledger = OutputLedger::default();
+        assert!(ledger.next_release(0).is_none());
+        assert_eq!(
+            ledger.accept(
+                QueuedEvent {
+                    source: "pad-a".into(),
+                    generation: 0,
+                    event: GamepadEvent::Keyboard {
+                        code: KeyCode::KEY_A.0,
+                        pressed: true,
+                    },
+                },
+                0
+            ),
+            Some(GamepadEvent::Keyboard {
+                code: KeyCode::KEY_A.0,
+                pressed: true,
+            })
+        );
+        assert_eq!(
+            ledger.accept(
+                QueuedEvent {
+                    source: "pad-b".into(),
+                    generation: 0,
+                    event: GamepadEvent::Keyboard {
+                        code: KeyCode::KEY_A.0,
+                        pressed: true,
+                    },
+                },
+                0
+            ),
+            None
+        );
+        assert_eq!(
+            ledger.accept(
+                QueuedEvent {
+                    source: "pad-a".into(),
+                    generation: 0,
+                    event: GamepadEvent::Keyboard {
+                        code: KeyCode::KEY_B.0,
+                        pressed: true,
+                    },
+                },
+                0
+            ),
+            Some(GamepadEvent::Keyboard {
+                code: KeyCode::KEY_B.0,
+                pressed: true,
+            })
+        );
+        assert_eq!(
+            ledger.accept(
+                QueuedEvent {
+                    source: "pad-a".into(),
+                    generation: 0,
+                    event: GamepadEvent::PointerButton {
+                        button: KeyCode::BTN_LEFT.0,
+                        pressed: true,
+                    },
+                },
+                0
+            ),
+            Some(GamepadEvent::PointerButton {
+                button: KeyCode::BTN_LEFT.0,
+                pressed: true,
+            })
+        );
+
+        // Simulate a reader thread panicking mid-loop with the cleanup guard active.
+        let guard_shared = shared.clone();
+        let guard_tx = tx.clone();
+        let handle = thread::spawn(move || {
+            let _cleanup = ReaderCleanupGuard {
+                source: "pad-a".into(),
+                shared: guard_shared,
+                tx: guard_tx,
+            };
+            panic!("simulated reader panic");
+        });
+        assert!(handle.join().is_err());
+
+        // Reader registration and live entry for pad-a are removed immediately.
+        let status = build_status(&shared);
+        assert_eq!(
+            status
+                .readers
+                .iter()
+                .map(|r| r.path.as_str())
+                .collect::<Vec<_>>(),
+            vec!["pad-b"]
+        );
+        assert_eq!(
+            status
+                .live
+                .iter()
+                .map(|l| l.path.as_str())
+                .collect::<Vec<_>>(),
+            vec!["pad-b"]
+        );
+        assert!(notify_rx.try_recv().is_ok());
+
+        // Drain queued items through OutputLedger: pad-a's exclusive holds release,
+        // while KEY_A stays held because pad-b still owns it.
+        let mut drained = Vec::new();
+        while let Ok(item) = rx.try_recv() {
+            match item {
+                QueuedItem::Event(ev) => {
+                    if let Some(out) = ledger.accept(ev, 0) {
+                        drained.push(out);
+                    }
+                }
+                QueuedItem::SourceClosed { source } => {
+                    ledger.release_source(&source);
+                }
+            }
+            while let Some(rel) = ledger.next_release(0) {
+                drained.push(rel);
+            }
+        }
+        assert_eq!(
+            drained,
+            vec![
+                GamepadEvent::PointerButton {
+                    button: KeyCode::BTN_LEFT.0,
+                    pressed: false,
+                },
+                GamepadEvent::Keyboard {
+                    code: KeyCode::KEY_B.0,
+                    pressed: false,
+                },
+            ]
+        );
+
+        // Central supervisor retirement also removes pad-b's stranded reader entry
+        // and releases its remaining KEY_A hold.
+        retire_reader_source("pad-b", &shared, &tx);
+        assert!(build_status(&shared).readers.is_empty());
+        assert!(build_status(&shared).live.is_empty());
+        let mut final_releases = Vec::new();
+        while let Ok(item) = rx.try_recv() {
+            if let QueuedItem::SourceClosed { source } = item {
+                ledger.release_source(&source);
+            }
+            while let Some(rel) = ledger.next_release(0) {
+                final_releases.push(rel);
+            }
+        }
+        assert_eq!(
+            final_releases,
+            vec![GamepadEvent::Keyboard {
+                code: KeyCode::KEY_A.0,
+                pressed: false,
+            }]
+        );
     }
 }
 
