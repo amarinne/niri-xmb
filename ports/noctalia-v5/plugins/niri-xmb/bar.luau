@@ -1284,7 +1284,7 @@ render = function()
         indicatorMode = "dot"
     end
     local hideEmpty = config("hide_empty_workspaces", false)
-    local inactiveOpacity = config("group_opacity", 0.72)
+    local inactiveOpacity = config("group_opacity", 0.95)
     local children = {}
 
     for _, workspace in ipairs(output.workspaces or {}) do

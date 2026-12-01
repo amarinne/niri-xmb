@@ -1,4 +1,4 @@
-# rpkg spec for niri-xmb. Copy to the repository root as niri-xmb.spec.rpkg.
+# rpkg spec for niri-xmb.
 %global debug_package %{nil}
 %global version {{{ git describe --tags --long --abbrev=8 --match 'v[0-9]*' | sed 's/^v//;s/-\([0-9]*\)-g/.git.\1./' }}}
 

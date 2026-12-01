@@ -2378,6 +2378,24 @@ test("floating drop completion is not swallowed by an active tiled pendingDrop",
     assertTrue(#env.reads > readsBefore, "floating drop failure triggered canonical refresh")
 end)
 
+test("unset group_opacity defaults to 0.95 matching plugin.toml", function()
+    local manifestPath = scriptDir .. "/../plugin.toml"
+    local manifestFile = assert(io.open(manifestPath, "r"), "plugin.toml readable")
+    local manifest = manifestFile:read("*a")
+    manifestFile:close()
+    local declaredDefault = manifest:match('key%s*=%s*"group_opacity".-default%s*=%s*([%d%.]+)')
+    assertEqual(tonumber(declaredDefault), 0.95, "plugin.toml declares group_opacity default 0.95")
+
+    local env = newEnvironment()
+    env.settings.group_opacity = nil
+    setMirror(env, snapshot(1, 0, { activeWorkspace = 1, focusedWindow = 10 }))
+    loadPlugin(env)
+    update()
+
+    assertEqual(findNode(env.lastTree, "workspace-auto-1").opacity, 1.0, "active workspace opacity is 1.0")
+    assertEqual(findNode(env.lastTree, "workspace-auto-2").opacity, 0.95, "inactive workspace defaults to 0.95 opacity")
+end)
+
 -- Run ------------------------------------------------------------------------
 
 for _, case in ipairs(tests) do
