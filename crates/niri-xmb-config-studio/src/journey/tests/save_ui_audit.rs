@@ -737,3 +737,366 @@ fn hot_save_settles_distinctly_and_does_not_retry_failed_saves() {
     assert!(!harness.state().save_in_flight);
     assert!(!harness.state().hot_save_pending);
 }
+
+/// A4-01: undoing/redoing across a theme switch between two themes with
+/// overlapping and disjoint keys refreshes theme metadata BEFORE diffing so
+/// patches are never computed against the stale theme and Hot Save stays clean.
+#[test]
+fn theme_switch_undo_redo_rebinds_theme_ownership_before_diffing_and_hot_save() {
+    let dir = audit_dir("a4-01-theme-undo");
+    fs::create_dir_all(dir.join("themes")).unwrap();
+    let config_path = dir.join("config.toml");
+    let theme_a = dir.join("themes/a.toml");
+    let theme_b = dir.join("themes/b.toml");
+    let theme_a_initial = "[style]\nbackground = \"#FF111111\"\naccent = \"#FF222222\"\n";
+    let theme_b_initial = "[style]\nbackground = \"#FF333333\"\npanel_radius = 24.0\n";
+    fs::write(&theme_a, theme_a_initial).unwrap();
+    fs::write(&theme_b, theme_b_initial).unwrap();
+    fs::write(
+        &config_path,
+        "theme = \"themes/a.toml\"\n[style]\npanel_radius = 12.0\n",
+    )
+    .unwrap();
+
+    let mut harness = require_harness([1440.0, 920.0], config_path.clone());
+    {
+        let app = harness.state_mut();
+        app.hot_save = true;
+        assert_eq!(app.theme_style_key, "themes/a.toml");
+        assert!(!app.dirty());
+
+        // Switch Theme A -> Theme B.
+        app.change_theme(Some("themes/b.toml".to_string()));
+        app.sync_history();
+        assert_eq!(app.theme_style_key, "themes/b.toml");
+        assert!(app.dirty());
+        assert_eq!(app.patch().set.get("theme"), Some(&json!("themes/b.toml")));
+        assert!(app.theme_patch().is_empty());
+
+        // Undo immediately: must rebind to Theme A BEFORE reconciling dirty state.
+        app.undo();
+        assert_eq!(app.theme_style_key, "themes/a.toml");
+        assert_eq!(
+            app.theme_file.as_ref().map(|t| t.label.as_str()),
+            Some("themes/a.toml")
+        );
+        assert!(
+            app.patch().is_empty(),
+            "undoing theme switch must leave config patch empty: {:?}",
+            app.patch()
+        );
+        assert!(
+            app.theme_patch().is_empty(),
+            "undoing theme switch must not cache bogus theme diffs: {:?}",
+            app.theme_patch()
+        );
+        assert!(!app.dirty());
+        assert!(!app.hot_save_pending);
+
+        // Redo back to Theme B: must rebind to Theme B BEFORE reconciling.
+        app.redo();
+        assert_eq!(app.theme_style_key, "themes/b.toml");
+        assert_eq!(
+            app.theme_file.as_ref().map(|t| t.label.as_str()),
+            Some("themes/b.toml")
+        );
+        assert_eq!(app.patch().set.get("theme"), Some(&json!("themes/b.toml")));
+        assert!(
+            app.theme_patch().is_empty(),
+            "redoing theme switch must not emit stale Theme A diffs: {:?}",
+            app.theme_patch()
+        );
+        assert!(app.dirty());
+    }
+    // Verify neither theme file was corrupted.
+    assert_eq!(fs::read_to_string(&theme_a).unwrap(), theme_a_initial);
+    assert_eq!(fs::read_to_string(&theme_b).unwrap(), theme_b_initial);
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// A4-02: `load_path` and `initialize_config` invalidate in-flight save and
+/// restart generations so late completions from a previous document cannot
+/// corrupt the newly loaded document or stamp stale errors onto it.
+#[test]
+fn load_path_and_initialize_config_invalidate_in_flight_save_and_restart() {
+    let dir = audit_dir("a4-02-load-gen");
+    let config_1 = journey_config("a4_02_cfg1");
+    let config_2 = dir.join("config2.toml");
+    let text_2 = fs::read_to_string(&config_1)
+        .unwrap()
+        .replace("height = 370", "height = 480");
+    fs::write(&config_2, &text_2).unwrap();
+
+    let mut harness = require_harness([1440.0, 920.0], config_1.clone());
+    let (stale_save_gen, stale_restart_gen, stale_model);
+    {
+        let app = harness.state_mut();
+        app.hot_save = false;
+        stale_model = app.model.clone();
+        stale_save_gen = app.save_generation.wrapping_add(1);
+        app.save_generation = stale_save_gen;
+        app.save_in_flight = true;
+        stale_restart_gen = app.restart_generation.wrapping_add(1);
+        app.restart_generation = stale_restart_gen;
+        app.restart_in_flight = true;
+
+        // Load Config 2 while Config 1's save + restart are in flight.
+        app.load_path(&config_2.display().to_string());
+        assert!(!app.save_in_flight);
+        assert!(!app.restart_in_flight);
+        assert_ne!(app.save_generation, stale_save_gen);
+        assert_ne!(app.restart_generation, stale_restart_gen);
+        assert_eq!(app.model["popup"]["height"], json!(480));
+        let cfg2_sha = app.sha256.clone();
+
+        // Deliver late Config 1 SaveResult and RestartResult failure.
+        app.save_tx
+            .send(crate::SaveResult {
+                generation: stale_save_gen,
+                model: stale_model,
+                result: json!({
+                    "ok": true,
+                    "saved": true,
+                    "sha256": "deadbeef",
+                    "candidate": "[popup]\nheight = 370\n",
+                }),
+            })
+            .unwrap();
+        app.restart_tx
+            .send(crate::RestartResult {
+                generation: stale_restart_gen,
+                result: json!({"ok": false, "error": "stale config1 restart failure"}),
+            })
+            .unwrap();
+        app.poll_save();
+        app.poll_restart();
+
+        assert_eq!(app.loaded["popup"]["height"], json!(480));
+        assert_eq!(app.sha256, cfg2_sha);
+        assert!(app.error.is_empty(), "stale error leaked: {}", app.error);
+        assert!(!app.dirty());
+
+        // Same generation invalidation holds for `initialize_config`.
+        let init_save_gen = app.save_generation.wrapping_add(1);
+        app.save_generation = init_save_gen;
+        app.save_in_flight = true;
+        let init_restart_gen = app.restart_generation.wrapping_add(1);
+        app.restart_generation = init_restart_gen;
+        app.restart_in_flight = true;
+        app.missing_config_path = dir.join("fresh.toml").display().to_string();
+        app.initialize_config();
+        assert!(!app.save_in_flight);
+        assert!(!app.restart_in_flight);
+        assert_ne!(app.save_generation, init_save_gen);
+        assert_ne!(app.restart_generation, init_restart_gen);
+    }
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// A4-03: switching themes while a save is in flight must not let the older
+/// theme's full or partial write metadata overwrite the newly selected theme's
+/// `ThemeFile` hash or ownership keys.
+#[test]
+fn mid_save_theme_switch_protects_new_theme_meta_on_full_and_partial_save() {
+    let dir = audit_dir("a4-03-mid-save-theme");
+    fs::create_dir_all(dir.join("themes")).unwrap();
+    let config_path = dir.join("config.toml");
+    let theme_a = dir.join("themes/a.toml");
+    let theme_b = dir.join("themes/b.toml");
+    fs::write(&theme_a, "[style]\nbackground = \"#FF111111\"\n").unwrap();
+    fs::write(&theme_b, "[style]\naccent = \"#FF222222\"\n").unwrap();
+    fs::write(
+        &config_path,
+        "theme = \"themes/a.toml\"\n[style]\npanel_radius = 12.0\n",
+    )
+    .unwrap();
+
+    let mut harness = require_harness([1440.0, 920.0], config_path.clone());
+    {
+        let app = harness.state_mut();
+        app.hot_save = false;
+        // Edit Theme A and capture its in-flight model.
+        app.model["style"]["background"] = json!("#FFAAAAAA");
+        app.sync_history();
+        let saved_model_a = app.model.clone();
+
+        // Switch to Theme B while Theme A's save is in flight.
+        app.change_theme(Some("themes/b.toml".to_string()));
+        app.sync_history();
+        let theme_b_sha = app.theme_file.as_ref().unwrap().sha256.clone();
+        let theme_b_keys = app.theme_file.as_ref().unwrap().keys.clone();
+        assert!(theme_b_keys.contains("accent"));
+        assert!(!theme_b_keys.contains("background"));
+
+        // 1. Partial save completion for Theme A must NOT mutate Theme B.
+        let gen_partial = app.save_generation.wrapping_add(1);
+        app.save_generation = gen_partial;
+        app.save_in_flight = true;
+        app.save_tx
+            .send(crate::SaveResult {
+                generation: gen_partial,
+                model: saved_model_a.clone(),
+                result: json!({
+                    "ok": false,
+                    "error": "config rename failed",
+                    "theme_saved": true,
+                    "theme": {
+                        "path": theme_a.display().to_string(),
+                        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "keys": ["background"],
+                        "style": {"background": "#FFAAAAAA"},
+                    }
+                }),
+            })
+            .unwrap();
+        app.poll_save();
+        assert_eq!(app.theme_file.as_ref().unwrap().label, "themes/b.toml");
+        assert_eq!(app.theme_file.as_ref().unwrap().sha256, theme_b_sha);
+        assert_eq!(app.theme_file.as_ref().unwrap().keys, theme_b_keys);
+
+        // 2. Full save completion for Theme A must also preserve Theme B's ThemeFile.
+        let gen_full = app.save_generation.wrapping_add(1);
+        app.save_generation = gen_full;
+        app.save_in_flight = true;
+        app.save_tx
+            .send(crate::SaveResult {
+                generation: gen_full,
+                model: saved_model_a,
+                result: json!({
+                    "ok": true,
+                    "saved": true,
+                    "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                    "candidate": "theme = \"themes/a.toml\"\n[style]\npanel_radius = 12.0\n",
+                    "theme": {
+                        "path": theme_a.display().to_string(),
+                        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "keys": ["background"],
+                        "style": {"background": "#FFAAAAAA"},
+                    }
+                }),
+            })
+            .unwrap();
+        app.poll_save();
+        assert_eq!(app.theme_style_key, "themes/b.toml");
+        assert_eq!(app.theme_file.as_ref().unwrap().label, "themes/b.toml");
+        assert_eq!(app.theme_file.as_ref().unwrap().sha256, theme_b_sha);
+        assert_eq!(app.theme_file.as_ref().unwrap().keys, theme_b_keys);
+        assert!(
+            app.dirty(),
+            "Theme B switch remains unsaved relative to saved Theme A"
+        );
+        assert_eq!(app.patch().set.get("theme"), Some(&json!("themes/b.toml")));
+    }
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// A4-09 & A4-15 & A4-20: `save()` respects `restart_in_flight`, Hot Save
+/// keeps `hot_save_pending` while busy, global shortcuts stay blocked during
+/// modals, `menu_activate` checks enablement, and async validation tracks
+/// candidate freshness per patch key.
+#[test]
+fn save_busy_gate_modal_shortcut_guard_and_async_validate_freshness() {
+    let config = journey_config("a4_09_15_20_gates");
+    let mut harness = require_harness([1440.0, 920.0], config);
+    {
+        let app = harness.state_mut();
+        app.hot_save = true;
+        app.model["popup"]["height"] = json!(422);
+        app.sync_history();
+        assert!(app.dirty());
+        assert!(app.hot_save_pending);
+
+        // A4-09: while a standalone restart is in flight, `save(true)` must return
+        // false without dispatching, and `hot_save_pending` must stay armed.
+        app.restart_in_flight = true;
+        assert!(!app.save(true), "save must not overlap restart_in_flight");
+        assert!(!app.save_in_flight);
+        assert!(app.hot_save_pending);
+
+        // A4-20: menu_activate refuses disabled Save row when busy.
+        app.show_menu = true;
+        app.menu_index = 0;
+        app.menu_activate();
+        assert!(
+            app.show_menu,
+            "activating a disabled menu row must be a no-op"
+        );
+        assert!(!app.save_in_flight);
+        app.show_menu = false;
+        app.restart_in_flight = false;
+    }
+
+    // A4-15: Ctrl+Z and Ctrl+S must NOT fire while load_confirm or show_menu is open.
+    {
+        let app = harness.state_mut();
+        app.hot_save = false;
+        app.hot_save_pending = false;
+        app.request_load();
+        assert!(app.load_confirm.is_some());
+    }
+    press_shortcut(&mut harness, egui::Modifiers::CTRL, egui::Key::Z);
+    assert_eq!(
+        harness.state().model["popup"]["height"],
+        json!(422),
+        "Ctrl+Z must not undo behind load_confirm"
+    );
+    press_shortcut(&mut harness, egui::Modifiers::CTRL, egui::Key::S);
+    assert!(
+        !harness.state().save_in_flight,
+        "Ctrl+S must not save behind load_confirm"
+    );
+    harness.state_mut().cancel_load_confirm();
+
+    // Also gated while main menu is open.
+    harness.state_mut().toggle_menu();
+    assert!(harness.state().show_menu);
+    press_shortcut(&mut harness, egui::Modifiers::CTRL, egui::Key::Z);
+    assert_eq!(
+        harness.state().model["popup"]["height"],
+        json!(422),
+        "Ctrl+Z must not undo while main menu is open"
+    );
+    harness.state_mut().show_menu = false;
+
+    // A4-20: async validation sets candidate_patch_key and subsequent edits invalidate it.
+    let key = harness.state_mut().current_patch_key();
+    harness.state_mut().start_validate(key.clone(), false);
+    assert!(harness.state().validate_in_flight);
+    poll_frames(&mut harness, 400, |h| !h.state().validate_in_flight);
+    assert_eq!(harness.state().candidate_patch_key, key);
+    assert!(harness.state().candidate.contains("height = 422"));
+
+    // Editing invalidates the cached candidate key so Open Pending TOML never uses stale text.
+    harness.state_mut().model["popup"]["height"] = json!(433);
+    harness.state_mut().sync_history();
+    assert!(harness.state().candidate_patch_key.is_empty());
+    assert!(harness.state().candidate.is_empty());
+}
+
+/// A4-13: `write_pending_preview` writes inside the owner-private runtime dir
+/// with `0600` permissions rather than the predictable shared `/tmp` path.
+#[test]
+fn pending_preview_file_is_owner_private() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let path = crate::ui::write_pending_preview("[popup]\nheight = 422\n")
+        .expect("write owner-private preview");
+    let runtime = niri_xmb::paths::runtime_dir();
+    if let Some(dir) = runtime {
+        assert!(
+            path.starts_with(&dir),
+            "expected preview under XDG_RUNTIME_DIR ({}), got {}",
+            dir.display(),
+            path.display()
+        );
+    } else {
+        assert_ne!(path, crate::changes::preview_path());
+    }
+    let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "[popup]\nheight = 422\n"
+    );
+    let _ = fs::remove_file(&path);
+}

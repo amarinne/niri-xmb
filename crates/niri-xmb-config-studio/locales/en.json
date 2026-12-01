@@ -590,9 +590,6 @@
     "ui.action.discard_and_load": {
       "label": "Discard & Load"
     },
-    "ui.action.dismiss": {
-      "label": "Dismiss"
-    },
     "ui.action.hot_save": {
       "description": "Restarts daemon after each valid edit",
       "label": "Hot Save",
@@ -621,6 +618,11 @@
       "label": "+ New Theme",
       "reason": "side-effect"
     },
+    "ui.action.redo": {
+      "description": "Reapplies last undone edit (Ctrl+Shift+Z)",
+      "label": "Redo",
+      "reason": "side-effect"
+    },
     "ui.action.reset_consumer": {
       "description": "Keeps the source and trigger speed switch",
       "label": "Reset",
@@ -636,6 +638,11 @@
     },
     "ui.action.save_restart": {
       "label": "Save & Restart"
+    },
+    "ui.action.undo": {
+      "description": "Reverts last edit (Ctrl+Z)",
+      "label": "Undo",
+      "reason": "side-effect"
     },
     "ui.buttons.default_set_fallback": {
       "label": "Default: Base"

@@ -8,14 +8,15 @@
 //! device paths, axis names) are also checked directly, so a parse
 //! failure in one field never hides an error in another.
 
-use crate::model::{COLOR_FIELDS, get_path as get};
+use crate::model::{COLOR_FIELDS, expand_home, get_path as get};
 use niri_xmb::config::{
-    ANIMATION_OPEN_SCALE_MAX, ANIMATION_OPEN_SCALE_MIN, BarConfig, Config, ConfigLengthKind,
-    MAX_BAR_THICKNESS_PX, MAX_DURATION_MS, MAX_LOGICAL_DIMENSION_PX, PopupPlacement,
-    validate_length_json, validate_output_name,
+    ANIMATION_OPEN_SCALE_MAX, ANIMATION_OPEN_SCALE_MIN, AnimationConfig, BarConfig, BehaviorConfig,
+    Config, ConfigLengthKind, GamepadConfig, MAX_BAR_SCROLL_REPEAT_MS, MAX_BAR_THICKNESS_PX,
+    MAX_DURATION_MS, MAX_LOGICAL_DIMENSION_PX, PeekConfig, PopupConfig, PopupPlacement,
+    StyleConfig, validate_length_json, validate_output_name,
 };
 use niri_xmb::draw::StyleColor;
-use serde_json::Value;
+use serde_json::{Map, Value};
 use std::path::Path;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -70,7 +71,7 @@ pub fn field_errors(model: &Value) -> Vec<FieldError> {
     field_errors_with_dir(model, Path::new("."))
 }
 
-pub fn field_errors_with_dir(model: &Value, config_dir: &Path) -> Vec<FieldError> {
+pub fn field_errors_with_dir(model: &Value, _config_dir: &Path) -> Vec<FieldError> {
     let mut errors: Vec<FieldError> = Vec::new();
     if model.is_null() {
         return errors;
@@ -95,58 +96,56 @@ pub fn field_errors_with_dir(model: &Value, config_dir: &Path) -> Vec<FieldError
 
     // Numeric bar limits are checked here as well as by the daemon. Keeping
     // these checks independent means one malformed output name cannot hide
-    // errors in the same bar.
+    // errors in the same bar. Omitted `edge` defaults to `top` (horizontal).
     if let Some(bars) = get(model, "bars").and_then(Value::as_array) {
         for (index, bar) in bars.iter().enumerate() {
             let prefix = format!("bars.{index}");
             let horizontal = matches!(
                 bar.get("edge").and_then(Value::as_str),
-                Some("top" | "bottom")
+                None | Some("top" | "bottom")
             );
             let width_max = if horizontal {
-                MAX_LOGICAL_DIMENSION_PX as f64
+                MAX_LOGICAL_DIMENSION_PX as u64
             } else {
-                MAX_BAR_THICKNESS_PX as f64
+                MAX_BAR_THICKNESS_PX as u64
             };
             let height_max = if horizontal {
-                MAX_BAR_THICKNESS_PX as f64
+                MAX_BAR_THICKNESS_PX as u64
             } else {
-                MAX_LOGICAL_DIMENSION_PX as f64
+                MAX_LOGICAL_DIMENSION_PX as u64
             };
-            for (field, min, max) in [("width", 1.0, width_max), ("height", 1.0, height_max)] {
-                if let Some(value) = bar.get(field).and_then(Value::as_f64)
-                    && (!value.is_finite() || !(min..=max).contains(&value))
-                {
-                    push_unique(
+            for (field, min, max) in [
+                ("width", 1_u64, width_max),
+                ("height", 1_u64, height_max),
+                ("scroll_repeat_ms", 0_u64, MAX_BAR_SCROLL_REPEAT_MS),
+            ] {
+                if let Some(value) = bar.get(field) {
+                    validate_unsigned_value(
                         &mut errors,
-                        FieldError::new(
-                            format!("{prefix}.{field}"),
-                            format!(
-                                "bars[{index}].{field} must be between {min} and {max}; got {value}"
-                            ),
-                        ),
+                        &format!("{prefix}.{field}"),
+                        &format!("bars[{index}].{field}"),
+                        value,
+                        min,
+                        max,
                     );
                 }
             }
             for (field, min, max) in [
-                ("margin", 0.0, MAX_LOGICAL_DIMENSION_PX as f64),
+                ("margin", 0_i64, MAX_LOGICAL_DIMENSION_PX as i64),
                 (
                     "offset",
-                    -(MAX_LOGICAL_DIMENSION_PX as f64),
-                    MAX_LOGICAL_DIMENSION_PX as f64,
+                    -(MAX_LOGICAL_DIMENSION_PX as i64),
+                    MAX_LOGICAL_DIMENSION_PX as i64,
                 ),
             ] {
-                if let Some(value) = bar.get(field).and_then(Value::as_f64)
-                    && (!value.is_finite() || !(min..=max).contains(&value))
-                {
-                    push_unique(
+                if let Some(value) = bar.get(field) {
+                    validate_signed_value(
                         &mut errors,
-                        FieldError::new(
-                            format!("{prefix}.{field}"),
-                            format!(
-                                "bars[{index}].{field} is outside the allowed range; got {value}"
-                            ),
-                        ),
+                        &format!("{prefix}.{field}"),
+                        &format!("bars[{index}].{field}"),
+                        value,
+                        min,
+                        max,
                     );
                 }
             }
@@ -203,42 +202,19 @@ pub fn field_errors_with_dir(model: &Value, config_dir: &Path) -> Vec<FieldError
     }
 
     // Preserve typed numeric text in the model so it remains visible while
-    // editing, but attribute parse and range failures to the exact field.
-    // This keeps the global banner for model-wide failures only.
+    // editing, and also validate JSON numbers so an unrelated parse error
+    // cannot hide range violations on these fields.
     for (path, range) in NUMERIC_RANGES {
         let Some(value) = get(model, path) else {
             continue;
         };
-        let Some(text) = value.as_str() else { continue };
         match range {
-            NumericRange::Unsigned { min, max } => match text.trim().parse::<u64>() {
-                Ok(number) if (*min..=*max).contains(&number) => {}
-                Ok(number) => push_unique(
-                    &mut errors,
-                    FieldError::new(
-                        *path,
-                        format!("{path} must be between {min} and {max}; got {number}"),
-                    ),
-                ),
-                Err(_) => push_unique(
-                    &mut errors,
-                    FieldError::new(*path, format!("{path} must be a number; got {text:?}")),
-                ),
-            },
-            NumericRange::Float32 { min, max } => match text.trim().parse::<f32>() {
-                Ok(number) if number.is_finite() && (*min..=*max).contains(&number) => {}
-                Ok(number) => push_unique(
-                    &mut errors,
-                    FieldError::new(
-                        *path,
-                        format!("{path} must be between {min} and {max}; got {number}"),
-                    ),
-                ),
-                Err(_) => push_unique(
-                    &mut errors,
-                    FieldError::new(*path, format!("{path} must be a number; got {text:?}")),
-                ),
-            },
+            NumericRange::Unsigned { min, max } => {
+                validate_unsigned_value(&mut errors, path, path, value, *min, *max);
+            }
+            NumericRange::Float32 { min, max } => {
+                validate_f32_value(&mut errors, path, path, value, *min, *max);
+            }
         }
     }
     if let Some(items) = get(model, "popup.placements").and_then(Value::as_array) {
@@ -290,36 +266,410 @@ pub fn field_errors_with_dir(model: &Value, config_dir: &Path) -> Vec<FieldError
         }
     }
 
-    // Daemon semantic validation, when the model parses at all.
-    let resolved = match Config::from_json_value(model, config_dir) {
+    // Daemon semantic validation against the effective draft model without
+    // re-merging the old on-disk theme over pending `[style]` edits. Theme
+    // reference/file validation stays in `validation::theme_error`.
+    let resolved = match Config::from_effective_json_value(model) {
         Ok(config) => Ok(config),
-        Err(_) => serde_json::from_value::<Config>(model.clone()),
+        Err(_) => serde_json::from_value::<Config>(model.clone()).map(|mut config| {
+            config.reconcile_legacy_switches();
+            config
+        }),
     };
     match resolved {
         Ok(config) => {
-            for message in config.validate_all() {
-                let path = error_path(&message);
-                // Free-text checks above already cover these paths with the
-                // same wording; keep one copy per path.
-                if errors.iter().any(|error| error.path == path) {
-                    continue;
-                }
-                push_unique(&mut errors, FieldError::new(path, message));
-            }
+            collect_daemon_errors(&config, &mut errors);
         }
         Err(parse_error) => {
-            // A field-level check above should explain this; if none does,
-            // keep the failure visible instead of letting Save discover it.
-            let explained = !errors.is_empty();
-            if !explained {
-                push_unique(
-                    &mut errors,
-                    FieldError::new("", format!("invalid configuration: {parse_error}")),
-                );
-            }
+            recover_partial_config_errors(model, &mut errors, &parse_error);
         }
     }
     errors
+}
+
+fn collect_daemon_errors(config: &Config, errors: &mut Vec<FieldError>) {
+    for message in config.validate_all() {
+        let path = error_path(&message);
+        // Free-text checks above already cover these paths with the
+        // same wording; keep one copy per path.
+        if errors.iter().any(|error| error.path == path) {
+            continue;
+        }
+        push_unique(errors, FieldError::new(path, message));
+    }
+}
+
+fn validate_unsigned_value(
+    errors: &mut Vec<FieldError>,
+    studio_path: &str,
+    daemon_label: &str,
+    value: &Value,
+    min: u64,
+    max: u64,
+) {
+    match value {
+        Value::String(text) => match text.trim().parse::<u64>() {
+            Ok(number) if (min..=max).contains(&number) => {}
+            Ok(number) => push_unique(
+                errors,
+                FieldError::new(
+                    studio_path,
+                    format!("{daemon_label} must be between {min} and {max}; got {number}"),
+                ),
+            ),
+            Err(_) => push_unique(
+                errors,
+                FieldError::new(
+                    studio_path,
+                    format!("{daemon_label} must be a number; got {text:?}"),
+                ),
+            ),
+        },
+        Value::Number(number) => {
+            if let Some(u) = number.as_u64() {
+                if !(min..=max).contains(&u) {
+                    push_unique(
+                        errors,
+                        FieldError::new(
+                            studio_path,
+                            format!("{daemon_label} must be between {min} and {max}; got {u}"),
+                        ),
+                    );
+                }
+            } else {
+                push_unique(
+                    errors,
+                    FieldError::new(
+                        studio_path,
+                        format!("{daemon_label} must be between {min} and {max}; got {number}"),
+                    ),
+                );
+            }
+        }
+        _ => {}
+    }
+}
+
+fn validate_signed_value(
+    errors: &mut Vec<FieldError>,
+    studio_path: &str,
+    daemon_label: &str,
+    value: &Value,
+    min: i64,
+    max: i64,
+) {
+    match value {
+        Value::String(text) => match text.trim().parse::<i64>() {
+            Ok(number) if (min..=max).contains(&number) => {}
+            Ok(number) => push_unique(
+                errors,
+                FieldError::new(
+                    studio_path,
+                    format!("{daemon_label} must be between {min} and {max}; got {number}"),
+                ),
+            ),
+            Err(_) => push_unique(
+                errors,
+                FieldError::new(
+                    studio_path,
+                    format!("{daemon_label} must be a number; got {text:?}"),
+                ),
+            ),
+        },
+        Value::Number(number) => {
+            if let Some(i) = number.as_i64() {
+                if !(min..=max).contains(&i) {
+                    push_unique(
+                        errors,
+                        FieldError::new(
+                            studio_path,
+                            format!("{daemon_label} must be between {min} and {max}; got {i}"),
+                        ),
+                    );
+                }
+            } else {
+                push_unique(
+                    errors,
+                    FieldError::new(
+                        studio_path,
+                        format!("{daemon_label} must be between {min} and {max}; got {number}"),
+                    ),
+                );
+            }
+        }
+        _ => {}
+    }
+}
+
+fn validate_f32_value(
+    errors: &mut Vec<FieldError>,
+    studio_path: &str,
+    daemon_label: &str,
+    value: &Value,
+    min: f32,
+    max: f32,
+) {
+    match value {
+        Value::String(text) => match text.trim().parse::<f32>() {
+            Ok(number) if number.is_finite() && (min..=max).contains(&number) => {}
+            Ok(number) => push_unique(
+                errors,
+                FieldError::new(
+                    studio_path,
+                    format!("{daemon_label} must be between {min} and {max}; got {number}"),
+                ),
+            ),
+            Err(_) => push_unique(
+                errors,
+                FieldError::new(
+                    studio_path,
+                    format!("{daemon_label} must be a number; got {text:?}"),
+                ),
+            ),
+        },
+        Value::Number(number) => {
+            let Some(float) = number.as_f64() else {
+                return;
+            };
+            let narrowed = float as f32;
+            if !float.is_finite() || !narrowed.is_finite() || !(min..=max).contains(&narrowed) {
+                push_unique(
+                    errors,
+                    FieldError::new(
+                        studio_path,
+                        format!("{daemon_label} must be between {min} and {max}; got {float}"),
+                    ),
+                );
+            }
+        }
+        _ => {}
+    }
+}
+
+fn path_handled_by_direct_checks(path: &str) -> bool {
+    NUMERIC_RANGES
+        .iter()
+        .any(|(candidate, _)| *candidate == path)
+        || LENGTH_PATHS.iter().any(|(candidate, _)| *candidate == path)
+        || COLOR_FIELDS.iter().any(|(candidate, _)| *candidate == path)
+}
+
+fn has_error_under_section(errors: &[FieldError], section: &str) -> bool {
+    let prefix = format!("{section}.");
+    errors
+        .iter()
+        .any(|error| error.path == section || error.path.starts_with(&prefix))
+}
+
+fn insert_relative_path(root: &mut Value, relative: &str, value: Value) {
+    let parts: Vec<&str> = relative.split('.').collect();
+    if parts.is_empty() {
+        return;
+    }
+    let mut cursor = root;
+    for part in &parts[..parts.len() - 1] {
+        if !cursor.is_object() {
+            *cursor = Value::Object(Map::new());
+        }
+        cursor = cursor
+            .as_object_mut()
+            .expect("object")
+            .entry((*part).to_string())
+            .or_insert_with(|| Value::Object(Map::new()));
+    }
+    if !cursor.is_object() {
+        *cursor = Value::Object(Map::new());
+    }
+    cursor
+        .as_object_mut()
+        .expect("object")
+        .insert(parts[parts.len() - 1].to_string(), value);
+}
+
+fn collect_object_leaves<'a>(prefix: &str, value: &'a Value, out: &mut Vec<(String, &'a Value)>) {
+    if let Some(map) = value.as_object() {
+        if map.is_empty() && !prefix.is_empty() {
+            out.push((prefix.to_string(), value));
+            return;
+        }
+        for (key, child) in map {
+            let next = if prefix.is_empty() {
+                key.clone()
+            } else {
+                format!("{prefix}.{key}")
+            };
+            if child.is_object() {
+                collect_object_leaves(&next, child, out);
+            } else {
+                out.push((next, child));
+            }
+        }
+    } else if !prefix.is_empty() {
+        out.push((prefix.to_string(), value));
+    }
+}
+
+/// Deserialize one config section; on parse failure, probe each leaf against a
+/// clean default section so invalid fields are attributed to their exact path
+/// and valid sibling fields still reach `Config::validate_all()`.
+fn recover_section<T: Default>(
+    section: &str,
+    value: Option<&Value>,
+    default_json: Value,
+    parse: impl Fn(Value) -> Result<T, serde_json::Error>,
+    errors: &mut Vec<FieldError>,
+    unexplained: &mut bool,
+) -> T {
+    let Some(raw) = value else {
+        return T::default();
+    };
+    if let Ok(parsed) = parse(raw.clone()) {
+        return parsed;
+    }
+    let mut sanitized = default_json.clone();
+    let mut leaves = Vec::new();
+    collect_object_leaves("", raw, &mut leaves);
+    let mut attributed_here = false;
+    for (relative, leaf) in leaves {
+        let full_path = format!("{section}.{relative}");
+        if errors.iter().any(|error| error.path == full_path) {
+            attributed_here = true;
+            continue;
+        }
+        let mut trial = default_json.clone();
+        insert_relative_path(&mut trial, &relative, leaf.clone());
+        match parse(trial) {
+            Ok(_) => {
+                insert_relative_path(&mut sanitized, &relative, leaf.clone());
+            }
+            Err(leaf_error) => {
+                attributed_here = true;
+                if !path_handled_by_direct_checks(&full_path) {
+                    push_unique(
+                        errors,
+                        FieldError::new(full_path.clone(), format!("{full_path}: {leaf_error}")),
+                    );
+                    *unexplained = true;
+                }
+            }
+        }
+    }
+    if !attributed_here && !has_error_under_section(errors, section) {
+        *unexplained = true;
+    }
+    parse(sanitized).unwrap_or_default()
+}
+
+fn recover_partial_config_errors(
+    model: &Value,
+    errors: &mut Vec<FieldError>,
+    parse_error: &serde_json::Error,
+) {
+    let mut unexplained = false;
+    let mut partial = Config::default();
+
+    if let Some(value) = model.get("bars_enabled") {
+        match serde_json::from_value::<bool>(value.clone()) {
+            Ok(flag) => partial.bars_enabled = flag,
+            Err(err) => push_unique(
+                errors,
+                FieldError::new("bars_enabled", format!("bars_enabled: {err}")),
+            ),
+        }
+    }
+    if let Some(value) = model.get("theme") {
+        match serde_json::from_value::<Option<String>>(value.clone()) {
+            Ok(theme) => partial.theme = theme,
+            Err(err) => push_unique(errors, FieldError::new("theme", format!("theme: {err}"))),
+        }
+    }
+    if let Some(bars) = model.get("bars") {
+        match serde_json::from_value::<Vec<BarConfig>>(bars.clone()) {
+            Ok(parsed) => partial.bars = parsed,
+            Err(_) => {
+                if let Some(items) = bars.as_array() {
+                    let bar_default = serde_json::to_value(BarConfig::default())
+                        .unwrap_or_else(|_| Value::Object(Map::new()));
+                    let mut parsed_bars = Vec::new();
+                    for (index, item) in items.iter().enumerate() {
+                        let bar = recover_section(
+                            &format!("bars.{index}"),
+                            Some(item),
+                            bar_default.clone(),
+                            serde_json::from_value::<BarConfig>,
+                            errors,
+                            &mut unexplained,
+                        );
+                        parsed_bars.push(bar);
+                    }
+                    partial.bars = parsed_bars;
+                } else {
+                    unexplained = true;
+                }
+            }
+        }
+    }
+    partial.popup = recover_section(
+        "popup",
+        model.get("popup"),
+        serde_json::to_value(PopupConfig::default()).unwrap_or_else(|_| Value::Object(Map::new())),
+        serde_json::from_value::<PopupConfig>,
+        errors,
+        &mut unexplained,
+    );
+    partial.peek = recover_section(
+        "peek",
+        model.get("peek"),
+        serde_json::to_value(PeekConfig::default()).unwrap_or_else(|_| Value::Object(Map::new())),
+        serde_json::from_value::<PeekConfig>,
+        errors,
+        &mut unexplained,
+    );
+    partial.animation = recover_section(
+        "animation",
+        model.get("animation"),
+        serde_json::to_value(AnimationConfig::default())
+            .unwrap_or_else(|_| Value::Object(Map::new())),
+        serde_json::from_value::<AnimationConfig>,
+        errors,
+        &mut unexplained,
+    );
+    partial.style = recover_section(
+        "style",
+        model.get("style"),
+        serde_json::to_value(StyleConfig::default()).unwrap_or_else(|_| Value::Object(Map::new())),
+        serde_json::from_value::<StyleConfig>,
+        errors,
+        &mut unexplained,
+    );
+    partial.behavior = recover_section(
+        "behavior",
+        model.get("behavior"),
+        serde_json::to_value(BehaviorConfig::default())
+            .unwrap_or_else(|_| Value::Object(Map::new())),
+        serde_json::from_value::<BehaviorConfig>,
+        errors,
+        &mut unexplained,
+    );
+    partial.gamepad = recover_section(
+        "gamepad",
+        model.get("gamepad"),
+        serde_json::to_value(GamepadConfig::default())
+            .unwrap_or_else(|_| Value::Object(Map::new())),
+        serde_json::from_value::<GamepadConfig>,
+        errors,
+        &mut unexplained,
+    );
+
+    partial.reconcile_legacy_switches();
+    collect_daemon_errors(&partial, errors);
+
+    if unexplained || errors.is_empty() {
+        push_unique(
+            errors,
+            FieldError::new("", format!("invalid configuration: {parse_error}")),
+        );
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -431,7 +781,8 @@ pub fn output_seed(used: &[String], live_outputs: &[String]) -> String {
 
 /// Validate a referenced theme with the daemon parser and semantic checks.
 pub fn theme_error(theme: &str, config_path: &str) -> Option<String> {
-    Config::validate_theme_reference(theme, Path::new(config_path))
+    let expanded = expand_home(config_path);
+    Config::validate_theme_reference(theme, &expanded)
         .err()
         .map(|error| format!("theme: {error:#}"))
 }
@@ -751,6 +1102,76 @@ mod tests {
                     .iter()
                     .any(|error| error.path == "animation.open_scale"),
                 "expected {invalid:?} to fail validation, got {errors:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn theme_owned_numeric_style_edits_are_not_masked_by_on_disk_theme() {
+        let dir =
+            std::env::temp_dir().join(format!("niri-xmb-val-theme-numeric-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("themes")).unwrap();
+        std::fs::write(
+            dir.join("themes/t.toml"),
+            "[style]\ndim_alpha = 0.5\npanel_radius = 16.0\n",
+        )
+        .unwrap();
+
+        let mut model = serde_json::to_value(Config::default()).unwrap();
+        model["theme"] = json!("themes/t.toml");
+        model["style"]["dim_alpha"] = json!(5.0);
+        model["style"]["panel_radius"] = json!(9999.0);
+
+        let errors = field_errors_with_dir(&model, &dir);
+        assert!(
+            paths(&errors).contains(&"style.dim_alpha"),
+            "invalid theme-owned dim_alpha must be flagged: {errors:?}"
+        );
+        assert!(
+            paths(&errors).contains(&"style.panel_radius"),
+            "invalid theme-owned panel_radius must be flagged: {errors:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn omitted_bar_edge_defaults_horizontal_and_scroll_repeat_and_mixed_parse_errors_report() {
+        // Bar omitting `edge` defaults to `top` (horizontal): width up to 8192 is valid,
+        // height > 512 is invalid; scroll_repeat_ms and string drafts are also checked.
+        let model = json!({
+            "bars": [{
+                "output": "DP-1",
+                "width": 1000,
+                "height": 600,
+                "scroll_repeat_ms": 9999
+            }]
+        });
+        let errors = errors_for(model);
+        assert!(!paths(&errors).contains(&"bars.0.width"), "{errors:?}");
+        assert!(paths(&errors).contains(&"bars.0.height"), "{errors:?}");
+        assert!(
+            paths(&errors).contains(&"bars.0.scroll_repeat_ms"),
+            "{errors:?}"
+        );
+
+        // Mixed invalid inputs: one parse error in animation.panel_ms must not
+        // swallow an unrelated parse error in behavior.drag_threshold or a
+        // semantic range error in style.panel_radius or peek.duration_ms.
+        let mut mixed = serde_json::to_value(Config::default()).unwrap();
+        set_json_path(&mut mixed, "animation.panel_ms", json!("."));
+        set_json_path(&mut mixed, "behavior.drag_threshold", json!("not-a-number"));
+        set_json_path(&mut mixed, "style.panel_radius", json!(9999.0));
+        set_json_path(&mut mixed, "peek.duration_ms", json!(999_999));
+        let errors = errors_for(mixed);
+        for expected in [
+            "animation.panel_ms",
+            "behavior.drag_threshold",
+            "style.panel_radius",
+            "peek.duration_ms",
+        ] {
+            assert!(
+                paths(&errors).contains(&expected),
+                "missing {expected} in {errors:?}"
             );
         }
     }

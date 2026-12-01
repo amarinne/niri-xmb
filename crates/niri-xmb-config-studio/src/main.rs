@@ -42,8 +42,8 @@ mod widgets;
 use anyhow::{Context, Result};
 use eframe::egui;
 use egui::{
-    Align2, Color32, FontId, Id, Key, Modifiers, Pos2, Rect, RichText, Sense, Stroke, StrokeKind,
-    TextureHandle, TextureOptions, Ui, Vec2,
+    Color32, Id, Key, Modifiers, Pos2, Rect, RichText, Sense, Stroke, TextureHandle,
+    TextureOptions, Ui,
 };
 use niri_xmb::preview::snapshot_from_json;
 use serde_json::{Value, json};
@@ -56,8 +56,8 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use style::{
-    ACCENT, BORDER, CARD, CARD_RADIUS, ERROR, FIELD_BG, HANDLE_RING, KEY_CAP_BOUND, NAV_BAR_RADIUS,
-    NAV_RADIUS, NAV_SELECTED, NAV_TEXT, NAV_TEXT_SELECTED, OK, TEXT, TEXT_DIM, TEXT_MUTED, WARN,
+    ACCENT, BORDER, CARD, CARD_RADIUS, ERROR, FIELD_BG, HANDLE_RING, KEY_CAP_BOUND, OK, TEXT,
+    TEXT_DIM, TEXT_MUTED, WARN,
 };
 
 // Numeric rows cover the daemon's full validated range. Text boxes accept
@@ -133,6 +133,7 @@ use model::{
 use niri_xmb::config::GamepadPreset;
 use preview::PreviewState;
 use takeover::{TakeoverController, TakeoverRole};
+use ui::{draw_cursor_icon, draw_scroll_wheel_icon, metric_chip};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Section {
@@ -230,6 +231,17 @@ struct SaveResult {
     result: Value,
 }
 
+struct RestartResult {
+    generation: u64,
+    result: Value,
+}
+
+struct ValidateResult {
+    generation: u64,
+    key: String,
+    result: Value,
+}
+
 impl Drop for StudioApp {
     fn drop(&mut self) {
         self.live_stop.store(true, Ordering::Relaxed);
@@ -272,6 +284,7 @@ struct StudioApp {
     hot_save_wait: HotSaveWait,
     save_generation: u64,
     save_in_flight: bool,
+    save_write_lock: Arc<Mutex<()>>,
     save_tx: Sender<SaveResult>,
     save_rx: Receiver<SaveResult>,
     repaint_ctx: Option<egui::Context>,
@@ -279,12 +292,19 @@ struct StudioApp {
     last_focused_model_text: Option<egui::Id>,
     /// Standalone daemon restart (D9): same `niri-xmb restart` path as
     /// Save & Restart, but without writing pending edits first.
+    restart_generation: u64,
     restart_in_flight: bool,
     /// Whether the visible error came from a restart, so a later success
     /// clears only its own failure and never a validation error.
     restart_failed: bool,
-    restart_tx: Sender<Value>,
-    restart_rx: Receiver<Value>,
+    restart_tx: Sender<RestartResult>,
+    restart_rx: Receiver<RestartResult>,
+    validate_generation: u64,
+    validate_in_flight: bool,
+    validate_tx: Sender<ValidateResult>,
+    validate_rx: Receiver<ValidateResult>,
+    candidate_patch_key: String,
+    open_pending_after_validate: bool,
     sha256: String,
     section: Section,
     show_changes: bool,
@@ -414,6 +434,7 @@ impl StudioApp {
         configure(&cc.egui_ctx);
         let (save_tx, save_rx) = mpsc::channel();
         let (restart_tx, restart_rx) = mpsc::channel();
+        let (validate_tx, validate_rx) = mpsc::channel();
         let keymap = keymap::NiriKeymap::load_default();
         let shortcuts = shortcuts::Inventory::build(keymap.clone(), shortcuts::Paths::from_env());
         let mut app = Self {
@@ -440,15 +461,23 @@ impl StudioApp {
             hot_save_wait: HotSaveWait::Default,
             save_generation: 0,
             save_in_flight: false,
+            save_write_lock: Arc::new(Mutex::new(())),
             save_tx,
             save_rx,
             repaint_ctx: None,
             local_text_ids: Vec::new(),
             last_focused_model_text: None,
+            restart_generation: 0,
             restart_in_flight: false,
             restart_failed: false,
             restart_tx,
             restart_rx,
+            validate_generation: 0,
+            validate_in_flight: false,
+            validate_tx,
+            validate_rx,
+            candidate_patch_key: String::new(),
+            open_pending_after_validate: false,
             sha256: String::new(),
             section: Section::Controller,
             show_changes: false,
@@ -552,8 +581,32 @@ impl StudioApp {
     fn invalidate_validation_cache(&mut self) {
         self.checked_patch.clear();
         self.candidate.clear();
+        self.candidate_patch_key.clear();
+        self.open_pending_after_validate = false;
+        self.validate_in_flight = false;
+        self.validate_generation = self.validate_generation.wrapping_add(1);
         self.validated_model = Value::Null;
         self.validated_path.clear();
+    }
+
+    fn invalidate_in_flight_actions(&mut self) {
+        self.save_generation = self.save_generation.wrapping_add(1);
+        self.save_in_flight = false;
+        self.restart_generation = self.restart_generation.wrapping_add(1);
+        self.restart_in_flight = false;
+    }
+
+    pub(crate) fn is_busy(&self) -> bool {
+        self.save_in_flight || self.restart_in_flight
+    }
+
+    fn has_modal_overlay(&self) -> bool {
+        self.load_confirm.is_some()
+            || self.field_edit.is_some()
+            || self.colour_edit.is_some()
+            || self.osk.is_some()
+            || self.show_menu
+            || self.source_prompt.is_some()
     }
 
     pub(crate) fn select_control(&mut self, control: &'static str) {
@@ -671,6 +724,7 @@ impl StudioApp {
             }
             return;
         }
+        self.invalidate_in_flight_actions();
         self.invalidate_transient_ui();
         let loaded_path = result["path"].as_str().unwrap_or(path).to_string();
         self.loaded_config_path = loaded_path.clone();
@@ -735,6 +789,7 @@ impl StudioApp {
             );
             return;
         }
+        self.invalidate_in_flight_actions();
         self.invalidate_transient_ui();
         self.loaded_config_path = target.clone();
         self.config_path = target;
@@ -797,14 +852,15 @@ impl StudioApp {
         self.validated_model = self.model.clone();
         self.validated_model_revision = self.model_revision;
         self.validated_path = active_path.clone();
-        let config_dir = expand_home(&active_path)
+        let expanded_path = expand_home(&active_path);
+        let config_dir = expanded_path
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("."));
         self.field_errors = validation::field_errors_with_dir(&self.model, &config_dir);
         if let Some(theme) = get_path(&self.model, "theme").and_then(Value::as_str)
-            && let Some(message) = validation::theme_error(theme, &active_path)
+            && let Some(message) = validation::theme_error(theme, &expanded_path.to_string_lossy())
             && !self.field_errors.iter().any(|error| error.path == "theme")
         {
             self.field_errors.push(validation::FieldError {
@@ -837,6 +893,19 @@ impl StudioApp {
             .unwrap_or_else(|| PathBuf::from("."))
     }
 
+    fn canonical_style_for_theme(
+        base: &Value,
+        theme: Option<&str>,
+        config_dir: &std::path::Path,
+    ) -> Value {
+        let raw = model::style_for_theme(base, theme, config_dir).unwrap_or_else(|_| base.clone());
+        serde_json::from_value::<niri_xmb::config::StyleConfig>(raw.clone())
+            .ok()
+            .and_then(|style| serde_json::to_string(&style).ok())
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+            .unwrap_or(raw)
+    }
+
     /// Re-resolve the displayed style and paired `ThemeFile` snapshot only when
     /// the active `theme` reference changed (e.g. undo/redo changing `theme`).
     /// Never reloads `self.theme_file` from disk while `theme` stays unchanged,
@@ -852,9 +921,10 @@ impl StudioApp {
             .as_deref()
             .and_then(|theme| model::ThemeFile::load(theme, &config_dir));
         self.theme_style =
-            model::style_for_theme(&self.config_base_style, theme.as_deref(), &config_dir)
-                .unwrap_or_else(|_| self.config_base_style.clone());
+            Self::canonical_style_for_theme(&self.config_base_style, theme.as_deref(), &config_dir);
         self.theme_style_key = key;
+        self.cached_patch_revision = u64::MAX;
+        self.checked_patch.clear();
     }
 
     /// Select a theme and show the values a reload would show. Pending edits
@@ -869,12 +939,11 @@ impl StudioApp {
             .unwrap_or_default();
         let base =
             model::theme_switch_base(&self.config_base_style, &self.model["style"], &old_keys);
-        let shown = model::style_for_theme(&base, next.as_deref(), &config_dir).unwrap_or(base);
+        let shown = Self::canonical_style_for_theme(&base, next.as_deref(), &config_dir);
         // The baseline stays the reloaded document without session edits, so
         // preserved edits to keys no theme controls remain pending.
         self.theme_style =
-            model::style_for_theme(&self.config_base_style, next.as_deref(), &config_dir)
-                .unwrap_or_else(|_| self.config_base_style.clone());
+            Self::canonical_style_for_theme(&self.config_base_style, next.as_deref(), &config_dir);
         self.theme_style_key = next.clone().unwrap_or_default();
         set_json_path(
             &mut self.model,
@@ -889,6 +958,7 @@ impl StudioApp {
         };
         self.numeric_text.clear();
         self.color_drafts.clear();
+        self.cached_patch_revision = u64::MAX;
         self.invalidate_validation_cache();
     }
 
@@ -1029,6 +1099,7 @@ impl StudioApp {
     pub(crate) fn sync_after_cancel(&mut self) {
         self.synced_model = self.model.clone();
         self.invalidate_validation_cache();
+        self.refresh_theme_info();
         self.model_revision = self.model_revision.wrapping_add(1);
         self.cached_patch_revision = u64::MAX;
         self.reconcile_dirty_state();
@@ -1105,6 +1176,7 @@ impl StudioApp {
             self.numeric_text.clear();
             self.color_drafts.clear();
             self.candidate.clear();
+            self.refresh_theme_info();
             self.mark_history_change();
             self.invalidate_transient_ui();
         }
@@ -1119,6 +1191,7 @@ impl StudioApp {
             self.numeric_text.clear();
             self.color_drafts.clear();
             self.candidate.clear();
+            self.refresh_theme_info();
             self.mark_history_change();
             self.invalidate_transient_ui();
         }
@@ -1184,55 +1257,115 @@ impl StudioApp {
         payload
     }
 
-    fn validate(&mut self) {
+    pub(crate) fn current_patch_key(&mut self) -> String {
+        let patch = self.patch().clone();
+        let theme_patch = self.theme_patch().clone();
+        format!(
+            "{}\n{}\n{}\n{}",
+            self.active_config_path(),
+            self.create_pending,
+            patch.to_json(),
+            theme_patch.to_json()
+        )
+    }
+
+    /// Validate pending edits off the UI thread so the Changes popover and
+    /// Open Pending TOML never block rendering on `niri-xmb config-check`.
+    pub(crate) fn start_validate(&mut self, key: String, open_after: bool) {
         // A candidate belongs to the exact patch that was checked. Never
         // leave the previous candidate available after a new edit fails.
         self.candidate.clear();
+        self.candidate_patch_key.clear();
+        self.open_pending_after_validate = open_after;
+        self.checked_patch = key.clone();
         if self.model == Value::Null {
+            self.open_pending_after_validate = false;
             return;
         }
         if self.inline_error().is_some() {
+            self.open_pending_after_validate = false;
             return;
         }
         if let Some(error) = self.trigger_points_error_any() {
             self.set_action_error(ActionErrorKind::Save, error);
+            self.open_pending_after_validate = false;
             return;
         }
         if !self.create_pending && self.patch().is_empty() && self.theme_patch().is_empty() {
             self.clear_action_error();
-            self.candidate.clear();
+            self.open_pending_after_validate = false;
             return;
         }
         let payload = self.save_payload();
-        let result = validate_patch(&self.niri_xmb, &payload, false);
-        if result["ok"] == true {
+        let niri_xmb = self.niri_xmb.clone();
+        let tx = self.validate_tx.clone();
+        let repaint_ctx = self.repaint_ctx.clone();
+        let generation = self.validate_generation.wrapping_add(1);
+        self.validate_generation = generation;
+        self.validate_in_flight = true;
+        std::thread::spawn(move || {
+            let result = validate_patch(&niri_xmb, &payload, false);
+            let _ = tx.send(ValidateResult {
+                generation,
+                key,
+                result,
+            });
+            if let Some(ctx) = repaint_ctx {
+                ctx.request_repaint();
+            }
+        });
+    }
+
+    fn poll_validate(&mut self) {
+        let mut latest = None;
+        while let Ok(result) = self.validate_rx.try_recv() {
+            if result.generation == self.validate_generation {
+                latest = Some(result);
+            }
+        }
+        let Some(result) = latest else {
+            return;
+        };
+        self.validate_in_flight = false;
+        let candidate = result.result["candidate"]
+            .as_str()
+            .unwrap_or("")
+            .to_string();
+        if result.result["ok"] == true {
             self.clear_action_error();
-            self.candidate = result["candidate"].as_str().unwrap_or("").to_string();
+            self.candidate = candidate;
+            self.candidate_patch_key = result.key;
         } else {
             self.set_action_error(
                 ActionErrorKind::Save,
-                result["error"].as_str().unwrap_or("validation failed"),
+                result.result["error"]
+                    .as_str()
+                    .unwrap_or("validation failed"),
             );
-            self.candidate = result["candidate"].as_str().unwrap_or("").to_string();
+            self.candidate = candidate;
+            self.candidate_patch_key = result.key;
+        }
+        if std::mem::take(&mut self.open_pending_after_validate) && !self.candidate.is_empty() {
+            self.open_pending_preview_file();
         }
     }
 
-    fn save(&mut self, restart_after: bool) {
+    fn save(&mut self, restart_after: bool) -> bool {
         if self.model == Value::Null {
-            return;
+            return false;
         }
         if self.inline_error().is_some() {
-            return;
+            return false;
         }
         if let Some(error) = self.trigger_points_error_any() {
             self.set_action_error(ActionErrorKind::Save, error);
-            return;
+            return false;
         }
-        if self.save_in_flight {
-            return;
+        if self.is_busy() {
+            return false;
         }
         if !self.create_pending && self.patch().is_empty() && self.theme_patch().is_empty() {
-            return;
+            return false;
         }
         // Every saved checkpoint is a clean undo boundary even when Hot Save
         // fires while a model text box still holds focus.
@@ -1241,11 +1374,15 @@ impl StudioApp {
         let niri_xmb = self.niri_xmb.clone();
         let model = self.model.clone();
         let tx = self.save_tx.clone();
+        let write_lock = Arc::clone(&self.save_write_lock);
         let repaint_ctx = self.repaint_ctx.clone();
         let generation = self.save_generation.wrapping_add(1);
         self.save_generation = generation;
         self.save_in_flight = true;
         std::thread::spawn(move || {
+            let _guard = write_lock
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             let mut result = validate_patch(&niri_xmb, &payload, true);
             if result["ok"] == true && restart_after {
                 let restart_result = restart(&niri_xmb, &json!({"path": payload["path"]}));
@@ -1265,12 +1402,15 @@ impl StudioApp {
                 ctx.request_repaint();
             }
         });
+        true
     }
 
     /// Apply structured theme-write metadata from `validate_patch` to
-    /// `self.theme_file`, keeping its hash and ownership keys paired with what
-    /// was actually written instead of re-reading unrelated disk edits.
-    fn apply_written_theme_meta(&mut self, theme_meta: &Value, theme_key: &str) {
+    /// `self.theme_file` only when the active `ThemeFile` matches the written
+    /// theme path, so a mid-save theme switch never stamps an older theme's
+    /// hash or ownership keys onto the newly selected theme.
+    fn apply_written_theme_meta(&mut self, theme_meta: &Value, theme_key: &str) -> bool {
+        let meta_path = theme_meta["path"].as_str().map(expand_home);
         let sha = theme_meta["sha256"].as_str();
         let keys: Option<std::collections::BTreeSet<String>> =
             theme_meta["keys"].as_array().map(|items| {
@@ -1281,15 +1421,29 @@ impl StudioApp {
                     .collect()
             });
         if let Some(theme) = &mut self.theme_file {
+            let matches = match &meta_path {
+                Some(path) => expand_home(&theme.path) == *path,
+                None => self.theme_style_key == theme_key,
+            };
+            if !matches {
+                return false;
+            }
             if let Some(sha) = sha {
                 theme.sha256 = sha.to_string();
             }
             if let Some(keys) = keys {
                 theme.keys = keys;
             }
-        } else if !theme_key.is_empty() {
+            return true;
+        }
+        if !theme_key.is_empty() && self.theme_style_key == theme_key {
             let config_dir = self.config_dir();
             if let Some(mut loaded) = model::ThemeFile::load(theme_key, &config_dir) {
+                if let Some(path) = &meta_path
+                    && expand_home(&loaded.path) != *path
+                {
+                    return false;
+                }
                 if let Some(sha) = sha {
                     loaded.sha256 = sha.to_string();
                 }
@@ -1297,25 +1451,27 @@ impl StudioApp {
                     loaded.keys = keys;
                 }
                 self.theme_file = Some(loaded);
+                return true;
             }
         }
+        false
     }
 
     fn poll_save(&mut self) {
         let mut latest = None;
         while let Ok(result) = self.save_rx.try_recv() {
-            latest = Some(result);
+            if result.generation == self.save_generation {
+                latest = Some(result);
+            }
         }
         let Some(result) = latest else {
             return;
         };
-        if result.generation != self.save_generation {
-            return;
-        }
         self.save_in_flight = false;
         let saved = result.result["ok"] == true || result.result["saved"] == true;
         if let Some(candidate) = result.result["candidate"].as_str() {
             self.candidate = candidate.to_string();
+            self.candidate_patch_key.clear();
         }
         if saved {
             // Unconditionally advance the saved baseline to what landed on
@@ -1334,6 +1490,7 @@ impl StudioApp {
             self.config_missing = false;
             self.cached_patch_revision = u64::MAX;
             self.checked_patch.clear();
+            self.candidate_patch_key.clear();
             let config_dir = self.config_dir();
             if let Some(base) = result.result["candidate"]
                 .as_str()
@@ -1343,16 +1500,41 @@ impl StudioApp {
             }
             let prev_theme_key = self.theme_style_key.clone();
             let saved_theme_key = model_theme(&result.model).unwrap_or_default();
-            self.theme_style = get_path(&result.model, "style")
-                .cloned()
-                .unwrap_or(Value::Null);
-            self.theme_style_key = saved_theme_key.clone();
-            if saved_theme_key.is_empty() {
-                self.theme_file = None;
-            } else if let Some(theme_meta) = result.result.get("theme").filter(|v| !v.is_null()) {
-                self.apply_written_theme_meta(theme_meta, &saved_theme_key);
-            } else if saved_theme_key != prev_theme_key || self.theme_file.is_none() {
-                self.theme_file = model::ThemeFile::load(&saved_theme_key, &config_dir);
+            let active_theme_key = model_theme(&self.model).unwrap_or_default();
+            if active_theme_key == saved_theme_key {
+                self.theme_style = get_path(&result.model, "style")
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                self.theme_style_key = saved_theme_key.clone();
+                if saved_theme_key.is_empty() {
+                    self.theme_file = None;
+                } else if let Some(theme_meta) = result.result.get("theme").filter(|v| !v.is_null())
+                {
+                    if !self.apply_written_theme_meta(theme_meta, &saved_theme_key) {
+                        self.theme_file = model::ThemeFile::load(&saved_theme_key, &config_dir);
+                    }
+                } else if saved_theme_key != prev_theme_key || self.theme_file.is_none() {
+                    self.theme_file = model::ThemeFile::load(&saved_theme_key, &config_dir);
+                }
+            } else {
+                // The user switched themes while the save was in flight.
+                // Rebuild active-theme baseline metadata against the saved
+                // config base without stamping the older theme's hash/keys.
+                self.theme_style_key = active_theme_key.clone();
+                self.theme_style = Self::canonical_style_for_theme(
+                    &self.config_base_style,
+                    (!active_theme_key.is_empty()).then_some(active_theme_key.as_str()),
+                    &config_dir,
+                );
+                if active_theme_key.is_empty() {
+                    self.theme_file = None;
+                } else if self
+                    .theme_file
+                    .as_ref()
+                    .is_none_or(|theme| theme.label != active_theme_key)
+                {
+                    self.theme_file = model::ThemeFile::load(&active_theme_key, &config_dir);
+                }
             }
             if result.model == self.model {
                 self.is_dirty = false;
@@ -1370,37 +1552,41 @@ impl StudioApp {
             }
         } else if result.result["theme_saved"] == true {
             // Partial save: the theme rename succeeded before config rename
-            // failed. Advance the saved theme baseline and hash so a retry
-            // patches only config.toml without a spurious theme conflict.
-            let theme_key = model_theme(&result.model).unwrap_or_default();
+            // failed. Advance the saved theme baseline and hash only if the
+            // active theme still matches the file that was written.
+            let saved_theme_key = model_theme(&result.model).unwrap_or_default();
+            let active_theme_key = model_theme(&self.model).unwrap_or_default();
             let mut theme_meta = result.result.get("theme").cloned().unwrap_or(Value::Null);
             if theme_meta.is_null()
                 && let Some(sha) = result.result["theme_sha256"].as_str()
             {
                 theme_meta = json!({"sha256": sha});
             }
-            if !theme_meta.is_null() {
-                self.apply_written_theme_meta(&theme_meta, &theme_key);
-            }
-            let written_keys: Vec<String> = self
-                .theme_file
-                .as_ref()
-                .map(|theme| theme.keys.iter().cloned().collect())
-                .unwrap_or_default();
-            if let Some(baseline_style) = self.theme_style.as_object_mut() {
-                let model_style = get_path(&result.model, "style").and_then(Value::as_object);
-                let meta_style = theme_meta.get("style").and_then(Value::as_object);
-                for key in written_keys {
-                    if let Some(value) = model_style
-                        .and_then(|map| map.get(&key))
-                        .or_else(|| meta_style.and_then(|map| map.get(&key)))
-                    {
-                        baseline_style.insert(key, value.clone());
+            let applied = active_theme_key == saved_theme_key
+                && !theme_meta.is_null()
+                && self.apply_written_theme_meta(&theme_meta, &saved_theme_key);
+            if applied {
+                let written_keys: Vec<String> = self
+                    .theme_file
+                    .as_ref()
+                    .map(|theme| theme.keys.iter().cloned().collect())
+                    .unwrap_or_default();
+                if let Some(baseline_style) = self.theme_style.as_object_mut() {
+                    let model_style = get_path(&result.model, "style").and_then(Value::as_object);
+                    let meta_style = theme_meta.get("style").and_then(Value::as_object);
+                    for key in written_keys {
+                        if let Some(value) = model_style
+                            .and_then(|map| map.get(&key))
+                            .or_else(|| meta_style.and_then(|map| map.get(&key)))
+                        {
+                            baseline_style.insert(key, value.clone());
+                        }
                     }
                 }
             }
             self.cached_patch_revision = u64::MAX;
             self.checked_patch.clear();
+            self.candidate_patch_key.clear();
         }
         if result.result["ok"] != true {
             if result.result["restart_failed"] == true {
@@ -1430,17 +1616,23 @@ impl StudioApp {
     /// pending edits. The CLI validates first and leaves a running daemon
     /// alone when the file is invalid.
     fn restart_daemon(&mut self) {
-        if self.restart_in_flight || self.save_in_flight {
+        if self.is_busy() {
             return;
         }
         let niri_xmb = self.niri_xmb.clone();
         let path = self.active_config_path().to_string();
         let tx = self.restart_tx.clone();
+        let write_lock = Arc::clone(&self.save_write_lock);
         let repaint_ctx = self.repaint_ctx.clone();
+        let generation = self.restart_generation.wrapping_add(1);
+        self.restart_generation = generation;
         self.restart_in_flight = true;
         std::thread::spawn(move || {
+            let _guard = write_lock
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             let result = restart(&niri_xmb, &json!({"path": path}));
-            let _ = tx.send(result);
+            let _ = tx.send(RestartResult { generation, result });
             if let Some(ctx) = repaint_ctx {
                 ctx.request_repaint();
             }
@@ -1450,118 +1642,25 @@ impl StudioApp {
     fn poll_restart(&mut self) {
         let mut latest = None;
         while let Ok(result) = self.restart_rx.try_recv() {
-            latest = Some(result);
+            if result.generation == self.restart_generation {
+                latest = Some(result);
+            }
         }
         let Some(result) = latest else {
             return;
         };
         self.restart_in_flight = false;
-        if result["ok"] != true {
+        if result.result["ok"] != true {
             self.restart_failed = true;
             self.set_action_error(
                 ActionErrorKind::Restart,
-                result["error"].as_str().unwrap_or("restart failed"),
+                result.result["error"].as_str().unwrap_or("restart failed"),
             );
         } else if self.restart_failed {
             self.restart_failed = false;
             self.clear_action_error();
         }
     }
-}
-
-fn metric_chip(ui: &mut Ui, label: &str, value: impl ToString) {
-    struct Chip {
-        label: String,
-        value: String,
-    }
-
-    impl egui::Widget for Chip {
-        fn ui(self, ui: &mut Ui) -> egui::Response {
-            let label =
-                ui.painter()
-                    .layout_no_wrap(self.label, FontId::proportional(8.5), TEXT_DIM);
-            let value = ui
-                .painter()
-                .layout_no_wrap(self.value, FontId::monospace(9.0), TEXT);
-            let padding = 6.0;
-            let gap = 4.0;
-            let size = Vec2::new(padding * 2.0 + label.size().x + gap + value.size().x, 18.0);
-            let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
-            ui.painter().rect(
-                rect,
-                4.0,
-                FIELD_BG,
-                Stroke::new(1.0_f32, BORDER),
-                StrokeKind::Inside,
-            );
-            let label_pos = Pos2::new(
-                rect.left() + padding,
-                rect.center().y - label.size().y * 0.5,
-            );
-            let value_pos = Pos2::new(
-                rect.left() + padding + label.size().x + gap,
-                rect.center().y - value.size().y * 0.5,
-            );
-            ui.painter().galley(label_pos, label, TEXT_DIM);
-            ui.painter().galley(value_pos, value, TEXT);
-            response
-        }
-    }
-
-    ui.add(Chip {
-        label: label.to_string(),
-        value: value.to_string(),
-    });
-}
-
-/// One pending change: the key (parent path dim, key name bold) over
-/// `old -> new`.
-fn change_row(ui: &mut Ui, row: &changes::ChangeRow) {
-    let (parent, name) = row.path.rsplit_once('.').unwrap_or(("", &row.path));
-    ui.spacing_mut().item_spacing.y = 1.0;
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 0.0;
-        if !parent.is_empty() {
-            ui.label(
-                RichText::new(format!("{parent}."))
-                    .monospace()
-                    .size(9.5)
-                    .color(TEXT_DIM),
-            );
-        }
-        ui.label(RichText::new(name).monospace().size(10.5).strong());
-    });
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 5.0;
-        ui.label(
-            RichText::new(&row.before)
-                .monospace()
-                .size(10.5)
-                .color(TEXT_MUTED)
-                .strikethrough(),
-        );
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(14.0, 12.0), Sense::hover());
-        let (left, right, mid) = (
-            rect.left_center() + Vec2::X,
-            rect.right_center() - Vec2::X,
-            rect.center_top().y.min(rect.center().y - 3.0),
-        );
-        let stroke = Stroke::new(1.2_f32, TEXT_DIM);
-        let painter = ui.painter();
-        painter.line_segment([left, right], stroke);
-        painter.line_segment([right, Pos2::new(right.x - 3.5, mid)], stroke);
-        painter.line_segment(
-            [right, Pos2::new(right.x - 3.5, rect.center().y + 3.0)],
-            stroke,
-        );
-        ui.label(
-            RichText::new(&row.after)
-                .monospace()
-                .size(10.5)
-                .color(if row.removed { WARN } else { OK }),
-        );
-    });
-    ui.add_space(4.0);
 }
 
 fn on_off(value: Option<bool>) -> &'static str {
@@ -1746,7 +1845,7 @@ impl StudioApp {
             .and_then(|value| serde_json::from_value::<GamepadPreset>(value.clone()).ok())
             .unwrap_or_default();
         self.takeover
-            .tick(focused, daemon_live, &configured, preset)
+            .tick_with_ctx(focused, daemon_live, &configured, preset, Some(ctx.clone()))
     }
 }
 
@@ -1785,6 +1884,7 @@ impl eframe::App for StudioApp {
         self.repaint_ctx = Some(ctx.clone());
         self.poll_save();
         self.poll_restart();
+        self.poll_validate();
         let pointer_down = ctx.input(|input| input.pointer.any_down());
         let (focused_model_text, focused_local_text) = self.focused_text_kind(ctx);
         if focused_model_text != self.last_focused_model_text {
@@ -1796,14 +1896,18 @@ impl eframe::App for StudioApp {
         self.sync_model_changes(
             pointer_down || focused_model_text.is_some() || self.field_edit.is_some(),
         );
-        let (undo, redo, save) = ctx.input_mut(|input| {
-            let redo = !focused_local_text
-                && (input.consume_key(Modifiers::CTRL, Key::Y)
-                    || input.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::Z));
-            let undo = !focused_local_text && input.consume_key(Modifiers::CTRL, Key::Z);
-            let save = input.consume_key(Modifiers::CTRL, Key::S);
-            (undo, redo, save)
-        });
+        let (undo, redo, save) = if self.has_modal_overlay() {
+            (false, false, false)
+        } else {
+            ctx.input_mut(|input| {
+                let redo = !focused_local_text
+                    && (input.consume_key(Modifiers::CTRL, Key::Y)
+                        || input.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::Z));
+                let undo = !focused_local_text && input.consume_key(Modifiers::CTRL, Key::Z);
+                let save = input.consume_key(Modifiers::CTRL, Key::S);
+                (undo, redo, save)
+            })
+        };
         if redo {
             self.redo();
             if let Some(id) = focused_model_text {
@@ -1814,8 +1918,7 @@ impl eframe::App for StudioApp {
             if let Some(id) = focused_model_text {
                 reset_focused_text_edit(ctx, id);
             }
-        } else if save && self.dirty() {
-            self.save(true);
+        } else if save && self.dirty() && self.save(true) {
             self.hot_save_pending = false;
         }
         self.refresh_validation();
@@ -1869,7 +1972,7 @@ impl eframe::App for StudioApp {
         self.sync_model_changes(
             pointer_down_after || focused_model_text_after.is_some() || self.field_edit.is_some(),
         );
-        if self.hot_save && self.hot_save_pending && !self.save_in_flight {
+        if self.hot_save && self.hot_save_pending && !self.is_busy() {
             let settle = self.hot_save_settle(focused_model_text_after.is_some());
             let now = Instant::now();
             if hot_save_ready_after(
@@ -1879,8 +1982,9 @@ impl eframe::App for StudioApp {
                 now,
                 settle,
             ) {
-                self.save(true);
-                self.hot_save_pending = false;
+                if self.save(true) || !self.is_busy() {
+                    self.hot_save_pending = false;
+                }
             } else if !pointer_down_after && let Some(at) = self.last_edit_at {
                 let elapsed = now.saturating_duration_since(at);
                 if let Some(remaining) = settle.checked_sub(elapsed) {
@@ -1944,58 +2048,17 @@ fn tt(response: egui::Response, key: &str) -> egui::Response {
     }
 }
 
-/// Draw the history controls as vector icons instead of relying on a font's
-/// Unicode arrow coverage. This keeps the buttons visible across systems.
-fn history_icon_button(ui: &mut Ui, enabled: bool, redo: bool, key: &str) -> egui::Response {
-    let response = ui.add_enabled(
-        enabled,
-        egui::Button::new("").min_size(Vec2::new(28.0, 24.0)),
-    );
-    let rect = response.rect.shrink2(Vec2::new(7.0, 5.0));
-    let color = if enabled { TEXT } else { TEXT_DIM };
-    let stroke = Stroke::new(snap_stroke(ui.painter(), 1.7_f32), color);
-    let center = snap_pos_center(ui.painter(), rect.center());
-    let radius = snap_to_pixel(
-        ui.painter(),
-        (rect.width().min(rect.height()) * 0.48).max(3.0),
-    );
-    let arc_rect = Rect::from_center_size(center, Vec2::new(radius * 2.0, radius * 1.65));
-    let start = -std::f32::consts::FRAC_PI_2;
-    let sweep = std::f32::consts::PI * 1.5;
-    let mut points = Vec::with_capacity(25);
-    for index in 0..=24 {
-        let angle = start + sweep * index as f32 / 24.0;
-        let unit = Vec2::new(angle.cos(), angle.sin());
-        let point = Pos2::new(
-            if redo {
-                arc_rect.center().x - unit.x * arc_rect.width() * 0.5
-            } else {
-                arc_rect.center().x + unit.x * arc_rect.width() * 0.5
-            },
-            arc_rect.center().y + unit.y * arc_rect.height() * 0.5,
-        );
-        points.push(snap_pos(ui.painter(), point));
-    }
-    ui.painter().add(egui::Shape::line(points.clone(), stroke));
-    let tip = points[points.len() - 1];
-    let direction = if redo { 1.0 } else { -1.0 };
-    let arrow = |dx: f32, dy: f32| snap_pos(ui.painter(), tip + Vec2::new(-direction * dx, dy));
-    ui.painter().line_segment([tip, arrow(4.0, -3.0)], stroke);
-    ui.painter().line_segment([tip, arrow(4.0, 3.0)], stroke);
-    tt(response, key)
-}
-
 /// Round a value to the physical pixel grid.
-fn snap_to_pixel(painter: &egui::Painter, value: f32) -> f32 {
+pub(crate) fn snap_to_pixel(painter: &egui::Painter, value: f32) -> f32 {
     let ppp = painter.pixels_per_point();
     (value * ppp).round() / ppp
 }
 
-fn snap_pos(painter: &egui::Painter, pos: Pos2) -> Pos2 {
+pub(crate) fn snap_pos(painter: &egui::Painter, pos: Pos2) -> Pos2 {
     Pos2::new(snap_to_pixel(painter, pos.x), snap_to_pixel(painter, pos.y))
 }
 
-fn snap_pos_center(painter: &egui::Painter, pos: Pos2) -> Pos2 {
+pub(crate) fn snap_pos_center(painter: &egui::Painter, pos: Pos2) -> Pos2 {
     let ppp = painter.pixels_per_point();
     Pos2::new(
         ((pos.x * ppp - 0.5).round() + 0.5) / ppp,
@@ -2006,7 +2069,7 @@ fn snap_pos_center(painter: &egui::Painter, pos: Pos2) -> Pos2 {
 /// Round an icon extent to an even number of physical pixels so a shape
 /// centred on a pixel centre has both edges on pixel centres. One-pixel
 /// strokes then land on whole pixels instead of blurring across two.
-fn snap_even_extent(painter: &egui::Painter, value: f32) -> f32 {
+pub(crate) fn snap_even_extent(painter: &egui::Painter, value: f32) -> f32 {
     let ppp = painter.pixels_per_point();
     let pixels = (value * ppp).round().max(1.0);
     let pixels = if (pixels as u32).is_multiple_of(2) {
@@ -2018,73 +2081,9 @@ fn snap_even_extent(painter: &egui::Painter, value: f32) -> f32 {
 }
 
 /// Stroke width in whole physical pixels, never thinner than one pixel.
-fn snap_stroke(painter: &egui::Painter, width: f32) -> f32 {
+pub(crate) fn snap_stroke(painter: &egui::Painter, width: f32) -> f32 {
     let ppp = painter.pixels_per_point();
     (width * ppp).round().max(1.0) / ppp
-}
-
-/// Both consumer icons scale with the rect's shorter side so a pair on one
-/// line (pointer and wheel) has the same height and the same centre line.
-fn draw_cursor_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
-    let center = snap_pos_center(painter, rect.center());
-    let size = snap_even_extent(painter, rect.width().min(rect.height()) * 0.9);
-    // The arrow's bounding box centre is (0.41, 0.54) of `size`; centre that,
-    // not the polygon origin, so it sits level with the wheel.
-    let origin = snap_pos(painter, center - Vec2::new(size * 0.41, size * 0.54));
-    let pts = [
-        origin + Vec2::new(0.0, 0.0),
-        origin + Vec2::new(size * 0.82, size * 0.60),
-        origin + Vec2::new(size * 0.48, size * 0.60),
-        origin + Vec2::new(size * 0.70, size * 1.02),
-        origin + Vec2::new(size * 0.52, size * 1.08),
-        origin + Vec2::new(size * 0.32, size * 0.68),
-        origin + Vec2::new(0.0, size * 0.85),
-    ]
-    .map(|point| snap_pos(painter, point));
-    painter.add(egui::Shape::convex_polygon(
-        pts.to_vec(),
-        Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 45),
-        Stroke::new(snap_stroke(painter, 1.4_f32), color),
-    ));
-}
-
-fn draw_scroll_wheel_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
-    let center = snap_pos_center(painter, rect.center());
-    let h = snap_even_extent(painter, rect.width().min(rect.height()) * 0.96);
-    let w = snap_even_extent(painter, h * 0.62);
-    let body_rect = Rect::from_center_size(center, Vec2::new(w, h));
-    let stroke = snap_stroke(painter, 1.3_f32);
-    painter.rect_filled(
-        body_rect,
-        w * 0.42,
-        Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 30),
-    );
-    painter.rect_stroke(
-        body_rect,
-        w * 0.42,
-        Stroke::new(stroke, color),
-        StrokeKind::Inside,
-    );
-    // Upper centre wheel capsule
-    let wheel_center = snap_pos_center(painter, Pos2::new(center.x, center.y - h * 0.18));
-    let wheel_rect = Rect::from_center_size(
-        wheel_center,
-        Vec2::new(
-            snap_even_extent(painter, w * 0.25),
-            snap_even_extent(painter, h * 0.33),
-        ),
-    );
-    painter.rect_filled(wheel_rect, w * 0.125, color);
-    // Subtle tick line below the wheel
-    let tick_top = snap_pos_center(painter, Pos2::new(center.x, center.y + h * 0.14));
-    let tick_bottom = snap_pos_center(painter, Pos2::new(center.x, center.y + h * 0.31));
-    painter.line_segment(
-        [tick_top, tick_bottom],
-        Stroke::new(
-            snap_stroke(painter, 1.0_f32),
-            Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 120),
-        ),
-    );
 }
 
 fn mini_heading(ui: &mut Ui, text: &str) {
@@ -2105,38 +2104,6 @@ fn paint_handle(painter: &egui::Painter, center: Pos2, color: Color32, active: b
     let radius = if active { 6.5 } else { 5.0 };
     painter.circle_filled(center, radius, color);
     painter.circle_stroke(center, radius + 1.0, Stroke::new(1.0_f32, HANDLE_RING));
-}
-
-fn nav_item(ui: &mut Ui, selected: bool, label: &str) -> egui::Response {
-    let width = ui.available_width();
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 34.0), Sense::click());
-    if selected {
-        ui.painter().rect_filled(rect, NAV_RADIUS, NAV_SELECTED);
-        let bar = Rect::from_min_max(
-            Pos2::new(rect.min.x, rect.min.y + 9.0),
-            Pos2::new(rect.min.x + 3.0, rect.max.y - 9.0),
-        );
-        ui.painter().rect_filled(bar, NAV_BAR_RADIUS, ACCENT);
-    } else if response.hovered() {
-        ui.painter()
-            .rect_filled(rect, NAV_RADIUS, style::nav_hovered());
-    }
-    ui.painter().text(
-        Pos2::new(rect.min.x + 13.0, rect.center().y),
-        Align2::LEFT_CENTER,
-        label,
-        FontId::proportional(13.5),
-        if selected {
-            NAV_TEXT_SELECTED
-        } else {
-            NAV_TEXT
-        },
-    );
-    if response.hovered() {
-        response.on_hover_cursor(egui::CursorIcon::PointingHand)
-    } else {
-        response
-    }
 }
 
 fn style_color(value: &str) -> Color32 {
@@ -2278,6 +2245,56 @@ fn run_shortcuts(args: impl Iterator<Item = String>) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// One pending change: the key (parent path dim, key name bold) over
+/// `old -> new`.
+pub(crate) fn change_row(ui: &mut Ui, row: &changes::ChangeRow) {
+    let (parent, name) = row.path.rsplit_once('.').unwrap_or(("", &row.path));
+    ui.spacing_mut().item_spacing.y = 1.0;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        if !parent.is_empty() {
+            ui.label(
+                RichText::new(format!("{parent}."))
+                    .monospace()
+                    .size(9.5)
+                    .color(TEXT_DIM),
+            );
+        }
+        ui.label(RichText::new(name).monospace().size(10.5).strong());
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 5.0;
+        ui.label(
+            RichText::new(&row.before)
+                .monospace()
+                .size(10.5)
+                .color(TEXT_MUTED)
+                .strikethrough(),
+        );
+        let (rect, _) = ui.allocate_exact_size(egui::Vec2::new(14.0, 12.0), Sense::hover());
+        let (left, right, mid) = (
+            rect.left_center() + egui::Vec2::X,
+            rect.right_center() - egui::Vec2::X,
+            rect.center_top().y.min(rect.center().y - 3.0),
+        );
+        let stroke = Stroke::new(1.2_f32, TEXT_DIM);
+        let painter = ui.painter();
+        painter.line_segment([left, right], stroke);
+        painter.line_segment([right, Pos2::new(right.x - 3.5, mid)], stroke);
+        painter.line_segment(
+            [right, Pos2::new(right.x - 3.5, rect.center().y + 3.0)],
+            stroke,
+        );
+        ui.label(
+            RichText::new(&row.after)
+                .monospace()
+                .size(10.5)
+                .color(if row.removed { WARN } else { OK }),
+        );
+    });
+    ui.add_space(4.0);
 }
 
 fn parse_shortcut_args(args: impl Iterator<Item = String>) -> Result<ShortcutArgs> {
