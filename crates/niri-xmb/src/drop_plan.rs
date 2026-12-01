@@ -103,6 +103,7 @@ pub enum DropConfirmation {
     },
     InsertedWorkspace {
         output: String,
+        holder_workspace_id: u64,
         index: usize,
     },
 }
@@ -193,7 +194,11 @@ impl DropConfirmation {
                 workspace_id,
                 target_window_id,
             } => format!("joined with window {target_window_id} in workspace {workspace_id}"),
-            Self::InsertedWorkspace { output, index } => {
+            Self::InsertedWorkspace {
+                output,
+                holder_workspace_id: _,
+                index,
+            } => {
                 format!("inserted workspace at position {index} on {output}")
             }
         }
@@ -283,7 +288,11 @@ impl DropPlan {
                     && source.column.is_some()
                     && source.column == target.column
             }
-            DropConfirmation::InsertedWorkspace { output, index } => {
+            DropConfirmation::InsertedWorkspace {
+                output,
+                holder_workspace_id,
+                index,
+            } => {
                 let Some(workspace) = snapshot
                     .outputs
                     .get(output)
@@ -291,7 +300,8 @@ impl DropPlan {
                 else {
                     return false;
                 };
-                workspace.windows().count() == 1
+                workspace.id == *holder_workspace_id
+                    && workspace.windows().count() == 1
                     && workspace
                         .windows()
                         .next()
@@ -360,7 +370,7 @@ pub fn plan_drop(snapshot: &Snapshot, request: DropRequest) -> Result<DropPlan, 
                     column: adjust_same_workspace_index(
                         column,
                         source.column,
-                        source_workspace_id == workspace_id,
+                        source_workspace_id == workspace_id && !source_joined,
                     ),
                     join: None,
                 }
@@ -412,7 +422,7 @@ pub fn plan_drop(snapshot: &Snapshot, request: DropRequest) -> Result<DropPlan, 
                     column: adjust_same_workspace_index(
                         column,
                         source.column,
-                        source_workspace_id == workspace_id,
+                        source_workspace_id == workspace_id && !source_joined,
                     ),
                     join,
                 }
@@ -441,12 +451,17 @@ pub fn plan_drop(snapshot: &Snapshot, request: DropRequest) -> Result<DropPlan, 
         source_workspace_id,
         &destination,
     )?;
-    let confirmation = if let DropDestination::NewWorkspace { index, .. } = &destination {
+    let confirmation = if let DropDestination::NewWorkspace {
+        holder_workspace_id,
+        index,
+    } = &destination
+    {
         let DropTarget::WorkspaceInsert { output, .. } = &confirmation_target else {
             unreachable!("only an insert target plans a new workspace");
         };
         DropConfirmation::InsertedWorkspace {
             output: output.clone(),
+            holder_workspace_id: *holder_workspace_id,
             index: *index,
         }
     } else {
@@ -507,21 +522,22 @@ fn insertion_destination(
         return Err(DropPlanError::MissingInsertionWorkspace);
     }
     let mut index = requested_index.min(len);
-    let source_slot = output
+    // Niri removes any non-trailing unnamed workspace that is empty once focus
+    // leaves it (including the source row if this move takes its last window).
+    // Every such row above the requested slot shifts the final slot up by one.
+    let disappearing_above = output
         .workspaces
         .iter()
-        .position(|workspace| workspace.id == source_workspace_id);
-    // Niri removes an unnamed workspace that loses its last window. When that
-    // workspace sits above the drop slot, the slot moves up with the rows
-    // that follow it.
-    let source_disappears = source_slot.is_some_and(|slot| {
-        slot + 1 < len
-            && output.workspaces[slot].windows().count() == 1
-            && output.workspaces[slot].name.is_none()
-    });
-    if source_disappears && source_slot.is_some_and(|slot| slot + 1 < index) {
-        index = index.saturating_sub(1).max(1);
-    }
+        .enumerate()
+        .take(len - 1)
+        .filter(|(slot, workspace)| {
+            slot + 1 < index
+                && workspace.name.is_none()
+                && (workspace.windows().next().is_none()
+                    || (workspace.id == source_workspace_id && workspace.windows().count() == 1))
+        })
+        .count();
+    index = index.saturating_sub(disappearing_above).max(1);
     Ok(DropDestination::NewWorkspace {
         holder_workspace_id: holder.id,
         index,
@@ -712,9 +728,9 @@ fn tiled_drop_position(
 fn adjust_same_workspace_index(
     insertion_index: usize,
     source_column: Option<usize>,
-    same_workspace: bool,
+    source_column_disappears: bool,
 ) -> usize {
-    if same_workspace && source_column.is_some_and(|source| source < insertion_index) {
+    if source_column_disappears && source_column.is_some_and(|source| source < insertion_index) {
         insertion_index.saturating_sub(1).max(1)
     } else {
         insertion_index.max(1)
@@ -878,7 +894,9 @@ mod tests {
     }
 
     #[test]
-    fn same_workspace_insertion_accounts_for_source_removal() {
+    fn same_workspace_joined_source_keeps_its_column_so_target_indices_do_not_shift() {
+        // Window 11 is joined with 12 in column 1, so detaching 11 leaves
+        // column 1 intact and target window 13 remains at column 2.
         let plan = plan_drop(
             &snapshot(),
             request(
@@ -896,7 +914,7 @@ mod tests {
             plan.destination,
             DropDestination::Tiled {
                 workspace_id: 1,
-                column: 2,
+                column: 3,
                 join: None,
             }
         );
@@ -907,8 +925,97 @@ mod tests {
             plan.projection,
             DropProjection::Exact(vec![ProjectedWorkspace {
                 workspace_id: 1,
+                columns: vec![vec![12], vec![13], vec![11]],
+                floating: vec![31],
+            }])
+        );
+
+        // Dropping 11 onto its own joined partner 12 on the right places it at column 2.
+        let beside_partner = plan_drop(
+            &snapshot(),
+            request(
+                11,
+                DropTarget::Window {
+                    workspace_id: 1,
+                    window_id: 12,
+                    fraction: 0.9,
+                    canvas_point: None,
+                },
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            beside_partner.destination,
+            DropDestination::Tiled {
+                workspace_id: 1,
+                column: 2,
+                join: None,
+            }
+        );
+        assert_eq!(
+            beside_partner.projection,
+            DropProjection::Exact(vec![ProjectedWorkspace {
+                workspace_id: 1,
                 columns: vec![vec![12], vec![11], vec![13]],
                 floating: vec![31],
+            }])
+        );
+
+        // With allow_column_join, dropping joined 11 onto 13 places it at column 3
+        // + JoinLeft so it joins into 13 (column 2), not back into 12 (column 1).
+        let mut join_req = request(
+            11,
+            DropTarget::Window {
+                workspace_id: 1,
+                window_id: 13,
+                fraction: 0.5,
+                canvas_point: None,
+            },
+        );
+        join_req.policy.allow_column_join = true;
+        let join_plan = plan_drop(&snapshot(), join_req).unwrap();
+        assert_eq!(
+            join_plan.destination,
+            DropDestination::Tiled {
+                workspace_id: 1,
+                column: 3,
+                join: Some(JoinDirection::Left),
+            }
+        );
+    }
+
+    #[test]
+    fn same_workspace_solo_source_accounts_for_vanishing_column() {
+        // Window 11 is alone in column 1; moving it right of 12 (column 2) removes
+        // column 1, so Niri's 1-based target column shifts from 3 to 2.
+        let plan = plan_drop(
+            &insert_snapshot(),
+            request(
+                11,
+                DropTarget::Window {
+                    workspace_id: 1,
+                    window_id: 12,
+                    fraction: 0.9,
+                    canvas_point: None,
+                },
+            ),
+        )
+        .unwrap();
+        assert!(!plan.source_joined);
+        assert_eq!(
+            plan.destination,
+            DropDestination::Tiled {
+                workspace_id: 1,
+                column: 2,
+                join: None,
+            }
+        );
+        assert_eq!(
+            plan.projection,
+            DropProjection::Exact(vec![ProjectedWorkspace {
+                workspace_id: 1,
+                columns: vec![vec![12], vec![11]],
+                floating: Vec::new(),
             }])
         );
     }
@@ -1060,6 +1167,7 @@ mod tests {
             plan.confirmation,
             DropConfirmation::InsertedWorkspace {
                 output: "left".into(),
+                holder_workspace_id: 3,
                 index: 1,
             }
         );
@@ -1094,6 +1202,7 @@ mod tests {
             plan.confirmation,
             DropConfirmation::InsertedWorkspace {
                 output: "left".into(),
+                holder_workspace_id: 3,
                 index: 2,
             }
         );
@@ -1171,6 +1280,14 @@ mod tests {
         assert!(
             !plan.postcondition_matches(&moved),
             "the new workspace must sit at the requested row"
+        );
+
+        // Dragging a sole window onto its own row's insert gap must not match
+        // the pre-move snapshot because workspace 2 is not the holder workspace 3.
+        let sole_plan = plan_drop(&insert_snapshot(), request(21, insert_target(2))).unwrap();
+        assert!(
+            !sole_plan.postcondition_matches(&insert_snapshot()),
+            "pre-move source workspace must not satisfy InsertedWorkspace"
         );
     }
 
@@ -1610,6 +1727,7 @@ mod tests {
         assert_eq!(
             DropConfirmation::InsertedWorkspace {
                 output: "DP-1".into(),
+                holder_workspace_id: 3,
                 index: 2,
             }
             .describe(),

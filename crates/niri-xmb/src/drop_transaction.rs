@@ -285,7 +285,9 @@ impl DropTransactionState {
                 })
             }
             PendingPhase::Confirming { result_at, .. } => {
-                if pending.plan.postcondition_matches(snapshot) {
+                if snapshot.generation > pending.plan.base_generation
+                    && pending.plan.postcondition_matches(snapshot)
+                {
                     Some(DropOutcome::Confirmed)
                 } else if !event_stream_connected {
                     Some(DropOutcome::EventStreamUnavailable)
@@ -508,8 +510,18 @@ mod tests {
             submitted_at,
         );
 
+        // Stale pre-move snapshot must never confirm before an event-stream update advances generation.
+        assert!(
+            state
+                .reconcile(&snapshot, true, submitted_at + Duration::from_millis(1))
+                .is_none(),
+            "must wait for a snapshot newer than base_generation"
+        );
+
+        let mut updated = snapshot.clone();
+        updated.generation += 1;
         let finished = state
-            .reconcile(&snapshot, true, submitted_at + Duration::from_millis(1))
+            .reconcile(&updated, true, submitted_at + Duration::from_millis(2))
             .expect("confirmed transaction");
         assert_eq!(finished.outcome, DropOutcome::Confirmed);
         assert!(!finished.close_popup_on_confirm);
@@ -627,7 +639,9 @@ mod tests {
             },
             result_at,
         );
-        state.reconcile(&snapshot, true, result_at + Duration::from_millis(1));
+        let mut updated = snapshot.clone();
+        updated.generation += 1;
+        state.reconcile(&updated, true, result_at + Duration::from_millis(1));
 
         assert_eq!(reply_rx.try_recv().unwrap(), "ok\n");
     }
@@ -816,7 +830,9 @@ mod tests {
             },
             now,
         );
-        state.reconcile(&snapshot, true, now + Duration::from_millis(1));
+        let mut updated = snapshot.clone();
+        updated.generation += 1;
+        state.reconcile(&updated, true, now + Duration::from_millis(1));
         assert_eq!(state.status_json()["cursor_restoration"], "failed");
 
         // Order 2: Wayland outcome arrives AFTER finish() stored `last`.
@@ -841,7 +857,7 @@ mod tests {
             },
             now,
         );
-        state.reconcile(&snapshot, true, now + Duration::from_millis(1));
+        state.reconcile(&updated, true, now + Duration::from_millis(1));
         assert_eq!(state.status_json()["cursor_restoration"], "queued");
 
         state.record_cursor_restoration(id, RestorationStatus::Completed);

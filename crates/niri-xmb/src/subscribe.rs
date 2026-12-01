@@ -90,7 +90,7 @@ impl SubscriptionHub {
              \"instance\":\"{}\",\"epoch\":{epoch},\"generation\":{generation},\"snapshot\":{snapshot_body}}}",
             self.instance
         );
-        let published = if raw.len() > MAX_FRAME_BYTES {
+        let published = if raw.len() + 1 > MAX_FRAME_BYTES {
             Published::Oversize
         } else {
             Published::Snapshot {
@@ -118,7 +118,7 @@ impl SubscriptionHub {
              \"instance\":\"{}\",\"sequence\":{sequence},\"gamepad\":{gamepad_body}}}",
             self.instance
         );
-        let published = if raw.len() > MAX_FRAME_BYTES {
+        let published = if raw.len() + 1 > MAX_FRAME_BYTES {
             Published::Oversize
         } else {
             Published::Snapshot {
@@ -143,7 +143,7 @@ impl SubscriptionHub {
              \"instance\":\"{}\",\"sequence\":{sequence},\"popup\":{popup_body}}}",
             self.instance
         );
-        let published = if raw.len() > MAX_FRAME_BYTES {
+        let published = if raw.len() + 1 > MAX_FRAME_BYTES {
             Published::Oversize
         } else {
             Published::Snapshot {
@@ -453,25 +453,64 @@ fn generate_instance() -> String {
     format!("{:x}-{:x}", std::process::id(), nanos)
 }
 
+/// Classification of a completed stream session for client reconnect control.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StreamOutcome {
+    /// At least one healthy non-error frame was delivered before disconnect.
+    Delivered,
+    /// Disconnected without a healthy frame or after a retryable error frame.
+    RetryableDisconnect,
+    /// Received a non-retryable error frame; do not reconnect.
+    TerminalError,
+    /// Standard output closed (`BrokenPipe`); exit cleanly.
+    StdoutClosed,
+}
+
 /// Persistent generic client: one NDJSON frame per line on standard output.
 ///
 /// Reconnects with bounded backoff while the daemon restarts and reports one
-/// local connection frame per outage.
-pub fn run_subscribe_client() -> ! {
+/// local connection frame per outage. Stops cleanly on terminal error frames
+/// (`retryable: false`) or when stdout closes.
+pub fn run_subscribe_client() {
     let mut delay = RECONNECT_MIN;
     let mut reported_outage = false;
+    let stdout = std::io::stdout();
     loop {
         match UnixStream::connect(niri_xmb::paths::control_socket_path()) {
             Ok(stream) => {
-                if connect_and_stream(stream, &mut reported_outage) {
-                    delay = RECONNECT_MIN;
+                let outcome = {
+                    let mut out = stdout.lock();
+                    connect_and_stream_to(stream, &mut out, &mut reported_outage)
+                };
+                match outcome {
+                    StreamOutcome::Delivered => {
+                        delay = RECONNECT_MIN;
+                        let mut out = stdout.lock();
+                        if !report_outage_to(&mut out, &mut reported_outage, "daemon socket closed")
+                        {
+                            return;
+                        }
+                    }
+                    StreamOutcome::RetryableDisconnect => {
+                        let mut out = stdout.lock();
+                        if !report_outage_to(&mut out, &mut reported_outage, "daemon socket closed")
+                        {
+                            return;
+                        }
+                    }
+                    StreamOutcome::TerminalError | StreamOutcome::StdoutClosed => return,
                 }
-                report_outage(&mut reported_outage, "daemon socket closed");
             }
-            Err(error) => report_outage(
-                &mut reported_outage,
-                &format!("daemon unreachable: {error}"),
-            ),
+            Err(error) => {
+                let mut out = stdout.lock();
+                if !report_outage_to(
+                    &mut out,
+                    &mut reported_outage,
+                    &format!("daemon unreachable: {error}"),
+                ) {
+                    return;
+                }
+            }
         }
         thread::sleep(jittered(delay));
         delay = (delay * 5 / 2).min(RECONNECT_MAX);
@@ -488,15 +527,24 @@ fn jittered(delay: Duration) -> Duration {
     delay + tenth * (nanos % 100) / 100
 }
 
-fn connect_and_stream(stream: UnixStream, reported_outage: &mut bool) -> bool {
+fn write_stream_line(out: &mut impl Write, line: &str) -> std::io::Result<()> {
+    out.write_all(line.as_bytes())?;
+    out.flush()
+}
+
+fn connect_and_stream_to(
+    stream: UnixStream,
+    out: &mut impl Write,
+    reported_outage: &mut bool,
+) -> StreamOutcome {
     let mut writer = match stream.try_clone() {
         Ok(writer) => writer,
-        Err(_) => return false,
+        Err(_) => return StreamOutcome::RetryableDisconnect,
     };
     let _ = stream.set_read_timeout(None);
     let _ = writer.set_write_timeout(Some(Duration::from_secs(1)));
     if writer.write_all(b"subscribe 1\n").is_err() {
-        return false;
+        return StreamOutcome::RetryableDisconnect;
     }
     let _ = writer.flush();
     // Keep the write half open. The server now reads one request line, and
@@ -504,37 +552,100 @@ fn connect_and_stream(stream: UnixStream, reported_outage: &mut bool) -> bool {
     // this half after the request would kill the stream right after hello.
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
-    let mut delivered = false;
+    let mut delivered_healthy = false;
+    let mut saw_error = false;
+    let mut terminal_error = false;
     loop {
         line.clear();
         match reader.read_line(&mut line) {
             Ok(0) | Err(_) => break,
             Ok(_) => {
-                if !delivered {
-                    // A frame from the daemon marks the connection active
-                    // again, so the next loss may report a fresh outage.
-                    *reported_outage = false;
-                    delivered = true;
+                if let Err(error) = write_stream_line(out, &line) {
+                    if error.kind() == std::io::ErrorKind::BrokenPipe {
+                        return StreamOutcome::StdoutClosed;
+                    }
+                    break;
                 }
-                print!("{line}");
-                let _ = std::io::stdout().flush();
+                match classify_frame(&line) {
+                    FrameStatus::Healthy => {
+                        if !delivered_healthy {
+                            // A healthy frame marks the connection active
+                            // again, so a later disconnect reports a fresh outage.
+                            *reported_outage = false;
+                            delivered_healthy = true;
+                        }
+                    }
+                    FrameStatus::RetryableError => {
+                        saw_error = true;
+                    }
+                    FrameStatus::TerminalError => {
+                        saw_error = true;
+                        terminal_error = true;
+                    }
+                    FrameStatus::Unknown => {}
+                }
             }
         }
     }
-    delivered
+    if terminal_error {
+        StreamOutcome::TerminalError
+    } else if delivered_healthy && !saw_error {
+        StreamOutcome::Delivered
+    } else {
+        StreamOutcome::RetryableDisconnect
+    }
 }
 
-fn report_outage(reported: &mut bool, reason: &str) {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FrameStatus {
+    Healthy,
+    RetryableError,
+    TerminalError,
+    Unknown,
+}
+
+fn classify_frame(line: &str) -> FrameStatus {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+        return FrameStatus::Unknown;
+    };
+    match value.get("type").and_then(serde_json::Value::as_str) {
+        Some("error") => {
+            if value
+                .get("retryable")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false)
+            {
+                FrameStatus::RetryableError
+            } else {
+                FrameStatus::TerminalError
+            }
+        }
+        Some(_) => FrameStatus::Healthy,
+        None => FrameStatus::Unknown,
+    }
+}
+
+fn format_outage_frame(reason: &str) -> String {
+    serde_json::json!({
+        "type": "connection",
+        "protocol": STREAM_PROTOCOL,
+        "connected": false,
+        "reason": reason,
+    })
+    .to_string()
+        + "\n"
+}
+
+fn report_outage_to(out: &mut impl Write, reported: &mut bool, reason: &str) -> bool {
     if *reported {
-        return;
+        return true;
     }
     *reported = true;
-    let escaped = reason.replace('\\', "\\\\").replace('"', "\\\"");
-    println!(
-        "{{\"type\":\"connection\",\"protocol\":{STREAM_PROTOCOL},\"connected\":false,\
-         \"reason\":\"{escaped}\"}}"
-    );
-    let _ = std::io::stdout().flush();
+    let frame = format_outage_frame(reason);
+    !matches!(
+        write_stream_line(out, &frame),
+        Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe
+    )
 }
 
 #[cfg(test)]
@@ -969,5 +1080,91 @@ mod tests {
         std::fs::read_dir("/proc/self/task")
             .map(|entries| entries.count())
             .unwrap_or(0)
+    }
+
+    #[test]
+    fn outage_frame_serializes_control_characters_as_valid_ndjson() {
+        let mut out = Vec::new();
+        let mut reported = false;
+        assert!(report_outage_to(
+            &mut out,
+            &mut reported,
+            "line1\nline2\t\"quoted\"\\\u{0007}"
+        ));
+        assert!(reported);
+        let text = String::from_utf8(out).unwrap();
+        assert_eq!(text.lines().count(), 1);
+        let frame: serde_json::Value = serde_json::from_str(text.trim()).unwrap();
+        assert_eq!(frame["type"], "connection");
+        assert_eq!(frame["connected"], false);
+        assert_eq!(frame["reason"], "line1\nline2\t\"quoted\"\\\u{0007}");
+    }
+
+    #[test]
+    fn client_distinguishes_terminal_retryable_healthy_and_broken_pipe() {
+        struct BrokenPipeWriter;
+        impl Write for BrokenPipeWriter {
+            fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "pipe closed",
+                ))
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        // Terminal error right after hello (e.g. oversize snapshot) stops reconnects.
+        let (client, mut server) = UnixStream::pair().unwrap();
+        let writer_thread = thread::spawn(move || {
+            let mut req = String::new();
+            let _ = BufReader::new(&mut server).read_line(&mut req);
+            let _ = server.write_all(
+                b"{\"type\":\"hello\",\"protocol\":1,\"schema\":1,\"instance\":\"i\"}\n\
+                  {\"type\":\"error\",\"protocol\":1,\"instance\":\"i\",\"code\":\"frame_too_large\",\"message\":\"too big\",\"retryable\":false}\n",
+            );
+        });
+        let mut out = Vec::new();
+        let mut reported = true;
+        assert_eq!(
+            connect_and_stream_to(client, &mut out, &mut reported),
+            StreamOutcome::TerminalError
+        );
+        writer_thread.join().unwrap();
+
+        // Retryable error (subscriber_limit) does not count as Delivered and keeps backoff.
+        let (client, mut server) = UnixStream::pair().unwrap();
+        let writer_thread = thread::spawn(move || {
+            let mut req = String::new();
+            let _ = BufReader::new(&mut server).read_line(&mut req);
+            let _ = server.write_all(
+                b"{\"type\":\"error\",\"protocol\":1,\"instance\":\"i\",\"code\":\"subscriber_limit\",\"message\":\"full\",\"retryable\":true}\n",
+            );
+        });
+        let mut out = Vec::new();
+        let mut reported = true;
+        assert_eq!(
+            connect_and_stream_to(client, &mut out, &mut reported),
+            StreamOutcome::RetryableDisconnect
+        );
+        assert!(reported, "retryable error must not clear reported_outage");
+        writer_thread.join().unwrap();
+
+        // BrokenPipe on stdout returns StdoutClosed cleanly without panicking.
+        let (client, mut server) = UnixStream::pair().unwrap();
+        let writer_thread = thread::spawn(move || {
+            let mut req = String::new();
+            let _ = BufReader::new(&mut server).read_line(&mut req);
+            let _ = server.write_all(
+                b"{\"type\":\"hello\",\"protocol\":1,\"schema\":1,\"instance\":\"i\"}\n",
+            );
+        });
+        let mut reported = false;
+        assert_eq!(
+            connect_and_stream_to(client, &mut BrokenPipeWriter, &mut reported),
+            StreamOutcome::StdoutClosed
+        );
+        writer_thread.join().unwrap();
     }
 }

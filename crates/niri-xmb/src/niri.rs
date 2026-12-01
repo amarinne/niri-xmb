@@ -4,9 +4,22 @@ use crate::wake::WakeHandle;
 use crossbeam_channel::{Receiver, Sender};
 use niri_ipc::socket::Socket;
 use niri_ipc::{Action, Event, Request, Response, WorkspaceReferenceArg};
-use std::path::PathBuf;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
+
+/// Upper bound on a single blocking query (`Outputs` / `OverviewState`) over
+/// Niri's IPC socket so a stalled compositor cannot permanently wedge the
+/// event thread.
+const NIRI_QUERY_IO_TIMEOUT: Duration = Duration::from_millis(1000);
+/// Upper bound on a single Niri action socket send/receive. Drop transactions
+/// further cap each step to the remaining action budget.
+const NIRI_ACTION_IO_TIMEOUT: Duration = Duration::from_millis(600);
+/// Short bound for compensating focus restoration after a timed-out or failed
+/// step.
+const RESTORE_FOCUS_IO_TIMEOUT: Duration = Duration::from_millis(200);
 
 /// How long the daemon keeps retrying after Niri's socket path disappears
 /// before it shuts itself down. A surviving daemon would otherwise keep a
@@ -274,12 +287,41 @@ fn handle_action_request<T: ActionTransport>(
     transaction_tx: &Sender<ActionTransactionResult>,
     wake: &WakeHandle,
 ) {
+    let mut first = true;
+    handle_action_request_with_clock(
+        request,
+        &mut || {
+            if first {
+                first = false;
+                now
+            } else {
+                Instant::now()
+            }
+        },
+        transport,
+        cursor_restore_tx,
+        health_tx,
+        transaction_tx,
+        wake,
+    );
+}
+
+fn handle_action_request_with_clock<T: ActionTransport>(
+    request: NiriRequest,
+    clock: &mut impl FnMut() -> Instant,
+    transport: &mut T,
+    cursor_restore_tx: &Sender<CursorRestoreRequest>,
+    health_tx: &Sender<NiriHealthUpdate>,
+    transaction_tx: &Sender<ActionTransactionResult>,
+    wake: &WakeHandle,
+) {
     let NiriRequest {
         request_id,
         deadline,
         command,
     } = request;
-    if deadline.is_some_and(|limit| now >= limit) {
+    let started_at = clock();
+    if deadline.is_some_and(|limit| started_at >= limit) {
         tracing::warn!(request_id = ?request_id, "skipping expired Niri action");
         if let Some(request_id) = request_id {
             let _ = transaction_tx.send(ActionTransactionResult {
@@ -298,14 +340,20 @@ fn handle_action_request<T: ActionTransport>(
     }
 
     let restore_cursor = command.restore_cursor();
-    let mut execution = execute_command(command, transport);
-    restore_cursor_position(
-        request_id,
-        restore_cursor,
-        cursor_restore_tx,
-        &mut execution.cursor_restoration,
-        wake,
-    );
+    let mut execution = execute_command_with_deadline(command, deadline, clock, transport);
+    let expired_after = deadline.is_some_and(|limit| clock() >= limit);
+    if !expired_after {
+        restore_cursor_position(
+            request_id,
+            restore_cursor,
+            cursor_restore_tx,
+            &mut execution.cursor_restoration,
+            wake,
+        );
+    } else if restore_cursor.is_some() {
+        execution.cursor_restoration =
+            RestorationStatus::Failed("cursor restoration skipped after action timeout".into());
+    }
     if let Some(failure) = &execution.failure {
         tracing::warn!(
             request_id = ?request_id,
@@ -469,6 +517,62 @@ fn publish_health(
     }
 }
 
+/// Blocking Niri IPC socket with bounded read and write timeouts.
+struct TimedNiriSocket {
+    stream: BufReader<UnixStream>,
+}
+
+impl TimedNiriSocket {
+    fn connect(path: Option<&Path>, timeout: Duration) -> std::io::Result<Self> {
+        let stream = match path {
+            Some(path) => UnixStream::connect(path)?,
+            None => {
+                let socket_path =
+                    std::env::var_os(niri_ipc::socket::SOCKET_PATH_ENV).ok_or_else(|| {
+                        std::io::Error::new(
+                            std::io::ErrorKind::NotFound,
+                            format!(
+                                "{} is not set, are you running this within niri?",
+                                niri_ipc::socket::SOCKET_PATH_ENV
+                            ),
+                        )
+                    })?;
+                UnixStream::connect(socket_path)?
+            }
+        };
+        stream.set_read_timeout(Some(timeout))?;
+        stream.set_write_timeout(Some(timeout))?;
+        Ok(Self {
+            stream: BufReader::new(stream),
+        })
+    }
+
+    fn set_timeout(&mut self, timeout: Duration) -> std::io::Result<()> {
+        let stream = self.stream.get_mut();
+        stream.set_read_timeout(Some(timeout))?;
+        stream.set_write_timeout(Some(timeout))?;
+        Ok(())
+    }
+
+    fn send(&mut self, request: Request) -> std::io::Result<niri_ipc::Reply> {
+        let mut buf = serde_json::to_string(&request)
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+        buf.push('\n');
+        self.stream.get_mut().write_all(buf.as_bytes())?;
+
+        buf.clear();
+        let read = self.stream.read_line(&mut buf)?;
+        if read == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "Niri IPC socket closed before reply",
+            ));
+        }
+        serde_json::from_str(&buf)
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))
+    }
+}
+
 /// Persistent Niri IPC query socket held by the event thread.
 ///
 /// Reuses one connection across `Outputs` and `OverviewState` refreshes and
@@ -477,7 +581,8 @@ fn publish_health(
 #[derive(Default)]
 struct QuerySocket {
     path: Option<PathBuf>,
-    socket: Option<Socket>,
+    socket: Option<TimedNiriSocket>,
+    timeout: Option<Duration>,
 }
 
 impl QuerySocket {
@@ -486,6 +591,16 @@ impl QuerySocket {
         Self {
             path: Some(path),
             socket: None,
+            timeout: None,
+        }
+    }
+
+    #[cfg(test)]
+    fn for_path_with_timeout(path: PathBuf, timeout: Duration) -> Self {
+        Self {
+            path: Some(path),
+            socket: None,
+            timeout: Some(timeout),
         }
     }
 
@@ -493,11 +608,12 @@ impl QuerySocket {
         self.socket = None;
     }
 
-    fn connect(&self) -> std::io::Result<Socket> {
-        match &self.path {
-            Some(path) => Socket::connect_to(path),
-            None => Socket::connect(),
-        }
+    fn io_timeout(&self) -> Duration {
+        self.timeout.unwrap_or(NIRI_QUERY_IO_TIMEOUT)
+    }
+
+    fn connect(&self) -> std::io::Result<TimedNiriSocket> {
+        TimedNiriSocket::connect(self.path.as_deref(), self.io_timeout())
     }
 
     fn send_once(&mut self, request: Request) -> std::io::Result<niri_ipc::Reply> {
@@ -644,6 +760,14 @@ impl NiriCommand {
 
 trait ActionTransport {
     fn send(&mut self, action: Action) -> anyhow::Result<()>;
+
+    fn send_with_timeout(
+        &mut self,
+        action: Action,
+        _timeout: Option<Duration>,
+    ) -> anyhow::Result<()> {
+        self.send(action)
+    }
 }
 
 /// A Niri action socket held open across the steps of one command.
@@ -685,7 +809,8 @@ fn action_is_idempotent(action: &Action) -> bool {
 #[derive(Default)]
 struct SocketActionTransport {
     path: Option<PathBuf>,
-    socket: Option<Socket>,
+    socket: Option<TimedNiriSocket>,
+    default_timeout: Option<Duration>,
 }
 
 impl SocketActionTransport {
@@ -694,23 +819,46 @@ impl SocketActionTransport {
         Self {
             path: Some(path),
             socket: None,
+            default_timeout: None,
         }
     }
 
-    fn connect(&self) -> std::io::Result<Socket> {
-        match &self.path {
-            Some(path) => Socket::connect_to(path),
-            None => Socket::connect(),
+    #[cfg(test)]
+    fn for_path_with_timeout(path: PathBuf, timeout: Duration) -> Self {
+        Self {
+            path: Some(path),
+            socket: None,
+            default_timeout: Some(timeout),
         }
+    }
+
+    fn effective_timeout(&self, timeout: Option<Duration>) -> Duration {
+        let base = self.default_timeout.unwrap_or(NIRI_ACTION_IO_TIMEOUT);
+        timeout
+            .map(|limit| limit.min(base).max(Duration::from_millis(1)))
+            .unwrap_or(base)
+    }
+
+    fn connect(&self, timeout: Duration) -> std::io::Result<TimedNiriSocket> {
+        TimedNiriSocket::connect(self.path.as_deref(), timeout)
     }
 
     /// Send on the existing connection, opening one if there is none.
-    fn send_once(&mut self, action: Action) -> std::result::Result<(), ActionSendError> {
+    fn send_once(
+        &mut self,
+        action: Action,
+        timeout: Duration,
+    ) -> std::result::Result<(), ActionSendError> {
         let socket = match self.socket {
-            Some(ref mut socket) => socket,
+            Some(ref mut socket) => {
+                socket
+                    .set_timeout(timeout)
+                    .map_err(ActionSendError::Transport)?;
+                socket
+            }
             None => self
                 .socket
-                .insert(self.connect().map_err(ActionSendError::Transport)?),
+                .insert(self.connect(timeout).map_err(ActionSendError::Transport)?),
         };
         match socket
             .send(Request::Action(action))
@@ -727,15 +875,28 @@ impl SocketActionTransport {
 
 impl ActionTransport for SocketActionTransport {
     fn send(&mut self, action: Action) -> anyhow::Result<()> {
+        self.send_with_timeout(action, None)
+    }
+
+    fn send_with_timeout(
+        &mut self,
+        action: Action,
+        timeout: Option<Duration>,
+    ) -> anyhow::Result<()> {
+        let io_timeout = self.effective_timeout(timeout);
         let had_existing = self.socket.is_some();
-        match self.send_once(action.clone()) {
+        match self.send_once(action.clone(), io_timeout) {
             Ok(()) => Ok(()),
             Err(ActionSendError::Rejected(error)) => anyhow::bail!("{error}"),
             Err(ActionSendError::Transport(error)) => {
                 self.socket = None;
-                if had_existing && action_is_idempotent(&action) {
+                let is_timeout = matches!(
+                    error.kind(),
+                    std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                );
+                if had_existing && !is_timeout && action_is_idempotent(&action) {
                     tracing::debug!(%error, "retrying idempotent Niri action on a fresh socket");
-                    match self.send_once(action) {
+                    match self.send_once(action, io_timeout) {
                         Ok(()) => Ok(()),
                         Err(ActionSendError::Rejected(retry_error)) => {
                             anyhow::bail!("{retry_error}")
@@ -745,7 +906,7 @@ impl ActionTransport for SocketActionTransport {
                             Err(retry_error.into())
                         }
                     }
-                } else if had_existing {
+                } else if had_existing && !is_timeout {
                     anyhow::bail!(
                         "reused Niri action socket failed after sending non-idempotent action; outcome is uncertain: {error}"
                     );
@@ -766,15 +927,13 @@ struct CommandExecution {
 
 impl CommandExecution {
     fn new(command: &NiriCommand) -> Self {
-        let focus_restoration = match command {
-            NiriCommand::MoveTiled { restore_focus, .. }
-            | NiriCommand::MoveFloating { restore_focus, .. }
-            | NiriCommand::MoveNewWorkspace { restore_focus, .. }
-                if restore_focus.is_some() =>
-            {
-                RestorationStatus::Failed("focus restoration did not run".into())
-            }
-            _ => RestorationStatus::NotRequested,
+        let focus_restoration = if command
+            .restore_focus()
+            .is_some_and(|id| Some(id) != command.window_id())
+        {
+            RestorationStatus::Failed("focus restoration did not run".into())
+        } else {
+            RestorationStatus::NotRequested
         };
         let cursor_restoration = if command.restore_cursor().is_some() {
             RestorationStatus::Failed("cursor restoration did not run".into())
@@ -795,8 +954,9 @@ fn run_step<T: ActionTransport>(
     execution: &mut CommandExecution,
     step: ActionStep,
     action: Action,
+    timeout: Option<Duration>,
 ) -> bool {
-    match transport.send(action) {
+    match transport.send_with_timeout(action, timeout) {
         Ok(()) => {
             execution.completed_steps.push(step);
             if step == ActionStep::RestoreFocus {
@@ -805,9 +965,13 @@ fn run_step<T: ActionTransport>(
             true
         }
         Err(error) => {
+            let message = error.to_string();
+            if step == ActionStep::RestoreFocus {
+                execution.focus_restoration = RestorationStatus::Failed(message.clone());
+            }
             execution.failure = Some(ActionStepFailure {
                 step,
-                error: error.to_string(),
+                error: message,
             });
             false
         }
@@ -833,7 +997,9 @@ fn restore_focus_after_failure<T: ActionTransport>(
     {
         return;
     }
-    execution.focus_restoration = match transport.send(Action::FocusWindow { id }) {
+    execution.focus_restoration = match transport
+        .send_with_timeout(Action::FocusWindow { id }, Some(RESTORE_FOCUS_IO_TIMEOUT))
+    {
         Ok(()) => RestorationStatus::Completed,
         Err(error) => RestorationStatus::Failed(error.to_string()),
     };
@@ -1030,9 +1196,14 @@ fn command_steps(command: &NiriCommand) -> Vec<(ActionStep, Action)> {
                     id: Some(window_id),
                 },
             ));
-            // Niri keeps an empty workspace at the end of each output. The
-            // window fills that slot, which creates the next empty one, and
-            // the reorder moves the now-filled workspace into the gap.
+            // Niri keeps an empty workspace at the end of each output. Move the
+            // window into that holder, focus the moved window so any emptied
+            // active source row is no longer active, then reorder twice:
+            // Niri's `move_workspace_to_idx` reorders before running
+            // `clean_up_workspaces()` (canceling any active switch animation).
+            // Pass 1 guarantees cleanup removes an emptied active source row;
+            // pass 2 places the holder at the exact post-cleanup index (and is
+            // a no-op when no row above the target vanished during pass 1).
             steps.push((
                 ActionStep::MoveToWorkspace,
                 Action::MoveWindowToWorkspace {
@@ -1042,15 +1213,23 @@ fn command_steps(command: &NiriCommand) -> Vec<(ActionStep, Action)> {
                 },
             ));
             steps.push((
+                ActionStep::FocusMovedWindow,
+                Action::FocusWindow { id: window_id },
+            ));
+            let target_index = (*insert_index).max(1);
+            steps.push((
                 ActionStep::MoveWorkspaceToIndex,
                 Action::MoveWorkspaceToIndex {
-                    index: (*insert_index).max(1),
+                    index: target_index,
                     reference: Some(WorkspaceReferenceArg::Id(*holder_workspace_id)),
                 },
             ));
             steps.push((
-                ActionStep::FocusMovedWindow,
-                Action::FocusWindow { id: window_id },
+                ActionStep::MoveWorkspaceToIndex,
+                Action::MoveWorkspaceToIndex {
+                    index: target_index,
+                    reference: Some(WorkspaceReferenceArg::Id(*holder_workspace_id)),
+                },
             ));
             if let Some(id) = restore_focus.filter(|id| *id != window_id) {
                 steps.push((ActionStep::RestoreFocus, Action::FocusWindow { id }));
@@ -1060,15 +1239,46 @@ fn command_steps(command: &NiriCommand) -> Vec<(ActionStep, Action)> {
     }
 }
 
+#[cfg(test)]
 fn execute_command<T: ActionTransport>(
     command: NiriCommand,
+    transport: &mut T,
+) -> CommandExecution {
+    execute_command_with_deadline(command, None, &mut Instant::now, transport)
+}
+
+fn execute_command_with_deadline<T: ActionTransport>(
+    command: NiriCommand,
+    deadline: Option<Instant>,
+    clock: &mut impl FnMut() -> Instant,
     transport: &mut T,
 ) -> CommandExecution {
     let mut execution = CommandExecution::new(&command);
     let window_id = command.window_id();
     let restore_focus = command.restore_focus();
     for (step, action) in command_steps(&command) {
-        if run_step(transport, &mut execution, step, action) {
+        let step_timeout = if let Some(limit) = deadline {
+            let now = clock();
+            if now >= limit {
+                execution.failure = Some(ActionStepFailure {
+                    step,
+                    error: "drop action budget expired".into(),
+                });
+                if let Some(window_id) = window_id {
+                    restore_focus_after_failure(
+                        transport,
+                        &mut execution,
+                        window_id,
+                        restore_focus,
+                    );
+                }
+                break;
+            }
+            Some(limit.saturating_duration_since(now))
+        } else {
+            None
+        };
+        if run_step(transport, &mut execution, step, action, step_timeout) {
             continue;
         }
         // A move that stops partway leaves focus wherever it landed, so put
@@ -1345,8 +1555,10 @@ mod tests {
         );
     }
 
-    /// A new-workspace insert fills Niri's trailing empty workspace, then
-    /// moves that workspace into the requested gap.
+    /// A new-workspace insert fills Niri's trailing empty workspace, focuses it
+    /// so an emptied active source row becomes eligible for cleanup, and runs
+    /// two idempotent reorders so animation-delayed cleanup still lands at the
+    /// exact target index.
     #[test]
     fn a_new_workspace_insert_reorders_the_filled_holder() {
         let steps = command_steps(&NiriCommand::MoveNewWorkspace {
@@ -1364,8 +1576,9 @@ mod tests {
             vec![
                 ActionStep::MoveToTiling,
                 ActionStep::MoveToWorkspace,
-                ActionStep::MoveWorkspaceToIndex,
                 ActionStep::FocusMovedWindow,
+                ActionStep::MoveWorkspaceToIndex,
+                ActionStep::MoveWorkspaceToIndex,
                 ActionStep::RestoreFocus,
             ]
         );
@@ -1376,8 +1589,16 @@ mod tests {
                 ..
             }
         ));
+        assert!(matches!(steps[2].1, Action::FocusWindow { id: 5 }));
         assert!(matches!(
-            steps[2].1,
+            steps[3].1,
+            Action::MoveWorkspaceToIndex {
+                index: 2,
+                reference: Some(WorkspaceReferenceArg::Id(9)),
+            }
+        ));
+        assert!(matches!(
+            steps[4].1,
             Action::MoveWorkspaceToIndex {
                 index: 2,
                 reference: Some(WorkspaceReferenceArg::Id(9)),
@@ -1734,6 +1955,445 @@ mod tests {
             transport.send(Action::FocusWindow { id: 2 }).unwrap();
             server.join().unwrap();
             assert_eq!(accepts.load(Ordering::SeqCst), 2);
+        }
+    }
+
+    #[test]
+    fn restore_focus_self_is_not_requested_and_restore_failure_records_error() {
+        let mut transport = FlakyTransport::default();
+        let execution = execute_command(
+            NiriCommand::MoveTiled {
+                window_id: 5,
+                source_workspace_id: 1,
+                workspace_id: 2,
+                column: 1,
+                join: None,
+                source_joined: false,
+                restore_focus: Some(5),
+                restore_cursor: None,
+            },
+            &mut transport,
+        );
+        assert!(execution.failure.is_none());
+        assert_eq!(execution.focus_restoration, RestorationStatus::NotRequested);
+
+        struct FailRestoreTransport;
+        impl ActionTransport for FailRestoreTransport {
+            fn send(&mut self, action: Action) -> anyhow::Result<()> {
+                if matches!(action, Action::FocusWindow { id: 9 }) {
+                    anyhow::bail!("restore target vanished");
+                }
+                Ok(())
+            }
+        }
+        let mut fail_restore = FailRestoreTransport;
+        let execution = execute_command(
+            NiriCommand::MoveTiled {
+                window_id: 5,
+                source_workspace_id: 1,
+                workspace_id: 2,
+                column: 1,
+                join: None,
+                source_joined: false,
+                restore_focus: Some(9),
+                restore_cursor: None,
+            },
+            &mut fail_restore,
+        );
+        assert_eq!(
+            execution.failure,
+            Some(ActionStepFailure {
+                step: ActionStep::RestoreFocus,
+                error: "restore target vanished".into(),
+            })
+        );
+        assert_eq!(
+            execution.focus_restoration,
+            RestorationStatus::Failed("restore target vanished".into())
+        );
+    }
+
+    #[test]
+    fn mid_sequence_deadline_stops_remaining_steps_and_skips_cursor_restore() {
+        use crate::wake::WakePipe;
+        use crossbeam_channel::unbounded;
+        use std::cell::Cell;
+
+        let base = Instant::now();
+        let deadline = base + Duration::from_millis(100);
+        let tick = Cell::new(0u32);
+        let mut clock = || {
+            let step = tick.get();
+            tick.set(step + 1);
+            match step {
+                0 => base,                                // pre-check
+                1 => base + Duration::from_millis(10),    // step 1 allowed
+                _ => deadline + Duration::from_millis(5), // step 2 expired
+            }
+        };
+
+        let mut transport = FlakyTransport::default();
+        let (cursor_tx, cursor_rx) = unbounded();
+        let (health_tx, _health_rx) = unbounded();
+        let (tx_tx, tx_rx) = unbounded();
+        let wake = WakePipe::new().unwrap();
+
+        handle_action_request_with_clock(
+            NiriRequest {
+                request_id: Some(91),
+                deadline: Some(deadline),
+                command: NiriCommand::MoveTiled {
+                    window_id: 5,
+                    source_workspace_id: 1,
+                    workspace_id: 2,
+                    column: 1,
+                    join: None,
+                    source_joined: false,
+                    restore_focus: Some(9),
+                    restore_cursor: Some((10.0, 20.0)),
+                },
+            },
+            &mut clock,
+            &mut transport,
+            &cursor_tx,
+            &health_tx,
+            &tx_tx,
+            &wake.handle(),
+        );
+
+        let result = tx_rx.try_recv().expect("transaction result");
+        assert_eq!(result.completed_steps, vec![ActionStep::MoveToTiling]);
+        assert_eq!(
+            result.failure,
+            Some(ActionStepFailure {
+                step: ActionStep::MoveToWorkspace,
+                error: "drop action budget expired".into(),
+            })
+        );
+        assert_eq!(result.focus_restoration, RestorationStatus::Completed);
+        assert!(
+            cursor_rx.try_recv().is_err(),
+            "expired drop must not warp cursor"
+        );
+        assert!(matches!(
+            result.cursor_restoration,
+            RestorationStatus::Failed(_)
+        ));
+    }
+
+    #[test]
+    fn socket_action_and_query_transports_time_out_on_stalled_niri() {
+        use crate::test_fixtures::SocketTestDir;
+        use std::os::unix::net::UnixListener;
+
+        let dir = SocketTestDir::new("niri-to");
+        let path = dir.join("niri.sock");
+        let listener = UnixListener::bind(&path).expect("bind silent fake Niri socket");
+        let server = thread::spawn(move || {
+            let mut held = Vec::new();
+            for _ in 0..2 {
+                if let Ok((stream, _)) = listener.accept() {
+                    held.push(stream);
+                }
+            }
+            thread::sleep(Duration::from_millis(250));
+            drop(held);
+        });
+
+        let timeout = Duration::from_millis(40);
+        let started = Instant::now();
+        let mut transport = SocketActionTransport::for_path_with_timeout(path.clone(), timeout);
+        assert!(transport.send(Action::FocusWindow { id: 1 }).is_err());
+        assert!(
+            started.elapsed() < Duration::from_millis(200),
+            "action transport must time out promptly"
+        );
+
+        let started = Instant::now();
+        let mut query = QuerySocket::for_path_with_timeout(path, timeout);
+        assert!(query.send(Request::Outputs).is_err());
+        assert!(
+            started.elapsed() < Duration::from_millis(200),
+            "query socket must time out promptly"
+        );
+
+        server.join().unwrap();
+    }
+
+    /// Faithfully mirrors Niri's `Monitor` workspace cleanup, animation deferral,
+    /// and `move_workspace_to_idx` ordering (`niri/src/layout/monitor.rs`) across
+    /// active/inactive source rows, named/unnamed rows, animations on/off, and
+    /// every insertion slot.
+    #[test]
+    fn move_new_workspace_lands_at_planned_index_under_niri_monitor_semantics() {
+        use crate::drop_plan::{DropPolicy, DropRequest, DropTarget, plan_drop};
+        use crate::model::{OutputModel, WindowModel, WorkspaceModel};
+        use std::collections::BTreeMap;
+
+        #[derive(Clone)]
+        struct SimWs {
+            id: u64,
+            name: Option<String>,
+            windows: Vec<u64>,
+        }
+
+        struct SimMonitor {
+            workspaces: Vec<SimWs>,
+            active_idx: usize,
+            workspace_switch_animating: bool,
+            animations_enabled: bool,
+            next_ws_id: u64,
+        }
+
+        impl SimMonitor {
+            fn clean_up_workspaces(&mut self) {
+                assert!(!self.workspace_switch_animating);
+                for idx in (0..self.workspaces.len() - 1).rev() {
+                    if self.active_idx == idx {
+                        continue;
+                    }
+                    if self.workspaces[idx].windows.is_empty()
+                        && self.workspaces[idx].name.is_none()
+                    {
+                        self.workspaces.remove(idx);
+                        if self.active_idx > idx {
+                            self.active_idx -= 1;
+                        }
+                    }
+                }
+            }
+
+            fn apply(&mut self, action: &Action) {
+                match action {
+                    Action::MoveWindowToWorkspace {
+                        window_id: Some(win),
+                        reference: WorkspaceReferenceArg::Id(target_id),
+                        focus,
+                    } => {
+                        let src_idx = self
+                            .workspaces
+                            .iter()
+                            .position(|ws| ws.windows.contains(win))
+                            .unwrap();
+                        let dst_idx = self
+                            .workspaces
+                            .iter()
+                            .position(|ws| ws.id == *target_id)
+                            .unwrap();
+                        self.workspaces[src_idx].windows.retain(|id| id != win);
+                        self.workspaces[dst_idx].windows.push(*win);
+                        if dst_idx == self.workspaces.len() - 1 {
+                            let id = self.next_ws_id;
+                            self.next_ws_id += 1;
+                            self.workspaces.push(SimWs {
+                                id,
+                                name: None,
+                                windows: Vec::new(),
+                            });
+                        }
+                        if *focus && self.active_idx != dst_idx {
+                            self.active_idx = dst_idx;
+                            if self.animations_enabled {
+                                self.workspace_switch_animating = true;
+                            }
+                        }
+                        if !self.workspace_switch_animating {
+                            self.clean_up_workspaces();
+                        }
+                    }
+                    Action::FocusWindow { id: win } => {
+                        let dst_idx = self
+                            .workspaces
+                            .iter()
+                            .position(|ws| ws.windows.contains(win))
+                            .unwrap();
+                        if self.active_idx != dst_idx {
+                            self.active_idx = dst_idx;
+                            if self.animations_enabled {
+                                self.workspace_switch_animating = true;
+                            } else {
+                                self.clean_up_workspaces();
+                            }
+                        }
+                    }
+                    Action::MoveWorkspaceToIndex {
+                        index,
+                        reference: Some(WorkspaceReferenceArg::Id(target_id)),
+                    } => {
+                        let old_idx = self
+                            .workspaces
+                            .iter()
+                            .position(|ws| ws.id == *target_id)
+                            .unwrap();
+                        let new_idx = index.saturating_sub(1).clamp(0, self.workspaces.len() - 1);
+                        if old_idx == new_idx {
+                            return;
+                        }
+                        let ws = self.workspaces.remove(old_idx);
+                        self.workspaces.insert(new_idx, ws);
+                        if self.active_idx == old_idx {
+                            self.active_idx = new_idx;
+                        } else if new_idx <= self.active_idx && old_idx > self.active_idx {
+                            self.active_idx += 1;
+                        } else if new_idx >= self.active_idx && old_idx < self.active_idx {
+                            self.active_idx = self.active_idx.saturating_sub(1);
+                        }
+                        self.workspace_switch_animating = false;
+                        self.clean_up_workspaces();
+                    }
+                    _ => {}
+                }
+            }
+
+            fn snapshot(&self, generation: u64) -> Snapshot {
+                let workspaces = self
+                    .workspaces
+                    .iter()
+                    .enumerate()
+                    .map(|(i, ws)| WorkspaceModel {
+                        id: ws.id,
+                        index: (i + 1) as u8,
+                        name: ws.name.clone(),
+                        active: i == self.active_idx,
+                        focused: i == self.active_idx,
+                        urgent: false,
+                        active_window: ws.windows.first().copied(),
+                        columns: ws
+                            .windows
+                            .iter()
+                            .enumerate()
+                            .map(|(c, &id)| {
+                                (
+                                    c + 1,
+                                    BTreeMap::from([(
+                                        1,
+                                        WindowModel {
+                                            id,
+                                            workspace_id: ws.id,
+                                            app_id: "app".into(),
+                                            title: String::new(),
+                                            focused: i == self.active_idx && c == 0,
+                                            urgent: false,
+                                            floating: false,
+                                            column: Some(c + 1),
+                                            tile_width: 400.0,
+                                            tile_height: 300.0,
+                                            x: None,
+                                            y: None,
+                                        },
+                                    )]),
+                                )
+                            })
+                            .collect(),
+                        floating: Vec::new(),
+                    })
+                    .collect();
+                Snapshot {
+                    outputs: BTreeMap::from([(
+                        "DP-1".into(),
+                        OutputModel {
+                            name: "DP-1".into(),
+                            x: 0,
+                            y: 0,
+                            width: 1920,
+                            height: 1080,
+                            workspaces,
+                        },
+                    )]),
+                    focused_window: self.workspaces[self.active_idx].windows.first().copied(),
+                    overview_open: false,
+                    generation,
+                    content_revision: 0,
+                }
+            }
+        }
+
+        for animations_enabled in [false, true] {
+            for active_idx in [0usize, 1, 2] {
+                for source_named in [false, true] {
+                    for extra_window_on_source in [false, true] {
+                        for requested_index in 1..=5usize {
+                            let mut source_windows = vec![11];
+                            if extra_window_on_source {
+                                source_windows.push(12);
+                            }
+                            let mut monitor = SimMonitor {
+                                workspaces: vec![
+                                    SimWs {
+                                        id: 1,
+                                        name: source_named.then(|| "main".into()),
+                                        windows: source_windows,
+                                    },
+                                    SimWs {
+                                        id: 2,
+                                        name: None,
+                                        windows: vec![21, 22],
+                                    },
+                                    SimWs {
+                                        id: 3,
+                                        name: None,
+                                        windows: vec![31],
+                                    },
+                                    SimWs {
+                                        id: 4,
+                                        name: None,
+                                        windows: Vec::new(),
+                                    },
+                                ],
+                                active_idx,
+                                workspace_switch_animating: false,
+                                animations_enabled,
+                                next_ws_id: 5,
+                            };
+
+                            let before = monitor.snapshot(1);
+                            let plan = plan_drop(
+                                &before,
+                                DropRequest {
+                                    source_window_id: 11,
+                                    target: DropTarget::WorkspaceInsert {
+                                        output: "DP-1".into(),
+                                        index: requested_index,
+                                    },
+                                    policy: DropPolicy {
+                                        allow_column_join: false,
+                                        empty_drop_floats: false,
+                                        floating_drop_tiles: true,
+                                        focus_after_drop: true,
+                                    },
+                                    preserved_focus: None,
+                                    restore_cursor: None,
+                                },
+                            )
+                            .unwrap();
+
+                            let cmd = plan.clone().into_command();
+                            for (_, action) in command_steps(&cmd) {
+                                monitor.apply(&action);
+                            }
+                            // Also simulate animation finishing afterwards, if still animating.
+                            if monitor.workspace_switch_animating {
+                                monitor.workspace_switch_animating = false;
+                                monitor.clean_up_workspaces();
+                            }
+
+                            let after = monitor.snapshot(2);
+                            assert!(
+                                plan.postcondition_matches(&after),
+                                "mismatch for anim={animations_enabled} active={active_idx} \
+                                 named={source_named} extra={extra_window_on_source} \
+                                 req={requested_index}: plan={:?}, after_ws={:?}",
+                                plan.confirmation,
+                                monitor
+                                    .workspaces
+                                    .iter()
+                                    .map(|ws| (ws.id, &ws.windows))
+                                    .collect::<Vec<_>>()
+                            );
+                        }
+                    }
+                }
+            }
         }
     }
 }

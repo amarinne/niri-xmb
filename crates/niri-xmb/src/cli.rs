@@ -4,8 +4,10 @@ use crate::subscribe;
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use std::cmp::Ordering;
+use std::ffi::{CString, OsString};
 use std::fmt;
 use std::io::{self, Write};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command as ProcessCommand;
 use std::time::{Duration, Instant};
@@ -186,7 +188,7 @@ pub fn run() -> Result<()> {
             source_window_id,
             target_workspace_id,
             target_window_id,
-            fraction: fraction.clamp(0.0, 1.0),
+            fraction,
             cursor_x,
             cursor_y,
         }),
@@ -219,6 +221,7 @@ pub fn run() -> Result<()> {
         ),
         Command::Subscribe => {
             subscribe::run_subscribe_client();
+            Ok(())
         }
         Command::PrintDefaultConfig => {
             print!("{}", include_str!("../../../config/niri-xmb.toml.example"));
@@ -642,7 +645,9 @@ fn update_binary(
     let setup_url = custom_setup_url
         .as_deref()
         .unwrap_or("https://raw.githubusercontent.com/amarinne/niri-xmb/main/setup.sh");
-    let setup_path = std::env::temp_dir().join(format!("niri-xmb-setup-{}.sh", std::process::id()));
+    let temp_dir = PrivateTempDir::new("niri-xmb-update")?;
+    let setup_path = temp_dir.path().join("setup.sh");
+    let version_tag = release_tag(&target_version);
 
     let mut curl = ProcessCommand::new("curl");
     curl.args(["--fail", "--location", "--silent", "--show-error"]);
@@ -656,7 +661,6 @@ fn update_binary(
         .status()
         .context("failed to run curl; install curl before updating")?;
     if !download.success() {
-        let _ = std::fs::remove_file(&setup_path);
         anyhow::bail!("failed to download update setup script");
     }
 
@@ -665,11 +669,12 @@ fn update_binary(
         .arg(&setup_path)
         .args(["install", "--install-dir"])
         .arg(install_dir)
-        .args(["--no-niri-config", "--no-service"]);
-    setup.args(["--version", &target_version]);
-    let install = setup.status();
-    let _ = std::fs::remove_file(&setup_path);
-    let install = install.context("failed to run update setup script")?;
+        .args(["--no-niri-config", "--no-service"])
+        .args(["--version", &version_tag]);
+    let install = setup
+        .status()
+        .context("failed to run update setup script")?;
+    drop(temp_dir);
     if !install.success() {
         anyhow::bail!("update setup script failed");
     }
@@ -734,8 +739,55 @@ fn latest_release_version() -> Result<String> {
     Ok(version.to_string())
 }
 
+struct PrivateTempDir {
+    path: PathBuf,
+}
+
+impl PrivateTempDir {
+    fn new(prefix: &str) -> Result<Self> {
+        let base = niri_xmb::paths::runtime_dir()
+            .filter(|dir| dir.is_dir())
+            .unwrap_or_else(std::env::temp_dir);
+        Self::new_in(&base, prefix)
+    }
+
+    fn new_in(base: &Path, prefix: &str) -> Result<Self> {
+        let template_path = base.join(format!("{prefix}.XXXXXX"));
+        let template = CString::new(template_path.as_os_str().as_bytes())
+            .context("temporary directory path contains an interior NUL byte")?;
+        let mut bytes = template.into_bytes_with_nul();
+        let created = unsafe { libc::mkdtemp(bytes.as_mut_ptr().cast::<libc::c_char>()) };
+        if created.is_null() {
+            return Err(std::io::Error::last_os_error()).with_context(|| {
+                format!(
+                    "failed to create private temporary directory in {}",
+                    base.display()
+                )
+            });
+        }
+        bytes.pop();
+        Ok(Self {
+            path: PathBuf::from(OsString::from_vec(bytes)),
+        })
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for PrivateTempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
 fn normalized_version(version: &str) -> &str {
     version.trim().strip_prefix('v').unwrap_or(version.trim())
+}
+
+fn release_tag(version: &str) -> String {
+    format!("v{}", normalized_version(version))
 }
 
 /// What `update` should do about a requested target version.
@@ -775,16 +827,26 @@ fn confirmation_is_yes(answer: &str) -> bool {
 
 /// Wait for the control socket to enter the requested state. When waiting for
 /// startup, return the first healthy status response. When waiting for
-/// shutdown, return a marker once no healthy daemon answers.
+/// shutdown, wait until both status stops answering and the daemon releases its
+/// socket and instance lock.
 fn wait_for_daemon(running: bool, timeout: Duration) -> Option<String> {
+    wait_for_daemon_at(&ipc::socket_path(), running, timeout, daemon_status)
+}
+
+fn wait_for_daemon_at(
+    socket_path: &Path,
+    running: bool,
+    timeout: Duration,
+    mut status_probe: impl FnMut() -> Option<String>,
+) -> Option<String> {
     let deadline = Instant::now() + timeout;
     loop {
-        let status = daemon_status();
+        let status = status_probe();
         if running {
             if status.is_some() {
                 return status;
             }
-        } else if status.is_none() {
+        } else if status.is_none() && ipc::daemon_ownership_released(socket_path) {
             return Some(String::new());
         }
         if Instant::now() >= deadline {
@@ -879,6 +941,30 @@ mod tests {
         assert_eq!(
             plan_update("0.1.1", "v0.1.2", false).unwrap(),
             UpdatePlan::Upgrade
+        );
+        assert_eq!(release_tag(" 0.3.1 \n"), "v0.3.1");
+        assert_eq!(release_tag("  v0.3.1  "), "v0.3.1");
+    }
+
+    #[test]
+    fn private_temp_dir_is_owner_only_and_cleans_up_on_drop() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let base = std::env::temp_dir();
+        let path = {
+            let dir = PrivateTempDir::new_in(&base, "niri-xmb-test").unwrap();
+            let path = dir.path().to_path_buf();
+            let mode = std::fs::symlink_metadata(&path)
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o700, "updater temp dir must be 0700");
+            std::fs::write(path.join("setup.sh"), "#!/bin/sh\n").unwrap();
+            path
+        };
+        assert!(
+            !path.exists(),
+            "private temp dir and downloaded script must be removed on drop"
         );
     }
 
@@ -1041,6 +1127,29 @@ mod tests {
                 "expected ControlRejectedError, got {err:?}"
             );
         }
+    }
+
+    #[test]
+    fn wait_for_daemon_shutdown_waits_for_instance_lock_release() {
+        let dir = PrivateTempDir::new_in(&std::env::temp_dir(), "niri-xmb-wait").unwrap();
+        let socket = dir.path().join("niri-xmb.sock");
+        let lock = ipc::lock_instance(&socket).unwrap();
+
+        // Even when status fails, a held instance lock means the old daemon is still tearing down.
+        assert_eq!(
+            wait_for_daemon_at(&socket, false, Duration::from_millis(60), || None),
+            None
+        );
+
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(40));
+            drop(lock);
+        });
+        assert_eq!(
+            wait_for_daemon_at(&socket, false, Duration::from_secs(1), || None),
+            Some(String::new())
+        );
+        releaser.join().unwrap();
     }
 }
 

@@ -59,17 +59,35 @@ pub(crate) struct FocusWatcher {
     /// When the current burst started, if one is in flight.
     pending_since: Option<Instant>,
     /// First time each window was seen, for the new-window grace.
-    window_first_seen: HashMap<u64, Instant>,
+    /// `None` marks windows that already existed when the daemon started.
+    window_first_seen: HashMap<u64, Option<Instant>>,
 }
 
 impl FocusWatcher {
+    /// Seed the watcher from an initial live snapshot so the first workspace
+    /// switch after startup raises peek without dropping the opening moves.
+    pub(crate) fn from_snapshot(snapshot: &Snapshot) -> Self {
+        if snapshot.outputs.is_empty() && snapshot.generation == 0 {
+            return Self::default();
+        }
+        let windows = live_window_ids(snapshot);
+        let window_first_seen = windows.iter().map(|&id| (id, None)).collect();
+        Self {
+            observed: Some(focus_signature(snapshot)),
+            acted_focus: Some(workspace_focus_signature(snapshot)),
+            acted_windows: Some(windows),
+            pending_since: None,
+            window_first_seen,
+        }
+    }
+
     /// Take a new snapshot. Returns true when focus changed, which means
     /// the panel should re-sync to live state immediately -- separately
     /// from whether a peek is warranted, which only `settle` can say.
     pub(crate) fn observe(&mut self, snapshot: &Snapshot, now: Instant) -> bool {
         let windows = live_window_ids(snapshot);
         for id in &windows {
-            self.window_first_seen.entry(*id).or_insert(now);
+            self.window_first_seen.entry(*id).or_insert(Some(now));
         }
         self.window_first_seen.retain(|id, _| windows.contains(id));
 
@@ -80,6 +98,11 @@ impl FocusWatcher {
             .is_some_and(|previous| previous != *self.observed.as_ref().unwrap());
         if changed {
             self.pending_since = Some(now);
+        } else if self.pending_since.is_none() && self.acted_windows.is_some() {
+            // Refresh the baseline window set when background windows open or
+            // close outside a focus burst so they do not suppress a later
+            // workspace switch.
+            self.acted_windows = Some(windows);
         }
         changed
     }
@@ -116,8 +139,8 @@ impl FocusWatcher {
         // checked separately from the lifecycle comparison.
         let focused_is_new = snapshot
             .focused_window
-            .and_then(|id| self.window_first_seen.get(&id))
-            .is_some_and(|seen| now.duration_since(*seen) < NEW_WINDOW_GRACE);
+            .and_then(|id| self.window_first_seen.get(&id).copied().flatten())
+            .is_some_and(|seen| now.duration_since(seen) < NEW_WINDOW_GRACE);
 
         self.acted_focus = Some(signature);
         self.acted_windows = Some(windows);
@@ -574,5 +597,83 @@ mod tests {
         workspaces[0].focused = false;
         workspaces[1].focused = true;
         assert_ne!(before, workspace_focus_signature(&snapshot));
+    }
+
+    #[test]
+    fn seeded_watcher_detects_first_workspace_switch_as_navigation() {
+        let t0 = Instant::now();
+        let start = multi_ws_snapshot(1, Some(10));
+        let mut watcher = FocusWatcher::from_snapshot(&start);
+
+        let moved = multi_ws_snapshot(2, Some(20));
+        assert!(watcher.observe(&moved, t0 + Duration::from_millis(10)));
+        assert_eq!(
+            watcher.settle(&moved, t0 + Duration::from_millis(10) + FOCUS_SETTLE),
+            Some(FocusVerdict::Navigated),
+            "first workspace switch after startup must not be dropped"
+        );
+    }
+
+    #[test]
+    fn background_window_churn_does_not_suppress_later_workspace_switch() {
+        let t0 = Instant::now();
+        let start = multi_ws_snapshot(1, Some(10));
+        let mut watcher = FocusWatcher::from_snapshot(&start);
+
+        // A background window opens on workspace 2 while focus stays on workspace 1.
+        let mut background = start.clone();
+        background.outputs.get_mut("DP-1").unwrap().workspaces[1]
+            .columns
+            .entry(1)
+            .or_default()
+            .insert(
+                0,
+                WindowModel {
+                    id: 99,
+                    workspace_id: 2,
+                    app_id: "bg".into(),
+                    title: String::new(),
+                    focused: false,
+                    urgent: false,
+                    floating: false,
+                    column: Some(1),
+                    tile_width: 100.0,
+                    tile_height: 100.0,
+                    x: None,
+                    y: None,
+                },
+            );
+        assert!(!watcher.observe(&background, t0 + Duration::from_millis(50)));
+        assert_eq!(watcher.pending_since(), None);
+
+        // Later, the user switches to workspace 2 focusing the pre-existing window 20.
+        let mut moved = background;
+        let workspaces = &mut moved.outputs.get_mut("DP-1").unwrap().workspaces;
+        workspaces[0].active = false;
+        workspaces[0].focused = false;
+        workspaces[0]
+            .columns
+            .get_mut(&0)
+            .unwrap()
+            .get_mut(&0)
+            .unwrap()
+            .focused = false;
+        workspaces[1].active = true;
+        workspaces[1].focused = true;
+        workspaces[1]
+            .columns
+            .get_mut(&0)
+            .unwrap()
+            .get_mut(&0)
+            .unwrap()
+            .focused = true;
+        moved.focused_window = Some(20);
+
+        assert!(watcher.observe(&moved, t0 + Duration::from_millis(200)));
+        assert_eq!(
+            watcher.settle(&moved, t0 + Duration::from_millis(200) + FOCUS_SETTLE),
+            Some(FocusVerdict::Navigated),
+            "earlier background churn must not suppress a later navigation"
+        );
     }
 }

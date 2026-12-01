@@ -374,7 +374,7 @@ impl NiriState {
         }
 
         let mut workspaces: Vec<_> = self.workspaces.values().cloned().collect();
-        workspaces.sort_by_key(|workspace| (workspace.output.clone(), workspace.idx));
+        workspaces.sort_by_key(|workspace| (workspace.output.clone(), workspace.idx, workspace.id));
 
         for workspace in workspaces {
             let Some(output_name) = workspace.output.clone() else {
@@ -403,14 +403,18 @@ impl NiriState {
                 .cloned()
                 .collect();
             workspace_windows.sort_by_key(|window| {
-                window
-                    .layout
-                    .pos_in_scrolling_layout
-                    .unwrap_or((usize::MAX, usize::MAX))
+                (
+                    window
+                        .layout
+                        .pos_in_scrolling_layout
+                        .unwrap_or((usize::MAX, usize::MAX)),
+                    window.id,
+                )
             });
 
             for window in workspace_windows {
                 let position = window.layout.pos_in_scrolling_layout;
+                let floating = window.is_floating || position.is_none();
                 let window_model = WindowModel {
                     id: window.id,
                     workspace_id: workspace.id,
@@ -418,8 +422,10 @@ impl NiriState {
                     title: window.title.unwrap_or_default(),
                     focused: focused_window == Some(window.id),
                     urgent: window.is_urgent,
-                    floating: window.is_floating,
-                    column: position.map(|position| position.0),
+                    floating,
+                    column: (!floating)
+                        .then(|| position.map(|position| position.0))
+                        .flatten(),
                     tile_width: window.layout.tile_size.0,
                     tile_height: window.layout.tile_size.1,
                     x: window
@@ -432,7 +438,7 @@ impl NiriState {
                         .map(|position| position.1),
                 };
 
-                if window_model.floating || position.is_none() {
+                if floating {
                     model.floating.push(window_model);
                 } else if let Some((column, row)) = position {
                     model
@@ -686,5 +692,58 @@ mod tests {
 
         assert!(state.upsert_window(test_window()));
         assert!(state.snapshot().generation > after.generation);
+    }
+
+    #[test]
+    fn floating_windows_sort_deterministically_by_id_and_mark_positionless_windows_floating() {
+        let mut state = NiriState::default();
+        state.replace_outputs(HashMap::from([(
+            "eDP-1".to_string(),
+            niri_ipc::Output {
+                name: "eDP-1".into(),
+                make: String::new(),
+                model: String::new(),
+                serial: None,
+                physical_size: None,
+                modes: Vec::new(),
+                current_mode: None,
+                is_custom_mode: false,
+                vrr_supported: false,
+                vrr_enabled: false,
+                logical: Some(niri_ipc::LogicalOutput {
+                    x: 0,
+                    y: 0,
+                    width: 1920,
+                    height: 1080,
+                    scale: 1.0,
+                    transform: niri_ipc::Transform::Normal,
+                }),
+            },
+        )]));
+        state.replace_workspaces(vec![Workspace {
+            id: 1,
+            idx: 1,
+            name: None,
+            output: Some("eDP-1".into()),
+            is_urgent: false,
+            is_active: true,
+            is_focused: true,
+            active_window_id: Some(30),
+        }]);
+
+        for (id, is_floating) in [(42, true), (15, false), (27, true)] {
+            let mut window = test_window();
+            window.id = id;
+            window.is_floating = is_floating;
+            window.layout.pos_in_scrolling_layout = None;
+            assert!(state.upsert_window(window));
+        }
+
+        let snap = state.snapshot();
+        let floating = &snap.outputs["eDP-1"].workspaces[0].floating;
+        let ids: Vec<u64> = floating.iter().map(|window| window.id).collect();
+        assert_eq!(ids, vec![15, 27, 42]);
+        assert!(floating.iter().all(|window| window.floating));
+        assert!(floating.iter().all(|window| window.column.is_none()));
     }
 }

@@ -126,6 +126,8 @@ pub(crate) struct DaemonCore {
     snapshot_publish_pending: bool,
     last_published_popup: Option<String>,
     pub(crate) dirty: bool,
+    dirty_surfaces: HashSet<usize>,
+    known_surfaces: HashSet<usize>,
     pub(crate) running: bool,
 }
 
@@ -140,6 +142,7 @@ impl DaemonCore {
         subscriptions: Arc<SubscriptionHub>,
         now: Instant,
     ) -> Self {
+        let focus = FocusWatcher::from_snapshot(&snapshot);
         Self {
             subscriptions,
             snapshot,
@@ -156,10 +159,12 @@ impl DaemonCore {
             gamepad_mode: GamepadMode::default(),
             peek_suppressed_until: now,
             now,
-            focus: FocusWatcher::default(),
+            focus,
             snapshot_publish_pending: false,
             last_published_popup: None,
             dirty: true,
+            dirty_surfaces: HashSet::new(),
+            known_surfaces: HashSet::new(),
             running: true,
         }
     }
@@ -626,40 +631,57 @@ impl DaemonCore {
             PopupMode::Hidden => false,
         };
 
+        let surface_infos = surfaces.surfaces();
+        renderer.retain_surfaces(&surface_infos);
+        let live_ids: HashSet<usize> = surface_infos.iter().map(|surface| surface.id).collect();
+        self.dirty_surfaces.retain(|id| live_ids.contains(id));
+        self.known_surfaces.retain(|id| live_ids.contains(id));
         if self.dirty {
-            let surface_infos = surfaces.surfaces();
-            renderer.retain_surfaces(&surface_infos);
-            let all_ready = surface_infos
-                .iter()
-                .all(|surface| surface.configured && surface.frame_ready);
-            if all_ready {
-                let drag = self.panel.press().and_then(|press| press.drag_visual());
-                for surface in &surface_infos {
-                    // A None result means the surface is already blank.
-                    // Bars keep the canonical layout; only the popup previews.
-                    let surface_snapshot = if surface.kind == SurfaceKind::Popup {
-                        shown
-                    } else {
-                        &self.snapshot
-                    };
-                    if let Some(frame) = renderer.render(
-                        surface,
-                        surface_snapshot,
-                        config,
-                        drag.as_ref(),
-                        selection_visual.as_ref(),
-                    ) {
-                        surfaces.present(surface.id, frame.pixels, frame.damage)?;
-                    }
-                    if surface.kind == SurfaceKind::Popup
-                        && panel_input_rect_wanted
-                        && let Some(rect) =
-                            renderer.panel_input_rect(surface.id, surface.width, surface.height)
-                    {
-                        surfaces.set_popup_input_rect(surface.id, rect)?;
-                    }
+            self.dirty_surfaces.extend(live_ids.iter().copied());
+            self.dirty = false;
+        }
+        for surface in &surface_infos {
+            if self.known_surfaces.insert(surface.id) {
+                self.dirty_surfaces.insert(surface.id);
+            }
+        }
+
+        if !self.dirty_surfaces.is_empty() {
+            let drag = self.panel.press().and_then(|press| press.drag_visual());
+            for surface in &surface_infos {
+                if !self.dirty_surfaces.contains(&surface.id) {
+                    continue;
                 }
-                self.dirty = false;
+                if !(surface.configured && surface.frame_ready) {
+                    continue;
+                }
+                // A None result means the surface is already blank.
+                // Bars keep the canonical layout; only the popup previews.
+                let surface_snapshot = if surface.kind == SurfaceKind::Popup {
+                    shown
+                } else {
+                    &self.snapshot
+                };
+                let mut presented = true;
+                if let Some(frame) = renderer.render(
+                    surface,
+                    surface_snapshot,
+                    config,
+                    drag.as_ref(),
+                    selection_visual.as_ref(),
+                ) {
+                    presented = surfaces.present(surface.id, frame.pixels, frame.damage)?;
+                }
+                if surface.kind == SurfaceKind::Popup
+                    && panel_input_rect_wanted
+                    && let Some(rect) =
+                        renderer.panel_input_rect(surface.id, surface.width, surface.height)
+                {
+                    surfaces.set_popup_input_rect(surface.id, rect)?;
+                }
+                if presented {
+                    self.dirty_surfaces.remove(&surface.id);
+                }
             }
         }
         Ok(animating)
@@ -810,5 +832,171 @@ pub(crate) fn submit_niri_command(
     } else {
         tracing::error!("Niri action worker unavailable");
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_fixtures::snapshot;
+    use niri_xmb::surface::{DamageRect, SurfaceInfo};
+
+    struct DualSurfaceSink {
+        surfaces: Vec<SurfaceInfo>,
+        presented: Vec<usize>,
+    }
+
+    impl SurfaceSink for DualSurfaceSink {
+        fn surfaces(&self) -> Vec<SurfaceInfo> {
+            self.surfaces.clone()
+        }
+
+        fn popup_has_keyboard_focus(&self) -> bool {
+            false
+        }
+
+        fn cursor_restore_available(&self) -> bool {
+            false
+        }
+
+        fn show_popups(&mut self, _outputs: &[String], _capture_outside: bool) -> Result<()> {
+            Ok(())
+        }
+
+        fn show_popups_with(
+            &mut self,
+            _outputs: &[String],
+            _input: PopupInput,
+            _capture_outside: bool,
+        ) -> Result<()> {
+            Ok(())
+        }
+
+        fn set_popup_input(&mut self, _input: PopupInput, _capture_outside: bool) -> Result<()> {
+            Ok(())
+        }
+
+        fn set_popup_input_rect(&mut self, _surface_id: usize, _rect: DamageRect) -> Result<()> {
+            Ok(())
+        }
+
+        fn hide_all_popups(&mut self) -> Result<()> {
+            Ok(())
+        }
+
+        fn present(
+            &mut self,
+            surface_id: usize,
+            _pixels: &[u8],
+            _current_damage: Option<DamageRect>,
+        ) -> Result<bool> {
+            self.presented.push(surface_id);
+            Ok(true)
+        }
+
+        fn replay_pointer_click(&mut self, _global_x: f64, _global_y: f64, _button: u32) -> bool {
+            true
+        }
+
+        fn pointer_motion(&mut self, _dx: f64, _dy: f64) -> bool {
+            true
+        }
+
+        fn pointer_button(&mut self, _button: u32, _pressed: bool) -> bool {
+            true
+        }
+
+        fn pointer_scroll(&mut self, _vertical: f64, _horizontal: f64) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn stalled_surface_does_not_block_ready_surface_or_spin_idle_wait() {
+        let now = Instant::now();
+        let mut config = Config::default();
+        config.animation.enabled = false;
+        config.bars_enabled = true;
+        config.bars = vec![
+            crate::config::BarConfig {
+                output: "DP-1".into(),
+                ..Default::default()
+            },
+            crate::config::BarConfig {
+                output: "HDMI-A-1".into(),
+                ..Default::default()
+            },
+        ];
+
+        let mut snap = snapshot();
+        let mut second_output = snap.outputs["DP-1"].clone();
+        second_output.name = "HDMI-A-1".into();
+        snap.outputs.insert("HDMI-A-1".into(), second_output);
+
+        let mut core = DaemonCore::new(snap, now);
+        let mut renderer = Renderer::new();
+        let mut sink = DualSurfaceSink {
+            surfaces: vec![
+                SurfaceInfo {
+                    id: 1,
+                    output: "DP-1".into(),
+                    kind: SurfaceKind::Bar(0),
+                    width: 600,
+                    height: 36,
+                    scale_factor: 1,
+                    global_x: 0.0,
+                    global_y: 0.0,
+                    configured: true,
+                    frame_ready: true,
+                    needs_full_redraw: false,
+                },
+                SurfaceInfo {
+                    id: 2,
+                    output: "HDMI-A-1".into(),
+                    kind: SurfaceKind::Bar(1),
+                    width: 600,
+                    height: 36,
+                    scale_factor: 1,
+                    global_x: 1920.0,
+                    global_y: 0.0,
+                    configured: true,
+                    frame_ready: false,
+                    needs_full_redraw: false,
+                },
+            ],
+            presented: Vec::new(),
+        };
+
+        let mut animating = core.draw(&mut sink, &mut renderer, &config).unwrap();
+        assert!(
+            sink.presented.contains(&1) && !sink.presented.contains(&2),
+            "ready surface must present while the second surface waits on its frame callback: {:?}",
+            sink.presented
+        );
+        // Settle the initial animation tick while surface 2 stays stalled.
+        for _ in 0..4 {
+            if !animating {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+            animating = core.draw(&mut sink, &mut renderer, &config).unwrap();
+        }
+        assert!(!animating);
+        assert!(
+            !sink.presented.contains(&2),
+            "stalled surface must not present before frame_ready"
+        );
+        assert_eq!(
+            core.next_wait(&config, animating, now),
+            Duration::from_millis(250),
+            "waiting on a stalled surface must not spin at 16 ms"
+        );
+
+        // Once the stalled surface becomes ready, it draws without needing a new global dirty bit.
+        let before_count = sink.presented.len();
+        sink.surfaces[1].frame_ready = true;
+        let animating = core.draw(&mut sink, &mut renderer, &config).unwrap();
+        assert!(!animating);
+        assert_eq!(&sink.presented[before_count..], &[2]);
     }
 }
