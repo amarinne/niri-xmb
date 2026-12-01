@@ -19,15 +19,16 @@ impl Page {
             return;
         };
         let stops = &mut self.content_stops;
+        let macro_error = &mut self.macro_error;
         section_card_keyed(
             ui,
             SECTION_MACROS,
             t("ui.flydigi.section.macros", "Macros"),
             |ui| {
-                let mut error = validation.filter(|error| error.contains("macro"));
                 let mut remove_macro = None;
                 let mut remove_step = None;
                 let mut add_step = None;
+                let mut edited = false;
                 for index in 0..config.macros.len() {
                     let macro_ = &mut config.macros[index];
                     let macro_key = format!("flydigi.macro.{index}");
@@ -43,18 +44,22 @@ impl Page {
                                             .size(10.0)
                                             .color(TEXT_MUTED),
                                     );
-                                    key_combo(
+                                    if key_combo(
                                         stops,
                                         ui,
                                         ("macro-button", index),
                                         &mut macro_.button,
-                                    );
-                                    macro_trigger_picker(
+                                    ) {
+                                        edited = true;
+                                    }
+                                    if macro_trigger_picker(
                                         stops,
                                         ui,
                                         index,
                                         &mut macro_.trigger_type,
-                                    );
+                                    ) {
+                                        edited = true;
+                                    }
                                     ui.with_layout(
                                         egui::Layout::right_to_left(egui::Align::Center),
                                         |ui| {
@@ -90,19 +95,23 @@ impl Page {
                                         ) {
                                             remove_step = Some((index, step_index));
                                         }
-                                        ms_row(
+                                        if ms_row(
                                             stops,
                                             ui,
                                             t("ui.flydigi.macro_time", "Delay"),
                                             &mut step.time_ms,
-                                        );
-                                        key_combo_row(
+                                        ) {
+                                            edited = true;
+                                        }
+                                        if key_combo_row(
                                             stops,
                                             ui,
                                             ("macro-step-key", index, step_index),
                                             t("ui.flydigi.macro_key", "Key"),
                                             &mut step.button,
-                                        );
+                                        ) {
+                                            edited = true;
+                                        }
                                         ui.horizontal(|ui| {
                                             ui.label(
                                                 RichText::new(t("ui.flydigi.macro_state", "State"))
@@ -126,6 +135,7 @@ impl Page {
                                             changed |= release.changed();
                                             if changed {
                                                 step.state = u8::from(pressed);
+                                                edited = true;
                                             }
                                         });
                                     });
@@ -139,8 +149,12 @@ impl Page {
                     });
                     ui.add_space(6.0);
                 }
+                if edited {
+                    *macro_error = None;
+                }
                 if let Some(index) = remove_macro {
                     config.macros.remove(index);
+                    *macro_error = None;
                     super::fields::mark_edit(ui.ctx());
                 }
                 if let Some((macro_index, step_index)) = remove_step
@@ -148,25 +162,17 @@ impl Page {
                     && step_index < macro_.steps.len()
                 {
                     macro_.steps.remove(step_index);
+                    *macro_error = None;
                     super::fields::mark_edit(ui.ctx());
                 }
                 if let Some((index, step)) = add_step {
-                    let mut trial = config.clone();
-                    if let Some(macro_) = trial.macros.get_mut(index) {
-                        macro_.steps.push(step.clone());
-                    }
-                    match trial.to_bytes() {
-                        Ok(_) => {
-                            if let Some(macro_) = config.macros.get_mut(index) {
-                                macro_.steps.push(step);
-                                let row = format!(
-                                    "flydigi.macro.{index}.step.{}",
-                                    macro_.steps.len() - 1
-                                );
-                                list::request_focus(ui.ctx(), list::row_id(&row));
-                            }
+                    match try_add_step(config, index, step) {
+                        Ok(step_index) => {
+                            *macro_error = None;
+                            let row = format!("flydigi.macro.{index}.step.{step_index}");
+                            list::request_focus(ui.ctx(), list::row_id(&row));
                         }
-                        Err(encode_error) => error = Some(format!("{encode_error:#}")),
+                        Err(encode_error) => *macro_error = Some(encode_error),
                     }
                 }
                 ui.horizontal_wrapped(|ui| {
@@ -184,15 +190,13 @@ impl Page {
                     }
                     note_stop(stops, &add);
                     if add.clicked() {
-                        let mut trial = config.clone();
-                        trial.macros.push(macro_seed());
-                        match trial.to_bytes() {
-                            Ok(_) => {
-                                config.macros.push(macro_seed());
-                                let row = format!("flydigi.macro.{}", config.macros.len() - 1);
+                        match try_add_macro(config) {
+                            Ok(index) => {
+                                *macro_error = None;
+                                let row = format!("flydigi.macro.{index}");
                                 list::request_focus(ui.ctx(), list::row_id(&row));
                             }
-                            Err(encode_error) => error = Some(format!("{encode_error:#}")),
+                            Err(encode_error) => *macro_error = Some(encode_error),
                         }
                     }
                     ui.label(
@@ -201,6 +205,9 @@ impl Page {
                             .color(TEXT_DIM),
                     );
                 });
+                let error = validation
+                    .filter(|error| error.contains("macro"))
+                    .or_else(|| macro_error.clone());
                 if let Some(error) = error {
                     crate::widgets::warn_hover(ui, ui.min_rect(), error);
                 }
@@ -209,7 +216,40 @@ impl Page {
     }
 }
 
-fn macro_trigger_picker(stops: &mut ContentStops, ui: &mut egui::Ui, index: usize, value: &mut u8) {
+pub(super) fn try_add_step(
+    config: &mut niri_xmb::flydigi::config::ControllerConfig,
+    index: usize,
+    step: MacroStep,
+) -> Result<usize, String> {
+    let mut trial = config.clone();
+    if let Some(macro_) = trial.macros.get_mut(index) {
+        macro_.steps.push(step.clone());
+    }
+    trial.to_bytes().map_err(|error| format!("{error:#}"))?;
+    let macro_ = config
+        .macros
+        .get_mut(index)
+        .ok_or_else(|| format!("macro {} does not exist", index + 1))?;
+    macro_.steps.push(step);
+    Ok(macro_.steps.len() - 1)
+}
+
+pub(super) fn try_add_macro(
+    config: &mut niri_xmb::flydigi::config::ControllerConfig,
+) -> Result<usize, String> {
+    let mut trial = config.clone();
+    trial.macros.push(macro_seed());
+    trial.to_bytes().map_err(|error| format!("{error:#}"))?;
+    config.macros.push(macro_seed());
+    Ok(config.macros.len() - 1)
+}
+
+fn macro_trigger_picker(
+    stops: &mut ContentStops,
+    ui: &mut egui::Ui,
+    index: usize,
+    value: &mut u8,
+) -> bool {
     let before = *value;
     let current = *value;
     // Arrow cycle over the popup order before the menu renders.
@@ -244,7 +284,8 @@ fn macro_trigger_picker(stops: &mut ContentStops, ui: &mut egui::Ui, index: usiz
             }
         });
     note_stop(stops, &menu.response);
-    if *value != before {
+    let changed = *value != before;
+    if changed {
         super::fields::mark_edit(ui.ctx());
     }
     ui.label(
@@ -252,6 +293,7 @@ fn macro_trigger_picker(stops: &mut ContentStops, ui: &mut egui::Ui, index: usiz
             .size(9.5)
             .color(TEXT_DIM),
     );
+    changed
 }
 
 fn macro_seed() -> Macro {

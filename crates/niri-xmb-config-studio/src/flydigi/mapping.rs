@@ -21,6 +21,26 @@ pub(super) fn key_changed(current: &KeyMapping, stored: &KeyMapping) -> bool {
         || current.turbo_type != stored.turbo_type
 }
 
+pub(super) fn reset_deleted_key(key: &mut KeyMapping, stored: Option<&KeyMapping>) {
+    key.target = KeyTarget::Identity;
+    key.turbo = 0;
+    key.turbo_type = match stored {
+        Some(stored) if stored.target == KeyTarget::Identity && stored.turbo == 0 => {
+            stored.turbo_type
+        }
+        _ => 1,
+    };
+}
+
+pub(super) fn toggle_key_turbo(key: &mut KeyMapping, stored: Option<&KeyMapping>) {
+    if key.turbo > 0 {
+        key.turbo = 0;
+        key.turbo_type = stored.map_or(1, |stored| stored.turbo_type);
+    } else {
+        key.turbo = TURBO_SEED;
+    }
+}
+
 impl Page {
     /// Number of physical keys whose target or turbo differs from the loaded
     /// slot. Used by the mapping chip and the write confirmation.
@@ -115,10 +135,9 @@ impl Page {
                             }
                         }
                         if let Some(index) = remove {
-                            // Delete unmaps the key and drops its row.
-                            let key = &mut config.keys[index];
-                            key.target = KeyTarget::Identity;
-                            key.turbo = 0;
+                            // Delete unmaps the key, clears turbo state, and drops its row.
+                            let stored = baseline.map(|baseline| &baseline.keys[index]);
+                            reset_deleted_key(&mut config.keys[index], stored);
                             pinned.remove(&index);
                             super::fields::mark_edit(ui.ctx());
                         }
@@ -234,7 +253,7 @@ fn key_row_fields(
         let turbo = ui.selectable_label(key.turbo > 0, t("ui.flydigi.turbo", "Turbo"));
         note_stop(stops, &turbo);
         if turbo.clicked() {
-            key.turbo = if key.turbo > 0 { 0 } else { TURBO_SEED };
+            toggle_key_turbo(key, stored);
         }
         if changed {
             let revert = ui
@@ -251,12 +270,16 @@ fn key_row_fields(
             list::delete_button(ui, stops, &row);
         }
     });
-    let deleted = list::delete_confirm(
-        ui,
-        stops,
-        &row,
-        t("ui.flydigi.delete_mapping", "Map This Key to Itself?"),
-    );
+    let deleted = if notable {
+        list::delete_confirm(
+            ui,
+            stops,
+            &row,
+            t("ui.flydigi.delete_mapping", "Map This Key to Itself?"),
+        )
+    } else {
+        false
+    };
     if key.turbo > 0 {
         let key = &mut config.keys[index];
         ui.horizontal(|ui| {

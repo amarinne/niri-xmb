@@ -23,9 +23,12 @@ pub(crate) const BYTE_SPEC: NumericSpec<u64> =
 /// Turbo burst stores a byte; zero disables it.
 pub(crate) const RATE_SPEC: NumericSpec<u64> = NumericSpec::new(1, 255, 1.0..=30.0, 1.0, Unit::Raw);
 
+/// Largest 10 ms macro delay representable in `u16`.
+pub(crate) const MS_MAX: u16 = u16::MAX / 10 * 10;
+
 /// Macro delay. The profile stores 10 ms units, so the editor steps by 10.
 pub(crate) const MS_SPEC: NumericSpec<u64> =
-    NumericSpec::new(0, u16::MAX as u64, 0.0..=1000.0, 10.0, Unit::Ms);
+    NumericSpec::new(0, MS_MAX as u64, 0.0..=1000.0, 10.0, Unit::Ms);
 
 /// RGB and brightness bytes; the slider spans the Space Station editor's
 /// common 0-100 range while the box still accepts the full byte.
@@ -65,24 +68,183 @@ pub(crate) fn byte_row_spec(
     changed
 }
 
-/// Colour row for the legacy LED block. The swatch opens the colour picker;
-/// the row records one Content stop like a numeric row.
+const COLOR_DRAG_THROTTLE: std::time::Duration = std::time::Duration::from_millis(50);
+
+#[derive(Clone, Copy)]
+struct ColorPickerDraft {
+    value: [u8; 3],
+    last_committed: [u8; 3],
+    last_commit: std::time::Instant,
+    pending: bool,
+}
+
+#[derive(Clone)]
+struct HexTextDraft {
+    text: String,
+    last_rgb: [u8; 3],
+}
+
+pub(crate) fn format_rgb_hex(rgb: [u8; 3]) -> String {
+    format!("{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2])
+}
+
+pub(crate) fn parse_rgb_hex(raw: &str) -> Option<[u8; 3]> {
+    let trimmed = raw.trim().trim_start_matches('#');
+    if trimmed.len() != 6 || !trimmed.is_ascii() {
+        return None;
+    }
+    let r = u8::from_str_radix(&trimmed[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&trimmed[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&trimmed[4..6], 16).ok()?;
+    Some([r, g, b])
+}
+
+fn should_commit_picker(
+    pending: bool,
+    pointer_down: bool,
+    last_commit: std::time::Instant,
+    now: std::time::Instant,
+) -> bool {
+    pending && (!pointer_down || now.saturating_duration_since(last_commit) >= COLOR_DRAG_THROTTLE)
+}
+
+/// Colour picker throttled to 50 ms during drags or immediately on pointer
+/// release (`UX-R-018`). Returns the swatch response and whether `rgb` was
+/// committed this frame.
+pub(crate) fn throttled_color_picker(
+    ui: &mut Ui,
+    id: impl std::hash::Hash,
+    rgb: &mut [u8; 3],
+) -> (egui::Response, bool) {
+    let draft_id = egui::Id::new(("flydigi-color-draft", id));
+    let now = std::time::Instant::now();
+    let mut draft = ui
+        .ctx()
+        .data(|data| data.get_temp::<ColorPickerDraft>(draft_id))
+        .unwrap_or(ColorPickerDraft {
+            value: *rgb,
+            last_committed: *rgb,
+            last_commit: now,
+            pending: false,
+        });
+    if !draft.pending && draft.last_committed != *rgb {
+        draft.value = *rgb;
+        draft.last_committed = *rgb;
+    }
+    let picker = ui.color_edit_button_srgb(&mut draft.value);
+    if picker.changed() {
+        draft.pending = true;
+    }
+    let pointer_down = ui.input(|input| input.pointer.any_down());
+    let mut committed = false;
+    if should_commit_picker(draft.pending, pointer_down, draft.last_commit, now) {
+        if *rgb != draft.value {
+            *rgb = draft.value;
+            committed = true;
+            mark_edit(ui.ctx());
+        }
+        draft.last_committed = draft.value;
+        draft.last_commit = now;
+        draft.pending = false;
+    } else if draft.pending {
+        let elapsed = now.saturating_duration_since(draft.last_commit);
+        ui.ctx()
+            .request_repaint_after(COLOR_DRAG_THROTTLE.saturating_sub(elapsed));
+    }
+    ui.ctx().data_mut(|data| data.insert_temp(draft_id, draft));
+    (picker, committed)
+}
+
+/// Inline hex `TextEdit` (OSK/keyboard operable) plus throttled colour swatch.
+/// Records the text box as the single Content stop so pad Confirm opens the
+/// on-screen keyboard instead of egui's pointer-only HSV popup.
+pub(crate) fn rgb_controls(
+    stops: &mut ContentStops,
+    ui: &mut Ui,
+    id: impl std::hash::Hash + Copy,
+    tip_key: Option<&str>,
+    rgb: &mut [u8; 3],
+) -> bool {
+    let text_id = egui::Id::new(("flydigi-hex-draft", id));
+    let mut draft = ui
+        .ctx()
+        .data(|data| data.get_temp::<HexTextDraft>(text_id))
+        .unwrap_or_else(|| HexTextDraft {
+            text: format_rgb_hex(*rgb),
+            last_rgb: *rgb,
+        });
+    if draft.last_rgb != *rgb {
+        draft.text = format_rgb_hex(*rgb);
+        draft.last_rgb = *rgb;
+    }
+    let width = (ui.available_width() - 56.0).clamp(64.0, 96.0);
+    let hex_box = ui.add(
+        egui::TextEdit::singleline(&mut draft.text)
+            .id_salt(("flydigi-hex-input", id))
+            .desired_width(width),
+    );
+    crate::focus::mark_local_text(ui, hex_box.id);
+    let mut committed = false;
+    let mut invalid = false;
+    if hex_box.changed() {
+        if let Some(parsed) = parse_rgb_hex(&draft.text) {
+            if *rgb != parsed {
+                *rgb = parsed;
+                committed = true;
+                mark_edit(ui.ctx());
+            }
+            draft.last_rgb = parsed;
+        } else {
+            invalid = true;
+        }
+    } else if parse_rgb_hex(&draft.text).is_none() {
+        if hex_box.has_focus() {
+            invalid = true;
+        } else {
+            draft.text = format_rgb_hex(*rgb);
+            draft.last_rgb = *rgb;
+        }
+    }
+    let (picker, picker_committed) = throttled_color_picker(ui, id, rgb);
+    if let Some(key) = tip_key {
+        let _ = crate::flydigi::with_tip(picker, key);
+    }
+    if picker_committed {
+        draft.text = format_rgb_hex(*rgb);
+        draft.last_rgb = *rgb;
+        committed = true;
+    }
+    if invalid {
+        crate::widgets::warn_hover(ui, hex_box.rect, "Enter 6 hex digits (RRGGBB)");
+    }
+    ui.ctx().data_mut(|data| data.insert_temp(text_id, draft));
+    stops.push((hex_box.id, hex_box.rect));
+    committed
+}
+
+/// Colour row with a controller-operable hex text box (`FieldKind::Text` -> OSK
+/// on pad Confirm) beside a throttled pointer swatch.
 pub(crate) fn rgb_row(
     stops: &mut ContentStops,
     ui: &mut Ui,
+    id: impl std::hash::Hash + Copy,
     label: &str,
     rgb: &mut [u8; 3],
 ) -> bool {
-    let (changed, (picker, color)) = field_row_tracked(ui, None, label, |ui| {
-        let mut color = *rgb;
-        let picker = ui.color_edit_button_srgb(&mut color);
-        (picker.changed(), (picker, color))
-    });
-    note_stop(stops, &picker);
-    if changed {
-        *rgb = color;
-    }
-    changed
+    rgb_row_with_tip(stops, ui, id, label, None, rgb)
+}
+
+pub(crate) fn rgb_row_with_tip(
+    stops: &mut ContentStops,
+    ui: &mut Ui,
+    id: impl std::hash::Hash + Copy,
+    label: &str,
+    tip_key: Option<&str>,
+    rgb: &mut [u8; 3],
+) -> bool {
+    field_row_path(ui, tip_key, label, |ui| {
+        rgb_controls(stops, ui, id, tip_key, rgb)
+    })
 }
 
 pub(crate) fn ms_row(stops: &mut ContentStops, ui: &mut Ui, label: &str, value: &mut u16) -> bool {
@@ -92,7 +254,7 @@ pub(crate) fn ms_row(stops: &mut ContentStops, ui: &mut Ui, label: &str, value: 
     });
     note_stop(stops, &slider);
     if changed {
-        *value = wide.min(u64::from(u16::MAX)) as u16;
+        *value = wide.min(u64::from(MS_MAX)) as u16;
         mark_edit(ui.ctx());
     }
     changed
@@ -441,4 +603,59 @@ pub(super) fn mark_edit(ctx: &egui::Context) {
 pub(super) fn take_edits(ctx: &egui::Context) -> bool {
     ctx.data_mut(|data| data.remove_temp::<bool>(egui::Id::new("flydigi-edited")))
         .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rgb_hex_parsing_handles_valid_invalid_and_utf8() {
+        assert_eq!(parse_rgb_hex("00ff80"), Some([0, 255, 128]));
+        assert_eq!(parse_rgb_hex("#102030"), Some([16, 32, 48]));
+        assert_eq!(parse_rgb_hex("12345"), None);
+        assert_eq!(parse_rgb_hex("zzzzzz"), None);
+        assert_eq!(parse_rgb_hex("车手"), None);
+        assert_eq!(format_rgb_hex([16, 32, 48]), "102030");
+    }
+
+    #[test]
+    fn color_picker_throttle_commits_at_50ms_or_on_release() {
+        let base = std::time::Instant::now();
+        assert!(!should_commit_picker(false, false, base, base));
+        assert!(
+            !should_commit_picker(
+                true,
+                true,
+                base,
+                base + std::time::Duration::from_millis(20)
+            ),
+            "drag inside 50 ms window must stay buffered"
+        );
+        assert!(
+            should_commit_picker(
+                true,
+                true,
+                base,
+                base + std::time::Duration::from_millis(50)
+            ),
+            "drag past 50 ms commits"
+        );
+        assert!(
+            should_commit_picker(
+                true,
+                false,
+                base,
+                base + std::time::Duration::from_millis(5)
+            ),
+            "pointer release commits pending draft immediately"
+        );
+    }
+
+    #[test]
+    fn macro_delay_spec_caps_at_exact_10ms_u16_multiple() {
+        assert_eq!(MS_MAX, 65530);
+        assert_eq!(*MS_SPEC.display_range().end(), 65530.0);
+        assert_eq!(MS_MAX % 10, 0);
+    }
 }

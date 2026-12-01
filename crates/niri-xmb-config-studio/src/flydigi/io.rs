@@ -10,7 +10,12 @@ use super::{Notice, Page};
 use crate::model::expand_home;
 use niri_xmb::flydigi::cli::{decode_profile_file, encode_profile_json};
 use niri_xmb::flydigi::config::ControllerConfig;
+use std::io::Read;
 use std::path::{Path, PathBuf};
+
+/// Upper bound on imported profile files (a valid JSON profile is ~15 KiB; a
+/// raw blob is 840 bytes).
+const MAX_PROFILE_FILE_BYTES: u64 = 1024 * 1024;
 
 /// Export files live beside the controller backups in the state directory.
 /// The default name follows the selected slot.
@@ -33,8 +38,11 @@ fn target_path(page: &Page) -> Result<PathBuf, String> {
     if raw.is_empty() {
         return Err("Enter a Profile File path".to_string());
     }
+    if raw.ends_with('/') || raw.ends_with(std::path::MAIN_SEPARATOR) {
+        return Err(format!("{raw} is not a file path"));
+    }
     let path = expand_home(raw);
-    if path.file_name().is_none() {
+    if path.file_name().is_none() || path.is_dir() {
         return Err(format!("{} is not a file path", path.display()));
     }
     Ok(path)
@@ -54,7 +62,30 @@ pub(super) fn write_profile(path: &Path, config: &ControllerConfig) -> Result<()
 /// Read one profile from a JSON export or a raw 840-byte blob. A multi-profile
 /// array is rejected: the studio imports into the selected slot only.
 pub(super) fn read_profile(path: &Path) -> Result<ControllerConfig, String> {
-    let bytes = std::fs::read(path).map_err(|error| format!("read {}: {error}", path.display()))?;
+    let meta =
+        std::fs::metadata(path).map_err(|error| format!("read {}: {error}", path.display()))?;
+    if !meta.is_file() {
+        return Err(format!("{} is not a regular file", path.display()));
+    }
+    if meta.len() > MAX_PROFILE_FILE_BYTES {
+        return Err(format!(
+            "{} is too large ({} bytes, maximum {MAX_PROFILE_FILE_BYTES})",
+            path.display(),
+            meta.len()
+        ));
+    }
+    let file =
+        std::fs::File::open(path).map_err(|error| format!("read {}: {error}", path.display()))?;
+    let mut bytes = Vec::with_capacity(meta.len().min(MAX_PROFILE_FILE_BYTES) as usize);
+    file.take(MAX_PROFILE_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("read {}: {error}", path.display()))?;
+    if bytes.len() as u64 > MAX_PROFILE_FILE_BYTES {
+        return Err(format!(
+            "{} is too large (maximum {MAX_PROFILE_FILE_BYTES} bytes)",
+            path.display()
+        ));
+    }
     let mut profiles = decode_profile_file(&bytes, &path.display().to_string())
         .map_err(|error| format!("{error:#}"))?;
     let config = match profiles.len() {
@@ -141,9 +172,12 @@ impl Page {
         match read_profile(&path) {
             Ok(config) => {
                 self.config = Some(config);
+                self.imported_profile = true;
                 self.pending_write = None;
+                self.pending_switch = false;
                 self.pinned_keys.clear();
                 self.profile_error = None;
+                self.macro_error = None;
                 self.notice = Some(Notice::ok(format!(
                     "Slot {} profile loaded from {}; not written",
                     self.selected + 1,
