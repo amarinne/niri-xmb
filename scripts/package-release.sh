@@ -44,6 +44,9 @@ install -Dm644 udev/61-niri-xmb-flydigi-usb.rules \
     "$stage/udev/61-niri-xmb-flydigi-usb.rules"
 install -Dm755 scripts/install-udev-rule.sh \
     "$stage/scripts/install-udev-rule.sh"
+mkdir -p "$stage/share/niri-xmb/noctalia-v5"
+cp -r ports/noctalia-v5/plugins "$stage/share/niri-xmb/noctalia-v5/"
+rm -r -- "$stage/share/niri-xmb/noctalia-v5/plugins/niri-xmb/tests"
 install -Dm644 LICENSE "$stage/LICENSE"
 
 mkdir -p "$output_dir"
