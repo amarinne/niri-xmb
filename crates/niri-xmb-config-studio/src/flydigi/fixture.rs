@@ -192,7 +192,7 @@ impl Page {
     pub(crate) fn fixture(options: FixtureOptions) -> Self {
         let mut page = Page::with_source(FixtureSource);
         page.requested_initial = true;
-        page.selected = options.slot.min(PROFILE_SLOTS - 1);
+        page.select_slot(options.slot.min(PROFILE_SLOTS - 1));
         match options.state {
             FixtureState::Disconnected => {
                 page.summary = None;

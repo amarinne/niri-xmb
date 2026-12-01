@@ -12,7 +12,7 @@ use crate::widgets::{
 use crate::{TEXT, TEXT_DIM};
 use eframe::egui;
 use egui::{ComboBox, RichText};
-use niri_xmb::flydigi::config::{Curve, MotionCurve, TriggerMotorSet};
+use niri_xmb::flydigi::config::{Curve, MotionCurve};
 
 impl Page {
     pub(super) fn sticks_card(&mut self, ui: &mut egui::Ui) {
@@ -86,6 +86,7 @@ impl Page {
                     } else {
                         (t("ui.flydigi.right", "Right"), &mut config.triggers.right)
                     };
+                    let auto = &mut config.auto_triggers[side];
                     ui.label(RichText::new(label).size(11.5).strong().color(TEXT));
                     curve_points(
                         stops,
@@ -109,7 +110,6 @@ impl Page {
                                 .size(10.5)
                                 .color(TEXT_DIM),
                         );
-                        let auto = &mut trigger.auto_trigger;
                         byte_row(stops, ui, t("ui.flydigi.auto_mode", "Mode"), &mut auto.mode);
                         byte_row(
                             stops,
@@ -134,19 +134,6 @@ impl Page {
                             ui,
                             t("ui.flydigi.auto_border", "Mixed Border"),
                             &mut auto.mixed_border,
-                        );
-                        ui.add_space(4.0);
-                        trigger_motor_rows(
-                            stops,
-                            ui,
-                            t("ui.flydigi.motor_line", "Line Motor"),
-                            &mut trigger.motor.line,
-                        );
-                        trigger_motor_rows(
-                            stops,
-                            ui,
-                            t("ui.flydigi.motor_micro", "Micro Motor"),
-                            &mut trigger.motor.micro,
                         );
                     });
                     ui.add_space(6.0);
@@ -250,57 +237,6 @@ fn legacy_curve_rows(stops: &mut ContentStops, ui: &mut egui::Ui, curve: &mut Cu
         &mut curve.p1y,
     );
     byte_row(stops, ui, t("ui.flydigi.curve_end", "End"), &mut curve.end);
-}
-
-fn trigger_motor_rows(
-    stops: &mut ContentStops,
-    ui: &mut egui::Ui,
-    label: &str,
-    motor: &mut TriggerMotorSet,
-) {
-    ui.label(RichText::new(label).size(10.5).color(TEXT_DIM));
-    byte_row(
-        stops,
-        ui,
-        t("ui.flydigi.motor_type", "Motor Type"),
-        &mut motor.type_,
-    );
-    byte_row(
-        stops,
-        ui,
-        t("ui.flydigi.motor_min", "Minimum"),
-        &mut motor.min,
-    );
-    byte_row(
-        stops,
-        ui,
-        t("ui.flydigi.motor_max", "Maximum"),
-        &mut motor.max,
-    );
-    byte_row(
-        stops,
-        ui,
-        t("ui.flydigi.motor_filter", "Filter"),
-        &mut motor.filter,
-    );
-    byte_row(
-        stops,
-        ui,
-        t("ui.flydigi.motor_vibr", "Vibration Limit"),
-        &mut motor.vibr_limit,
-    );
-    byte_row(
-        stops,
-        ui,
-        t("ui.flydigi.motor_scale", "Scale"),
-        &mut motor.scale,
-    );
-    byte_row(
-        stops,
-        ui,
-        t("ui.flydigi.motor_time", "Time Limit"),
-        &mut motor.time_limit,
-    );
 }
 
 /// Motion curve uses the same six stored bytes; kept here so the tuning card
