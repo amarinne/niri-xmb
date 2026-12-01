@@ -14,29 +14,62 @@ Source:         {{{ git_dir_pack }}}
 BuildRequires:  cargo
 BuildRequires:  rust
 BuildRequires:  pkgconfig(xkbcommon)
+BuildRequires:  systemd-rpm-macros
 
 %description
-Workspace navigator for the Niri compositor, with a Noctalia v5 widget.
+Workspace navigator for the Niri compositor, with Config Studio and a Noctalia v5 widget.
 
 %prep
 {{{ git_dir_setup_macro }}}
 
 %build
-cargo build --locked --release -p niri-xmb
+cargo build --locked --release --bin niri-xmb --bin niri-xmb-config-studio
 
 %install
 install -Dm755 target/release/niri-xmb %{buildroot}%{_bindir}/niri-xmb
+install -Dm755 target/release/niri-xmb-config-studio \
+    %{buildroot}%{_bindir}/niri-xmb-config-studio
+install -Dm644 assets/niri-xmb-config-studio.svg \
+    %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/niri-xmb-config-studio.svg
+sed 's|^Exec=.*|Exec=%{_bindir}/niri-xmb gui|' niri-xmb-config-studio.desktop \
+    > niri-xmb-config-studio.desktop.rpm
+install -Dm644 niri-xmb-config-studio.desktop.rpm \
+    %{buildroot}%{_datadir}/applications/niri-xmb-config-studio.desktop
+sed 's|^ExecStart=.*|ExecStart=%{_bindir}/niri-xmb daemon|' niri-xmb.service \
+    > niri-xmb.service.rpm
+install -Dm644 niri-xmb.service.rpm \
+    %{buildroot}%{_userunitdir}/niri-xmb.service
 install -Dm644 udev/60-niri-xmb-gamepad.rules \
     %{buildroot}%{_udevrulesdir}/60-niri-xmb-gamepad.rules
 install -Dm644 udev/61-niri-xmb-flydigi-usb.rules \
     %{buildroot}%{_udevrulesdir}/61-niri-xmb-flydigi-usb.rules
+install -Dm644 config/niri-xmb.toml.example \
+    %{buildroot}%{_datadir}/niri-xmb/config/niri-xmb.toml.example
+install -d %{buildroot}%{_datadir}/niri-xmb/themes
+install -m644 themes/*.toml %{buildroot}%{_datadir}/niri-xmb/themes/
 # Noctalia v5 widget; point a [[plugins.source]] kind = "path" at this directory.
 mkdir -p %{buildroot}%{_datadir}/niri-xmb/noctalia-v5
 cp -r ports/noctalia-v5/plugins %{buildroot}%{_datadir}/niri-xmb/noctalia-v5/
+rm -r -- %{buildroot}%{_datadir}/niri-xmb/noctalia-v5/plugins/niri-xmb/tests
+
+%post
+%udev_rules_update
+%systemd_user_post niri-xmb.service
+
+%preun
+%systemd_user_preun niri-xmb.service
+
+%postun
+%udev_rules_update
+%systemd_user_postun_with_restart niri-xmb.service
 
 %files
 %license LICENSE
 %{_bindir}/niri-xmb
+%{_bindir}/niri-xmb-config-studio
+%{_userunitdir}/niri-xmb.service
+%{_datadir}/applications/niri-xmb-config-studio.desktop
+%{_datadir}/icons/hicolor/scalable/apps/niri-xmb-config-studio.svg
 %{_udevrulesdir}/60-niri-xmb-gamepad.rules
 %{_udevrulesdir}/61-niri-xmb-flydigi-usb.rules
 %{_datadir}/niri-xmb/
