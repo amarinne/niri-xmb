@@ -381,7 +381,12 @@ impl DaemonCore {
         {
             let _ = reply.send(response.clone());
         }
-        outcome.is_ok()
+        if outcome.is_ok() {
+            self.suppress_peek();
+            true
+        } else {
+            false
+        }
     }
 }
 
@@ -409,7 +414,9 @@ pub(super) fn step_index(current: usize, delta: i32, count: usize, wrap: bool) -
     if wrap {
         wrap_index(current, delta, count)
     } else {
-        (current as i32 + delta).clamp(0, count.saturating_sub(1) as i32) as usize
+        let max_index = i64::try_from(count.saturating_sub(1)).unwrap_or(i64::MAX);
+        let cur = i64::try_from(current).unwrap_or(max_index);
+        cur.saturating_add(i64::from(delta)).clamp(0, max_index) as usize
     }
 }
 
@@ -647,5 +654,69 @@ mod tests {
             "expected {}, got {second:?}",
             win_ids[2]
         );
+    }
+
+    #[test]
+    fn step_index_handles_extreme_deltas_without_overflow() {
+        assert_eq!(step_index(0, 1, 0, false), 0);
+        assert_eq!(step_index(2, i32::MAX, 5, false), 4);
+        assert_eq!(step_index(2, i32::MIN, 5, false), 0);
+        assert_eq!(
+            step_index(2, i32::MAX, 5, true),
+            (2i64 + i64::from(i32::MAX)).rem_euclid(5) as usize
+        );
+    }
+
+    #[test]
+    fn control_drop_suppresses_peek_on_success_and_leaves_it_alone_on_rejection() {
+        use crate::daemon_core::SELF_FOCUS_GRACE;
+        use crate::test_fixtures::snapshot;
+
+        let snap = snapshot();
+        let now = Instant::now();
+        let config = Config::default();
+        let (niri_tx, _niri_rx) = crossbeam_channel::unbounded();
+        let mut state = DaemonCore::new(snap.clone(), now);
+        assert_eq!(state.peek_suppressed_until, now);
+
+        // Rejected drop (unknown source window) must not suppress peek.
+        let (reply_tx, reply_rx) = crossbeam_channel::bounded(1);
+        assert!(!state.dispatch_drop(
+            &config,
+            &niri_tx,
+            DropIntent {
+                source_window_id: 99999,
+                target: DropTarget::Workspace { workspace_id: 1 },
+                allow_column_join: false,
+                preserved_focus: None,
+                restore_cursor: None,
+                close_popup_on_confirm: false,
+            },
+            Some(reply_tx),
+        ));
+        assert!(reply_rx.try_recv().unwrap().starts_with("error:"));
+        assert_eq!(state.peek_suppressed_until, now);
+
+        // Accepted CLI/dock drop suppresses peek for SELF_FOCUS_GRACE.
+        let ws1 = &snap.outputs["DP-1"].workspaces[0];
+        let ws2 = &snap.outputs["DP-1"].workspaces[1];
+        let src_id = ws1.windows().next().unwrap().id;
+        let (reply_tx, _reply_rx) = crossbeam_channel::bounded(1);
+        assert!(state.dispatch_drop(
+            &config,
+            &niri_tx,
+            DropIntent {
+                source_window_id: src_id,
+                target: DropTarget::Workspace {
+                    workspace_id: ws2.id,
+                },
+                allow_column_join: false,
+                preserved_focus: None,
+                restore_cursor: None,
+                close_popup_on_confirm: false,
+            },
+            Some(reply_tx),
+        ));
+        assert_eq!(state.peek_suppressed_until, now + SELF_FOCUS_GRACE);
     }
 }

@@ -210,7 +210,14 @@ pub(crate) fn move_within(
 }
 
 pub(crate) fn wrap_index(current: usize, delta: i32, length: usize) -> usize {
-    (current as i32 + delta).rem_euclid(length as i32) as usize
+    let Ok(len) = i64::try_from(length) else {
+        return 0;
+    };
+    if len == 0 {
+        return 0;
+    }
+    let cur = i64::try_from(current).unwrap_or(0).rem_euclid(len);
+    (cur + i64::from(delta).rem_euclid(len)).rem_euclid(len) as usize
 }
 
 pub(crate) fn selected_workspace(selection: &Selection, snapshot: &Snapshot) -> Option<u64> {
@@ -466,5 +473,18 @@ mod tests {
         assert_eq!((selection.workspace, selection.window), (1, 2));
         move_within(&mut selection, &snapshot, 0, 1);
         assert_eq!((selection.workspace, selection.window), (1, 0));
+    }
+
+    #[test]
+    fn wrap_index_handles_extreme_deltas_and_zero_length() {
+        assert_eq!(wrap_index(0, 1, 0), 0);
+        assert_eq!(
+            wrap_index(2, i32::MAX, 5),
+            (2i64 + i64::from(i32::MAX)).rem_euclid(5) as usize
+        );
+        assert_eq!(
+            wrap_index(1, i32::MIN, 5),
+            (1i64 + i64::from(i32::MIN)).rem_euclid(5) as usize
+        );
     }
 }

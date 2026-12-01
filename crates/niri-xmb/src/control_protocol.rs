@@ -90,9 +90,58 @@ pub enum ControlCommand {
     Quit,
 }
 
+/// Validate command arguments before serializing to the line-oriented wire
+/// format so framing delimiters, empty tokens, and sentinel collisions fail
+/// explicitly at the client boundary.
+pub fn validate_command(command: &ControlCommand) -> Result<()> {
+    match command {
+        ControlCommand::Snapshot {
+            output: Some(output),
+        }
+        | ControlCommand::CycleWorkspace { output, .. }
+        | ControlCommand::CycleWindow { output, .. } => validate_output_name(output),
+        ControlCommand::Drop {
+            target_window_id,
+            fraction,
+            cursor_x,
+            cursor_y,
+            ..
+        } => {
+            if *target_window_id == Some(0) {
+                anyhow::bail!("--target-window-id must be non-zero");
+            }
+            if !fraction.is_finite() || !(0.0..=1.0).contains(fraction) {
+                anyhow::bail!("--fraction must be a finite number between 0.0 and 1.0");
+            }
+            if cursor_x.is_some_and(|value| !value.is_finite())
+                || cursor_y.is_some_and(|value| !value.is_finite())
+            {
+                anyhow::bail!("cursor coordinates must be finite");
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+fn validate_output_name(output: &str) -> Result<()> {
+    if output.is_empty()
+        || output
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control())
+    {
+        anyhow::bail!("--output must be a non-empty name without whitespace or control characters");
+    }
+    Ok(())
+}
+
 /// Parse one line-oriented request received on the control socket.
 pub fn parse_command(command: &str) -> std::result::Result<ControlCommand, String> {
-    let input = command.trim();
+    let trimmed = command.trim_end_matches(['\r', '\n']);
+    if trimmed.chars().any(|ch| ch.is_control() && ch != '\t') {
+        return Err("error: invalid command\n".into());
+    }
+    let input = trimmed.trim();
     let fields = input.split_whitespace().collect::<Vec<_>>();
     match fields.as_slice() {
         ["show"] => Ok(ControlCommand::Show),
@@ -258,6 +307,10 @@ pub fn send_to_with_timeout(
     write_timeout: Duration,
     read_timeout: Duration,
 ) -> Result<String> {
+    if matches!(command, ControlCommand::Subscribe { .. }) {
+        anyhow::bail!("subscribe requires a streaming connection, not one-shot control send");
+    }
+    validate_command(&command)?;
     let mut stream = UnixStream::connect(path)
         .with_context(|| format!("niri-xmb daemon is not running ({})", path.display()))?;
     stream.set_write_timeout(Some(write_timeout))?;
@@ -496,5 +549,72 @@ mod tests {
         ] {
             assert!(parse_command(wire).is_err());
         }
+    }
+
+    #[test]
+    fn validate_and_parse_reject_delimiters_empty_output_zero_target_and_subscribe_send() {
+        for bad in [
+            ControlCommand::Snapshot {
+                output: Some(String::new()),
+            },
+            ControlCommand::Snapshot {
+                output: Some("DP-1\nquit".into()),
+            },
+            ControlCommand::CycleWorkspace {
+                output: "DP 1".into(),
+                delta: 1,
+            },
+            ControlCommand::CycleWindow {
+                output: "DP-1\r".into(),
+                delta: -1,
+            },
+            ControlCommand::Drop {
+                source_window_id: 1,
+                target_workspace_id: 2,
+                target_window_id: Some(0),
+                fraction: 0.5,
+                cursor_x: None,
+                cursor_y: None,
+            },
+            ControlCommand::Drop {
+                source_window_id: 1,
+                target_workspace_id: 2,
+                target_window_id: None,
+                fraction: -0.1,
+                cursor_x: None,
+                cursor_y: None,
+            },
+            ControlCommand::Drop {
+                source_window_id: 1,
+                target_workspace_id: 2,
+                target_window_id: None,
+                fraction: f32::NAN,
+                cursor_x: None,
+                cursor_y: None,
+            },
+            ControlCommand::Drop {
+                source_window_id: 1,
+                target_workspace_id: 2,
+                target_window_id: None,
+                fraction: 0.5,
+                cursor_x: Some(f64::INFINITY),
+                cursor_y: None,
+            },
+        ] {
+            assert!(validate_command(&bad).is_err(), "must reject {bad:?}");
+        }
+
+        assert!(parse_command("snapshot\nDP-1").is_err());
+        assert!(parse_command("show\0").is_err());
+        assert_eq!(parse_command("show\r\n"), Ok(ControlCommand::Show));
+
+        let err = send_to_with_timeout(
+            Path::new("/nonexistent/niri-xmb.sock"),
+            ControlCommand::Subscribe { version: 1 },
+            CLIENT_IO_TIMEOUT,
+            COMMAND_IO_TIMEOUT,
+        )
+        .expect_err("subscribe must not use one-shot send");
+        assert!(err.to_string().contains("subscribe"));
     }
 }

@@ -1,7 +1,7 @@
 use crate::subscribe::SubscriptionHub;
 use crate::wake::{WakeHandle, WakePipe};
 use anyhow::{Context, Result, bail};
-use crossbeam_channel::{Receiver, Sender, TrySendError, bounded};
+use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, TrySendError, bounded};
 pub use niri_xmb::control_protocol::{
     CLIENT_IO_TIMEOUT, ControlCommand, DAEMON_REPLY_TIMEOUT, DROP_ACTION_BUDGET,
     DROP_CONFIRM_TIMEOUT, parse_command, send,
@@ -9,8 +9,9 @@ pub use niri_xmb::control_protocol::{
 pub use niri_xmb::paths::control_socket_path as socket_path;
 use rustix::event::{PollFd, PollFlags, poll};
 use rustix::io::Errno;
+use rustix::time::Timespec;
 use std::fs::{File, OpenOptions, Permissions};
-use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -18,6 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::thread;
+use std::time::Instant;
 
 const MAX_REQUEST_BYTES: usize = 4096;
 const CLIENT_WORKERS: usize = 4;
@@ -28,10 +30,18 @@ pub struct ControlRequest {
     pub reply: Sender<String>,
 }
 
+/// Exclusive advisory lock proving this process owns the daemon slot before any
+/// Wayland, gamepad, virtual-keyboard, or mirror side effects start.
+#[derive(Debug)]
+pub struct InstanceLock {
+    _file: File,
+}
+
 /// Owns the pathname and worker threads for one bound control socket.
 ///
 /// The identity check prevents an old daemon from removing a socket that was
-/// replaced after external interference.
+/// replaced after external interference. `_instance_lock` is declared last so
+/// Rust releases the lock only after threads join and the socket is unlinked.
 pub struct ControlServer {
     path: PathBuf,
     device: u64,
@@ -40,7 +50,7 @@ pub struct ControlServer {
     shutdown_wake: WakeHandle,
     listener_handle: Option<thread::JoinHandle<()>>,
     worker_handles: Vec<thread::JoinHandle<()>>,
-    _instance_lock: File,
+    _instance_lock: InstanceLock,
 }
 
 impl Drop for ControlServer {
@@ -99,14 +109,26 @@ pub fn daemon_build_id() -> &'static str {
     })
 }
 
+pub fn lock_instance_default() -> Result<InstanceLock> {
+    lock_instance(&socket_path())
+}
+
 pub fn serve_with_subscriptions(
+    instance_lock: InstanceLock,
     request_tx: Sender<ControlRequest>,
     wake: WakeHandle,
     subscriptions: Arc<SubscriptionHub>,
 ) -> Result<ControlServer> {
-    serve_at(socket_path(), request_tx, wake, Some(subscriptions))
+    serve_at_with_lock(
+        socket_path(),
+        instance_lock,
+        request_tx,
+        wake,
+        Some(subscriptions),
+    )
 }
 
+#[cfg(test)]
 fn serve_at(
     path: PathBuf,
     request_tx: Sender<ControlRequest>,
@@ -114,13 +136,23 @@ fn serve_at(
     subscriptions: Option<Arc<SubscriptionHub>>,
 ) -> Result<ControlServer> {
     let instance_lock = lock_instance(&path)?;
+    serve_at_with_lock(path, instance_lock, request_tx, wake, subscriptions)
+}
+
+fn serve_at_with_lock(
+    path: PathBuf,
+    instance_lock: InstanceLock,
+    request_tx: Sender<ControlRequest>,
+    wake: WakeHandle,
+    subscriptions: Option<Arc<SubscriptionHub>>,
+) -> Result<ControlServer> {
     let listener = bind_listener(&path)?;
     listener
         .set_nonblocking(true)
         .context("failed to configure control listener")?;
     let metadata = std::fs::symlink_metadata(&path)
         .with_context(|| format!("failed to inspect {}", path.display()))?;
-    let shutdown_pipe = WakePipe::new()?;
+    let shutdown_pipe = Arc::new(WakePipe::new()?);
     let shutdown = Arc::new(AtomicBool::new(false));
     let mut server = ControlServer {
         path: path.clone(),
@@ -141,9 +173,20 @@ fn serve_at(
         let wake = wake.clone();
         let subscriptions = subscriptions.clone();
         let client_rx = client_rx.clone();
+        let shutdown = Arc::clone(&shutdown);
+        let shutdown_pipe = Arc::clone(&shutdown_pipe);
         let handle = thread::Builder::new()
             .name(format!("niri-xmb-control-{index}"))
-            .spawn(move || client_worker(client_rx, request_tx, wake, subscriptions))?;
+            .spawn(move || {
+                client_worker(
+                    client_rx,
+                    request_tx,
+                    wake,
+                    subscriptions,
+                    shutdown,
+                    shutdown_pipe,
+                );
+            })?;
         server.worker_handles.push(handle);
     }
 
@@ -157,7 +200,7 @@ fn serve_at(
 fn listener_loop(
     listener: UnixListener,
     client_tx: Sender<UnixStream>,
-    shutdown_pipe: WakePipe,
+    shutdown_pipe: Arc<WakePipe>,
     shutdown: Arc<AtomicBool>,
 ) {
     while !shutdown.load(Ordering::Acquire) {
@@ -175,11 +218,11 @@ fn listener_loop(
                 break;
             }
         }
-        if fds[1].revents().contains(PollFlags::IN) {
-            shutdown_pipe.drain();
-        }
         if shutdown.load(Ordering::Acquire) {
             break;
+        }
+        if fds[1].revents().contains(PollFlags::IN) {
+            shutdown_pipe.drain();
         }
         if fds[0].revents().contains(PollFlags::IN) {
             loop {
@@ -207,7 +250,7 @@ fn listener_loop(
     }
 }
 
-fn lock_instance(socket_path: &Path) -> Result<File> {
+pub fn lock_instance(socket_path: &Path) -> Result<InstanceLock> {
     let lock_path = socket_path.with_extension("lock");
     let file = OpenOptions::new()
         .create(true)
@@ -217,11 +260,11 @@ fn lock_instance(socket_path: &Path) -> Result<File> {
         .custom_flags(libc::O_NOFOLLOW)
         .open(&lock_path)
         .with_context(|| format!("failed to open instance lock {}", lock_path.display()))?;
-    std::fs::set_permissions(&lock_path, Permissions::from_mode(0o600))
+    file.set_permissions(Permissions::from_mode(0o600))
         .with_context(|| format!("failed to protect instance lock {}", lock_path.display()))?;
     let result = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
     if result == 0 {
-        Ok(file)
+        Ok(InstanceLock { _file: file })
     } else {
         let error = std::io::Error::last_os_error();
         if error.kind() == ErrorKind::WouldBlock {
@@ -232,6 +275,28 @@ fn lock_instance(socket_path: &Path) -> Result<File> {
         }
         Err(error).with_context(|| format!("failed to lock {}", lock_path.display()))
     }
+}
+
+/// True when the advisory instance lock for `socket_path` is not currently held
+/// by another process.
+pub fn instance_lock_free(socket_path: &Path) -> bool {
+    let lock_path = socket_path.with_extension("lock");
+    let file = match OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&lock_path)
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == ErrorKind::NotFound => return true,
+        Err(_) => return false,
+    };
+    unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) == 0 }
+}
+
+/// True when the previous daemon has both unlinked its control socket and
+/// released its instance lock.
+pub fn daemon_ownership_released(socket_path: &Path) -> bool {
+    !socket_path.exists() && instance_lock_free(socket_path)
 }
 
 fn bind_listener(path: &Path) -> Result<UnixListener> {
@@ -291,10 +356,23 @@ fn client_worker(
     request_tx: Sender<ControlRequest>,
     wake: WakeHandle,
     subscriptions: Option<Arc<SubscriptionHub>>,
+    shutdown: Arc<AtomicBool>,
+    shutdown_pipe: Arc<WakePipe>,
 ) {
     while let Ok(mut stream) = client_rx.recv() {
         configure_stream(&stream);
-        if let Err(error) = handle_client(&mut stream, &request_tx, &wake, subscriptions.as_ref()) {
+        if shutdown.load(Ordering::Acquire) {
+            let _ = stream.write_all(b"error: daemon unavailable\n");
+            continue;
+        }
+        if let Err(error) = handle_client(
+            &mut stream,
+            &request_tx,
+            &wake,
+            subscriptions.as_ref(),
+            &shutdown,
+            &shutdown_pipe,
+        ) {
             tracing::debug!(%error, "control client failed");
         }
     }
@@ -314,11 +392,15 @@ fn handle_client(
     request_tx: &Sender<ControlRequest>,
     wake: &WakeHandle,
     subscriptions: Option<&Arc<SubscriptionHub>>,
+    shutdown: &AtomicBool,
+    shutdown_pipe: &WakePipe,
 ) -> Result<()> {
-    let input = match read_request(stream) {
+    let input = match read_request(stream, shutdown, shutdown_pipe) {
         Ok(input) => input,
         Err(error) => {
-            let response = if error.kind() == ErrorKind::InvalidData {
+            let response = if error.kind() == ErrorKind::ConnectionAborted {
+                "error: daemon unavailable\n"
+            } else if error.kind() == ErrorKind::InvalidData {
                 "error: request too large or invalid\n"
             } else if matches!(error.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) {
                 "error: request timeout\n"
@@ -336,6 +418,11 @@ fn handle_client(
             return Ok(());
         }
     };
+
+    if shutdown.load(Ordering::Acquire) {
+        stream.write_all(b"error: daemon unavailable\n")?;
+        return Ok(());
+    }
 
     // A subscription never returns to the request/reply path: the connection
     // becomes a one-way frame stream owned by the hub.
@@ -364,21 +451,95 @@ fn handle_client(
         return Ok(());
     }
     wake.wake();
-    let response = reply_rx
-        .recv_timeout(DAEMON_REPLY_TIMEOUT)
-        .unwrap_or_else(|_| "error: daemon timeout\n".into());
+    let response = match reply_rx.recv_timeout(DAEMON_REPLY_TIMEOUT) {
+        Ok(response) => response,
+        Err(RecvTimeoutError::Disconnected) => "error: daemon unavailable\n".into(),
+        Err(RecvTimeoutError::Timeout) => "error: daemon timeout\n".into(),
+    };
     stream.write_all(response.as_bytes())?;
     Ok(())
 }
 
-fn read_request(stream: &mut UnixStream) -> std::io::Result<String> {
+fn read_request(
+    stream: &mut UnixStream,
+    shutdown: &AtomicBool,
+    shutdown_pipe: &WakePipe,
+) -> std::io::Result<String> {
+    let deadline = Instant::now() + CLIENT_IO_TIMEOUT;
     let mut bytes = Vec::with_capacity(128);
-    let mut limited = (&mut *stream).take((MAX_REQUEST_BYTES + 1) as u64);
+    let mut chunk = [0u8; 256];
     // Read one line instead of waiting for the peer to close its write half.
     // A subscriber keeps that half open for the life of the stream, and the
-    // subscription's EOF watcher treats a read EOF as a disconnect. One-shot
-    // clients still work: they either send a newline or shut down for EOF.
-    BufReader::new(&mut limited).read_until(b'\n', &mut bytes)?;
+    // subscription's EOF watcher treats a read EOF as a disconnect. Polling
+    // alongside the server shutdown pipe lets idle clients fail fast on exit.
+    loop {
+        if shutdown.load(Ordering::Acquire) {
+            return Err(std::io::Error::new(
+                ErrorKind::ConnectionAborted,
+                "control server shutting down",
+            ));
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return Err(std::io::Error::new(
+                ErrorKind::TimedOut,
+                "control request timed out",
+            ));
+        }
+        let remaining = deadline - now;
+        let timeout = Timespec {
+            tv_sec: remaining.as_secs().try_into().unwrap_or(i64::MAX),
+            tv_nsec: remaining.subsec_nanos().into(),
+        };
+        let stream_fd = stream.as_fd();
+        let shutdown_fd = shutdown_pipe.as_fd();
+        let mut fds = [
+            PollFd::new(&stream_fd, PollFlags::IN),
+            PollFd::new(&shutdown_fd, PollFlags::IN),
+        ];
+        match poll(&mut fds, Some(&timeout)) {
+            Ok(0) => {
+                return Err(std::io::Error::new(
+                    ErrorKind::TimedOut,
+                    "control request timed out",
+                ));
+            }
+            Ok(_) => {}
+            Err(Errno::INTR) => continue,
+            Err(error) => return Err(std::io::Error::from_raw_os_error(error.raw_os_error())),
+        }
+        if shutdown.load(Ordering::Acquire) {
+            return Err(std::io::Error::new(
+                ErrorKind::ConnectionAborted,
+                "control server shutting down",
+            ));
+        }
+        if !fds[0]
+            .revents()
+            .intersects(PollFlags::IN | PollFlags::HUP | PollFlags::ERR)
+        {
+            continue;
+        }
+        let remaining_cap = (MAX_REQUEST_BYTES + 1).saturating_sub(bytes.len());
+        let to_read = remaining_cap.min(chunk.len());
+        let read = match stream.read(&mut chunk[..to_read]) {
+            Ok(0) => break,
+            Ok(count) => count,
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        if let Some(newline) = chunk[..read].iter().position(|&byte| byte == b'\n') {
+            bytes.extend_from_slice(&chunk[..=newline]);
+            break;
+        }
+        bytes.extend_from_slice(&chunk[..read]);
+        if bytes.len() > MAX_REQUEST_BYTES {
+            return Err(std::io::Error::new(
+                ErrorKind::InvalidData,
+                "control request exceeds size limit",
+            ));
+        }
+    }
     if bytes.len() > MAX_REQUEST_BYTES {
         return Err(std::io::Error::new(
             ErrorKind::InvalidData,
@@ -395,6 +556,7 @@ mod tests {
     use crate::test_fixtures::SocketTestDir;
     use crate::wake::WakePipe;
     use crossbeam_channel::unbounded;
+    use std::io::BufRead;
     use std::time::Duration;
 
     struct TestDir(SocketTestDir);
@@ -609,5 +771,97 @@ mod tests {
         let frame: serde_json::Value = serde_json::from_str(&line).unwrap();
         assert_eq!(frame["type"], "error");
         assert_eq!(frame["code"], "unsupported_protocol");
+    }
+
+    #[test]
+    fn shutdown_cancels_idle_and_queued_clients_without_waiting_for_timeouts() {
+        let directory = TestDir::new();
+        let path = directory.socket();
+        let (request_tx, request_rx) = unbounded();
+        let wake = WakePipe::new().unwrap();
+        let server =
+            serve_at(path.clone(), request_tx, wake.handle(), None).expect("start control server");
+
+        // Hold one idle connection and connect 6 request clients before shutdown
+        // so connections are already in flight across workers and the queue.
+        let mut idle = UnixStream::connect(&path).unwrap();
+        idle.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+
+        let mut streams = Vec::new();
+        for _ in 0..6 {
+            let mut stream = UnixStream::connect(&path).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            stream.write_all(b"status\n").unwrap();
+            stream.shutdown(std::net::Shutdown::Write).unwrap();
+            streams.push(stream);
+        }
+
+        // Wait until at least one request reaches the daemon channel (proving
+        // workers are actively waiting on reply_rx).
+        let first = request_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+
+        let requesters: Vec<_> = streams
+            .into_iter()
+            .map(|mut stream| {
+                thread::spawn(move || {
+                    let mut response = String::new();
+                    let _ = stream.read_to_string(&mut response);
+                    response
+                })
+            })
+            .collect();
+
+        let started = Instant::now();
+        drop(request_rx);
+        drop(first);
+        drop(server);
+        let elapsed = started.elapsed();
+
+        assert!(
+            elapsed < Duration::from_millis(500),
+            "control server shutdown must fail fast, took {elapsed:?}"
+        );
+        assert!(daemon_ownership_released(&path));
+
+        let mut saw_unavailable = 0usize;
+        for handle in requesters {
+            let reply = handle.join().unwrap();
+            if reply == "error: daemon unavailable\n" {
+                saw_unavailable += 1;
+            } else {
+                assert!(
+                    reply.is_empty(),
+                    "shutdown client must get daemon unavailable or clean close, got {reply:?}"
+                );
+            }
+        }
+        assert!(
+            saw_unavailable >= 1,
+            "at least the in-flight request must receive daemon unavailable"
+        );
+        let mut idle_reply = String::new();
+        let _ = idle.read_to_string(&mut idle_reply);
+        assert!(
+            idle_reply.is_empty() || idle_reply == "error: daemon unavailable\n",
+            "unexpected idle reply: {idle_reply:?}"
+        );
+    }
+
+    #[test]
+    fn instance_lock_free_reflects_live_lock_ownership() {
+        let directory = TestDir::new();
+        let path = directory.socket();
+        assert!(instance_lock_free(&path));
+        assert!(daemon_ownership_released(&path));
+
+        let lock = lock_instance(&path).unwrap();
+        assert!(!instance_lock_free(&path));
+        assert!(!daemon_ownership_released(&path));
+
+        drop(lock);
+        assert!(instance_lock_free(&path));
+        assert!(daemon_ownership_released(&path));
     }
 }
