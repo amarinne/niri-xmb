@@ -1,7 +1,11 @@
 # niri-xmb UX specification
 
-This document defines product interaction rules. Default settings live in
-[config/niri-xmb.toml.example](config/niri-xmb.toml.example).
+This document defines product interaction rules. Built-in defaults match
+[config/niri-xmb.toml.example](config/niri-xmb.toml.example): native per-output
+bars are enabled (`bars_enabled = true`), Panel placement is automatic, and
+optional gamepad input is disabled (`gamepad.enabled = false`).
+**Panel** is the user-facing name for the workspace switcher; `[panel]` is
+accepted in `config.toml` as an alias for `[popup]`.
 The words **must**, **should**, and **may** state requirement levels.
 
 ## Design goals
@@ -53,9 +57,10 @@ keybind-only. All pointer events pass to the surface below.
 
 ## Panel placement and outputs
 
-`popup.outputs` controls which output maps appear in a popup.
-`popup.surface_mode` controls whether the popup stays on its initial output.
-`popup.position` and placement rules control the popup anchor and margin.
+`popup.outputs` (or `panel.outputs` via the `[panel]` alias) controls which
+output maps appear in a Panel.
+`popup.surface_mode` controls whether the Panel stays on its initial output.
+`popup.position` and placement rules control the Panel anchor and margin.
 
 The daemon must add a popup surface when an output connects after startup.
 An absent output must not create visible empty content.
@@ -110,7 +115,9 @@ External Niri keybinds must not change manual mode into hidden or peek mode.
 
 ## Gamepad input
 
-Optional evdev gamepads start in **game** mode. The daemon reads configured
+Evdev gamepad support is optional and disabled by default (`gamepad.enabled = false`).
+Users opt in through `setup.sh --gamepad`, `config.toml`, or the Config Studio
+**Controller** Enable card. Once enabled, gamepads start in **game** mode. The daemon reads configured
 device paths; an empty list discovers gamepad event nodes under `/dev/input` by
 their input capabilities. Outside the manual popup, game mode leaves the pad
 ungrabbed so games receive normal input. The mode toggle
@@ -206,7 +213,7 @@ Lines, Reset all, and the default diff with Revert. The daemon validator
 prevents invalid changes and supplies messages on the field through hover
 cards. Field errors block Save.
 
-Popup → Inputs edits the verbs used by the popup and the focused studio in
+Panel → Inputs edits the verbs used by the Panel and the focused studio in
 game mode. The studio has no separate binding table, card, or situation tab.
 
 Trigger speed pedals remain active independently of modset selection. Popup
@@ -221,7 +228,7 @@ ASCII letters ignore case: `w` and `W` resolve to the same verb, including
 Shift+w and Caps Lock+w. Tab and ISO_Left_Tab remain distinct. Unknown verbs,
 keys, buttons, missing verbs, and duplicate inputs are invalid. Duplicate key
 errors name both verbs, including aliases and letter-case variants.
-The Popup section's Inputs tab edits both lists as comma-separated text.
+The Panel section's Inputs tab edits both lists as comma-separated text.
 Validation marks each invalid field and names the invalid entry in its hover card. It blocks Save.
 Keyboard repeat comes from Wayland. The pad keeps its existing D-pad repeat
 policy: repeated press reports redispatch, repeated held hat values do not.
@@ -232,7 +239,7 @@ accept `auto`, which follows `gamepad.popup_confirm_button`: `"cross"` (default)
 or `"circle"`. Cross is South (Xbox A); Circle is East (Xbox B). Every layout
 uses the same rule. Close uses the other face button, plus Select by default.
 Controller identity and `gamepad.button_glyphs` do not change these assignments. Explicit per-verb button lists
-or numeric codes override the setting and remain as written. Popup → Inputs
+or numeric codes override the setting and remain as written. Panel → Inputs
 provides a keys-only Confirm button control, with field hover validation, Changes,
 undo, default revert, and Reset all support.
 
@@ -258,8 +265,9 @@ press-together maps with these defaults in one undoable edit.
 The studio's **Buttons** page is specified in
 [CONFIG_STUDIO.md](CONFIG_STUDIO.md).
 
-Removed controller binding tables fail validation on load. Convert them
-explicitly before loading ([CONFIG_STUDIO.md](CONFIG_STUDIO.md#save)).
+Removed controller binding tables fail validation on load. Edit `config.toml`
+to remove or convert them, or back up the file and run `niri-xmb init`
+([CONFIG_STUDIO.md](CONFIG_STUDIO.md#validation--save-controls)).
 
 Pointer and scroll each have one explicit source. `gamepad.navi.pointer.source`
 and `scroll_source` accept `auto`, `stick`, or `dpad`; omitting them means
@@ -299,8 +307,9 @@ releases and repeats are ignored, except that an activator or combo member runs 
 own desktop action on release when its modset or combo was not used. A quick tap
 of LB/RB/Select/Start therefore still sends Back/Forward/Escape/Super on
 release, while LB + D-pad sends only the modset action. Gamepad input is
-enabled by default. Desktop startup stays in game mode without a grab while the popup is hidden.
-Explicit `enabled = false`, startup mode, and grab settings are preserved.
+disabled by default (`gamepad.enabled = false`). Once enabled, desktop startup
+stays in game mode without a grab while the Panel is hidden. Explicit
+`enabled`, startup mode, and grab settings are preserved.
 
 The focused `niri-xmb-config-studio` window does not change the effective mode.
 In navi mode, it is an ordinary desktop window. Base bindings and modsets apply.
@@ -425,11 +434,13 @@ A drop on a workspace row keeps its existing move and insertion behavior.
 While an insertion gap is the live target, the popup must draw an insertion
 line at that position.
 
-## Noctalia taskbar integration
+## Noctalia workspace-strip plugin
 
-Each taskbar widget must target one Niri output.
-Each widget must route focus, workspace cycling, and drag through `niri-xmb`.
-Taskbar focus changes must not raise peek unless the event policy requests it.
+Each workspace-strip widget targets one Niri output (or the bar's host output
+automatically when `target_output = ""`).
+Each widget must route focus, workspace cycling, and drops through `niri-xmb`.
+Widget focus changes must not raise peek unless the event policy requests it.
+An output-specific widget must remain empty when its output is absent.
 Wheel input goes to the panel under the pointer. When no panel is under the
 pointer, it goes to the open panel on the focused output; a fixed panel keeps
 its own output. With no open panel, it goes to the bar on the focused output.
@@ -449,13 +460,16 @@ emit at most one step per frame. A direction change or axis stop clears that
 partial accumulation. The high-resolution wheel remainder survives axis stop so
 a detent split across frames still completes exactly once.
 
-A configured middle-click command must replace native window close.
-An omitted or empty command must keep native window close.
-Middle-click behavior must apply to grouped and running pinned icons.
-An output-specific widget must remain empty when its output is absent.
+### Patched Noctalia fork taskbar extensions (optional)
 
-Noctalia dock reordering must apply only to pinned applications.
-The configured hold delay must expire before a pinned icon moves.
+These rules apply only when using the patched Noctalia v5 fork's native taskbar
+and bar-side drag/drop host extensions:
+
+- A configured `middle_click_command` on a native Noctalia taskbar widget must
+  replace native window close; an omitted or empty command must keep native
+  window close. Middle-click behavior applies to grouped and running pinned icons.
+- Noctalia dock reordering applies only to pinned applications, and the
+  configured hold delay must expire before a pinned icon moves.
 
 ## Urgency indicators
 
@@ -511,12 +525,19 @@ Transparency must not change pointer input regions or popup lifetime behavior.
 
 An omitted field must use its Rust `Default` value.
 An omitted section must use all defaults for that section.
-A missing configuration file must use the complete built-in configuration.
+A missing configuration file must use the complete built-in configuration
+(matching `config/niri-xmb.toml.example`).
+`[panel]` must be accepted as an alias for `[popup]`.
 
 An empty value is not an omitted value.
-Invalid TOML, a wrong type, or an unknown preset must return an error.
+Invalid TOML, unknown top-level TOML keys, a wrong type, or an unknown preset
+must return an error.
 `niri-xmb restart` must validate configuration before it stops the active daemon.
 The active daemon must keep its current configuration after validation failure.
+
+Opening Config Studio when `config.toml` does not exist must load built-in
+defaults directly without an initialization gate; the first Save & Restart (or
+Hot Save) creates the file.
 
 A referenced theme may contain a partial `[style]` table.
 Theme fields must override matching fields from the main configuration.
@@ -535,7 +556,15 @@ Switching the `Theme file` dropdown re-reads the style values for display.
 
 ## Config studio navigation
 
-The studio uses the eight popup verbs for keys-only and pad operation.
+The rail must use a Panel-first order with optional hardware sections below a
+divider: **Panel** (default landing: `Placements`, `Behavior`, `Theme`,
+`Inputs`) → **Bars** (`bars_enabled` toggle and per-output list showing
+`"Automatic"` when empty) → **Keyboard** → *(optional)* **Controller** (one-click
+**Enable** card while `gamepad.enabled = false`) → **FlyDigi** (explicit
+**Read Controller** / **Connect** action with an `xpad`-detach notice; never
+reads USB automatically on rail click).
+
+The studio uses the eight Panel verbs for keys-only and pad operation.
 Keyboard verbs use the keys of `[gamepad.popup]` in the saved config. Unsaved
 edits do not change navigation. Pad confirm on a text field opens the
 on-screen keyboard. Pad confirm on a colour field opens the colour editor.
@@ -546,7 +575,8 @@ focused studio over the live socket. When the daemon is unreachable, the
 studio reads the pad directly and resolves buttons through the same saved
 popup verb table, including `auto` and `gamepad.popup_confirm_button`. Buttons
 without a verb are inert. The removed `[gamepad.navi.studio]` table is rejected
-as an unknown field; remove it or initialize the config.
+as an unknown field; remove it from `config.toml`, or back up the file and run
+`niri-xmb init`.
 
 ### Adaptive layout
 
@@ -609,7 +639,7 @@ Diagnostics has Live state and Discovery groups. Enter Live state and use
 up or down on Scroll live state to scroll; close returns to the group.
 Discovery exposes Enabled and Preset with the detected device list.
 
-### Popup and FlyDigi list groups
+### Panel, Bars, and FlyDigi list groups
 
 A list is a group. Each row of the list is a group that holds its fields. The
 final + Add field of the list adds a valid row and moves the ring onto it. New
@@ -617,13 +647,18 @@ placements and bars get an unused live output name. Each row has a Delete
 field. Delete opens a dialog with the ring on Cancel. Close cancels and returns
 the ring to Delete. The Delete button of the dialog removes the row.
 
-Popup lists are the placements on Panel & Placements and the bars on Bars.
-Inputs is one group; each verb row is a group with its keys, buttons, and
-Default. Pad confirm on a key or button list opens the on-screen keyboard.
+Panel lists are the placements on **Panel → Placements**; Bars lists are the bar
+rows on the top-level **Bars** section (an empty list displays `"Automatic"` to
+indicate one bar per connected output).
+**Panel → Inputs** is one group; each verb row is a group with its keys, buttons,
+and Default. Pad confirm on a key or button list opens the on-screen keyboard.
 Segmented choices are fields; confirm picks one. Colour fields open the colour
 editor.
 
-On FlyDigi, the slot toolbar holds Profile File, Export Slot, and Import Slot.
+On **FlyDigi**, clicking the rail item must not read USB automatically; the
+user triggers **Read Controller** / **Connect** after seeing the `xpad`-detach
+notice. Once loaded, the slot toolbar holds Profile File, Export Slot, and
+Import Slot.
 The file path is a text field, so pad confirm opens the on-screen keyboard.
 Export writes the editor's profile as JSON; Import loads a JSON profile or an
 840-byte raw blob into the editor as an unsaved edit. Only Save Slot writes.
