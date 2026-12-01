@@ -8,7 +8,7 @@ use crate::config::Config;
 use crate::draw::{RoundedRect, fill_circle, fill_rounded_rect, stroke_rounded_rect};
 use crate::model::{OutputModel, WindowModel, WorkspaceModel};
 use crate::surface::SurfaceInfo;
-use tiny_skia::{Color, Pixmap};
+use tiny_skia::{Color, Pixmap, PixmapPaint, Transform};
 
 #[derive(Clone, Copy)]
 struct CanvasContext<'a> {
@@ -44,40 +44,83 @@ impl Renderer {
         selection: Option<&SelectionVisual>,
         zones: &mut Vec<HitZone>,
     ) {
+        let s = self.render_scale;
+        let clip_x0 = (canvas.x * s).round().clamp(0.0, pixmap.width() as f32) as u32;
+        let clip_y0 = (canvas.y * s).round().clamp(0.0, pixmap.height() as f32) as u32;
+        let clip_x1 = ((canvas.x + canvas.width) * s)
+            .round()
+            .clamp(0.0, pixmap.width() as f32) as u32;
+        let clip_y1 = ((canvas.y + canvas.height) * s)
+            .round()
+            .clamp(0.0, pixmap.height() as f32) as u32;
+        if clip_x1 <= clip_x0 || clip_y1 <= clip_y0 {
+            return;
+        }
+        let clip_w = clip_x1 - clip_x0;
+        let clip_h = clip_y1 - clip_y0;
+        let reusable = self
+            .canvas_scratch
+            .as_ref()
+            .is_some_and(|buf| buf.width() == clip_w && buf.height() == clip_h);
+        if !reusable {
+            self.canvas_scratch = Pixmap::new(clip_w, clip_h);
+        }
+        let Some(mut scratch) = self.canvas_scratch.take() else {
+            return;
+        };
+        scratch.data_mut().fill(0);
+
+        let origin_x = clip_x0 as f32 / s;
+        let origin_y = clip_y0 as f32 / s;
+        let local_canvas = Rect {
+            x: canvas.x - origin_x,
+            y: canvas.y - origin_y,
+            width: canvas.width,
+            height: canvas.height,
+        };
+        let zone_start = zones.len();
+
         let metrics = IconMetrics::new(config);
         let ctx = CanvasContext {
             output,
-            canvas,
+            canvas: local_canvas,
             config,
             selection,
             metrics,
         };
-        let focal_x = canvas.x + canvas.width * 0.5;
-        let focal_y = canvas.y + canvas.height * 0.5;
+        let focal_x = local_canvas.x + local_canvas.width * 0.5;
+        let focal_y = local_canvas.y + local_canvas.height * 0.5;
         let scroll_y = self.anim.column_scroll(&output.name);
         let workspace_step = metrics.workspace_step(output);
+        let half_gap = metrics.workspace_gap.max(0.0) * 0.5;
         let content_half = (workspace_step - metrics.workspace_gap.max(0.0)).max(0.0) * 0.5;
-        let mut visible_rows: Vec<(usize, f32)> = Vec::new();
+        let mut visible_rows: Vec<(usize, f32, f32)> = Vec::new();
+        let mut window_zones: Vec<HitZone> = Vec::new();
 
         for (index, workspace) in output.workspaces.iter().enumerate() {
             let row_y = focal_y + index as f32 * workspace_step - scroll_y;
-            if row_y < canvas.y - workspace_step
-                || row_y > canvas.y + canvas.height + workspace_step
+            if row_y < local_canvas.y - workspace_step
+                || row_y > local_canvas.y + local_canvas.height + workspace_step
             {
                 continue;
             }
-            visible_rows.push((index, row_y));
+            let stack_offset = self.anim.stack_scroll(workspace.id);
+            let stack_span = workspace.max_stack().saturating_sub(1) as f32 * metrics.stack_step;
+            let band_top = row_y - stack_offset - metrics.focused * 0.5;
+            let band_bottom = row_y - stack_offset + stack_span + metrics.focused * 0.5;
+            visible_rows.push((index, band_top, band_bottom));
+
             let emphasis = self.anim.workspace(workspace.id);
             let row = Rect {
-                x: canvas.x,
-                y: row_y - workspace_step * 0.5,
-                width: canvas.width,
-                height: workspace_step,
+                x: local_canvas.x,
+                y: band_top - half_gap,
+                width: local_canvas.width,
+                height: (band_bottom - band_top) + half_gap * 2.0,
             };
             if config.style.workspace_hover_outline && self.workspace_hovered(workspace.id) {
                 self.draw_row_highlight(
-                    pixmap,
-                    clamp_rect(row, canvas),
+                    &mut scratch,
+                    clamp_rect(row, local_canvas),
                     config.style.surface_hover.get(),
                     (0.16, 0.75),
                     config.style.radius,
@@ -85,85 +128,125 @@ impl Renderer {
             }
             if self.drag_source.is_some() && self.drag_target_workspace == Some(workspace.id) {
                 self.draw_row_highlight(
-                    pixmap,
-                    clamp_rect(row, canvas),
+                    &mut scratch,
+                    clamp_rect(row, local_canvas),
                     config.style.selection_border.get(),
                     (0.14, 0.55),
                     config.style.radius,
                 );
             }
             zones.push(HitZone {
-                rect: clamp_rect(row, canvas),
+                rect: clamp_rect(row, local_canvas),
                 target: HitTarget::Workspace {
                     workspace_id: workspace.id,
                 },
             });
             zones.push(HitZone {
-                rect: clamp_rect(row, canvas),
+                rect: clamp_rect(row, local_canvas),
                 target: HitTarget::Canvas {
                     workspace_id: workspace.id,
-                    rect: canvas,
+                    rect: local_canvas,
                 },
             });
 
             // Every row reads its own animated offset, selected or not, so the
             // focal column always reads as "what you get if you go here".
             let offset = self.anim.row_scroll(workspace.id);
-            let stack_offset = self.anim.stack_scroll(workspace.id);
             self.draw_canvas_row(
-                pixmap,
+                &mut scratch,
                 &ctx,
                 workspace,
                 (focal_x - offset, row_y - stack_offset),
                 emphasis,
-                zones,
+                &mut window_zones,
             );
         }
 
-        // Gap zones sit between the icon bands and in the empty space above
-        // and below the rows. They are pushed after the row zones so a drop in
-        // a gap inserts a workspace instead of landing on the adjacent row.
-        let canvas_bottom = canvas.y + canvas.height;
-        if let Some(&(first_index, first_y)) = visible_rows.first() {
-            let bottom = first_y - content_half;
+        // Gap zones sit between the actual per-row icon bands and in the empty
+        // space above and below the rows. Push them after row background zones
+        // (so drops in a gap insert a workspace) but before window icon zones
+        // (so stacked icons always take hit precedence over gap zones).
+        let canvas_bottom = local_canvas.y + local_canvas.height;
+        if let Some(&(first_index, first_top, _)) = visible_rows.first() {
             push_insert_zone(
                 zones,
-                canvas.x,
-                canvas.y,
-                canvas.width,
-                bottom.min(canvas_bottom) - canvas.y,
+                local_canvas.x,
+                local_canvas.y,
+                local_canvas.width,
+                first_top.min(canvas_bottom) - local_canvas.y,
                 output,
                 first_index + 1,
             );
         }
         for pair in visible_rows.windows(2) {
-            let (index, upper_y) = pair[0];
-            let (_, lower_y) = pair[1];
-            let top = upper_y + content_half;
-            let bottom = lower_y - content_half;
+            let (index, _, upper_bottom) = pair[0];
+            let (_, lower_top, _) = pair[1];
+            let top = upper_bottom.max(local_canvas.y);
+            let bottom = lower_top.min(canvas_bottom);
             push_insert_zone(
                 zones,
-                canvas.x,
-                top.max(canvas.y),
-                canvas.width,
-                bottom.min(canvas_bottom) - top.max(canvas.y),
+                local_canvas.x,
+                top,
+                local_canvas.width,
+                bottom - top,
                 output,
                 index + 2,
             );
         }
-        if let Some(&(last_index, last_y)) = visible_rows.last() {
-            let top = last_y + content_half;
+        if let Some(&(last_index, _, last_bottom)) = visible_rows.last() {
+            let top = last_bottom.max(local_canvas.y);
             push_insert_zone(
                 zones,
-                canvas.x,
-                top.max(canvas.y),
-                canvas.width,
-                canvas_bottom - top.max(canvas.y),
+                local_canvas.x,
+                top,
+                local_canvas.width,
+                canvas_bottom - top,
                 output,
                 last_index + 2,
             );
         }
-        self.draw_insert_indicator(pixmap, output, canvas, config, workspace_step, content_half);
+        zones.extend(window_zones);
+
+        self.draw_insert_indicator(
+            &mut scratch,
+            output,
+            local_canvas,
+            config,
+            workspace_step,
+            content_half,
+        );
+        if config.popup.show_labels {
+            // Overlay the name in the canvas corner instead of reserving a
+            // header row, so toggling labels never shifts the content.
+            let size = config.style.label_font_size;
+            let label = truncate_label_to_width(
+                &mut self.text,
+                &output.name,
+                (local_canvas.width - 12.0).max(0.0),
+                size,
+            );
+            self.text.draw(
+                &mut scratch,
+                &label,
+                (local_canvas.x + 6.0) * s,
+                (local_canvas.y + 4.0) * s,
+                size * s,
+                config.style.muted.get(),
+            );
+        }
+
+        for zone in &mut zones[zone_start..] {
+            zone.translate(origin_x, origin_y);
+        }
+        pixmap.draw_pixmap(
+            clip_x0 as i32,
+            clip_y0 as i32,
+            scratch.as_ref(),
+            &PixmapPaint::default(),
+            Transform::identity(),
+            None,
+        );
+        self.canvas_scratch = Some(scratch);
     }
 
     /// Draw the line where a new workspace would open between rows.
@@ -231,16 +314,28 @@ impl Renderer {
 
         if workspace.windows().next().is_none() {
             // An empty workspace still occupies a rung on the vertical axis.
+            let radius = ctx.config.style.empty_dot_radius;
+            let dot_rect = Rect {
+                x: start_x - radius,
+                y: row_y - radius,
+                width: radius * 2.0,
+                height: radius * 2.0,
+            };
+            if visible_hit_rect(dot_rect, ctx.canvas).is_none() {
+                return;
+            }
+            let alpha = base_alpha
+                * edge_fade(
+                    dot_rect,
+                    ctx.canvas,
+                    ctx.metrics.column_step.max(ctx.metrics.stack_step),
+                );
+            if alpha <= 0.01 {
+                return;
+            }
             let mut dot = ctx.config.style.border_soft.get();
-            dot.set_alpha(dot.alpha() * base_alpha);
-            fill_circle(
-                pixmap,
-                start_x,
-                row_y,
-                ctx.config.style.empty_dot_radius,
-                dot,
-                self.render_scale,
-            );
+            dot.set_alpha(dot.alpha() * alpha);
+            fill_circle(pixmap, start_x, row_y, radius, dot, self.render_scale);
             return;
         }
 

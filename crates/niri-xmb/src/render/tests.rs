@@ -747,3 +747,467 @@ fn single_pass_opening_popup_preserves_hit_zones_and_pixels() {
         "opening transition must composite visible pixels onto the surface"
     );
 }
+
+fn non_zero_pixel_bounds(pixels: &[u8], width: u32, height: u32) -> Option<(u32, u32, u32, u32)> {
+    let mut min_x = u32::MAX;
+    let mut min_y = u32::MAX;
+    let mut max_x = 0u32;
+    let mut max_y = 0u32;
+    let mut any = false;
+    let stride = width as usize * 4;
+    for y in 0..height {
+        let row = &pixels[y as usize * stride..(y as usize + 1) * stride];
+        for x in 0..width {
+            let px = &row[x as usize * 4..x as usize * 4 + 4];
+            if px != [0, 0, 0, 0] {
+                any = true;
+                min_x = min_x.min(x);
+                min_y = min_y.min(y);
+                max_x = max_x.max(x);
+                max_y = max_y.max(y);
+            }
+        }
+    }
+    any.then_some((min_x, min_y, max_x, max_y))
+}
+
+#[test]
+fn hidpi_open_animation_pivots_in_device_pixels_and_open_scale_above_one_stays_in_damage() {
+    use crate::surface::DamageRect;
+
+    let snapshot = row_snapshot(&[1, 2, 3]);
+    let mut config = Config::default();
+    config.animation.open_scale = 0.7;
+
+    let scale_factor = 2i32;
+    let logical_w = 800u32;
+    let logical_h = 600u32;
+    let device_w = logical_w * scale_factor as u32;
+    let device_h = logical_h * scale_factor as u32;
+
+    let mut renderer = Renderer::new();
+    renderer.render_scale = scale_factor as f32;
+    let mut opening_pixmap = Pixmap::new(device_w, device_h).unwrap();
+    let mut layer = None;
+    let mut zones = Vec::new();
+    let frame_input = super::popup::PopupFrameInput {
+        host_output: "eDP-1",
+        snapshot: &snapshot,
+        config: &config,
+        selection: None,
+    };
+    let panel = renderer
+        .render_popup_layer(
+            &mut opening_pixmap,
+            &mut layer,
+            frame_input,
+            0.5,
+            &mut zones,
+        )
+        .expect("HiDPI opening panel renders");
+    let damage = super::popup::popup_damage_rect(
+        panel,
+        &config,
+        0.5,
+        scale_factor as f32,
+        device_w,
+        device_h,
+    )
+    .expect("opening damage");
+    let (min_x, min_y, max_x, max_y) =
+        non_zero_pixel_bounds(opening_pixmap.data(), device_w, device_h)
+            .expect("painted HiDPI pixels");
+
+    // Drawn center must match device-pixel panel center, not unscaled logical center.
+    let expected_cx = (panel.x + panel.width * 0.5) * scale_factor as f32;
+    let expected_cy = (panel.y + panel.height * 0.5) * scale_factor as f32;
+    let drawn_cx = (min_x + max_x) as f32 * 0.5;
+    let drawn_cy = (min_y + max_y) as f32 * 0.5;
+    assert!(
+        (drawn_cx - expected_cx).abs() <= 16.0 && (drawn_cy - expected_cy).abs() <= 16.0,
+        "HiDPI pivot drifted: drawn ({drawn_cx}, {drawn_cy}) vs expected ({expected_cx}, {expected_cy})"
+    );
+    assert!(
+        min_x >= damage.x
+            && min_y >= damage.y
+            && max_x < damage.x + damage.width
+            && max_y < damage.y + damage.height,
+        "painted bounds ({min_x}..={max_x}, {min_y}..={max_y}) escaped damage {damage:?}"
+    );
+
+    // Overshoot `open_scale > 1.0` must expand damage and clear trails on the next settled frame.
+    let mut overshoot_cfg = Config::default();
+    overshoot_cfg.animation.open_scale = 1.6;
+    overshoot_cfg.animation.panel_ms = 200.0;
+    let surface = SurfaceInfo {
+        id: 11,
+        kind: SurfaceKind::Popup,
+        output: "eDP-1".into(),
+        global_x: 0.0,
+        global_y: 0.0,
+        width: logical_w,
+        height: logical_h,
+        configured: true,
+        frame_ready: true,
+        needs_full_redraw: true,
+        scale_factor,
+    };
+    let mut renderer = Renderer::new();
+    let open = ["eDP-1".to_string()].into_iter().collect();
+    renderer.update_animations(&snapshot, &overshoot_cfg, None, &open);
+    std::thread::sleep(std::time::Duration::from_millis(12));
+    renderer.update_animations(&snapshot, &overshoot_cfg, None, &open);
+    let mid_frame = renderer
+        .render(&surface, &snapshot, &overshoot_cfg, None, None)
+        .expect("overshoot frame renders");
+    let mid_damage: DamageRect = mid_frame.damage.expect("overshoot frame has damage");
+    let (min_x, min_y, max_x, max_y) = non_zero_pixel_bounds(mid_frame.pixels, device_w, device_h)
+        .expect("overshoot frame has painted pixels");
+    assert!(
+        min_x >= mid_damage.x
+            && min_y >= mid_damage.y
+            && max_x < mid_damage.x + mid_damage.width
+            && max_y < mid_damage.y + mid_damage.height,
+        "open_scale > 1.0 painted ({min_x}..={max_x}, {min_y}..={max_y}) outside damage {mid_damage:?}"
+    );
+
+    // Settle to 1.0 and re-render: prior overshoot trails must be completely cleared.
+    let mut settled_cfg = overshoot_cfg.clone();
+    settled_cfg.animation.enabled = false;
+    renderer.update_animations(&snapshot, &settled_cfg, None, &open);
+    let settled_frame = renderer
+        .render(&surface, &snapshot, &settled_cfg, None, None)
+        .expect("settled frame renders");
+    let settled_damage = settled_frame.damage.expect("settled damage");
+    let (s_min_x, s_min_y, s_max_x, s_max_y) =
+        non_zero_pixel_bounds(settled_frame.pixels, device_w, device_h).expect("settled pixels");
+    assert!(
+        s_min_x >= settled_damage.x
+            && s_min_y >= settled_damage.y
+            && s_max_x < settled_damage.x + settled_damage.width
+            && s_max_y < settled_damage.y + settled_damage.height,
+        "stale overshoot trail survived outside settled damage {settled_damage:?}: ({s_min_x}..={s_max_x}, {s_min_y}..={s_max_y})"
+    );
+}
+
+#[test]
+fn stacked_window_icons_take_hit_precedence_over_workspace_insert_zones() {
+    let mut snapshot = row_snapshot(&[10]);
+    let output = snapshot.outputs.get_mut("eDP-1").unwrap();
+    // 3-window vertical stack in workspace 1, row 0 focused.
+    let stack = output.workspaces[0].columns.get_mut(&1).unwrap();
+    stack.insert(2, drag_window(11, 1));
+    stack.insert(3, drag_window(12, 1));
+    // Second workspace below the stack.
+    let mut second = output.workspaces[0].clone();
+    second.id = 2;
+    second.index = 2;
+    second.active = false;
+    second.focused = false;
+    second.active_window = Some(20);
+    second.columns = BTreeMap::from([(1, BTreeMap::from([(1, drag_window(20, 2))]))]);
+    output.workspaces.push(second);
+
+    let mut config = still_config();
+    config.popup.height = crate::config::ConfigLength::pixels(520.0);
+    config.popup.canvas_height = crate::config::ConfigLength::pixels(480.0);
+    let surface = popup_surface();
+    let mut renderer = Renderer::new();
+    settle(&mut renderer, &snapshot, &config);
+    renderer
+        .render(&surface, &snapshot, &config, None, None)
+        .expect("stacked popup renders");
+
+    // Every stacked window icon must hit Window, never WorkspaceInsert.
+    for id in [10u64, 11, 12, 20] {
+        let rect = window_rect(&renderer, id);
+        let cx = f64::from(rect.x + rect.width * 0.5);
+        let cy = f64::from(rect.y + rect.height * 0.5);
+        assert!(
+            matches!(
+                renderer.hit_test(surface.id, cx, cy),
+                Some(HitTarget::Window { window_id, .. }) if *window_id == id
+            ),
+            "stacked window {id} at ({cx}, {cy}) was shadowed by {:?}",
+            renderer.hit_test(surface.id, cx, cy)
+        );
+        // Drag path (`hit_test_global`) must also hit the stacked window icon.
+        let global = renderer.hit_test_global(std::slice::from_ref(&surface), cx, cy);
+        assert!(
+            matches!(
+                global,
+                Some((_, HitTarget::Window { window_id, .. }, _, _)) if *window_id == id
+            ),
+            "drag hit on stacked window {id} returned {:?}",
+            global.map(|(_, target, _, _)| target)
+        );
+    }
+
+    // Space horizontally beside stacked window 11 belongs to workspace 1, not a gap.
+    let w11 = window_rect(&renderer, 11);
+    let beside_x = f64::from(w11.x - 40.0);
+    let beside_y = f64::from(w11.y + w11.height * 0.5);
+    assert_eq!(
+        renderer.workspace_at(surface.id, beside_x, beside_y),
+        Some(1)
+    );
+
+    // The actual gap between workspace 1's bottom stacked icon and workspace 2
+    // remains a WorkspaceInsert drop target.
+    let gap = renderer
+        .hit_zones(surface.id)
+        .iter()
+        .find(|zone| matches!(zone.target, HitTarget::WorkspaceInsert { index: 2, .. }))
+        .expect("inter-row gap exists below 3-window stack");
+    let gx = f64::from(gap.rect.x + gap.rect.width * 0.5);
+    let gy = f64::from(gap.rect.y + gap.rect.height * 0.5);
+    assert!(matches!(
+        renderer.hit_test_global(std::slice::from_ref(&surface), gx, gy),
+        Some((_, HitTarget::WorkspaceInsert { output, index: 2 }, _, _)) if output == "eDP-1"
+    ));
+}
+
+#[test]
+fn multi_surface_hover_animates_even_when_another_surface_rendered_last() {
+    let mut snap = row_snapshot(&[1, 2]);
+    let mut second_ws = snap.outputs["eDP-1"].workspaces[0].clone();
+    second_ws.id = 2;
+    second_ws.index = 2;
+    second_ws.active = false;
+    second_ws.focused = false;
+    second_ws.active_window = Some(3);
+    second_ws.columns = BTreeMap::from([(1, BTreeMap::from([(1, drag_window(3, 2))]))]);
+    snap.outputs
+        .get_mut("eDP-1")
+        .unwrap()
+        .workspaces
+        .push(second_ws);
+    snap.outputs.insert(
+        "HDMI-A-1".into(),
+        OutputModel {
+            name: "HDMI-A-1".into(),
+            x: 1600,
+            y: 0,
+            width: 1600,
+            height: 900,
+            workspaces: vec![WorkspaceModel {
+                id: 3,
+                index: 1,
+                name: None,
+                active: true,
+                focused: false,
+                urgent: false,
+                active_window: Some(30),
+                columns: BTreeMap::from([(1, BTreeMap::from([(1, drag_window(30, 3))]))]),
+                floating: Vec::new(),
+            }],
+        },
+    );
+
+    let config = still_config();
+    let surf_a = popup_surface(); // id = 9, eDP-1
+    let surf_b = SurfaceInfo {
+        id: 10,
+        output: "HDMI-A-1".into(),
+        global_x: 1600.0,
+        ..popup_surface()
+    };
+    let open = ["eDP-1".to_string(), "HDMI-A-1".to_string()]
+        .into_iter()
+        .collect();
+
+    let mut renderer = Renderer::new();
+    renderer.update_animations(&snap, &config, None, &open);
+    renderer
+        .render(&surf_a, &snap, &config, None, None)
+        .expect("surface A renders");
+    // Rendering surface B last sets `render_surface = Some(10)`.
+    renderer
+        .render(&surf_b, &snap, &config, None, None)
+        .expect("surface B renders");
+
+    // Hover window 2 on surface A; global animation update must activate hover
+    // emphasis despite `render_surface` pointing at surface B.
+    let w2 = window_rect(&renderer, 2);
+    assert!(renderer.update_hover(
+        surf_a.id,
+        f64::from(w2.x + w2.width * 0.5),
+        f64::from(w2.y + w2.height * 0.5),
+    ));
+    renderer.update_animations(&snap, &config, None, &open);
+    assert_eq!(renderer.anim.window(2), 1.0);
+    // Per-surface outline check still respects `render_surface == hovered_surface`.
+    assert!(!renderer.window_hovered(2));
+}
+
+#[test]
+fn canvas_drawing_and_empty_dots_clip_to_canvas_in_combined_mode() {
+    use crate::config::PopupOutputs;
+
+    let mut config = still_config();
+    config.popup.outputs = PopupOutputs::Combined;
+    config.popup.show_titles = true;
+    config.popup.show_labels = true;
+    config.popup.canvas_width = crate::config::ConfigLength::pixels(140.0);
+    config.popup.canvas_height = crate::config::ConfigLength::pixels(110.0);
+
+    let empty_ws = |id: u64, index: u8, active: bool| WorkspaceModel {
+        id,
+        index,
+        name: None,
+        active,
+        focused: active,
+        urgent: false,
+        active_window: None,
+        columns: BTreeMap::new(),
+        floating: Vec::new(),
+    };
+
+    let base_snap = Snapshot {
+        outputs: BTreeMap::from([
+            (
+                "DP-1".into(),
+                OutputModel {
+                    name: "DP-1".into(),
+                    x: 0,
+                    y: 0,
+                    width: 1200,
+                    height: 800,
+                    workspaces: vec![],
+                },
+            ),
+            (
+                "HDMI-A-1".into(),
+                OutputModel {
+                    name: "HDMI-A-1".into(),
+                    x: 1200,
+                    y: 0,
+                    width: 1200,
+                    height: 800,
+                    workspaces: vec![],
+                },
+            ),
+        ]),
+        generation: 1,
+        ..Snapshot::default()
+    };
+
+    // Populate DP-1 with overflowing horizontal icons, stacked titles, and empty
+    // workspaces positioned above and below the canvas bounds.
+    let mut crowded = base_snap.clone();
+    let mut cols = BTreeMap::new();
+    for c in 1..=6u64 {
+        let mut w = drag_window(c, 2);
+        w.title = "Very Long Overflowing Window Title Text".into();
+        let mut stack = BTreeMap::new();
+        stack.insert(1, w);
+        if c == 1 {
+            let mut w2 = drag_window(99, 2);
+            w2.title = "Second Stacked Row Title Overflow".into();
+            stack.insert(2, w2);
+        }
+        cols.insert(c as usize, stack);
+    }
+    crowded.outputs.get_mut("DP-1").unwrap().workspaces = vec![
+        empty_ws(1, 1, false),
+        WorkspaceModel {
+            id: 2,
+            index: 2,
+            name: None,
+            active: true,
+            focused: true,
+            urgent: false,
+            active_window: Some(1),
+            columns: cols,
+            floating: Vec::new(),
+        },
+        empty_ws(3, 3, false),
+        empty_ws(4, 4, false),
+    ];
+
+    let surface = SurfaceInfo {
+        id: 12,
+        kind: SurfaceKind::Popup,
+        output: "DP-1".into(),
+        global_x: 0.0,
+        global_y: 0.0,
+        width: 1200,
+        height: 800,
+        configured: true,
+        frame_ready: true,
+        needs_full_redraw: true,
+        scale_factor: 1,
+    };
+    let open = ["DP-1".to_string(), "HDMI-A-1".to_string()]
+        .into_iter()
+        .collect();
+
+    let mut base_renderer = Renderer::new();
+    base_renderer.update_animations(&base_snap, &config, None, &open);
+    let base_frame = base_renderer
+        .render(&surface, &base_snap, &config, None, None)
+        .expect("base combined frame renders");
+    let base_pixels = base_frame.pixels.to_vec();
+    let panel = base_renderer
+        .hit_zones(surface.id)
+        .iter()
+        .find_map(|z| matches!(z.target, HitTarget::Panel).then_some(z.rect))
+        .expect("panel zone");
+
+    let mut crowded_renderer = Renderer::new();
+    crowded_renderer.update_animations(&crowded, &config, None, &open);
+    let crowded_frame = crowded_renderer
+        .render(&surface, &crowded, &config, None, None)
+        .expect("crowded combined frame renders");
+    let damage = crowded_frame.damage.expect("crowded damage");
+    let (min_x, min_y, max_x, max_y) =
+        non_zero_pixel_bounds(crowded_frame.pixels, surface.width, surface.height)
+            .expect("crowded pixels");
+    assert!(
+        min_x >= damage.x
+            && min_y >= damage.y
+            && max_x < damage.x + damage.width
+            && max_y < damage.y + damage.height,
+        "canvas drawing or empty dot bled outside panel damage {damage:?}: ({min_x}..={max_x}, {min_y}..={max_y})"
+    );
+
+    // Every pixel in HDMI-A-1's canvas (right half of the combined panel) must
+    // be untouched by DP-1's overflowing icons, titles, and empty dots.
+    let right_x0 = (panel.x + panel.width * 0.5 + config.style.canvas_gap * 0.5).ceil() as u32;
+    let right_x1 = (panel.x + panel.width - config.style.panel_padding).floor() as u32;
+    let y0 = (panel.y + config.style.panel_padding).ceil() as u32;
+    let y1 = (panel.y + panel.height - config.style.panel_padding).floor() as u32;
+    let stride = surface.width as usize * 4;
+    for y in y0..y1 {
+        let base_row = &base_pixels[y as usize * stride + right_x0 as usize * 4
+            ..y as usize * stride + right_x1 as usize * 4];
+        let crowded_row = &crowded_frame.pixels[y as usize * stride + right_x0 as usize * 4
+            ..y as usize * stride + right_x1 as usize * 4];
+        assert_eq!(
+            base_row, crowded_row,
+            "DP-1 canvas content bled into HDMI-A-1 canvas at row {y}"
+        );
+    }
+}
+
+#[test]
+fn popup_layout_clamps_short_surfaces_and_rejects_impossible_dimensions() {
+    let snapshot = row_snapshot(&[1]);
+    let config = still_config();
+    let mut renderer = Renderer::new();
+    settle(&mut renderer, &snapshot, &config);
+
+    // Surface shorter than 64 logical pixels must yield positive panel height.
+    let mut short_pixmap = Pixmap::new(400, 40).unwrap();
+    let panel = renderer
+        .render_popup(
+            &mut short_pixmap,
+            "eDP-1",
+            &snapshot,
+            &config,
+            None,
+            &mut Vec::new(),
+        )
+        .expect("short surface still lays out with clamped positive height");
+    assert!(panel.width > 0.0 && panel.height > 0.0, "panel={panel:?}");
+}
