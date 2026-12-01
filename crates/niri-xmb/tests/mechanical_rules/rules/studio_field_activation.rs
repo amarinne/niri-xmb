@@ -11,7 +11,7 @@
 //! (`note_content(&x)`, `note_stop(.., &x)`, or `.push((x.id, x.rect))`)
 //! needs a `mark_kind` call in that function.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use syn::visit::Visit;
@@ -46,11 +46,8 @@ impl FnVisitor {
     fn check_body(&mut self, block: &syn::Block) {
         let mut body = BodyVisitor::default();
         body.visit_block(block);
-        if body.marks {
-            return;
-        }
         for (name, line) in body.registered {
-            if body.inert.contains(&name) {
+            if body.inert.contains(&name) && !body.marked.contains(&name) {
                 self.findings.push(Finding::at(
                     line,
                     format!(
@@ -70,25 +67,54 @@ impl Visit<'_> for FnVisitor {
         }
     }
 
+    fn visit_item_impl(&mut self, node: &syn::ItemImpl) {
+        if !super::is_cfg_test(&node.attrs) {
+            syn::visit::visit_item_impl(self, node);
+        }
+    }
+
     fn visit_item_fn(&mut self, node: &syn::ItemFn) {
-        self.check_body(&node.block);
-        syn::visit::visit_item_fn(self, node);
+        if !super::is_test_fn(&node.attrs) {
+            self.check_body(&node.block);
+            syn::visit::visit_item_fn(self, node);
+        }
     }
 
     fn visit_impl_item_fn(&mut self, node: &syn::ImplItemFn) {
-        self.check_body(&node.block);
-        syn::visit::visit_impl_item_fn(self, node);
+        if !super::is_test_fn(&node.attrs) {
+            self.check_body(&node.block);
+            syn::visit::visit_impl_item_fn(self, node);
+        }
     }
 }
 
 #[derive(Default)]
 struct BodyVisitor {
-    /// Bindings created from a drag-only, hover-only or slider widget.
+    /// Bindings created from a drag-only, hover-only, empty-sense, or slider widget.
     inert: BTreeSet<String>,
     /// Bindings registered as stops, with the line of the registration.
     registered: Vec<(String, usize)>,
-    /// The function records a field kind.
-    marks: bool,
+    /// Bindings whose widget id received a `mark_kind` call in this function.
+    marked: BTreeSet<String>,
+    /// Simple local aliases such as `let id = slider.id;`.
+    aliases: BTreeMap<String, String>,
+}
+
+impl BodyVisitor {
+    fn record_mark(&mut self, expr: &syn::Expr) {
+        let Some(mut name) = root_ident(expr) else {
+            return;
+        };
+        self.marked.insert(name.clone());
+        let mut hops = 0;
+        while let Some(target) = self.aliases.get(&name) {
+            if !self.marked.insert(target.clone()) || hops >= 8 {
+                break;
+            }
+            name = target.clone();
+            hops += 1;
+        }
+    }
 }
 
 /// Whether an expression builds a widget that never senses a click.
@@ -106,7 +132,7 @@ fn builds_inert_widget(expr: &syn::Expr) -> bool {
                 let tail: Vec<&str> = segments.iter().rev().take(2).map(String::as_str).collect();
                 if matches!(
                     tail.as_slice(),
-                    ["drag", "Sense"] | ["hover", "Sense"] | ["new", "Slider"]
+                    ["drag", "Sense"] | ["hover", "Sense"] | ["empty", "Sense"] | ["new", "Slider"]
                 ) {
                     self.0 = true;
                 }
@@ -139,13 +165,22 @@ fn root_ident(expr: &syn::Expr) -> Option<String> {
 }
 
 impl Visit<'_> for BodyVisitor {
+    fn visit_item_mod(&mut self, _: &syn::ItemMod) {}
+    fn visit_item_impl(&mut self, _: &syn::ItemImpl) {}
+    fn visit_item_fn(&mut self, _: &syn::ItemFn) {}
+    fn visit_impl_item_fn(&mut self, _: &syn::ImplItemFn) {}
+
     fn visit_local(&mut self, node: &syn::Local) {
-        if let Some(init) = &node.init
-            && builds_inert_widget(&init.expr)
-        {
-            let mut names = Vec::new();
-            pattern_names(&node.pat, &mut names);
-            self.inert.extend(names);
+        if let Some(init) = &node.init {
+            if builds_inert_widget(&init.expr) {
+                let mut names = Vec::new();
+                pattern_names(&node.pat, &mut names);
+                self.inert.extend(names);
+            } else if let syn::Pat::Ident(ident) = &node.pat
+                && let Some(root) = root_ident(&init.expr)
+            {
+                self.aliases.insert(ident.ident.to_string(), root);
+            }
         }
         syn::visit::visit_local(self, node);
     }
@@ -154,7 +189,14 @@ impl Visit<'_> for BodyVisitor {
         let method = node.method.to_string();
         let line = super::line_of_spanned(&node.method);
         if method == "mark_kind" {
-            self.marks = true;
+            let id_arg = if node.args.len() >= 3 {
+                node.args.iter().nth(1)
+            } else {
+                node.args.first()
+            };
+            if let Some(arg) = id_arg {
+                self.record_mark(arg);
+            }
         }
         if method == "note_content"
             && let Some(name) = node.args.first().and_then(root_ident)
@@ -175,8 +217,10 @@ impl Visit<'_> for BodyVisitor {
             && let Some(last) = path.path.segments.last()
         {
             let name = last.ident.to_string();
-            if name == "mark_kind" {
-                self.marks = true;
+            if name == "mark_kind"
+                && let Some(arg) = node.args.iter().nth(1)
+            {
+                self.record_mark(arg);
             }
             if name == "note_stop"
                 && let Some(arg) = node.args.iter().nth(1).and_then(root_ident)
@@ -256,5 +300,90 @@ mod tests {
             }
         "#;
         assert!(check(studio("crates/niri-xmb/src/render.rs"), source).is_empty());
+    }
+
+    #[test]
+    fn marking_one_slider_does_not_exempt_second_unmarked_slider() {
+        let source = r#"
+            fn row(&mut self, ui: &mut Ui) {
+                let first = ui.add(egui::Slider::new(&mut a, 0.0..=1.0));
+                crate::focus::mark_kind(ui, first.id, FieldKind::Number);
+                self.note_content(&first);
+
+                let second = ui.add(egui::Slider::new(&mut b, 0.0..=1.0));
+                self.note_content(&second);
+            }
+        "#;
+        let path = studio("crates/niri-xmb-config-studio/src/sections/example.rs");
+        let findings = check(path, source);
+        assert_eq!(findings.len(), 1);
+        assert!(findings[0].message.contains("`second`"));
+    }
+
+    #[test]
+    fn nested_fn_marks_do_not_leak_and_findings_are_not_duplicated() {
+        let source = r#"
+            fn outer(&mut self, ui: &mut Ui) {
+                fn helper(ui: &mut Ui) {
+                    let ok = ui.add(egui::Slider::new(&mut a, 0.0..=1.0));
+                    crate::focus::mark_kind(ui, ok.id, FieldKind::Number);
+                    let bad_inner = ui.add(egui::Slider::new(&mut b, 0.0..=1.0));
+                    note_stop(stops, &bad_inner);
+                }
+                let bad_outer = ui.add(egui::Slider::new(&mut c, 0.0..=1.0));
+                self.note_content(&bad_outer);
+            }
+        "#;
+        let path = studio("crates/niri-xmb-config-studio/src/sections/example.rs");
+        let findings = check(path, source);
+        assert_eq!(findings.len(), 2);
+        assert!(findings.iter().any(|f| f.message.contains("`bad_inner`")));
+        assert!(findings.iter().any(|f| f.message.contains("`bad_outer`")));
+    }
+
+    #[test]
+    fn test_fns_skipped_while_cfg_not_test_checked() {
+        let source = r#"
+            #[test]
+            fn unit_test(ui: &mut Ui) {
+                let slider = ui.add(egui::Slider::new(&mut a, 0.0..=1.0));
+                self.note_content(&slider);
+            }
+
+            #[cfg(test)]
+            fn test_helper(ui: &mut Ui) {
+                let slider = ui.add(egui::Slider::new(&mut b, 0.0..=1.0));
+                self.note_content(&slider);
+            }
+
+            #[cfg(not(test))]
+            fn live_fn(&mut self, ui: &mut Ui) {
+                let live_slider = ui.add(egui::Slider::new(&mut c, 0.0..=1.0));
+                self.note_content(&live_slider);
+            }
+        "#;
+        let path = studio("crates/niri-xmb-config-studio/src/sections/example.rs");
+        let findings = check(path, source);
+        assert_eq!(findings.len(), 1);
+        assert!(findings[0].message.contains("`live_slider`"));
+    }
+
+    #[test]
+    fn sense_empty_and_id_alias_handling() {
+        let source = r#"
+            fn row(&mut self, ui: &mut Ui) {
+                let (_, empty_area) = ui.allocate_exact_size(size, Sense::empty());
+                self.note_content(&empty_area);
+
+                let slider = ui.add(egui::Slider::new(&mut a, 0.0..=1.0));
+                let slider_id = slider.id;
+                crate::focus::mark_kind(ui, slider_id, FieldKind::Number);
+                self.note_content(&slider);
+            }
+        "#;
+        let path = studio("crates/niri-xmb-config-studio/src/sections/example.rs");
+        let findings = check(path, source);
+        assert_eq!(findings.len(), 1);
+        assert!(findings[0].message.contains("`empty_area`"));
     }
 }
