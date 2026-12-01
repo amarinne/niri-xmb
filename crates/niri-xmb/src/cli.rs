@@ -4,13 +4,20 @@ use crate::subscribe;
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use std::cmp::Ordering;
-use std::ffi::{CString, OsString};
+use std::ffi::{CString, OsStr, OsString};
 use std::fmt;
-use std::io::{self, Write};
+use std::fs::OpenOptions;
+use std::io::{self, ErrorKind, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command as ProcessCommand;
 use std::time::{Duration, Instant};
+
+const DAEMON_START_HINT: &str =
+    "start with: niri-xmb restart (inside Niri) or systemctl --user start niri-xmb";
+const STUDIO_BINARY_NAME: &str = "niri-xmb-config-studio";
+const STUDIO_BIN_ENV: &str = "NIRI_XMB_STUDIO_BIN";
+const STUDIO_INSTALL_HINT: &str = "Run setup.sh or scripts/install-config-studio.sh to install niri-xmb-config-studio next to niri-xmb";
 
 /// Returned when the daemon answered a control request with an `error:` line
 /// that has already been printed verbatim.
@@ -26,73 +33,48 @@ impl fmt::Display for ControlRejectedError {
 impl std::error::Error for ControlRejectedError {}
 
 #[derive(Parser)]
-#[command(version, about)]
+#[command(version, about = "Workspace panel and bars for Niri")]
 struct Cli {
+    /// Path to the TOML config file.
     #[arg(long, global = true)]
     config: Option<PathBuf>,
     /// Raise daemon log verbosity: -v logs debug, -vv logs trace.
     /// A set RUST_LOG always wins over this flag.
     #[arg(short = 'v', long = "verbose", action = clap::ArgAction::Count, global = true)]
     verbose: u8,
+    /// Write a minimal starter config without overwriting an existing file.
+    #[arg(long = "init-config", hide = true)]
+    init_config: bool,
     #[command(subcommand)]
     command: Option<Command>,
 }
 
 #[derive(Subcommand)]
 enum Command {
+    /// Run the niri-xmb daemon (default when no subcommand is given).
     Daemon,
-    /// Launch the native configuration studio.
-    Gui,
-    Show,
-    Hide,
+    /// Toggle the popup panel.
     Toggle,
+    /// Print daemon status as JSON.
     Status,
-    /// Runtime controller recovery controls.
-    Gamepad {
-        #[command(subcommand)]
-        action: GamepadCommand,
+    /// Create a starter configuration file.
+    Init {
+        /// Overwrite an existing configuration file.
+        #[arg(long)]
+        force: bool,
+        /// Disable built-in bars (for external bars such as Noctalia).
+        #[arg(long = "no-bars", visible_alias = "bars-disabled")]
+        no_bars: bool,
+        /// Enable gamepad input in the starter configuration.
+        #[arg(long)]
+        gamepad: bool,
     },
-    Snapshot {
-        #[arg(long)]
-        output: Option<String>,
-    },
-    FocusWindow {
-        #[arg(long)]
-        window_id: u64,
-    },
-    FocusWorkspace {
-        #[arg(long)]
-        workspace_id: u64,
-    },
-    CycleWorkspace {
-        #[arg(long)]
-        output: String,
-        #[arg(long, allow_negative_numbers = true)]
-        delta: i32,
-    },
-    CycleWindow {
-        #[arg(long)]
-        output: String,
-        #[arg(long, allow_negative_numbers = true)]
-        delta: i32,
-    },
-    Drop {
-        #[arg(long)]
-        source_window_id: u64,
-        #[arg(long)]
-        target_workspace_id: u64,
-        #[arg(long)]
-        target_window_id: Option<u64>,
-        #[arg(long, default_value_t = 0.5, allow_negative_numbers = true)]
-        fraction: f32,
-        #[arg(long, allow_negative_numbers = true)]
-        cursor_x: Option<f64>,
-        #[arg(long, allow_negative_numbers = true)]
-        cursor_y: Option<f64>,
-    },
-    Quit,
-    /// Validate the config, then restart the active user unit or relaunch through Niri.
+    /// Validate a config file without restarting the daemon.
+    ConfigCheck,
+    /// Validate config and restart the daemon.
     Restart,
+    /// Open Config Studio.
+    Gui,
     /// Download, verify, and install a prebuilt release.
     Update {
         /// Install this release tag instead of the latest release.
@@ -108,19 +90,78 @@ enum Command {
         #[arg(long)]
         force: bool,
     },
-    /// Print the fully commented configuration template.
-    PrintDefaultConfig,
-    /// Validate a config file with the daemon's loader without restarting it.
-    ConfigCheck,
-    /// Print the loaded config as JSON, including defaults and theme merge.
-    ConfigJson,
-    /// Stream daemon state as NDJSON frames until interrupted.
-    Subscribe,
     /// Read and write FlyDigi Vader 4 controller profiles.
     Controller {
         #[command(subcommand)]
         action: crate::flydigi::cli::ControllerCommand,
     },
+    /// Print the current workspace and window snapshot as JSON.
+    Snapshot {
+        #[arg(long)]
+        output: Option<String>,
+    },
+    /// Stop the running daemon.
+    Quit,
+    /// Show the popup panel.
+    #[command(hide = true)]
+    Show,
+    /// Hide the popup panel.
+    #[command(hide = true)]
+    Hide,
+    /// Runtime controller recovery controls.
+    #[command(hide = true)]
+    Gamepad {
+        #[command(subcommand)]
+        action: GamepadCommand,
+    },
+    #[command(hide = true)]
+    FocusWindow {
+        #[arg(long)]
+        window_id: u64,
+    },
+    #[command(hide = true)]
+    FocusWorkspace {
+        #[arg(long)]
+        workspace_id: u64,
+    },
+    #[command(hide = true)]
+    CycleWorkspace {
+        #[arg(long)]
+        output: String,
+        #[arg(long, allow_negative_numbers = true)]
+        delta: i32,
+    },
+    #[command(hide = true)]
+    CycleWindow {
+        #[arg(long)]
+        output: String,
+        #[arg(long, allow_negative_numbers = true)]
+        delta: i32,
+    },
+    #[command(hide = true)]
+    Drop {
+        #[arg(long)]
+        source_window_id: u64,
+        #[arg(long)]
+        target_workspace_id: u64,
+        #[arg(long)]
+        target_window_id: Option<u64>,
+        #[arg(long, default_value_t = 0.5, allow_negative_numbers = true)]
+        fraction: f32,
+        #[arg(long, allow_negative_numbers = true)]
+        cursor_x: Option<f64>,
+        #[arg(long, allow_negative_numbers = true)]
+        cursor_y: Option<f64>,
+    },
+    /// Print the full commented reference configuration.
+    #[command(hide = true)]
+    PrintDefaultConfig,
+    /// Print the loaded config as JSON, including defaults and theme merge.
+    #[command(hide = true)]
+    ConfigJson,
+    /// Stream daemon state as NDJSON frames until interrupted.
+    #[command(hide = true)]
+    Subscribe,
 }
 
 #[derive(Subcommand)]
@@ -148,8 +189,42 @@ pub fn run() -> Result<()> {
     };
     tracing_subscriber::fmt().with_env_filter(filter).init();
 
+    if cli.init_config {
+        if cli.command.is_some() {
+            anyhow::bail!("--init-config cannot be combined with a subcommand");
+        }
+        let path = cli.config.unwrap_or_else(Config::default_path);
+        return init_config_file(
+            &path,
+            InitOptions {
+                force: false,
+                bars_enabled: true,
+                gamepad: false,
+                allow_existing: true,
+            },
+            &detect_niri_outputs(),
+        );
+    }
+
     match cli.command.unwrap_or(Command::Daemon) {
         Command::Daemon => crate::run_daemon(cli.config.unwrap_or_else(Config::default_path)),
+        Command::Init {
+            force,
+            no_bars,
+            gamepad,
+        } => {
+            let path = cli.config.unwrap_or_else(Config::default_path);
+            init_config_file(
+                &path,
+                InitOptions {
+                    force,
+                    bars_enabled: !no_bars,
+                    gamepad,
+                    allow_existing: false,
+                },
+                &detect_niri_outputs(),
+            )
+        }
         Command::Gui => launch_gui(cli.config),
         Command::Show => print_control(ControlCommand::Show),
         Command::Hide => print_control(ControlCommand::Hide),
@@ -195,8 +270,7 @@ pub fn run() -> Result<()> {
         Command::Quit => print_control(ControlCommand::Quit),
         Command::ConfigCheck => {
             let path = cli.config.unwrap_or_else(Config::default_path);
-            Config::load(&path)?;
-            println!("config valid: {}", path.display());
+            println!("{}", config_check_message(&path)?);
             Ok(())
         }
         Command::ConfigJson => {
@@ -233,6 +307,146 @@ pub fn run() -> Result<()> {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+struct InitOptions {
+    force: bool,
+    bars_enabled: bool,
+    gamepad: bool,
+    allow_existing: bool,
+}
+
+fn detect_niri_outputs() -> Vec<String> {
+    let Ok(output) = ProcessCommand::new("niri")
+        .args(["msg", "--json", "outputs"])
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+    let Ok(raw) = std::str::from_utf8(&output.stdout) else {
+        return Vec::new();
+    };
+    parse_niri_outputs_json(raw)
+}
+
+fn parse_niri_outputs_json(raw: &str) -> Vec<String> {
+    let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = map
+        .into_iter()
+        .filter(|(name, info)| {
+            !name.trim().is_empty()
+                && !name.chars().any(|ch| ch.is_whitespace() || ch.is_control())
+                && info
+                    .get("logical")
+                    .is_some_and(|logical| !logical.is_null())
+        })
+        .map(|(name, _)| name)
+        .collect();
+    names.sort();
+    names
+}
+
+fn render_starter_config(bars_enabled: bool, gamepad: bool, detected_outputs: &[String]) -> String {
+    let fallback = [String::from("DP-1")];
+    let outputs: &[String] = if detected_outputs.is_empty() {
+        &fallback
+    } else {
+        detected_outputs
+    };
+
+    let mut out = String::new();
+    out.push_str("# niri-xmb starter configuration.\n");
+    out.push_str("# Run `niri-xmb config-check` to validate, `niri-xmb gui` to edit visually,\n");
+    out.push_str("# or `niri-xmb print-default-config` for every option and default.\n\n");
+    out.push_str("# Optional theme file (merges its [style] table over defaults):\n");
+    out.push_str("# theme = \"themes/dank.toml\"\n\n");
+    out.push_str(&format!("bars_enabled = {bars_enabled}\n\n"));
+
+    out.push_str(
+        "# Per-monitor bar overrides (leave commented for one bar per connected output):\n",
+    );
+    for output in outputs {
+        let quoted = toml::Value::String(output.clone()).to_string();
+        out.push_str("# [[bars]]\n");
+        out.push_str(&format!("# output = {quoted}\n"));
+        out.push_str("# edge = \"top\"\n");
+        out.push_str("# align = \"center\"\n");
+    }
+    out.push('\n');
+
+    out.push_str("# Panel placement overrides ([panel] is an alias for [popup]):\n");
+    for output in outputs {
+        let quoted = toml::Value::String(output.clone()).to_string();
+        out.push_str("# [[popup.placements]]\n");
+        out.push_str(&format!("# output = {quoted}\n"));
+        out.push_str("# x = \"center\"\n");
+        out.push_str("# y = \"center\"\n");
+        out.push_str("# margin = 48.0\n");
+    }
+    out.push('\n');
+
+    if gamepad {
+        out.push_str("[gamepad]\n");
+        out.push_str("enabled = true\n");
+    } else {
+        out.push_str("# Optional gamepad support (disabled by default):\n");
+        out.push_str("# [gamepad]\n");
+        out.push_str("# enabled = true\n");
+    }
+    out
+}
+
+fn init_config_file(path: &Path, options: InitOptions, detected_outputs: &[String]) -> Result<()> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("failed to create config directory {}", parent.display()))?;
+    }
+    let content = render_starter_config(options.bars_enabled, options.gamepad, detected_outputs);
+    if options.force {
+        std::fs::write(path, &content)
+            .with_context(|| format!("failed to write {}", path.display()))?;
+        println!("created {}", path.display());
+        return Ok(());
+    }
+    match OpenOptions::new().write(true).create_new(true).open(path) {
+        Ok(mut file) => {
+            file.write_all(content.as_bytes())
+                .with_context(|| format!("failed to write {}", path.display()))?;
+            println!("created {}", path.display());
+            Ok(())
+        }
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+            if options.allow_existing {
+                println!("kept existing config: {}", path.display());
+                Ok(())
+            } else {
+                anyhow::bail!(
+                    "config already exists at {} (pass --force to overwrite)",
+                    path.display()
+                );
+            }
+        }
+        Err(error) => Err(error).with_context(|| format!("failed to create {}", path.display())),
+    }
+}
+
+fn config_check_message(path: &Path) -> Result<String> {
+    Config::load(path)?;
+    match std::fs::symlink_metadata(path) {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(format!(
+            "config valid (using built-in defaults; no file at {})",
+            path.display()
+        )),
+        _ => Ok(format!("config valid: {}", path.display())),
+    }
+}
+
 fn check_control_reply(reply: &str) -> Result<()> {
     if reply.trim_start().starts_with("error:") {
         return Err(ControlRejectedError.into());
@@ -240,30 +454,63 @@ fn check_control_reply(reply: &str) -> Result<()> {
     Ok(())
 }
 
+fn annotate_control_error(error: anyhow::Error) -> anyhow::Error {
+    let headline = error.to_string();
+    if headline.contains("daemon is not running") {
+        match error.source() {
+            Some(source) => anyhow::anyhow!("{headline}\n{DAEMON_START_HINT}\nCause: {source}"),
+            None => anyhow::anyhow!("{headline}\n{DAEMON_START_HINT}"),
+        }
+    } else {
+        error
+    }
+}
+
 fn print_control(command: ControlCommand) -> Result<()> {
-    let reply = ipc::send(command)?;
+    let reply = ipc::send(command).map_err(annotate_control_error)?;
     print!("{reply}");
     check_control_reply(&reply)
 }
 
+fn resolve_studio_binary(executable: &Path, env_override: Option<&OsStr>) -> Result<PathBuf> {
+    if let Some(raw) = env_override
+        && !raw.is_empty()
+    {
+        let override_path = PathBuf::from(raw);
+        if override_path.is_file() {
+            return Ok(override_path);
+        }
+        anyhow::bail!(
+            "{STUDIO_BIN_ENV} points to a missing file: {}",
+            override_path.display()
+        );
+    }
+
+    if let Some(directory) = executable.parent() {
+        for candidate in [
+            directory.join(STUDIO_BINARY_NAME),
+            directory.join("bin").join(STUDIO_BINARY_NAME),
+        ] {
+            if candidate.is_file() {
+                return Ok(candidate);
+            }
+        }
+    }
+
+    let expected = executable
+        .parent()
+        .map(|directory| directory.join(STUDIO_BINARY_NAME))
+        .unwrap_or_else(|| PathBuf::from(STUDIO_BINARY_NAME));
+    anyhow::bail!(
+        "{STUDIO_BINARY_NAME} not found at {}. {STUDIO_INSTALL_HINT}",
+        expected.display()
+    );
+}
+
 fn launch_gui(config: Option<PathBuf>) -> Result<()> {
     let executable = std::env::current_exe().context("failed to locate niri-xmb executable")?;
-    let studio_name = "niri-xmb-config-studio";
-    let studio = executable
-        .parent()
-        .into_iter()
-        .flat_map(|directory| {
-            [
-                directory.join(studio_name),
-                directory.join("bin").join(studio_name),
-                directory
-                    .parent()
-                    .map(|parent| parent.join(studio_name))
-                    .unwrap_or_default(),
-            ]
-        })
-        .find(|path| path.is_file())
-        .unwrap_or_else(|| PathBuf::from(studio_name));
+    let env_override = std::env::var_os(STUDIO_BIN_ENV);
+    let studio = resolve_studio_binary(&executable, env_override.as_deref())?;
     let mut command = ProcessCommand::new(&studio);
     if let Some(config) = config {
         command.args(["--config", &config.to_string_lossy()]);
@@ -1150,6 +1397,312 @@ mod tests {
             Some(String::new())
         );
         releaser.join().unwrap();
+    }
+
+    #[test]
+    fn init_and_init_config_cli_flags_parse() {
+        let cli = Cli::try_parse_from(["niri-xmb", "init"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(Command::Init {
+                force: false,
+                no_bars: false,
+                gamepad: false,
+            })
+        ));
+
+        let cli =
+            Cli::try_parse_from(["niri-xmb", "init", "--force", "--no-bars", "--gamepad"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(Command::Init {
+                force: true,
+                no_bars: true,
+                gamepad: true,
+            })
+        ));
+
+        let cli = Cli::try_parse_from(["niri-xmb", "init", "--bars-disabled"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(Command::Init {
+                force: false,
+                no_bars: true,
+                gamepad: false,
+            })
+        ));
+
+        let cli =
+            Cli::try_parse_from(["niri-xmb", "--config", "/tmp/x.toml", "--init-config"]).unwrap();
+        assert!(cli.init_config);
+        assert!(cli.command.is_none());
+        assert_eq!(cli.config, Some(PathBuf::from("/tmp/x.toml")));
+    }
+
+    #[test]
+    fn parse_niri_outputs_json_filters_disabled_and_sorts_active() {
+        let raw = r#"{
+            "HDMI-A-1": { "name": "HDMI-A-1", "logical": { "x": 1920, "y": 0 } },
+            "DP-1": { "name": "DP-1", "logical": { "x": 0, "y": 0 } },
+            "DP-2": { "name": "DP-2", "logical": null }
+        }"#;
+        assert_eq!(parse_niri_outputs_json(raw), vec!["DP-1", "HDMI-A-1"]);
+        assert!(parse_niri_outputs_json("not json").is_empty());
+    }
+
+    #[test]
+    fn starter_config_variants_parse_and_respect_flags_and_outputs() {
+        let default_text = render_starter_config(true, false, &[]);
+        assert!(default_text.contains("output = \"DP-1\""));
+        assert!(default_text.contains("# [gamepad]"));
+        let default_cfg = Config::from_toml_str(&default_text, Path::new(".")).unwrap();
+        assert_eq!(
+            serde_json::to_value(&default_cfg).unwrap(),
+            serde_json::to_value(Config::default()).unwrap()
+        );
+
+        let noctalia_gamepad =
+            render_starter_config(false, true, &["DP-3".to_string(), "eDP-1".to_string()]);
+        assert!(noctalia_gamepad.contains("output = \"DP-3\""));
+        assert!(noctalia_gamepad.contains("output = \"eDP-1\""));
+        assert!(!noctalia_gamepad.contains("output = \"DP-1\""));
+        let parsed = Config::from_toml_str(&noctalia_gamepad, Path::new(".")).unwrap();
+        assert!(!parsed.bars_enabled);
+        assert!(parsed.gamepad.enabled);
+    }
+
+    #[test]
+    fn init_config_file_protects_existing_files_unless_forced() {
+        let dir = PrivateTempDir::new_in(&std::env::temp_dir(), "niri-xmb-init").unwrap();
+        let path = dir.path().join("nested").join("config.toml");
+
+        init_config_file(
+            &path,
+            InitOptions {
+                force: false,
+                bars_enabled: true,
+                gamepad: false,
+                allow_existing: false,
+            },
+            &["DP-2".to_string()],
+        )
+        .unwrap();
+        let created = std::fs::read_to_string(&path).unwrap();
+        assert!(created.contains("bars_enabled = true"));
+        assert!(created.contains("output = \"DP-2\""));
+
+        // `init` without --force refuses to overwrite.
+        let err = init_config_file(
+            &path,
+            InitOptions {
+                force: false,
+                bars_enabled: false,
+                gamepad: true,
+                allow_existing: false,
+            },
+            &[],
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("--force"), "{err}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), created);
+
+        // `--init-config` (allow_existing = true) keeps the existing file without failing.
+        init_config_file(
+            &path,
+            InitOptions {
+                force: false,
+                bars_enabled: false,
+                gamepad: true,
+                allow_existing: true,
+            },
+            &[],
+        )
+        .unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), created);
+
+        // `init --force` overwrites cleanly.
+        init_config_file(
+            &path,
+            InitOptions {
+                force: true,
+                bars_enabled: false,
+                gamepad: true,
+                allow_existing: false,
+            },
+            &[],
+        )
+        .unwrap();
+        let overwritten = std::fs::read_to_string(&path).unwrap();
+        assert!(overwritten.contains("bars_enabled = false"));
+        assert!(overwritten.contains("[gamepad]\nenabled = true"));
+    }
+
+    #[test]
+    fn help_orders_primary_commands_and_hides_internal_commands() {
+        use clap::CommandFactory;
+
+        let help = Cli::command().render_help().to_string();
+        let commands_section = help
+            .split("Commands:")
+            .nth(1)
+            .expect("help lists Commands section");
+
+        let primary = [
+            "daemon",
+            "toggle",
+            "status",
+            "init",
+            "config-check",
+            "restart",
+            "gui",
+            "update",
+            "controller",
+            "snapshot",
+            "quit",
+        ];
+        let mut last_pos = 0;
+        for name in primary {
+            let needle = format!("\n  {name}");
+            let pos = commands_section
+                .find(&needle)
+                .unwrap_or_else(|| panic!("missing primary command {name:?} in help:\n{help}"));
+            assert!(
+                pos >= last_pos,
+                "command {name:?} appeared out of order in help:\n{help}"
+            );
+            last_pos = pos;
+        }
+
+        for hidden in [
+            "drop",
+            "cycle-window",
+            "cycle-workspace",
+            "focus-window",
+            "focus-workspace",
+            "subscribe",
+            "print-default-config",
+            "config-json",
+            "show",
+            "hide",
+            "gamepad",
+        ] {
+            let needle = format!("\n  {hidden} ");
+            assert!(
+                !commands_section.contains(&needle)
+                    && !commands_section.contains(&format!("\n  {hidden}\n")),
+                "internal command {hidden:?} must be hidden from top-level --help:\n{help}"
+            );
+        }
+
+        // Hidden commands remain 100% functional.
+        for args in [
+            vec!["niri-xmb", "show"],
+            vec!["niri-xmb", "hide"],
+            vec!["niri-xmb", "subscribe"],
+            vec!["niri-xmb", "print-default-config"],
+            vec!["niri-xmb", "config-json"],
+            vec!["niri-xmb", "focus-window", "--window-id", "1"],
+            vec!["niri-xmb", "focus-workspace", "--workspace-id", "1"],
+            vec![
+                "niri-xmb",
+                "cycle-window",
+                "--output",
+                "DP-1",
+                "--delta",
+                "1",
+            ],
+            vec![
+                "niri-xmb",
+                "cycle-workspace",
+                "--output",
+                "DP-1",
+                "--delta",
+                "-1",
+            ],
+            vec![
+                "niri-xmb",
+                "drop",
+                "--source-window-id",
+                "1",
+                "--target-workspace-id",
+                "2",
+            ],
+            vec!["niri-xmb", "gamepad", "default-controls", "status"],
+        ] {
+            Cli::try_parse_from(&args)
+                .unwrap_or_else(|err| panic!("hidden command {args:?} failed to parse: {err}"));
+        }
+    }
+
+    #[test]
+    fn config_check_distinguishes_existing_and_missing_files() {
+        let dir = PrivateTempDir::new_in(&std::env::temp_dir(), "niri-xmb-check").unwrap();
+        let missing = dir.path().join("absent.toml");
+        let msg = config_check_message(&missing).unwrap();
+        assert_eq!(
+            msg,
+            format!(
+                "config valid (using built-in defaults; no file at {})",
+                missing.display()
+            )
+        );
+
+        let present = dir.path().join("present.toml");
+        std::fs::write(&present, "bars_enabled = false\n").unwrap();
+        let msg = config_check_message(&present).unwrap();
+        assert_eq!(msg, format!("config valid: {}", present.display()));
+
+        let invalid = dir.path().join("invalid.toml");
+        std::fs::write(&invalid, "bar_enabled = false\n").unwrap();
+        assert!(config_check_message(&invalid).is_err());
+    }
+
+    #[test]
+    fn control_error_appends_start_hint_only_when_daemon_is_not_running() {
+        let down = annotate_control_error(anyhow::anyhow!(
+            "niri-xmb daemon is not running (/run/user/1000/niri-xmb.sock)"
+        ));
+        let msg = down.to_string();
+        assert!(msg.contains("daemon is not running"), "{msg}");
+        assert!(msg.contains(DAEMON_START_HINT), "{msg}");
+
+        let other = annotate_control_error(anyhow::anyhow!("--output must be non-empty"));
+        assert_eq!(other.to_string(), "--output must be non-empty");
+    }
+
+    #[test]
+    fn resolve_studio_binary_requires_sibling_or_override_without_path_fallback() {
+        let dir = PrivateTempDir::new_in(&std::env::temp_dir(), "niri-xmb-gui").unwrap();
+        let exe = dir.path().join("niri-xmb");
+        std::fs::write(&exe, "").unwrap();
+
+        // Missing sibling returns clear install error (no PATH fallback).
+        let err = resolve_studio_binary(&exe, None).unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains(STUDIO_INSTALL_HINT), "{msg}");
+
+        // Env override resolves explicit binary and errors on missing path.
+        let missing_override = dir.path().join("no-such-studio");
+        assert!(resolve_studio_binary(&exe, Some(missing_override.as_os_str())).is_err());
+
+        let custom = dir.path().join("custom-studio");
+        std::fs::write(&custom, "").unwrap();
+        assert_eq!(
+            resolve_studio_binary(&exe, Some(custom.as_os_str())).unwrap(),
+            custom
+        );
+
+        // Release layout `bin/niri-xmb-config-studio` works.
+        let bin_dir = dir.path().join("bin");
+        std::fs::create_dir(&bin_dir).unwrap();
+        let bin_studio = bin_dir.join(STUDIO_BINARY_NAME);
+        std::fs::write(&bin_studio, "").unwrap();
+        assert_eq!(resolve_studio_binary(&exe, None).unwrap(), bin_studio);
+
+        // Direct sibling next to `niri-xmb` takes precedence.
+        let sibling = dir.path().join(STUDIO_BINARY_NAME);
+        std::fs::write(&sibling, "").unwrap();
+        assert_eq!(resolve_studio_binary(&exe, None).unwrap(), sibling);
     }
 }
 
