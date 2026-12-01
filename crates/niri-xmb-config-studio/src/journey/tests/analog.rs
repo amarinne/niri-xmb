@@ -79,10 +79,19 @@ fn analog_selector_reaches_every_point_and_adds_valid_points() {
     let mut harness = require_harness([1440.0, 1100.0], journey_config("s7a_selector"));
     open(&mut harness, Section::Controller, Some(1));
     run(&mut harness, "+ Point");
-    // Choice editor cycles to the final + Point entry.
+    // Stepping the Point selector must never mutate the config by adding a point.
     run(&mut harness, "Point");
     press_verb(&mut harness, Verb::Right);
     press_verb(&mut harness, Verb::Confirm);
+    assert_eq!(
+        journey_value(&harness, "gamepad.navi.pointer.trigger_points")
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    // Explicit "+ Point" button adds the second point.
+    run(&mut harness, "+ Point");
     assert_eq!(
         journey_value(&harness, "gamepad.navi.pointer.trigger_points")
             .as_array()

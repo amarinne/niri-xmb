@@ -54,9 +54,9 @@ impl OskKey {
     }
 }
 
-/// Character rows, then the control row. Paths, names and device ids need
-/// letters, digits and a few separators.
-const CHAR_ROWS: [&str; 4] = ["1234567890-_", "qwertyuiop.", "asdfghjkl/", "zxcvbnm~:,"];
+/// Character rows, then the control row. Paths, names, colours, chords and
+/// device ids need letters, digits and common separators.
+const CHAR_ROWS: [&str; 4] = ["1234567890-_", "qwertyuiop.", "asdfghjkl/", "zxcvbnm~:,+#"];
 
 /// The grid, top to bottom.
 pub(crate) fn osk_rows() -> Vec<Vec<OskKey>> {
@@ -74,13 +74,15 @@ pub(crate) fn osk_rows() -> Vec<Vec<OskKey>> {
     rows
 }
 
-/// Open keyboard: what it edits, where the selection sits, and Shift.
+/// Open keyboard: what it edits, where the selection sits, Shift, and an
+/// optional raw draft string for split-on-comma targets like `PopupInputs`.
 #[derive(Clone, Debug)]
 pub(crate) struct OskState {
     pub target: OskTarget,
     pub row: usize,
     pub col: usize,
     pub shift: bool,
+    pub draft: Option<String>,
 }
 
 impl StudioApp {
@@ -112,12 +114,14 @@ impl StudioApp {
         let Some(target) = self.osk_target_at_focus() else {
             return false;
         };
+        let draft = matches!(target, OskTarget::PopupInputs(_)).then(|| self.osk_value(&target));
         // Start on a letter row so the first move lands somewhere useful.
         self.osk = Some(OskState {
             target,
             row: 1,
             col: 0,
             shift: false,
+            draft,
         });
         true
     }
@@ -135,6 +139,19 @@ impl StudioApp {
             OskTarget::KeymapSearch => self.keymap_search.clone(),
             OskTarget::DockSearch => self.buttons.search.clone(),
             OskTarget::Native(_) => String::new(),
+        }
+    }
+
+    fn osk_preview(&self, state: &OskState) -> Option<String> {
+        match &state.target {
+            OskTarget::Native(_) => None,
+            OskTarget::PopupInputs(_) => Some(
+                state
+                    .draft
+                    .clone()
+                    .unwrap_or_else(|| self.osk_value(&state.target)),
+            ),
+            target => Some(self.osk_value(target)),
         }
     }
 
@@ -244,7 +261,14 @@ impl StudioApp {
             }
             return;
         }
-        let mut value = self.osk_value(&state.target);
+        let mut value = if matches!(state.target, OskTarget::PopupInputs(_)) {
+            state
+                .draft
+                .clone()
+                .unwrap_or_else(|| self.osk_value(&state.target))
+        } else {
+            self.osk_value(&state.target)
+        };
         match key {
             OskKey::Char(ch) => {
                 value.push(if state.shift {
@@ -273,6 +297,11 @@ impl StudioApp {
                 return;
             }
         }
+        if matches!(state.target, OskTarget::PopupInputs(_))
+            && let Some(open) = self.osk.as_mut()
+        {
+            open.draft = Some(value.clone());
+        }
         self.osk_set(&state.target, value);
     }
 
@@ -293,7 +322,7 @@ impl StudioApp {
             return;
         }
         let rows = osk_rows();
-        let current = self.osk_value(&state.target);
+        let current = self.osk_preview(&state);
         let mut pressed = None;
         let response = egui::Window::new("on-screen-keyboard")
             .anchor(Align2::CENTER_BOTTOM, [0.0, -40.0])
@@ -308,13 +337,15 @@ impl StudioApp {
                     .inner_margin(egui::Margin::same(8)),
             )
             .show(ctx, |ui| {
-                ui.label(
-                    RichText::new(format!("{current}|"))
-                        .monospace()
-                        .size(13.0)
-                        .color(TEXT),
-                );
-                ui.add_space(4.0);
+                if let Some(current) = &current {
+                    ui.label(
+                        RichText::new(format!("{current}|"))
+                            .monospace()
+                            .size(13.0)
+                            .color(TEXT),
+                    );
+                    ui.add_space(4.0);
+                }
                 for (row_index, row) in rows.iter().enumerate() {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing = Vec2::splat(4.0);
@@ -386,8 +417,51 @@ mod tests {
                 _ => None,
             })
             .collect();
-        for needed in "abcdefghijklmnopqrstuvwxyz0123456789-_./~:".chars() {
+        for needed in "abcdefghijklmnopqrstuvwxyz0123456789-_./~:,+#".chars() {
             assert!(chars.contains(&needed), "missing key {needed}");
         }
+    }
+
+    #[test]
+    fn popup_inputs_osk_backspace_passes_comma_delimiter_and_native_hides_blank_preview() {
+        let config = std::path::PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../config/niri-xmb.toml.example"
+        ));
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size([1200.0, 900.0])
+            .build_eframe(|cc| StudioApp::new(cc, config, crate::journey::daemon_binary()));
+        harness.step();
+        let app = harness.state_mut();
+        let path = "gamepad.popup.up.keys";
+        set_json_path(&mut app.model, path, serde_json::json!(["Up", "w"]));
+        app.osk = Some(OskState {
+            target: OskTarget::PopupInputs(path.to_string()),
+            row: 1,
+            col: 0,
+            shift: false,
+            draft: Some("Up, w".to_string()),
+        });
+
+        // Backspace through 'w', ' ', ',', 'p', 'U' without getting trapped at ", ".
+        for expected_draft in ["Up, ", "Up,", "Up", "U", ""] {
+            app.osk_press(OskKey::Backspace);
+            let draft = app
+                .osk
+                .as_ref()
+                .and_then(|state| state.draft.as_deref())
+                .unwrap();
+            assert_eq!(draft, expected_draft);
+        }
+        assert_eq!(get_path(&app.model, path), Some(&serde_json::json!([])));
+
+        let native = OskState {
+            target: OskTarget::Native(egui::Id::new("native-test")),
+            row: 1,
+            col: 0,
+            shift: false,
+            draft: None,
+        };
+        assert_eq!(app.osk_preview(&native), None);
     }
 }

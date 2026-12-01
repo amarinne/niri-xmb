@@ -120,17 +120,22 @@ pub(super) fn combo_label(template: Template, combo: &Value) -> String {
     }
 }
 
-/// Activator buttons keep their Base action when released unused.
-pub(super) fn set_modifier(model: &Value, _set: usize, code: &str) -> bool {
-    let Ok(code) = niri_xmb::config::gamepad_modset_input(code) else {
+/// Whether `code` is reserved as an activator on modset `set`:
+/// - Any button activator in any modset is reserved globally (`UX_SPEC.md:169`).
+/// - Trigger-axis activators (`ABS_Z`/`ABS_RZ`) reserve their physical trigger
+///   representation (`BTN_TL2`/`BTN_TR2`) on the drawing for modsets activated
+///   by that trigger axis while keeping runtime evdev identities distinct.
+pub(super) fn set_modifier(model: &Value, set: usize, code: &str) -> bool {
+    let Ok(parsed) = niri_xmb::config::gamepad_modset_input(code) else {
         return false;
     };
-    model["gamepad"]["navi"]["modset"]
+    let global_button = model["gamepad"]["navi"]["modset"]
         .as_array()
         .into_iter()
         .flatten()
-        .flat_map(|set| codes(&set["activator"]))
-        .any(|input| niri_xmb::config::gamepad_modset_input(&input).ok() == Some(code))
+        .flat_map(|entry| codes(&entry["activator"]))
+        .any(|input| niri_xmb::config::gamepad_modset_input(&input).ok() == Some(parsed));
+    global_button || super::xhb::selected_activator(model, set, code)
 }
 
 pub(super) fn resolved_set_action(model: &Value, set: usize, code: &str) -> Option<String> {

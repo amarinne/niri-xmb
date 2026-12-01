@@ -655,15 +655,20 @@ fn theme_candidates(config_path: &str) -> Vec<String> {
 /// edited background/accent/text (or built-in defaults), which always
 /// passes the daemon theme validator.
 fn theme_seed(model: &Value) -> String {
-    let pick =
-        |key: &str, fallback: &str| model["style"][key].as_str().unwrap_or(fallback).to_string();
+    let pick = |key: &str, fallback: &str| {
+        let chosen = model["style"][key]
+            .as_str()
+            .filter(|value| niri_xmb::draw::StyleColor::parse(value).is_ok())
+            .unwrap_or(fallback);
+        toml::Value::String(chosen.to_string()).to_string()
+    };
     format!(
         "# Created by niri-xmb Config Studio. Every key under [style] is\n\
          # optional; delete a line to fall back to the built-in default.\n\
          [style]\n\
-         background = \"{}\"\n\
-         accent = \"{}\"\n\
-         text = \"{}\"\n",
+         background = {}\n\
+         accent = {}\n\
+         text = {}\n",
         pick("background", "#f2141218"),
         pick("accent", "#ffd0bcff"),
         pick("text", "#ffe6e1e5"),
@@ -931,5 +936,21 @@ mod tests {
             angle,
             default("style.background_angle"),
         );
+    }
+
+    #[test]
+    fn theme_seed_sanitizes_malformed_and_invalid_draft_colors() {
+        let model = json!({
+            "style": {
+                "background": "bad\"value\ninjected = true",
+                "accent": "#nothex",
+                "text": "#ff112233"
+            }
+        });
+        let seed = theme_seed(&model);
+        let parsed: toml::Value = toml::from_str(&seed).expect("seed must always be valid TOML");
+        assert_eq!(parsed["style"]["background"].as_str(), Some("#f2141218"));
+        assert_eq!(parsed["style"]["accent"].as_str(), Some("#ffd0bcff"));
+        assert_eq!(parsed["style"]["text"].as_str(), Some("#ff112233"));
     }
 }

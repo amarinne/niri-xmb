@@ -842,3 +842,188 @@ fn xkb_tilde_file_resolves_against_the_inventory_home() {
         .expect("caps lock remap");
     assert_eq!(caps.kind, EntryKind::Remap);
 }
+
+#[test]
+fn neovim_mappings_parse_without_mode_prefix_and_shadow_builtin_defaults() {
+    let fixture = Fixture::new();
+    fixture.write(
+        ".config/nvim/lua/mappings.lua",
+        "map(\"n\", \"<C-l>\", \"<cmd>NoiceDismiss<CR>\")\nmap('n', '<M-j>', ':m .+1<CR>')\n",
+    );
+    let keymap = niri(&fixture, "binds { Mod+Q { close-window; }; }\n");
+    let inventory = inventory(&fixture, keymap);
+    let user_cl = inventory
+        .entries
+        .iter()
+        .find(|entry| entry.owner == "Neovim" && entry.action.contains("NoiceDismiss"))
+        .expect("user <C-l> mapping");
+    assert_eq!(user_cl.chord.steps.len(), 1);
+    assert_eq!(user_cl.chord.steps[0].modifiers, vec!["Ctrl".to_string()]);
+    assert_eq!(user_cl.chord.steps[0].trigger, "l");
+    assert_eq!(user_cl.scope, Scope::Mode("Neovim n".into()));
+
+    let builtin_cl = inventory
+        .entries
+        .iter()
+        .find(|entry| {
+            entry.owner == "Neovim"
+                && entry
+                    .detail
+                    .as_deref()
+                    .is_some_and(|detail| detail.contains("<C-L>"))
+        })
+        .expect("built-in <C-L> default");
+    assert!(
+        builtin_cl.shadowed,
+        "user normal-mode <C-l> must shadow built-in <C-L>"
+    );
+}
+
+#[test]
+fn vscode_jsonc_and_unbinds_xkb_comments_noctalia_empty_eglo_fcitx_and_version_sort() {
+    let fixture = Fixture::new();
+    // VS Code JSONC with line/block comments, trailing comma, and -command unbind.
+    fixture.write(
+        ".config/Code/User/keybindings.json",
+        r#"
+// VS Code user bindings
+[
+    /* custom bind */
+    { "key": "ctrl+k", "command": "workbench.action.clear" },
+    { "key": "ctrl+k", "command": "-workbench.action.clear" },
+    { "key": "ctrl+p", "command": "workbench.action.quickOpen", },
+]
+"#,
+    );
+    // XKB with commented include and non-cleared modifier_map Lock { Caps_Lock }.
+    fixture.write(
+        ".config/niri/keymap.xkb",
+        r#"
+xkb_keymap {
+    // include "pc+us+capslock(ctrl_modifier)"
+    xkb_symbols {
+        include "pc+us"
+        modifier_map Lock { Caps_Lock };
+    };
+};
+"#,
+    );
+    // Noctalia with empty keybind strings.
+    fixture.write(
+        ".config/noctalia/settings.json",
+        r#"{ "general": { "keybinds": { "confirm": ["", "Return"] } } }"#,
+    );
+    fixture.write(
+        ".config/noctalia/plugins.json",
+        r#"{ "states": { "demo": { "enabled": true } } }"#,
+    );
+    fixture.write(
+        ".config/noctalia/plugins/demo/settings.json",
+        r#"{ "toggle": { "keybind": "" } }"#,
+    );
+    // Echoglossian config with NO installed manifest.
+    fixture.write(
+        ".xlcore/pluginConfigs/Echoglossian.json",
+        r#"{ "Version": 1, "ToggleKey": 0 }"#,
+    );
+    // fcitx5 keyboard addon with EnableHintByDefault=True and candidate navigation.
+    fixture.write(
+        ".config/fcitx5/conf/keyboard.conf",
+        "EnableHintByDefault=True\n[Hint Trigger]\n0=Control+Alt+H\n[PrevCandidate]\n0=Up\n",
+    );
+    // Installed plugin version directories where 1.10.0 > 1.2.0 numerically.
+    fixture.write(
+        ".xlcore/installedPlugins/DemoPlugin/1.2.0/DemoPlugin.json",
+        r#"{ "AssemblyVersion": "1.2.0", "DalamudApiLevel": 10, "Disabled": false }"#,
+    );
+    fixture.write(
+        ".xlcore/installedPlugins/DemoPlugin/1.10.0/DemoPlugin.json",
+        r#"{ "AssemblyVersion": "1.10.0", "DalamudApiLevel": 11, "Disabled": false }"#,
+    );
+
+    let keymap = niri(
+        &fixture,
+        "input { keyboard { xkb { file \"~/.config/niri/keymap.xkb\" } } }\nbinds { Mod+Q { close-window; }; }\n",
+    );
+    let inventory = Inventory::build(keymap, fixture.paths());
+
+    // VS Code: JSONC parsed, -command unbind removed ctrl+k and was not emitted as an active bind.
+    let vscode_actions: Vec<&str> = inventory
+        .entries
+        .iter()
+        .filter(|entry| entry.owner == "VS Code")
+        .map(|entry| entry.action.as_str())
+        .collect();
+    assert_eq!(vscode_actions, vec!["workbench.action.quickOpen"]);
+
+    // XKB: commented include and `modifier_map Lock { Caps_Lock }` must not emit false entries.
+    assert!(
+        inventory
+            .entries
+            .iter()
+            .all(|entry| entry.component != "xkb"),
+        "unexpected xkb entries: {:?}",
+        inventory
+            .entries
+            .iter()
+            .filter(|entry| entry.component == "xkb")
+            .collect::<Vec<_>>()
+    );
+
+    // Noctalia: empty binds skipped.
+    assert!(
+        inventory
+            .entries
+            .iter()
+            .filter(|entry| entry.component == "noctalia")
+            .all(|entry| !entry.chord.raw.trim().is_empty())
+    );
+
+    // Echoglossian: without manifest, evidence must not claim matched manifest.
+    let eglo = inventory
+        .coverage
+        .iter()
+        .find(|coverage| coverage.id == "eglo")
+        .expect("eglo coverage");
+    assert!(
+        eglo.evidence
+            .iter()
+            .all(|item| !item.contains("Matched installed Echoglossian")),
+        "unexpected eglo evidence: {:?}",
+        eglo.evidence
+    );
+
+    // fcitx5: reflects EnableHintByDefault=True and accurate candidate detail.
+    let hint_entry = inventory
+        .entries
+        .iter()
+        .find(|entry| entry.owner == "fcitx5" && entry.action.contains("word hints"))
+        .expect("fcitx hint trigger");
+    assert!(
+        hint_entry
+            .uncertainty
+            .iter()
+            .any(|note| note.contains("EnableHintByDefault=True")),
+        "got {:?}",
+        hint_entry.uncertainty
+    );
+    let prev_entry = inventory
+        .entries
+        .iter()
+        .find(|entry| entry.owner == "fcitx5" && entry.action == "Previous candidate")
+        .expect("fcitx PrevCandidate");
+    assert_eq!(
+        prev_entry.detail.as_deref(),
+        Some("Keyboard addon candidate navigation")
+    );
+    assert!(
+        prev_entry
+            .uncertainty
+            .iter()
+            .all(|note| !note.contains("EnableHintByDefault"))
+    );
+
+    // Numeric version sort selects 1.10.0 over 1.2.0.
+    let manifest = plugin_manifest(&fixture.paths().xlcore, "DemoPlugin").expect("manifest");
+    assert_eq!(manifest.version, "1.10.0");
+}

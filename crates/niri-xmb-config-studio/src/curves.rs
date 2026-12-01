@@ -1,7 +1,7 @@
 //! Trigger curve shaping, presets, graphs and the point inspector.
 
 mod points;
-use points::{point_seed, pull_before};
+use points::{point_seed, pull_after, pull_before};
 
 use crate::live::GamepadLiveView;
 use crate::model::{Consumer, defaults, get_path, set_json_path};
@@ -231,7 +231,66 @@ impl StudioApp {
         }
         self.show_field_error(ui, &path);
     }
+}
 
+/// Whether every preset point satisfies daemon `validate_trigger_shape`
+/// bounds (`point.pull > deadzone`, `point.pull < full`, and spacing >= 0.10).
+pub(super) fn preset_fits(points: &[(f32, f32)], deadzone: f32, full: f32) -> bool {
+    let mut previous = deadzone;
+    for &(pull, _) in points {
+        if pull <= deadzone || pull >= full || pull - previous < 0.10 {
+            return false;
+        }
+        previous = pull;
+    }
+    true
+}
+
+/// Clamp and round a dragged `full_pull` cap so it stays strictly above
+/// `deadzone + 0.10` and every existing point's pull after rounding.
+pub(super) fn clamp_full_pull(raw: f32, deadzone: f32, last_pull: Option<f32>) -> f32 {
+    let mut steps = (raw.clamp(0.5, 1.0) * 100.0).round() as i32;
+    steps = steps.clamp(50, 100);
+    while steps < 100 {
+        let candidate = steps as f32 / 100.0;
+        let clears_dz = candidate > deadzone + 0.10;
+        let clears_last = last_pull.is_none_or(|pull| candidate > pull);
+        if clears_dz && clears_last {
+            break;
+        }
+        steps += 1;
+    }
+    steps as f32 / 100.0
+}
+
+/// Compute a daemon-valid pull for double-click insertion on the trigger graph.
+pub(super) fn valid_insert_pull(
+    raw: f32,
+    deadzone: f32,
+    full: f32,
+    points: &[CurvePoint],
+) -> Option<f32> {
+    let min_pull = pull_after(deadzone);
+    let max_pull = full.next_down();
+    if min_pull > max_pull {
+        return None;
+    }
+    let upper = (full - 0.05).clamp(min_pull, max_pull);
+    let pull = raw.clamp(min_pull, upper);
+    if pull <= deadzone || pull >= full || pull - deadzone < 0.10 {
+        return None;
+    }
+    let spaced = points.iter().all(|point| {
+        if point.pull < pull {
+            pull - point.pull >= 0.10
+        } else {
+            point.pull - pull >= 0.10
+        }
+    });
+    spaced.then_some(pull)
+}
+
+impl StudioApp {
     pub(crate) fn trigger_presets(&mut self, ui: &mut Ui, consumer: Consumer) {
         ui.horizontal_wrapped(|ui| {
             let shape = ui.label(RichText::new("Shape").size(10.0).color(TEXT_DIM));
@@ -243,18 +302,15 @@ impl StudioApp {
             let curve = get_path(&self.model, &shape_path(consumer, "curve"))
                 .and_then(Value::as_f64)
                 .unwrap_or_else(defaults::trigger_curve) as f32;
-            let current = trigger_preset_index(curve, &self.trigger_points(consumer));
+            let existing = self.trigger_points(consumer);
+            let current = trigger_preset_index(curve, &existing);
             // Arrow cycle over the presets that fit, like the popup rows.
             let step = combo_arrow_step(ui, ("trigger-shape-preset", consumer.label()));
             if step != 0 {
                 let fitting = TRIGGER_PRESETS
                     .iter()
                     .enumerate()
-                    .filter(|(_, (_, _, points))| {
-                        points
-                            .first()
-                            .is_none_or(|(pull, _)| pull - deadzone >= 0.10 && full - pull >= 0.05)
-                    })
+                    .filter(|(_, (_, _, points))| preset_fits(points, deadzone, full))
                     .map(|(index, _)| index)
                     .collect::<Vec<_>>();
                 if !fitting.is_empty() {
@@ -272,22 +328,24 @@ impl StudioApp {
                 .selected_text(current.map_or("Custom", |index| TRIGGER_PRESETS[index].0))
                 .show_ui(ui, |ui| {
                     for (index, (label, key, points)) in TRIGGER_PRESETS.iter().enumerate() {
-                        // A preset whose first point sits inside the pull
-                        // deadzone would fail validation, so it is offered
-                        // only once the deadzone leaves room for it.
-                        let fits = points
-                            .first()
-                            .is_none_or(|(pull, _)| pull - deadzone >= 0.10 && full - pull >= 0.05);
+                        let fits = preset_fits(points, deadzone, full);
                         let option = ui.add_enabled(
                             fits,
                             egui::Button::selectable(current == Some(index), *label),
                         );
                         if !fits && option.contains_pointer() {
-                            crate::widgets::warn_hover(
-                                ui,
-                                option.rect,
-                                "Lower the trigger deadzone to use this preset",
-                            );
+                            let too_high_dz = points.first().is_some_and(|&(pull, _)| {
+                                pull <= deadzone || pull - deadzone < 0.10
+                            });
+                            let too_low_full = points.last().is_some_and(|&(pull, _)| pull >= full);
+                            let reason = match (too_high_dz, too_low_full) {
+                                (true, true) => {
+                                    "Widen trigger deadzone and full pull for this preset"
+                                }
+                                (false, true) => "Raise full pull to use this preset",
+                                _ => "Lower the trigger deadzone to use this preset",
+                            };
+                            crate::widgets::warn_hover(ui, option.rect, reason);
                         }
                         if tt(option, key).clicked() {
                             chosen = Some(index);
@@ -298,7 +356,11 @@ impl StudioApp {
             if let Some(index) = chosen {
                 self.apply_trigger_preset(consumer, index);
             }
-            let add_point = ui.small_button(crate::i18n::label_for_key("ui.curve.add", "+ Point"));
+            let can_add = point_seed(&existing, deadzone, full).is_some();
+            let add_point = ui.add_enabled(
+                can_add,
+                egui::Button::new(crate::i18n::label_for_key("ui.curve.add", "+ Point")).small(),
+            );
             self.note_content(&add_point);
             crate::focus::mark_row(
                 ui,
@@ -310,6 +372,11 @@ impl StudioApp {
             );
             if add_point.clicked() {
                 self.add_trigger_point(consumer);
+                if let Some((owner, index)) = self.selected_point
+                    && owner == consumer
+                {
+                    self.set_selected_point(ui.ctx(), consumer, Some(index));
+                }
             }
             let convert = tt(ui.small_button("Edit As Points"), "ui.action.convert_curve");
             self.note_content(&convert);
@@ -660,16 +727,12 @@ impl StudioApp {
         if cap_response.dragged()
             && let Some(position) = cap_response.interact_pointer_pos()
         {
-            let min_full = points
-                .last()
-                .map_or(0.0, |point| point.pull + 0.02)
-                .max(deadzone + 0.10)
-                .clamp(0.5, 1.0);
-            let value = ((position.x - plot.min.x) / plot.width()).clamp(min_full, 1.0);
+            let raw = (position.x - plot.min.x) / plot.width();
+            let value = clamp_full_pull(raw, deadzone, points.last().map(|point| point.pull));
             set_json_path(
                 &mut self.model,
                 &shape_path(consumer, "full_pull"),
-                json!((value * 100.0).round() / 100.0),
+                json!(value),
             );
         }
         // Shape points replace the power curve, so its handle only exists
@@ -794,23 +857,26 @@ impl StudioApp {
         if plot_response.double_clicked()
             && points.len() < 5
             && let Some(position) = plot_response.interact_pointer_pos()
+            && let Some(pull) = valid_insert_pull(
+                (position.x - plot.min.x) / plot.width(),
+                deadzone,
+                full,
+                &points,
+            )
         {
-            let pull = ((position.x - plot.min.x) / plot.width())
-                .clamp(deadzone + 0.10, (full - 0.05).max(deadzone + 0.10));
-            if points.iter().all(|point| (point.pull - pull).abs() >= 0.10) {
-                let output = trigger_shape(pull, deadzone, full, curve, &points);
-                let mut next = points.clone();
-                next.push(CurvePoint { pull, output });
-                next.sort_by(|a, b| a.pull.total_cmp(&b.pull));
-                self.selected_point = next
-                    .iter()
-                    .position(|point| (point.pull - pull).abs() < 1e-6)
-                    .map(|index| (consumer, index));
-                self.set_trigger_points(consumer, &next);
-            }
+            let output = trigger_shape(pull, deadzone, full, curve, &points);
+            let mut next = points.clone();
+            next.push(CurvePoint { pull, output });
+            next.sort_by(|a, b| a.pull.total_cmp(&b.pull));
+            let inserted = next
+                .iter()
+                .position(|point| (point.pull - pull).abs() < 1e-6);
+            self.set_selected_point(ui.ctx(), consumer, inserted);
+            self.set_trigger_points(consumer, &next);
         }
 
         let anchor = ShapeAnchor::new(decel_floor, boost_cap);
+        let selected_index = self.selected_point_for(ui.ctx(), consumer, points.len());
         let mut next_points = points.clone();
         let mut remove_point = None;
         let mut select = None;
@@ -822,7 +888,7 @@ impl StudioApp {
                 ui.id().with((accel_path, "point", index)),
                 Sense::click_and_drag(),
             );
-            let selected = self.selected_point == Some((consumer, index));
+            let selected = selected_index == Some(index);
             painter.circle_filled(
                 point_pos,
                 if selected { 5.5 } else { 4.0 },
@@ -859,7 +925,7 @@ impl StudioApp {
                     0.01
                 };
                 let mut pull = ((position.x - plot.min.x) / plot.width())
-                    .clamp(deadzone + 0.001, full - 0.001);
+                    .clamp(deadzone + 0.001, full.next_down());
                 let mut output = anchor
                     .shape(to_multiplier(position.y))
                     .map_or(point.output, |shape| (shape / snap).round() * snap);
@@ -869,14 +935,17 @@ impl StudioApp {
                     .checked_sub(1)
                     .map(|previous| points[previous].pull)
                     .unwrap_or(deadzone);
-                let next_pull = points.get(index + 1).map(|next| next.pull).unwrap_or(full);
+                let min_pull = pull_after(previous_pull);
+                let max_pull = points
+                    .get(index + 1)
+                    .map_or(full.next_down(), |next| pull_before(next.pull));
                 let previous_output = index
                     .checked_sub(1)
                     .map(|previous| points[previous].output)
                     .unwrap_or(0.0);
                 let next_output = points.get(index + 1).map(|next| next.output).unwrap_or(1.0);
-                if next_pull - previous_pull >= 0.20 {
-                    next_points[index].pull = pull.clamp(previous_pull + 0.10, next_pull - 0.10);
+                if min_pull <= max_pull {
+                    next_points[index].pull = pull.clamp(min_pull, max_pull);
                 }
                 next_points[index].output = output.clamp(previous_output, next_output);
                 move_point = true;
@@ -891,10 +960,10 @@ impl StudioApp {
             }
         }
         if let Some(index) = select {
-            self.selected_point = Some((consumer, index));
+            self.set_selected_point(ui.ctx(), consumer, Some(index));
         }
         if let Some(index) = remove_point {
-            self.selected_point = Some((consumer, index));
+            self.set_selected_point(ui.ctx(), consumer, Some(index));
             self.open_curve_delete(ui.ctx(), consumer, index);
         } else if move_point {
             self.set_trigger_points(consumer, &next_points);
@@ -1123,5 +1192,55 @@ mod tests {
         // A shape point's output spans 0-100%, its whole meaningful range.
         let shape = NumericSpec::new(0.0, 100.0, 0.0..=100.0, 0.5, Unit::Percent);
         assert_slider_typical("Shape", shape, 0.5);
+    }
+
+    #[test]
+    fn trigger_preset_cap_and_insert_helpers_satisfy_daemon_validation() {
+        // With deadzone=0.10 and full=0.60, presets whose last point >= 0.60 must not fit.
+        for (label, _, points) in TRIGGER_PRESETS {
+            let fits = preset_fits(points, 0.10, 0.60);
+            let mut config = niri_xmb::config::Config::default();
+            config.gamepad.navi.pointer.trigger_deadzone = 0.10;
+            config.gamepad.navi.pointer.full_pull = 0.60;
+            config.gamepad.navi.pointer.trigger_points = points
+                .iter()
+                .map(|&(pull, output)| niri_xmb::config::GamepadTriggerPoint { pull, output })
+                .collect();
+            assert_eq!(
+                fits,
+                config.validate_all().is_empty(),
+                "preset {label} fit check must match daemon validation"
+            );
+        }
+
+        // Dragging full_pull down with deadzone=0.40 must stay strictly above 0.50 after rounding.
+        let cap = clamp_full_pull(0.45, 0.40, None);
+        assert!(cap > 0.50, "expected cap > 0.50, got {cap}");
+        let mut config = niri_xmb::config::Config::default();
+        config.gamepad.navi.pointer.trigger_deadzone = 0.40;
+        config.gamepad.navi.pointer.full_pull = cap;
+        assert!(
+            config.validate_all().is_empty(),
+            "{:?}",
+            config.validate_all()
+        );
+
+        // Dragging full_pull with an existing point at 0.85 stays strictly above 0.85.
+        let cap_with_point = clamp_full_pull(0.70, 0.10, Some(0.85));
+        assert!(cap_with_point > 0.85, "got {cap_with_point}");
+
+        // Double-click insertion in a tight range always satisfies validate_trigger_shape.
+        let inserted =
+            valid_insert_pull(0.99, 0.40, 0.51, &[]).expect("fits between 0.40 and 0.51");
+        config.gamepad.navi.pointer.full_pull = 0.51;
+        config.gamepad.navi.pointer.trigger_points = vec![niri_xmb::config::GamepadTriggerPoint {
+            pull: inserted,
+            output: 0.5,
+        }];
+        assert!(
+            config.validate_all().is_empty(),
+            "{:?}",
+            config.validate_all()
+        );
     }
 }

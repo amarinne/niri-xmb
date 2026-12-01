@@ -44,8 +44,8 @@ pub(crate) struct Hotspot {
 impl Hotspot {
     pub(crate) fn is_pressed(&self, live: &GamepadLiveView) -> bool {
         match self.control {
-            "LT" | "L2" => live.trigger("ABS_Z", "BTN_TL2") > 0.05,
-            "RT" | "R2" => live.trigger("ABS_RZ", "BTN_TR2") > 0.05,
+            "LT" | "L2" | "ZL" => live.trigger("ABS_Z", "BTN_TL2") > 0.05,
+            "RT" | "R2" | "ZR" => live.trigger("ABS_RZ", "BTN_TR2") > 0.05,
             "L STICK" | "L3" => live.button("BTN_THUMBL"),
             "R STICK" | "R3" => live.button("BTN_THUMBR"),
             "D-pad up" | "D-pad Up" => live.dpad("up"),
@@ -60,7 +60,7 @@ impl Hotspot {
 const XBOX_HOTSPOTS: &[Hotspot] = &[
     Hotspot {
         control: "LT",
-        code: None,
+        code: Some("BTN_TL2"),
         x: 0.3141,
         y: 0.0583,
         w: 0.0680,
@@ -70,7 +70,7 @@ const XBOX_HOTSPOTS: &[Hotspot] = &[
     },
     Hotspot {
         control: "RT",
-        code: None,
+        code: Some("BTN_TR2"),
         x: 0.6882,
         y: 0.0583,
         w: 0.0680,
@@ -566,10 +566,10 @@ impl Template {
             (Self::Xbox, "PS") => Some("GUIDE"),
             (Self::Xbox, "L3") => Some("L STICK"),
             (Self::Xbox, "R3") => Some("R STICK"),
-            (Self::Ds4, "LT") => Some("L2"),
-            (Self::Ds4, "LB") => Some("L1"),
-            (Self::Ds4, "RT") => Some("R2"),
-            (Self::Ds4, "RB") => Some("R1"),
+            (Self::Ds4, "LT" | "ZL") => Some("L2"),
+            (Self::Ds4, "LB" | "L") => Some("L1"),
+            (Self::Ds4, "RT" | "ZR") => Some("R2"),
+            (Self::Ds4, "RB" | "R") => Some("R1"),
             (Self::Ds4, "Y") => Some("Triangle"),
             (Self::Ds4, "B") => Some("Circle"),
             (Self::Ds4, "A") => Some("Cross"),
@@ -586,10 +586,10 @@ impl Template {
             (Self::Xbox, "−") => Some("SELECT"),
             (Self::Xbox, "+") => Some("START"),
             (Self::Xbox, "HOME") => Some("GUIDE"),
-            (Self::Switch, "LT") => Some("ZL"),
-            (Self::Switch, "RT") => Some("ZR"),
-            (Self::Switch, "LB") => Some("L"),
-            (Self::Switch, "RB") => Some("R"),
+            (Self::Switch, "LT" | "L2") => Some("ZL"),
+            (Self::Switch, "RT" | "R2") => Some("ZR"),
+            (Self::Switch, "LB" | "L1") => Some("L"),
+            (Self::Switch, "RB" | "R1") => Some("R"),
             (Self::Switch, "SELECT") => Some("−"),
             (Self::Switch, "START") => Some("+"),
             (Self::Switch, "GUIDE") => Some("HOME"),

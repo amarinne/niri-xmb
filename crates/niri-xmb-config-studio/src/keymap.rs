@@ -134,7 +134,8 @@ impl Loader {
                 .push(format!("include depth limit reached at {}", path.display()));
             return;
         }
-        if self.stack.iter().any(|seen| seen == path) {
+        let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        if self.stack.iter().any(|seen| seen == &canonical) {
             self.errors
                 .push(format!("recursive include of {}", path.display()));
             return;
@@ -153,10 +154,14 @@ impl Loader {
                 return;
             }
         };
-        if !self.files.iter().any(|seen| seen == path) {
+        if !self
+            .files
+            .iter()
+            .any(|seen| fs::canonicalize(seen).unwrap_or_else(|_| seen.clone()) == canonical)
+        {
             self.files.push(path.to_path_buf());
         }
-        self.stack.push(path.to_path_buf());
+        self.stack.push(canonical);
         self.walk(&document, path, depth);
         self.stack.pop();
     }
@@ -244,10 +249,7 @@ impl Loader {
         // (and included files) merge instead, so only check this block.
         let mut counts: HashMap<(Vec<String>, String), Vec<usize>> = HashMap::new();
         for (index, bind) in self.binds.iter().enumerate().skip(first) {
-            counts
-                .entry((bind.modifiers.clone(), bind.trigger.clone()))
-                .or_default()
-                .push(index);
+            counts.entry(bind_lookup_key(bind)).or_default().push(index);
         }
         for indices in counts.values() {
             if indices.len() > 1 {
@@ -264,10 +266,7 @@ impl Loader {
         let mut seen: HashMap<(Vec<String>, String), usize> = HashMap::new();
         let mut shadowed = vec![false; self.binds.len()];
         for index in (0..self.binds.len()).rev() {
-            let key = (
-                self.binds[index].modifiers.clone(),
-                self.binds[index].trigger.clone(),
-            );
+            let key = bind_lookup_key(&self.binds[index]);
             if seen.insert(key, index).is_some() {
                 shadowed[index] = true;
             }
@@ -280,6 +279,24 @@ impl Loader {
             files: self.files,
             errors: self.errors,
         }
+    }
+}
+
+/// Canonical duplicate/shadow lookup key: sorted deduplicated modifiers plus
+/// canonical trigger name so reordered modifiers (`Mod+Shift+Q` vs
+/// `Shift+Mod+Q`) and key aliases (`Return`/`Enter`, `Escape`/`Esc`) match.
+fn bind_lookup_key(bind: &NiriBind) -> (Vec<String>, String) {
+    let mut modifiers = bind.modifiers.clone();
+    modifiers.sort();
+    modifiers.dedup();
+    (modifiers, canonical_trigger(&bind.trigger))
+}
+
+fn canonical_trigger(trigger: &str) -> String {
+    match trigger.to_ascii_lowercase().as_str() {
+        "enter" => "return".to_string(),
+        "esc" => "escape".to_string(),
+        other => other.to_string(),
     }
 }
 
@@ -1083,5 +1100,81 @@ binds {
             resolve_niri_config_path_with(env_from(&[("HOME", "/home/user")])),
             PathBuf::from("/home/user/.config/niri/config.kdl")
         );
+    }
+
+    #[test]
+    fn reordered_modifiers_and_trigger_aliases_detect_duplicates_and_shadowing() {
+        let dir = std::env::temp_dir().join(format!(
+            "niri-xmb-keymap-dup-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("config.kdl");
+        fs::write(
+            &file,
+            r#"
+binds {
+    Mod+Shift+Q { close-window; }
+    Shift+Mod+Q { quit; }
+    Mod+Return { spawn "alacritty"; }
+    Mod+Enter { spawn "foot"; }
+}
+binds {
+    Mod+Escape { toggle-overview; }
+}
+binds {
+    Mod+Esc { show-hotkey-overlay; }
+}
+"#,
+        )
+        .unwrap();
+        let keymap = NiriKeymap::load(&file);
+        assert!(keymap.binds[0].duplicate && keymap.binds[1].duplicate);
+        assert!(keymap.binds[0].shadowed && !keymap.binds[1].shadowed);
+        assert!(keymap.binds[2].duplicate && keymap.binds[3].duplicate);
+        assert!(keymap.binds[2].shadowed && !keymap.binds[3].shadowed);
+        assert!(!keymap.binds[4].duplicate && keymap.binds[4].shadowed);
+        assert!(!keymap.binds[5].duplicate && !keymap.binds[5].shadowed);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn relative_include_cycle_is_detected_on_canonical_path() {
+        let dir = std::env::temp_dir().join(format!(
+            "niri-xmb-keymap-cycle-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let sub = dir.join("sub");
+        fs::create_dir_all(&sub).unwrap();
+        let a = dir.join("config.kdl");
+        let b = sub.join("other.kdl");
+        fs::write(
+            &a,
+            "include \"./sub/other.kdl\"\nbinds { Mod+Q { close-window; } }\n",
+        )
+        .unwrap();
+        fs::write(&b, "include \"../config.kdl\"\n").unwrap();
+        let keymap = NiriKeymap::load(&a);
+        assert_eq!(keymap.binds.len(), 1, "cycle must not duplicate binds");
+        assert!(
+            keymap
+                .errors
+                .iter()
+                .any(|e| e.contains("recursive include")),
+            "expected recursive include error, got {:?}",
+            keymap.errors
+        );
+        assert!(
+            !keymap.errors.iter().any(|e| e.contains("depth limit")),
+            "must catch cycle before hitting depth limit: {:?}",
+            keymap.errors
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 }

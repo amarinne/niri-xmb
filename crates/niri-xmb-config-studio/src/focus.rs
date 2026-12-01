@@ -179,7 +179,11 @@ enum Pending {
     /// Enter the remembered child of this node once it has children.
     Descend(NodeId),
     /// Restore a page's own path, down to `depth` nodes.
-    Restore { page: NodeId, depth: usize },
+    Restore {
+        page: NodeId,
+        depth: usize,
+        saved: Option<Vec<NodeId>>,
+    },
     /// Focus the node a pointer click hit.
     Sync(NodeId),
 }
@@ -540,14 +544,17 @@ impl FocusEngine {
                 }
                 self.enter()
             }
-            Pending::Restore { page, depth } => {
+            Pending::Restore { page, depth, saved } => {
                 if self.path.get(1) != Some(page) {
                     return true;
                 }
-                let mut path = self
-                    .page_paths
-                    .get(page)
-                    .cloned()
+                // Wait until the target page has rendered its nodes.
+                if self.children(*page).is_empty() {
+                    return false;
+                }
+                let mut path = saved
+                    .clone()
+                    .or_else(|| self.page_paths.get(page).cloned())
                     .unwrap_or_else(|| self.path.clone());
                 path.truncate(self.valid_prefix(&path).max(2).min(*depth));
                 if self.valid_prefix(&path) < path.len() {
@@ -555,7 +562,10 @@ impl FocusEngine {
                 }
                 self.set(path);
                 while self.path.len() < *depth && self.enter() {}
-                self.path.len() >= *depth
+                // Target page has built; clear Restore even if the page is
+                // shallower than `depth` so later manual navigation is never
+                // hijacked on subsequent frames.
+                true
             }
         }
     }
@@ -726,9 +736,15 @@ impl FocusEngine {
             .or_else(|| children.first().map(|child| child.id))
     }
 
+    fn cancel_restore(&mut self) {
+        self.pending
+            .retain(|(step, _)| !matches!(step, Pending::Restore { .. }));
+    }
+
     /// Confirm on a container: enter its remembered child. `false` when it
     /// has no children (yet).
     pub(crate) fn enter(&mut self) -> bool {
+        self.cancel_restore();
         let Some(current) = self.current_id() else {
             return false;
         };
@@ -751,6 +767,7 @@ impl FocusEngine {
 
     /// Close: go out one level. `false` at the rail (and in pointer mode).
     pub(crate) fn leave(&mut self) -> bool {
+        self.cancel_restore();
         if self.path.len() <= 1 {
             return false;
         }
@@ -762,6 +779,7 @@ impl FocusEngine {
 
     /// Put the ring on `id` (a registered node) with its whole chain.
     pub(crate) fn focus_node(&mut self, id: NodeId) -> bool {
+        self.cancel_restore();
         let chain = self.chain(id);
         if chain.is_empty() {
             return false;
@@ -780,12 +798,16 @@ impl FocusEngine {
             // On the rail the ring stays there; the page still remembers.
             return;
         }
+        let saved = self.page_paths.get(&page).cloned();
         self.set(vec![section, page]);
+        if let Some(saved_path) = saved.clone() {
+            self.page_paths.insert(page, saved_path);
+        }
         self.pending
             .retain(|(step, _)| !matches!(step, Pending::Restore { .. } | Pending::Descend(_)));
         if depth > 2 {
             self.pending
-                .push((Pending::Restore { page, depth }, PENDING_FRAMES));
+                .push((Pending::Restore { page, depth, saved }, PENDING_FRAMES));
         }
     }
 
@@ -793,17 +815,40 @@ impl FocusEngine {
     /// left edge the rail takes the ring; past its top and bottom the
     /// toolbar and actions do. Right on the rail goes back into the page.
     pub(crate) fn move_dir(&mut self, dir: Dir) -> bool {
+        self.cancel_restore();
         let Some(current) = self.current().cloned() else {
             return false;
         };
-        let chrome = current.kind.is_chrome();
+        if let NodeKind::Chrome(bar) = current.kind {
+            return match (bar, dir) {
+                (_, Dir::Left) => {
+                    self.rail_return = Some(self.path.clone());
+                    let rail = self.path[0];
+                    self.set(vec![rail]);
+                    true
+                }
+                (Chrome::Toolbar, Dir::Down) | (Chrome::Actions, Dir::Up) => {
+                    let Some(target) = current
+                        .parent
+                        .and_then(|parent| self.landing(parent))
+                        .filter(|id| !self.node(*id).is_some_and(|node| node.kind.is_chrome()))
+                    else {
+                        return false;
+                    };
+                    let mut path = self.path.clone();
+                    path.pop();
+                    path.push(target);
+                    self.set(path);
+                    true
+                }
+                _ => false,
+            };
+        }
         let target = self
             .nodes
             .iter()
             .filter(|node| {
-                node.parent == current.parent
-                    && node.id != current.id
-                    && (chrome || !node.kind.is_chrome())
+                node.parent == current.parent && node.id != current.id && !node.kind.is_chrome()
             })
             .filter_map(|node| score(current.rect, node.rect, dir).map(|score| (score, node.id)))
             .min_by(|a, b| a.0.total_cmp(&b.0))
@@ -833,7 +878,7 @@ impl FocusEngine {
                 self.set(vec![rail]);
                 true
             }
-            (_, Dir::Up | Dir::Down) if !chrome => {
+            (_, Dir::Up | Dir::Down) => {
                 let bar = if dir == Dir::Up {
                     Chrome::Toolbar
                 } else {
@@ -851,17 +896,6 @@ impl FocusEngine {
                     return true;
                 }
                 false
-            }
-            (_, _) if chrome => {
-                // Back from a bar to the page group it left.
-                let Some(target) = current.parent.and_then(|parent| self.landing(parent)) else {
-                    return false;
-                };
-                let mut path = self.path.clone();
-                path.pop();
-                path.push(target);
-                self.set(path);
-                true
             }
             _ => false,
         }

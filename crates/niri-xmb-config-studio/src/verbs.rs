@@ -406,6 +406,15 @@ impl StudioApp {
     /// native field, the dock, an egui popup, then one tree level. At the rail (and with no
     /// ring) close opens the main menu; close again dismisses it.
     fn verb_close(&mut self, ctx: &egui::Context) {
+        let on_buttons = self.section == crate::Section::Controller
+            && self.controller_tab == crate::controller::ControllerTab::Bindings
+            && !self
+                .buttons
+                .overlay_epoch
+                .is_some_and(|epoch| epoch != self.ui_epoch);
+        if !on_buttons {
+            self.buttons.close_overlays();
+        }
         let frame = self.nav_frame;
         if self.show_menu {
             self.show_menu = false;
@@ -425,6 +434,19 @@ impl StudioApp {
             self.release_native(ctx);
         } else if frame.editing {
             // Esc already left the field; the ring stays on it.
+        } else if self.buttons.trash_overlay.is_some() {
+            self.buttons.close_trash();
+        } else if self.buttons.stick_menu.is_some() {
+            self.buttons.close_overlays();
+            self.source_prompt = None;
+            let stick_group = egui::Id::new(("studio-nav-group", "stick-menu"));
+            if self.focus.path().contains(&stick_group)
+                && self
+                    .focus
+                    .focus_node(crate::focus::ItemGroup::Callouts.id())
+            {
+                self.focus.enter();
+            }
         } else if self.buttons.dock.is_some() {
             // The dock is the button's editor: close returns to the callout.
             let was_button = matches!(
