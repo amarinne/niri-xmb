@@ -135,6 +135,7 @@ pub fn entry_for_path(path: &str) -> Option<&'static Entry> {
 }
 
 /// First catalog entry with this exact English label.
+#[cfg(test)]
 pub fn entry_for_label(label: &str) -> Option<&'static Entry> {
     CATALOG.iter().find(|entry| entry.label == label)
 }
@@ -152,13 +153,22 @@ pub fn label_for_key<'a>(key: &str, fallback: &'a str) -> &'a str {
         .map_or(fallback, |entry| entry.label)
 }
 
-/// Hover text for a widget: catalog by config path first, then by label.
-/// Returns nothing when the entry has no tip, so no widget gets an empty
-/// hover card.
+/// Hover text for a widget: catalog by config path first, then by unambiguous
+/// English label (refusing to guess when two catalog entries share a label
+/// with different tips). Returns nothing when the entry has no tip, so no
+/// widget gets an empty hover card.
 pub fn hover_for(path: Option<&str>, label: &str) -> Option<&'static str> {
-    path.and_then(entry_for_path)
-        .or_else(|| entry_for_label(label))
-        .and_then(tip_text)
+    if let Some(entry) = path.and_then(entry_for_path) {
+        return tip_text(entry);
+    }
+    let mut matches = CATALOG.iter().filter(|entry| entry.label == label);
+    let first = matches.next()?;
+    let tip = tip_text(first);
+    if matches.all(|entry| tip_text(entry) == tip) {
+        tip
+    } else {
+        None
+    }
 }
 
 /// Hover text by stable `ui.*` key, for non-field widgets.
@@ -307,26 +317,161 @@ mod tests {
     }
 
     #[test]
-    fn catalog_covers_field_paths_used_in_studio_sources() {
-        // Scan every crate source file so a widget moved into its own module
-        // can never silently drop catalog coverage. Locale data is generated
-        // from the catalog and the `i18n` module holds the catalog itself, so
-        // both are skipped.
-        fn rust_sources(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
-            for entry in std::fs::read_dir(dir).expect("read studio src dir") {
-                let path = entry.expect("read studio src entry").path();
-                if path.is_dir() {
-                    if path.file_name().is_some_and(|name| name == "i18n") {
-                        continue;
-                    }
-                    rust_sources(&path, out);
-                } else if path.extension().is_some_and(|ext| ext == "rs")
-                    && path.file_name().is_some_and(|name| name != "i18n.rs")
-                {
-                    out.push(path);
+    fn undo_and_redo_actions_have_catalog_tips_and_ambiguous_labels_do_not_leak() {
+        assert_eq!(
+            hover_for_key("ui.action.undo"),
+            Some("Reverts last edit (Ctrl+Z)")
+        );
+        assert_eq!(
+            hover_for_key("ui.action.redo"),
+            Some("Reapplies last undone edit (Ctrl+Shift+Z)")
+        );
+        assert!(
+            entry_for_path("ui.action.dismiss").is_none(),
+            "unused ui.action.dismiss must not remain in CATALOG"
+        );
+        // Ambiguous labels shared across entries with different tips must not
+        // leak an unrelated control's hover text when looked up without a path.
+        assert_eq!(hover_for(None, "Activation"), None);
+        assert_eq!(hover_for(None, "Pull"), None);
+        assert_eq!(
+            hover_for(Some("gamepad.navi.xhb.activation"), "Activation"),
+            Some("Composed and trigger activators are hold-only")
+        );
+        assert_eq!(
+            hover_for(Some("ui.curve.pull"), "Pull"),
+            Some("Points stay at least 10% apart")
+        );
+        // Unambiguous labels still resolve their tip.
+        assert_eq!(
+            hover_for(None, "Bars"),
+            Some("Built-in bars; Noctalia dock is separate")
+        );
+    }
+
+    fn rust_sources(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).expect("read studio src dir") {
+            let path = entry.expect("read studio src entry").path();
+            if path.is_dir() {
+                if path.file_name().is_some_and(|name| name == "i18n") {
+                    continue;
                 }
+                rust_sources(&path, out);
+            } else if path.extension().is_some_and(|ext| ext == "rs")
+                && path
+                    .file_name()
+                    .is_some_and(|name| name != "i18n.rs" && name != "copy_lint.rs")
+            {
+                out.push(path);
             }
         }
+    }
+
+    /// Extract ordinary Rust string literals from a single file, skipping line
+    /// comments, block comments, char literals, raw strings, and `\"` escapes
+    /// so one quote in a comment cannot flip parity across files.
+    fn extract_string_literals(src: &str) -> Vec<String> {
+        let bytes = src.as_bytes();
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < bytes.len() {
+            // Line comment
+            if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'/') {
+                i += 2;
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            // Block comment (nested)
+            if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+                i += 2;
+                let mut depth = 1usize;
+                while i + 1 < bytes.len() && depth > 0 {
+                    if bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                        depth += 1;
+                        i += 2;
+                    } else if bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                        depth -= 1;
+                        i += 2;
+                    } else {
+                        i += 1;
+                    }
+                }
+                continue;
+            }
+            // Raw string literal: r#"..."#
+            if bytes[i] == b'r'
+                && (i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_'))
+            {
+                let mut hashes = 0usize;
+                let mut j = i + 1;
+                while bytes.get(j) == Some(&b'#') {
+                    hashes += 1;
+                    j += 1;
+                }
+                if bytes.get(j) == Some(&b'"') {
+                    j += 1;
+                    while j < bytes.len() {
+                        if bytes[j] == b'"' {
+                            let mut close = 0usize;
+                            while close < hashes && bytes.get(j + 1 + close) == Some(&b'#') {
+                                close += 1;
+                            }
+                            if close == hashes {
+                                j += 1 + hashes;
+                                break;
+                            }
+                        }
+                        j += 1;
+                    }
+                    i = j;
+                    continue;
+                }
+            }
+            // Char literal: '"' or '\n' (distinguished from lifetime `'a`)
+            if bytes[i] == b'\'' {
+                if bytes.get(i + 1) == Some(&b'\\') {
+                    let mut j = i + 2;
+                    while j < bytes.len() && bytes[j] != b'\'' && bytes[j] != b'\n' {
+                        j += 1;
+                    }
+                    if bytes.get(j) == Some(&b'\'') {
+                        i = j + 1;
+                        continue;
+                    }
+                } else if bytes.get(i + 2) == Some(&b'\'') {
+                    i += 3;
+                    continue;
+                }
+            }
+            // Normal string literal
+            if bytes[i] == b'"' {
+                let start = i + 1;
+                let mut j = start;
+                while j < bytes.len() {
+                    if bytes[j] == b'\\' {
+                        j += 2;
+                        continue;
+                    }
+                    if bytes[j] == b'"' {
+                        break;
+                    }
+                    j += 1;
+                }
+                if j < bytes.len() {
+                    out.push(src[start..j].to_string());
+                    i = j + 1;
+                    continue;
+                }
+            }
+            i += 1;
+        }
+        out
+    }
+
+    #[test]
+    fn catalog_covers_field_paths_used_in_studio_sources() {
         let src_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut paths = Vec::new();
         rust_sources(&src_dir, &mut paths);
@@ -335,11 +480,6 @@ mod tests {
             paths.len() > 1,
             "expected several studio sources: {paths:?}"
         );
-        let src = paths
-            .iter()
-            .map(|path| std::fs::read_to_string(path).expect("read studio source"))
-            .collect::<Vec<_>>()
-            .join("\n");
         // Non-field paths that share a config prefix (maps, model indexing).
         const NON_FIELD: &[&str] = &[
             "gamepad.popup",
@@ -359,21 +499,13 @@ mod tests {
             "gamepad.navi.pointer.scroll_accel",
             "popup.placements",
             "gamepad.mode",
-            // A modset list path from a patch test fixture, not a field.
-            // Path-prefix literals used when building longer paths.
             "gamepad.",
+            "bars.",
         ];
         let mut missing = Vec::new();
-        let mut i = 0;
-        let bytes = src.as_bytes();
-        while i < bytes.len() {
-            if bytes[i] == b'"' {
-                let start = i + 1;
-                let mut j = start;
-                while j < bytes.len() && bytes[j] != b'"' {
-                    j += 1;
-                }
-                let literal = &src[start..j];
+        for path in &paths {
+            let src = std::fs::read_to_string(path).expect("read studio source");
+            for literal in extract_string_literals(&src) {
                 let is_path = literal.contains('.')
                     && !literal.contains(['{', ' ', '/'])
                     && literal.split('.').all(|p| {
@@ -387,26 +519,67 @@ mod tests {
                     "peek.",
                     "animation.",
                     "style.",
+                    "bars.",
                 ]
                 .iter()
                 .any(|prefix| literal.starts_with(prefix))
                     || literal == "theme"
                     || literal == "bars_enabled";
-                if is_path && fieldish && !NON_FIELD.contains(&literal) {
-                    // Trigger paths are covered concretely, not by format base.
-                    if entry_for_path(literal).is_none() {
-                        missing.push(literal.to_string());
-                    }
+                if is_path
+                    && fieldish
+                    && !NON_FIELD.contains(&literal.as_str())
+                    && entry_for_path(&literal).is_none()
+                {
+                    missing.push(literal);
                 }
-                i = j;
             }
-            i += 1;
         }
         missing.sort();
         missing.dedup();
         assert!(
             missing.is_empty(),
             "field paths missing from i18n catalog: {missing:?}"
+        );
+    }
+
+    #[test]
+    fn catalog_covers_ui_keys_used_in_studio_sources() {
+        let src_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut paths = Vec::new();
+        rust_sources(&src_dir, &mut paths);
+        paths.sort();
+        let mut missing = Vec::new();
+        for path in &paths {
+            let src = std::fs::read_to_string(path).expect("read studio source");
+            for literal in extract_string_literals(&src) {
+                if !literal.starts_with("ui.") {
+                    continue;
+                }
+                let is_key = !literal.contains(['{', ' ', '/'])
+                    && !literal.ends_with('.')
+                    && literal.split('.').all(|part| {
+                        !part.is_empty()
+                            && part
+                                .chars()
+                                .all(|c| c.is_ascii_lowercase() || c == '_' || c.is_ascii_digit())
+                    });
+                if !is_key
+                    || literal.starts_with("ui.section.controller.")
+                    || literal.starts_with("ui.section.popup.")
+                    || literal.starts_with("ui.section.flydigi.")
+                {
+                    continue;
+                }
+                if entry_for_path(&literal).is_none() {
+                    missing.push(literal);
+                }
+            }
+        }
+        missing.sort();
+        missing.dedup();
+        assert!(
+            missing.is_empty(),
+            "ui.* keys missing from i18n catalog: {missing:?}"
         );
     }
 

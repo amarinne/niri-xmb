@@ -5,7 +5,16 @@
 //! section, or hide those tabs.
 
 use std::collections::BTreeMap;
+use std::fs::OpenOptions;
+use std::io::Write as _;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+fn next_temp_nonce() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
 
 #[cfg(not(test))]
 fn path() -> Option<PathBuf> {
@@ -27,10 +36,42 @@ fn read_document(path: &Path) -> serde_json::Value {
 }
 
 fn write_document(path: &Path, document: &serde_json::Value) {
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
+    let dir = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    if std::fs::create_dir_all(dir).is_err() {
+        return;
     }
-    let _ = std::fs::write(path, document.to_string());
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("config-studio.json");
+    let temp = dir.join(format!(
+        ".{file_name}.tmp-{}-{}",
+        std::process::id(),
+        next_temp_nonce()
+    ));
+    let Ok(mut file) = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&temp)
+    else {
+        return;
+    };
+    let write_ok = file
+        .write_all(document.to_string().as_bytes())
+        .and_then(|()| file.sync_all())
+        .is_ok();
+    drop(file);
+    if !write_ok || std::fs::rename(&temp, path).is_err() {
+        let _ = std::fs::remove_file(&temp);
+        return;
+    }
+    if let Ok(parent_file) = std::fs::File::open(dir) {
+        let _ = parent_file.sync_all();
+    }
 }
 
 /// Set one key and leave every other preference, including ones written by a
@@ -270,6 +311,33 @@ mod tests {
             "a corrupt file means expanded"
         );
 
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn write_document_replaces_atomically_with_owner_only_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = temp_dir("atomic-write");
+        let _ = std::fs::remove_dir_all(&dir);
+        let file = dir.join("config-studio.json");
+        write_document(&file, &json!({"hot_save": true, "user_zoom": 1.25}));
+        write_document(&file, &json!({"hot_save": false, "user_zoom": 1.1}));
+
+        assert!(!read_hot_save(&file));
+        assert!((read_user_zoom(&file) - 1.1).abs() < 1e-4);
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "prefs file must be owner-only");
+        let entries: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            entries,
+            vec!["config-studio.json".to_string()],
+            "atomic write must leave no temp files behind"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 }

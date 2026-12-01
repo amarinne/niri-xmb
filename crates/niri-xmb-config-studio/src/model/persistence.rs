@@ -744,13 +744,28 @@ pub(crate) fn apply_patch(source: &str, patch: &Value) -> Result<String> {
 
 fn set_path(document: &mut toml_edit::DocumentMut, path: &str, value: &Value) -> Result<()> {
     let (parent, key) = split_path(path)?;
-    if path == "bars" || path == "popup.placements" || path == "gamepad.navi.modset" {
-        let item = array_of_tables(value)?;
-        set_table_item(document.as_table_mut(), &parent, key, item)?;
-        return Ok(());
+    let array_table_key =
+        path == "bars" || path == "popup.placements" || path == "gamepad.navi.modset";
+    match table_mut(TableRef::Standard(document.as_table_mut()), &parent)? {
+        TableRef::Standard(table) => {
+            let item = if array_table_key {
+                array_of_tables(value)?
+            } else {
+                json_item(value)?
+            };
+            insert_preserving_decor(table, key, item);
+        }
+        TableRef::Inline(table) => {
+            let mut new_val = json_value(value)?;
+            if let Some(old_val) = table.get_mut(key) {
+                *new_val.decor_mut() = old_val.decor().clone();
+                *old_val = new_val;
+            } else {
+                table.insert(key, new_val);
+            }
+        }
     }
-    let item = json_item(value)?;
-    set_table_item(document.as_table_mut(), &parent, key, item)
+    Ok(())
 }
 
 fn split_path(path: &str) -> Result<(Vec<&str>, &str)> {
@@ -762,52 +777,96 @@ fn split_path(path: &str) -> Result<(Vec<&str>, &str)> {
     Ok((parts, key))
 }
 
-fn table_mut<'a>(
-    table: &'a mut toml_edit::Table,
-    parts: &[&str],
-) -> Result<&'a mut toml_edit::Table> {
-    let mut current = table;
+enum TableRef<'a> {
+    Standard(&'a mut toml_edit::Table),
+    Inline(&'a mut toml_edit::InlineTable),
+}
+
+fn table_mut<'a>(mut current: TableRef<'a>, parts: &[&str]) -> Result<TableRef<'a>> {
     for part in parts {
-        if !current.contains_key(part) {
-            current.insert(part, toml_edit::Item::Table(toml_edit::Table::new()));
-        }
-        let item = current
-            .get_mut(part)
-            .with_context(|| format!("missing table {part}"))?;
-        current = item
-            .as_table_mut()
-            .with_context(|| format!("{part} is not a table"))?;
+        current = match current {
+            TableRef::Standard(table) => {
+                if !table.contains_key(part) {
+                    let mut child = toml_edit::Table::new();
+                    child.set_implicit(true);
+                    table.insert(part, toml_edit::Item::Table(child));
+                }
+                let item = table
+                    .get_mut(part)
+                    .with_context(|| format!("missing table {part}"))?;
+                match item {
+                    toml_edit::Item::Table(sub) => TableRef::Standard(sub),
+                    toml_edit::Item::Value(toml_edit::Value::InlineTable(sub)) => {
+                        TableRef::Inline(sub)
+                    }
+                    _ => anyhow::bail!("{part} is not a table"),
+                }
+            }
+            TableRef::Inline(table) => {
+                if !table.contains_key(part) {
+                    table.insert(
+                        *part,
+                        toml_edit::Value::InlineTable(toml_edit::InlineTable::new()),
+                    );
+                }
+                let val = table
+                    .get_mut(part)
+                    .with_context(|| format!("missing table {part}"))?;
+                match val {
+                    toml_edit::Value::InlineTable(sub) => TableRef::Inline(sub),
+                    _ => anyhow::bail!("{part} is not a table"),
+                }
+            }
+        };
     }
     Ok(current)
 }
 
-fn set_table_item(
-    root: &mut toml_edit::Table,
-    parent: &[&str],
-    key: &str,
-    item: toml_edit::Item,
-) -> Result<()> {
-    table_mut(root, parent)?.insert(key, item);
-    Ok(())
+fn insert_preserving_decor(table: &mut toml_edit::Table, key: &str, item: toml_edit::Item) {
+    if let toml_edit::Item::Value(mut new_val) = item {
+        if let Some(existing) = table.get_mut(key)
+            && let toml_edit::Item::Value(old_val) = existing
+        {
+            *new_val.decor_mut() = old_val.decor().clone();
+            *existing = toml_edit::Item::Value(new_val);
+            return;
+        }
+        table.insert(key, toml_edit::Item::Value(new_val));
+        return;
+    }
+    table.insert(key, item);
 }
 
 fn remove_path(document: &mut toml_edit::DocumentMut, path: &str) {
     let Ok((parent, key)) = split_path(path) else {
         return;
     };
-    let Some(root) = find_table_mut(document.as_table_mut(), &parent) else {
+    let Some(root) = find_table_mut(TableRef::Standard(document.as_table_mut()), &parent) else {
         return;
     };
-    root.remove(key);
+    match root {
+        TableRef::Standard(table) => {
+            table.remove(key);
+        }
+        TableRef::Inline(table) => {
+            table.remove(key);
+        }
+    }
 }
 
-fn find_table_mut<'a>(
-    table: &'a mut toml_edit::Table,
-    parts: &[&str],
-) -> Option<&'a mut toml_edit::Table> {
-    let mut current = table;
+fn find_table_mut<'a>(mut current: TableRef<'a>, parts: &[&str]) -> Option<TableRef<'a>> {
     for part in parts {
-        current = current.get_mut(part)?.as_table_mut()?;
+        current = match current {
+            TableRef::Standard(table) => match table.get_mut(part)? {
+                toml_edit::Item::Table(sub) => TableRef::Standard(sub),
+                toml_edit::Item::Value(toml_edit::Value::InlineTable(sub)) => TableRef::Inline(sub),
+                _ => return None,
+            },
+            TableRef::Inline(table) => match table.get_mut(part)? {
+                toml_edit::Value::InlineTable(sub) => TableRef::Inline(sub),
+                _ => return None,
+            },
+        };
     }
     Some(current)
 }
@@ -824,6 +883,9 @@ fn json_table(value: &Value) -> Result<toml_edit::Table> {
     let object = value.as_object().context("expected object")?;
     let mut table = toml_edit::Table::new();
     for (key, value) in object {
+        if value.is_null() {
+            continue;
+        }
         if value.is_object() {
             table.insert(key, toml_edit::Item::Table(json_table(value)?));
         } else {
@@ -864,6 +926,9 @@ fn json_inline_table(value: &Value) -> Result<toml_edit::InlineTable> {
     let object = value.as_object().context("expected object")?;
     let mut table = toml_edit::InlineTable::new();
     for (key, value) in object {
+        if value.is_null() {
+            continue;
+        }
         table.insert(key, json_value(value)?);
     }
     Ok(table)
@@ -995,9 +1060,79 @@ unknown_gamepad_field = 7
         assert!(output.contains("unknown_popup_field = \"keep me\""));
         assert!(output.contains("on_window_focus = true"));
         assert!(output.contains("unknown_gamepad_field = 7"));
-        assert!(output.contains("width = \"15%\""));
+        assert!(output.contains("width = \"15%\" # keep this comment"));
         assert!(output.contains("preset = \"xbox\""));
         assert!(output.contains("# top comment"));
+    }
+
+    #[test]
+    fn patch_updates_and_removes_keys_inside_toml_inline_tables() {
+        let source = r#"[gamepad.navi]
+pointer = { enabled = true, speed = 1200 }
+bindings = { BTN_SOUTH = "pointer.left", BTN_EAST = "pointer.right" }
+"#;
+        let patch = json!({
+            "set": {
+                "gamepad.navi.pointer.speed": 2400,
+                "gamepad.navi.bindings.BTN_NORTH": "key.enter"
+            },
+            "remove": ["gamepad.navi.bindings.BTN_SOUTH"]
+        });
+        let output = apply_patch(source, &patch).expect("inline table patch succeeds");
+        let parsed: toml::Value = toml::from_str(&output).expect("patched TOML parses");
+        assert_eq!(
+            parsed["gamepad"]["navi"]["pointer"]["speed"].as_integer(),
+            Some(2400)
+        );
+        assert_eq!(
+            parsed["gamepad"]["navi"]["pointer"]["enabled"].as_bool(),
+            Some(true)
+        );
+        let bindings = parsed["gamepad"]["navi"]["bindings"]
+            .as_table()
+            .expect("bindings table");
+        assert!(
+            !bindings.contains_key("BTN_SOUTH"),
+            "removed key must be gone"
+        );
+        assert_eq!(
+            bindings.get("BTN_EAST").and_then(toml::Value::as_str),
+            Some("pointer.right")
+        );
+        assert_eq!(
+            bindings.get("BTN_NORTH").and_then(toml::Value::as_str),
+            Some("key.enter")
+        );
+        // Inline representation is preserved rather than failing or corrupting structure.
+        assert!(output.contains("pointer = {"), "{output}");
+        assert!(output.contains("bindings = {"), "{output}");
+    }
+
+    #[test]
+    fn patch_omits_null_optional_fields_in_whole_table_objects_and_implicit_parents() {
+        let style = serde_json::to_value(niri_xmb::config::StyleConfig::default()).unwrap();
+        assert!(style.get("show_urgent_ring").is_some_and(Value::is_null));
+        let patch = json!({
+            "set": {
+                "style": style,
+                "gamepad.navi.pointer.speed": 1500
+            },
+            "remove": []
+        });
+        let output = apply_patch("", &patch).expect("whole-table patch with null field succeeds");
+        assert!(!output.contains("show_urgent_ring"));
+        assert!(
+            !output.contains("[gamepad]\n"),
+            "must not emit empty [gamepad] header:\n{output}"
+        );
+        assert!(
+            !output.contains("[gamepad.navi]\n"),
+            "must not emit empty [gamepad.navi] header:\n{output}"
+        );
+        assert!(output.contains("[gamepad.navi.pointer]"), "{output}");
+        let parsed = niri_xmb::config::Config::from_toml_str(&output, Path::new("."))
+            .expect("patched config validates");
+        assert_eq!(parsed.gamepad.navi.pointer.speed, 1500.0);
     }
     #[test]
     fn patch_sets_bars_and_placements_as_tables() {

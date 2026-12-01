@@ -24,6 +24,21 @@ use std::time::{Duration, Instant};
 const STREAM_PROTOCOL: u64 = 1;
 /// Maximum single NDJSON frame size accepted from the subscribe stream.
 const MAX_FRAME_BYTES: usize = 256 * 1024 + 4096;
+/// Write timeout when sending the initial subscribe command.
+const STREAM_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
+/// Deadline for receiving a validated `hello` frame after connecting.
+const STREAM_HELLO_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Bounded reconnect delay: preserve the fast ~1.5 s takeover window for the
+/// first disconnects, then back off up to 5 s while the daemon stays down.
+fn reconnect_backoff(consecutive_reconnects: u64) -> Duration {
+    match consecutive_reconnects {
+        0..=2 => Duration::from_millis(500),
+        3 => Duration::from_millis(1000),
+        4 => Duration::from_millis(2000),
+        _ => Duration::from_secs(5),
+    }
+}
 
 #[derive(Clone, Default)]
 pub(super) struct LiveState {
@@ -134,6 +149,20 @@ impl LiveState {
         self.snapshot_revision = self.snapshot_revision.wrapping_add(1);
     }
 
+    /// Clear transient pressed-button/axis telemetry on disconnect so held
+    /// inputs do not stay stuck in the UI while the daemon is unreachable.
+    pub(super) fn clear_live_gamepad(&mut self) {
+        if let Some(gamepad) = self
+            .status
+            .get_mut("gamepad")
+            .and_then(Value::as_object_mut)
+        {
+            gamepad.remove("live");
+        }
+        self.gamepad_hz = 0.0;
+        self.gamepad_at = None;
+    }
+
     /// Apply one decoded NDJSON frame from the subscribe stream.
     /// Returns `false` if the frame violates the subscribe handshake protocol.
     pub(super) fn apply_stream_frame(
@@ -157,6 +186,16 @@ impl LiveState {
                 self.consecutive_reconnects = 0;
                 self.error.clear();
                 self.updated_at = Some(now);
+            }
+            Some("error") => {
+                self.error = frame["message"]
+                    .as_str()
+                    .unwrap_or("daemon stream error")
+                    .to_string();
+            }
+            _ if !self.stream_alive => {
+                self.error = "daemon stream sent frame before hello".to_string();
+                return false;
             }
             Some("snapshot") => {
                 self.set_snapshot(frame["snapshot"].clone());
@@ -205,12 +244,6 @@ impl LiveState {
                 self.updated_at = Some(now);
             }
             Some("verb") => self.push_verb_frame(frame),
-            Some("error") => {
-                self.error = frame["message"]
-                    .as_str()
-                    .unwrap_or("daemon stream error")
-                    .to_string();
-            }
             _ => {}
         }
         true
@@ -254,20 +287,39 @@ pub(super) fn spawn_live(
         .name("niri-xmb-studio-live".into())
         .spawn(move || {
             while !stop.load(Ordering::Relaxed) {
-                // Seed once per connection: status (socket/mirror paths,
-                // niri health) plus the mirrored snapshot file.
-                let status = run_niri(&niri_xmb, &["status"])
-                    .ok()
-                    .and_then(|text| serde_json::from_str::<Value>(&text).ok());
+                let consecutive = live
+                    .lock()
+                    .map(|state| state.consecutive_reconnects)
+                    .unwrap_or(0);
+                // Prefer direct socket `Status` to avoid forking `niri-xmb`
+                // on every backoff iteration while the daemon is stopped; fall
+                // back to the CLI binary on the initial probe only.
+                let default_socket = control_socket_path(None);
+                let status =
+                    socket_json_request(&default_socket, ControlCommand::Status).or_else(|| {
+                        (consecutive == 0)
+                            .then(|| {
+                                run_niri(&niri_xmb, &["status"])
+                                    .ok()
+                                    .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+                            })
+                            .flatten()
+                    });
                 let socket = control_socket_path(status.as_ref());
-                let snapshot = status
+                let mirror_path = status
                     .as_ref()
                     .and_then(|status| status["snapshot_mirror"].as_str())
                     .map(PathBuf::from)
+                    .or_else(niri_xmb::paths::snapshot_mirror_path);
+                let snapshot = mirror_path
                     .and_then(|path| fs::read_to_string(path).ok())
                     .and_then(|text| serde_json::from_str::<Value>(&text).ok())
                     .or_else(|| {
-                        socket_json_request(&socket, ControlCommand::Snapshot { output: None })
+                        if status.is_some() || socket != default_socket {
+                            socket_json_request(&socket, ControlCommand::Snapshot { output: None })
+                        } else {
+                            None
+                        }
                     });
                 if let Ok(mut state) = live.lock() {
                     if let Some(status) = status {
@@ -288,19 +340,25 @@ pub(super) fn spawn_live(
                     return; // stop requested
                 }
                 // Stream ended (daemon restart or old daemon): record the
-                // disconnect so the UI reports reconnecting instead of
-                // stale telemetry, then reseed and reconnect.
-                if let Ok(mut state) = live.lock() {
+                // disconnect and clear transient live pad telemetry so held
+                // buttons never stay stuck, then back off and reconnect.
+                let delay = if let Ok(mut state) = live.lock() {
                     state.stream_alive = false;
+                    state.clear_live_gamepad();
                     state.reconnects += 1;
                     state.consecutive_reconnects += 1;
-                }
+                    reconnect_backoff(state.consecutive_reconnects)
+                } else {
+                    reconnect_backoff(1)
+                };
                 ctx.request_repaint();
-                for _ in 0..5 {
+                let sleep_until = Instant::now() + delay;
+                while Instant::now() < sleep_until {
                     if stop.load(Ordering::Relaxed) {
                         return;
                     }
-                    thread::sleep(Duration::from_millis(100));
+                    let remaining = sleep_until.saturating_duration_since(Instant::now());
+                    thread::sleep(remaining.min(Duration::from_millis(100)));
                 }
             }
         })
@@ -323,15 +381,28 @@ fn stream_live(
 
 fn stream_live_on(
     ctx: &egui::Context,
-    mut stream: UnixStream,
+    stream: UnixStream,
     live: &Arc<Mutex<LiveState>>,
     stop: &Arc<AtomicBool>,
     read_timeout: Duration,
 ) -> bool {
+    stream_live_on_with_hello_timeout(ctx, stream, live, stop, read_timeout, STREAM_HELLO_TIMEOUT)
+}
+
+fn stream_live_on_with_hello_timeout(
+    ctx: &egui::Context,
+    mut stream: UnixStream,
+    live: &Arc<Mutex<LiveState>>,
+    stop: &Arc<AtomicBool>,
+    read_timeout: Duration,
+    hello_timeout: Duration,
+) -> bool {
     let _ = stream.set_read_timeout(Some(read_timeout));
+    let _ = stream.set_write_timeout(Some(STREAM_WRITE_TIMEOUT));
     let Ok(mut writer) = stream.try_clone() else {
         return false;
     };
+    let _ = writer.set_write_timeout(Some(STREAM_WRITE_TIMEOUT));
     let subscribe = format!(
         "{}\n",
         serialize_command(ControlCommand::Subscribe { version: 1 })
@@ -345,12 +416,20 @@ fn stream_live_on(
         // A new connection, maybe to a restarted daemon, counts `seq` anew.
         state.last_verb_seq = None;
     }
+    let connected_at = Instant::now();
+    let mut handshake_complete = false;
     let mut read_buf = [0u8; 4096];
     let mut pending: Vec<u8> = Vec::new();
     let mut last_gamepad: Option<Instant> = None;
     loop {
         if stop.load(Ordering::Relaxed) {
             return true;
+        }
+        if !handshake_complete && connected_at.elapsed() >= hello_timeout {
+            if let Ok(mut state) = live.lock() {
+                state.error = "daemon stream hello timed out".to_string();
+            }
+            return false;
         }
         match stream.read(&mut read_buf) {
             Ok(0) => return false,
@@ -371,10 +450,16 @@ fn stream_live_on(
                         continue;
                     };
                     let now = Instant::now();
-                    let keep_open = live
+                    let (keep_open, alive) = live
                         .lock()
-                        .map(|mut state| state.apply_stream_frame(&frame, now, &mut last_gamepad))
-                        .unwrap_or(true);
+                        .map(|mut state| {
+                            let ok = state.apply_stream_frame(&frame, now, &mut last_gamepad);
+                            (ok, state.stream_alive)
+                        })
+                        .unwrap_or((true, handshake_complete));
+                    if alive {
+                        handshake_complete = true;
+                    }
                     ctx.request_repaint();
                     if !keep_open {
                         return false;
@@ -906,6 +991,11 @@ mod tests {
         let mut last_gamepad = None;
         assert!(state.status.is_null());
         assert_eq!(state.popup_revision, 0);
+        assert!(state.apply_stream_frame(
+            &json!({"type": "hello", "protocol": 1, "instance": "daemon-1"}),
+            Instant::now(),
+            &mut last_gamepad,
+        ));
         let ok = state.apply_stream_frame(
             &json!({
                 "type": "popup",
@@ -1131,5 +1221,96 @@ mod tests {
         let verbs = state.take_verbs();
         assert_eq!(verbs.len(), VERB_QUEUE_LEN);
         assert!(verbs.iter().all(|verb| *verb == Verb::Down));
+    }
+
+    #[test]
+    fn pre_hello_data_frames_are_rejected_without_mutating_state() {
+        let mut state = LiveState::default();
+        let mut last_gamepad = None;
+        for frame in [
+            json!({"type": "snapshot", "snapshot": {"outputs": [{"name": "DP-1"}]}}),
+            json!({"type": "popup", "popup": {"visible": true, "mode": "manual"}}),
+            json!({"type": "gamepad", "gamepad": {"enabled": true, "live": [{"buttons": ["BTN_SOUTH"]}]}}),
+            json!({"type": "verb", "verb": "down", "seq": 1}),
+        ] {
+            let ok = state.apply_stream_frame(&frame, Instant::now(), &mut last_gamepad);
+            assert!(!ok, "frame before hello must be rejected: {frame}");
+        }
+        assert!(!state.stream_alive);
+        assert!(state.snapshot.is_null());
+        assert!(state.status.is_null());
+        assert!(state.take_verbs().is_empty());
+    }
+
+    #[test]
+    fn silent_peer_times_out_waiting_for_hello() {
+        let (client, mut server) = UnixStream::pair().expect("unix pair");
+        let live = Arc::new(Mutex::new(LiveState::default()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let ctx = egui::Context::default();
+
+        let live_worker = Arc::clone(&live);
+        let stop_worker = Arc::clone(&stop);
+        let ctx_worker = ctx.clone();
+        let started = Instant::now();
+        let worker = thread::spawn(move || {
+            stream_live_on_with_hello_timeout(
+                &ctx_worker,
+                client,
+                &live_worker,
+                &stop_worker,
+                Duration::from_millis(20),
+                Duration::from_millis(80),
+            )
+        });
+
+        let mut sub_buf = [0u8; 64];
+        let _ = server.read(&mut sub_buf).expect("read subscribe command");
+        // Keep server open without sending `hello`; client must time out and exit.
+        let stopped = worker.join().expect("worker joined");
+        assert!(!stopped);
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "hello deadline must expire promptly"
+        );
+        let state = live.lock().unwrap();
+        assert!(!state.stream_alive);
+        assert!(state.error.contains("hello timed out"), "{}", state.error);
+        drop(server);
+    }
+
+    #[test]
+    fn reconnect_backoff_preserves_takeover_window_and_caps_at_five_seconds() {
+        assert_eq!(reconnect_backoff(1), Duration::from_millis(500));
+        assert_eq!(reconnect_backoff(2), Duration::from_millis(500));
+        assert_eq!(reconnect_backoff(3), Duration::from_millis(1000));
+        assert_eq!(reconnect_backoff(4), Duration::from_millis(2000));
+        assert_eq!(reconnect_backoff(5), Duration::from_secs(5));
+        assert_eq!(reconnect_backoff(20), Duration::from_secs(5));
+    }
+
+    #[test]
+    fn disconnect_clears_stale_pressed_gamepad_telemetry() {
+        let mut state = LiveState {
+            stream_alive: true,
+            status: json!({
+                "gamepad": {
+                    "enabled": true,
+                    "connected": [{"name": "Pad", "path": "/dev/input/event0"}],
+                    "live": [{"buttons": ["BTN_SOUTH"], "axes": {"ABS_X": 0.9}}]
+                }
+            }),
+            gamepad_hz: 60.0,
+            gamepad_at: Some(Instant::now()),
+            ..Default::default()
+        };
+        assert!(GamepadLiveView::from_status(&state.status).button("BTN_SOUTH"));
+        state.clear_live_gamepad();
+        let view = GamepadLiveView::from_status(&state.status);
+        assert!(!view.button("BTN_SOUTH"));
+        assert!(view.axes.is_empty());
+        assert_eq!(view.connected, 1, "connected metadata stays intact");
+        assert_eq!(state.gamepad_hz, 0.0);
+        assert!(state.gamepad_at.is_none());
     }
 }
