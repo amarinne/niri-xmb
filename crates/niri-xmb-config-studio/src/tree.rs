@@ -22,9 +22,9 @@ impl Section {
     /// Page tab labels; empty for one-page sections.
     pub(crate) fn pages(self) -> Vec<&'static str> {
         match self {
-            Self::Controller => ControllerTab::ALL.iter().map(|tab| tab.label()).collect(),
             Self::Popup => PopupTab::ALL.iter().map(|tab| tab.label()).collect(),
-            Self::FlyDigi | Self::Keyboard => Vec::new(),
+            Self::Controller => ControllerTab::ALL.iter().map(|tab| tab.label()).collect(),
+            Self::Bars | Self::Keyboard | Self::FlyDigi => Vec::new(),
         }
     }
 }
@@ -33,11 +33,11 @@ impl StudioApp {
     /// The shown page tab of the current section.
     pub(crate) fn current_page(&self) -> Option<usize> {
         match self.section {
-            Section::Controller => ControllerTab::ALL
+            Section::Popup => PopupTab::ALL.iter().position(|tab| *tab == self.popup_tab),
+            Section::Controller if self.gamepad_enabled() => ControllerTab::ALL
                 .iter()
                 .position(|tab| *tab == self.controller_tab),
-            Section::Popup => PopupTab::ALL.iter().position(|tab| *tab == self.popup_tab),
-            Section::FlyDigi | Section::Keyboard => None,
+            Section::Controller | Section::Bars | Section::Keyboard | Section::FlyDigi => None,
         }
     }
 
@@ -50,6 +50,11 @@ impl StudioApp {
 
     fn show_page(&mut self, page: usize) {
         match self.section {
+            Section::Popup => {
+                if let Some(tab) = PopupTab::ALL.get(page) {
+                    self.popup_tab = *tab;
+                }
+            }
             Section::Controller => {
                 if let Some(tab) = ControllerTab::ALL.get(page)
                     && *tab != self.controller_tab
@@ -57,12 +62,7 @@ impl StudioApp {
                     self.select_controller_tab(*tab);
                 }
             }
-            Section::Popup => {
-                if let Some(tab) = PopupTab::ALL.get(page) {
-                    self.popup_tab = *tab;
-                }
-            }
-            Section::FlyDigi | Section::Keyboard => {}
+            Section::Bars | Section::Keyboard | Section::FlyDigi => {}
         }
     }
 

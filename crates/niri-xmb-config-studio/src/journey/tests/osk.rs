@@ -4,10 +4,9 @@
 
 use super::*;
 
-/// Enable bars and add one, by verbs: stops 1 (Enabled) and 2 (Add bar).
+/// Add a bar on the top-level Bars section by verbs: stop 0 (Enabled) and stop 1 (+ Add Bar).
 fn add_a_bar(harness: &mut Harness<StudioApp>) {
     activate(harness, 1);
-    activate(harness, 2);
     harness.step();
 }
 
@@ -33,11 +32,11 @@ fn osk_types_into_the_key_filter_keys_only() {
 /// arrows pick keys, Enter types, Backspace edits, Done closes.
 #[test]
 fn osk_types_into_a_text_field_keys_only() {
-    let mut harness = open_popup(PopupTab::Bars);
+    let mut harness = open_bars();
     add_a_bar(&mut harness);
 
-    // Stop 3 is the Output text box.
-    goto_stop(&mut harness, 3);
+    // Stop 2 is the Output text box.
+    goto_stop(&mut harness, 2);
     let before = journey_value(&harness, "bars.0.output")
         .as_str()
         .unwrap_or("")
@@ -88,7 +87,7 @@ fn osk_types_into_a_text_field_keys_only() {
         journey_value(&harness, "bars.0.output"),
         serde_json::json!(format!("{before}qw"))
     );
-    assert_eq!(focused_stop(&harness), Some(3));
+    assert_eq!(focused_stop(&harness), Some(2));
 }
 
 /// D8 live outputs picker, verbs only: the picker list cycles the
@@ -97,7 +96,7 @@ fn osk_types_into_a_text_field_keys_only() {
 /// may replace the injected snapshot.
 #[test]
 fn output_picker_cycles_live_outputs_keys_only() {
-    let mut harness = open_popup(PopupTab::Bars);
+    let mut harness = open_bars();
     harness.state().live.lock().expect("live").snapshot = serde_json::json!({
         "generation": 1,
         "focused_window": null,
@@ -111,8 +110,8 @@ fn output_picker_cycles_live_outputs_keys_only() {
     let names = harness.state().live_output_names();
     assert!(!names.is_empty(), "the injected snapshot lists outputs");
 
-    // Stop 4 is the picker beside the Output box at stop 3.
-    goto_stop(&mut harness, 4);
+    // Stop 3 is the picker beside the Output box at stop 2.
+    goto_stop(&mut harness, 3);
     let start = journey_value(&harness, "bars.0.output")
         .as_str()
         .unwrap_or("")

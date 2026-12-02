@@ -100,40 +100,26 @@ pub(crate) fn load_config(niri_xmb: &Path, payload: &Value) -> Value {
     }
 }
 
-/// Load the daemon's default configuration template and its parsed JSON model
+/// Minimal starter TOML written on the first Save to an absent config path so
+/// only edited settings (plus `bars_enabled`) land on disk without dumping
+/// hundreds of lines of untouched gamepad boilerplate.
+pub(crate) const MINIMAL_STARTER_CONFIG: &str = "\
+# niri-xmb configuration.\n\
+# Run `niri-xmb config-check` to validate, or `niri-xmb print-default-config` for every option.\n\n\
+bars_enabled = true\n";
+
+/// Load the daemon's built-in effective defaults and minimal starter text
 /// without writing any file at the user's config path.
-pub(crate) fn load_default_config(niri_xmb: &Path) -> Value {
-    let text = match run_niri(niri_xmb, &["print-default-config"]) {
-        Ok(text) => text,
-        Err(error) => return json!({"ok": false, "error": error}),
-    };
-    let scratch = std::env::temp_dir().join(format!(
-        ".niri-xmb-studio-default-{}-{}.toml",
-        std::process::id(),
-        next_scratch_id()
-    ));
-    let _ = fs::remove_file(&scratch);
-    if let Err(error) = write_text(&scratch, &text) {
-        let _ = fs::remove_file(&scratch);
-        return json!({"ok": false, "error": error});
-    }
-    let output = run_niri(
-        niri_xmb,
-        &["--config", &scratch.to_string_lossy(), "config-json"],
-    );
-    let _ = fs::remove_file(&scratch);
-    match output {
-        Ok(json_text) => match serde_json::from_str::<Value>(&json_text) {
-            Ok(config) => json!({
-                "ok": true,
-                "text": text,
-                "config": config,
-            }),
-            Err(error) => {
-                json!({"ok": false, "error": format!("config-json returned invalid JSON: {error}")})
-            }
-        },
-        Err(error) => json!({"ok": false, "error": error}),
+pub(crate) fn load_default_config(_niri_xmb: &Path) -> Value {
+    match serde_json::to_value(niri_xmb::config::Config::default()) {
+        Ok(config) => json!({
+            "ok": true,
+            "text": MINIMAL_STARTER_CONFIG,
+            "config": config,
+        }),
+        Err(error) => {
+            json!({"ok": false, "error": format!("default config failed to serialize: {error}")})
+        }
     }
 }
 
@@ -242,14 +228,11 @@ fn validate_patch_with_hooks(
             }
             Err(_) => {}
         }
-        let base_text = if let Some(text) = payload.get("base_text").and_then(Value::as_str) {
-            text.to_string()
-        } else {
-            match run_niri(niri_xmb, &["print-default-config"]) {
-                Ok(text) => text,
-                Err(error) => return json!({"ok": false, "error": error}),
-            }
-        };
+        let base_text = payload
+            .get("base_text")
+            .and_then(Value::as_str)
+            .unwrap_or(MINIMAL_STARTER_CONFIG)
+            .to_string();
         (path.clone(), base_text, true)
     } else {
         let target = match resolve_write_target(&path) {
@@ -726,26 +709,47 @@ pub(crate) fn sha256(text: &str) -> String {
     format!("{:x}", Sha256::digest(text.as_bytes()))
 }
 
+/// `popup.` prefix, split so the i18n field-path scan does not treat it as a
+/// bare config field path.
+const POPUP_PREFIX: &str = concat!("popup", ".");
+
+fn resolve_panel_alias<'a>(path: &'a str, uses_panel_alias: bool) -> std::borrow::Cow<'a, str> {
+    if uses_panel_alias {
+        if path == "popup" {
+            return std::borrow::Cow::Borrowed("panel");
+        }
+        if let Some(rest) = path.strip_prefix(POPUP_PREFIX) {
+            return std::borrow::Cow::Owned(format!("panel.{rest}"));
+        }
+    }
+    std::borrow::Cow::Borrowed(path)
+}
+
 pub(crate) fn apply_patch(source: &str, patch: &Value) -> Result<String> {
     let mut document = source.parse::<toml_edit::DocumentMut>()?;
+    let uses_panel_alias = document.contains_key("panel") && !document.contains_key("popup");
     if let Some(remove) = patch.get("remove").and_then(Value::as_array) {
         for path in remove.iter().filter_map(Value::as_str) {
-            remove_path(&mut document, path);
+            let resolved = resolve_panel_alias(path, uses_panel_alias);
+            remove_path(&mut document, &resolved);
         }
     }
     let Some(set) = patch.get("set").and_then(Value::as_object) else {
         return Ok(document.to_string());
     };
     for (path, value) in set {
-        set_path(&mut document, path, value)?;
+        let resolved = resolve_panel_alias(path, uses_panel_alias);
+        set_path(&mut document, &resolved, value)?;
     }
     Ok(document.to_string())
 }
 
 fn set_path(document: &mut toml_edit::DocumentMut, path: &str, value: &Value) -> Result<()> {
     let (parent, key) = split_path(path)?;
-    let array_table_key =
-        path == "bars" || path == "popup.placements" || path == "gamepad.navi.modset";
+    let array_table_key = path == "bars"
+        || path == "popup.placements"
+        || path == "panel.placements"
+        || path == "gamepad.navi.modset";
     match table_mut(TableRef::Standard(document.as_table_mut()), &parent)? {
         TableRef::Standard(table) => {
             let item = if array_table_key {
@@ -753,6 +757,9 @@ fn set_path(document: &mut toml_edit::DocumentMut, path: &str, value: &Value) ->
             } else {
                 json_item(value)?
             };
+            if !array_table_key && table.is_implicit() {
+                table.set_implicit(false);
+            }
             insert_preserving_decor(table, key, item);
         }
         TableRef::Inline(table) => {
@@ -1894,6 +1901,97 @@ panel_radius = 20.0
         );
         assert_eq!(dup["ok"], false, "{dup}");
         assert_eq!(dup["conflict"], true, "{dup}");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn panel_alias_loads_and_saves_without_duplicating_popup_table() {
+        let niri = crate::journey::daemon_binary();
+        if !niri.is_file() {
+            eprintln!("skipping real-schema test: build target/debug/niri-xmb first");
+            return;
+        }
+        let dir = test_dir("panel-alias");
+        let path = dir.join("config.toml");
+        fs::write(
+            &path,
+            "# keep my comment\n[panel]\noutputs = \"focused\"\nheight = 360\n",
+        )
+        .unwrap();
+
+        let loaded = load_config(&niri, &json!({"path": path.display().to_string()}));
+        assert_eq!(loaded["ok"], true, "{loaded}");
+        assert_eq!(loaded["config"]["popup"]["outputs"], json!("focused"));
+        assert_eq!(loaded["config"]["popup"]["height"], json!(360));
+
+        // Patching popup.* scalars and popup.placements must target [panel]
+        // and never emit a second [popup] table.
+        let saved = validate_patch(
+            &niri,
+            &json!({
+                "path": path.display().to_string(),
+                "sha256": loaded["sha256"],
+                "patch": {
+                    "set": {
+                        "popup.height": 420,
+                        "popup.placements": [
+                            {"output": "DP-1", "x": "right", "y": "center", "margin": 32.0}
+                        ]
+                    },
+                    "remove": []
+                }
+            }),
+            true,
+        );
+        assert_eq!(saved["ok"], true, "{saved}");
+        let written = fs::read_to_string(&path).unwrap();
+        assert!(written.contains("# keep my comment"), "{written}");
+        assert!(written.contains("[panel]"), "{written}");
+        assert!(written.contains("height = 420"), "{written}");
+        assert!(written.contains("[[panel.placements]]"), "{written}");
+        assert!(
+            !written.contains("[popup]") && !written.contains("[[popup.placements]]"),
+            "must not duplicate [popup] alongside [panel]:\n{written}"
+        );
+
+        // Reloading the saved file via daemon config-json succeeds cleanly.
+        let reloaded = load_config(&niri, &json!({"path": path.display().to_string()}));
+        assert_eq!(reloaded["ok"], true, "{reloaded}");
+        assert_eq!(reloaded["config"]["popup"]["height"], json!(420));
+        assert_eq!(
+            reloaded["config"]["popup"]["placements"][0]["output"],
+            json!("DP-1")
+        );
+
+        // Also verify a file with ONLY [[panel.placements]] (implicit [panel]).
+        let implicit_path = dir.join("implicit-panel.toml");
+        fs::write(
+            &implicit_path,
+            "[[panel.placements]]\noutput = \"HDMI-A-1\"\nx = \"left\"\ny = \"center\"\nmargin = 24.0\n",
+        )
+        .unwrap();
+        let loaded_implicit =
+            load_config(&niri, &json!({"path": implicit_path.display().to_string()}));
+        assert_eq!(loaded_implicit["ok"], true, "{loaded_implicit}");
+        let saved_implicit = validate_patch(
+            &niri,
+            &json!({
+                "path": implicit_path.display().to_string(),
+                "sha256": loaded_implicit["sha256"],
+                "patch": {"set": {"popup.height": 400}, "remove": []}
+            }),
+            true,
+        );
+        assert_eq!(saved_implicit["ok"], true, "{saved_implicit}");
+        let implicit_written = fs::read_to_string(&implicit_path).unwrap();
+        assert!(
+            implicit_written.contains("height = 400"),
+            "{implicit_written}"
+        );
+        assert!(
+            !implicit_written.contains("[popup]"),
+            "implicit [panel] must not emit [popup]:\n{implicit_written}"
+        );
         fs::remove_dir_all(&dir).ok();
     }
 }

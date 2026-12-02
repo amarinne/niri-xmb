@@ -676,8 +676,10 @@ fn worker(
 }
 
 pub(crate) struct Page {
-    jobs: Sender<Job>,
-    events: Receiver<Event>,
+    pending_source: Option<Box<dyn Source>>,
+    jobs: Option<Sender<Job>>,
+    events: Option<Receiver<Event>>,
+    hardware_opted_in: bool,
     summary: Option<Summary>,
     summary_error: Option<String>,
     selected: usize,
@@ -694,7 +696,6 @@ pub(crate) struct Page {
     profile_loading: bool,
     slots: [Option<Snapshot>; PROFILE_SLOTS],
     notice: Option<Notice>,
-    requested_initial: bool,
     pending_write: Option<usize>,
     pub(super) different_controller: bool,
     pub(super) pending_switch: bool,
@@ -790,22 +791,22 @@ impl Default for Page {
 }
 
 impl Page {
+    /// Start in an idle state with no USB worker spawned. Clicking the rail
+    /// item shows the explicit Read Controller gate; USB I/O starts only when
+    /// the user opts in via [`Self::connect_hardware`].
     pub(crate) fn new() -> Self {
-        Self::with_source(UsbSource::default())
+        Self::lazy_with_source(UsbSource::default())
     }
 
-    fn with_source(source: impl Source) -> Self {
-        let (jobs, job_rx) = mpsc::channel::<Job>();
-        let (event_tx, events) = mpsc::channel::<Event>();
-        let latest = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
-        let worker_latest = std::sync::Arc::clone(&latest);
-        std::thread::Builder::new()
-            .name("flydigi-config".to_string())
-            .spawn(move || worker(Box::new(source), job_rx, event_tx, worker_latest))
-            .ok();
+    /// Build a page that defers worker spawn and USB access until explicit
+    /// opt-in. Used by production (`UsbSource`) and tests verifying zero
+    /// automatic USB I/O.
+    pub(crate) fn lazy_with_source(source: impl Source) -> Self {
         Self {
-            jobs,
-            events,
+            pending_source: Some(Box::new(source)),
+            jobs: None,
+            events: None,
+            hardware_opted_in: false,
             summary: None,
             summary_error: None,
             selected: 0,
@@ -815,14 +816,13 @@ impl Page {
             baseline_led: None,
             activity: None,
             request_id: 0,
-            latest,
+            latest: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
             revision: 0,
             derived: derived::Derived::default(),
             started: None,
             profile_loading: false,
             slots: std::array::from_fn(|_| None),
             notice: None,
-            requested_initial: false,
             pending_write: None,
             different_controller: false,
             pending_switch: false,
@@ -840,6 +840,62 @@ impl Page {
         }
     }
 
+    #[cfg(test)]
+    fn with_source(source: impl Source) -> Self {
+        let mut page = Self::lazy_with_source(source);
+        page.hardware_opted_in = true;
+        page.ensure_worker();
+        page
+    }
+
+    #[cfg(test)]
+    pub(crate) fn worker_spawned(&self) -> bool {
+        self.jobs.is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn hardware_opted_in(&self) -> bool {
+        self.hardware_opted_in
+    }
+
+    fn ensure_worker(&mut self) -> bool {
+        if self.jobs.is_some() {
+            return true;
+        }
+        let Some(source) = self.pending_source.take() else {
+            return false;
+        };
+        let (jobs, job_rx) = mpsc::channel::<Job>();
+        let (event_tx, events) = mpsc::channel::<Event>();
+        let worker_latest = std::sync::Arc::clone(&self.latest);
+        if std::thread::Builder::new()
+            .name("flydigi-config".to_string())
+            .spawn(move || worker(source, job_rx, event_tx, worker_latest))
+            .is_err()
+        {
+            return false;
+        }
+        self.jobs = Some(jobs);
+        self.events = Some(events);
+        true
+    }
+
+    fn send_job(&mut self, job: Job) -> bool {
+        if !self.ensure_worker() {
+            return false;
+        }
+        self.jobs
+            .as_ref()
+            .is_some_and(|jobs| jobs.send(job).is_ok())
+    }
+
+    /// Explicit opt-in from the Read Controller card: spawn the worker lazily
+    /// and read identity plus the active slot.
+    pub(crate) fn connect_hardware(&mut self) {
+        self.hardware_opted_in = true;
+        self.refresh();
+    }
+
     pub(crate) fn show(&mut self, ui: &mut egui::Ui, hot_save: bool) {
         self.content_stops.clear();
         self.poll();
@@ -847,11 +903,11 @@ impl Page {
         if let Some(collapse) = &self.collapse {
             collapse.apply(ui.ctx());
         }
-        if !self.requested_initial {
-            self.requested_initial = true;
-            self.refresh();
-        }
         self.header(ui);
+        if !self.hardware_opted_in {
+            self.connect_card(ui);
+            return;
+        }
         self.status_card(ui, hot_save);
         self.slot_bar(ui);
         self.write_bar(ui);
@@ -1106,13 +1162,9 @@ impl Page {
         self.imported_profile = false;
         self.invalidate();
         self.begin(Activity::Refresh);
-        if self
-            .jobs
-            .send(Job::SwitchController {
-                id: self.request_id,
-            })
-            .is_err()
-        {
+        if !self.send_job(Job::SwitchController {
+            id: self.request_id,
+        }) {
             self.activity = None;
             self.notice = Some(Notice::error("Controller worker stopped"));
             return false;
@@ -1180,7 +1232,7 @@ impl Page {
                 led: self.baseline_led.clone(),
             }),
         };
-        if self.jobs.send(job).is_err() {
+        if !self.send_job(job) {
             self.activity = None;
             self.notice = Some(Notice::error("Controller worker stopped"));
         }
@@ -1202,14 +1254,10 @@ impl Page {
         } else {
             OpenTarget::Active
         };
-        if self
-            .jobs
-            .send(Job::Refresh {
-                id: self.request_id,
-                target,
-            })
-            .is_err()
-        {
+        if !self.send_job(Job::Refresh {
+            id: self.request_id,
+            target,
+        }) {
             self.activity = None;
             self.notice = Some(Notice::error("Controller worker stopped"));
         }
@@ -1270,14 +1318,10 @@ impl Page {
         self.begin(Activity::Read(slot));
         self.profile_loading = true;
         self.notice = None;
-        if self
-            .jobs
-            .send(Job::Load {
-                id: self.request_id,
-                slot,
-            })
-            .is_err()
-        {
+        if !self.send_job(Job::Load {
+            id: self.request_id,
+            slot,
+        }) {
             self.fail_worker("Controller worker stopped");
         }
     }
@@ -1300,8 +1344,8 @@ impl Page {
     }
 
     fn poll(&mut self) {
-        loop {
-            let event = match self.events.try_recv() {
+        while let Some(recv) = self.events.as_ref().map(mpsc::Receiver::try_recv) {
+            let event = match recv {
                 Ok(event) => event,
                 Err(mpsc::TryRecvError::Empty) => break,
                 Err(mpsc::TryRecvError::Disconnected) => {
@@ -1800,7 +1844,7 @@ mod tests {
     }
 
     fn seed_loaded(page: &mut Page) {
-        page.requested_initial = true;
+        page.hardware_opted_in = true;
         let config = fixture::config(0).expect("fixture profile");
         let led = fixture::led().expect("fixture lighting");
         page.selected = 0;
@@ -1914,8 +1958,15 @@ mod tests {
 
     #[test]
     fn opening_the_page_loads_the_active_slot_after_identity_refresh() {
-        let (mut page, saves, loads) = test_page();
+        let (source, saves, loads) = TestSource::new();
+        let mut page = Page::lazy_with_source(source);
+        // Rendering before explicit Read Controller opt-in triggers zero USB I/O.
         render(&mut page, false);
+        assert!(!page.worker_spawned());
+        assert_eq!(loads.load(Ordering::SeqCst), 0);
+
+        // Explicit Read Controller opt-in spawns the worker and loads identity + active slot.
+        page.connect_hardware();
         for _ in 0..200 {
             render(&mut page, false);
             if page.config.is_some() && !page.busy() {

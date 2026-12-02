@@ -948,6 +948,7 @@ mod tests {
         std::fs::write(&config_path, "").unwrap();
 
         let mut harness = build_preview_test_app(config_path);
+        let parses_before = harness.state().preview.snapshot_parse_count;
         harness
             .state()
             .live
@@ -959,7 +960,7 @@ mod tests {
         wait_for_preview_frame(&mut harness, size, 0);
         let parses_after_first = harness.state().preview.snapshot_parse_count;
         let render_gen_after_first = harness.state().preview.render_generation;
-        assert_eq!(parses_after_first, 1);
+        assert_eq!(parses_after_first, parses_before + 1);
 
         // Multiple unchanged frames must neither reparse snapshot JSON nor enqueue renders.
         for _ in 0..5 {

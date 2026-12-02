@@ -73,6 +73,10 @@ pub(crate) fn tab_strip_rects(ctx: &egui::Context) -> Option<TabStripRects> {
 
 impl StudioApp {
     pub(super) fn controller_section(&mut self, ui: &mut Ui) {
+        if !self.gamepad_enabled() {
+            self.controller_disabled_card(ui);
+            return;
+        }
         self.buttons.page_origin = ui.min_rect().top();
         self.controller_page_header(ui);
 
@@ -128,6 +132,49 @@ impl StudioApp {
                 |ui| self.controller_tabs_panel(ui, &live, &view),
             );
         }
+    }
+
+    /// Verb-accessible opt-in card shown while `gamepad.enabled = false`.
+    fn controller_disabled_card(&mut self, ui: &mut Ui) {
+        let title = crate::i18n::label_for_key("ui.section.controller", "Controller");
+        section_card_keyed(ui, "controller-disabled", title, |ui| {
+            ui.label(
+                RichText::new(
+                    "Gamepad input is off. Enable it to configure buttons, sticks, and devices.",
+                )
+                .size(12.0)
+                .color(TEXT_MUTED),
+            );
+            ui.add_space(8.0);
+            let label = crate::i18n::label_for_key("ui.controller.enable", "Enable Gamepad");
+            let button = crate::tt(
+                ui.add(
+                    egui::Button::new(RichText::new(label).strong().color(crate::style::WHITE))
+                        .fill(ACCENT.gamma_multiply(0.55)),
+                ),
+                "ui.controller.enable",
+            );
+            crate::focus::mark_kind(ui, button.id, crate::focus::FieldKind::Action);
+            crate::focus::mark_row(
+                ui,
+                egui::Rect::from_min_max(
+                    button.rect.left_top(),
+                    egui::pos2(button.rect.left(), button.rect.bottom()),
+                ),
+                label,
+            );
+            self.note_content(&button);
+            if button.clicked() {
+                crate::model::set_json_path(
+                    &mut self.model,
+                    "gamepad.enabled",
+                    serde_json::Value::Bool(true),
+                );
+                if self.focus.is_active() {
+                    self.focus.sync_later(page_id(self.section.index(), 0));
+                }
+            }
+        });
     }
 
     /// The stage card and, on the Analog tab, the live stick card. The wide
@@ -462,15 +509,20 @@ mod headless_layout_tests {
         harness.step();
         {
             let app = harness.state_mut();
+            app.model["gamepad"]["enabled"] = serde_json::json!(true);
             app.section = Section::Controller;
             app.controller_tab = ControllerTab::Bindings;
             app.buttons.open_dock_code("BTN_SOUTH", Situation::Desktop);
         }
         harness.step();
         assert!(harness.state().buttons.dock_target().is_some());
+        let controller_idx = Section::Controller.index();
         // The first verb only shows the ring, on the shown section.
         key(&mut harness, egui::Key::ArrowDown);
-        assert_eq!(current_kind(&harness), Some(NodeKind::Section(0)));
+        assert_eq!(
+            current_kind(&harness),
+            Some(NodeKind::Section(controller_idx))
+        );
         // Confirm enters the section at its shown page.
         key(&mut harness, egui::Key::Enter);
         assert_eq!(current_kind(&harness), Some(NodeKind::Page(0)));
@@ -482,12 +534,19 @@ mod headless_layout_tests {
             harness.state().buttons.dock_target().is_none(),
             "switching tabs closes the dock, like a click"
         );
-        // Close goes out one level, to the rail; Down moves without wrap.
+        // Close goes out one level, to the rail; Down moves to FlyDigi without wrap.
         key(&mut harness, egui::Key::Escape);
-        assert_eq!(current_kind(&harness), Some(NodeKind::Section(0)));
-        key(&mut harness, egui::Key::ArrowUp);
-        assert_eq!(current_kind(&harness), Some(NodeKind::Section(0)));
+        assert_eq!(
+            current_kind(&harness),
+            Some(NodeKind::Section(controller_idx))
+        );
         key(&mut harness, egui::Key::ArrowDown);
+        key(&mut harness, egui::Key::ArrowDown);
+        assert_eq!(
+            current_kind(&harness),
+            Some(NodeKind::Section(Section::FlyDigi.index())),
+            "down stops at the bottom of the rail without wrapping"
+        );
         key(&mut harness, egui::Key::Enter);
         assert_eq!(harness.state().section, Section::FlyDigi);
         assert!(
@@ -559,6 +618,7 @@ mod headless_layout_tests {
             return;
         };
         harness.step();
+        harness.state_mut().model["gamepad"]["enabled"] = serde_json::json!(true);
         harness.state_mut().section = Section::Controller;
         harness.state_mut().controller_tab = ControllerTab::Device;
         harness.step();
@@ -599,6 +659,7 @@ mod headless_layout_tests {
         harness.step();
         {
             let app = harness.state_mut();
+            app.model["gamepad"]["enabled"] = serde_json::json!(true);
             app.section = Section::Controller;
             app.controller_tab = ControllerTab::Bindings;
             app.buttons.open_dock_code("BTN_SOUTH", Situation::Desktop);
@@ -633,11 +694,22 @@ mod headless_layout_tests {
             return;
         };
         harness.step();
-        harness.state_mut().section = Section::Controller;
-        harness.state_mut().controller_tab = ControllerTab::Bindings;
+        {
+            let app = harness.state_mut();
+            app.model["gamepad"]["enabled"] = serde_json::json!(true);
+            app.loaded["gamepad"]["enabled"] = serde_json::json!(true);
+            app.history_cursor["gamepad"]["enabled"] = serde_json::json!(true);
+            app.synced_model["gamepad"]["enabled"] = serde_json::json!(true);
+            app.section = Section::Controller;
+            app.controller_tab = ControllerTab::Bindings;
+        }
         harness.step();
+        let controller_idx = Section::Controller.index();
         press_verb(&mut harness, Verb::Down);
-        assert_eq!(current_kind(&harness), Some(NodeKind::Section(0)));
+        assert_eq!(
+            current_kind(&harness),
+            Some(NodeKind::Section(controller_idx))
+        );
         press_verb(&mut harness, Verb::Confirm);
         assert_eq!(current_kind(&harness), Some(NodeKind::Page(0)));
         // Next/previous switch the page tab and keep the depth.
@@ -648,7 +720,10 @@ mod headless_layout_tests {
         assert_eq!(harness.state().controller_tab, ControllerTab::Bindings);
         press_verb(&mut harness, Verb::Close);
         press_verb(&mut harness, Verb::Down);
-        assert_eq!(current_kind(&harness), Some(NodeKind::Section(1)));
+        assert_eq!(
+            current_kind(&harness),
+            Some(NodeKind::Section(Section::FlyDigi.index()))
+        );
         press_verb(&mut harness, Verb::Close);
         assert!(
             harness.state().show_menu,
@@ -672,6 +747,7 @@ mod headless_layout_tests {
             return;
         };
         harness.step();
+        harness.state_mut().model["gamepad"]["enabled"] = serde_json::json!(true);
         harness.state_mut().section = Section::Controller;
         let mut first = None;
         for tab in ControllerTab::ALL {

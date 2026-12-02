@@ -191,7 +191,6 @@ impl Page {
     /// presets drive the same rendering code as the live page.
     pub(crate) fn fixture(options: FixtureOptions) -> Self {
         let mut page = Page::with_source(FixtureSource);
-        page.requested_initial = true;
         page.select_slot(options.slot.min(PROFILE_SLOTS - 1));
         match options.state {
             FixtureState::Disconnected => {
