@@ -76,7 +76,9 @@
       "label": "Width"
     },
     "bars_enabled": {
-      "label": "Enabled"
+      "description": "Turn off when using Noctalia bar plugin",
+      "label": "Enabled",
+      "reason": "side-effect"
     },
     "behavior.border_drag": {
       "label": "Border Drag"
@@ -595,11 +597,6 @@
       "label": "Hot Save",
       "reason": "consequence"
     },
-    "ui.action.initialize_config": {
-      "description": "Loads defaults as an unsaved draft",
-      "label": "Initialize Config",
-      "reason": "side-effect"
-    },
     "ui.action.keep_draft": {
       "label": "Keep Draft"
     },
@@ -643,6 +640,14 @@
       "description": "Reverts last edit (Ctrl+Z)",
       "label": "Undo",
       "reason": "side-effect"
+    },
+    "ui.bars.automatic": {
+      "description": "One bar per connected output; adding one switches to manual",
+      "label": "Automatic",
+      "reason": "special-value"
+    },
+    "ui.bars.disabled": {
+      "label": "Native Bars Off"
     },
     "ui.buttons.default_set_fallback": {
       "label": "Default: Base"
@@ -711,6 +716,11 @@
     },
     "ui.card.theme": {
       "label": "Theme"
+    },
+    "ui.controller.enable": {
+      "description": "Turns on gamepad input in the draft config",
+      "label": "Enable Gamepad",
+      "reason": "side-effect"
     },
     "ui.curve.add": {
       "description": "Up to five points",
@@ -800,6 +810,9 @@
     },
     "ui.flydigi.confirm_write": {
       "label": "Confirm Write"
+    },
+    "ui.flydigi.connect_card": {
+      "label": "USB Access"
     },
     "ui.flydigi.connect_type": {
       "description": "1 is the USB cable; 0 is the wireless receiver",
@@ -1089,6 +1102,11 @@
     },
     "ui.flydigi.pull": {
       "label": "Pull"
+    },
+    "ui.flydigi.read_controller": {
+      "description": "Briefly detaches xpad and pauses game input",
+      "label": "Read Controller",
+      "reason": "side-effect"
     },
     "ui.flydigi.read_slot": {
       "description": "Replaces unsaved edits",

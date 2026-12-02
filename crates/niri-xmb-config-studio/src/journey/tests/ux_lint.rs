@@ -46,13 +46,15 @@ struct Known {
 /// the small sizes; no entries remain.
 const KNOWN_VIOLATIONS: &[Known] = &[];
 
-/// Every page: FlyDigi (fixture), the four Controller tabs, the five Popup
-/// tabs, and Keyboard.
+/// Every page: Panel (4 tabs), Bars, Keyboard, Controller (4 tabs), and FlyDigi (fixture).
 fn pages() -> Vec<(Section, Option<usize>)> {
-    let mut pages = vec![(Section::FlyDigi, None)];
-    pages.extend((0..ControllerTab::ALL.len()).map(|page| (Section::Controller, Some(page))));
-    pages.extend((0..PopupTab::ALL.len()).map(|page| (Section::Popup, Some(page))));
+    let mut pages: Vec<(Section, Option<usize>)> = (0..PopupTab::ALL.len())
+        .map(|page| (Section::Popup, Some(page)))
+        .collect();
+    pages.push((Section::Bars, None));
     pages.push((Section::Keyboard, None));
+    pages.extend((0..ControllerTab::ALL.len()).map(|page| (Section::Controller, Some(page))));
+    pages.push((Section::FlyDigi, None));
     pages
 }
 
@@ -68,6 +70,9 @@ fn open_page(harness: &mut Harness<StudioApp>, section: Section, page: Option<us
     {
         let app = harness.state_mut();
         app.section = section;
+        if section == Section::Controller {
+            app.model["gamepad"]["enabled"] = serde_json::json!(true);
+        }
         match (section, page) {
             (Section::Controller, Some(page)) => app.controller_tab = ControllerTab::ALL[page],
             (Section::Popup, Some(page)) => app.popup_tab = PopupTab::ALL[page],
@@ -76,12 +81,16 @@ fn open_page(harness: &mut Harness<StudioApp>, section: Section, page: Option<us
     }
     harness.step();
     harness.step();
+    if harness.state().content_scroll_id.is_some() {
+        set_scroll_offset(harness, 0.0);
+    }
 }
 
 /// A harness at `size` with the FlyDigi fixture loaded, so every page has
 /// content. `name` must sort before `themes` (see `journey_config`).
 fn lint_harness(name: &str, size: [f32; 2]) -> Harness<'static, StudioApp> {
     let mut harness = require_harness(size, journey_config(name));
+    harness.state_mut().model["gamepad"]["enabled"] = serde_json::json!(true);
     harness.state_mut().flydigi =
         crate::flydigi::Page::fixture(crate::flydigi::fixture::FixtureOptions {
             state: crate::flydigi::fixture::FixtureState::Idle,
@@ -436,7 +445,10 @@ fn close_everything(harness: &mut Harness<StudioApp>, section: Section, page: Op
     }
     if harness.state().section != section
         || (section == Section::Controller
-            && page.is_some_and(|page| harness.state().controller_tab != ControllerTab::ALL[page]))
+            && (!harness.state().gamepad_enabled()
+                || page.is_some_and(|page| {
+                    harness.state().controller_tab != ControllerTab::ALL[page]
+                })))
         || (section == Section::Popup
             && page.is_some_and(|page| harness.state().popup_tab != PopupTab::ALL[page]))
     {
@@ -517,16 +529,27 @@ fn pointer_clicks_never_scroll(size: [f32; 2]) {
                 let before = scroll_offset(&harness);
                 let page_before = {
                     let app = harness.state();
-                    (app.section, app.controller_tab, app.popup_tab)
+                    (
+                        app.section,
+                        app.current_page(),
+                        app.controller_tab,
+                        app.popup_tab,
+                    )
                 };
                 pointer_click(&mut harness, rect.center());
                 let after = scroll_offset(&harness);
                 clicked += 1;
-                // A link that opens another page starts that page at its
-                // own offset; the lint covers clicks that stay on the page.
+                // A link that opens another page (or hides tabs by disabling
+                // gamepad) starts that view at its own offset; the lint covers
+                // clicks that stay on the same page.
                 let page_after = {
                     let app = harness.state();
-                    (app.section, app.controller_tab, app.popup_tab)
+                    (
+                        app.section,
+                        app.current_page(),
+                        app.controller_tab,
+                        app.popup_tab,
+                    )
                 };
                 if page_before == page_after && (after - before).length() > 0.5 {
                     report.add(

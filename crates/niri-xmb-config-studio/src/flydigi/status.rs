@@ -20,6 +20,42 @@ impl Page {
         ui.add_space(8.0);
     }
 
+    pub(super) fn connect_card(&mut self, ui: &mut Ui) {
+        let mut connect = false;
+        let stops = &mut self.content_stops;
+        section_card_keyed(
+            ui,
+            "flydigi-connect",
+            t("ui.flydigi.connect_card", "USB Access"),
+            |ui| {
+                ui.label(
+                    RichText::new(
+                        "Reading or writing the Vader 4 briefly detaches xpad and pauses game input.",
+                    )
+                    .size(12.0)
+                    .color(TEXT_MUTED),
+                );
+                ui.add_space(8.0);
+                let label = t("ui.flydigi.read_controller", "Read Controller");
+                let button = with_tip(
+                    ui.add(
+                        egui::Button::new(RichText::new(label).strong().color(crate::style::WHITE))
+                            .fill(ACCENT.gamma_multiply(0.55)),
+                    ),
+                    "ui.flydigi.read_controller",
+                );
+                name_button(ui, &button, label);
+                note_stop(stops, &button);
+                if button.clicked() {
+                    connect = true;
+                }
+            },
+        );
+        if connect {
+            self.connect_hardware();
+        }
+    }
+
     pub(super) fn status_card(&mut self, ui: &mut Ui, hot_save: bool) {
         // Field borrows stay disjoint so the card body can record stops
         // while it reads; the write jobs run after the borrow ends.

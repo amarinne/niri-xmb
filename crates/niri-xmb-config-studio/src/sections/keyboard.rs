@@ -17,7 +17,9 @@ use std::time::{Duration, Instant};
 
 impl StudioApp {
     pub(crate) fn keyboard_section(&mut self, ui: &mut Ui) {
-        if self.keymap_at.elapsed() > Duration::from_secs(5) {
+        if !self.shortcuts_loaded {
+            self.reload_keymap();
+        } else if self.keymap_at.elapsed() > Duration::from_secs(5) {
             // Keep the 5 s niri refresh, but do not rescan every installed
             // component on a timer. Explicit Reload does the full discovery.
             self.reload_keymap_niri();
@@ -564,6 +566,7 @@ impl StudioApp {
         self.shortcuts =
             shortcuts::Inventory::build(self.keymap.clone(), shortcuts::Paths::from_env());
         self.keymap_at = Instant::now();
+        self.shortcuts_loaded = true;
     }
 
     fn reload_keymap_niri(&mut self) {

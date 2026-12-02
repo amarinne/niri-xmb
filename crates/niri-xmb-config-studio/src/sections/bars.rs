@@ -23,13 +23,43 @@ const BAR_ALIGN_OPTIONS: &[(&str, &str)] =
     &[("start", "Start"), ("center", "Center"), ("end", "End")];
 
 impl StudioApp {
-    pub(super) fn bars_fields(&mut self, ui: &mut Ui) {
+    pub(crate) fn bars_section(&mut self, ui: &mut Ui) {
         section_card_keyed(ui, SectionId::PopupBars.key(), "Bars", |ui| {
             self.bool_field(ui, "bars_enabled", "Enabled");
+            let bars_enabled = self.model["bars_enabled"].as_bool().unwrap_or(true);
             ui.add_space(4.0);
             let count = self.model["bars"].as_array().map_or(0, Vec::len);
             if count == 0 {
-                ui.label(RichText::new("No bars").size(11.0).color(TEXT_MUTED));
+                if bars_enabled {
+                    let automatic = tt(
+                        ui.label(
+                            RichText::new(i18n::label_for_key("ui.bars.automatic", "Automatic"))
+                                .size(12.0)
+                                .strong(),
+                        ),
+                        "ui.bars.automatic",
+                    );
+                    let _ = automatic;
+                    ui.label(
+                        RichText::new(
+                            "One bar per connected output. Adding a bar lists only configured outputs.",
+                        )
+                        .size(11.0)
+                        .color(TEXT_MUTED),
+                    );
+                } else {
+                    ui.label(
+                        RichText::new(i18n::label_for_key("ui.bars.disabled", "Native Bars Off"))
+                            .size(12.0)
+                            .strong()
+                            .color(TEXT_MUTED),
+                    );
+                    ui.label(
+                        RichText::new("Enable native bars above, or use the Noctalia bar plugin.")
+                            .size(11.0)
+                            .color(TEXT_MUTED),
+                    );
+                }
             }
             let mut remove = None;
             for index in 0..count {
@@ -101,7 +131,10 @@ impl StudioApp {
                 );
             }
             ui.add_space(6.0);
-            let add = tt(ui.button("+ Add Bar"), "ui.action.add_bar");
+            let add = tt(
+                ui.button(i18n::label_for_key("ui.action.add_bar", "+ Add Bar")),
+                "ui.action.add_bar",
+            );
             self.content_focus.push((add.id, add.rect));
             if add.clicked() {
                 let seed = self.output_seed("bars");
@@ -344,7 +377,7 @@ mod tests {
 
     #[test]
     fn bar_combos_display_title_case_and_persist_lowercase_values() {
-        use crate::{PopupTab, Section};
+        use crate::Section;
         use egui_kittest::Harness;
         use egui_kittest::kittest::Queryable;
 
@@ -402,15 +435,27 @@ mod tests {
         harness.step();
         {
             let app = harness.state_mut();
-            app.section = Section::Popup;
-            app.popup_tab = PopupTab::Bars;
+            app.section = Section::Bars;
             app.model["bars"] = serde_json::json!([validation::default_bar("DP-1".to_string())]);
         }
         harness.step();
+        harness.step();
 
-        // Stop 5 is Edge, stop 6 is Align (matching popup_bars_keys_only).
-        let edge_rect = harness.state().content_focus[5].1;
-        let align_rect = harness.state().content_focus[6].1;
+        let stop_for = |harness: &Harness<StudioApp>, label: &str| {
+            let id = crate::journey::node_labelled(harness, label, |node| {
+                matches!(node.kind, crate::focus::NodeKind::Field(_))
+            });
+            harness
+                .state()
+                .content_focus
+                .iter()
+                .position(|(stop_id, _)| *stop_id == id)
+                .unwrap_or_else(|| panic!("content stop for {label}"))
+        };
+        let edge_stop = stop_for(&harness, "Edge");
+        let align_stop = stop_for(&harness, "Align");
+        let edge_rect = harness.state().content_focus[edge_stop].1;
+        let align_rect = harness.state().content_focus[align_stop].1;
 
         // Default bar values stay lowercase in the model while rendering Title Case.
         assert_eq!(
@@ -472,7 +517,7 @@ mod tests {
 
         // Keyboard/controller verb stepping cycles every Edge and Align option
         // while keeping persisted values lowercase and rendered labels Title Case.
-        crate::journey::goto_stop(&mut harness, 5);
+        crate::journey::goto_stop(&mut harness, edge_stop);
         for &(raw, display) in BAR_EDGE_OPTIONS {
             crate::journey::step(&mut harness, 1);
             assert_eq!(
@@ -486,7 +531,7 @@ mod tests {
             );
         }
         crate::journey::key(&mut harness, egui::Key::Escape);
-        crate::journey::goto_stop(&mut harness, 6);
+        crate::journey::goto_stop(&mut harness, align_stop);
         for &(raw, display) in BAR_ALIGN_OPTIONS {
             crate::journey::step(&mut harness, 1);
             assert_eq!(

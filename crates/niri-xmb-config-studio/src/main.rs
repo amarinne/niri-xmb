@@ -137,19 +137,42 @@ use ui::{draw_cursor_icon, draw_scroll_wheel_icon, metric_chip};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Section {
+    Popup,
+    Bars,
+    Keyboard,
     Controller,
     FlyDigi,
-    Popup,
-    Keyboard,
 }
 
 impl Section {
-    const ALL: [(Section, &'static str); 4] = [
+    const ALL: [(Section, &'static str); 5] = [
+        (Self::Popup, "Panel"),
+        (Self::Bars, "Bars"),
+        (Self::Keyboard, "Keyboard"),
         (Self::Controller, "Controller"),
         (Self::FlyDigi, "FlyDigi"),
-        (Self::Popup, "Popup"),
-        (Self::Keyboard, "Keyboard"),
     ];
+
+    pub(crate) const fn pref_key(self) -> &'static str {
+        match self {
+            Self::Popup => "panel",
+            Self::Bars => "bars",
+            Self::Keyboard => "keyboard",
+            Self::Controller => "controller",
+            Self::FlyDigi => "flydigi",
+        }
+    }
+
+    pub(crate) fn from_pref_key(key: &str) -> Self {
+        match key {
+            "panel" | "popup" => Self::Popup,
+            "bars" => Self::Bars,
+            "keyboard" => Self::Keyboard,
+            "controller" => Self::Controller,
+            "flydigi" => Self::FlyDigi,
+            _ => Self::Popup,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -158,25 +181,22 @@ enum PopupTab {
     PanelPlacements,
     BehaviorPeekAnimation,
     Theme,
-    Bars,
     Inputs,
 }
 
 impl PopupTab {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 4] = [
         Self::PanelPlacements,
         Self::BehaviorPeekAnimation,
         Self::Theme,
-        Self::Bars,
         Self::Inputs,
     ];
 
     const fn label(self) -> &'static str {
         match self {
-            Self::PanelPlacements => "Panel & Placements",
-            Self::BehaviorPeekAnimation => "Behavior, Peek & Animation",
-            Self::Theme => "Theme & Colors",
-            Self::Bars => "Bars",
+            Self::PanelPlacements => "Placements",
+            Self::BehaviorPeekAnimation => "Behavior",
+            Self::Theme => "Theme",
             Self::Inputs => "Inputs",
         }
     }
@@ -254,16 +274,12 @@ impl Drop for StudioApp {
 struct StudioApp {
     niri_xmb: PathBuf,
     config_path: String,
-    /// Path of the currently loaded or initialized config; used for save,
+    /// Path of the currently loaded or default-backed config; used for save,
     /// validate, `config_dir`, and daemon restart so typing in the command bar
     /// never redirects active operations before Load succeeds.
     loaded_config_path: String,
-    /// True when the startup/loaded path was genuinely absent on disk (not a
-    /// broken symlink or parse error).
-    config_missing: bool,
-    missing_config_path: String,
-    /// True after "Initialize Config" loads defaults into memory before the
-    /// first Save creates the file on disk.
+    /// True when built-in defaults are loaded for an absent config file before
+    /// the first Save creates the file on disk.
     create_pending: bool,
     create_base_text: String,
     load_confirm: Option<LoadConfirm>,
@@ -340,9 +356,9 @@ struct StudioApp {
     color_drafts: HashMap<String, (String, Instant)>,
     keymap: keymap::NiriKeymap,
     keymap_at: Instant,
-    /// Every readable shortcut source, cached until the explicit Reload
-    /// button; the 5 s page timer refreshes only the Niri/XKB slice.
+    /// Loaded lazily on the first visit to Keyboard or explicit Reload.
     shortcuts: shortcuts::Inventory,
+    shortcuts_loaded: bool,
     pub(crate) keymap_search: String,
     pub(crate) keymap_selected: Option<String>,
     pub(crate) shortcut_owner: Option<String>,
@@ -435,14 +451,15 @@ impl StudioApp {
         let (save_tx, save_rx) = mpsc::channel();
         let (restart_tx, restart_rx) = mpsc::channel();
         let (validate_tx, validate_rx) = mpsc::channel();
-        let keymap = keymap::NiriKeymap::load_default();
-        let shortcuts = shortcuts::Inventory::build(keymap.clone(), shortcuts::Paths::from_env());
+        let keymap = keymap::NiriKeymap::default();
+        let shortcuts = shortcuts::Inventory::default();
+        let section = prefs::load_last_section()
+            .as_deref()
+            .map_or(Section::Popup, Section::from_pref_key);
         let mut app = Self {
             niri_xmb: niri_xmb.clone(),
             config_path: config.display().to_string(),
             loaded_config_path: String::new(),
-            config_missing: false,
-            missing_config_path: String::new(),
             create_pending: false,
             create_base_text: String::new(),
             load_confirm: None,
@@ -479,7 +496,7 @@ impl StudioApp {
             candidate_patch_key: String::new(),
             open_pending_after_validate: false,
             sha256: String::new(),
-            section: Section::Controller,
+            section,
             show_changes: false,
             checked_patch: String::new(),
             template: Template::Xbox,
@@ -507,6 +524,7 @@ impl StudioApp {
             keymap,
             keymap_at: Instant::now(),
             shortcuts,
+            shortcuts_loaded: false,
             keymap_search: String::new(),
             keymap_selected: None,
             shortcut_owner: None,
@@ -702,19 +720,15 @@ impl StudioApp {
         if result["ok"] != true {
             if self.model == Value::Null {
                 if result["missing"] == true {
-                    self.config_missing = true;
-                    self.missing_config_path = result["path"].as_str().unwrap_or(path).to_string();
-                    self.loaded_config_path.clear();
-                    self.clear_action_error();
-                } else {
-                    self.config_missing = false;
-                    self.missing_config_path.clear();
-                    self.loaded_config_path.clear();
-                    self.set_action_error(
-                        ActionErrorKind::Load,
-                        result["error"].as_str().unwrap_or("load failed"),
-                    );
+                    let target = result["path"].as_str().unwrap_or(path).to_string();
+                    self.load_default_draft(target);
+                    return;
                 }
+                self.loaded_config_path.clear();
+                self.set_action_error(
+                    ActionErrorKind::Load,
+                    result["error"].as_str().unwrap_or("load failed"),
+                );
                 self.show_changes = false;
             } else {
                 self.set_action_error(
@@ -724,17 +738,53 @@ impl StudioApp {
             }
             return;
         }
+        let loaded_path = result["path"].as_str().unwrap_or(path).to_string();
+        let text = result["text"].as_str().unwrap_or("").to_string();
+        let sha256 = result["sha256"].as_str().unwrap_or("").to_string();
+        self.apply_loaded_model(loaded_path, result["config"].clone(), text, sha256, false);
+    }
+
+    /// Load built-in defaults directly into memory as a clean editable model
+    /// when `config.toml` does not exist yet; nothing is written until Save.
+    pub(crate) fn load_default_draft(&mut self, target: String) {
+        let result = load_default_config(&self.niri_xmb);
+        if result["ok"] != true {
+            self.set_action_error(
+                ActionErrorKind::Load,
+                result["error"].as_str().unwrap_or("default load failed"),
+            );
+            return;
+        }
+        let base_text = result["text"].as_str().unwrap_or("").to_string();
+        self.apply_loaded_model(
+            target,
+            result["config"].clone(),
+            base_text,
+            String::new(),
+            true,
+        );
+    }
+
+    fn apply_loaded_model(
+        &mut self,
+        target: String,
+        config: Value,
+        source_text: String,
+        sha256: String,
+        create_pending: bool,
+    ) {
         self.invalidate_in_flight_actions();
         self.invalidate_transient_ui();
-        let loaded_path = result["path"].as_str().unwrap_or(path).to_string();
-        self.loaded_config_path = loaded_path.clone();
-        self.config_path = loaded_path;
-        self.config_missing = false;
-        self.missing_config_path.clear();
-        self.create_pending = false;
-        self.create_base_text.clear();
+        self.loaded_config_path = target.clone();
+        self.config_path = target;
+        self.create_pending = create_pending;
+        self.create_base_text = if create_pending {
+            source_text.clone()
+        } else {
+            String::new()
+        };
         self.load_confirm = None;
-        self.model = result["config"].clone();
+        self.model = config;
         self.loaded = self.model.clone();
         self.verb_keys = verbs::VerbKeys::from_saved(&self.loaded);
         self.takeover.set_saved_config(&self.loaded);
@@ -748,7 +798,7 @@ impl StudioApp {
         self.last_edit_at = None;
         self.hot_save_pending = false;
         self.hot_save_wait = HotSaveWait::Default;
-        self.sha256 = result["sha256"].as_str().unwrap_or("").to_string();
+        self.sha256 = sha256;
         self.restart_failed = false;
         self.clear_action_error();
         self.numeric_text.clear();
@@ -757,71 +807,7 @@ impl StudioApp {
         self.show_changes = false;
         self.checked_patch.clear();
         let config_dir = self.config_dir();
-        self.config_base_style =
-            model::config_base_style(result["text"].as_str().unwrap_or(""), &config_dir)
-                .unwrap_or_else(|| model::template_model()["style"].clone());
-        self.theme_style = get_path(&self.model, "style")
-            .cloned()
-            .unwrap_or(Value::Null);
-        self.theme_style_key = model_theme(&self.model).unwrap_or_default();
-        self.theme_file = if self.theme_style_key.is_empty() {
-            None
-        } else {
-            model::ThemeFile::load(&self.theme_style_key, &config_dir)
-        };
-        self.validated_model = Value::Null;
-        self.validated_path.clear();
-    }
-
-    /// Load daemon defaults into memory as a dirty draft for a missing config
-    /// path; nothing is written to disk until Save.
-    pub(crate) fn initialize_config(&mut self) {
-        let target = if !self.missing_config_path.is_empty() {
-            self.missing_config_path.clone()
-        } else {
-            expand_home(&self.config_path).display().to_string()
-        };
-        let result = load_default_config(&self.niri_xmb);
-        if result["ok"] != true {
-            self.set_action_error(
-                ActionErrorKind::Load,
-                result["error"].as_str().unwrap_or("initialize failed"),
-            );
-            return;
-        }
-        self.invalidate_in_flight_actions();
-        self.invalidate_transient_ui();
-        self.loaded_config_path = target.clone();
-        self.config_path = target;
-        self.config_missing = false;
-        self.missing_config_path.clear();
-        self.create_pending = true;
-        self.create_base_text = result["text"].as_str().unwrap_or("").to_string();
-        self.load_confirm = None;
-        self.model = result["config"].clone();
-        self.loaded = self.model.clone();
-        self.verb_keys = verbs::VerbKeys::from_saved(&self.loaded);
-        self.takeover.set_saved_config(&self.loaded);
-        self.history_undo.clear();
-        self.history_redo.clear();
-        self.history_cursor = self.model.clone();
-        self.synced_model = self.model.clone();
-        self.model_revision = self.model_revision.wrapping_add(1);
-        self.cached_patch_revision = u64::MAX;
-        self.is_dirty = true;
-        self.last_edit_at = None;
-        self.hot_save_pending = false;
-        self.hot_save_wait = HotSaveWait::Default;
-        self.sha256.clear();
-        self.restart_failed = false;
-        self.clear_action_error();
-        self.numeric_text.clear();
-        self.color_drafts.clear();
-        self.candidate.clear();
-        self.show_changes = false;
-        self.checked_patch.clear();
-        let config_dir = self.config_dir();
-        self.config_base_style = model::config_base_style(&self.create_base_text, &config_dir)
+        self.config_base_style = model::config_base_style(&source_text, &config_dir)
             .unwrap_or_else(|| model::template_model()["style"].clone());
         self.theme_style = get_path(&self.model, "style")
             .cloned()
@@ -837,7 +823,14 @@ impl StudioApp {
     }
 
     fn dirty(&self) -> bool {
-        (self.is_dirty || self.create_pending) && self.model != Value::Null
+        self.is_dirty && self.model != Value::Null
+    }
+
+    pub(crate) fn can_save(&self) -> bool {
+        (self.is_dirty || self.create_pending)
+            && self.model != Value::Null
+            && self.field_errors.is_empty()
+            && !self.is_busy()
     }
 
     /// Recompute inline field errors from the current model. Runs once per
@@ -1109,11 +1102,7 @@ impl StudioApp {
     /// edit or undo returns `model` to the saved baseline while no save is in
     /// flight, clear dirty and disarm Hot Save instead of writing a no-op.
     fn reconcile_dirty_state(&mut self) {
-        if !self.save_in_flight
-            && !self.create_pending
-            && self.patch().is_empty()
-            && self.theme_patch().is_empty()
-        {
+        if !self.save_in_flight && self.patch().is_empty() && self.theme_patch().is_empty() {
             self.is_dirty = false;
             self.hot_save_pending = false;
             self.last_edit_at = None;
@@ -1487,7 +1476,6 @@ impl StudioApp {
                 .to_string();
             self.create_pending = false;
             self.create_base_text.clear();
-            self.config_missing = false;
             self.cached_patch_revision = u64::MAX;
             self.checked_patch.clear();
             self.candidate_patch_key.clear();
@@ -1794,6 +1782,7 @@ impl StudioApp {
     fn select_section(&mut self, section: Section) {
         if self.section != section {
             self.section = section;
+            prefs::store_last_section(section.pref_key());
             self.invalidate_transient_ui();
         }
     }
@@ -1803,6 +1792,20 @@ impl StudioApp {
     /// tree adopts each stop into the card that holds it.
     fn note_content(&mut self, response: &egui::Response) {
         self.content_focus.push((response.id, response.rect));
+    }
+
+    /// Whether the draft model enables gamepad input.
+    pub(crate) fn gamepad_enabled(&self) -> bool {
+        get_path(&self.model, "gamepad.enabled")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    }
+
+    /// Whether the saved config enables gamepad input.
+    pub(crate) fn saved_gamepad_enabled(&self) -> bool {
+        get_path(&self.loaded, "gamepad.enabled")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
     }
 
     /// Whether saved config allows controller popup verbs to navigate the studio.
@@ -1822,7 +1825,7 @@ impl StudioApp {
             return Vec::new();
         }
         let focused = ctx.input(|input| input.viewport().focused).unwrap_or(true);
-        let nav_enabled = self.studio_navigation_enabled();
+        let nav_enabled = self.saved_gamepad_enabled() && self.studio_navigation_enabled();
         let daemon_live = self
             .live
             .lock()
@@ -1918,7 +1921,7 @@ impl eframe::App for StudioApp {
             if let Some(id) = focused_model_text {
                 reset_focused_text_edit(ctx, id);
             }
-        } else if save && self.dirty() && self.save(true) {
+        } else if save && self.can_save() && self.save(true) {
             self.hot_save_pending = false;
         }
         self.refresh_validation();
@@ -1997,7 +2000,11 @@ impl eframe::App for StudioApp {
         // popup/keyboard views, which have no pushed feed of their own.
         if matches!(
             self.section,
-            Section::Controller | Section::FlyDigi | Section::Popup | Section::Keyboard
+            Section::Popup
+                | Section::Bars
+                | Section::Keyboard
+                | Section::Controller
+                | Section::FlyDigi
         ) {
             ctx.request_repaint_after(Duration::from_millis(500));
         }
@@ -2362,16 +2369,10 @@ mod tests {
 
     #[test]
     fn popup_tabs_keep_the_popup_sections_in_order() {
-        assert_eq!(PopupTab::ALL.len(), 5);
+        assert_eq!(PopupTab::ALL.len(), 4);
         assert_eq!(
             PopupTab::ALL.map(PopupTab::label),
-            [
-                "Panel & Placements",
-                "Behavior, Peek & Animation",
-                "Theme & Colors",
-                "Bars",
-                "Inputs",
-            ]
+            ["Placements", "Behavior", "Theme", "Inputs"]
         );
         assert_eq!(segmented_option_label("follow_active"), "Follow Active");
         assert_eq!(segmented_option_label("center"), "Center");

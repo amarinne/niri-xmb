@@ -448,6 +448,7 @@ mod tests {
         harness.step();
         let ctx = egui::Context::default();
         let app = harness.state_mut();
+        app.model["gamepad"]["enabled"] = serde_json::json!(true);
         app.section = crate::Section::Controller;
         app.controller_tab = crate::controller::ControllerTab::Analog;
         app.set_trigger_points(

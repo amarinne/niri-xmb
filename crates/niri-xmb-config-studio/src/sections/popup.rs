@@ -196,7 +196,6 @@ impl StudioApp {
             PopupTab::PanelPlacements => self.panel_placements_fields(ui),
             PopupTab::BehaviorPeekAnimation => self.behavior_peek_animation_fields(ui),
             PopupTab::Theme => self.style_fields(ui),
-            PopupTab::Bars => self.bars_fields(ui),
             PopupTab::Inputs => {
                 // A Group without a card frame: the editor keeps its layout.
                 list::row_group(ui, "popup-inputs", "Inputs", |ui| {

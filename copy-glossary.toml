@@ -42,3 +42,9 @@ id = "pad-buttons"
 # PlayStation names (`UX-R-014`, `UX-R-053`).
 allowed = ["Cross", "Circle", "Square", "Triangle", "L1", "R1", "L2", "R2", "L3", "R3", "D-pad"]
 rejected = ["X button", "A button", "B button", "Y button"]
+
+[[concept]]
+id = "panel"
+# Panel is the user-facing name for the workspace switcher (`[popup]` / `[panel]`).
+allowed = ["Panel"]
+rejected = []

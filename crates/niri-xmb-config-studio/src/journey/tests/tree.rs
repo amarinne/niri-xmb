@@ -44,11 +44,22 @@ fn fresh(name: &str) -> Harness<'static, StudioApp> {
     require_harness([1440.0, 920.0], config)
 }
 
+fn fresh_gamepad(name: &str) -> Harness<'static, StudioApp> {
+    let mut harness = fresh(name);
+    let app = harness.state_mut();
+    app.model["gamepad"]["enabled"] = serde_json::json!(true);
+    app.loaded["gamepad"]["enabled"] = serde_json::json!(true);
+    app.history_cursor["gamepad"]["enabled"] = serde_json::json!(true);
+    app.synced_model["gamepad"]["enabled"] = serde_json::json!(true);
+    harness.step();
+    harness
+}
+
 /// Buttons: the drawing's A callout opens its dock as the editor; a dock
 /// action assigns it; close returns to the callout.
 #[test]
 fn tree_buttons_assigns_through_the_dock() {
-    let mut harness = fresh("nav_tree_buttons");
+    let mut harness = fresh_gamepad("nav_tree_buttons");
     open_by_verbs(&mut harness, Section::Controller, Some(0));
     let south = harness
         .state()
@@ -93,7 +104,7 @@ fn tree_buttons_assigns_through_the_dock() {
 /// editor: right steps once, up ten times; close restores, confirm keeps.
 #[test]
 fn tree_analog_steps_a_number_in_its_editor() {
-    let mut harness = fresh("nav_tree_analog");
+    let mut harness = fresh_gamepad("nav_tree_analog");
     open_by_verbs(&mut harness, Section::Controller, Some(1));
     let speed = field(&harness, "Speed");
     goto(&mut harness, speed);
@@ -134,7 +145,7 @@ fn tree_analog_steps_a_number_in_its_editor() {
 /// Diagnostics is read-only: verbs reach its live card and scroll to it.
 #[test]
 fn tree_diagnostics_reaches_the_live_card() {
-    let mut harness = fresh("nav_tree_diagnostics");
+    let mut harness = fresh_gamepad("nav_tree_diagnostics");
     open_by_verbs(&mut harness, Section::Controller, Some(2));
     let card = node_labelled(&harness, "Diagnostics", |node| {
         matches!(node.kind, NodeKind::Group { .. })
@@ -150,13 +161,14 @@ fn tree_diagnostics_reaches_the_live_card() {
 /// Device: the Preset combo through its list popover.
 #[test]
 fn tree_device_picks_from_a_list() {
-    let mut harness = fresh("nav_tree_device");
+    let mut harness = fresh_gamepad("nav_tree_device");
     open_by_verbs(&mut harness, Section::Controller, Some(3));
     let preset = field(&harness, "Preset");
     goto(&mut harness, preset);
     assert_eq!(current(&harness).field_kind(), Some(FieldKind::Choice));
     press_verb(&mut harness, Verb::Confirm);
     assert_eq!(harness.state().hint_state().0, "List");
+    press_verb(&mut harness, Verb::Down);
     press_verb(&mut harness, Verb::Down);
     press_verb(&mut harness, Verb::Confirm);
     assert_eq!(
@@ -237,15 +249,6 @@ fn tree_popup_edits_every_tab() {
     press_verb(&mut harness, Verb::Close);
     assert_ne!(journey_value(&harness, &path), colour);
 
-    // Bars: Enabled flips.
-    press_verb(&mut harness, Verb::Next);
-    assert_eq!(harness.state().popup_tab, PopupTab::Bars);
-    let bars = journey_value(&harness, "bars_enabled");
-    let enabled = field(&harness, "Enabled");
-    goto(&mut harness, enabled);
-    press_verb(&mut harness, Verb::Confirm);
-    assert_ne!(journey_value(&harness, "bars_enabled"), bars);
-
     // Inputs: the confirm-button switch picks Circle.
     press_verb(&mut harness, Verb::Next);
     assert_eq!(harness.state().popup_tab, PopupTab::Inputs);
@@ -257,7 +260,15 @@ fn tree_popup_edits_every_tab() {
     );
     // Previous wraps back through the tabs.
     press_verb(&mut harness, Verb::Previous);
-    assert_eq!(harness.state().popup_tab, PopupTab::Bars);
+    assert_eq!(harness.state().popup_tab, PopupTab::Theme);
+
+    // Bars: top-level section reached by verbs; Enabled flips.
+    open_by_verbs(&mut harness, Section::Bars, None);
+    let bars = journey_value(&harness, "bars_enabled");
+    let enabled = field(&harness, "Enabled");
+    goto(&mut harness, enabled);
+    press_verb(&mut harness, Verb::Confirm);
+    assert_ne!(journey_value(&harness, "bars_enabled"), bars);
 }
 
 /// Keyboard: the key filter through the on-screen keyboard.
@@ -283,18 +294,18 @@ fn tree_keyboard_filters_on_screen() {
 /// actions, and Undo there reverts an edit.
 #[test]
 fn tree_actions_bar_undoes_an_edit() {
-    let mut harness = fresh("nav_tree_actions");
+    let mut harness = fresh_gamepad("nav_tree_actions");
     open_by_verbs(&mut harness, Section::Controller, Some(3));
-    let enabled = field(&harness, "Enabled");
+    let enabled = field(&harness, "Studio Navigation");
     goto(&mut harness, enabled);
-    let before = journey_value(&harness, "gamepad.enabled");
+    let before = journey_value(&harness, "gamepad.studio_navigation");
     press_verb(&mut harness, Verb::Confirm);
-    assert_ne!(journey_value(&harness, "gamepad.enabled"), before);
+    assert_ne!(journey_value(&harness, "gamepad.studio_navigation"), before);
     let undo = harness.state().content_focus[harness.state().content_focus.len() - 7].0;
     goto(&mut harness, undo);
     assert!(harness.state().breadcrumb().contains("Actions"));
     press_verb(&mut harness, Verb::Confirm);
-    assert_eq!(journey_value(&harness, "gamepad.enabled"), before);
+    assert_eq!(journey_value(&harness, "gamepad.studio_navigation"), before);
 }
 
 /// Runtime twin of the `studio-field-activation` rule: on every page, each
@@ -303,10 +314,14 @@ fn tree_actions_bar_undoes_an_edit() {
 #[test]
 fn every_registered_field_has_a_non_pointer_activation() {
     let mut harness = open_flydigi(crate::flydigi::fixture::FixtureState::Idle);
-    let mut pages: Vec<(Section, Option<usize>)> = vec![(Section::FlyDigi, None)];
-    pages.extend((0..4).map(|page| (Section::Controller, Some(page))));
-    pages.extend((0..5).map(|page| (Section::Popup, Some(page))));
+    harness.state_mut().model["gamepad"]["enabled"] = serde_json::json!(true);
+    let mut pages: Vec<(Section, Option<usize>)> = (0..PopupTab::ALL.len())
+        .map(|page| (Section::Popup, Some(page)))
+        .collect();
+    pages.push((Section::Bars, None));
     pages.push((Section::Keyboard, None));
+    pages.extend((0..ControllerTab::ALL.len()).map(|page| (Section::Controller, Some(page))));
+    pages.push((Section::FlyDigi, None));
     let mut checked = 0;
     for (section, page) in pages {
         {

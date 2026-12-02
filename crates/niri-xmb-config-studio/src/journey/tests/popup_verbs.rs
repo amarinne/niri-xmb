@@ -40,10 +40,10 @@ fn replace_popup_text(harness: &mut Harness<StudioApp>, name: &str, text: &str) 
 #[test]
 fn popup_verbs_both_inputs_validation_and_default_verbs_only() {
     let mut harness = open_popup(PopupTab::PanelPlacements);
-    // The Inputs tab is a page of the Popup section: verbs reach its tab.
+    // The Inputs tab is a page of the Panel section: verbs reach its tab.
     goto(
         &mut harness,
-        crate::focus::page_id(Section::Popup.index(), 4),
+        crate::focus::page_id(Section::Popup.index(), 3),
     );
     assert_eq!(harness.state().popup_tab, PopupTab::Inputs);
     assert_eq!(harness.state().content_focus.len(), 36);
