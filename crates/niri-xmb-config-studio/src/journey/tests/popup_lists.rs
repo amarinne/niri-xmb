@@ -188,11 +188,13 @@ fn popup_placements_add_edit_delete_by_verbs() {
     assert_eq!(count(&harness, "popup.placements"), before);
 }
 
-/// Bars: the same list pattern below the Enabled toggle.
+/// Bars: the same list pattern below the Enabled toggle on the top-level Bars section.
 #[test]
 fn popup_bars_add_and_delete_by_verbs() {
     let mut harness = fresh("s7b_bars");
-    open_popup_page(&mut harness, 3);
+    goto(&mut harness, section_id(Section::Bars.index()));
+    press_verb(&mut harness, Verb::Confirm);
+    assert_eq!(harness.state().section, Section::Bars);
     let before = count(&harness, "bars");
     let bars = card(&harness, "Bars");
     let add = add_row(&harness, bars);
@@ -206,12 +208,17 @@ fn popup_bars_add_and_delete_by_verbs() {
     delete_by_verbs(&mut harness, &key, "bars");
 }
 
-/// Every field on every Popup tab sits in a Group, and the editors that
+/// Every field on every Panel tab sits in a Group, and the editors that
 /// confirm opens are registered: text boxes open the keyboard, colour boxes
 /// the colour editor.
 #[test]
 fn popup_tabs_group_every_field_and_mark_editors() {
     let mut harness = fresh("s7b_popup_kinds");
+    harness.state_mut().model["popup"]["placements"] = serde_json::json!([
+        {"output": "HDMI-A-1", "x": "right", "y": "center", "margin": 48.0},
+        {"output": "HDMI-A-2", "x": "left", "y": "center", "margin": 48.0},
+    ]);
+    harness.step();
     open_popup_page(&mut harness, 0);
     for page in 0..crate::PopupTab::ALL.len() {
         if page > 0 {
@@ -248,12 +255,11 @@ fn popup_tabs_group_every_field_and_mark_editors() {
                 .filter(|node| node.field_kind() == Some(kind))
                 .count()
         };
-        // Panel: placement outputs; Bars: none without bars; Inputs: keys
-        // and buttons of the eight verbs.
+        // Placements: output texts; Theme: colours; Inputs: keys and buttons of the eight verbs.
         match page {
             0 => assert!(kinds(FieldKind::Text) >= 2),
             2 => assert!(kinds(FieldKind::Colour) >= 10),
-            4 => assert_eq!(kinds(FieldKind::Text), 16),
+            3 => assert_eq!(kinds(FieldKind::Text), 16),
             _ => {}
         }
     }

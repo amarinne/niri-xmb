@@ -10,8 +10,8 @@ fn manual() -> (Page, Sender<Event>, Receiver<Job>) {
     });
     let (jobs, job_rx) = mpsc::channel();
     let (event_tx, events) = mpsc::channel();
-    page.jobs = jobs;
-    page.events = events;
+    page.jobs = Some(jobs);
+    page.events = Some(events);
     (page, event_tx, job_rx)
 }
 

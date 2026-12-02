@@ -3,6 +3,14 @@ use super::*;
 use crate::focus::{FieldKind, NodeKind, page_id, section_id};
 
 pub(super) fn open(harness: &mut Harness<StudioApp>, section: Section, page: Option<usize>) {
+    if section == Section::Controller {
+        let app = harness.state_mut();
+        app.model["gamepad"]["enabled"] = serde_json::json!(true);
+        app.loaded["gamepad"]["enabled"] = serde_json::json!(true);
+        app.history_cursor["gamepad"]["enabled"] = serde_json::json!(true);
+        app.synced_model["gamepad"]["enabled"] = serde_json::json!(true);
+        harness.step();
+    }
     goto(harness, section_id(section.index()));
     press_verb(harness, Verb::Confirm);
     if let Some(page) = page {

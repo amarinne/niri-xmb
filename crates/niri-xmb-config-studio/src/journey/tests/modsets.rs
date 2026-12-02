@@ -46,6 +46,10 @@ fn activate(harness: &mut Harness<StudioApp>, name: &str) {
 #[test]
 fn modset_add_edit_validate_save_reload_delete_keys_only() {
     let config = journey_config("modset_crud");
+    let text = std::fs::read_to_string(&config).expect("read modset config");
+    let text = text.replacen("[gamepad]\nenabled = false", "[gamepad]\nenabled = true", 1);
+    assert!(text.contains("[gamepad]\nenabled = true"));
+    std::fs::write(&config, text).expect("enable gamepad in modset config");
     let mut harness = require_harness([1440., 1060.], config.clone());
     open_controller_tab(&mut harness, ControllerTab::Bindings);
     let before = journey_value(&harness, "gamepad.navi.modset")

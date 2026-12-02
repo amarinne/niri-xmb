@@ -27,34 +27,41 @@ fn pad_verbs_walk_levels_and_flip_a_toggle() {
     harness.step();
     harness.step();
 
+    let controller_idx = Section::Controller.index();
     press_verb(&mut harness, Verb::Down);
-    assert_eq!(rail(&harness), Some(0), "the first verb shows the ring");
+    assert_eq!(
+        rail(&harness),
+        Some(controller_idx),
+        "the first verb shows the ring"
+    );
     press_verb(&mut harness, Verb::Down);
-    assert_eq!(rail(&harness), Some(1));
+    assert_eq!(rail(&harness), Some(Section::FlyDigi.index()));
     press_verb(&mut harness, Verb::Up);
     press_verb(&mut harness, Verb::Confirm);
     assert_eq!(harness.state().breadcrumb(), "Controller \u{203a} Device");
     // Confirm enters one level per press: the page's first card; the ring
-    // then walks to the Enabled checkbox.
+    // then walks to the Studio Navigation checkbox.
     press_verb(&mut harness, Verb::Confirm);
     assert_eq!(
         harness.state().hint_state().0,
         "Groups",
         "confirm on a page enters its first card"
     );
-    goto_stop(&mut harness, 0);
+    let nav_toggle = analog::field(&harness, "Studio Navigation");
+    goto(&mut harness, nav_toggle);
+    let nav_stop = focused_stop(&harness).expect("Studio Navigation is a content stop");
 
-    // Stop 0 is the Enabled checkbox: one confirm flips it in place.
-    let before = journey_value(&harness, "gamepad.enabled");
+    // Studio Navigation checkbox: one confirm flips it in place.
+    let before = journey_value(&harness, "gamepad.studio_navigation");
     press_verb(&mut harness, Verb::Confirm);
     assert_ne!(
-        journey_value(&harness, "gamepad.enabled"),
+        journey_value(&harness, "gamepad.studio_navigation"),
         before,
         "confirm flips the toggle"
     );
     assert!(!native_focused(&harness));
     assert!(harness.state().osk.is_none());
-    assert_eq!(focused_stop(&harness), Some(0));
+    assert_eq!(focused_stop(&harness), Some(nav_stop));
 
     // Close goes out one level per press, back to the rail.
     for _ in 0..harness.state().focus.path().len() {
@@ -64,7 +71,7 @@ fn pad_verbs_walk_levels_and_flip_a_toggle() {
         press_verb(&mut harness, Verb::Close);
         assert!(!harness.state().show_menu, "close leaves one level");
     }
-    assert_eq!(rail(&harness), Some(0));
+    assert_eq!(rail(&harness), Some(controller_idx));
     press_verb(&mut harness, Verb::Close);
     assert!(
         harness.state().show_menu,
@@ -72,7 +79,7 @@ fn pad_verbs_walk_levels_and_flip_a_toggle() {
     );
     press_verb(&mut harness, Verb::Close);
     assert!(!harness.state().show_menu, "close again dismisses the menu");
-    assert_eq!(rail(&harness), Some(0));
+    assert_eq!(rail(&harness), Some(controller_idx));
 }
 
 /// Pad confirm opens the right tool: the colour editor on a colour stop
@@ -164,21 +171,21 @@ fn saved_keys_drive_verbs_and_typing_keeps_letters() {
     harness.step();
     harness.step();
 
-    // The Keyboard section is the last rail entry.
+    // Keyboard is rail index 2 (Panel=0, Bars=1, Keyboard=2).
     key(&mut harness, egui::Key::ArrowDown);
-    assert_eq!(rail(&harness), Some(3));
+    assert_eq!(rail(&harness), Some(2));
     key(&mut harness, egui::Key::W);
-    assert_eq!(rail(&harness), Some(2), "the saved w key moves up");
+    assert_eq!(rail(&harness), Some(1), "the saved w key moves up");
     harness.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::W);
     harness.step();
     assert_eq!(
         rail(&harness),
-        Some(1),
+        Some(0),
         "letters ignore Shift like the daemon"
     );
     key(&mut harness, egui::Key::ArrowDown);
     key(&mut harness, egui::Key::ArrowUp);
-    assert_eq!(rail(&harness), Some(1), "the arrow stays listed");
+    assert_eq!(rail(&harness), Some(0), "the arrow stays listed");
     assert_eq!(harness.state().hint_state().1[0].0, "W/Down/Left/Right");
 
     // An unsaved edit that drops w does not change navigation.
@@ -188,7 +195,7 @@ fn saved_keys_drive_verbs_and_typing_keeps_letters() {
     key(&mut harness, egui::Key::W);
     assert_eq!(
         rail(&harness),
-        Some(1),
+        Some(0),
         "navigation follows the saved config"
     );
 

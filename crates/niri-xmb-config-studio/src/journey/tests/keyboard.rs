@@ -12,6 +12,7 @@ fn keyboard_groups_search_on_screen_and_open_a_result_by_verbs() {
     std::fs::write(&file, "binds { Mod+Q { quit; }; }\n").unwrap();
     harness.state_mut().keymap = crate::keymap::NiriKeymap::load(&file);
     harness.state_mut().shortcuts = crate::shortcuts::Inventory::niri_only(&harness.state().keymap);
+    harness.state_mut().shortcuts_loaded = true;
     assert_eq!(
         harness.state().keymap.binds.len(),
         1,
