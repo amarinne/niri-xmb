@@ -252,9 +252,9 @@ fn partial_save_advances_theme_baseline_so_retry_patches_only_config() {
     fs::remove_dir_all(&dir).ok();
 }
 
-/// Finding 2.2: opening Studio on a missing config shows a clean empty state
-/// with a keyboard-focusable "Initialize Config" button that loads defaults
-/// into memory as a dirty draft and writes to disk only on Save.
+/// Opening Studio on a missing config loads built-in defaults directly as a
+/// clean editable model on Panel (no Initialize Config gate), writes nothing
+/// to disk before Save, and writes a minimal config on first Save.
 #[test]
 fn missing_config_initializes_dirty_draft_and_writes_only_on_save() {
     let dir = audit_dir("missing-init-ui");
@@ -262,25 +262,16 @@ fn missing_config_initializes_dirty_draft_and_writes_only_on_save() {
     assert!(!target.exists());
 
     let mut harness = require_harness([1440.0, 920.0], target.clone());
-    assert_eq!(harness.state().model, serde_json::Value::Null);
-    assert!(harness.state().config_missing);
-    assert!(harness.state().error.is_empty());
-
-    // Navigate to "Initialize Config" by verbs and confirm.
-    let init = node_labelled(&harness, "Initialize Config", |node| {
-        matches!(node.kind, NodeKind::Field(_))
-    });
-    goto(&mut harness, init);
-    key(&mut harness, egui::Key::Enter);
-    harness.step();
-
-    assert!(
-        !target.exists(),
-        "Initialize Config must not write to disk before Save"
-    );
+    assert_eq!(harness.state().section, crate::Section::Popup);
     assert_ne!(harness.state().model, serde_json::Value::Null);
     assert!(harness.state().create_pending);
-    assert!(harness.state().dirty());
+    assert!(!harness.state().dirty());
+    assert!(harness.state().can_save());
+    assert!(harness.state().error.is_empty());
+    assert!(
+        !target.exists(),
+        "opening a missing config must not write to disk before Save"
+    );
     assert_eq!(
         harness.state().loaded_config_path,
         target.display().to_string()
@@ -289,6 +280,7 @@ fn missing_config_initializes_dirty_draft_and_writes_only_on_save() {
     // Edit a field before saving, then save without daemon restart.
     harness.state_mut().model["popup"]["height"] = json!(410);
     harness.state_mut().sync_history();
+    assert!(harness.state().dirty());
     harness.state_mut().save(false);
     poll_frames(&mut harness, 400, |harness| !harness.state().save_in_flight);
 
@@ -300,10 +292,11 @@ fn missing_config_initializes_dirty_draft_and_writes_only_on_save() {
     assert!(!harness.state().create_pending);
     assert!(!harness.state().dirty());
     assert!(target.is_file());
+    let written = fs::read_to_string(&target).unwrap();
+    assert!(written.contains("height = 410"), "{written}");
     assert!(
-        fs::read_to_string(&target)
-            .unwrap()
-            .contains("height = 410")
+        !written.contains("[gamepad]"),
+        "minimal first save must not dump untouched gamepad boilerplate:\n{written}"
     );
     fs::remove_dir_all(&dir).ok();
 }
@@ -876,15 +869,14 @@ fn load_path_and_initialize_config_invalidate_in_flight_save_and_restart() {
         assert!(app.error.is_empty(), "stale error leaked: {}", app.error);
         assert!(!app.dirty());
 
-        // Same generation invalidation holds for `initialize_config`.
+        // Same generation invalidation holds for `load_default_draft`.
         let init_save_gen = app.save_generation.wrapping_add(1);
         app.save_generation = init_save_gen;
         app.save_in_flight = true;
         let init_restart_gen = app.restart_generation.wrapping_add(1);
         app.restart_generation = init_restart_gen;
         app.restart_in_flight = true;
-        app.missing_config_path = dir.join("fresh.toml").display().to_string();
-        app.initialize_config();
+        app.load_default_draft(dir.join("fresh.toml").display().to_string());
         assert!(!app.save_in_flight);
         assert!(!app.restart_in_flight);
         assert_ne!(app.save_generation, init_save_gen);

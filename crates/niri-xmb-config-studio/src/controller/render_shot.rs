@@ -239,6 +239,7 @@ fn render_controller_tabs_png() {
     harness.step();
     {
         let app = harness.state_mut();
+        app.model["gamepad"]["enabled"] = serde_json::json!(true);
         app.section = Section::Controller;
         force_hints_for_shot(app, "playstation");
         app.selected = "";
@@ -304,12 +305,17 @@ fn render_studio_png() {
         harness.step();
     }
     let app = harness.state_mut();
-    app.section = match env_or("SHOT_SECTION", "controller").as_str() {
-        "popup" => Section::Popup,
+    app.section = match env_or("SHOT_SECTION", "panel").as_str() {
+        "panel" | "popup" => Section::Popup,
+        "bars" => Section::Bars,
         "keyboard" => Section::Keyboard,
+        "controller" => Section::Controller,
         "flydigi" => Section::FlyDigi,
-        _ => Section::Controller,
+        _ => Section::Popup,
     };
+    if app.section == Section::Controller {
+        app.model["gamepad"]["enabled"] = serde_json::json!(true);
+    }
     if app.section == Section::FlyDigi {
         let state =
             crate::flydigi::fixture::FixtureState::parse(&env_or("SHOT_FLYDIGI_STATE", "idle"));
@@ -348,13 +354,13 @@ fn render_studio_png() {
                 app.keymap.clone(),
                 crate::shortcuts::Paths::from_home(home),
             );
+            app.shortcuts_loaded = true;
         }
     }
     if app.section == Section::Popup {
         app.popup_tab = match env_or("SHOT_POPUP_TAB", "theme").as_str() {
-            "panel" => PopupTab::PanelPlacements,
+            "panel" | "placements" => PopupTab::PanelPlacements,
             "behavior" => PopupTab::BehaviorPeekAnimation,
-            "bars" => PopupTab::Bars,
             "inputs" => PopupTab::Inputs,
             _ => PopupTab::Theme,
         };

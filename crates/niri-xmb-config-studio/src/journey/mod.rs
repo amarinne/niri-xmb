@@ -292,6 +292,10 @@ pub(crate) fn key(harness: &mut Harness<StudioApp>, key: egui::Key) {
 
 fn open_controller_tab(harness: &mut Harness<StudioApp>, tab: ControllerTab) {
     let app = harness.state_mut();
+    app.model["gamepad"]["enabled"] = serde_json::json!(true);
+    app.loaded["gamepad"]["enabled"] = serde_json::json!(true);
+    app.history_cursor["gamepad"]["enabled"] = serde_json::json!(true);
+    app.synced_model["gamepad"]["enabled"] = serde_json::json!(true);
     app.section = Section::Controller;
     app.controller_tab = tab;
     harness.step();
@@ -347,7 +351,6 @@ mod tests {
         harness.step();
         harness.step();
         for (label, path) in [
-            ("Enabled", "gamepad.enabled"),
             ("Studio Navigation", "gamepad.studio_navigation"),
             ("Rescue Combo", "gamepad.rescue_combo"),
             ("Grab in Navi", "gamepad.mode.grab_in_navi"),
@@ -361,7 +364,7 @@ mod tests {
         }
         let preset = analog::field(&harness, "Preset");
         goto(&mut harness, preset);
-        step(&mut harness, 1);
+        step(&mut harness, 2);
         assert_eq!(
             journey_value(&harness, "gamepad.preset"),
             serde_json::json!("xbox")
@@ -567,6 +570,9 @@ mod tests {
     #[test]
     fn buttons_combo_edit_clear_keys_only() {
         let mut harness = open_bindings();
+        harness.state_mut().model["gamepad"]["open_combo"] =
+            serde_json::json!(["BTN_SELECT", "BTN_START"]);
+        harness.step();
         buttons_activate(&mut harness, "modset:press-together");
         buttons_activate(&mut harness, "combo:open");
         assert!(matches!(
@@ -1127,6 +1133,7 @@ mod tests {
     mod keyboard;
     mod layout;
     mod modsets;
+    mod o2_onboarding;
     mod osk;
     mod popup_lists;
     mod popup_verbs;
@@ -1149,6 +1156,7 @@ mod tests {
         harness.state_mut().keymap = crate::keymap::NiriKeymap::default();
         harness.state_mut().shortcuts =
             crate::shortcuts::Inventory::niri_only(&harness.state().keymap);
+        harness.state_mut().shortcuts_loaded = true;
         harness.state_mut().keymap_at = std::time::Instant::now();
         harness.step();
         harness.step();
@@ -1224,11 +1232,26 @@ mod tests {
         harness
     }
 
+    fn open_bars() -> Harness<'static, StudioApp> {
+        let config = journey_config("bars");
+        let mut harness = require_harness([1440.0, 920.0], config);
+        harness.state_mut().section = Section::Bars;
+        harness.step();
+        harness.step();
+        harness
+    }
+
     /// D7 Popup panel, verbs only: urgent toggle, tab switching, segmented
     /// pick, length retype + unit switch, placement text/segmented/add.
     #[test]
     fn popup_panel_keys_only() {
         let mut harness = open_popup(PopupTab::PanelPlacements);
+        harness.state_mut().model["popup"]["placements"] = serde_json::json!([
+            {"output": "HDMI-A-1", "x": "right", "y": "center", "margin": 48.0},
+            {"output": "HDMI-A-2", "x": "left", "y": "center", "margin": 48.0},
+        ]);
+        harness.step();
+        harness.step();
         assert_eq!(harness.state().content_focus.len(), 58);
 
         // Urgent simulation toggles twice from the preview card button.
@@ -1452,32 +1475,32 @@ mod tests {
         );
     }
 
-    /// D7 Popup bars, verbs only: enable, add, edge cycle, output retype,
-    /// delete. An empty example starts at 7 stops.
+    /// D7 Bars section, verbs only: enable, add, edge cycle, output retype,
+    /// delete.
     #[test]
     fn popup_bars_keys_only() {
-        let mut harness = open_popup(PopupTab::Bars);
-        assert_eq!(harness.state().content_focus.len(), 12);
+        let mut harness = open_bars();
+        assert_eq!(harness.state().content_focus.len(), 11);
 
         let enabled_before = journey_value(&harness, "bars_enabled");
-        activate(&mut harness, 1);
+        activate(&mut harness, 0);
         assert_eq!(
             journey_value(&harness, "bars_enabled"),
             serde_json::json!(!enabled_before.as_bool().unwrap_or(false))
         );
         leave_editing(&mut harness);
 
-        activate(&mut harness, 2);
+        activate(&mut harness, 1);
         harness.step();
         assert_eq!(
             harness.state().model["bars"].as_array().map_or(0, Vec::len),
             1
         );
-        assert_eq!(harness.state().content_focus.len(), 30);
+        assert_eq!(harness.state().content_focus.len(), 29);
         leave_editing(&mut harness);
 
         // Edge top -> bottom; the width/height limits swap with it.
-        goto_stop(&mut harness, 5);
+        goto_stop(&mut harness, 4);
         step(&mut harness, 1);
         assert_eq!(
             journey_value(&harness, "bars.0.edge"),
@@ -1485,7 +1508,7 @@ mod tests {
         );
         leave_editing(&mut harness);
 
-        edit_stop(&mut harness, 3);
+        edit_stop(&mut harness, 2);
         for _ in 0..30 {
             harness.key_press(egui::Key::Backspace);
             harness.step();
@@ -1497,18 +1520,18 @@ mod tests {
         );
         leave_editing(&mut harness);
 
-        // Delete opens its confirmation: Cancel 3, Delete 4.
-        activate(&mut harness, 2);
+        // Delete opens its confirmation: Cancel 2, Delete 3.
+        activate(&mut harness, 1);
         harness.step();
-        assert_eq!(harness.state().content_focus.len(), 32);
+        assert_eq!(harness.state().content_focus.len(), 31);
         leave_editing(&mut harness);
-        activate(&mut harness, 4);
+        activate(&mut harness, 3);
         harness.step();
         assert_eq!(
             harness.state().model["bars"].as_array().map_or(0, Vec::len),
             0
         );
-        assert_eq!(harness.state().content_focus.len(), 12);
+        assert_eq!(harness.state().content_focus.len(), 11);
     }
 
     /// D7 FlyDigi status, verbs only: the ring reaches the status buttons,
@@ -1963,26 +1986,25 @@ mod tests {
         assert!(!harness.state().show_changes);
     }
 
-    /// D7 first run, verbs only: a missing config opens in a clean empty state
-    /// with a keyboard-focusable Initialize Config action, and Load recovers.
+    /// D7 first run, verbs only: a missing config loads built-in defaults
+    /// directly without an Initialize gate, creates no file before Save, and
+    /// Load switches cleanly to an existing file without a dirty prompt.
     #[test]
     fn chrome_first_run_keys_only() {
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/journey");
         std::fs::create_dir_all(&dir).expect("journey config dir");
         let missing = dir.join("chrome_missing.toml");
         let _ = std::fs::remove_file(&missing);
-        let mut harness = require_harness([1440.0, 920.0], missing);
-        assert_eq!(harness.state().model, serde_json::Value::Null);
-        assert!(harness.state().config_missing);
-        assert!(harness.state().error.is_empty());
-        let init = node_labelled(&harness, "Initialize Config", |node| {
-            matches!(node.kind, crate::focus::NodeKind::Field(_))
-        });
-        goto(&mut harness, init);
-        assert_eq!(
-            harness.state().focus.current().map(|node| node.id),
-            Some(init)
+        let mut harness = require_harness([1440.0, 920.0], missing.clone());
+        assert_eq!(harness.state().section, Section::Popup);
+        assert_ne!(harness.state().model, serde_json::Value::Null);
+        assert!(harness.state().create_pending);
+        assert!(!harness.state().dirty());
+        assert!(
+            !missing.exists(),
+            "opening a missing config never writes disk"
         );
+        assert!(harness.state().error.is_empty());
 
         let good = journey_config("chrome_first_run").display().to_string();
         let path = chrome_stop(&harness, 9, 0);
@@ -1994,7 +2016,7 @@ mod tests {
             "load did not recover: {}",
             harness.state().error
         );
-        assert!(!harness.state().config_missing);
+        assert!(!harness.state().create_pending);
         assert!(harness.state().error.is_empty());
         assert_eq!(
             journey_value(&harness, "gamepad.navi.pointer.enabled"),

@@ -438,7 +438,7 @@ impl StudioApp {
         } else if let n @ 1.. = self.pending_count() {
             (format!("{n} unsaved"), WARN)
         } else if self.create_pending {
-            ("Unsaved draft".to_string(), WARN)
+            ("Built-in defaults".to_string(), TEXT_MUTED)
         } else {
             ("All saved".to_string(), OK)
         }
@@ -580,7 +580,7 @@ impl StudioApp {
             ui.allocate_space(Vec2::new(width, 28.0));
             return;
         }
-        let can_save = self.dirty() && self.field_errors.is_empty() && !self.is_busy();
+        let can_save = self.can_save();
         let save = egui::Button::new(RichText::new("Save & Restart").strong().color(if can_save {
             crate::style::WHITE
         } else {
@@ -617,10 +617,7 @@ impl StudioApp {
             restart_daemon_label(running).to_string()
         };
         vec![
-            (
-                "Save & Restart".to_string(),
-                self.dirty() && self.field_errors.is_empty() && !busy,
-            ),
+            ("Save & Restart".to_string(), self.can_save()),
             ("Undo".to_string(), self.can_undo()),
             ("Redo".to_string(), !self.history_redo.is_empty()),
             (restart, !busy),
@@ -948,7 +945,7 @@ impl StudioApp {
                 vec![hint(moves, "show focus"), hint(close, "menu")],
             );
         };
-        let has_pages = self.section.pages().len() > 1;
+        let has_pages = self.current_page().is_some() && self.section.pages().len() > 1;
         let (mode, act, back) = match (&node.kind, node.level()) {
             (NodeKind::Section(_), _) => ("Sections", "open", "menu"),
             (NodeKind::Page(_), _) => ("Pages", "open", "back"),
@@ -1185,6 +1182,11 @@ impl StudioApp {
                 ui.label(RichText::new("Config Studio").size(10.5).color(TEXT_DIM));
                 ui.add_space(14.0);
                 for (index, (section, label)) in Section::ALL.into_iter().enumerate() {
+                    if section == Section::Controller {
+                        ui.add_space(6.0);
+                        ui.separator();
+                        ui.add_space(6.0);
+                    }
                     let response = nav_item(ui, self.section == section, label);
                     self.focus.register_section(index, response.rect, label);
                     if self.focus.focused(section_id(index)) {
@@ -1222,6 +1224,9 @@ impl StudioApp {
             .show(ctx, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     for (index, (section, label)) in Section::ALL.into_iter().enumerate() {
+                        if section == Section::Controller {
+                            ui.separator();
+                        }
                         let response = ui.selectable_label(self.section == section, label);
                         self.focus.register_section(index, response.rect, label);
                         if self.focus.focused(section_id(index)) {
@@ -1246,6 +1251,7 @@ impl StudioApp {
             .map(|live| live.studio_input_state())
             .unwrap_or(StudioInputState::Ok);
         if state == StudioInputState::Ok
+            || (!self.saved_gamepad_enabled() && state != StudioInputState::NoReader)
             || (state == StudioInputState::DaemonDown
                 && (self.save_in_flight || self.restart_in_flight))
         {
@@ -1353,21 +1359,15 @@ impl StudioApp {
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        if self.model.is_null()
-                            && self.config_missing
-                            && matches!(self.section, Section::Controller | Section::Popup)
-                        {
-                            self.missing_config_empty_state(ui);
-                        } else {
-                            match self.section {
-                                Section::Controller => self.controller_section(ui),
-                                Section::FlyDigi => {
-                                    self.flydigi.show(ui, self.hot_save);
-                                    let stops = std::mem::take(&mut self.flydigi.content_stops);
-                                    self.content_focus.extend(stops);
-                                }
-                                Section::Popup => self.popup_section(ui),
-                                Section::Keyboard => self.keyboard_section(ui),
+                        match self.section {
+                            Section::Popup => self.popup_section(ui),
+                            Section::Bars => self.bars_section(ui),
+                            Section::Keyboard => self.keyboard_section(ui),
+                            Section::Controller => self.controller_section(ui),
+                            Section::FlyDigi => {
+                                self.flydigi.show(ui, self.hot_save);
+                                let stops = std::mem::take(&mut self.flydigi.content_stops);
+                                self.content_focus.extend(stops);
                             }
                         }
                         ui.add_space(24.0);
@@ -1392,48 +1392,6 @@ impl StudioApp {
                 self.content_scroll_max =
                     (output.content_size.y - output.inner_rect.height()).max(0.0);
             });
-    }
-
-    /// Clean empty state for a genuinely missing config file, offering a
-    /// keyboard-focusable action to load daemon defaults as a dirty draft.
-    fn missing_config_empty_state(&mut self, ui: &mut Ui) {
-        let target = if self.missing_config_path.is_empty() {
-            self.config_path.clone()
-        } else {
-            self.missing_config_path.clone()
-        };
-        let top = ui.cursor().min;
-        crate::widgets::section_card_keyed(ui, "missing-config", "Config", |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(
-                    RichText::new(format!("No config file at {target}"))
-                        .size(12.0)
-                        .color(TEXT_DIM),
-                );
-                let label =
-                    crate::i18n::label_for_key("ui.action.initialize_config", "Initialize Config");
-                let button = tt(ui.button(label), "ui.action.initialize_config");
-                crate::focus::mark_kind(ui, button.id, crate::focus::FieldKind::Action);
-                crate::focus::mark_row(
-                    ui,
-                    egui::Rect::from_min_max(
-                        button.rect.left_top(),
-                        egui::pos2(button.rect.left(), button.rect.bottom()),
-                    ),
-                    label,
-                );
-                self.note_content(&button);
-                if button.clicked() {
-                    self.initialize_config();
-                }
-            });
-        });
-        if let Some(page) = self.current_page() {
-            let label = self.section.pages().get(page).copied().unwrap_or("Config");
-            let rect = egui::Rect::from_min_max(top, ui.min_rect().max);
-            self.focus
-                .register_page(self.section.index(), page, rect, label);
-        }
     }
 
     /// The breadcrumb over the page: where the verbs act. It stays above

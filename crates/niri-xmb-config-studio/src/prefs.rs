@@ -155,6 +155,21 @@ fn write_collapsed(path: &Path, collapsed: &BTreeMap<String, bool>) {
     write_key(path, "collapsed", serde_json::Value::Object(sections));
 }
 
+fn read_last_section(path: &Path) -> Option<String> {
+    read_document(path)
+        .get("last_section")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_string)
+}
+
+fn write_last_section(path: &Path, section: &str) {
+    write_key(
+        path,
+        "last_section",
+        serde_json::Value::String(section.to_string()),
+    );
+}
+
 pub(crate) fn load_hot_save() -> bool {
     path().is_some_and(|path| read_hot_save(&path))
 }
@@ -202,6 +217,16 @@ pub(crate) fn load_collapsed() -> BTreeMap<String, bool> {
 pub(crate) fn store_collapsed(collapsed: &BTreeMap<String, bool>) {
     if let Some(path) = path() {
         write_collapsed(&path, collapsed);
+    }
+}
+
+pub(crate) fn load_last_section() -> Option<String> {
+    path().and_then(|path| read_last_section(&path))
+}
+
+pub(crate) fn store_last_section(section: &str) {
+    if let Some(path) = path() {
+        write_last_section(&path, section);
     }
 }
 
@@ -338,6 +363,30 @@ mod tests {
             vec!["config-studio.json".to_string()],
             "atomic write must leave no temp files behind"
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn last_section_round_trips_and_falls_back_to_panel() {
+        let dir = temp_dir("last-section");
+        let file = dir.join("nested").join("config-studio.json");
+        assert_eq!(read_last_section(&file), None);
+
+        write_hot_save(&file, true);
+        write_last_section(&file, "bars");
+        assert_eq!(read_last_section(&file).as_deref(), Some("bars"));
+        assert!(read_hot_save(&file), "last_section write keeps hot_save");
+        assert_eq!(
+            crate::Section::from_pref_key(read_last_section(&file).as_deref().unwrap()),
+            crate::Section::Bars
+        );
+        assert_eq!(
+            crate::Section::from_pref_key("unknown-future-section"),
+            crate::Section::Popup
+        );
+
+        std::fs::write(&file, "not json").unwrap();
+        assert_eq!(read_last_section(&file), None);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

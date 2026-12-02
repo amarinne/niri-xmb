@@ -32,6 +32,10 @@ fn studio_harness(
 
 fn open_bindings(harness: &mut Harness<StudioApp>) {
     let app = harness.state_mut();
+    app.model["gamepad"]["enabled"] = serde_json::json!(true);
+    app.loaded["gamepad"]["enabled"] = serde_json::json!(true);
+    app.history_cursor["gamepad"]["enabled"] = serde_json::json!(true);
+    app.synced_model["gamepad"]["enabled"] = serde_json::json!(true);
     app.section = Section::Controller;
     app.controller_tab = ControllerTab::Bindings;
     app.selected = "";
@@ -303,8 +307,10 @@ fn defaults_diff_counts_cells_modsets_and_combos() {
     let config = Config::from_toml_str(&example, std::path::Path::new(".")).unwrap();
     let example_model = serde_json::to_value(config).unwrap();
     let changes = default_changes(Template::Xbox, &example_model);
-    assert_eq!(changes.len(), 1, "{changes:#?}");
-    assert_eq!(changes[0].label, "Open Popup");
+    assert!(
+        changes.is_empty(),
+        "example config matches built-in defaults: {changes:#?}"
+    );
 
     let mut model = default_model();
     model["gamepad"]["navi"]["bindings"]["BTN_NORTH"] = json!("key.enter");
@@ -1814,7 +1820,7 @@ fn native_tab_chains_while_typing_and_esc_returns_to_void() {
             .focus
             .current()
             .map(|node| node.kind.clone()),
-        Some(NodeKind::Section(0))
+        Some(NodeKind::Section(Section::Controller.index()))
     );
 }
 

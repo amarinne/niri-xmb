@@ -502,7 +502,7 @@ impl Default for TakeoverController {
             last_error: None,
             next_retry: None,
             focused: true,
-            enabled: true,
+            enabled: false,
             attempts: 0,
             buttons: saved_button_map(&Value::Null),
         }
@@ -513,7 +513,7 @@ impl TakeoverController {
     /// Update input only when the file loads or a save succeeds, as keyboard verbs do.
     pub(crate) fn set_saved_config(&mut self, saved: &Value) {
         self.buttons = saved_button_map(saved);
-        let gamepad_enabled = saved["gamepad"]["enabled"].as_bool().unwrap_or(true);
+        let gamepad_enabled = saved["gamepad"]["enabled"].as_bool().unwrap_or(false);
         let studio_navigation = saved["gamepad"]["studio_navigation"]
             .as_bool()
             .unwrap_or(true);
@@ -686,6 +686,15 @@ impl TakeoverController {
 mod tests {
     use super::*;
 
+    fn enabled_controller() -> TakeoverController {
+        let mut controller = TakeoverController::default();
+        let mut saved = serde_json::to_value(Config::default()).unwrap();
+        saved["gamepad"]["enabled"] = serde_json::json!(true);
+        saved["gamepad"]["studio_navigation"] = serde_json::json!(true);
+        controller.set_saved_config(&saved);
+        controller
+    }
+
     fn tick_headless(controller: &mut TakeoverController) -> Vec<TakeoverRole> {
         controller.tick(
             true,
@@ -765,6 +774,7 @@ mod tests {
     fn fallback_dispatch_uses_saved_buttons_and_only_repeats_directions() {
         let mut controller = TakeoverController::default();
         let mut saved = serde_json::to_value(Config::default()).unwrap();
+        saved["gamepad"]["enabled"] = serde_json::json!(true);
         saved["gamepad"]["popup"]["up"]["buttons"] = serde_json::json!(["BTN_WEST"]);
         saved["gamepad"]["popup_confirm_button"] = serde_json::json!("circle");
         controller.set_saved_config(&saved);
@@ -843,8 +853,31 @@ mod tests {
     }
 
     #[test]
-    fn discovery_failure_surfaces_an_error_and_backs_off() {
+    fn default_config_disables_takeover_even_when_studio_navigation_is_true() {
         let mut controller = TakeoverController::default();
+        assert!(tick_headless(&mut controller).is_empty());
+        assert_eq!(controller.attempts(), 0, "default controller stays off");
+
+        let saved = serde_json::to_value(Config::default()).unwrap();
+        assert_eq!(saved["gamepad"]["enabled"], serde_json::json!(false));
+        assert_eq!(
+            saved["gamepad"]["studio_navigation"],
+            serde_json::json!(true)
+        );
+        controller.set_saved_config(&saved);
+        assert!(tick_headless(&mut controller).is_empty());
+        assert!(!controller.is_active());
+        assert_eq!(
+            controller.attempts(),
+            0,
+            "default gamepad.enabled=false must never open evdev devices"
+        );
+        assert_eq!(controller.last_error(), None);
+    }
+
+    #[test]
+    fn discovery_failure_surfaces_an_error_and_backs_off() {
+        let mut controller = enabled_controller();
         assert!(tick_headless(&mut controller).is_empty());
         assert!(!controller.is_active());
         assert_eq!(controller.attempts(), 1);
@@ -863,7 +896,7 @@ mod tests {
 
     #[test]
     fn daemon_return_releases_the_pad_and_clears_the_error() {
-        let mut controller = TakeoverController::default();
+        let mut controller = enabled_controller();
         assert!(tick_headless(&mut controller).is_empty());
         assert!(controller.last_error().is_some());
         let roles = controller.tick(true, true, &[], GamepadPreset::Auto);
@@ -874,7 +907,7 @@ mod tests {
 
     #[test]
     fn unfocused_frames_neither_open_nor_grab() {
-        let mut controller = TakeoverController::default();
+        let mut controller = enabled_controller();
         let roles = controller.tick(
             false,
             false,
@@ -888,7 +921,7 @@ mod tests {
 
     #[test]
     fn focus_transitions_toggle_the_worker_grab() {
-        let mut controller = TakeoverController::default();
+        let mut controller = enabled_controller();
         let candidate = PadCandidate {
             display: "pad".to_string(),
             name: "Test Pad".to_string(),
@@ -1067,7 +1100,7 @@ mod tests {
 
     #[test]
     fn focus_regain_discards_stale_generation_button_events() {
-        let mut controller = TakeoverController::default();
+        let mut controller = enabled_controller();
         let (cmd_tx, cmd_rx) = channel();
         let (event_tx, event_rx) = channel();
         controller.active = Some(ActiveTakeover {
