@@ -64,15 +64,6 @@ impl StudioApp {
             },
         );
         ui.add_space(4.0);
-        section_card_keyed(
-            ui,
-            "keyboard-coverage",
-            crate::i18n::label_for_key("ui.keyboard.coverage_group", "Source Coverage"),
-            |ui| {
-                coverage_list(ui, &self.shortcuts);
-            },
-        );
-        ui.add_space(4.0);
 
         let pressed = pressed_key_ids(ui.ctx());
         let index = shortcut_index(&self.shortcuts);
@@ -193,21 +184,6 @@ impl StudioApp {
     }
 
     fn keymap_toolbar(&mut self, ui: &mut Ui) {
-        let active: Vec<&Entry> = self
-            .shortcuts
-            .entries
-            .iter()
-            .filter(|entry| entry.active_action())
-            .collect();
-        let mapped_keys = active
-            .iter()
-            .filter_map(|entry| entry.chord.key_id())
-            .collect::<BTreeSet<_>>()
-            .len();
-        let extra_keys = active
-            .iter()
-            .filter(|entry| entry.chord.key_id().is_none())
-            .count();
         let duplicates = self
             .keymap
             .binds
@@ -347,31 +323,24 @@ impl StudioApp {
             if conflicts.clicked() {
                 self.shortcut_conflicts_only = !self.shortcut_conflicts_only;
             }
-            let stats = format!(
-                "{} entries · {} active · {} mapped keys · {extra_keys} extra keys · {} conflicts · {} disabled · {} sources",
-                self.shortcuts.entries.len(),
-                self.shortcuts.active_count(),
-                mapped_keys,
-                self.shortcuts.conflicts.len(),
-                self.shortcuts.disabled_count(),
-                self.shortcuts.coverage.len()
-            );
-            let status = ui.label(RichText::new(&stats).monospace().size(10.0).color(TEXT_DIM));
             let mut warnings = self.keymap.errors.clone();
             if duplicates > 0 {
                 warnings.push(format!("{duplicates} duplicate bindings"));
             }
-            for coverage in &self.shortcuts.coverage {
-                if coverage.state != shortcuts::CoverageState::Complete {
-                    warnings.push(format!(
-                        "{}: {} ({})",
-                        coverage.owner,
-                        coverage.state.label(),
-                        coverage.detail
-                    ));
-                }
+            if !warnings.is_empty() {
+                let summary = if duplicates > 0 && !self.keymap.errors.is_empty() {
+                    format!(
+                        "{} errors · {duplicates} duplicate",
+                        self.keymap.errors.len()
+                    )
+                } else if duplicates > 0 {
+                    format!("{duplicates} duplicate")
+                } else {
+                    format!("{} parse errors", self.keymap.errors.len())
+                };
+                let badge = ui.label(RichText::new(summary).monospace().size(10.0).color(WARN));
+                crate::widgets::warn_hover(ui, badge.rect, warnings.join("\n"));
             }
-            crate::widgets::warn_hover(ui, status.rect, warnings.join("\n"));
         });
     }
 
@@ -595,52 +564,6 @@ fn keymap_matches(entry: &Entry, query: &str) -> bool {
             .sources
             .iter()
             .any(|source| source.display().to_ascii_lowercase().contains(query))
-}
-
-fn coverage_list(ui: &mut Ui, inventory: &Inventory) {
-    let width = ui.available_width();
-    ScrollArea::vertical()
-        .id_salt("keyboard-coverage-list")
-        .max_height(140.0)
-        .auto_shrink([false, true])
-        .show(ui, |ui| {
-            ui.set_width(width);
-            for coverage in &inventory.coverage {
-                let state_color = match coverage.state {
-                    shortcuts::CoverageState::Complete => OK,
-                    shortcuts::CoverageState::Partial
-                    | shortcuts::CoverageState::ManualImportNeeded => WARN,
-                    shortcuts::CoverageState::Unreadable => ERROR,
-                };
-                let response = ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        RichText::new(coverage.state.label())
-                            .monospace()
-                            .size(9.5)
-                            .color(state_color),
-                    );
-                    ui.label(RichText::new(&coverage.owner).size(10.5).color(TEXT_MUTED));
-                    ui.label(
-                        RichText::new(format!("{} entries", coverage.entries))
-                            .size(9.5)
-                            .color(TEXT_DIM),
-                    );
-                    if coverage.state != shortcuts::CoverageState::Complete {
-                        ui.label(RichText::new(&coverage.detail).size(9.0).color(TEXT_DIM));
-                    }
-                });
-                let mut hover = coverage.detail.clone();
-                for source in &coverage.sources {
-                    hover.push('\n');
-                    hover.push_str(&source.display().to_string());
-                }
-                for evidence in &coverage.evidence {
-                    hover.push('\n');
-                    hover.push_str(evidence);
-                }
-                response.response.on_hover_text(hover);
-            }
-        });
 }
 
 /// The full-size ANSI board is 22.5 keys wide by 6 keys tall.

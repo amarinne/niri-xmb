@@ -759,13 +759,7 @@ impl Inventory {
         self.conflicts = conflicts;
     }
 
-    pub fn active_count(&self) -> usize {
-        self.entries
-            .iter()
-            .filter(|entry| entry.active_action())
-            .count()
-    }
-
+    #[cfg(test)]
     pub fn disabled_count(&self) -> usize {
         self.entries
             .iter()
