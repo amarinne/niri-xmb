@@ -1,6 +1,6 @@
 use super::*;
 use crate::keymap::NiriKeymap;
-use crate::shortcuts::{ConflictKind, Inventory, PluginState, Provenance, ScopeCategory};
+use crate::shortcuts::{ConflictKind, Inventory};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -113,24 +113,6 @@ Name=anthy
     );
 }
 
-fn btt(fixture: &Fixture) {
-    fixture.write(
-        ".xlcore/pluginConfigs/BilingualTooltips/main.json",
-        r#"{
-  "LookupHistoryHotkeyEnabled": false,
-  "LookupHistoryHotkey": [17, 18, 72],
-  "TooltipShortcutEnabled": false,
-  "TooltipShortcutHotkey": [17, 88],
-  "TalkDialogueOverlayShortcutEnabled": true,
-  "TalkDialogueOverlayShortcutHotkey": [17, 18, 78]
-}"#,
-    );
-    fixture.write(
-        ".xlcore/installedPlugins/BilingualTooltips/1.7.6.0/BilingualTooltips.json",
-        r#"{"AssemblyVersion":"1.7.6.0","DalamudApiLevel":15,"Disabled":true}"#,
-    );
-}
-
 fn niri(fixture: &Fixture, binds: &str) -> NiriKeymap {
     let path = fixture.write(".config/niri/config.kdl", binds);
     NiriKeymap::load(&path)
@@ -149,86 +131,33 @@ fn find<'a>(inventory: &'a Inventory, action: &str) -> &'a Entry {
 }
 
 #[test]
-fn ctrl_alt_h_is_fcitx_active_and_btt_disabled_without_a_false_collision() {
+fn clean_machine_omits_absent_optional_sources_from_coverage() {
     let fixture = Fixture::new();
-    fcitx(&fixture);
-    btt(&fixture);
     let keymap = niri(&fixture, "binds { Mod+Q { close-window; }; }\n");
     let inventory = inventory(&fixture, keymap);
-
-    let hint = find(&inventory, "Toggle keyboard word hints");
-    assert_eq!(hint.chord.canonical_text(), "Ctrl+Alt+h");
-    assert_eq!(hint.enabled, Enabled::Yes);
-    assert!(hint.active());
-    assert_eq!(hint.scope.category(), ScopeCategory::Mode);
-
-    let lookup = find(&inventory, "Toggle lookup history");
-    assert_eq!(lookup.chord.canonical_text(), "Ctrl+Alt+h");
-    assert_eq!(lookup.enabled, Enabled::No);
-    assert_eq!(lookup.plugin_state, PluginState::Disabled);
-    assert!(!lookup.active());
-
-    let talk = find(&inventory, "Toggle talk dialogue overlay");
-    assert_eq!(talk.enabled, Enabled::Yes, "feature toggle stays visible");
-    assert_eq!(talk.plugin_state, PluginState::Disabled);
-    assert_eq!(talk.effective_enabled(), Enabled::No);
-    assert!(!talk.active(), "disabled plugin suppresses its feature");
-
-    assert!(
-        inventory.conflicts.is_empty(),
-        "a disabled BTT shortcut must not count as an active collision: {:?}",
-        inventory.conflicts
-    );
-    assert_eq!(
-        inventory
-            .coverage
-            .iter()
-            .find(|coverage| coverage.id == "fcitx5")
-            .expect("fcitx coverage")
-            .state,
-        CoverageState::Partial
-    );
-    assert_eq!(
-        inventory
-            .coverage
-            .iter()
-            .find(|coverage| coverage.id == "btt")
-            .expect("btt coverage")
-            .state,
-        CoverageState::Partial
-    );
-    assert!(
-        inventory
-            .coverage
-            .iter()
-            .find(|coverage| coverage.id == "btt")
-            .expect("btt coverage")
-            .detail
-            .contains("1.7.6.0")
-    );
+    let ids: Vec<&str> = inventory
+        .coverage
+        .iter()
+        .map(|coverage| coverage.id.as_str())
+        .collect();
+    assert_eq!(ids, vec!["niri"]);
+    assert_eq!(inventory.coverage[0].state, CoverageState::Complete);
 }
 
 #[test]
-fn active_niri_ctrl_alt_h_is_a_potential_overlap_with_fcitx_not_disabled_btt() {
+fn active_niri_ctrl_alt_h_overlaps_fcitx_hint_trigger() {
     let fixture = Fixture::new();
     fcitx(&fixture);
-    btt(&fixture);
     let keymap = niri(
         &fixture,
-        "binds { Ctrl+Alt+H { screenshot; }; Mod+Q { close-window; }; }\n",
+        "binds { Ctrl+Alt+H { spawn \"notify-send\" \"hi\"; }; }\n",
     );
     let inventory = inventory(&fixture, keymap);
-    let conflict = inventory
-        .conflicts
-        .iter()
-        .find(|conflict| conflict.chord == "Ctrl+Alt+h")
-        .expect("CtrlAltH conflict");
-    assert_eq!(conflict.kind, ConflictKind::Potential);
-    assert_eq!(conflict.entry_ids.len(), 2);
-    let ids: Vec<&str> = conflict.entry_ids.iter().map(String::as_str).collect();
+    assert_eq!(inventory.conflicts.len(), 1);
+    assert_eq!(inventory.conflicts[0].kind, ConflictKind::Potential);
+    let ids = &inventory.conflicts[0].entry_ids;
     assert!(ids.iter().any(|id| id.starts_with("niri:")));
     assert!(ids.iter().any(|id| id.starts_with("fcitx5:")));
-    assert!(!ids.iter().any(|id| id.starts_with("btt:")));
 }
 
 #[test]
@@ -311,99 +240,6 @@ fn noctalia_session_and_dialog_keys_stay_mode_scoped() {
 }
 
 #[test]
-fn chrome_extension_command_is_an_app_scoped_entry() {
-    let fixture = Fixture::new();
-    fixture.write(
-        ".config/google-chrome/Default/Preferences",
-        r#"{
-  "extensions": {
-    "commands": {
-      "linux:Ctrl+Shift+Period": {
-        "command_name": "_execute_action",
-        "extension": "abcdef",
-        "global": false
-      }
-    },
-    "settings": {
-      "abcdef": {"manifest": {"name": "ChatGPT"}}
-    }
-  }
-}"#,
-    );
-    let keymap = niri(&fixture, "binds { Mod+Q { close-window; }; }\n");
-    let inventory = inventory(&fixture, keymap);
-    let entry = find(&inventory, "ChatGPT: _execute_action");
-    assert_eq!(entry.chord.canonical_text(), "Ctrl+Shift+period");
-    assert_eq!(entry.scope.label(), "App: Google Chrome");
-    assert!(entry.sources[0].key.contains("extensions.commands"));
-}
-
-#[test]
-fn disabled_plugin_suppresses_enabled_feature_collision() {
-    let fixture = Fixture::new();
-    fcitx(&fixture);
-    fixture.write(
-        ".xlcore/pluginConfigs/BilingualTooltips/main.json",
-        r#"{
-  "LookupHistoryHotkeyEnabled": false,
-  "LookupHistoryHotkey": [17, 18, 72],
-  "TooltipShortcutEnabled": false,
-  "TooltipShortcutHotkey": [17, 88],
-  "TalkDialogueOverlayShortcutEnabled": true,
-  "TalkDialogueOverlayShortcutHotkey": [17, 18, 72]
-}"#,
-    );
-    fixture.write(
-        ".xlcore/installedPlugins/BilingualTooltips/1.7.6.0/BilingualTooltips.json",
-        r#"{"AssemblyVersion":"1.7.6.0","DalamudApiLevel":15,"Disabled":true}"#,
-    );
-    let keymap = niri(&fixture, "binds { Mod+Q { close-window; }; }\n");
-    let inventory = inventory(&fixture, keymap);
-    let talk = find(&inventory, "Toggle talk dialogue overlay");
-    assert_eq!(talk.chord.canonical_text(), "Ctrl+Alt+h");
-    assert_eq!(talk.enabled, Enabled::Yes);
-    assert_eq!(talk.plugin_state, PluginState::Disabled);
-    assert_eq!(talk.effective_enabled(), Enabled::No);
-    assert!(!talk.active());
-    assert!(
-        inventory.conflicts.is_empty(),
-        "disabled plugin must suppress an enabled feature collision: {:?}",
-        inventory.conflicts
-    );
-}
-
-#[test]
-fn missing_manifest_marks_plugin_unknown_without_inventing_activation() {
-    let fixture = Fixture::new();
-    fcitx(&fixture);
-    fixture.write(
-        ".xlcore/pluginConfigs/BilingualTooltips/main.json",
-        r#"{
-  "LookupHistoryHotkeyEnabled": false,
-  "LookupHistoryHotkey": [17, 18, 72],
-  "TooltipShortcutEnabled": false,
-  "TooltipShortcutHotkey": [17, 88],
-  "TalkDialogueOverlayShortcutEnabled": true,
-  "TalkDialogueOverlayShortcutHotkey": [17, 18, 72]
-}"#,
-    );
-    let keymap = niri(&fixture, "binds { Mod+Q { close-window; }; }\n");
-    let inventory = inventory(&fixture, keymap);
-    let talk = find(&inventory, "Toggle talk dialogue overlay");
-    assert_eq!(talk.plugin_state, PluginState::Unknown);
-    assert_eq!(talk.effective_enabled(), Enabled::Unknown);
-    assert!(!talk.active());
-    assert!(inventory.conflicts.is_empty());
-    let coverage = inventory
-        .coverage
-        .iter()
-        .find(|coverage| coverage.id == "btt")
-        .expect("btt coverage");
-    assert_eq!(coverage.state, CoverageState::Partial);
-    assert!(coverage.detail.contains("activation is Unknown"));
-}
-
-#[test]
 fn fcitx_engine_and_addon_surfaces_are_individually_partial() {
     let fixture = Fixture::new();
     fcitx(&fixture);
@@ -437,131 +273,6 @@ fn fcitx_engine_and_addon_surfaces_are_individually_partial() {
         .find(|coverage| coverage.id == "fcitx5")
         .expect("fcitx coverage");
     assert_eq!(main.state, CoverageState::Partial);
-}
-
-#[test]
-fn eglo_is_config_only_partial_with_manifest_state() {
-    let fixture = Fixture::new();
-    fixture.write(
-        ".xlcore/pluginConfigs/Echoglossian.json",
-        r#"{"Version":16}"#,
-    );
-    fixture.write(
-        ".xlcore/installedPlugins/Echoglossian/4.2601.1031.2017/Echoglossian.json",
-        r#"{"AssemblyVersion":"4.2601.1031.2017","DalamudApiLevel":15,"Disabled":true}"#,
-    );
-    let keymap = niri(&fixture, "binds { Mod+Q { close-window; }; }\n");
-    let inventory = inventory(&fixture, keymap);
-    let coverage = inventory
-        .coverage
-        .iter()
-        .find(|coverage| coverage.id == "eglo")
-        .expect("eglo coverage");
-    assert_eq!(coverage.state, CoverageState::Partial);
-    assert!(coverage.detail.contains("config Version 16"));
-    assert!(coverage.detail.contains("config-only"));
-    assert!(
-        coverage
-            .evidence
-            .iter()
-            .any(|line| line.contains("Disabled=true"))
-    );
-}
-
-#[test]
-fn alacritty_pinned_defaults_shadow_on_user_override() {
-    let fixture = Fixture::new();
-    fixture.write(
-        ".config/alacritty/alacritty.toml",
-        r#"
-[[keyboard.bindings]]
-key = "V"
-mods = "Control|Shift"
-action = "PasteOverride"
-"#,
-    );
-    let keymap = niri(&fixture, "binds { Mod+Q { close-window; }; }\n");
-    let inventory = inventory(&fixture, keymap);
-    let default_paste = inventory
-        .entries
-        .iter()
-        .find(|entry| {
-            entry.component == "terminals"
-                && entry.provenance == Provenance::BuiltinDefault
-                && entry.chord.canonical_text() == "Ctrl+Shift+v"
-        })
-        .expect("default CtrlShiftV");
-    assert!(default_paste.shadowed);
-    assert_eq!(default_paste.action, "Paste");
-    let override_entry = inventory
-        .entries
-        .iter()
-        .find(|entry| entry.action == "PasteOverride")
-        .expect("user override");
-    assert_eq!(override_entry.provenance, Provenance::Override);
-    assert!(override_entry.active());
-    let default_copy = inventory
-        .entries
-        .iter()
-        .find(|entry| {
-            entry.component == "terminals"
-                && entry.provenance == Provenance::BuiltinDefault
-                && entry.chord.canonical_text() == "Ctrl+Shift+c"
-        })
-        .expect("default CtrlShiftC");
-    assert!(!default_copy.shadowed);
-    assert!(default_copy.active());
-}
-
-#[test]
-fn fuzzel_packaged_defaults_are_read_and_shadowed_by_user_config() {
-    let fixture = Fixture::new();
-    fixture.write(
-        ".system/xdg/fuzzel/fuzzel.ini",
-        r#"
-[key-bindings]
-# execute=Return
-# cancel=Escape
-"#,
-    );
-    fixture.write(
-        ".config/fuzzel/fuzzel.ini",
-        r#"
-[key-bindings]
-cancel=Escape
-execute=Control+y
-"#,
-    );
-    let keymap = niri(&fixture, "binds { Mod+Q { close-window; }; }\n");
-    let inventory = inventory(&fixture, keymap);
-    let default_enter = inventory
-        .entries
-        .iter()
-        .find(|entry| {
-            entry.component == "launchers"
-                && entry.provenance == Provenance::BuiltinDefault
-                && entry.chord.canonical_text() == "return"
-        })
-        .expect("default Return");
-    assert!(default_enter.active());
-    let default_escape = inventory
-        .entries
-        .iter()
-        .find(|entry| {
-            entry.component == "launchers"
-                && entry.provenance == Provenance::BuiltinDefault
-                && entry.chord.canonical_text() == "escape"
-        })
-        .expect("default Escape");
-    assert!(default_escape.shadowed);
-    assert!(
-        inventory.entries.iter().any(|entry| {
-            entry.component == "launchers"
-                && entry.provenance == Provenance::Override
-                && entry.chord.canonical_text() == "Ctrl+y"
-        }),
-        "user Fuzzel override"
-    );
 }
 
 #[test]
@@ -619,27 +330,17 @@ xkb_keymap {
 }
 
 #[test]
-fn missing_and_corrupt_sources_are_reported_not_inferred_as_unbound() {
+fn present_corrupt_noctalia_and_detected_portal_and_remaps_are_reported() {
     let fixture = Fixture::new();
+    fixture.write(".config/noctalia/settings.json", "{ not json");
     fixture.write(
-        ".config/fcitx5/config",
-        "[Hotkey/TriggerKeys\n0=Super+space\n",
+        ".local/share/xdg-desktop-portal/portals/demo.portal",
+        "[portal]\nInterfaces=org.freedesktop.impl.portal.GlobalShortcuts;\n",
     );
-    fixture.write(
-        ".xlcore/pluginConfigs/BilingualTooltips/main.json",
-        "{ not json",
-    );
+    fixture.write(".config/kanata/kanata.kbd", "(defsrc caps)\n");
     let keymap = niri(&fixture, "binds { Mod+Q { close-window; }; }\n");
     let inventory = inventory(&fixture, keymap);
-    assert_eq!(
-        inventory
-            .coverage
-            .iter()
-            .find(|coverage| coverage.id == "btt")
-            .expect("btt coverage")
-            .state,
-        CoverageState::Unreadable
-    );
+
     assert_eq!(
         inventory
             .coverage
@@ -653,167 +354,20 @@ fn missing_and_corrupt_sources_are_reported_not_inferred_as_unbound() {
         inventory
             .coverage
             .iter()
-            .find(|coverage| coverage.id == "ffxiv")
-            .expect("ffxiv coverage")
+            .find(|coverage| coverage.id == "portal")
+            .expect("portal coverage")
             .state,
-        CoverageState::Unsupported
+        CoverageState::Partial
     );
-}
-
-fn ffxiv_dat(entries: &[(&str, &str)]) -> Vec<u8> {
-    fn push_section(out: &mut Vec<u8>, tag: u8, text: &str) {
-        let size = (text.len() + 1) as u16;
-        let mut raw = vec![tag];
-        raw.extend_from_slice(&size.to_le_bytes());
-        raw.extend_from_slice(text.as_bytes());
-        raw.push(0);
-        out.extend(raw.iter().map(|byte| byte ^ 0x73));
-    }
-    let mut content = Vec::new();
-    for (command, keys) in entries {
-        push_section(&mut content, b'T', command);
-        push_section(&mut content, b'C', keys);
-    }
-    let max_size = ((content.len() as u32 + 31) / 16) * 16;
-    let file_size = max_size as usize + 32;
-    let mut bytes = Vec::new();
-    bytes.extend_from_slice(&0x0065_0003u32.to_le_bytes());
-    bytes.extend_from_slice(&max_size.to_le_bytes());
-    bytes.extend_from_slice(&(content.len() as u32 + 1).to_le_bytes());
-    bytes.extend_from_slice(&[0u8; 4]);
-    bytes.push(0xff);
-    bytes.extend(content);
-    bytes.resize(file_size, 0);
-    bytes
-}
-
-#[test]
-fn ffxiv_keybind_dat_reader_parses_newest_file_as_partial() {
-    let fixture = Fixture::new();
-    fixture.write_bytes(
-        ".xlcore/ffxivConfig/FFXIV_CHR0000000000000001/KEYBIND.DAT",
-        &ffxiv_dat(&[
-            ("MOVE_FORE", "57.00,00.00,"),
-            ("MENU_SCALE", "24.02,00.00,"),
-            ("HOTBAR_1_1", "31.00,00.00,"),
-            ("OK", "60.00,A4.00,"),
-        ]),
-    );
-    let keymap = niri(&fixture, "binds { Mod+Q { close-window; }; }\n");
-    let inventory = inventory(&fixture, keymap);
-    let coverage = inventory
-        .coverage
-        .iter()
-        .find(|coverage| coverage.id == "ffxiv")
-        .expect("ffxiv coverage");
     assert_eq!(
-        coverage.state,
-        CoverageState::Partial,
-        "detail: {}",
-        coverage.detail
-    );
-    assert!(coverage.detail.contains("Parsed 4 commands"));
-    assert!(!coverage.detail.contains("not claimed"));
-    let forward = inventory
-        .entries
-        .iter()
-        .find(|entry| entry.component == "ffxiv" && entry.action == "MOVE FORE")
-        .unwrap_or_else(|| {
-            panic!(
-                "MOVE_FORE entry; ffxiv actions: {:?}",
-                inventory
-                    .entries
-                    .iter()
-                    .filter(|entry| entry.component == "ffxiv")
-                    .map(|entry| (&entry.action, entry.chord.canonical_text()))
-                    .collect::<Vec<_>>()
-            )
-        });
-    assert_eq!(forward.chord.canonical_text(), "w");
-    let scale = inventory
-        .entries
-        .iter()
-        .find(|entry| entry.component == "ffxiv" && entry.action == "MENU SCALE")
-        .expect("MENU_SCALE entry");
-    assert_eq!(scale.chord.canonical_text(), "Ctrl+home");
-    assert_eq!(scale.provenance, Provenance::Unknown);
-    assert!(
-        coverage
-            .evidence
-            .iter()
-            .any(|line| line.contains("libxivdat"))
-    );
-}
-
-#[test]
-fn ffxiv_unknown_modifier_bits_keep_the_chord_distinct() {
-    let fixture = Fixture::new();
-    fixture.write_bytes(
-        ".xlcore/ffxivConfig/FFXIV_CHR0000000000000001/KEYBIND.DAT",
-        &ffxiv_dat(&[("KNOWN_CMD", "24.02,00.00,"), ("ODD_CMD", "24.0A,00.00,")]),
-    );
-    let keymap = niri(&fixture, "binds { Mod+Q { close-window; }; }\n");
-    let inventory = inventory(&fixture, keymap);
-    let chord = |action: &str| {
         inventory
-            .entries
+            .coverage
             .iter()
-            .find(|entry| entry.component == "ffxiv" && entry.action == action)
-            .unwrap_or_else(|| panic!("{action} entry"))
-            .chord
-            .canonical_text()
-    };
-    assert_eq!(chord("KNOWN CMD"), "Ctrl+home");
-    assert_ne!(chord("ODD CMD"), chord("KNOWN CMD"));
-    assert!(chord("ODD CMD").contains("unknown0x08"));
-}
-
-#[test]
-fn ffxiv_entries_say_the_active_character_is_unverified() {
-    let fixture = Fixture::new();
-    for character in ["FFXIV_CHR0000000000000001", "FFXIV_CHR0000000000000002"] {
-        fixture.write_bytes(
-            &format!(".xlcore/ffxivConfig/{character}/KEYBIND.DAT"),
-            &ffxiv_dat(&[("MOVE_FORE", "57.00,00.00,")]),
-        );
-    }
-    let keymap = niri(&fixture, "binds { Mod+Q { close-window; }; }\n");
-    let inventory = inventory(&fixture, keymap);
-    let entry = inventory
-        .entries
-        .iter()
-        .find(|entry| entry.component == "ffxiv")
-        .expect("ffxiv entry");
-    assert!(
-        entry
-            .uncertainty
-            .iter()
-            .any(|line| line.contains("Active character unverified") && line.contains("2 "))
+            .find(|coverage| coverage.id == "remaps")
+            .expect("remaps coverage")
+            .state,
+        CoverageState::ManualImportNeeded
     );
-    let coverage = inventory
-        .coverage
-        .iter()
-        .find(|coverage| coverage.id == "ffxiv")
-        .expect("ffxiv coverage");
-    assert!(coverage.detail.contains("active character unverified"));
-}
-
-#[test]
-fn ffxiv_invalid_header_is_unreadable_not_guessed() {
-    let fixture = Fixture::new();
-    fixture.write(
-        ".xlcore/ffxivConfig/FFXIV_CHR0000000000000001/KEYBIND.DAT",
-        "opaque",
-    );
-    let keymap = niri(&fixture, "binds { Mod+Q { close-window; }; }\n");
-    let inventory = inventory(&fixture, keymap);
-    let coverage = inventory
-        .coverage
-        .iter()
-        .find(|coverage| coverage.id == "ffxiv")
-        .expect("ffxiv coverage");
-    assert_eq!(coverage.state, CoverageState::Unreadable);
-    assert!(coverage.detail.contains("header/format"));
 }
 
 #[test]
@@ -844,57 +398,8 @@ fn xkb_tilde_file_resolves_against_the_inventory_home() {
 }
 
 #[test]
-fn neovim_mappings_parse_without_mode_prefix_and_shadow_builtin_defaults() {
+fn xkb_comments_noctalia_empty_and_fcitx_hint_default_behave_accurately() {
     let fixture = Fixture::new();
-    fixture.write(
-        ".config/nvim/lua/mappings.lua",
-        "map(\"n\", \"<C-l>\", \"<cmd>NoiceDismiss<CR>\")\nmap('n', '<M-j>', ':m .+1<CR>')\n",
-    );
-    let keymap = niri(&fixture, "binds { Mod+Q { close-window; }; }\n");
-    let inventory = inventory(&fixture, keymap);
-    let user_cl = inventory
-        .entries
-        .iter()
-        .find(|entry| entry.owner == "Neovim" && entry.action.contains("NoiceDismiss"))
-        .expect("user <C-l> mapping");
-    assert_eq!(user_cl.chord.steps.len(), 1);
-    assert_eq!(user_cl.chord.steps[0].modifiers, vec!["Ctrl".to_string()]);
-    assert_eq!(user_cl.chord.steps[0].trigger, "l");
-    assert_eq!(user_cl.scope, Scope::Mode("Neovim n".into()));
-
-    let builtin_cl = inventory
-        .entries
-        .iter()
-        .find(|entry| {
-            entry.owner == "Neovim"
-                && entry
-                    .detail
-                    .as_deref()
-                    .is_some_and(|detail| detail.contains("<C-L>"))
-        })
-        .expect("built-in <C-L> default");
-    assert!(
-        builtin_cl.shadowed,
-        "user normal-mode <C-l> must shadow built-in <C-L>"
-    );
-}
-
-#[test]
-fn vscode_jsonc_and_unbinds_xkb_comments_noctalia_empty_eglo_fcitx_and_version_sort() {
-    let fixture = Fixture::new();
-    // VS Code JSONC with line/block comments, trailing comma, and -command unbind.
-    fixture.write(
-        ".config/Code/User/keybindings.json",
-        r#"
-// VS Code user bindings
-[
-    /* custom bind */
-    { "key": "ctrl+k", "command": "workbench.action.clear" },
-    { "key": "ctrl+k", "command": "-workbench.action.clear" },
-    { "key": "ctrl+p", "command": "workbench.action.quickOpen", },
-]
-"#,
-    );
     // XKB with commented include and non-cleared modifier_map Lock { Caps_Lock }.
     fixture.write(
         ".config/niri/keymap.xkb",
@@ -921,24 +426,10 @@ xkb_keymap {
         ".config/noctalia/plugins/demo/settings.json",
         r#"{ "toggle": { "keybind": "" } }"#,
     );
-    // Echoglossian config with NO installed manifest.
-    fixture.write(
-        ".xlcore/pluginConfigs/Echoglossian.json",
-        r#"{ "Version": 1, "ToggleKey": 0 }"#,
-    );
     // fcitx5 keyboard addon with EnableHintByDefault=True and candidate navigation.
     fixture.write(
         ".config/fcitx5/conf/keyboard.conf",
         "EnableHintByDefault=True\n[Hint Trigger]\n0=Control+Alt+H\n[PrevCandidate]\n0=Up\n",
-    );
-    // Installed plugin version directories where 1.10.0 > 1.2.0 numerically.
-    fixture.write(
-        ".xlcore/installedPlugins/DemoPlugin/1.2.0/DemoPlugin.json",
-        r#"{ "AssemblyVersion": "1.2.0", "DalamudApiLevel": 10, "Disabled": false }"#,
-    );
-    fixture.write(
-        ".xlcore/installedPlugins/DemoPlugin/1.10.0/DemoPlugin.json",
-        r#"{ "AssemblyVersion": "1.10.0", "DalamudApiLevel": 11, "Disabled": false }"#,
     );
 
     let keymap = niri(
@@ -946,15 +437,6 @@ xkb_keymap {
         "input { keyboard { xkb { file \"~/.config/niri/keymap.xkb\" } } }\nbinds { Mod+Q { close-window; }; }\n",
     );
     let inventory = Inventory::build(keymap, fixture.paths());
-
-    // VS Code: JSONC parsed, -command unbind removed ctrl+k and was not emitted as an active bind.
-    let vscode_actions: Vec<&str> = inventory
-        .entries
-        .iter()
-        .filter(|entry| entry.owner == "VS Code")
-        .map(|entry| entry.action.as_str())
-        .collect();
-    assert_eq!(vscode_actions, vec!["workbench.action.quickOpen"]);
 
     // XKB: commented include and `modifier_map Lock { Caps_Lock }` must not emit false entries.
     assert!(
@@ -977,20 +459,6 @@ xkb_keymap {
             .iter()
             .filter(|entry| entry.component == "noctalia")
             .all(|entry| !entry.chord.raw.trim().is_empty())
-    );
-
-    // Echoglossian: without manifest, evidence must not claim matched manifest.
-    let eglo = inventory
-        .coverage
-        .iter()
-        .find(|coverage| coverage.id == "eglo")
-        .expect("eglo coverage");
-    assert!(
-        eglo.evidence
-            .iter()
-            .all(|item| !item.contains("Matched installed Echoglossian")),
-        "unexpected eglo evidence: {:?}",
-        eglo.evidence
     );
 
     // fcitx5: reflects EnableHintByDefault=True and accurate candidate detail.
@@ -1022,8 +490,4 @@ xkb_keymap {
             .iter()
             .all(|note| !note.contains("EnableHintByDefault"))
     );
-
-    // Numeric version sort selects 1.10.0 over 1.2.0.
-    let manifest = plugin_manifest(&fixture.paths().xlcore, "DemoPlugin").expect("manifest");
-    assert_eq!(manifest.version, "1.10.0");
 }

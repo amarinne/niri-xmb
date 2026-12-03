@@ -16,7 +16,6 @@ fn entry(id: &str, owner: &str, chord: &str, scope: Scope, enabled: Enabled) -> 
         chord: Chord::from_text(chord),
         scope,
         enabled,
-        plugin_state: PluginState::NotPlugin,
         shadowed: false,
         duplicate: false,
         provenance: Provenance::Configured,
@@ -99,14 +98,14 @@ fn sequences_and_release_triggers_are_distinct() {
 }
 
 #[test]
-fn global_vs_app_is_potential_and_same_app_is_direct() {
+fn global_vs_mode_is_potential_and_same_mode_is_direct() {
     let inventory = build(vec![
         entry("a", "One", "Ctrl+Alt+H", Scope::Global, Enabled::Yes),
         entry(
             "b",
             "Two",
             "Control+Alt+H",
-            Scope::App("FFXIV".into()),
+            Scope::Mode("Overlay".into()),
             Enabled::Yes,
         ),
     ]);
@@ -119,14 +118,14 @@ fn global_vs_app_is_potential_and_same_app_is_direct() {
             "a",
             "One",
             "Ctrl+Alt+H",
-            Scope::App("FFXIV".into()),
+            Scope::Mode("Overlay".into()),
             Enabled::Yes,
         ),
         entry(
             "b",
             "Two",
             "Ctrl+Alt+H",
-            Scope::App("FFXIV".into()),
+            Scope::Mode("Overlay".into()),
             Enabled::Yes,
         ),
     ]);
@@ -141,7 +140,7 @@ fn scoped_binds_only_conflict_inside_their_own_scope() {
             "a",
             "One",
             "Ctrl+C",
-            Scope::App("FFXIV".into()),
+            Scope::Mode("Overlay".into()),
             Enabled::Yes,
         ),
         entry(
@@ -162,12 +161,7 @@ fn scoped_binds_only_conflict_inside_their_own_scope() {
 }
 
 #[test]
-fn different_apps_and_different_modes_are_disjoint() {
-    let apps = build(vec![
-        entry("a", "One", "Ctrl+H", Scope::App("A".into()), Enabled::Yes),
-        entry("b", "Two", "Ctrl+H", Scope::App("B".into()), Enabled::Yes),
-    ]);
-    assert!(apps.conflicts.is_empty());
+fn different_modes_are_disjoint() {
     let modes = build(vec![
         entry("c", "One", "Ctrl+H", Scope::Mode("m1".into()), Enabled::Yes),
         entry("d", "Two", "Ctrl+H", Scope::Mode("m2".into()), Enabled::Yes),
@@ -206,7 +200,7 @@ fn filters_by_owner_context_conflict_and_query() {
             "b",
             "Two",
             "Ctrl+H",
-            Scope::App("FFXIV".into()),
+            Scope::Mode("Overlay".into()),
             Enabled::Yes,
         ),
         entry(

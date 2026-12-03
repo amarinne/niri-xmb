@@ -5,9 +5,17 @@ use std::path::PathBuf;
 use super::*;
 
 pub(super) fn add_fcitx(builder: &mut Builder, paths: &Paths) {
-    let config_path = paths.config.join("fcitx5/config");
-    let keyboard_path = paths.config.join("fcitx5/conf/keyboard.conf");
-    let profile_path = paths.config.join("fcitx5/profile");
+    let fcitx_dir = paths.config.join("fcitx5");
+    let config_path = fcitx_dir.join("config");
+    let keyboard_path = fcitx_dir.join("conf/keyboard.conf");
+    let profile_path = fcitx_dir.join("profile");
+    if !fcitx_dir.exists()
+        && !config_path.exists()
+        && !keyboard_path.exists()
+        && !profile_path.exists()
+    {
+        return;
+    }
     let config_text = fs::read_to_string(&config_path).ok();
     let keyboard_text = fs::read_to_string(&keyboard_path).ok();
     let profile_text = fs::read_to_string(&profile_path).ok();
@@ -33,7 +41,6 @@ pub(super) fn add_fcitx(builder: &mut Builder, paths: &Paths) {
                 chord: Chord::from_text(value),
                 scope: scope.clone(),
                 enabled: Enabled::Yes,
-                plugin_state: PluginState::NotPlugin,
                 shadowed: false,
                 duplicate: false,
                 provenance: Provenance::Configured,
@@ -161,7 +168,6 @@ pub(super) fn add_fcitx(builder: &mut Builder, paths: &Paths) {
                     chord: Chord::from_text(value),
                     scope: scope.clone(),
                     enabled: Enabled::Yes,
-                    plugin_state: PluginState::NotPlugin,
                     shadowed: false,
                     duplicate: false,
                     provenance: Provenance::Configured,
@@ -288,7 +294,6 @@ pub(super) fn add_fcitx(builder: &mut Builder, paths: &Paths) {
                     chord: Chord::from_text(&value),
                     scope,
                     enabled: Enabled::Yes,
-                    plugin_state: PluginState::NotPlugin,
                     shadowed: false,
                     duplicate: false,
                     provenance: Provenance::Configured,

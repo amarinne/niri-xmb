@@ -2325,7 +2325,6 @@ fn parse_shortcut_args(args: impl Iterator<Item = String>) -> Result<ShortcutArg
                 let value = args.next().context("--context needs a value")?;
                 parsed.context = Some(match value.to_ascii_lowercase().as_str() {
                     "global" => shortcuts::ScopeCategory::Global,
-                    "app" => shortcuts::ScopeCategory::App,
                     "mode" => shortcuts::ScopeCategory::Mode,
                     "unknown" => shortcuts::ScopeCategory::Unknown,
                     other => anyhow::bail!("unknown context {other:?}"),

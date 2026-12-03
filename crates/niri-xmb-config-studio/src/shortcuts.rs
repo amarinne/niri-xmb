@@ -1,15 +1,14 @@
-//! Cross-component shortcut inventory for the Config Studio.
+//! Desktop and compositor shortcut inventory for Config Studio.
 //!
-//! The keyboard page used to know only Niri's `binds` block. This module keeps
-//! every shortcut source the studio can read in one read-only view: Niri and
-//! XKB, fcitx5, Noctalia, FFXIV plugins such as BTT and Eglo/Echoglossian,
-//! terminals, browsers, editors, launchers, remap tools and the portal backend.
+//! Reads Niri `binds` and any optional desktop input layers detected on the
+//! current machine: Niri-declared XKB options, fcitx5, Noctalia settings,
+//! xdg-desktop-portal GlobalShortcuts backends, and system remap tools.
 //!
-//! Discovery is intentionally conservative. A source that cannot be read is
-//! reported as unreadable, partial or manual-import-needed; it is never turned
-//! into an "unbound" claim. Each entry keeps the raw chord, the normalized
-//! chord used for comparison, its owner, scope, enabled state, provenance and
-//! the exact source field. Context-aware conflicts are computed only between
+//! Optional sources absent from the current machine are omitted rather than
+//! flagged as errors. Sources that are present but incomplete or invalid are
+//! reported as partial, manual-import-needed, or unreadable. Each entry keeps
+//! the raw chord, normalized chord, owner, scope, enabled state, provenance,
+//! and source reference. Context-aware conflicts are computed only between
 //! active entries.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -67,42 +66,6 @@ impl Enabled {
             Self::No => "Off",
             Self::Unknown => "Unknown",
             Self::Invalid => "Invalid",
-        }
-    }
-}
-
-/// Whether the owning Dalamud plugin (or other plugin host) is active. This is
-/// deliberately separate from an entry's configured feature toggle: a shortcut
-/// can be configured `On` while its plugin manifest says `Disabled: true`.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum PluginState {
-    /// The source is not a plugin; activation is not a separate concept.
-    #[default]
-    NotPlugin,
-    /// The installed manifest says the plugin is active.
-    Enabled,
-    /// The installed manifest says `Disabled: true`; configured hotkeys do not run.
-    Disabled,
-    /// No matching manifest was found; activation is not inferred from config.
-    Unknown,
-}
-
-impl PluginState {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::NotPlugin => "not-plugin",
-            Self::Enabled => "enabled",
-            Self::Disabled => "disabled",
-            Self::Unknown => "unknown",
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::NotPlugin => "App",
-            Self::Enabled => "Plugin on",
-            Self::Disabled => "Plugin off",
-            Self::Unknown => "Plugin unknown",
         }
     }
 }
@@ -175,31 +138,6 @@ impl Chord {
             }],
             kind: TriggerKind::Press,
         }
-    }
-
-    pub fn from_codes(codes: &[u32]) -> Option<Self> {
-        let mut modifiers = Vec::new();
-        let mut triggers: Vec<String> = Vec::new();
-        for code in codes {
-            match keycode_name(*code) {
-                Some(KeyName::Modifier(name)) => modifiers.push(name.to_string()),
-                Some(KeyName::Trigger(name)) => triggers.push(name.to_string()),
-                None => triggers.push(format!("key{code}")),
-            }
-        }
-        let trigger = triggers.first()?;
-        Some(Self {
-            raw: codes
-                .iter()
-                .map(u32::to_string)
-                .collect::<Vec<_>>()
-                .join(","),
-            steps: vec![ChordStep {
-                modifiers: normalize_modifiers(modifiers),
-                trigger: canonical_trigger(trigger),
-            }],
-            kind: TriggerKind::Press,
-        })
     }
 
     /// Normalized chord used for equality and export.
@@ -394,111 +332,10 @@ fn canonical_trigger(trigger: &str) -> String {
     }
 }
 
-enum KeyName {
-    Modifier(&'static str),
-    Trigger(&'static str),
-}
-
-/// .NET Forms key codes used by Dalamud plugin configs.
-fn keycode_name(code: u32) -> Option<KeyName> {
-    let name = match code {
-        8 => KeyName::Trigger("backspace"),
-        9 => KeyName::Trigger("tab"),
-        13 => KeyName::Trigger("return"),
-        16 => KeyName::Modifier("Shift"),
-        17 => KeyName::Modifier("Ctrl"),
-        18 => KeyName::Modifier("Alt"),
-        19 => KeyName::Trigger("pause"),
-        20 => KeyName::Trigger("caps_lock"),
-        27 => KeyName::Trigger("escape"),
-        32 => KeyName::Trigger("space"),
-        33 => KeyName::Trigger("pageup"),
-        34 => KeyName::Trigger("pagedown"),
-        35 => KeyName::Trigger("end"),
-        36 => KeyName::Trigger("home"),
-        37 => KeyName::Trigger("left"),
-        38 => KeyName::Trigger("up"),
-        39 => KeyName::Trigger("right"),
-        40 => KeyName::Trigger("down"),
-        45 => KeyName::Trigger("insert"),
-        46 => KeyName::Trigger("delete"),
-        48..=57 => KeyName::Trigger(match code {
-            48 => "0",
-            49 => "1",
-            50 => "2",
-            51 => "3",
-            52 => "4",
-            53 => "5",
-            54 => "6",
-            55 => "7",
-            56 => "8",
-            _ => "9",
-        }),
-        65..=90 => KeyName::Trigger(match code {
-            65 => "a",
-            66 => "b",
-            67 => "c",
-            68 => "d",
-            69 => "e",
-            70 => "f",
-            71 => "g",
-            72 => "h",
-            73 => "i",
-            74 => "j",
-            75 => "k",
-            76 => "l",
-            77 => "m",
-            78 => "n",
-            79 => "o",
-            80 => "p",
-            81 => "q",
-            82 => "r",
-            83 => "s",
-            84 => "t",
-            85 => "u",
-            86 => "v",
-            87 => "w",
-            88 => "x",
-            89 => "y",
-            _ => "z",
-        }),
-        91 => KeyName::Modifier("Super"),
-        92 => KeyName::Modifier("Super"),
-        112..=123 => KeyName::Trigger(match code {
-            112 => "f1",
-            113 => "f2",
-            114 => "f3",
-            115 => "f4",
-            116 => "f5",
-            117 => "f6",
-            118 => "f7",
-            119 => "f8",
-            120 => "f9",
-            121 => "f10",
-            122 => "f11",
-            _ => "f12",
-        }),
-        186 => KeyName::Trigger("semicolon"),
-        187 => KeyName::Trigger("equal"),
-        188 => KeyName::Trigger("comma"),
-        189 => KeyName::Trigger("minus"),
-        190 => KeyName::Trigger("period"),
-        191 => KeyName::Trigger("slash"),
-        192 => KeyName::Trigger("grave"),
-        219 => KeyName::Trigger("bracketleft"),
-        220 => KeyName::Trigger("backslash"),
-        221 => KeyName::Trigger("bracketright"),
-        222 => KeyName::Trigger("apostrophe"),
-        _ => return None,
-    };
-    Some(name)
-}
-
 /// Where a shortcut can be active.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Scope {
     Global,
-    App(String),
     Mode(String),
     Unknown,
 }
@@ -507,7 +344,6 @@ impl Scope {
     pub fn label(&self) -> String {
         match self {
             Self::Global => "Global".into(),
-            Self::App(app) => format!("App: {app}"),
             Self::Mode(mode) => format!("Mode: {mode}"),
             Self::Unknown => "Unknown".into(),
         }
@@ -516,7 +352,6 @@ impl Scope {
     pub fn category(&self) -> ScopeCategory {
         match self {
             Self::Global => ScopeCategory::Global,
-            Self::App(_) => ScopeCategory::App,
             Self::Mode(_) => ScopeCategory::Mode,
             Self::Unknown => ScopeCategory::Unknown,
         }
@@ -525,7 +360,6 @@ impl Scope {
     pub fn kind_str(&self) -> &'static str {
         match self {
             Self::Global => "global",
-            Self::App(_) => "app",
             Self::Mode(_) => "mode",
             Self::Unknown => "unknown",
         }
@@ -534,7 +368,7 @@ impl Scope {
     pub fn name(&self) -> Option<&str> {
         match self {
             Self::Global | Self::Unknown => None,
-            Self::App(name) | Self::Mode(name) => Some(name),
+            Self::Mode(name) => Some(name),
         }
     }
 }
@@ -542,7 +376,6 @@ impl Scope {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ScopeCategory {
     Global,
-    App,
     Mode,
     Unknown,
 }
@@ -551,41 +384,28 @@ impl ScopeCategory {
     pub fn label(self) -> &'static str {
         match self {
             Self::Global => "Global",
-            Self::App => "App",
             Self::Mode => "Mode",
             Self::Unknown => "Unknown",
         }
     }
 }
 
-/// A value read from the active config, an explicit user override, a pinned
-/// built-in default catalog, or an unestablished baseline. Defaults are only
-/// added from an installed-version export or a pinned documented catalog;
-/// sources that do not publish them are marked partial in coverage instead.
+/// Provenance of a discovered shortcut entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Provenance {
     Configured,
-    Override,
-    BuiltinDefault,
-    Unknown,
 }
 
 impl Provenance {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Configured => "configured",
-            Self::Override => "override",
-            Self::BuiltinDefault => "builtin-default",
-            Self::Unknown => "unknown",
         }
     }
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Configured => "Configured",
-            Self::Override => "Override",
-            Self::BuiltinDefault => "Built-in default",
-            Self::Unknown => "Unknown",
         }
     }
 }
@@ -623,8 +443,6 @@ pub struct Entry {
     pub scope: Scope,
     /// The configured feature toggle exactly as the source reports it.
     pub enabled: Enabled,
-    /// Whether the owning plugin is active, independent of the feature toggle.
-    pub plugin_state: PluginState,
     pub shadowed: bool,
     pub duplicate: bool,
     pub provenance: Provenance,
@@ -634,14 +452,8 @@ pub struct Entry {
 }
 
 impl Entry {
-    /// The feature toggle after plugin activation is applied. A disabled plugin
-    /// always wins; an unknown plugin never silently becomes active.
     pub fn effective_enabled(&self) -> Enabled {
-        match self.plugin_state {
-            PluginState::Disabled => Enabled::No,
-            PluginState::Unknown if self.enabled == Enabled::Yes => Enabled::Unknown,
-            _ => self.enabled,
-        }
+        self.enabled
     }
 
     pub fn active(&self) -> bool {
@@ -657,10 +469,6 @@ impl Entry {
             "Duplicate"
         } else if self.shadowed {
             "Shadowed"
-        } else if self.plugin_state == PluginState::Disabled {
-            "Plugin off"
-        } else if self.effective_enabled() == Enabled::Unknown && self.enabled == Enabled::Yes {
-            "Plugin unknown"
         } else {
             self.enabled.label()
         }
@@ -726,7 +534,6 @@ pub struct Conflict {
 pub enum CoverageState {
     Complete,
     Partial,
-    Unsupported,
     ManualImportNeeded,
     Unreadable,
 }
@@ -736,7 +543,6 @@ impl CoverageState {
         match self {
             Self::Complete => "Complete",
             Self::Partial => "Partial",
-            Self::Unsupported => "Unsupported",
             Self::ManualImportNeeded => "Manual Import",
             Self::Unreadable => "Unreadable",
         }
@@ -746,7 +552,6 @@ impl CoverageState {
         match self {
             Self::Complete => "complete",
             Self::Partial => "partial",
-            Self::Unsupported => "unsupported",
             Self::ManualImportNeeded => "manual-import-needed",
             Self::Unreadable => "unreadable",
         }
@@ -1123,7 +928,7 @@ impl Inventory {
 
     pub fn export_tsv_for(&self, selected: &[&Entry]) -> String {
         let mut out = String::from(
-            "chord\traw_chord\towner\taction\tcontext\tenabled\tplugin_state\teffective_enabled\tactive\tkind\tprovenance\tconflicts\tsources\tcoverage\n",
+            "chord\traw_chord\towner\taction\tcontext\tenabled\teffective_enabled\tactive\tkind\tprovenance\tconflicts\tsources\tcoverage\n",
         );
         for entry in selected {
             let coverage = self
@@ -1139,7 +944,6 @@ impl Inventory {
                 entry.action.clone(),
                 entry.scope.label(),
                 entry.state_label().to_string(),
-                entry.plugin_state.as_str().to_string(),
                 entry.effective_enabled().as_str().to_string(),
                 entry.active().to_string(),
                 entry.kind.as_str().to_string(),
@@ -1268,7 +1072,6 @@ fn entry_json(entry: &Entry) -> serde_json::Value {
         "scope": {"kind": entry.scope.kind_str(), "name": entry.scope.name()},
         "context": entry.scope.label(),
         "enabled": entry.enabled.as_str(),
-        "plugin_state": entry.plugin_state.as_str(),
         "effective_enabled": entry.effective_enabled().as_str(),
         "active": entry.active(),
         "shadowed": entry.shadowed,
@@ -1284,17 +1087,13 @@ fn entry_json(entry: &Entry) -> serde_json::Value {
     })
 }
 
-/// Only a global grab can take a key from another scope. App and mode binds
-/// live in their own windows, so two different scoped binds never collide,
-/// and an unknown-scope bind can only matter against a global one.
+/// Only a global grab can take a key from another scope. Mode binds live in
+/// their own overlays, so two different modes never collide, and an
+/// unknown-scope bind can only matter against a global one.
 fn scope_conflict(left: &Scope, right: &Scope) -> Option<ConflictKind> {
     match (left, right) {
         (Scope::Global, Scope::Global) => Some(ConflictKind::Direct),
-        (Scope::App(left), Scope::App(right)) | (Scope::Mode(left), Scope::Mode(right))
-            if left == right =>
-        {
-            Some(ConflictKind::Direct)
-        }
+        (Scope::Mode(left), Scope::Mode(right)) if left == right => Some(ConflictKind::Direct),
         (Scope::Global, _) | (_, Scope::Global) => Some(ConflictKind::Potential),
         _ => None,
     }
@@ -1321,20 +1120,11 @@ fn coverage_rank(id: &str) -> u8 {
         "xkb" => 1,
         "fcitx5" => 2,
         "noctalia" => 3,
-        "btt" => 4,
-        "eglo" => 5,
-        "dalamud" => 6,
-        "ffxiv" => 7,
-        "terminals" => 8,
-        "browsers" => 9,
-        "editors" => 10,
-        "launchers" => 11,
-        "media" => 12,
-        "portal" => 13,
-        "remaps" => 14,
+        "portal" => 4,
+        "remaps" => 5,
         // fcitx5 engine/addon sub-surfaces are detailed under the main row.
-        id if id.starts_with("fcitx5-") => 15,
-        _ => 16,
+        id if id.starts_with("fcitx5-") => 6,
+        _ => 7,
     }
 }
 
