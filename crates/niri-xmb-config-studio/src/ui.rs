@@ -323,6 +323,8 @@ impl StudioApp {
                 let wide = ui.available_width() >= 760.0;
                 if wide {
                     ui.horizontal(|ui| {
+                        let (rect, _) = ui.allocate_exact_size(Vec2::splat(9.0), Sense::hover());
+                        ui.painter().rect_filled(rect, 2.0, ACCENT);
                         ui.label(RichText::new("niri-xmb").size(15.0).strong());
                         ui.label(RichText::new("Config").size(10.5).color(TEXT_DIM));
                         ui.add_space(8.0);
@@ -342,6 +344,8 @@ impl StudioApp {
                     });
                 } else {
                     ui.horizontal(|ui| {
+                        let (rect, _) = ui.allocate_exact_size(Vec2::splat(9.0), Sense::hover());
+                        ui.painter().rect_filled(rect, 2.0, ACCENT);
                         ui.label(RichText::new("niri-xmb").size(15.0).strong());
                     });
                     ui.horizontal(|ui| {
@@ -1174,13 +1178,6 @@ impl StudioApp {
                     .stroke(Stroke::new(1.0_f32, BORDER)),
             )
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(9.0), Sense::hover());
-                    ui.painter().rect_filled(rect, 2.0, ACCENT);
-                    ui.label(RichText::new("niri-xmb").size(16.0).strong());
-                });
-                ui.label(RichText::new("Config Studio").size(10.5).color(TEXT_DIM));
-                ui.add_space(14.0);
                 for (index, (section, label)) in Section::ALL.into_iter().enumerate() {
                     if section == Section::Controller {
                         ui.add_space(6.0);
