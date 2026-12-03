@@ -303,7 +303,6 @@ impl StudioApp {
             let context_choices = [
                 None,
                 Some(ScopeCategory::Global),
-                Some(ScopeCategory::App),
                 Some(ScopeCategory::Mode),
                 Some(ScopeCategory::Unknown),
             ];
@@ -332,7 +331,6 @@ impl StudioApp {
                     }
                     for context in [
                         ScopeCategory::Global,
-                        ScopeCategory::App,
                         ScopeCategory::Mode,
                         ScopeCategory::Unknown,
                     ] {
@@ -618,7 +616,6 @@ fn coverage_list(ui: &mut Ui, inventory: &Inventory) {
                     shortcuts::CoverageState::Complete => OK,
                     shortcuts::CoverageState::Partial
                     | shortcuts::CoverageState::ManualImportNeeded => WARN,
-                    shortcuts::CoverageState::Unsupported => TEXT_DIM,
                     shortcuts::CoverageState::Unreadable => ERROR,
                 };
                 let response = ui.horizontal_wrapped(|ui| {
@@ -980,11 +977,6 @@ fn keymap_row(
                 if entry.effective_enabled() == shortcuts::Enabled::Unknown {
                     hover.push_str("\nEnable state not established");
                 }
-                if entry.plugin_state != shortcuts::PluginState::NotPlugin {
-                    hover.push('\n');
-                    hover.push_str(entry.plugin_state.label());
-                    hover.push_str(&format!(" (configured feature: {})", entry.enabled.label()));
-                }
                 for note in &entry.uncertainty {
                     hover.push('\n');
                     hover.push_str(note);
@@ -1004,10 +996,6 @@ fn keymap_row(
                     crate::widgets::warn_hover(ui, chord.rect, &conflict);
                 } else if entry.shadowed {
                     crate::widgets::warn_hover(ui, chord.rect, "A later bind replaces this one");
-                } else if entry.plugin_state == shortcuts::PluginState::Disabled {
-                    crate::widgets::warn_hover(ui, chord.rect, "Plugin manifest is disabled");
-                } else if entry.plugin_state == shortcuts::PluginState::Unknown {
-                    crate::widgets::warn_hover(ui, chord.rect, "Plugin activation unknown");
                 } else if entry.effective_enabled() == shortcuts::Enabled::No {
                     crate::widgets::warn_hover(ui, chord.rect, "Configured but disabled");
                 } else if entry.effective_enabled() == shortcuts::Enabled::Unknown {

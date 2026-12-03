@@ -340,7 +340,6 @@ fn render_studio_png() {
         }
         app.shortcut_context = match env_or("SHOT_SHORTCUT_CONTEXT", "").as_str() {
             "global" => Some(crate::shortcuts::ScopeCategory::Global),
-            "app" => Some(crate::shortcuts::ScopeCategory::App),
             "mode" => Some(crate::shortcuts::ScopeCategory::Mode),
             "unknown" => Some(crate::shortcuts::ScopeCategory::Unknown),
             _ => None,
