@@ -99,9 +99,10 @@ impl StudioApp {
         let mut clicked = None;
         if body.x >= KEYBOARD_WIDE_MIN {
             let (map_w, list_w) = keyboard_wide_widths(body.x);
+            let list_h = remaining.y.max(260.0);
             ui.horizontal_top(|ui| {
                 ui.allocate_ui_with_layout(
-                    Vec2::new(map_w, remaining.y),
+                    Vec2::new(map_w, list_h),
                     Layout::top_down(Align::Min),
                     |ui| {
                         ui.set_min_width(map_w);
@@ -126,7 +127,7 @@ impl StudioApp {
                 );
                 ui.add_space((14.0 - ui.spacing().item_spacing.x).max(0.0));
                 ui.allocate_ui_with_layout(
-                    Vec2::new(list_w, remaining.y),
+                    Vec2::new(list_w, list_h),
                     Layout::top_down(Align::Min),
                     |ui| {
                         ui.set_min_width(list_w);
@@ -138,7 +139,7 @@ impl StudioApp {
                                 self.content_focus.extend(keymap_list(
                                     ui,
                                     &filtered,
-                                    remaining.y,
+                                    list_h,
                                     &self.focus,
                                     &self.shortcuts,
                                 ));
@@ -148,35 +149,25 @@ impl StudioApp {
                 );
             });
         } else {
-            let cell = keyboard_cell(Vec2::new(remaining.x, remaining.y));
-            let map_h = (KEYBOARD_ROWS * cell + 2.0 * KEYBOARD_PAD + 2.0)
-                .max(150.0)
-                .min(remaining.y * 0.55);
-            ui.allocate_ui_with_layout(
-                Vec2::new(remaining.x, map_h),
-                Layout::top_down(Align::Min),
+            section_card_keyed(
+                ui,
+                "keyboard-drawing",
+                crate::i18n::label_for_key("ui.keyboard.drawing_group", "Key Drawing"),
                 |ui| {
-                    section_card_keyed(
+                    let (cap, stops) = Self::keyboard_map(
+                        self.keymap_selected.as_deref(),
                         ui,
-                        "keyboard-drawing",
-                        crate::i18n::label_for_key("ui.keyboard.drawing_group", "Key Drawing"),
-                        |ui| {
-                            let (cap, stops) = Self::keyboard_map(
-                                self.keymap_selected.as_deref(),
-                                ui,
-                                &pressed,
-                                &index,
-                                &query,
-                                &self.shortcuts,
-                            );
-                            clicked = cap;
-                            self.content_focus.extend(stops);
-                        },
+                        &pressed,
+                        &index,
+                        &query,
+                        &self.shortcuts,
                     );
+                    clicked = cap;
+                    self.content_focus.extend(stops);
                 },
             );
             ui.add_space(6.0);
-            let list_h = (remaining.y - map_h - 8.0).max(80.0);
+            let list_h = ui.available_height().max(260.0);
             section_card_keyed(
                 ui,
                 "keyboard-results",
@@ -393,7 +384,10 @@ impl StudioApp {
         inventory: &Inventory,
     ) -> (Option<&'static str>, Vec<(egui::Id, Rect)>) {
         let avail = ui.available_size();
-        let cell = keyboard_cell(avail);
+        // Size from the card width inside the page's vertical ScrollArea so
+        // cards above (Search, Source Coverage) never crush the keyboard down
+        // to leftover viewport height. KEYBOARD_MAX_KEY caps the maximum size.
+        let cell = keyboard_cell(Vec2::new(avail.x, f32::INFINITY));
         let board_size = keyboard_board_size(cell);
         if board_size.x > avail.x + 0.5 {
             // Too narrow for the minimum key size: keep the caps readable and
@@ -608,7 +602,7 @@ fn coverage_list(ui: &mut Ui, inventory: &Inventory) {
     ScrollArea::vertical()
         .id_salt("keyboard-coverage-list")
         .max_height(140.0)
-        .auto_shrink([false, false])
+        .auto_shrink([false, true])
         .show(ui, |ui| {
             ui.set_width(width);
             for coverage in &inventory.coverage {
@@ -1229,6 +1223,56 @@ mod tests {
         assert_eq!(
             harness.state().shortcut_context,
             Some(ScopeCategory::Global)
+        );
+    }
+
+    #[test]
+    fn stacked_key_drawing_scales_to_card_width_on_short_viewports() {
+        let config = std::path::PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../config/niri-xmb.toml.example"
+        ));
+        // At 960x600 (fit_zoom 0.8 -> 1200x750 layout points), the body width
+        // (~988 pt) stays below KEYBOARD_WIDE_MIN (1080 pt), exercising the
+        // stacked Key Drawing layout on a short viewport.
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size([960.0, 600.0])
+            .build_eframe(|cc| StudioApp::new(cc, config, crate::journey::daemon_binary()));
+        harness.state_mut().user_zoom = 1.0;
+        harness.state_mut().fit_zoom = None;
+        harness.state_mut().section = crate::Section::Keyboard;
+        harness.step();
+        harness.step();
+
+        let key_rects: Vec<Rect> = harness
+            .state()
+            .content_focus
+            .iter()
+            .filter_map(|(_, rect)| {
+                let is_key = rect.height() >= 30.0
+                    && rect.height() <= KEYBOARD_MAX_KEY * 2.0
+                    && rect.width() >= 30.0
+                    && rect.width() <= KEYBOARD_MAX_KEY * 7.0;
+                is_key.then_some(*rect)
+            })
+            .collect();
+        assert!(
+            key_rects.len() >= 80,
+            "expected full ANSI key caps to be >= 30pt tall (got {} caps)",
+            key_rects.len()
+        );
+        let min_x = key_rects
+            .iter()
+            .map(|r| r.min.x)
+            .fold(f32::INFINITY, f32::min);
+        let max_x = key_rects
+            .iter()
+            .map(|r| r.max.x)
+            .fold(f32::NEG_INFINITY, f32::max);
+        let span = max_x - min_x;
+        assert!(
+            span > 750.0,
+            "stacked Key Drawing should fill card width instead of shrinking to leftover height (got span {span:.1}px)"
         );
     }
 }
