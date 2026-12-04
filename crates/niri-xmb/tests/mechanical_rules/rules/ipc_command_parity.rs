@@ -7,14 +7,22 @@ use std::path::Path;
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use syn::visit::Visit;
 
-use super::super::{Finding, Rule};
+use super::super::{Finding, Rule, WorkspaceFinding, WorkspaceRule};
+use super::{is_cfg_test, line_of_spanned};
 
 pub const RULE: Rule = Rule {
     name: "ipc-command-parity",
     check,
 };
 
+pub const WORKSPACE_RULE: WorkspaceRule = WorkspaceRule {
+    name: "ipc-command-dispatch-parity",
+    check: check_workspace,
+};
+
 const IPC_FILE: &str = "crates/niri-xmb/src/control_protocol.rs";
+const CLI_FILE: &str = "crates/niri-xmb/src/cli.rs";
+const CONTROL_FILE: &str = "crates/niri-xmb/src/control.rs";
 
 pub fn check(path: &Path, source: &str) -> Vec<Finding> {
     let relative = path.to_string_lossy().replace('\\', "/");
@@ -323,6 +331,119 @@ fn collect_control_variants_in_expr(expr: &syn::Expr, out: &mut BTreeSet<String>
     VariantVisitor(out).visit_expr(expr);
 }
 
+/// Cross-file parity: every `ControlCommand` variant (except `Subscribe`,
+/// which streams via `subscribe::run_subscribe_client`) must be constructed
+/// in `cli.rs`, and `control.rs::handle_control` must not use a wildcard arm
+/// when dispatching `request.command`.
+pub fn check_workspace(sources: &[(String, String)]) -> Vec<WorkspaceFinding> {
+    let Some(ipc_src) = sources.iter().find(|(p, _)| p == IPC_FILE).map(|(_, s)| s) else {
+        return Vec::new();
+    };
+    let ipc_file = super::parse(Path::new(IPC_FILE), ipc_src);
+    let mut variants = Vec::new();
+    for item in &ipc_file.items {
+        if let syn::Item::Enum(en) = item
+            && en.ident == "ControlCommand"
+        {
+            for variant in &en.variants {
+                variants.push((variant.ident.to_string(), line_of_spanned(variant)));
+            }
+        }
+    }
+    if variants.is_empty() {
+        return Vec::new();
+    }
+
+    let mut findings = Vec::new();
+
+    if let Some(cli_src) = sources.iter().find(|(p, _)| p == CLI_FILE).map(|(_, s)| s) {
+        let cli_file = super::parse(Path::new(CLI_FILE), cli_src);
+        let mut cli_hits = BTreeSet::new();
+        collect_live_control_variants(&cli_file.items, &mut cli_hits);
+        for (variant, line) in &variants {
+            if variant == "Subscribe" {
+                continue;
+            }
+            if !cli_hits.contains(variant) {
+                findings.push(WorkspaceFinding {
+                    path: IPC_FILE.to_string(),
+                    line: *line,
+                    message: format!(
+                        "ControlCommand::{variant} is not dispatched from `{CLI_FILE}`"
+                    ),
+                });
+            }
+        }
+    }
+
+    if let Some(control_src) = sources
+        .iter()
+        .find(|(p, _)| p == CONTROL_FILE)
+        .map(|(_, s)| s)
+    {
+        let control_file = super::parse(Path::new(CONTROL_FILE), control_src);
+        let mut wildcard_lines = Vec::new();
+        find_control_match_wildcards(&control_file, &mut wildcard_lines);
+        for line in wildcard_lines {
+            findings.push(WorkspaceFinding {
+                path: CONTROL_FILE.to_string(),
+                line,
+                message: "handle_control match on `request.command` must not use a wildcard `_` arm; handle every ControlCommand variant explicitly".to_string(),
+            });
+        }
+    }
+
+    findings
+}
+
+fn collect_live_control_variants(items: &[syn::Item], out: &mut BTreeSet<String>) {
+    for item in items {
+        match item {
+            syn::Item::Mod(m) if is_cfg_test(&m.attrs) => {}
+            syn::Item::Fn(f) if super::is_test_fn(&f.attrs) => {}
+            syn::Item::Impl(imp) if is_cfg_test(&imp.attrs) => {}
+            syn::Item::Mod(m) => {
+                if let Some((_, nested)) = &m.content {
+                    collect_live_control_variants(nested, out);
+                }
+            }
+            other => VariantVisitor(out).visit_item(other),
+        }
+    }
+}
+
+fn find_control_match_wildcards(file: &syn::File, out: &mut Vec<usize>) {
+    struct Finder<'a>(&'a mut Vec<usize>);
+    impl Visit<'_> for Finder<'_> {
+        fn visit_item_mod(&mut self, node: &syn::ItemMod) {
+            if !is_cfg_test(&node.attrs) {
+                syn::visit::visit_item_mod(self, node);
+            }
+        }
+        fn visit_impl_item_fn(&mut self, node: &syn::ImplItemFn) {
+            if node.sig.ident == "handle_control" {
+                syn::visit::visit_block(self, &node.block);
+            }
+        }
+        fn visit_expr_match(&mut self, node: &syn::ExprMatch) {
+            let is_request_command = matches!(
+                node.expr.as_ref(),
+                syn::Expr::Field(field)
+                    if matches!(&field.member, syn::Member::Named(id) if id == "command")
+            );
+            if is_request_command {
+                for arm in &node.arms {
+                    if matches!(arm.pat, syn::Pat::Wild(_)) {
+                        self.0.push(line_of_spanned(&arm.pat));
+                    }
+                }
+            }
+            syn::visit::visit_expr_match(self, node);
+        }
+    }
+    Finder(out).visit_file(file);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -402,5 +523,46 @@ mod tests {
         let findings = check(Path::new(IPC_FILE), source);
         assert_eq!(findings.len(), 1);
         assert!(findings[0].message.contains("for"));
+    }
+
+    #[test]
+    fn good_case_workspace_dispatch_parity() {
+        let sources = vec![
+            (
+                IPC_FILE.to_string(),
+                "pub enum ControlCommand { Show, Subscribe { client: String }, Quit }\n".to_string(),
+            ),
+            (
+                CLI_FILE.to_string(),
+                "fn run() { let _ = (ControlCommand::Show, ControlCommand::Quit); }\n".to_string(),
+            ),
+            (
+                CONTROL_FILE.to_string(),
+                "impl DaemonCore { fn handle_control(&mut self, request: Req) { match request.command { ControlCommand::Show => {}, ControlCommand::Subscribe { .. } => {}, ControlCommand::Quit => {} } } }\n".to_string(),
+            ),
+        ];
+        assert!(check_workspace(&sources).is_empty());
+    }
+
+    #[test]
+    fn bad_case_workspace_flags_missing_cli_and_wildcard_control() {
+        let sources = vec![
+            (
+                IPC_FILE.to_string(),
+                "pub enum ControlCommand { Show, Ping }\n".to_string(),
+            ),
+            (
+                CLI_FILE.to_string(),
+                "fn run() { let _ = ControlCommand::Show; }\n".to_string(),
+            ),
+            (
+                CONTROL_FILE.to_string(),
+                "impl DaemonCore { fn handle_control(&mut self, request: Req) { match request.command { ControlCommand::Show => {}, _ => {} } } }\n".to_string(),
+            ),
+        ];
+        let findings = check_workspace(&sources);
+        assert_eq!(findings.len(), 2, "{findings:?}");
+        assert!(findings.iter().any(|f| f.message.contains("Ping")));
+        assert!(findings.iter().any(|f| f.message.contains("wildcard")));
     }
 }

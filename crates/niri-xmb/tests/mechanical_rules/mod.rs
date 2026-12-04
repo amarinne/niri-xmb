@@ -28,12 +28,28 @@ pub struct Rule {
     pub check: fn(&Path, &str) -> Vec<Finding>,
 }
 
+/// One violation produced by a cross-file workspace rule.
+#[derive(Debug)]
+pub struct WorkspaceFinding {
+    pub path: String,
+    pub line: usize,
+    pub message: String,
+}
+
+/// A rule over the entire workspace source list.
+pub struct WorkspaceRule {
+    pub name: &'static str,
+    pub check: fn(&[(String, String)]) -> Vec<WorkspaceFinding>,
+}
+
 fn all() -> &'static [Rule] {
     &[
         rules::allow_ratchet::RULE,
         rules::bin_no_lib_redeclare::RULE,
         rules::cli_signed_arg_negative::RULE,
         rules::ipc_command_parity::RULE,
+        rules::studio_analog_readonly_bindings::RULE,
+        rules::studio_daemon_boundaries::RULE,
         rules::studio_numeric_widget::RULE,
         rules::studio_pointer_only::RULE,
         rules::studio_glyph::RULE,
@@ -46,6 +62,13 @@ fn all() -> &'static [Rule] {
         rules::ux_palette_literal::RULE,
         rules::ux_label_rationale::RULE,
         rules::ux_copy::RULE,
+    ]
+}
+
+fn all_workspace() -> &'static [WorkspaceRule] {
+    &[
+        rules::ipc_command_parity::WORKSPACE_RULE,
+        rules::module_import_cycles::WORKSPACE_RULE,
     ]
 }
 
@@ -89,16 +112,25 @@ fn collect_rust(dir: &Path, out: &mut Vec<PathBuf>) {
 
 pub fn assert_no_findings() {
     assert_registry();
+    let sources = rust_sources();
     let mut failures = Vec::new();
-    for (relative, source) in rust_sources() {
-        let path = Path::new(&relative);
+    for (relative, source) in &sources {
+        let path = Path::new(relative);
         for rule in all() {
-            for finding in (rule.check)(path, &source) {
+            for finding in (rule.check)(path, source) {
                 failures.push(format!(
                     "{} {} line {}: {}",
                     rule.name, relative, finding.line, finding.message
                 ));
             }
+        }
+    }
+    for rule in all_workspace() {
+        for finding in (rule.check)(&sources) {
+            failures.push(format!(
+                "{} {} line {}: {}",
+                rule.name, finding.path, finding.line, finding.message
+            ));
         }
     }
     if !failures.is_empty() {
@@ -111,7 +143,11 @@ pub fn assert_no_findings() {
 }
 
 fn assert_registry() {
-    let names: Vec<_> = all().iter().map(|rule| rule.name).collect();
+    let names: Vec<_> = all()
+        .iter()
+        .map(|rule| rule.name)
+        .chain(all_workspace().iter().map(|rule| rule.name))
+        .collect();
     let mut unique = names.clone();
     unique.sort_unstable();
     unique.dedup();

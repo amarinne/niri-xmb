@@ -397,6 +397,14 @@ fn gamepad_trigger_points_validate() {
 #[test]
 fn gamepad_trigger_shape_defaults_match_and_scroll_shape_validates() {
     let pointer = GamepadPointerConfig::default();
+    assert_eq!(
+        pointer.full_pull, 1.0,
+        "UX-R-025: full-pull cap defaults to 1.0"
+    );
+    assert_eq!(
+        pointer.scroll_full_pull, 1.0,
+        "UX-R-025: scroll full-pull cap defaults to 1.0"
+    );
     assert_eq!(pointer.scroll_trigger_deadzone, pointer.trigger_deadzone);
     assert_eq!(pointer.scroll_full_pull, pointer.full_pull);
     assert_eq!(pointer.scroll_trigger_curve, pointer.trigger_curve);

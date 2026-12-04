@@ -229,3 +229,76 @@ fn analog_number_editor_survives_input_banner_relayout() {
         node.rect
     );
 }
+
+#[test]
+fn analog_page_keeps_input_assignments_read_only() {
+    let mut harness = require_harness([1440.0, 1100.0], journey_config("s7a_readonly"));
+    open(&mut harness, Section::Controller, Some(1));
+    let forbidden = [
+        "Decel Input",
+        "Accel Input",
+        "Pointer Source",
+        "Scroll Source",
+        "Edit on Buttons",
+    ];
+    for node in harness.state().focus.nodes() {
+        if matches!(node.kind, NodeKind::Field(_)) {
+            assert!(
+                !forbidden.contains(&node.label.as_str()),
+                "Analog must keep input assignments read-only without redirect buttons; found field {:?}",
+                node.label
+            );
+        }
+    }
+}
+
+#[test]
+fn analog_hides_pointer_and_scroll_options_while_disabled() {
+    let mut harness = require_harness([1440.0, 1100.0], journey_config("s7a_collapse"));
+    open(&mut harness, Section::Controller, Some(1));
+    let has_field = |h: &Harness<StudioApp>, label: &str| {
+        h.state()
+            .focus
+            .nodes()
+            .iter()
+            .any(|node| matches!(node.kind, NodeKind::Field(_)) && node.label == label)
+    };
+    assert!(
+        has_field(&harness, "Max Step"),
+        "enabled pointer shows tuning"
+    );
+    assert!(
+        has_field(&harness, "Invert X"),
+        "enabled pointer shows invert"
+    );
+
+    harness.state_mut().model["gamepad"]["navi"]["pointer"]["enabled"] = serde_json::json!(false);
+    harness.state_mut().model["gamepad"]["navi"]["pointer"]["scroll_enabled"] =
+        serde_json::json!(false);
+    harness.step();
+    harness.step();
+
+    for hidden in ["Speed", "Max Step", "Invert X", "Invert Y"] {
+        assert!(
+            !has_field(&harness, hidden),
+            "UX-R-013: disabled pointer and scroll cards must hide `{hidden}`"
+        );
+    }
+
+    harness.state_mut().model["gamepad"]["navi"]["pointer"]["enabled"] = serde_json::json!(true);
+    harness.step();
+    harness.step();
+    assert!(
+        has_field(&harness, "Max Step"),
+        "UX-R-013: re-enabling pointer expands its tuning controls"
+    );
+}
+
+#[test]
+fn studio_test_harness_never_spawns_live_daemon_thread() {
+    let harness = require_harness([1440.0, 920.0], journey_config("s7a_no_live"));
+    assert!(
+        harness.state().live_thread.is_none(),
+        "test builds must not connect to the live user daemon socket"
+    );
+}

@@ -719,4 +719,77 @@ mod tests {
         ));
         assert_eq!(state.peek_suppressed_until, now + SELF_FOCUS_GRACE);
     }
+
+    #[test]
+    fn focus_control_commands_suppress_peek_with_self_focus_grace() {
+        use crate::daemon_core::SELF_FOCUS_GRACE;
+        use crate::test_fixtures::snapshot;
+
+        let snap = snapshot();
+        let now = Instant::now();
+        let config = Config::default();
+        let ws1 = &snap.outputs["DP-1"].workspaces[0];
+        let ws2 = &snap.outputs["DP-1"].workspaces[1];
+        let win_id = ws1.windows().next().unwrap().id;
+
+        // Unknown targets must not suppress peek.
+        {
+            let (niri_tx, _niri_rx) = crossbeam_channel::unbounded();
+            let mut state = DaemonCore::new(snap.clone(), now);
+            assert!(state.focus_window(99_999, &niri_tx).starts_with("error:"));
+            assert_eq!(state.peek_suppressed_until, now);
+            assert!(
+                state
+                    .focus_workspace(99_999, &niri_tx)
+                    .starts_with("error:")
+            );
+            assert_eq!(state.peek_suppressed_until, now);
+            assert!(
+                state
+                    .cycle_workspace("NO-SUCH-OUTPUT", 1, &config, &niri_tx)
+                    .starts_with("error:")
+            );
+            assert_eq!(state.peek_suppressed_until, now);
+            assert!(
+                state
+                    .cycle_window("NO-SUCH-OUTPUT", 1, &config, &niri_tx)
+                    .starts_with("error:")
+            );
+            assert_eq!(state.peek_suppressed_until, now);
+        }
+
+        // Every accepted focus-changing control command suppresses peek for SELF_FOCUS_GRACE.
+        type FocusAction = fn(
+            &mut DaemonCore,
+            &Config,
+            &crossbeam_channel::Sender<NiriRequest>,
+            u64,
+            u64,
+        ) -> String;
+        let cases: &[(&str, FocusAction)] = &[
+            ("focus_window", |s, _cfg, tx, win, _ws| {
+                s.focus_window(win, tx)
+            }),
+            ("focus_workspace", |s, _cfg, tx, _win, ws| {
+                s.focus_workspace(ws, tx)
+            }),
+            ("cycle_workspace", |s, cfg, tx, _win, _ws| {
+                s.cycle_workspace("DP-1", 1, cfg, tx)
+            }),
+            ("cycle_window", |s, cfg, tx, _win, _ws| {
+                s.cycle_window("DP-1", 1, cfg, tx)
+            }),
+        ];
+        for (label, action) in cases {
+            let (niri_tx, _niri_rx) = crossbeam_channel::unbounded();
+            let mut state = DaemonCore::new(snap.clone(), now);
+            let reply = action(&mut state, &config, &niri_tx, win_id, ws2.id);
+            assert_eq!(reply, "ok\n", "{label} failed: {reply}");
+            assert_eq!(
+                state.peek_suppressed_until,
+                now + SELF_FOCUS_GRACE,
+                "{label} did not suppress peek for SELF_FOCUS_GRACE"
+            );
+        }
+    }
 }

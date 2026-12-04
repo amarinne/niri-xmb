@@ -568,12 +568,16 @@ impl StudioApp {
             last_source: verbs::VerbSource::Keyboard,
             osk_native_focus: None,
         };
-        app.live_thread = Some(spawn_live(
-            cc.egui_ctx.clone(),
-            niri_xmb,
-            Arc::clone(&app.live),
-            Arc::clone(&app.live_stop),
-        ));
+        // Headless test builds must never connect to a running user daemon
+        // on $XDG_RUNTIME_DIR; tests drive `live` directly instead.
+        if !cfg!(test) {
+            app.live_thread = Some(spawn_live(
+                cc.egui_ctx.clone(),
+                niri_xmb,
+                Arc::clone(&app.live),
+                Arc::clone(&app.live_stop),
+            ));
+        }
         app.load();
         app
     }
