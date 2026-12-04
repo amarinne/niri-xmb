@@ -48,3 +48,9 @@ id = "panel"
 # Panel is the user-facing name for the workspace switcher (`[popup]` / `[panel]`).
 allowed = ["Panel"]
 rejected = []
+
+[[concept]]
+id = "studio-navigation"
+# User-facing term for controller navigation inside Config Studio (ablation finding).
+allowed = ["Studio Navigation", "pad navigation"]
+rejected = ["pad nav", "pad verb", "pad verbs"]

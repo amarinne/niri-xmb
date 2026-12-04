@@ -229,6 +229,14 @@ fn disabled_studio_navigation_ignores_pad_verbs_but_keeps_keyboard() {
     assert_eq!(harness.state().controller_tab, ControllerTab::Diagnostics);
     assert!(!harness.state().focus.is_active());
 
+    // An unsaved draft flip to true must not override the saved false setting.
+    harness.state_mut().model["gamepad"]["studio_navigation"] = serde_json::json!(true);
+    harness.step();
+    press_verb(&mut harness, Verb::Next);
+    press_verb(&mut harness, Verb::Down);
+    assert_eq!(harness.state().controller_tab, ControllerTab::Diagnostics);
+    assert!(!harness.state().focus.is_active());
+
     // Keyboard verbs remain active so the user can still navigate without a pad.
     key(&mut harness, egui::Key::ArrowDown);
     assert!(harness.state().focus.is_active());
