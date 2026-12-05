@@ -1,5 +1,8 @@
 //! Headless popup matrix for UI review, driven by `scripts/ui-shots.sh`.
-//! Ignored by default; run it explicitly:
+//! `popup_layout_matches_golden` always runs: it checks every state's hit-zone
+//! geometry, which does not depend on installed fonts, against
+//! `tests/golden/popup_layout.txt` (`UPDATE_GOLDEN=1` rewrites it).
+//! The PNG matrix is ignored by default; run it explicitly:
 //!
 //! ```sh
 //! SHOT_OUT_DIR=$PWD/target/ui-climb/popup \
@@ -115,7 +118,9 @@ fn zone_center(renderer: &Renderer, pick: impl Fn(&HitTarget) -> bool) -> Option
         })
 }
 
-fn render_state(config: &Config, state: State, out: &Path) {
+/// Renders one state, writes its PNG crop when `out` is set, and returns the
+/// final frame's hit zones, one line each.
+fn render_state(config: &Config, state: State, out: Option<&Path>) -> Vec<String> {
     let mut config = config.clone();
     config.animation.enabled = false;
     if matches!(state, State::TitlesOff) {
@@ -199,6 +204,20 @@ fn render_state(config: &Config, state: State, out: &Path) {
         .pixels
         .to_vec();
 
+    let zones: Vec<String> = renderer
+        .hit_zones(SURFACE)
+        .iter()
+        .map(|zone| {
+            let r = zone.rect;
+            format!(
+                "{:?} {:.1},{:.1} {:.1}x{:.1}",
+                zone.target, r.x, r.y, r.width, r.height
+            )
+        })
+        .collect();
+    let Some(out) = out else {
+        return zones;
+    };
     let panel = renderer
         .hit_zones(SURFACE)
         .iter()
@@ -226,6 +245,7 @@ fn render_state(config: &Config, state: State, out: &Path) {
     .expect("crop pixmap")
     .save_png(out)
     .expect("save png");
+    zones
 }
 
 /// Base config plus one variant per theme file, with the theme referenced the
@@ -273,8 +293,33 @@ fn render_popup_matrix_png() {
             render_state(
                 &config,
                 state,
-                &out.join(format!("{style}-{state_name}.png")),
+                Some(&out.join(format!("{style}-{state_name}.png"))),
             );
         }
     }
+}
+
+#[test]
+fn popup_layout_matches_golden() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let example = root.join("../../config/niri-xmb.toml.example");
+    let source = std::fs::read_to_string(&example).expect("read example config");
+    let config = Config::from_toml_str(&source, example.parent().unwrap()).expect("example config");
+    let mut actual = String::new();
+    for (state_name, state) in STATES {
+        for zone in render_state(&config, state, None) {
+            actual.push_str(&format!("{state_name}: {zone}\n"));
+        }
+    }
+    let golden = root.join("tests/golden/popup_layout.txt");
+    if std::env::var_os("UPDATE_GOLDEN").is_some() {
+        std::fs::create_dir_all(golden.parent().unwrap()).expect("create golden dir");
+        std::fs::write(&golden, &actual).expect("write golden");
+        return;
+    }
+    let expected = std::fs::read_to_string(&golden).expect("read golden; run with UPDATE_GOLDEN=1");
+    assert!(
+        actual == expected,
+        "popup hit zones changed; review and rerun with UPDATE_GOLDEN=1\n--- expected\n{expected}\n--- actual\n{actual}"
+    );
 }
