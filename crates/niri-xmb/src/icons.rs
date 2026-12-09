@@ -12,6 +12,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 use tracing::debug;
 
 /// Decoded icon: (width, height, RGBA bytes).
@@ -21,17 +22,231 @@ pub type IconData = (u32, u32, Vec<u8>);
 struct DesktopApp {
     icon: String,
     name: String,
-    match_score: u8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SearchDirKind {
+    Theme,
+    Pixmaps,
+}
+
+struct IconDirEntry {
+    dir: PathBuf,
+    kind: SearchDirKind,
+}
+
+#[derive(Debug, Clone)]
+struct IndexedIcon {
+    rank: u32,
+    dir_idx: usize,
+    file_name: Box<str>,
+}
+
+/// Lazily populated icon directory index preserving exact XDG search order.
+///
+/// Directories are pruned to those that exist on disk once, then read with
+/// `read_dir` on demand only as far down the priority list as needed to
+/// resolve a lookup. Each directory is read at most once for the life of the
+/// cache.
+struct IconIndex {
+    dirs: Vec<IconDirEntry>,
+    scanned_dirs: usize,
+    exact: HashMap<Box<str>, IndexedIcon>,
+    lower: HashMap<Box<str>, IndexedIcon>,
+}
+
+impl IconIndex {
+    fn discover() -> Self {
+        let home = home_dir();
+        let data_dirs = xdg_data_dirs(&home);
+
+        let sizes = [
+            "128x128",
+            "256x256",
+            "512x512",
+            "1024x1024",
+            "192x192",
+            "96x96",
+            "72x72",
+            "64x64",
+            "scalable",
+            "48x48",
+            "36x36",
+            "32x32",
+            "24x24",
+            "22x22",
+            "16x16",
+            "0x0",
+        ];
+        let contexts = [
+            "apps",
+            "devices",
+            "actions",
+            "places",
+            "mimetypes",
+            "status",
+        ];
+
+        let mut themes = Vec::new();
+        if let Some(theme) = gtk_icon_theme(&home) {
+            themes.push(theme);
+        }
+        themes.extend(["hicolor".into(), "Adwaita".into(), "HighContrast".into()]);
+        themes.dedup();
+
+        let mut dirs = Vec::new();
+        let mut seen_roots = Vec::new();
+        for directory in &data_dirs {
+            let icons_root = PathBuf::from(directory).join("icons");
+            if seen_roots.contains(&icons_root) || !icons_root.is_dir() {
+                continue;
+            }
+            seen_roots.push(icons_root.clone());
+            for theme in &themes {
+                let theme_dir = icons_root.join(theme);
+                if !theme_dir.is_dir() {
+                    continue;
+                }
+                for size in sizes {
+                    let size_dir = theme_dir.join(size);
+                    if !size_dir.is_dir() {
+                        continue;
+                    }
+                    for context in contexts {
+                        let ctx_dir = size_dir.join(context);
+                        if ctx_dir.is_dir() {
+                            dirs.push(IconDirEntry {
+                                dir: ctx_dir,
+                                kind: SearchDirKind::Theme,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        for directory in &data_dirs {
+            let pixmaps = PathBuf::from(directory).join("pixmaps");
+            if pixmaps.is_dir() {
+                dirs.push(IconDirEntry {
+                    dir: pixmaps,
+                    kind: SearchDirKind::Pixmaps,
+                });
+            }
+        }
+
+        Self {
+            dirs,
+            scanned_dirs: 0,
+            exact: HashMap::new(),
+            lower: HashMap::new(),
+        }
+    }
+
+    fn lookup(&self, icon_name: &str, lower_name: &str) -> Option<PathBuf> {
+        let exact_hit = self.exact.get(icon_name);
+        let lower_hit = self.lower.get(lower_name);
+        let best = match (exact_hit, lower_hit) {
+            (Some(a), Some(b)) => Some(if a.rank <= b.rank { a } else { b }),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        }?;
+        Some(self.dirs[best.dir_idx].dir.join(best.file_name.as_ref()))
+    }
+
+    fn find(&mut self, icon_name: &str) -> Option<PathBuf> {
+        let direct = Path::new(icon_name);
+        if direct.is_absolute() && direct.is_file() {
+            return Some(direct.to_path_buf());
+        }
+
+        let lower_name = icon_name.to_lowercase();
+        if let Some(path) = self.lookup(icon_name, &lower_name) {
+            return Some(path);
+        }
+
+        while self.scanned_dirs < self.dirs.len() {
+            let dir_idx = self.scanned_dirs;
+            self.scanned_dirs += 1;
+            self.scan_dir(dir_idx);
+            if let Some(path) = self.lookup(icon_name, &lower_name) {
+                return Some(path);
+            }
+        }
+        None
+    }
+
+    fn scan_dir(&mut self, dir_idx: usize) {
+        let entry = &self.dirs[dir_idx];
+        let kind = entry.kind;
+        let Ok(read_dir) = std::fs::read_dir(&entry.dir) else {
+            return;
+        };
+        let base_rank = (dir_idx as u32) * 8;
+        for item in read_dir.flatten() {
+            let file_name_os = item.file_name();
+            let Some(file_name) = file_name_os.to_str() else {
+                continue;
+            };
+            let (stem, ext_rank) = if let Some(stem) = file_name.strip_suffix(".png") {
+                (stem, 0u32)
+            } else if let Some(stem) = file_name.strip_suffix(".svg") {
+                (stem, 1u32)
+            } else if kind == SearchDirKind::Pixmaps {
+                // Only regular files/symlinks to files match the bare pixmaps fallback.
+                if !item.path().is_file() {
+                    continue;
+                }
+                (file_name, 2u32)
+            } else {
+                continue;
+            };
+
+            let exact_rank = base_rank + ext_rank;
+            insert_if_better(&mut self.exact, stem, exact_rank, dir_idx, file_name);
+
+            let lower_rank = base_rank + 4 + ext_rank;
+            let stem_lower = stem.to_lowercase();
+            insert_if_better(&mut self.lower, &stem_lower, lower_rank, dir_idx, file_name);
+        }
+    }
+}
+
+fn insert_if_better(
+    map: &mut HashMap<Box<str>, IndexedIcon>,
+    key: &str,
+    rank: u32,
+    dir_idx: usize,
+    file_name: &str,
+) {
+    if let Some(existing) = map.get_mut(key) {
+        if rank < existing.rank {
+            existing.rank = rank;
+            existing.dir_idx = dir_idx;
+            existing.file_name = file_name.into();
+        }
+    } else {
+        map.insert(
+            key.into(),
+            IndexedIcon {
+                rank,
+                dir_idx,
+                file_name: file_name.into(),
+            },
+        );
+    }
 }
 
 pub struct IconCache {
-    /// app_id (lowercase) → pixel data (None = confirmed not found)
-    cache: HashMap<String, Option<IconData>>,
-    /// icon_name → pixel data (shared across multiple apps that use the same icon)
-    file_cache: HashMap<String, Option<IconData>>,
+    /// app_id (lowercase) → shared pixel data (None = confirmed not found)
+    cache: HashMap<String, Option<Arc<IconData>>>,
+    /// icon_name (lowercase) → shared pixel data across apps using the same icon
+    file_cache: HashMap<String, Option<Arc<IconData>>>,
     /// Keys that map to icon names: wm_class, exec_basename, desktop_name, etc.
-    desktop_map: HashMap<String, DesktopApp>,
+    desktop_map: HashMap<String, (Arc<DesktopApp>, u8)>,
     desktop_scanned: bool,
+    icon_index: Option<IconIndex>,
     icon_size: u32,
 }
 
@@ -42,6 +257,7 @@ impl Default for IconCache {
             file_cache: HashMap::new(),
             desktop_map: HashMap::new(),
             desktop_scanned: false,
+            icon_index: None,
             icon_size: 128,
         }
     }
@@ -56,11 +272,15 @@ impl IconCache {
     /// Resolution order:
     ///   1. XDG .desktop + hicolor + pixmaps
     pub fn get(&mut self, app_id: &str) -> Option<&IconData> {
+        if app_id.bytes().all(|b| !b.is_ascii_uppercase()) && self.cache.contains_key(app_id) {
+            return self.cache.get(app_id).and_then(|v| v.as_deref());
+        }
+
         let key = app_id.to_lowercase();
 
         // Return cached result (including confirmed misses).
         if self.cache.contains_key(&key) {
-            return self.cache.get(&key).and_then(|v| v.as_ref());
+            return self.cache.get(&key).and_then(|v| v.as_deref());
         }
 
         self.ensure_desktop_scanned();
@@ -68,14 +288,13 @@ impl IconCache {
         let data = icon_name.and_then(|name| self.load_icon(&name));
 
         self.cache.insert(key.clone(), data);
-        self.cache.get(&key).and_then(|v| v.as_ref())
+        self.cache.get(&key).and_then(|v| v.as_deref())
     }
 
     /// Human-readable application name from the matching desktop entry.
     pub fn app_label(&mut self, app_id: &str) -> Option<String> {
         self.ensure_desktop_scanned();
-        self.resolve_desktop_app(&app_id.to_lowercase())
-            .map(|app| app.name.clone())
+        self.resolve_desktop_app(app_id).map(|app| app.name.clone())
     }
 
     fn ensure_desktop_scanned(&mut self) {
@@ -88,9 +307,16 @@ impl IconCache {
     }
 
     fn resolve_desktop_app(&self, app_id: &str) -> Option<&DesktopApp> {
-        app_id_candidates(app_id)
-            .into_iter()
-            .find_map(|candidate| self.desktop_map.get(&candidate))
+        if app_id.bytes().all(|b| !b.is_ascii_uppercase())
+            && let Some((app, _)) = self.desktop_map.get(app_id)
+        {
+            return Some(app.as_ref());
+        }
+        app_id_candidates(app_id).into_iter().find_map(|candidate| {
+            self.desktop_map
+                .get(&candidate)
+                .map(|(app, _)| app.as_ref())
+        })
     }
 
     fn resolve_icon_name(&self, app_id: &str) -> Option<String> {
@@ -99,15 +325,18 @@ impl IconCache {
             .or_else(|| Some(app_id.to_string()))
     }
 
-    fn load_icon(&mut self, icon_name: &str) -> Option<IconData> {
+    fn load_icon(&mut self, icon_name: &str) -> Option<Arc<IconData>> {
         let key = icon_name.to_lowercase();
 
-        if self.file_cache.contains_key(&key) {
-            return self.file_cache.get(&key).and_then(|v| v.clone());
+        if let Some(cached) = self.file_cache.get(&key) {
+            return cached.clone();
         }
 
-        let result =
-            find_icon_file(icon_name).and_then(|path| load_icon_rgba(&path, self.icon_size));
+        let index = self.icon_index.get_or_insert_with(IconIndex::discover);
+        let result = index
+            .find(icon_name)
+            .and_then(|path| load_icon_rgba(&path, self.icon_size))
+            .map(Arc::new);
 
         self.file_cache.insert(key, result.clone());
         result
@@ -174,8 +403,8 @@ fn xdg_data_dirs(home: &str) -> Vec<String> {
     dirs
 }
 
-fn scan_desktop_files() -> HashMap<String, DesktopApp> {
-    let mut map: HashMap<String, DesktopApp> = HashMap::new();
+fn scan_desktop_files() -> HashMap<String, (Arc<DesktopApp>, u8)> {
+    let mut map: HashMap<String, (Arc<DesktopApp>, u8)> = HashMap::new();
 
     let home = home_dir();
     let search_dirs: Vec<String> = xdg_data_dirs(&home)
@@ -199,12 +428,13 @@ fn scan_desktop_files() -> HashMap<String, DesktopApp> {
     map
 }
 
-fn parse_desktop_file(path: &Path, map: &mut HashMap<String, DesktopApp>) {
+fn parse_desktop_file(path: &Path, map: &mut HashMap<String, (Arc<DesktopApp>, u8)>) {
     let Ok(content) = std::fs::read_to_string(path) else {
         return;
     };
 
     let mut in_entry = false;
+    let mut saw_entry = false;
     let mut icon_name: Option<String> = None;
     let mut display_name: Option<String> = None;
     let mut keys: Vec<(String, u8)> = Vec::new();
@@ -212,7 +442,14 @@ fn parse_desktop_file(path: &Path, map: &mut HashMap<String, DesktopApp>) {
     for line in content.lines() {
         let line = line.trim();
         if line.starts_with('[') {
-            in_entry = line == "[Desktop Entry]";
+            if line == "[Desktop Entry]" {
+                in_entry = true;
+                saw_entry = true;
+            } else if saw_entry {
+                break;
+            } else {
+                in_entry = false;
+            }
             continue;
         }
         if !in_entry {
@@ -270,21 +507,17 @@ fn parse_desktop_file(path: &Path, map: &mut HashMap<String, DesktopApp>) {
 
     if let Some(icon) = icon_name {
         let name = display_name.unwrap_or_else(|| icon.clone());
+        let app = Arc::new(DesktopApp { icon, name });
         for (key, match_score) in keys {
             if !key.is_empty() {
-                let app = DesktopApp {
-                    icon: icon.clone(),
-                    name: name.clone(),
-                    match_score,
-                };
                 match map.entry(key) {
                     std::collections::hash_map::Entry::Vacant(entry) => {
-                        entry.insert(app);
+                        entry.insert((Arc::clone(&app), match_score));
                     }
                     std::collections::hash_map::Entry::Occupied(mut entry)
-                        if match_score > entry.get().match_score =>
+                        if match_score > entry.get().1 =>
                     {
-                        entry.insert(app);
+                        entry.insert((Arc::clone(&app), match_score));
                     }
                     std::collections::hash_map::Entry::Occupied(_) => {}
                 }
@@ -295,78 +528,7 @@ fn parse_desktop_file(path: &Path, map: &mut HashMap<String, DesktopApp>) {
 
 // ── icon file lookup ──────────────────────────────────────────────────────────
 
-fn find_icon_file(icon_name: &str) -> Option<PathBuf> {
-    let direct = PathBuf::from(icon_name);
-    if direct.is_absolute() && direct.is_file() {
-        return Some(direct);
-    }
-
-    let home = home_dir();
-
-    // Preferred sizes in order. Scalable icons are rendered through ImageMagick
-    // when it is available, while PNG remains a dependency-free fast path.
-    let sizes = [
-        "128x128",
-        "256x256",
-        "512x512",
-        "1024x1024",
-        "192x192",
-        "96x96",
-        "72x72",
-        "64x64",
-        "scalable",
-        "48x48",
-        "36x36",
-        "32x32",
-        "24x24",
-        "22x22",
-        "16x16",
-        "0x0",
-    ];
-    let mut themes = Vec::new();
-    if let Some(theme) = gtk_icon_theme() {
-        themes.push(theme);
-    }
-    themes.extend(["hicolor".into(), "Adwaita".into(), "HighContrast".into()]);
-    themes.dedup();
-
-    let mut roots = Vec::new();
-    for directory in xdg_data_dirs(&home) {
-        let icons = PathBuf::from(directory).join("icons");
-        let icons = icons.to_string_lossy().into_owned();
-        if !roots.contains(&icons) {
-            roots.push(icons);
-        }
-    }
-    let mut names = vec![icon_name.to_string()];
-    let lowercase = icon_name.to_lowercase();
-    if lowercase != icon_name {
-        names.push(lowercase);
-    }
-
-    find_icon_file_in_roots(icon_name, &roots, &themes, &sizes).or_else(|| {
-        for directory in xdg_data_dirs(&home)
-            .into_iter()
-            .map(|directory| format!("{directory}/pixmaps"))
-        {
-            for name in &names {
-                for extension in ["png", "svg"] {
-                    let path = PathBuf::from(&directory).join(format!("{name}.{extension}"));
-                    if path.is_file() {
-                        return Some(path);
-                    }
-                }
-                let path = PathBuf::from(&directory).join(name);
-                if path.is_file() {
-                    return Some(path);
-                }
-            }
-        }
-
-        None
-    })
-}
-
+#[cfg(test)]
 fn find_icon_file_in_roots(
     icon_name: &str,
     roots: &[String],
@@ -378,9 +540,6 @@ fn find_icon_file_in_roots(
     if lowercase != icon_name {
         names.push(lowercase);
     }
-    // Freedesktop themes group icons by context. Application desktop files
-    // can legitimately name device or action icons, so do not restrict lookup
-    // to `apps/`.
     let contexts = [
         "apps",
         "devices",
@@ -414,8 +573,7 @@ fn find_icon_file_in_roots(
 }
 
 /// Read the GTK icon theme name from the user's GTK settings file.
-fn gtk_icon_theme() -> Option<String> {
-    let home = home_dir();
+fn gtk_icon_theme(home: &str) -> Option<String> {
     let candidates = [
         format!("{home}/.config/gtk-3.0/settings.ini"),
         format!("{home}/.config/gtk-4.0/settings.ini"),
@@ -446,7 +604,7 @@ fn home_dir() -> String {
 
 fn load_icon_rgba(path: &Path, icon_size: u32) -> Option<IconData> {
     match path.extension().and_then(|extension| extension.to_str()) {
-        Some(extension) if extension.eq_ignore_ascii_case("png") => load_png_rgba(path),
+        Some(extension) if extension.eq_ignore_ascii_case("png") => load_png_rgba(path, icon_size),
         Some(extension) if extension.eq_ignore_ascii_case("svg") => load_svg_rgba(path, icon_size),
         _ => None,
     }
@@ -470,9 +628,108 @@ fn load_svg_rgba(path: &Path, icon_size: u32) -> Option<IconData> {
     Some((icon_size, icon_size, output.stdout))
 }
 
-fn load_png_rgba(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
+fn load_png_rgba(path: &Path, max_dim: u32) -> Option<(u32, u32, Vec<u8>)> {
     let file = std::fs::File::open(path).ok()?;
-    decode_png_rgba(std::io::BufReader::new(file))
+    let (w, h, rgba) = decode_png_rgba(std::io::BufReader::new(file))?;
+    if max_dim > 0 && (w > max_dim || h > max_dim) {
+        Some(downscale_rgba_box(&rgba, w, h, max_dim))
+    } else {
+        Some((w, h, rgba))
+    }
+}
+
+/// Premultiplied area-average downscale so oversized 512px/1024px PNG icons
+/// stay bounded to `max_dim` in memory and render without aliasing.
+fn downscale_rgba_box(src: &[u8], src_w: u32, src_h: u32, max_dim: u32) -> IconData {
+    let (dst_w, dst_h) = if src_w >= src_h {
+        let w = max_dim;
+        let h = ((u64::from(src_h) * u64::from(max_dim) + u64::from(src_w) / 2) / u64::from(src_w))
+            .max(1) as u32;
+        (w, h)
+    } else {
+        let h = max_dim;
+        let w = ((u64::from(src_w) * u64::from(max_dim) + u64::from(src_h) / 2) / u64::from(src_h))
+            .max(1) as u32;
+        (w, h)
+    };
+
+    let mut out = vec![0u8; (dst_w as usize) * (dst_h as usize) * 4];
+    let sw = src_w as usize;
+    let sh = src_h as usize;
+    let dw = dst_w as usize;
+    let dh = dst_h as usize;
+
+    // Fast path for exact integer ratios (256->128, 512->128, 1024->128).
+    let max_block = (sw.div_ceil(dw)).saturating_mul(sh.div_ceil(dh));
+    let use_u32 = max_block <= 65_536;
+
+    for dy in 0..dh {
+        let y0 = dy * sh / dh;
+        let y1 = ((dy + 1) * sh / dh).max(y0 + 1).min(sh);
+        let dst_row = dy * dw;
+        for dx in 0..dw {
+            let x0 = dx * sw / dw;
+            let x1 = ((dx + 1) * sw / dw).max(x0 + 1).min(sw);
+            let dst_off = (dst_row + dx) * 4;
+            if use_u32 {
+                let mut sum_r = 0u32;
+                let mut sum_g = 0u32;
+                let mut sum_b = 0u32;
+                let mut sum_a = 0u32;
+                let count = ((y1 - y0) * (x1 - x0)) as u32;
+                for sy in y0..y1 {
+                    let row = sy * sw;
+                    for sx in x0..x1 {
+                        let off = (row + sx) * 4;
+                        let a = u32::from(src[off + 3]);
+                        if a == 0 {
+                            continue;
+                        }
+                        sum_a += a;
+                        sum_r += u32::from(src[off]) * a;
+                        sum_g += u32::from(src[off + 1]) * a;
+                        sum_b += u32::from(src[off + 2]) * a;
+                    }
+                }
+                if sum_a == 0 {
+                    continue;
+                }
+                out[dst_off] = ((sum_r + sum_a / 2) / sum_a).min(255) as u8;
+                out[dst_off + 1] = ((sum_g + sum_a / 2) / sum_a).min(255) as u8;
+                out[dst_off + 2] = ((sum_b + sum_a / 2) / sum_a).min(255) as u8;
+                out[dst_off + 3] = ((sum_a + count / 2) / count).min(255) as u8;
+            } else {
+                let mut sum_r = 0u64;
+                let mut sum_g = 0u64;
+                let mut sum_b = 0u64;
+                let mut sum_a = 0u64;
+                let count = ((y1 - y0) * (x1 - x0)) as u64;
+                for sy in y0..y1 {
+                    let row = sy * sw;
+                    for sx in x0..x1 {
+                        let off = (row + sx) * 4;
+                        let a = u64::from(src[off + 3]);
+                        if a == 0 {
+                            continue;
+                        }
+                        sum_a += a;
+                        sum_r += u64::from(src[off]) * a;
+                        sum_g += u64::from(src[off + 1]) * a;
+                        sum_b += u64::from(src[off + 2]) * a;
+                    }
+                }
+                if sum_a == 0 {
+                    continue;
+                }
+                out[dst_off] = ((sum_r + sum_a / 2) / sum_a).min(255) as u8;
+                out[dst_off + 1] = ((sum_g + sum_a / 2) / sum_a).min(255) as u8;
+                out[dst_off + 2] = ((sum_b + sum_a / 2) / sum_a).min(255) as u8;
+                out[dst_off + 3] = ((sum_a + count / 2) / count).min(255) as u8;
+            }
+        }
+    }
+
+    (dst_w, dst_h, out)
 }
 
 fn decode_png_rgba(reader: impl std::io::Read) -> Option<(u32, u32, Vec<u8>)> {
@@ -555,11 +812,13 @@ mod tests {
         };
         cache.desktop_map.insert(
             "btop".into(),
-            DesktopApp {
-                icon: "btop".into(),
-                name: "btop++".into(),
-                match_score: 100,
-            },
+            (
+                Arc::new(DesktopApp {
+                    icon: "btop".into(),
+                    name: "btop++".into(),
+                }),
+                100,
+            ),
         );
 
         assert_eq!(
@@ -600,7 +859,7 @@ mod tests {
         parse_desktop_file(&helper, &mut map);
         parse_desktop_file(&launcher, &mut map);
 
-        assert_eq!(map["gnome-disks"].icon, "org.gnome.DiskUtility");
+        assert_eq!(map["gnome-disks"].0.icon, "org.gnome.DiskUtility");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -739,5 +998,70 @@ mod tests {
 
         // Corrupt bytes fail cleanly without panicking.
         assert!(decode_png_rgba(b"not a png".as_slice()).is_none());
+    }
+
+    #[test]
+    fn oversized_png_downscales_to_icon_size_and_preserves_opaque_color() {
+        let src = vec![200u8, 100, 50, 255].repeat(256 * 256);
+        let (w, h, dst) = downscale_rgba_box(&src, 256, 256, 128);
+        assert_eq!((w, h), (128, 128));
+        assert_eq!(dst.len(), 128 * 128 * 4);
+        assert_eq!(&dst[..4], &[200, 100, 50, 255]);
+    }
+
+    #[test]
+    fn lazy_icon_index_preserves_directory_case_and_extension_precedence() {
+        let root = std::env::temp_dir().join(format!("niri-xmb-icon-idx-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir0 = root.join("d0");
+        let dir1 = root.join("d1");
+        let pix = root.join("pix");
+        std::fs::create_dir_all(&dir0).unwrap();
+        std::fs::create_dir_all(&dir1).unwrap();
+        std::fs::create_dir_all(&pix).unwrap();
+
+        // Same dir: .png beats .svg.
+        let p_png = dir0.join("app.png");
+        let p_svg = dir0.join("app.svg");
+        std::fs::write(&p_png, b"png").unwrap();
+        std::fs::write(&p_svg, b"svg").unwrap();
+
+        // Earlier dir lowercase beats later dir exact case.
+        let earlier_lower = dir0.join("mytool.png");
+        let later_exact = dir1.join("MyTool.png");
+        std::fs::write(&earlier_lower, b"early").unwrap();
+        std::fs::write(&later_exact, b"late").unwrap();
+
+        // Pixmaps bare file fallback.
+        let bare = pix.join("bareicon");
+        std::fs::write(&bare, b"bare").unwrap();
+
+        let mut index = IconIndex {
+            dirs: vec![
+                IconDirEntry {
+                    dir: dir0,
+                    kind: SearchDirKind::Theme,
+                },
+                IconDirEntry {
+                    dir: dir1,
+                    kind: SearchDirKind::Theme,
+                },
+                IconDirEntry {
+                    dir: pix,
+                    kind: SearchDirKind::Pixmaps,
+                },
+            ],
+            scanned_dirs: 0,
+            exact: HashMap::new(),
+            lower: HashMap::new(),
+        };
+
+        assert_eq!(index.find("app"), Some(p_png));
+        assert_eq!(index.scanned_dirs, 1, "early hit stops scanning lower dirs");
+        assert_eq!(index.find("MyTool"), Some(earlier_lower));
+        assert_eq!(index.find("bareicon"), Some(bare));
+        assert_eq!(index.find("missing"), None);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
