@@ -89,24 +89,73 @@ pub fn daemon_version() -> &'static str {
 /// (the daemon) read it at startup so a later in-place replacement cannot
 /// rewrite the identity of the process that is already running.
 pub fn daemon_build_id() -> &'static str {
-    const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
-    const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
-
     static BUILD_ID: OnceLock<String> = OnceLock::new();
     BUILD_ID.get_or_init(|| {
         let Ok(executable) = std::env::current_exe() else {
             return "unknown".into();
         };
-        let Ok(bytes) = std::fs::read(executable) else {
+        let Ok(file) = File::open(executable) else {
             return "unknown".into();
         };
-        let mut hash = FNV_OFFSET;
-        for byte in bytes {
-            hash ^= u64::from(byte);
-            hash = hash.wrapping_mul(FNV_PRIME);
+        match hash_reader_64(file) {
+            Ok(hash) => format!("{hash:016x}"),
+            Err(_) => "unknown".into(),
         }
-        format!("{hash:016x}")
     })
+}
+
+/// Stream a reader through 4 independent 64-bit mixing lanes so startup build
+/// identity hashing avoids allocating the full binary in RAM or serializing on
+/// a byte-by-byte multiply chain.
+fn hash_reader_64(mut reader: impl Read) -> std::io::Result<u64> {
+    const P1: u64 = 0x9e37_79b1_85eb_ca87;
+    const P2: u64 = 0xc2b2_ae3d_27d4_eb4f;
+    const P3: u64 = 0x1656_67b1_9e37_79f9;
+    const P4: u64 = 0x85eb_ca77_c2b2_ae63;
+
+    let mut s0: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut s1: u64 = s0 ^ P1;
+    let mut s2: u64 = s0 ^ P2;
+    let mut s3: u64 = s0 ^ P3;
+    let mut total_len: u64 = 0;
+
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        };
+        total_len = total_len.wrapping_add(n as u64);
+        let slice = &buf[..n];
+        let (chunks, rem) = slice.as_chunks::<32>();
+        for chunk in chunks {
+            let w0 = u64::from_le_bytes(chunk[0..8].try_into().unwrap());
+            let w1 = u64::from_le_bytes(chunk[8..16].try_into().unwrap());
+            let w2 = u64::from_le_bytes(chunk[16..24].try_into().unwrap());
+            let w3 = u64::from_le_bytes(chunk[24..32].try_into().unwrap());
+            s0 = (s0 ^ w0).wrapping_mul(P1).rotate_left(31);
+            s1 = (s1 ^ w1).wrapping_mul(P2).rotate_left(29);
+            s2 = (s2 ^ w2).wrapping_mul(P3).rotate_left(27);
+            s3 = (s3 ^ w3).wrapping_mul(P4).rotate_left(23);
+        }
+        for &byte in rem {
+            s0 = (s0 ^ u64::from(byte)).wrapping_mul(P1);
+        }
+    }
+
+    let mut acc = s0
+        ^ s1.rotate_left(13)
+        ^ s2.rotate_left(29)
+        ^ s3.rotate_left(47)
+        ^ total_len.wrapping_mul(P2);
+    acc ^= acc >> 33;
+    acc = acc.wrapping_mul(0xff51_afd7_ed55_8ccd);
+    acc ^= acc >> 33;
+    acc = acc.wrapping_mul(0xc4ce_b9fe_1a85_ec53);
+    acc ^= acc >> 33;
+    Ok(acc)
 }
 
 pub fn lock_instance_default() -> Result<InstanceLock> {
@@ -706,6 +755,11 @@ mod tests {
             "build id must be hex, got {build_id}"
         );
         assert_eq!(build_id, daemon_build_id(), "build id is cached");
+        assert_ne!(
+            hash_reader_64(b"build-a-binary-payload-0123456789abcdef".as_slice()).unwrap(),
+            hash_reader_64(b"build-b-binary-payload-0123456789abcdef".as_slice()).unwrap(),
+            "distinct executable bytes must produce distinct hashes"
+        );
     }
 
     #[test]
