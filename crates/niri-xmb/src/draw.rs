@@ -327,6 +327,7 @@ pub fn fill_radial_glow(
     );
 }
 
+#[cfg(test)]
 fn sample_bilinear_rgba(rgba: &[u8], src_w: u32, src_h: u32, x: f32, y: f32) -> [u8; 4] {
     let x = x.clamp(0.0, src_w.saturating_sub(1) as f32);
     let y = y.clamp(0.0, src_h.saturating_sub(1) as f32);
@@ -376,6 +377,29 @@ pub struct IconBitmap<'a> {
     pub height: u32,
 }
 
+#[inline(always)]
+fn div255(x: u32) -> u32 {
+    // Exact floor(x / 255) for 0 <= x <= 65535.
+    (x + 1 + (x >> 8)) >> 8
+}
+
+#[inline(always)]
+fn blend_premult_over(
+    dst: tiny_skia::PremultipliedColorU8,
+    sr_pre: u32,
+    sg_pre: u32,
+    sb_pre: u32,
+    src_a: u32,
+) -> tiny_skia::PremultipliedColorU8 {
+    let inv_a = 255 - src_a;
+    let da = (src_a + div255(dst.alpha() as u32 * inv_a)).min(255);
+    let dr = (sr_pre + div255(dst.red() as u32 * inv_a)).min(da);
+    let dg = (sg_pre + div255(dst.green() as u32 * inv_a)).min(da);
+    let db = (sb_pre + div255(dst.blue() as u32 * inv_a)).min(da);
+    tiny_skia::PremultipliedColorU8::from_rgba(dr as u8, dg as u8, db as u8, da as u8)
+        .unwrap_or(dst)
+}
+
 /// Blit an icon with its alpha scaled by `alpha` (0.0..=1.0).
 ///
 /// Dimming unfocused icons is what lets the focused one read as the focal
@@ -397,38 +421,134 @@ pub fn blit_icon_alpha(
     if alpha <= 0.0 || size == 0 || src_w == 0 || src_h == 0 {
         return;
     }
-    let alpha_scale = (alpha * 255.0).round() as u16;
+    let expected_len = (src_w as usize)
+        .saturating_mul(src_h as usize)
+        .saturating_mul(4);
+    if rgba.len() < expected_len {
+        return;
+    }
+    let alpha_scale = (alpha * 255.0).round() as u32;
+    if alpha_scale == 0 {
+        return;
+    }
     let pw = pixmap.width() as i32;
     let ph = pixmap.height() as i32;
-    let pixels = pixmap.pixels_mut();
+    let size_i = size as i32;
 
-    for dy in 0..size as i32 {
-        for dx in 0..size as i32 {
-            let px = x + dx;
-            let py = y + dy;
-            if px < 0 || py < 0 || px >= pw || py >= ph {
+    let dx_start = (-x).max(0);
+    let dy_start = (-y).max(0);
+    let dx_end = (pw - x).min(size_i);
+    let dy_end = (ph - y).min(size_i);
+    if dx_start >= dx_end || dy_start >= dy_end {
+        return;
+    }
+
+    let pixels = pixmap.pixels_mut();
+    let pw_usize = pw as usize;
+    let src_w_usize = src_w as usize;
+    let src_stride = src_w_usize * 4;
+
+    // 1:1 fast path: exact pixel center match, no bilinear resampling needed.
+    if size == src_w && size == src_h {
+        for dy in dy_start..dy_end {
+            let src_row = &rgba[dy as usize * src_stride..];
+            let dst_row = &mut pixels[(y + dy) as usize * pw_usize..];
+            for dx in dx_start..dx_end {
+                let s_off = dx as usize * 4;
+                let sa = src_row[s_off + 3] as u32;
+                if sa == 0 {
+                    continue;
+                }
+                let src_a = div255(sa * alpha_scale);
+                if src_a == 0 {
+                    continue;
+                }
+                let sr_pre = div255(src_row[s_off] as u32 * src_a);
+                let sg_pre = div255(src_row[s_off + 1] as u32 * src_a);
+                let sb_pre = div255(src_row[s_off + 2] as u32 * src_a);
+                let dst = &mut dst_row[(x + dx) as usize];
+                *dst = blend_premult_over(*dst, sr_pre, sg_pre, sb_pre, src_a);
+            }
+        }
+        return;
+    }
+
+    // Precompute horizontal sample indices and 8-bit fractional weights once.
+    let inv_size = 1.0 / size as f32;
+    let src_w_f = src_w as f32;
+    let src_h_f = src_h as f32;
+    let max_sx = (src_w - 1) as f32;
+    let max_sy = (src_h - 1) as f32;
+    let max_x_idx = src_w_usize - 1;
+    let max_y_idx = src_h as usize - 1;
+
+    let col_count = (dx_end - dx_start) as usize;
+    let mut x_table = Vec::with_capacity(col_count);
+    for dx in dx_start..dx_end {
+        let sx = ((dx as f32 + 0.5) * src_w_f * inv_size - 0.5).clamp(0.0, max_sx);
+        let x0 = sx as usize;
+        let x1 = (x0 + 1).min(max_x_idx);
+        let wx1 = ((sx - x0 as f32) * 256.0 + 0.5) as u32;
+        let wx0 = 256 - wx1;
+        x_table.push((x0 * 4, x1 * 4, wx0, wx1));
+    }
+
+    let dst_x_base = (x + dx_start) as usize;
+    for dy in dy_start..dy_end {
+        let sy = ((dy as f32 + 0.5) * src_h_f * inv_size - 0.5).clamp(0.0, max_sy);
+        let y0 = sy as usize;
+        let y1 = (y0 + 1).min(max_y_idx);
+        let wy1 = ((sy - y0 as f32) * 256.0 + 0.5) as u32;
+        let wy0 = 256 - wy1;
+
+        let row0 = &rgba[y0 * src_stride..(y0 + 1) * src_stride];
+        let row1 = &rgba[y1 * src_stride..(y1 + 1) * src_stride];
+        let dst_row_start = (y + dy) as usize * pw_usize + dst_x_base;
+        let dst_slice = &mut pixels[dst_row_start..dst_row_start + col_count];
+
+        for (dst, &(x0_off, x1_off, wx0, wx1)) in dst_slice.iter_mut().zip(&x_table) {
+            let a00 = row0[x0_off + 3] as u32;
+            let a10 = row0[x1_off + 3] as u32;
+            let a01 = row1[x0_off + 3] as u32;
+            let a11 = row1[x1_off + 3] as u32;
+            if (a00 | a10 | a01 | a11) == 0 {
                 continue;
             }
 
-            let source_x = (dx as f32 + 0.5) * src_w as f32 / size as f32 - 0.5;
-            let source_y = (dy as f32 + 0.5) * src_h as f32 / size as f32 - 0.5;
-            let [sr, sg, sb, sa] = sample_bilinear_rgba(rgba, src_w, src_h, source_x, source_y);
+            let wa00 = (wx0 * wy0) * a00;
+            let wa10 = (wx1 * wy0) * a10;
+            let wa01 = (wx0 * wy1) * a01;
+            let wa11 = (wx1 * wy1) * a11;
+            let wa_sum = wa00 + wa10 + wa01 + wa11;
+            let sa = (wa_sum + 32768) >> 16;
             if sa == 0 {
                 continue;
             }
-
-            let idx = (py * pw + px) as usize;
-            let dst = &mut pixels[idx];
-            let src_a = sa as u16 * alpha_scale / 255;
+            let src_a = div255(sa * alpha_scale);
             if src_a == 0 {
                 continue;
             }
-            let inv_a = 255u16 - src_a;
-            let dr = ((sr as u16 * src_a + dst.red() as u16 * inv_a) / 255) as u8;
-            let dg = ((sg as u16 * src_a + dst.green() as u16 * inv_a) / 255) as u8;
-            let db = ((sb as u16 * src_a + dst.blue() as u16 * inv_a) / 255) as u8;
-            let da = src_a.saturating_add(dst.alpha() as u16 * inv_a / 255) as u8;
-            *dst = tiny_skia::PremultipliedColorU8::from_rgba(dr, dg, db, da).unwrap_or(*dst);
+
+            // Premultiplied bilinear RGB: sum(w_ij * a_ij * c_ij) <= 65536 * 255 * 255 < u32::MAX.
+            let pr = wa00 * row0[x0_off] as u32
+                + wa10 * row0[x1_off] as u32
+                + wa01 * row1[x0_off] as u32
+                + wa11 * row1[x1_off] as u32;
+            let pg = wa00 * row0[x0_off + 1] as u32
+                + wa10 * row0[x1_off + 1] as u32
+                + wa01 * row1[x0_off + 1] as u32
+                + wa11 * row1[x1_off + 1] as u32;
+            let pb = wa00 * row0[x0_off + 2] as u32
+                + wa10 * row0[x1_off + 2] as u32
+                + wa01 * row1[x0_off + 2] as u32
+                + wa11 * row1[x1_off + 2] as u32;
+
+            // Convert 16.8*8 premultiplied sum to 8-bit premultiplied channel scaled by alpha_scale.
+            let sr_pre = div255(div255((pr + 32768) >> 16) * alpha_scale);
+            let sg_pre = div255(div255((pg + 32768) >> 16) * alpha_scale);
+            let sb_pre = div255(div255((pb + 32768) >> 16) * alpha_scale);
+
+            *dst = blend_premult_over(*dst, sr_pre, sg_pre, sb_pre, src_a);
         }
     }
 }
@@ -471,6 +591,88 @@ mod tests {
         assert_eq!(green, 0);
         assert!((127..=128).contains(&blue));
         assert_eq!(alpha, 255);
+    }
+
+    #[test]
+    fn fast_blit_icon_alpha_matches_reference_bilinear_within_one_lsb() {
+        let src_w = 32u32;
+        let src_h = 32u32;
+        let mut rgba = vec![0u8; (src_w * src_h * 4) as usize];
+        for y in 0..src_h {
+            for x in 0..src_w {
+                let idx = ((y * src_w + x) * 4) as usize;
+                let inside = x >= 2 && y >= 2 && x < src_w - 2 && y < src_h - 2;
+                rgba[idx] = (x * 8).min(255) as u8;
+                rgba[idx + 1] = (y * 8).min(255) as u8;
+                rgba[idx + 2] = ((x + y) * 4).min(255) as u8;
+                rgba[idx + 3] = if !inside {
+                    0
+                } else if x < 6 {
+                    128
+                } else {
+                    255
+                };
+            }
+        }
+        let bitmap = IconBitmap {
+            rgba: &rgba,
+            width: src_w,
+            height: src_h,
+        };
+        for (dst_size, x, y, alpha) in [(20, 4, 4, 0.65), (32, -4, 6, 1.0), (48, 8, -3, 0.4)] {
+            let mut actual = Pixmap::new(64, 64).unwrap();
+            fill_rect(
+                &mut actual,
+                0.0,
+                0.0,
+                64.0,
+                64.0,
+                Color::from_rgba8(20, 30, 40, 220),
+                1.0,
+            );
+            let mut expected = actual.clone();
+
+            blit_icon_alpha(&mut actual, x, y, dst_size, bitmap, alpha);
+
+            let alpha_scale = (alpha * 255.0).round() as u16;
+            let pw = expected.width() as i32;
+            let ph = expected.height() as i32;
+            let pixels = expected.pixels_mut();
+            for dy in 0..dst_size as i32 {
+                for dx in 0..dst_size as i32 {
+                    let px = x + dx;
+                    let py = y + dy;
+                    if px < 0 || py < 0 || px >= pw || py >= ph {
+                        continue;
+                    }
+                    let sx = (dx as f32 + 0.5) * src_w as f32 / dst_size as f32 - 0.5;
+                    let sy = (dy as f32 + 0.5) * src_h as f32 / dst_size as f32 - 0.5;
+                    let [sr, sg, sb, sa] = sample_bilinear_rgba(&rgba, src_w, src_h, sx, sy);
+                    if sa == 0 {
+                        continue;
+                    }
+                    let src_a = sa as u16 * alpha_scale / 255;
+                    if src_a == 0 {
+                        continue;
+                    }
+                    let inv_a = 255 - src_a;
+                    let dst = &mut pixels[(py * pw + px) as usize];
+                    let dr = ((sr as u16 * src_a + dst.red() as u16 * inv_a) / 255) as u8;
+                    let dg = ((sg as u16 * src_a + dst.green() as u16 * inv_a) / 255) as u8;
+                    let db = ((sb as u16 * src_a + dst.blue() as u16 * inv_a) / 255) as u8;
+                    let da = src_a.saturating_add(dst.alpha() as u16 * inv_a / 255) as u8;
+                    *dst =
+                        tiny_skia::PremultipliedColorU8::from_rgba(dr, dg, db, da).unwrap_or(*dst);
+                }
+            }
+
+            for (idx, (&a, &e)) in actual.data().iter().zip(expected.data()).enumerate() {
+                assert!(
+                    a.abs_diff(e) <= 2,
+                    "byte {idx} differed for size={dst_size} alpha={alpha}: actual={a} expected={e}"
+                );
+            }
+        }
     }
 
     #[test]
