@@ -8,7 +8,75 @@ use crate::draw::{
 };
 use crate::model::{OutputModel, Snapshot};
 use crate::surface::DamageRect;
-use tiny_skia::{FilterQuality, Pixmap, PixmapPaint, Transform};
+use tiny_skia::{Color, FilterQuality, Pixmap, PixmapPaint, Transform};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PanelChromeKey {
+    width_bits: u32,
+    height_bits: u32,
+    local_x_bits: u32,
+    local_y_bits: u32,
+    scale_bits: u32,
+    cache_w: u32,
+    cache_h: u32,
+    panel_input_active: bool,
+    panel_radius_bits: u32,
+    shadow_offset_bits: u32,
+    shadow_spread_bits: u32,
+    shadow: [u32; 4],
+    background_mode: u8,
+    background: [u32; 4],
+    background_end: [u32; 4],
+    background_angle_bits: u32,
+    border: [u32; 4],
+    border_width_bits: u32,
+}
+
+pub(super) struct CachedPanelChrome {
+    key: PanelChromeKey,
+    pixmap: Pixmap,
+}
+
+fn color_bits(color: Color) -> [u32; 4] {
+    [
+        color.red().to_bits(),
+        color.green().to_bits(),
+        color.blue().to_bits(),
+        color.alpha().to_bits(),
+    ]
+}
+
+fn copy_pixmap_opaque_dst(dst: &mut Pixmap, src: &Pixmap, dst_x0: i32, dst_y0: i32) {
+    let dst_w = dst.width() as i32;
+    let dst_h = dst.height() as i32;
+    let src_w = src.width() as i32;
+    let src_h = src.height() as i32;
+
+    let x_start = dst_x0.max(0);
+    let y_start = dst_y0.max(0);
+    let x_end = (dst_x0 + src_w).min(dst_w);
+    let y_end = (dst_y0 + src_h).min(dst_h);
+    if x_start >= x_end || y_start >= y_end {
+        return;
+    }
+
+    let copy_cols = (x_end - x_start) as usize * 4;
+    let src_x_off = (x_start - dst_x0) as usize * 4;
+    let dst_x_off = x_start as usize * 4;
+    let src_stride = src.width() as usize * 4;
+    let dst_stride = dst.width() as usize * 4;
+    let src_data = src.data();
+    let dst_data = dst.data_mut();
+
+    for y in y_start..y_end {
+        let sy = (y - dst_y0) as usize;
+        let dy = y as usize;
+        let src_start = sy * src_stride + src_x_off;
+        let dst_start = dy * dst_stride + dst_x_off;
+        dst_data[dst_start..dst_start + copy_cols]
+            .copy_from_slice(&src_data[src_start..src_start + copy_cols]);
+    }
+}
 
 /// Panel background: soft drop shadow, vertical gradient body, hairline edge.
 fn draw_panel_chrome(
@@ -161,7 +229,7 @@ impl Renderer {
         let layout =
             self.popup_layout(logical_width, logical_height, host_output, snapshot, config)?;
         if progress >= 0.996 {
-            self.draw_popup_layout(pixmap, &layout, (0.0, 0.0), config, selection, zones);
+            self.draw_popup_layout(pixmap, &layout, (0.0, 0.0), config, selection, zones, true);
             return Some(layout.panel);
         }
         let panel = layout.panel;
@@ -195,6 +263,7 @@ impl Renderer {
             config,
             selection,
             zones,
+            true,
         );
         for zone in &mut zones[zone_start..] {
             zone.translate(origin_x, origin_y);
@@ -238,7 +307,7 @@ impl Renderer {
         let logical_height = pixmap.height() as f32 / self.render_scale;
         let layout =
             self.popup_layout(logical_width, logical_height, host_output, snapshot, config)?;
-        self.draw_popup_layout(pixmap, &layout, (0.0, 0.0), config, selection, zones);
+        self.draw_popup_layout(pixmap, &layout, (0.0, 0.0), config, selection, zones, false);
         Some(layout.panel)
     }
 
@@ -370,6 +439,7 @@ impl Renderer {
         config: &Config,
         selection: Option<&SelectionVisual>,
         zones: &mut Vec<HitZone>,
+        dst_is_clear: bool,
     ) {
         let panel = Rect {
             x: layout.panel.x + offset.0,
@@ -377,13 +447,7 @@ impl Renderer {
             width: layout.panel.width,
             height: layout.panel.height,
         };
-        draw_panel_chrome(
-            pixmap,
-            panel,
-            config,
-            self.panel_input_active,
-            self.render_scale,
-        );
+        self.blit_panel_chrome(pixmap, panel, config, dst_is_clear);
         zones.push(HitZone {
             rect: panel,
             target: HitTarget::Panel,
@@ -432,6 +496,158 @@ impl Renderer {
             snapshot.outputs.values().collect()
         } else {
             snapshot.outputs.get(host_output).into_iter().collect()
+        }
+    }
+
+    fn blit_panel_chrome(
+        &mut self,
+        pixmap: &mut Pixmap,
+        panel: Rect,
+        config: &Config,
+        dst_is_clear: bool,
+    ) {
+        let scale = self.render_scale;
+        let spread = config.style.shadow_spread.max(0.0);
+        let offset = config.style.shadow_offset;
+        let border_w = config.style.border_width.max(0.0);
+        let pad_x = (spread * 0.5 + border_w + 2.0).ceil();
+        let pad_top = ((spread * 0.5 - offset).max(0.0) + border_w + 2.0).ceil();
+        let pad_bottom = ((spread * 0.5 + offset).max(0.0) + border_w + 2.0).ceil();
+
+        let dst_x0 = ((panel.x - pad_x) * scale).floor() as i32;
+        let dst_y0 = ((panel.y - pad_top) * scale).floor() as i32;
+        let dst_x1 = ((panel.x + panel.width + pad_x) * scale).ceil() as i32;
+        let dst_y1 = ((panel.y + panel.height + pad_bottom) * scale).ceil() as i32;
+        if dst_x1 <= dst_x0 || dst_y1 <= dst_y0 {
+            return;
+        }
+        let cache_w = (dst_x1 - dst_x0) as u32;
+        let cache_h = (dst_y1 - dst_y0) as u32;
+        let local_x = panel.x - (dst_x0 as f32 / scale);
+        let local_y = panel.y - (dst_y0 as f32 / scale);
+
+        let border_color = if self.panel_input_active {
+            config.style.accent.get()
+        } else {
+            config.style.border.get()
+        };
+        let key = PanelChromeKey {
+            width_bits: panel.width.to_bits(),
+            height_bits: panel.height.to_bits(),
+            local_x_bits: local_x.to_bits(),
+            local_y_bits: local_y.to_bits(),
+            scale_bits: scale.to_bits(),
+            cache_w,
+            cache_h,
+            panel_input_active: self.panel_input_active,
+            panel_radius_bits: config.style.panel_radius.to_bits(),
+            shadow_offset_bits: offset.to_bits(),
+            shadow_spread_bits: config.style.shadow_spread.to_bits(),
+            shadow: color_bits(config.style.shadow.get()),
+            background_mode: match config.style.background_mode {
+                BackgroundMode::Flat => 0,
+                BackgroundMode::Linear => 1,
+                BackgroundMode::Radial => 2,
+            },
+            background: color_bits(config.style.background.get()),
+            background_end: color_bits(config.style.background_end.get()),
+            background_angle_bits: config.style.background_angle.to_bits(),
+            border: color_bits(border_color),
+            border_width_bits: config.style.border_width.to_bits(),
+        };
+
+        let hit = self
+            .panel_chrome
+            .as_ref()
+            .is_some_and(|cached| cached.key == key);
+        if !hit {
+            let mut cached = self
+                .panel_chrome
+                .take()
+                .map(|entry| entry.pixmap)
+                .filter(|pm| pm.width() == cache_w && pm.height() == cache_h)
+                .or_else(|| Pixmap::new(cache_w, cache_h));
+            let Some(mut pm) = cached.take() else {
+                draw_panel_chrome(pixmap, panel, config, self.panel_input_active, scale);
+                return;
+            };
+            pm.data_mut().fill(0);
+            draw_panel_chrome(
+                &mut pm,
+                Rect {
+                    x: local_x,
+                    y: local_y,
+                    width: panel.width,
+                    height: panel.height,
+                },
+                config,
+                self.panel_input_active,
+                scale,
+            );
+            self.panel_chrome = Some(CachedPanelChrome { key, pixmap: pm });
+        }
+
+        if let Some(cached) = &self.panel_chrome {
+            if dst_is_clear {
+                copy_pixmap_opaque_dst(pixmap, &cached.pixmap, dst_x0, dst_y0);
+            } else {
+                pixmap.draw_pixmap(
+                    dst_x0,
+                    dst_y0,
+                    cached.pixmap.as_ref(),
+                    &PixmapPaint::default(),
+                    Transform::identity(),
+                    None,
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cached_panel_chrome_matches_direct_draw_pixel_for_pixel() {
+        for mode in [
+            BackgroundMode::Flat,
+            BackgroundMode::Linear,
+            BackgroundMode::Radial,
+        ] {
+            for active in [false, true] {
+                let mut config = Config::default();
+                config.style.background_mode = mode;
+                config.style.shadow_offset = 3.0;
+                config.style.shadow_spread = 6.0;
+                let panel = Rect {
+                    x: 41.25,
+                    y: 29.5,
+                    width: 220.5,
+                    height: 120.25,
+                };
+                let scale = 2.0;
+
+                let mut direct = Pixmap::new(640, 400).unwrap();
+                draw_panel_chrome(&mut direct, panel, &config, active, scale);
+
+                let mut renderer = Renderer::new();
+                renderer.render_scale = scale;
+                renderer.panel_input_active = active;
+
+                // First call populates cache; second call exercises cache hit.
+                let mut first = Pixmap::new(640, 400).unwrap();
+                renderer.blit_panel_chrome(&mut first, panel, &config, true);
+                let mut second = Pixmap::new(640, 400).unwrap();
+                renderer.blit_panel_chrome(&mut second, panel, &config, true);
+
+                assert_eq!(first.data(), direct.data(), "mode={mode:?} active={active}");
+                assert_eq!(
+                    second.data(),
+                    direct.data(),
+                    "mode={mode:?} active={active}"
+                );
+            }
         }
     }
 }

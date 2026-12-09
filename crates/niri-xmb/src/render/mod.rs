@@ -66,6 +66,8 @@ pub struct Renderer {
     live_workspaces: std::collections::HashSet<u64>,
     /// Reusable canvas-sized scratch pixmap for hard-clipping canvas draws.
     canvas_scratch: Option<Pixmap>,
+    /// Cached pre-rendered panel chrome (shadows, gradient fill, border).
+    panel_chrome: Option<popup::CachedPanelChrome>,
 }
 
 #[derive(Default)]
@@ -122,6 +124,7 @@ impl Renderer {
             live_windows: std::collections::HashSet::new(),
             live_workspaces: std::collections::HashSet::new(),
             canvas_scratch: None,
+            panel_chrome: None,
         }
     }
 
@@ -283,6 +286,13 @@ impl Renderer {
         }
         if self.render_surface.is_some_and(|id| !live.contains(&id)) {
             self.render_surface = None;
+        }
+        if !surfaces
+            .iter()
+            .any(|surface| matches!(surface.kind, SurfaceKind::Popup))
+        {
+            self.canvas_scratch = None;
+            self.panel_chrome = None;
         }
     }
 
