@@ -7,6 +7,7 @@
 use crate::config::{GamepadHints, GamepadPreset};
 use anyhow::Result;
 use evdev::{EventType, InputEvent, KeyCode};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,6 +65,7 @@ pub(crate) fn is_gamepad_event_name(name: &str) -> bool {
         .any(|suffix| name.ends_with(suffix))
 }
 
+#[cfg(test)]
 fn parse_hex_bits(s: &str) -> std::collections::BTreeSet<u16> {
     let mut bits = std::collections::BTreeSet::new();
     let Some(words): Option<Vec<usize>> = s
@@ -104,10 +106,7 @@ fn parse_u16_hex(s: &str) -> u16 {
     u16::from_str_radix(hex, 16).unwrap_or(0)
 }
 
-fn read_sysfs_metadata(node_path: &Path) -> Result<SysfsMetadata, String> {
-    read_sysfs_metadata_from(Path::new("/sys/class/input"), node_path)
-}
-
+#[cfg(test)]
 fn read_sysfs_metadata_from(
     sysfs_input_root: &Path,
     node_path: &Path,
@@ -158,6 +157,21 @@ fn read_sysfs_metadata_from(
     })
 }
 
+fn find_by_id_map() -> HashMap<PathBuf, PathBuf> {
+    let mut map = HashMap::new();
+    let Ok(entries) = std::fs::read_dir(BY_ID_DIR) else {
+        return map;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if let Ok(canonical) = std::fs::canonicalize(&path) {
+            map.entry(canonical).or_insert(path);
+        }
+    }
+    map
+}
+
+#[cfg(test)]
 fn find_by_id_for(node_path: &Path) -> Option<PathBuf> {
     let canonical = std::fs::canonicalize(node_path).unwrap_or_else(|_| node_path.to_path_buf());
     let Ok(entries) = std::fs::read_dir(BY_ID_DIR) else {
@@ -170,6 +184,124 @@ fn find_by_id_for(node_path: &Path) -> Option<PathBuf> {
         }
     }
     None
+}
+
+fn lowest_hex_word(s: &str) -> usize {
+    let Some(last) = s.split_whitespace().last() else {
+        return 0;
+    };
+    let hex = last
+        .strip_prefix("0x")
+        .or_else(|| last.strip_prefix("0X"))
+        .unwrap_or(last);
+    usize::from_str_radix(hex, 16).unwrap_or(0)
+}
+
+fn hex_bitmap_has_range(s: &str, start_bit: usize, end_bit_inclusive: usize) -> bool {
+    let bits_per_word = usize::BITS as usize;
+    for (rev_word_index, word_str) in s.split_whitespace().rev().enumerate() {
+        let hex = word_str
+            .strip_prefix("0x")
+            .or_else(|| word_str.strip_prefix("0X"))
+            .unwrap_or(word_str);
+        let Ok(value) = usize::from_str_radix(hex, 16) else {
+            return false;
+        };
+        if value == 0 {
+            continue;
+        }
+        let word_start = rev_word_index * bits_per_word;
+        let word_end = word_start + bits_per_word - 1;
+        if word_end < start_bit {
+            continue;
+        }
+        if word_start > end_bit_inclusive {
+            break;
+        }
+        let lo = start_bit.saturating_sub(word_start);
+        let hi = (end_bit_inclusive - word_start).min(bits_per_word - 1);
+        for bit in lo..=hi {
+            if value & (1usize << bit) != 0 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Fast-path sysfs probe for automatic discovery.
+///
+/// Rejects non-gamepad nodes (keyboards, mice, audio jacks, buttons) after
+/// reading `capabilities/ev` (and `abs`/`key` only when needed) without
+/// canonicalizing symlinks, parsing full bitmaps into `BTreeSet`s, or
+/// scanning `/dev/input/by-id`.
+fn probe_accepted_node_from(
+    sysfs_input_root: &Path,
+    node_path: &Path,
+) -> Result<Option<NodeId>, String> {
+    let name = node_path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let event_sysfs = sysfs_input_root.join(name);
+    let raw_device_path = event_sysfs.join("device");
+
+    let ev_str = match std::fs::read_to_string(raw_device_path.join("capabilities/ev")) {
+        Ok(s) => s,
+        Err(_) => {
+            if !raw_device_path.exists() {
+                return Err("sysfs not found".to_string());
+            }
+            return Ok(None);
+        }
+    };
+    // Must support EV_SYN (0), EV_KEY (1), and EV_ABS (3).
+    const EV_REQUIRED: usize = (1 << 0) | (1 << 1) | (1 << 3);
+    if (lowest_hex_word(&ev_str) & EV_REQUIRED) != EV_REQUIRED {
+        return Ok(None);
+    }
+
+    let abs_str =
+        std::fs::read_to_string(raw_device_path.join("capabilities/abs")).unwrap_or_default();
+    let abs_w0 = lowest_hex_word(&abs_str);
+    let has_stick = ((abs_w0 & ((1 << 0) | (1 << 1))) == ((1 << 0) | (1 << 1)))
+        || ((abs_w0 & ((1 << 3) | (1 << 4))) == ((1 << 3) | (1 << 4)));
+    if !has_stick {
+        return Ok(None);
+    }
+
+    let key_str =
+        std::fs::read_to_string(raw_device_path.join("capabilities/key")).unwrap_or_default();
+    if !hex_bitmap_has_range(&key_str, 304, 318) {
+        return Ok(None);
+    }
+
+    // Remaining checks run only for the 0–2 candidate gamepads on the system.
+    let read_trimmed = |path: PathBuf| -> String {
+        std::fs::read_to_string(path)
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default()
+    };
+    let bustype = parse_u16_hex(&read_trimmed(raw_device_path.join("id/bustype")));
+    if bustype == 0x06 {
+        return Ok(None);
+    }
+    let props_w0 = lowest_hex_word(&read_trimmed(raw_device_path.join("properties")));
+    const REJECT_PROPS: usize = (1 << 1) | (1 << 2) | (1 << 6);
+    if (props_w0 & REJECT_PROPS) != 0 {
+        return Ok(None);
+    }
+    let devname = read_trimmed(raw_device_path.join("name"));
+    let phys = read_trimmed(raw_device_path.join("phys"));
+    if devname.to_lowercase().contains("uinput") || phys.to_lowercase().contains("uinput") {
+        return Ok(None);
+    }
+
+    let sysfs_path =
+        std::fs::canonicalize(&raw_device_path).unwrap_or_else(|_| raw_device_path.clone());
+    let dev = read_trimmed(event_sysfs.join("dev"));
+    Ok(Some(NodeId {
+        path: node_path.to_path_buf(),
+        dev,
+        sysfs: sysfs_path,
+    }))
 }
 
 pub fn is_accepted_capability(meta: &SysfsMetadata) -> bool {
@@ -217,27 +349,28 @@ pub fn discover_automatic() -> DiscoverySnapshot {
         .map(|e| e.path())
         .collect();
     nodes.sort();
+    let mut by_id_map: Option<HashMap<PathBuf, PathBuf>> = None;
+    let sysfs_root = Path::new("/sys/class/input");
     for node_path in nodes {
-        match read_sysfs_metadata(&node_path) {
-            Ok(meta) => {
-                if is_accepted_capability(&meta) {
-                    let node = NodeId {
-                        path: node_path.clone(),
-                        dev: meta.dev.clone(),
-                        sysfs: meta.sysfs_path.clone(),
-                    };
-                    let display_path = meta.by_id_path.clone().unwrap_or_else(|| node_path.clone());
-                    candidates.push(DeviceCandidate { node, display_path });
-                } else {
-                    rejected += 1;
-                }
+        match probe_accepted_node_from(sysfs_root, &node_path) {
+            Ok(Some(node)) => {
+                let map = by_id_map.get_or_insert_with(find_by_id_map);
+                let canonical =
+                    std::fs::canonicalize(&node_path).unwrap_or_else(|_| node_path.clone());
+                let display_path = map
+                    .get(&canonical)
+                    .cloned()
+                    .unwrap_or_else(|| node_path.clone());
+                candidates.push(DeviceCandidate { node, display_path });
             }
-            Err(err) => {
+            Ok(None) => {
+                rejected += 1;
+            }
+            Err(_) => {
                 errors.push(GamepadDiscoveryError {
                     kind: "not_found".to_string(),
                     path: node_path.display().to_string(),
                 });
-                let _ = err;
             }
         }
     }
@@ -307,10 +440,7 @@ fn deduplicate_candidates(candidates: &mut Vec<DeviceCandidate>) {
 
 fn configured_candidate(path: PathBuf) -> DeviceCandidate {
     let canonical = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-    let (dev, sysfs) = match read_sysfs_metadata(&canonical) {
-        Ok(meta) => (meta.dev, meta.sysfs_path),
-        Err(_) => (String::new(), PathBuf::new()),
-    };
+    let (dev, sysfs) = read_node_identity(&canonical);
     DeviceCandidate {
         node: NodeId {
             path: canonical,
@@ -319,6 +449,20 @@ fn configured_candidate(path: PathBuf) -> DeviceCandidate {
         },
         display_path: path,
     }
+}
+
+fn read_node_identity(node_path: &Path) -> (String, PathBuf) {
+    let name = node_path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let event_sysfs = Path::new("/sys/class/input").join(name);
+    let raw_device_path = event_sysfs.join("device");
+    if !raw_device_path.exists() {
+        return (String::new(), PathBuf::new());
+    }
+    let sysfs = std::fs::canonicalize(&raw_device_path).unwrap_or(raw_device_path);
+    let dev = std::fs::read_to_string(event_sysfs.join("dev"))
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+    (dev, sysfs)
 }
 
 // --- Identity ------------------------------------------------------------
@@ -734,5 +878,94 @@ mod tests {
             candidates[0].display_path,
             Path::new("/dev/input/by-id/usb-pad-event-joystick")
         );
+    }
+
+    #[test]
+    fn fast_sysfs_probe_matches_full_metadata_acceptance() {
+        let root = std::env::temp_dir().join(format!("niri-xmb-fast-probe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let sysfs_input = root.join("class_input");
+
+        let mk = |event: &str,
+                  name: &str,
+                  phys: &str,
+                  bus: &str,
+                  props: &str,
+                  ev: &str,
+                  abs: &str,
+                  key: &str| {
+            let ev_dir = sysfs_input.join(event);
+            let dev_dir = root.join(format!("devices/{event}"));
+            std::fs::create_dir_all(dev_dir.join("id")).unwrap();
+            std::fs::create_dir_all(dev_dir.join("capabilities")).unwrap();
+            std::fs::create_dir_all(&ev_dir).unwrap();
+            std::fs::write(ev_dir.join("dev"), "13:70\n").unwrap();
+            std::fs::write(dev_dir.join("name"), format!("{name}\n")).unwrap();
+            std::fs::write(dev_dir.join("phys"), format!("{phys}\n")).unwrap();
+            std::fs::write(dev_dir.join("id/bustype"), format!("{bus}\n")).unwrap();
+            std::fs::write(dev_dir.join("properties"), format!("{props}\n")).unwrap();
+            std::fs::write(dev_dir.join("capabilities/ev"), format!("{ev}\n")).unwrap();
+            std::fs::write(dev_dir.join("capabilities/abs"), format!("{abs}\n")).unwrap();
+            std::fs::write(dev_dir.join("capabilities/key"), format!("{key}\n")).unwrap();
+            std::os::unix::fs::symlink(&dev_dir, ev_dir.join("device")).unwrap();
+        };
+
+        // 1. Valid gamepad
+        mk(
+            "event1",
+            "Xbox Pad",
+            "usb-1",
+            "0003",
+            "0",
+            "b",
+            "3003f",
+            "7fdb000000000000 0 0 0 0",
+        );
+        // 2. Keyboard (no EV_ABS)
+        mk(
+            "event2",
+            "AT Keyboard",
+            "isa0",
+            "0011",
+            "0",
+            "120013",
+            "0",
+            "7fff000000000000",
+        );
+        // 3. Touchpad (INPUT_PROP_BUTTONPAD = bit 2)
+        mk(
+            "event3",
+            "Touchpad",
+            "i2c",
+            "0018",
+            "5",
+            "b",
+            "3003f",
+            "7fdb000000000000 0 0 0 0",
+        );
+        // 4. Virtual uinput pad (bustype 0x06)
+        mk(
+            "event4",
+            "Virtual Pad",
+            "uinput",
+            "0006",
+            "0",
+            "b",
+            "3003f",
+            "7fdb000000000000 0 0 0 0",
+        );
+        // 5. Missing sysfs node
+        let missing = Path::new("/dev/input/event999");
+
+        for event in ["event1", "event2", "event3", "event4"] {
+            let p = PathBuf::from("/dev/input").join(event);
+            let full = read_sysfs_metadata_from(&sysfs_input, &p).unwrap();
+            let expected = is_accepted_capability(&full);
+            let fast = probe_accepted_node_from(&sysfs_input, &p).unwrap();
+            assert_eq!(fast.is_some(), expected, "mismatch for {event}");
+        }
+        assert!(probe_accepted_node_from(&sysfs_input, missing).is_err());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
