@@ -15,11 +15,15 @@ use super::status::{
     live_session_is_active,
 };
 use crate::config::{GamepadConfig, GamepadHints, GamepadMode, GamepadPreset};
-use crate::wake::WakeHandle;
+use crate::wake::{WakeHandle, WakePipe};
 use anyhow::{Context, Result};
 use crossbeam_channel::{Receiver, Sender, bounded, unbounded};
 use evdev::Device;
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use std::collections::{HashMap, HashSet};
+use std::ffi::CString;
+use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -27,9 +31,73 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 const HOTPLUG_POLL_INTERVAL: Duration = Duration::from_millis(500);
-const HOTPLUG_SLEEP_SLICE: Duration = Duration::from_millis(100);
+const HOTPLUG_INOTIFY_FALLBACK: Duration = Duration::from_secs(60);
 const READER_RETRY_BACKOFF: Duration = Duration::from_secs(2);
 const MAX_DISCOVERY_ERRORS: usize = 8;
+
+/// Non-blocking Linux `inotify` watcher for `/dev/input` hotplug events.
+struct InputDirWatcher {
+    fd: OwnedFd,
+    watching_by_id: bool,
+}
+
+impl InputDirWatcher {
+    fn new(dirs: &[&Path]) -> Option<Self> {
+        let raw = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+        if raw < 0 {
+            return None;
+        }
+        // SAFETY: `raw` is a fresh valid file descriptor returned by `inotify_init1`.
+        let fd = unsafe { OwnedFd::from_raw_fd(raw) };
+        let mut added = false;
+        for dir in dirs {
+            if add_inotify_watch(&fd, dir) {
+                added = true;
+            }
+        }
+        if !added {
+            return None;
+        }
+        let watching_by_id = add_inotify_watch(&fd, Path::new("/dev/input/by-id"));
+        Some(Self { fd, watching_by_id })
+    }
+
+    fn ensure_by_id_watch(&mut self) {
+        if !self.watching_by_id {
+            self.watching_by_id = add_inotify_watch(&self.fd, Path::new("/dev/input/by-id"));
+        }
+    }
+
+    fn drain(&self) {
+        let mut buf = [0u8; 4096];
+        loop {
+            let n = unsafe { libc::read(self.fd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
+            if n <= 0 {
+                break;
+            }
+        }
+    }
+}
+
+fn add_inotify_watch(fd: &OwnedFd, path: &Path) -> bool {
+    let Ok(cpath) = CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    let mask = libc::IN_CREATE
+        | libc::IN_DELETE
+        | libc::IN_MOVED_TO
+        | libc::IN_MOVED_FROM
+        | libc::IN_ATTRIB;
+    let wd = unsafe { libc::inotify_add_watch(fd.as_raw_fd(), cpath.as_ptr(), mask) };
+    wd >= 0
+}
+
+fn paths_under_dev_input(configured: &[String]) -> bool {
+    configured.iter().all(|raw| {
+        let trimmed = raw.trim();
+        trimmed.is_empty() || Path::new(trimmed).starts_with("/dev/input")
+    })
+}
 
 /// A running gamepad hotplug watcher.
 ///
@@ -39,6 +107,7 @@ pub struct GamepadService {
     rx: Receiver<QueuedItem>,
     outputs: Mutex<OutputLedger>,
     shared: GamepadShared,
+    supervisor_wake: Option<WakeHandle>,
     supervisor: Option<JoinHandle<()>>,
     publisher: Option<JoinHandle<()>>,
 }
@@ -64,11 +133,15 @@ struct ReaderCleanupGuard {
     source: String,
     shared: GamepadShared,
     tx: Sender<QueuedItem>,
+    supervisor_wake: Option<WakeHandle>,
 }
 
 impl Drop for ReaderCleanupGuard {
     fn drop(&mut self) {
         retire_reader_source(&self.source, &self.shared, &self.tx);
+        if let Some(wake) = &self.supervisor_wake {
+            wake.wake();
+        }
     }
 }
 
@@ -293,6 +366,41 @@ impl SupervisorState {
             false
         }
     }
+
+    /// How long the supervisor should sleep before its next scan.
+    ///
+    /// With Linux `inotify` watching `/dev/input`, an idle supervisor sleeps up
+    /// to 60s instead of polling at 10 Hz unless a newly seen device still
+    /// needs a debounce confirmation scan or a failed open is in retry backoff.
+    pub(super) fn next_wait(
+        &self,
+        has_inotify: bool,
+        active_nodes: &HashSet<NodeId>,
+        now: Instant,
+    ) -> Duration {
+        let pending_debounce = self.seen_previous.iter().any(|node| {
+            !active_nodes.contains(node)
+                && !self.skipped.contains(node)
+                && !self.retry_at.contains_key(node)
+        });
+        if pending_debounce {
+            return HOTPLUG_POLL_INTERVAL;
+        }
+        let retry_wait = self
+            .retry_at
+            .values()
+            .map(|until| until.saturating_duration_since(now))
+            .min();
+        let base = if has_inotify {
+            HOTPLUG_INOTIFY_FALLBACK
+        } else {
+            HOTPLUG_POLL_INTERVAL
+        };
+        match retry_wait {
+            Some(wait) => base.min(wait.max(Duration::from_millis(10))),
+            None => base,
+        }
+    }
 }
 
 impl GamepadService {
@@ -377,18 +485,32 @@ impl GamepadService {
                 })
                 .ok()
         });
+        let supervisor_pipe = WakePipe::new().ok();
+        let supervisor_wake = supervisor_pipe.as_ref().map(WakePipe::handle);
         let supervisor = {
             let tx = tx.clone();
             let shared = shared.clone();
+            let wake_handle = supervisor_wake.clone();
             thread::Builder::new()
                 .name("niri-xmb-gamepad-hotplug".into())
-                .spawn(move || supervisor_loop(config, combo_codes, navi, shared, tx))
+                .spawn(move || {
+                    supervisor_loop(
+                        config,
+                        combo_codes,
+                        navi,
+                        shared,
+                        tx,
+                        supervisor_pipe,
+                        wake_handle,
+                    )
+                })
         };
         match supervisor {
             Ok(handle) => Some(Self {
                 rx,
                 outputs: Mutex::new(OutputLedger::default()),
                 shared,
+                supervisor_wake,
                 supervisor: Some(handle),
                 publisher,
             }),
@@ -465,6 +587,9 @@ impl GamepadService {
 impl Drop for GamepadService {
     fn drop(&mut self) {
         self.shared.stop.store(true, Ordering::Relaxed);
+        if let Some(wake) = &self.supervisor_wake {
+            wake.wake();
+        }
         // Wake the publisher so it sees `stop` instead of parking on recv.
         let _ = self.shared.live_notify.try_send(());
         if let Some(supervisor) = self.supervisor.take() {
@@ -483,9 +608,16 @@ fn supervisor_loop(
     navi: Arc<NaviRuntime>,
     shared: GamepadShared,
     tx: Sender<QueuedItem>,
+    wake_pipe: Option<WakePipe>,
+    supervisor_wake: Option<WakeHandle>,
 ) {
     let mut active: HashMap<NodeId, ActiveReader> = HashMap::new();
     let mut supervisor = SupervisorState::new();
+    let mut watcher = if paths_under_dev_input(&config.devices) {
+        InputDirWatcher::new(&[Path::new("/dev/input")])
+    } else {
+        None
+    };
     let mode = if config.devices.is_empty() {
         "automatic"
     } else {
@@ -535,7 +667,15 @@ fn supervisor_loop(
             let node = &cand.node;
             let path = &cand.display_path;
             let attempt_now = Instant::now();
-            match start_reader(path, &config, &combo_codes, &navi, &shared, &tx) {
+            match start_reader(
+                path,
+                &config,
+                &combo_codes,
+                &navi,
+                &shared,
+                &tx,
+                supervisor_wake.clone(),
+            ) {
                 Ok(Some(reader)) => {
                     active.insert(node.clone(), reader);
                     supervisor.record_start_result(node, path, StartOutcome::Started, attempt_now);
@@ -617,10 +757,9 @@ fn supervisor_loop(
             shared.wake.wake();
         }
 
-        let deadline = Instant::now() + HOTPLUG_POLL_INTERVAL;
-        while !shared.stop.load(Ordering::Relaxed) && Instant::now() < deadline {
-            thread::sleep(HOTPLUG_SLEEP_SLICE);
-        }
+        let active_after: HashSet<NodeId> = active.keys().cloned().collect();
+        let wait = supervisor.next_wait(watcher.is_some(), &active_after, Instant::now());
+        wait_for_hotplug_or_stop(wait, wake_pipe.as_ref(), watcher.as_mut(), &shared.stop);
     }
 
     for (node, reader) in active.drain() {
@@ -638,6 +777,58 @@ fn supervisor_loop(
     tracing::info!("gamepad hotplug watcher stopped");
 }
 
+fn wait_for_hotplug_or_stop(
+    wait: Duration,
+    wake_pipe: Option<&WakePipe>,
+    watcher: Option<&mut InputDirWatcher>,
+    stop: &AtomicBool,
+) {
+    if stop.load(Ordering::Relaxed) {
+        return;
+    }
+    let ts = Timespec {
+        tv_sec: wait.as_secs().try_into().unwrap_or(i64::MAX),
+        tv_nsec: wait.subsec_nanos().into(),
+    };
+    match (wake_pipe, watcher) {
+        (Some(pipe), Some(dir_watcher)) => {
+            let pipe_fd = pipe.as_fd();
+            let inotify_fd = dir_watcher.fd.as_fd();
+            let mut fds = [
+                PollFd::new(&pipe_fd, PollFlags::IN),
+                PollFd::new(&inotify_fd, PollFlags::IN),
+            ];
+            if poll(&mut fds, Some(&ts)).is_ok() {
+                if fds[0].revents().contains(PollFlags::IN) {
+                    pipe.drain();
+                }
+                if fds[1].revents().contains(PollFlags::IN) {
+                    dir_watcher.drain();
+                    dir_watcher.ensure_by_id_watch();
+                }
+            }
+        }
+        (Some(pipe), None) => {
+            let pipe_fd = pipe.as_fd();
+            let mut fds = [PollFd::new(&pipe_fd, PollFlags::IN)];
+            if poll(&mut fds, Some(&ts)).is_ok() && fds[0].revents().contains(PollFlags::IN) {
+                pipe.drain();
+            }
+        }
+        (None, Some(dir_watcher)) => {
+            let inotify_fd = dir_watcher.fd.as_fd();
+            let mut fds = [PollFd::new(&inotify_fd, PollFlags::IN)];
+            if poll(&mut fds, Some(&ts)).is_ok() && fds[0].revents().contains(PollFlags::IN) {
+                dir_watcher.drain();
+                dir_watcher.ensure_by_id_watch();
+            }
+        }
+        (None, None) => {
+            thread::sleep(wait.min(HOTPLUG_POLL_INTERVAL));
+        }
+    }
+}
+
 fn start_reader(
     path: &Path,
     config: &GamepadConfig,
@@ -645,6 +836,7 @@ fn start_reader(
     navi: &NaviRuntime,
     shared: &GamepadShared,
     tx: &Sender<QueuedItem>,
+    supervisor_wake: Option<WakeHandle>,
 ) -> Result<Option<ActiveReader>> {
     let device =
         Device::open(path).with_context(|| format!("cannot open gamepad {}", path.display()))?;
@@ -691,6 +883,7 @@ fn start_reader(
                 source: live_key.clone(),
                 shared: shared.clone(),
                 tx: tx.clone(),
+                supervisor_wake,
             };
             if let Ok(mut state) = shared.state.lock() {
                 state.live.insert(live_key.clone(), GamepadLive::default());
@@ -1449,6 +1642,7 @@ mod tests {
                 source: "pad-a".into(),
                 shared: guard_shared,
                 tx: guard_tx,
+                supervisor_wake: None,
             };
             panic!("simulated reader panic");
         });
@@ -1587,5 +1781,67 @@ mod compatibility_tests {
             }
         }
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn supervisor_next_wait_uses_inotify_fallback_when_settled_and_tightens_for_debounce_or_retry()
+    {
+        let now = Instant::now();
+        let mut sup = SupervisorState::new();
+        let empty = HashSet::new();
+
+        // Settled idle with inotify sleeps up to 60s instead of 100ms/500ms polling.
+        assert_eq!(sup.next_wait(true, &empty, now), HOTPLUG_INOTIFY_FALLBACK);
+        assert_eq!(sup.next_wait(false, &empty, now), HOTPLUG_POLL_INTERVAL);
+
+        // A newly seen node awaiting second-cycle debounce keeps 500ms cadence.
+        let node = NodeId {
+            path: PathBuf::from("/dev/input/event7"),
+            dev: "13:71".into(),
+            sysfs: PathBuf::from("/sys/devices/pad"),
+        };
+        sup.seen_previous.insert(node.clone());
+        assert_eq!(sup.next_wait(true, &empty, now), HOTPLUG_POLL_INTERVAL);
+
+        // Once active, inotify returns to 60s fallback.
+        let active = HashSet::from([node.clone()]);
+        assert_eq!(sup.next_wait(true, &active, now), HOTPLUG_INOTIFY_FALLBACK);
+
+        // Retry backoff schedules at the exact retry remaining time.
+        sup.retry_at.insert(node, now + Duration::from_millis(800));
+        assert_eq!(sup.next_wait(true, &empty, now), Duration::from_millis(800));
+    }
+
+    #[test]
+    fn inotify_dir_watcher_wakes_immediately_on_file_create() {
+        let dir = std::env::temp_dir().join(format!("niri-xmb-inotify-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut watcher = InputDirWatcher::new(&[dir.as_path()]).expect("inotify watcher");
+        let pipe = WakePipe::new().unwrap();
+        let stop = AtomicBool::new(false);
+
+        let file_path = dir.join("event99");
+        let writer = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(20));
+            std::fs::write(&file_path, b"").unwrap();
+        });
+
+        let start = Instant::now();
+        wait_for_hotplug_or_stop(
+            Duration::from_secs(5),
+            Some(&pipe),
+            Some(&mut watcher),
+            &stop,
+        );
+        let elapsed = start.elapsed();
+        writer.join().unwrap();
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "inotify should wake immediately on file creation, took {elapsed:?}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
