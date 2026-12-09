@@ -20,7 +20,7 @@ use tiny_skia::{Color, Pixmap};
 /// not bounded: it is keyed by (font, char, size), so the charset bounds it.
 const STRING_CACHE_CAPACITY: usize = 512;
 
-#[derive(Hash, PartialEq, Eq, Clone)]
+#[derive(Hash, PartialEq, Eq, Clone, Copy)]
 struct GlyphKey(u8, char, u16);
 
 struct CachedGlyph {
@@ -28,9 +28,6 @@ struct CachedGlyph {
     height: usize,
     bitmap: Vec<u8>,
 }
-
-#[derive(Hash, PartialEq, Eq, Clone)]
-struct MeasureKey(Box<str>, u16);
 
 struct LayoutEntry {
     glyphs: Vec<(GlyphKey, f32, f32)>,
@@ -42,8 +39,11 @@ pub struct TextRenderer {
     layout: Layout,
     has_nerd_font: bool,
     glyph_cache: HashMap<GlyphKey, CachedGlyph>,
-    measure_cache: HashMap<MeasureKey, (f32, u64)>,
-    layout_cache: HashMap<MeasureKey, (LayoutEntry, u64)>,
+    /// Keyed by `(size_key -> string)` so lookups borrow `&str` without allocating.
+    measure_cache: HashMap<u16, HashMap<Box<str>, (f32, u64)>>,
+    measure_cache_count: usize,
+    layout_cache: HashMap<u16, HashMap<Box<str>, (LayoutEntry, u64)>>,
+    layout_cache_count: usize,
     /// Monotonic tick stamped onto each cache hit, so the cheapest entries
     /// to drop can be found without keeping a second ordering structure.
     cache_clock: u64,
@@ -87,7 +87,7 @@ impl TextRenderer {
         let text_font = load_font(text_paths).unwrap_or_else(|| {
             Font::from_bytes(
                 include_bytes!("../fonts/NotoSans-Regular.ttf").as_slice(),
-                FontSettings::default(),
+                font_settings(),
             )
             .expect("embedded text font must parse")
         });
@@ -110,9 +110,11 @@ impl TextRenderer {
             fonts,
             layout: Layout::new(CoordinateSystem::PositiveYDown),
             has_nerd_font,
-            glyph_cache: HashMap::with_capacity(512),
-            measure_cache: HashMap::with_capacity(256),
-            layout_cache: HashMap::with_capacity(256),
+            glyph_cache: HashMap::with_capacity(256),
+            measure_cache: HashMap::with_capacity(8),
+            measure_cache_count: 0,
+            layout_cache: HashMap::with_capacity(8),
+            layout_cache_count: 0,
             cache_clock: 0,
         }
     }
@@ -131,10 +133,10 @@ impl TextRenderer {
             return 0.0;
         }
 
-        let r = (color.red() * 255.0) as u8;
-        let g = (color.green() * 255.0) as u8;
-        let b = (color.blue() * 255.0) as u8;
-        let a = (color.alpha() * 255.0) as u8;
+        let r = (color.red() * 255.0) as u32;
+        let g = (color.green() * 255.0) as u32;
+        let b = (color.blue() * 255.0) as u32;
+        let a = (color.alpha() * 255.0) as u32;
         if a == 0 {
             return 0.0;
         }
@@ -142,10 +144,13 @@ impl TextRenderer {
         let pw = pixmap.width() as i32;
         let ph = pixmap.height() as i32;
         let size_key = (size * 2.0).round() as u16;
-        let lkey = MeasureKey(text.into(), size_key);
 
         self.cache_clock += 1;
-        if !self.layout_cache.contains_key(&lkey) {
+        let cache_hit = self
+            .layout_cache
+            .get(&size_key)
+            .is_some_and(|bucket| bucket.contains_key(text));
+        if !cache_hit {
             let mut entry = LayoutEntry {
                 glyphs: Vec::new(),
                 advance: 0.0,
@@ -174,43 +179,61 @@ impl TextRenderer {
                     .fold(0.0f32, f32::max);
                 entry.advance += run_w;
             });
-            self.layout_cache
-                .insert(lkey.clone(), (entry, self.cache_clock));
-            evict_least_recently_used(&mut self.layout_cache, STRING_CACHE_CAPACITY);
-        }
-
-        if let Some(entry) = self.layout_cache.get_mut(&lkey) {
-            entry.1 = self.cache_clock;
-        }
-
-        // Populate missing bitmaps before borrowing the cached layout for the
-        // draw pass. This keeps the hot path on borrowed layout data instead
-        // of cloning every positioned glyph for every animated frame.
-        let missing = self.layout_cache[&lkey]
-            .0
-            .glyphs
-            .iter()
-            .map(|(key, _, _)| key)
-            .filter(|key| !self.glyph_cache.contains_key(*key))
-            .cloned()
-            .collect::<Vec<_>>();
-        for key in missing {
-            let fi = key.0 as usize;
-            let (metrics, bitmap) = self.fonts[fi].rasterize(key.1, size);
-            self.glyph_cache.insert(
-                key,
-                CachedGlyph {
-                    width: metrics.width,
-                    height: metrics.height,
-                    bitmap,
-                },
+            let bucket = self.layout_cache.entry(size_key).or_default();
+            if bucket
+                .insert(text.into(), (entry, self.cache_clock))
+                .is_none()
+            {
+                self.layout_cache_count += 1;
+            }
+            evict_least_recently_used(
+                &mut self.layout_cache,
+                &mut self.layout_cache_count,
+                STRING_CACHE_CAPACITY,
             );
         }
 
-        let entry = &self.layout_cache[&lkey].0;
+        let clock = self.cache_clock;
+        let entry_slot = self
+            .layout_cache
+            .get_mut(&size_key)
+            .and_then(|bucket| bucket.get_mut(text))
+            .expect("layout entry just inserted");
+        entry_slot.1 = clock;
+
+        // Fast check avoids allocating `missing` when all glyphs are already cached.
+        let any_missing = entry_slot
+            .0
+            .glyphs
+            .iter()
+            .any(|(key, _, _)| !self.glyph_cache.contains_key(key));
+        if any_missing {
+            let missing: Vec<GlyphKey> = entry_slot
+                .0
+                .glyphs
+                .iter()
+                .map(|(key, _, _)| *key)
+                .filter(|key| !self.glyph_cache.contains_key(key))
+                .collect();
+            for key in missing {
+                let fi = key.0 as usize;
+                let (metrics, bitmap) = self.fonts[fi].rasterize(key.1, size);
+                self.glyph_cache.insert(
+                    key,
+                    CachedGlyph {
+                        width: metrics.width,
+                        height: metrics.height,
+                        bitmap,
+                    },
+                );
+            }
+        }
+
+        let entry = &self.layout_cache[&size_key][text].0;
         let advance = entry.advance;
 
         let pixels = pixmap.pixels_mut();
+        let pw_usize = pw as usize;
         for (gk, rel_x, rel_y) in &entry.glyphs {
             let cached = &self.glyph_cache[gk];
             if cached.width == 0 || cached.height == 0 {
@@ -219,28 +242,41 @@ impl TextRenderer {
 
             let gx = (x + rel_x).round() as i32;
             let gy = (y + rel_y).round() as i32;
+            let gw = cached.width as i32;
+            let gh = cached.height as i32;
 
-            for row in 0..cached.height {
-                for col in 0..cached.width {
-                    let px = gx + col as i32;
-                    let py = gy + row as i32;
-                    if px < 0 || py < 0 || px >= pw || py >= ph {
-                        continue;
-                    }
-                    let coverage = cached.bitmap[row * cached.width + col];
+            let col_start = (-gx).max(0) as usize;
+            let col_end = (pw - gx).min(gw).max(0) as usize;
+            let row_start = (-gy).max(0) as usize;
+            let row_end = (ph - gy).min(gh).max(0) as usize;
+            if col_start >= col_end || row_start >= row_end {
+                continue;
+            }
+
+            let dst_x_base = (gx + col_start as i32) as usize;
+            let span = col_end - col_start;
+            for row in row_start..row_end {
+                let bitmap_row =
+                    &cached.bitmap[row * cached.width + col_start..row * cached.width + col_end];
+                let dst_row_start = (gy + row as i32) as usize * pw_usize + dst_x_base;
+                let dst_row = &mut pixels[dst_row_start..dst_row_start + span];
+                for (dst, &coverage) in dst_row.iter_mut().zip(bitmap_row) {
                     if coverage == 0 {
                         continue;
                     }
-                    let idx = (py * pw + px) as usize;
-                    let dst = &mut pixels[idx];
-                    let src_a = (coverage as u16 * a as u16) / 255;
-                    let inv_a = 255u16.saturating_sub(src_a);
-                    let dr = ((r as u16 * src_a + dst.red() as u16 * inv_a) / 255) as u8;
-                    let dg = ((g as u16 * src_a + dst.green() as u16 * inv_a) / 255) as u8;
-                    let db = ((b as u16 * src_a + dst.blue() as u16 * inv_a) / 255) as u8;
-                    let da = src_a.saturating_add(dst.alpha() as u16 * inv_a / 255) as u8;
-                    *dst =
-                        tiny_skia::PremultipliedColorU8::from_rgba(dr, dg, db, da).unwrap_or(*dst);
+                    let src_a = div255(coverage as u32 * a);
+                    if src_a == 0 {
+                        continue;
+                    }
+                    let inv_a = 255 - src_a;
+                    let da = (src_a + div255(dst.alpha() as u32 * inv_a)).min(255);
+                    let dr = div255(r * src_a + dst.red() as u32 * inv_a).min(da);
+                    let dg = div255(g * src_a + dst.green() as u32 * inv_a).min(da);
+                    let db = div255(b * src_a + dst.blue() as u32 * inv_a).min(da);
+                    *dst = tiny_skia::PremultipliedColorU8::from_rgba(
+                        dr as u8, dg as u8, db as u8, da as u8,
+                    )
+                    .unwrap_or(*dst);
                 }
             }
         }
@@ -254,20 +290,20 @@ impl TextRenderer {
             return 0.0;
         }
         let size_key = (size * 2.0).round() as u16;
-        let key = MeasureKey(text.into(), size_key);
         self.cache_clock += 1;
-        if let Some(entry) = self.measure_cache.get_mut(&key) {
+        if let Some(bucket) = self.measure_cache.get_mut(&size_key)
+            && let Some(entry) = bucket.get_mut(text)
+        {
             entry.1 = self.cache_clock;
             return entry.0;
         }
         let mut total = 0.0f32;
+        let fonts_ref: Vec<&Font> = self.fonts.iter().collect();
         for_each_run(text, self.has_nerd_font, |run_text, font_idx| {
-            let fi = font_idx.min(self.fonts.len() - 1);
+            let fi = font_idx.min(fonts_ref.len() - 1);
             self.layout.reset(&Default::default());
-            self.layout.append(
-                &self.fonts.iter().collect::<Vec<_>>(),
-                &TextStyle::new(run_text, size, fi),
-            );
+            self.layout
+                .append(&fonts_ref, &TextStyle::new(run_text, size, fi));
             let w = self
                 .layout
                 .glyphs()
@@ -276,8 +312,18 @@ impl TextRenderer {
                 .fold(0.0f32, f32::max);
             total += w;
         });
-        self.measure_cache.insert(key, (total, self.cache_clock));
-        evict_least_recently_used(&mut self.measure_cache, STRING_CACHE_CAPACITY);
+        let bucket = self.measure_cache.entry(size_key).or_default();
+        if bucket
+            .insert(text.into(), (total, self.cache_clock))
+            .is_none()
+        {
+            self.measure_cache_count += 1;
+        }
+        evict_least_recently_used(
+            &mut self.measure_cache,
+            &mut self.measure_cache_count,
+            STRING_CACHE_CAPACITY,
+        );
         total
     }
 
@@ -285,7 +331,23 @@ impl TextRenderer {
     /// cache stays bounded under title churn.
     #[cfg(test)]
     pub fn measure_cache_len(&self) -> usize {
-        self.measure_cache.len()
+        self.measure_cache_count
+    }
+}
+
+#[inline(always)]
+fn div255(x: u32) -> u32 {
+    (x + 1 + (x >> 8)) >> 8
+}
+
+/// Fontdue compiles every glyph outline up front at `scale`. UI labels and
+/// titles stay within 10–28 px even at 2× HiDPI, and `TextRenderer` rasterizes
+/// codepoints directly rather than using GSUB substitutions.
+fn font_settings() -> FontSettings {
+    FontSettings {
+        scale: 24.0,
+        load_substitutions: false,
+        ..FontSettings::default()
     }
 }
 
@@ -345,7 +407,7 @@ fn load_font(paths: &[&str]) -> Option<Font> {
         let Ok(data) = std::fs::read(&expanded) else {
             continue;
         };
-        match Font::from_bytes(data.as_slice(), FontSettings::default()) {
+        match Font::from_bytes(data.as_slice(), font_settings()) {
             Ok(font) => {
                 tracing::info!("font loaded: {}", expanded);
                 return Some(font);
@@ -363,15 +425,28 @@ fn load_font(paths: &[&str]) -> Option<Font> {
 /// Evicting in one block rather than one entry per insert keeps the hit
 /// path free of bookkeeping beyond a counter bump, at the cost of a scan
 /// that only runs when the cache is actually full.
-fn evict_least_recently_used<V>(cache: &mut HashMap<MeasureKey, (V, u64)>, capacity: usize) {
-    if cache.len() <= capacity {
+fn evict_least_recently_used<V>(
+    cache: &mut HashMap<u16, HashMap<Box<str>, (V, u64)>>,
+    count: &mut usize,
+    capacity: usize,
+) {
+    if *count <= capacity {
         return;
     }
-    let mut stamps: Vec<u64> = cache.values().map(|(_, used)| *used).collect();
+    let mut stamps: Vec<u64> = cache
+        .values()
+        .flat_map(|bucket| bucket.values().map(|(_, used)| *used))
+        .collect();
     let keep = capacity / 2;
     stamps.sort_unstable();
     let cutoff = stamps[stamps.len() - keep];
-    cache.retain(|_, (_, used)| *used >= cutoff);
+    let mut remaining = 0usize;
+    cache.retain(|_, bucket| {
+        bucket.retain(|_, (_, used)| *used >= cutoff);
+        remaining += bucket.len();
+        !bucket.is_empty()
+    });
+    *count = remaining;
 }
 
 #[cfg(test)]
