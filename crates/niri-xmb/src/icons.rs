@@ -1002,7 +1002,7 @@ mod tests {
 
     #[test]
     fn oversized_png_downscales_to_icon_size_and_preserves_opaque_color() {
-        let src = vec![200u8, 100, 50, 255].repeat(256 * 256);
+        let src = [200u8, 100, 50, 255].repeat(256 * 256);
         let (w, h, dst) = downscale_rgba_box(&src, 256, 256, 128);
         assert_eq!((w, h), (128, 128));
         assert_eq!(dst.len(), 128 * 128 * 4);

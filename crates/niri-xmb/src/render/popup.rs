@@ -156,6 +156,12 @@ struct PopupLayout<'a> {
 }
 
 #[derive(Clone, Copy)]
+struct DrawTarget {
+    offset: (f32, f32),
+    dst_is_clear: bool,
+}
+
+#[derive(Clone, Copy)]
 pub(super) struct PopupFrameInput<'a> {
     pub host_output: &'a str,
     pub snapshot: &'a Snapshot,
@@ -230,7 +236,17 @@ impl Renderer {
         let layout =
             self.popup_layout(logical_width, logical_height, host_output, snapshot, config)?;
         if progress >= 0.996 {
-            self.draw_popup_layout(pixmap, &layout, (0.0, 0.0), config, selection, zones, true);
+            self.draw_popup_layout(
+                pixmap,
+                &layout,
+                DrawTarget {
+                    offset: (0.0, 0.0),
+                    dst_is_clear: true,
+                },
+                config,
+                selection,
+                zones,
+            );
             return Some(layout.panel);
         }
         let panel = layout.panel;
@@ -260,11 +276,13 @@ impl Renderer {
         self.draw_popup_layout(
             &mut animation_layer,
             &layout,
-            (-origin_x, -origin_y),
+            DrawTarget {
+                offset: (-origin_x, -origin_y),
+                dst_is_clear: true,
+            },
             config,
             selection,
             zones,
-            true,
         );
         for zone in &mut zones[zone_start..] {
             zone.translate(origin_x, origin_y);
@@ -304,7 +322,17 @@ impl Renderer {
         let logical_height = pixmap.height() as f32 / self.render_scale;
         let layout =
             self.popup_layout(logical_width, logical_height, host_output, snapshot, config)?;
-        self.draw_popup_layout(pixmap, &layout, (0.0, 0.0), config, selection, zones, false);
+        self.draw_popup_layout(
+            pixmap,
+            &layout,
+            DrawTarget {
+                offset: (0.0, 0.0),
+                dst_is_clear: false,
+            },
+            config,
+            selection,
+            zones,
+        );
         Some(layout.panel)
     }
 
@@ -432,19 +460,18 @@ impl Renderer {
         &mut self,
         pixmap: &mut Pixmap,
         layout: &PopupLayout<'_>,
-        offset: (f32, f32),
+        target: DrawTarget,
         config: &Config,
         selection: Option<&SelectionVisual>,
         zones: &mut Vec<HitZone>,
-        dst_is_clear: bool,
     ) {
         let panel = Rect {
-            x: layout.panel.x + offset.0,
-            y: layout.panel.y + offset.1,
+            x: layout.panel.x + target.offset.0,
+            y: layout.panel.y + target.offset.1,
             width: layout.panel.width,
             height: layout.panel.height,
         };
-        self.blit_panel_chrome(pixmap, panel, config, dst_is_clear);
+        self.blit_panel_chrome(pixmap, panel, config, target.dst_is_clear);
         zones.push(HitZone {
             rect: panel,
             target: HitTarget::Panel,
