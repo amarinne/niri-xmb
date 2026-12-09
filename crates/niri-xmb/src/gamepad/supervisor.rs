@@ -5,7 +5,7 @@ use super::context::{OutputLedger, PadContext, QueuedItem};
 use super::discovery::hotplug_diff;
 use super::navi::NaviRuntime;
 use super::presets::{binding_map_for, has_gamepad_input, record_controller};
-use super::reader::reader_loop;
+use super::reader::{ReaderLoopArgs, reader_loop};
 use super::shared::{
     DeviceCandidate, DiscoverySnapshot, NodeId, discover_snapshot, resolve_identity,
 };
@@ -117,6 +117,7 @@ pub(super) fn retire_reader_source(source: &str, shared: &GamepadShared, tx: &Se
     let mut removed = false;
     if let Ok(mut state) = shared.state.lock() {
         removed |= state.readers.remove(source).is_some();
+        state.reader_wakes.remove(source);
         removed |= state.live.remove(source).is_some();
     }
     let _ = tx.send(QueuedItem::SourceClosed {
@@ -147,6 +148,7 @@ impl Drop for ReaderCleanupGuard {
 
 struct ActiveReader {
     stop: Arc<AtomicBool>,
+    wake: Option<WakeHandle>,
     handle: JoinHandle<()>,
     path: PathBuf,
     name: String,
@@ -462,6 +464,7 @@ impl GamepadService {
             state: Arc::new(Mutex::new(GamepadSharedState {
                 context,
                 readers: HashMap::new(),
+                reader_wakes: HashMap::new(),
                 connected: Vec::new(),
                 live: HashMap::new(),
                 discovery,
@@ -543,6 +546,7 @@ impl GamepadService {
         let revision_changed = prev_revision != state.context.revision;
         if revision_changed {
             self.shared.publish_context(&state.context);
+            state.wake_all_readers();
         }
         drop(state);
         if generation_changed {
@@ -555,6 +559,7 @@ impl GamepadService {
         if let Some(enabled) = enabled {
             state.context.defaults(enabled);
             self.shared.publish_context(&state.context);
+            state.wake_all_readers();
         }
         let active = state.context.default_controls;
         drop(state);
@@ -587,6 +592,9 @@ impl GamepadService {
 impl Drop for GamepadService {
     fn drop(&mut self) {
         self.shared.stop.store(true, Ordering::Relaxed);
+        if let Ok(state) = self.shared.state.lock() {
+            state.wake_all_readers();
+        }
         if let Some(wake) = &self.supervisor_wake {
             wake.wake();
         }
@@ -657,6 +665,9 @@ fn supervisor_loop(
             if let Some(reader) = active.remove(&node) {
                 let source = reader.path.display().to_string();
                 reader.stop.store(true, Ordering::Relaxed);
+                if let Some(wake) = &reader.wake {
+                    wake.wake();
+                }
                 let _ = reader.handle.join();
                 retire_reader_source(&source, &shared, &tx);
                 tracing::info!(path = %node.path.display(), "gamepad disconnected");
@@ -746,6 +757,7 @@ fn supervisor_loop(
                 .retain(|path, _| live_session_is_active(path, &reader_paths));
             if reset_mode && state.context.reset_requested_to_game() {
                 shared.publish_context(&state.context);
+                state.wake_all_readers();
                 wake_daemon = true;
                 notify_live = true;
             }
@@ -765,6 +777,9 @@ fn supervisor_loop(
     for (node, reader) in active.drain() {
         let source = reader.path.display().to_string();
         reader.stop.store(true, Ordering::Relaxed);
+        if let Some(wake) = &reader.wake {
+            wake.wake();
+        }
         let _ = reader.handle.join();
         retire_reader_source(&source, &shared, &tx);
         tracing::debug!(path = %node.path.display(), "gamepad reader stopped");
@@ -876,6 +891,9 @@ fn start_reader(
     } else {
         config.button_glyphs
     };
+    let reader_pipe = WakePipe::new().ok();
+    let reader_wake = reader_pipe.as_ref().map(WakePipe::handle);
+    let thread_wake = reader_wake.clone();
     let handle = thread::Builder::new()
         .name("niri-xmb-gamepad".into())
         .spawn(move || {
@@ -887,16 +905,22 @@ fn start_reader(
             };
             if let Ok(mut state) = shared.state.lock() {
                 state.live.insert(live_key.clone(), GamepadLive::default());
+                if let Some(wake) = thread_wake {
+                    state.reader_wakes.insert(live_key.clone(), wake);
+                }
             }
             let _ = shared.live_notify.try_send(());
             reader_loop(
-                thread_path,
-                device,
-                preset,
-                config_owned,
+                ReaderLoopArgs {
+                    path: thread_path,
+                    device,
+                    preset,
+                    config: config_owned,
+                    stop: thread_stop,
+                    tx,
+                    wake_pipe: reader_pipe,
+                },
                 &shared,
-                thread_stop,
-                tx,
             );
         })
         .context("failed to spawn gamepad reader")?;
@@ -909,6 +933,7 @@ fn start_reader(
     );
     Ok(Some(ActiveReader {
         stop: reader_stop,
+        wake: reader_wake,
         handle,
         path: path.to_path_buf(),
         name,
@@ -1544,6 +1569,7 @@ mod tests {
                         },
                     ),
                 ]),
+                reader_wakes: HashMap::new(),
                 connected: Vec::new(),
                 live: HashMap::from([
                     ("pad-a".into(), GamepadLive::default()),

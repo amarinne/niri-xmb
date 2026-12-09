@@ -242,6 +242,13 @@ impl RescueHold {
             false
         }
     }
+
+    pub fn next_deadline(&self) -> Option<Instant> {
+        (!self.fired)
+            .then_some(self.since)
+            .flatten()
+            .map(|since| since + Duration::from_secs(10))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -383,5 +390,16 @@ impl GrabRetry {
     }
     pub fn attempted(&mut self, now: Instant, success: bool) {
         self.next = (!success).then_some(now + Duration::from_millis(250));
+    }
+
+    pub fn next_deadline(&self, wants_grab: bool, grabbed: bool, now: Instant) -> Option<Instant> {
+        if !wants_grab || grabbed {
+            return None;
+        }
+        let start = self.started?;
+        if now.saturating_duration_since(start) > Duration::from_secs(5) {
+            return None;
+        }
+        self.next
     }
 }

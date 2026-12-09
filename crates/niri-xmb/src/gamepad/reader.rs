@@ -7,9 +7,10 @@ use super::discovery::device_axis_ranges;
 use super::navi::{NaviRuntime, NaviTracker};
 use super::presets::binding_map_for;
 use super::shared::normalize_event_for_preset;
-use super::status::{GamepadReaderStatus, GamepadShared, active_device_in};
+use super::status::{GamepadLive, GamepadReaderStatus, GamepadShared, active_device_in};
 use super::xmb::{ComboTracker, HatTracker};
 use crate::config::{GamepadConfig, GamepadMode, GamepadPreset, NaviAction, PopupVerb};
+use crate::wake::WakePipe;
 use crossbeam_channel::Sender;
 use evdev::{Device, EventType, InputEvent};
 use niri_xmb::gamepad_hat::{dpad_code, hat_axis, hat_direction};
@@ -233,14 +234,73 @@ impl PadMapper {
 
     pub fn tick(&mut self, now: Instant, owns_pad: bool) -> Vec<GamepadEvent> {
         if !owns_pad {
+            self.tracker.clear_tick_clock();
             return Vec::new();
         }
-        if self.context.mode() == GamepadMode::Navi || self.context.popup {
+        if (self.context.mode() == GamepadMode::Navi || self.context.popup)
+            && self.tracker.needs_tick()
+        {
             self.tracker.tick(now)
         } else {
+            self.tracker.clear_tick_clock();
             Vec::new()
         }
     }
+
+    pub fn needs_tick(&self, owns_pad: bool) -> bool {
+        owns_pad
+            && (self.context.mode() == GamepadMode::Navi || self.context.popup)
+            && self.tracker.needs_tick()
+    }
+
+    pub fn rescue_deadline(&self) -> Option<Instant> {
+        self.rescue.as_ref().and_then(RescueHold::next_deadline)
+    }
+}
+
+const READER_ACTIVE_POLL: Duration = Duration::from_millis(8);
+const READER_DELIBERATE_POLL: Duration = Duration::from_millis(50);
+const READER_IDLE_FALLBACK: Duration = Duration::from_secs(60);
+
+/// Compute the next poll timeout for a controller reader thread.
+///
+/// Active analog/button motion keeps the 8 ms cadence; pending rescue, grab
+/// retry, or deliberate-input checks wake on their exact deadlines; an idle
+/// controller with a WakePipe sleeps up to 60 s instead of polling at 20–125 Hz.
+pub(super) fn reader_poll_timeout(
+    needs_tick: bool,
+    deliberate_pending: bool,
+    rescue_deadline: Option<Instant>,
+    grab_retry_deadline: Option<Instant>,
+    has_wake_pipe: bool,
+    now: Instant,
+) -> Duration {
+    if needs_tick {
+        return READER_ACTIVE_POLL;
+    }
+    let mut wait = if has_wake_pipe {
+        READER_IDLE_FALLBACK
+    } else {
+        READER_DELIBERATE_POLL
+    };
+    if deliberate_pending {
+        wait = wait.min(READER_DELIBERATE_POLL);
+    }
+    if let Some(deadline) = rescue_deadline {
+        wait = wait.min(
+            deadline
+                .saturating_duration_since(now)
+                .max(Duration::from_millis(5)),
+        );
+    }
+    if let Some(deadline) = grab_retry_deadline {
+        wait = wait.min(
+            deadline
+                .saturating_duration_since(now)
+                .max(Duration::from_millis(5)),
+        );
+    }
+    wait
 }
 
 /// Normalize key and hat events into the same button code space for popup precedence.
@@ -264,6 +324,7 @@ pub(super) fn apply_mode_toggle(shared: &GamepadShared) {
     let mut state = shared.state.lock().unwrap();
     state.context.toggle();
     shared.publish_context(&state.context);
+    state.wake_all_readers();
     drop(state);
     let _ = shared.live_notify.try_send(());
     shared.wake.wake();
@@ -320,15 +381,26 @@ fn reconcile_grab(
 }
 
 // This entry point owns one already-open device and its complete shutdown path.
-pub(super) fn reader_loop(
-    path: PathBuf,
-    mut device: Device,
-    preset: GamepadPreset,
-    config: GamepadConfig,
-    shared: &GamepadShared,
-    stop: Arc<AtomicBool>,
-    tx: Sender<QueuedItem>,
-) {
+pub(super) struct ReaderLoopArgs {
+    pub path: PathBuf,
+    pub device: Device,
+    pub preset: GamepadPreset,
+    pub config: GamepadConfig,
+    pub stop: Arc<AtomicBool>,
+    pub tx: Sender<QueuedItem>,
+    pub wake_pipe: Option<WakePipe>,
+}
+
+pub(super) fn reader_loop(args: ReaderLoopArgs, shared: &GamepadShared) {
+    let ReaderLoopArgs {
+        path,
+        mut device,
+        preset,
+        config,
+        stop,
+        tx,
+        wake_pipe,
+    } = args;
     let ranges = device_axis_ranges(&device);
     let source = path.display().to_string();
     let mut context = shared.state.lock().unwrap().context.clone();
@@ -386,6 +458,7 @@ pub(super) fn reader_loop(
             let enabled = !state.context.default_controls;
             state.context.defaults(enabled);
             shared.publish_context(&state.context);
+            state.wake_all_readers();
             drop(state);
             let _ = shared.live_notify.try_send(());
             shared.wake.wake();
@@ -419,6 +492,7 @@ pub(super) fn reader_loop(
         }
         let mut notify_live = false;
         let mut wake_daemon = false;
+        let mut deliberate_pending = false;
         if let Ok(mut state) = shared.state.lock() {
             if state.readers.get(&source) != Some(&reader) {
                 state.readers.insert(source.clone(), reader.clone());
@@ -429,6 +503,10 @@ pub(super) fn reader_loop(
                 .live
                 .get_mut(&source)
                 .is_some_and(|live| live.deliberate_tick(now));
+            deliberate_pending = state
+                .live
+                .get(&source)
+                .is_some_and(GamepadLive::deliberate_pending);
             if deliberate_updated && active_device_in(&state) != prev_active {
                 notify_live = true;
                 wake_daemon = true;
@@ -441,31 +519,55 @@ pub(super) fn reader_loop(
             shared.wake.wake();
         }
         send(context.generation, mapper.tick(now, reader.owns_pad));
+        let wait = reader_poll_timeout(
+            mapper.needs_tick(reader.owns_pad),
+            deliberate_pending,
+            mapper.rescue_deadline(),
+            grab_retry.next_deadline(mapper.wants_grab(), reader.grabbed, now),
+            wake_pipe.is_some(),
+            now,
+        );
         let timeout = Timespec {
-            tv_sec: 0,
-            tv_nsec: if context.mode() == GamepadMode::Navi {
-                8_000_000
-            } else {
-                50_000_000
-            },
+            tv_sec: wait.as_secs().try_into().unwrap_or(i64::MAX),
+            tv_nsec: wait.subsec_nanos().into(),
         };
-        let mut fds = [PollFd::new(&device, PollFlags::IN)];
-        match poll(&mut fds, Some(&timeout)) {
-            Ok(0) => continue,
-            Ok(_) => {
-                let ready = fds[0].revents();
-                if ready.intersects(PollFlags::ERR | PollFlags::HUP | PollFlags::NVAL) {
+        let ready = if let Some(pipe) = &wake_pipe {
+            let pipe_fd = pipe.as_fd();
+            let mut fds = [
+                PollFd::new(&device, PollFlags::IN),
+                PollFd::new(&pipe_fd, PollFlags::IN),
+            ];
+            match poll(&mut fds, Some(&timeout)) {
+                Ok(0) => continue,
+                Ok(_) => {
+                    if fds[1].revents().contains(PollFlags::IN) {
+                        pipe.drain();
+                    }
+                    fds[0].revents()
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(error) => {
+                    tracing::warn!(%error, "gamepad poll failed");
                     break;
                 }
-                if !ready.contains(PollFlags::IN) {
-                    continue;
+            }
+        } else {
+            let mut fds = [PollFd::new(&device, PollFlags::IN)];
+            match poll(&mut fds, Some(&timeout)) {
+                Ok(0) => continue,
+                Ok(_) => fds[0].revents(),
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(error) => {
+                    tracing::warn!(%error, "gamepad poll failed");
+                    break;
                 }
             }
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(error) => {
-                tracing::warn!(%error, "gamepad poll failed");
-                break;
-            }
+        };
+        if ready.intersects(PollFlags::ERR | PollFlags::HUP | PollFlags::NVAL) {
+            break;
+        }
+        if !ready.contains(PollFlags::IN) {
+            continue;
         }
         let events = match device.fetch_events() {
             Ok(events) => events.collect::<Vec<_>>(),

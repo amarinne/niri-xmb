@@ -671,6 +671,7 @@ fn mode_toggle_combo_notifies_live_stream_when_grab_in_navi_is_false() {
         state: Arc::new(Mutex::new(GamepadSharedState {
             context: PadContext::new(GamepadMode::Game),
             readers: HashMap::from([(reader_status.path.clone(), reader_status.clone())]),
+            reader_wakes: HashMap::new(),
             connected: Vec::new(),
             live: HashMap::new(),
             discovery: GamepadDiscoveryStatus {
@@ -701,4 +702,55 @@ fn mode_toggle_combo_notifies_live_stream_when_grab_in_navi_is_false() {
     assert_eq!(status.readers, vec![reader_status]);
     assert_eq!(shared.generation(), 1);
     assert_eq!(shared.revision(), 1);
+}
+
+#[test]
+fn idle_reader_sleeps_on_wake_pipe_and_switches_to_8ms_when_stick_deflects() {
+    use super::reader::reader_poll_timeout;
+    use evdev::{AbsoluteAxisCode, EventType, InputEvent};
+    use std::time::{Duration, Instant};
+
+    let now = Instant::now();
+    let config = GamepadConfig::default();
+    let ranges = HashMap::from([
+        (AbsoluteAxisCode::ABS_X.0, (-32768, 32767)),
+        (AbsoluteAxisCode::ABS_Y.0, (-32768, 32767)),
+        (AbsoluteAxisCode::ABS_RX.0, (-32768, 32767)),
+        (AbsoluteAxisCode::ABS_RY.0, (-32768, 32767)),
+    ]);
+    let mut mapper = PadMapper::new(&config, PadContext::new(GamepadMode::Navi), ranges);
+
+    // Centered stick in Navi mode: idle reader sleeps 60s instead of polling at 125 Hz.
+    assert!(!mapper.needs_tick(true));
+    assert_eq!(
+        reader_poll_timeout(false, false, None, None, true, now),
+        Duration::from_secs(60)
+    );
+
+    // Deflecting the pointer stick switches immediately to 8 ms active cadence.
+    let tilt = InputEvent::new(EventType::ABSOLUTE.0, AbsoluteAxisCode::ABS_X.0, 24000);
+    let _ = mapper.feed(&tilt, Duration::from_millis(10), true);
+    assert!(mapper.needs_tick(true));
+    assert_eq!(
+        reader_poll_timeout(true, false, None, None, true, now),
+        Duration::from_millis(8)
+    );
+
+    // Returning stick to center returns to idle sleep.
+    let center = InputEvent::new(EventType::ABSOLUTE.0, AbsoluteAxisCode::ABS_X.0, 0);
+    let _ = mapper.feed(&center, Duration::from_millis(20), true);
+    assert!(!mapper.needs_tick(true));
+
+    // Grab retry and rescue deadlines clamp the idle sleep accurately.
+    assert_eq!(
+        reader_poll_timeout(
+            false,
+            false,
+            Some(now + Duration::from_millis(900)),
+            Some(now + Duration::from_millis(200)),
+            true,
+            now
+        ),
+        Duration::from_millis(200)
+    );
 }

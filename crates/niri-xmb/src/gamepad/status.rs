@@ -161,6 +161,10 @@ impl GamepadLive {
         false
     }
 
+    pub(super) fn deliberate_pending(&self) -> bool {
+        self.deliberate_since.is_some() && !self.deliberate_notified
+    }
+
     #[cfg(test)]
     pub(super) fn clear(&mut self) {
         self.buttons.clear();
@@ -176,9 +180,18 @@ impl GamepadLive {
 pub(super) struct GamepadSharedState {
     pub(super) context: PadContext,
     pub(super) readers: HashMap<String, GamepadReaderStatus>,
+    pub(super) reader_wakes: HashMap<String, WakeHandle>,
     pub(super) connected: Vec<GamepadDeviceStatus>,
     pub(super) live: HashMap<String, GamepadLive>,
     pub(super) discovery: GamepadDiscoveryStatus,
+}
+
+impl GamepadSharedState {
+    pub(super) fn wake_all_readers(&self) {
+        for wake in self.reader_wakes.values() {
+            wake.wake();
+        }
+    }
 }
 
 /// Handles shared by the hotplug supervisor, the reader threads, and the
@@ -504,6 +517,7 @@ mod studio_status_tests {
             revision: Arc::new(AtomicU64::new(0)),
             state: Arc::new(Mutex::new(GamepadSharedState {
                 context: PadContext::new(GamepadMode::Game),
+                reader_wakes: HashMap::new(),
                 connected: vec![
                     device("b", GamepadHints::Nintendo),
                     device("a", GamepadHints::Playstation),
@@ -635,6 +649,7 @@ mod studio_status_tests {
         let mut state = GamepadSharedState {
             context: PadContext::new(GamepadMode::Game),
             readers: HashMap::new(),
+            reader_wakes: HashMap::new(),
             connected: vec![device("pad-a"), device("pad-b")],
             live: HashMap::from([
                 ("pad-a".into(), GamepadLive::default()),
@@ -712,6 +727,7 @@ mod studio_status_tests {
             revision: Arc::new(AtomicU64::new(0)),
             state: Arc::new(Mutex::new(GamepadSharedState {
                 context: PadContext::new(GamepadMode::Navi),
+                reader_wakes: HashMap::new(),
                 connected: vec![
                     device(
                         "/dev/input/by-id/usb-Pad_A-event-joystick",

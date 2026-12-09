@@ -884,6 +884,64 @@ impl NaviTracker {
         )
     }
 
+    /// True when analog sticks, digital move/scroll holds, or trigger
+    /// smoothing require periodic 8 ms ticking. When false, the reader thread
+    /// can sleep until the next evdev or context wakeup.
+    pub(super) fn needs_tick(&self) -> bool {
+        if !self.navi.pointer.enabled && !self.navi.pointer.scroll_enabled {
+            return false;
+        }
+        if (self.pointer_accel.multiplier - 1.0).abs() >= 1e-3
+            || (self.scroll_accel.multiplier - 1.0).abs() >= 1e-3
+        {
+            return true;
+        }
+        let raw_lt = self.pedal_value(self.navi.pointer.decel_input);
+        let raw_rt = self.pedal_value(self.navi.pointer.accel_input);
+        let min_trig_dz = self
+            .navi
+            .pointer
+            .trigger_deadzone
+            .min(self.navi.pointer.scroll_trigger_deadzone);
+        if raw_lt > min_trig_dz || raw_rt > min_trig_dz {
+            return true;
+        }
+        if self.navi.pointer.enabled && self.navi.pointer.source != PointerSource::Dpad {
+            let (sx, sy) = if self.navi.pointer.stick_left {
+                self.stick(AbsoluteAxisCode::ABS_X, AbsoluteAxisCode::ABS_Y)
+            } else {
+                self.stick(AbsoluteAxisCode::ABS_RX, AbsoluteAxisCode::ABS_RY)
+            };
+            let (sx, sy) = apply_radial_deadzone(sx, sy, self.navi.pointer.deadzone);
+            if sx != 0.0 || sy != 0.0 {
+                return true;
+            }
+        }
+        if self.navi.pointer.scroll_enabled
+            && self.navi.pointer.scroll_source != PointerSource::Dpad
+        {
+            let (sx, sy) = if self.navi.pointer.scroll_left {
+                self.stick(AbsoluteAxisCode::ABS_X, AbsoluteAxisCode::ABS_Y)
+            } else {
+                self.stick(AbsoluteAxisCode::ABS_RX, AbsoluteAxisCode::ABS_RY)
+            };
+            let (sx, sy) = apply_radial_deadzone(sx, sy, self.navi.pointer.scroll_deadzone);
+            if sx != 0.0 || sy != 0.0 {
+                return true;
+            }
+        }
+        self.pressed.iter().any(|code| {
+            matches!(
+                self.held_actions.get(code),
+                Some(NaviAction::Move(..) | NaviAction::Scroll(..))
+            )
+        })
+    }
+
+    pub(super) fn clear_tick_clock(&mut self) {
+        self.last_tick = None;
+    }
+
     pub(super) fn tick(&mut self, now: Instant) -> Vec<GamepadEvent> {
         let Some(last) = self.last_tick else {
             self.last_tick = Some(now);
