@@ -59,7 +59,7 @@ fn alpha_bounds(source: &[u8], width: u32, height: u32) -> Option<DamageRect> {
 
 /// tiny-skia exposes premultiplied RGBA bytes. Wayland ARGB8888 is BGRA in
 /// little-endian memory, so red and blue swap only inside the damaged rows.
-pub(super) fn copy_rgba_to_argb8888_region(
+pub(crate) fn copy_rgba_to_argb8888_region(
     destination: &mut [u8],
     source: &[u8],
     surface_width: u32,

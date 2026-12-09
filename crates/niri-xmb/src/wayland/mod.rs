@@ -50,7 +50,11 @@ pub(crate) use wheel::{AxisFrame, ScrollSource};
 pub(crate) use wheel::{CONTINUOUS_STEP_THRESHOLD, WheelStepAccumulator};
 pub use wheel::{ScrollAxis, ScrollTarget};
 
-use self::shm::{copy_rgba_to_argb8888_region, presentation_damage};
+#[cfg(test)]
+pub(crate) use self::shm::copy_rgba_to_argb8888_region;
+#[cfg(not(test))]
+use self::shm::copy_rgba_to_argb8888_region;
+use self::shm::presentation_damage;
 use self::wheel::{WheelStepAccumulators, scroll_source};
 use crate::wake::WakePipe;
 

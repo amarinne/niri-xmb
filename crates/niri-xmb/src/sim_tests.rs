@@ -1503,3 +1503,126 @@ fn close_on_drop_waits_for_confirmation_and_stays_open_on_failure() {
         "popup must stay open when drop fails"
     );
 }
+
+/// Binary-internal performance scoreboard for daemon loop, idle wakeups,
+/// SHM swizzle, and startup identity hash.
+///
+/// Run with:
+///   cargo test --locked --release --bin niri-xmb perf_daemon_scoreboard -- --ignored --nocapture
+#[test]
+#[ignore]
+fn perf_daemon_scoreboard() {
+    use std::hint::black_box;
+
+    let stats = |samples: &[f64]| -> (f64, f64, f64, f64, f64) {
+        let mut sorted = samples.to_vec();
+        sorted.sort_by(|a, b| a.total_cmp(b));
+        let n = sorted.len() as f64;
+        let median = if sorted.len().is_multiple_of(2) {
+            (sorted[sorted.len() / 2 - 1] + sorted[sorted.len() / 2]) * 0.5
+        } else {
+            sorted[sorted.len() / 2]
+        };
+        let mean = sorted.iter().sum::<f64>() / n;
+        let var = sorted.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / n;
+        let cv = if mean > 0.0 {
+            (var.sqrt() / mean) * 100.0
+        } else {
+            0.0
+        };
+        (median, mean, sorted[0], sorted[sorted.len() - 1], cv)
+    };
+    let print_row = |name: &str, unit: &str, samples: &[f64]| {
+        let (median, mean, min, max, cv) = stats(samples);
+        println!(
+            "{:<34} {:>8.3}{:<3} {:>8.3}{:<3} {:>8.3}{:<3} {:>8.3}{:<3} {:>6.1}% {:>5}",
+            name,
+            median,
+            unit,
+            mean,
+            unit,
+            min,
+            unit,
+            max,
+            unit,
+            cv,
+            samples.len()
+        );
+    };
+
+    println!(
+        "{:<34} {:>11} {:>11} {:>11} {:>11} {:>7} {:>5}",
+        "daemon benchmark", "median", "mean", "min", "max", "cv%", "runs"
+    );
+    println!("{}", "-".repeat(96));
+
+    // 1. Idle wakeup rate from DaemonCore::next_wait when connected and settled.
+    let now = Instant::now();
+    let config = Config::default();
+    let mut state = DaemonCore::new(build_sim_snapshot(1), now);
+    state.niri_health.apply(NiriHealthUpdate::EventConnected);
+    state.dirty = false;
+    let idle_wait = state.next_wait(&config, false, now);
+    let wakeups_per_sec = if idle_wait.as_secs_f64() > 0.0 {
+        1.0 / idle_wait.as_secs_f64()
+    } else {
+        f64::INFINITY
+    };
+    println!(
+        "{:<34} {:>8.1}ms  (idle_wakeups_per_sec = {:.3})",
+        "daemon_idle_next_wait",
+        idle_wait.as_secs_f64() * 1000.0,
+        wakeups_per_sec
+    );
+
+    // 2. Settled daemon loop tick cost (flush_popup_publish + draw, x100).
+    let mut surfaces = FakeSurfaceSink::new(&["DP-1", "DP-2"]);
+    let mut renderer = Renderer::new();
+    let subs = Arc::new(SubscriptionHub::new());
+    let _ = state.draw(&mut surfaces, &mut renderer, &config).unwrap();
+    let _ = state.flush_popup_publish(&subs);
+    let mut tick_samples = Vec::with_capacity(9);
+    for _ in 0..9 {
+        let start = Instant::now();
+        for _ in 0..100 {
+            let published = state.flush_popup_publish(&subs);
+            let anim = state.draw(&mut surfaces, &mut renderer, &config).unwrap();
+            black_box((published, anim));
+        }
+        tick_samples.push(start.elapsed().as_secs_f64() * 1000.0 / 100.0);
+    }
+    print_row("daemon_idle_tick (ms/iter)", "ms", &tick_samples);
+
+    // 3. Wayland SHM RGBA->ARGB8888 panel damage copy (1560x760 in 5120x2880).
+    let surface_w = 5120u32;
+    let surface_h = 2880u32;
+    let src = vec![0x7fu8; (surface_w * surface_h * 4) as usize];
+    let mut dst = vec![0u8; (surface_w * surface_h * 4) as usize];
+    let damage = DamageRect {
+        x: 1780,
+        y: 1060,
+        width: 1560,
+        height: 760,
+    };
+    crate::wayland::copy_rgba_to_argb8888_region(&mut dst, &src, surface_w, damage);
+    let mut shm_samples = Vec::with_capacity(9);
+    for _ in 0..9 {
+        let start = Instant::now();
+        for _ in 0..20 {
+            crate::wayland::copy_rgba_to_argb8888_region(&mut dst, &src, surface_w, damage);
+            black_box(dst[1060 * surface_w as usize * 4 + 1780 * 4]);
+        }
+        shm_samples.push(start.elapsed().as_secs_f64() * 1000.0 / 20.0);
+    }
+    print_row("shm_copy_2x_panel (1560x760)", "ms", &shm_samples);
+
+    // 4. Startup daemon_build_id hash cost.
+    let start = Instant::now();
+    let id = ipc::daemon_build_id();
+    let build_id_ms = start.elapsed().as_secs_f64() * 1000.0;
+    black_box(id);
+    println!(
+        "{:<34} {:>8.3}ms (1 run)",
+        "startup_daemon_build_id", build_id_ms
+    );
+}
