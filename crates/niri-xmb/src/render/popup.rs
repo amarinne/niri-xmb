@@ -4,11 +4,12 @@ use super::hit::{HitTarget, HitZone, SelectionVisual};
 use crate::anim::lerp;
 use crate::config::{AnchorX, AnchorY, BackgroundMode, Config, PopupOutputs, PopupPosition};
 use crate::draw::{
-    RoundedFill, RoundedRect, fill_rect, fill_rounded_fill, fill_rounded_rect, stroke_rounded_rect,
+    RoundedFill, RoundedRect, ScaleBlit, blit_scaled_premult_to_clear, fill_rect,
+    fill_rounded_fill, fill_rounded_rect, stroke_rounded_rect,
 };
 use crate::model::{OutputModel, Snapshot};
 use crate::surface::DamageRect;
-use tiny_skia::{Color, FilterQuality, Pixmap, PixmapPaint, Transform};
+use tiny_skia::{Color, Pixmap, PixmapPaint, Transform};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct PanelChromeKey {
@@ -273,21 +274,17 @@ impl Renderer {
         let scale = lerp(config.animation.open_scale, 1.0, progress);
         let pivot_x = (panel.x + panel.width * 0.5) * s;
         let pivot_y = (panel.y + panel.height * 0.5) * s;
-        let transform = Transform::from_translate(pivot_x, pivot_y)
-            .pre_scale(scale, scale)
-            .pre_translate(-pivot_x, -pivot_y);
-        let paint = PixmapPaint {
-            opacity: progress.clamp(0.0, 1.0),
-            quality: FilterQuality::Bilinear,
-            ..PixmapPaint::default()
-        };
-        pixmap.draw_pixmap(
-            damage.x as i32,
-            damage.y as i32,
-            animation_layer.as_ref(),
-            &paint,
-            transform,
-            None,
+        blit_scaled_premult_to_clear(
+            pixmap,
+            &animation_layer,
+            ScaleBlit {
+                src_origin_x: damage.x as f32,
+                src_origin_y: damage.y as f32,
+                pivot_x,
+                pivot_y,
+                scale,
+                opacity: progress.clamp(0.0, 1.0),
+            },
         );
         *layer = Some(animation_layer);
         Some(panel)

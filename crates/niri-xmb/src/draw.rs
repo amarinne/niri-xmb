@@ -553,6 +553,181 @@ pub fn blit_icon_alpha(
     }
 }
 
+/// Composite a premultiplied `src` pixmap onto `dst` at `(dst_x, dst_y)`
+/// using `SourceOver`, skipping fully transparent source pixels and directly
+/// copying fully opaque pixels.
+pub fn composite_pixmap_over(dst: &mut Pixmap, src: &Pixmap, dst_x: i32, dst_y: i32) {
+    let dst_w = dst.width() as i32;
+    let dst_h = dst.height() as i32;
+    let src_w = src.width() as i32;
+    let src_h = src.height() as i32;
+
+    let x_start = dst_x.max(0);
+    let y_start = dst_y.max(0);
+    let x_end = (dst_x + src_w).min(dst_w);
+    let y_end = (dst_y + src_h).min(dst_h);
+    if x_start >= x_end || y_start >= y_end {
+        return;
+    }
+
+    let cols = (x_end - x_start) as usize;
+    let src_x_off = (x_start - dst_x) as usize;
+    let dst_x_off = x_start as usize;
+    let src_stride = src.width() as usize;
+    let dst_stride = dst.width() as usize;
+    let src_pixels = src.pixels();
+    let dst_pixels = dst.pixels_mut();
+
+    for y in y_start..y_end {
+        let sy = (y - dst_y) as usize;
+        let dy = y as usize;
+        let src_row = &src_pixels[sy * src_stride + src_x_off..sy * src_stride + src_x_off + cols];
+        let dst_row =
+            &mut dst_pixels[dy * dst_stride + dst_x_off..dy * dst_stride + dst_x_off + cols];
+        for (d, &s) in dst_row.iter_mut().zip(src_row) {
+            let sa = s.alpha();
+            if sa == 0 {
+                continue;
+            }
+            if sa == 255 {
+                *d = s;
+                continue;
+            }
+            *d = blend_premult_over(
+                *d,
+                s.red() as u32,
+                s.green() as u32,
+                s.blue() as u32,
+                sa as u32,
+            );
+        }
+    }
+}
+
+/// Parameters for [`blit_scaled_premult_to_clear`].
+#[derive(Debug, Clone, Copy)]
+pub struct ScaleBlit {
+    pub src_origin_x: f32,
+    pub src_origin_y: f32,
+    pub pivot_x: f32,
+    pub pivot_y: f32,
+    pub scale: f32,
+    pub opacity: f32,
+}
+
+/// Bilinear-scale a premultiplied `src` pixmap onto a cleared (all-zero) `dst`
+/// pixmap around the configured device-pixel pivot.
+pub fn blit_scaled_premult_to_clear(dst: &mut Pixmap, src: &Pixmap, params: ScaleBlit) {
+    let ScaleBlit {
+        src_origin_x,
+        src_origin_y,
+        pivot_x,
+        pivot_y,
+        scale,
+        opacity,
+    } = params;
+    let opacity_scale = (opacity.clamp(0.0, 1.0) * 256.0).round() as u32;
+    if opacity_scale == 0 || !scale.is_finite() || scale <= 1e-4 {
+        return;
+    }
+    let src_w = src.width() as usize;
+    let src_h = src.height() as usize;
+    if src_w == 0 || src_h == 0 {
+        return;
+    }
+    let dst_w = dst.width() as i32;
+    let dst_h = dst.height() as i32;
+
+    // Forward mapping: dst = pivot + (src_origin + s - pivot) * scale.
+    let min_dx = pivot_x + (src_origin_x - pivot_x) * scale;
+    let max_dx = pivot_x + (src_origin_x + src_w as f32 - pivot_x) * scale;
+    let min_dy = pivot_y + (src_origin_y - pivot_y) * scale;
+    let max_dy = pivot_y + (src_origin_y + src_h as f32 - pivot_y) * scale;
+
+    let x_start = min_dx.floor().clamp(0.0, dst_w as f32) as i32;
+    let x_end = max_dx.ceil().clamp(0.0, dst_w as f32) as i32;
+    let y_start = min_dy.floor().clamp(0.0, dst_h as f32) as i32;
+    let y_end = max_dy.ceil().clamp(0.0, dst_h as f32) as i32;
+    if x_start >= x_end || y_start >= y_end {
+        return;
+    }
+
+    let inv_scale = 1.0 / scale;
+    let max_sx = (src_w - 1) as f32;
+    let max_sy = (src_h - 1) as f32;
+    let max_x_idx = src_w - 1;
+    let max_y_idx = src_h - 1;
+
+    // Separable 8-bit horizontal + vertical weights (0..=256) pack all 4
+    // channels into 16-bit lanes of a single u64: 256 * 255 + 128 = 65408 <= 0xFFFF.
+    let cols = (x_end - x_start) as usize;
+    let mut x_table = Vec::with_capacity(cols);
+    for px in x_start..x_end {
+        let sx = ((px as f32 + 0.5 - pivot_x) * inv_scale + pivot_x - src_origin_x - 0.5)
+            .clamp(0.0, max_sx);
+        let x0 = sx as usize;
+        let x1 = (x0 + 1).min(max_x_idx);
+        let wx1 = ((sx - x0 as f32) * 256.0 + 0.5) as u64;
+        let wx0 = 256 - wx1;
+        x_table.push((x0 * 4, x1 * 4, wx0, wx1));
+    }
+
+    let dst_stride = dst.width() as usize * 4;
+    let src_stride = src_w * 4;
+    let src_data = src.data();
+    let dst_data = dst.data_mut();
+    let dst_x_off = x_start as usize * 4;
+    let row_bytes = cols * 4;
+    let opacity_scale = opacity_scale as u64;
+
+    const MASK_8: u64 = 0x00FF_00FF_00FF_00FF;
+    const ROUND_8: u64 = 0x0080_0080_0080_0080;
+
+    #[inline(always)]
+    fn unpack64(row: &[u8], off: usize) -> u64 {
+        (row[off] as u64)
+            | ((row[off + 1] as u64) << 16)
+            | ((row[off + 2] as u64) << 32)
+            | ((row[off + 3] as u64) << 48)
+    }
+
+    for py in y_start..y_end {
+        let sy = ((py as f32 + 0.5 - pivot_y) * inv_scale + pivot_y - src_origin_y - 0.5)
+            .clamp(0.0, max_sy);
+        let y0 = sy as usize;
+        let y1 = (y0 + 1).min(max_y_idx);
+        let wy1 = ((sy - y0 as f32) * 256.0 + 0.5) as u64;
+        let wy0 = 256 - wy1;
+
+        let row0 = &src_data[y0 * src_stride..(y0 + 1) * src_stride];
+        let row1 = &src_data[y1 * src_stride..(y1 + 1) * src_stride];
+        let dst_row_start = py as usize * dst_stride + dst_x_off;
+        let (dst_chunks, _) =
+            dst_data[dst_row_start..dst_row_start + row_bytes].as_chunks_mut::<4>();
+
+        for (d, &(x0, x1, wx0, wx1)) in dst_chunks.iter_mut().zip(&x_table) {
+            let p00 = unpack64(row0, x0);
+            let p10 = unpack64(row0, x1);
+            let p01 = unpack64(row1, x0);
+            let p11 = unpack64(row1, x1);
+            if (p00 | p10 | p01 | p11) == 0 {
+                continue;
+            }
+
+            let top = ((p00 * wx0 + p10 * wx1 + ROUND_8) >> 8) & MASK_8;
+            let bot = ((p01 * wx0 + p11 * wx1 + ROUND_8) >> 8) & MASK_8;
+            let mid = ((top * wy0 + bot * wy1 + ROUND_8) >> 8) & MASK_8;
+            let out = ((mid * opacity_scale + ROUND_8) >> 8) & MASK_8;
+            *d = [
+                out as u8,
+                (out >> 16) as u8,
+                (out >> 32) as u8,
+                (out >> 48) as u8,
+            ];
+        }
+    }
+}
+
 fn rounded_rect_path(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia::Path> {
     if !x.is_finite() || !y.is_finite() || !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0
     {
@@ -580,6 +755,97 @@ fn rounded_rect_path(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fast_compositors_match_tiny_skia_draw_pixmap() {
+        let mut src = Pixmap::new(48, 36).unwrap();
+        fill_rounded_rect(
+            &mut src,
+            RoundedRect::new(4.0, 4.0, 40.0, 28.0, 8.0),
+            Color::from_rgba8(60, 140, 220, 210),
+            1.0,
+        );
+        fill_circle(
+            &mut src,
+            24.0,
+            18.0,
+            8.0,
+            Color::from_rgba8(240, 200, 50, 255),
+            1.0,
+        );
+
+        // 1. composite_pixmap_over vs tiny_skia draw_pixmap(SourceOver)
+        let mut dst_fast = Pixmap::new(80, 64).unwrap();
+        fill_rect(
+            &mut dst_fast,
+            0.0,
+            0.0,
+            80.0,
+            64.0,
+            Color::from_rgba8(18, 22, 30, 240),
+            1.0,
+        );
+        let mut dst_ref = dst_fast.clone();
+        composite_pixmap_over(&mut dst_fast, &src, 12, 10);
+        dst_ref.draw_pixmap(
+            12,
+            10,
+            src.as_ref(),
+            &tiny_skia::PixmapPaint::default(),
+            Transform::identity(),
+            None,
+        );
+        for (idx, (&a, &e)) in dst_fast.data().iter().zip(dst_ref.data()).enumerate() {
+            assert!(
+                a.abs_diff(e) <= 1,
+                "composite_pixmap_over byte {idx}: fast={a} ref={e}"
+            );
+        }
+
+        // 2. blit_scaled_premult_to_clear vs tiny_skia draw_pixmap(Bilinear, scale, opacity)
+        for (scale, opacity) in [(0.75f32, 0.55f32), (1.15, 0.85)] {
+            let mut scaled_fast = Pixmap::new(120, 100).unwrap();
+            let mut scaled_ref = Pixmap::new(120, 100).unwrap();
+            let origin_x = 30.0;
+            let origin_y = 24.0;
+            let pivot_x = 54.0;
+            let pivot_y = 42.0;
+            blit_scaled_premult_to_clear(
+                &mut scaled_fast,
+                &src,
+                ScaleBlit {
+                    src_origin_x: origin_x,
+                    src_origin_y: origin_y,
+                    pivot_x,
+                    pivot_y,
+                    scale,
+                    opacity,
+                },
+            );
+            let transform = Transform::from_translate(pivot_x, pivot_y)
+                .pre_scale(scale, scale)
+                .pre_translate(-pivot_x, -pivot_y);
+            let paint = tiny_skia::PixmapPaint {
+                opacity,
+                quality: tiny_skia::FilterQuality::Bilinear,
+                ..tiny_skia::PixmapPaint::default()
+            };
+            scaled_ref.draw_pixmap(
+                origin_x as i32,
+                origin_y as i32,
+                src.as_ref(),
+                &paint,
+                transform,
+                None,
+            );
+            for (idx, (&a, &e)) in scaled_fast.data().iter().zip(scaled_ref.data()).enumerate() {
+                assert!(
+                    a.abs_diff(e) <= 2,
+                    "blit_scaled byte {idx} (scale={scale}, opacity={opacity}): fast={a} ref={e}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn bilinear_sampling_blends_high_resolution_pixels() {

@@ -5,10 +5,12 @@ use super::icon::IconMetrics;
 use super::label::{truncate_label, truncate_label_to_width};
 use crate::anim::lerp;
 use crate::config::Config;
-use crate::draw::{RoundedRect, fill_circle, fill_rounded_rect, stroke_rounded_rect};
+use crate::draw::{
+    RoundedRect, composite_pixmap_over, fill_circle, fill_rounded_rect, stroke_rounded_rect,
+};
 use crate::model::{OutputModel, WindowModel, WorkspaceModel};
 use crate::surface::SurfaceInfo;
-use tiny_skia::{Color, Pixmap, PixmapPaint, Transform};
+use tiny_skia::{Color, Pixmap};
 
 #[derive(Clone, Copy)]
 struct CanvasContext<'a> {
@@ -238,14 +240,7 @@ impl Renderer {
         for zone in &mut zones[zone_start..] {
             zone.translate(origin_x, origin_y);
         }
-        pixmap.draw_pixmap(
-            clip_x0 as i32,
-            clip_y0 as i32,
-            scratch.as_ref(),
-            &PixmapPaint::default(),
-            Transform::identity(),
-            None,
-        );
+        composite_pixmap_over(pixmap, &scratch, clip_x0 as i32, clip_y0 as i32);
         self.canvas_scratch = Some(scratch);
     }
 
