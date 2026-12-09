@@ -691,8 +691,10 @@ impl DaemonCore {
     pub(crate) fn next_wait(&self, config: &Config, animating: bool, now: Instant) -> Duration {
         let idle = if animating || self.dirty {
             Duration::from_millis(16)
-        } else {
+        } else if !self.niri_health.event_stream_connected {
             Duration::from_millis(250)
+        } else {
+            Duration::from_secs(60)
         };
         let mut deadlines = Deadlines::new(idle, now);
         if let Some(since) = self.focus.pending_since() {
@@ -998,5 +1000,30 @@ mod tests {
         let animating = core.draw(&mut sink, &mut renderer, &config).unwrap();
         assert!(!animating);
         assert_eq!(&sink.presented[before_count..], &[2]);
+    }
+
+    #[test]
+    fn connected_idle_daemon_sleeps_until_deadline_instead_of_polling_at_4hz() {
+        let now = Instant::now();
+        let config = Config::default();
+        let mut core = DaemonCore::new(Snapshot::default(), now);
+        core.dirty = false;
+
+        // Disconnected keeps the 250 ms watchdog cadence.
+        assert_eq!(
+            core.next_wait(&config, false, now),
+            Duration::from_millis(250)
+        );
+
+        // Connected + settled uses the 60 s safety fallback (event-driven via Wayland + WakePipe).
+        core.niri_health
+            .apply(crate::niri::NiriHealthUpdate::EventConnected);
+        assert_eq!(core.next_wait(&config, false, now), Duration::from_secs(60));
+
+        // Active animation or dirty state still paces at 16 ms.
+        assert_eq!(
+            core.next_wait(&config, true, now),
+            Duration::from_millis(16)
+        );
     }
 }
