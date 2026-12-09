@@ -32,7 +32,7 @@ pub struct RenderedFrame<'a> {
 }
 
 pub struct Renderer {
-    text: TextRenderer,
+    text: Option<TextRenderer>,
     icons: IconCache,
     hit_zones: HashMap<usize, Vec<HitZone>>,
     popup_origins: HashMap<String, (f32, f32)>,
@@ -104,7 +104,7 @@ impl Default for Renderer {
 impl Renderer {
     pub fn new() -> Self {
         Self {
-            text: TextRenderer::new(),
+            text: None,
             icons: IconCache::new(),
             hit_zones: HashMap::new(),
             popup_origins: HashMap::new(),
@@ -126,6 +126,10 @@ impl Renderer {
             canvas_scratch: None,
             panel_chrome: None,
         }
+    }
+
+    pub(super) fn text_mut(&mut self) -> &mut TextRenderer {
+        self.text.get_or_insert_with(TextRenderer::new)
     }
 
     /// Set whether the popup is in an input-owning mode. Returns true when a

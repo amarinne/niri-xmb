@@ -221,13 +221,14 @@ impl Renderer {
             // Overlay the name in the canvas corner instead of reserving a
             // header row, so toggling labels never shifts the content.
             let size = config.style.label_font_size;
+            let text = self.text_mut();
             let label = truncate_label_to_width(
-                &mut self.text,
+                text,
                 &output.name,
                 (local_canvas.width - 12.0).max(0.0),
                 size,
             );
-            self.text.draw(
+            text.draw(
                 &mut scratch,
                 &label,
                 (local_canvas.x + 6.0) * s,
@@ -451,20 +452,18 @@ impl Renderer {
             };
             let size = config.style.title_font_size;
             let x = rect.x + rect.width + 5.0;
-            let title = truncate_label_to_width(
-                &mut self.text,
-                &label,
-                (canvas.x + canvas.width - x).max(0.0),
-                size,
-            );
+            let scale = self.render_scale;
+            let text = self.text_mut();
+            let title =
+                truncate_label_to_width(text, &label, (canvas.x + canvas.width - x).max(0.0), size);
             let mut color = config.style.text.get();
             color.set_alpha(color.alpha() * alpha);
-            self.text.draw(
+            text.draw(
                 pixmap,
                 &title,
-                x * self.render_scale,
-                (center_y - size * 0.42) * self.render_scale,
-                size * self.render_scale,
+                x * scale,
+                (center_y - size * 0.42) * scale,
+                size * scale,
                 color,
             );
         } else if config.popup.show_titles && selected_window == Some(window.id) {
@@ -474,23 +473,19 @@ impl Renderer {
                 .unwrap_or_else(|| window.title.clone());
             let size = config.style.title_font_size;
             let capped = truncate_label(&label, 18);
-            let title = truncate_label_to_width(
-                &mut self.text,
-                &capped,
-                (canvas.width - 8.0).max(0.0),
-                size,
-            );
-            let width = self.text.measure(&title, size);
+            let scale = self.render_scale;
+            let text = self.text_mut();
+            let title = truncate_label_to_width(text, &capped, (canvas.width - 8.0).max(0.0), size);
+            let width = text.measure(&title, size);
             let title_x = clamp_title_x(center_x, width, canvas);
             let mut color = config.style.text.get();
             color.set_alpha(color.alpha() * focus);
-            self.text.draw(
+            text.draw(
                 pixmap,
                 &title,
-                title_x * self.render_scale,
-                ((rect.y + rect.height + 4.0).min(canvas.y + canvas.height - size - 1.0))
-                    * self.render_scale,
-                size * self.render_scale,
+                title_x * scale,
+                ((rect.y + rect.height + 4.0).min(canvas.y + canvas.height - size - 1.0)) * scale,
+                size * scale,
                 color,
             );
         }

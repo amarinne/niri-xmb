@@ -51,7 +51,7 @@ impl Renderer {
             .map(|workspace| {
                 let label = workspace.index.to_string();
                 let label_width = if bar.show_workspace_labels {
-                    self.text.measure(&label, label_font) + 7.0
+                    self.text_mut().measure(&label, label_font) + 7.0
                 } else {
                     0.0
                 };
@@ -101,7 +101,7 @@ impl Renderer {
             let windows: Vec<_> = workspace.windows().collect();
             let label = workspace.index.to_string();
             let label_width = if bar.show_workspace_labels {
-                self.text.measure(&label, label_font) + 7.0
+                self.text_mut().measure(&label, label_font) + 7.0
             } else {
                 0.0
             };
@@ -145,16 +145,17 @@ impl Renderer {
                     (rect.x + 6.0, rect.y + (rect.height - label_font) * 0.5)
                 } else {
                     (
-                        rect.x + (rect.width - self.text.measure(&label, label_font)) * 0.5,
+                        rect.x + (rect.width - self.text_mut().measure(&label, label_font)) * 0.5,
                         rect.y + 6.0,
                     )
                 };
-                self.text.draw(
+                let scale = self.render_scale;
+                self.text_mut().draw(
                     pixmap,
                     &label,
-                    label_x * self.render_scale,
-                    label_y * self.render_scale,
-                    label_font * self.render_scale,
+                    label_x * scale,
+                    label_y * scale,
+                    label_font * scale,
                     color,
                 );
             }

@@ -124,13 +124,15 @@ impl Renderer {
             let mut text_color = config.style.text.get();
             text_color.set_alpha(text_color.alpha() * alpha);
             let font_size = rect.height * 0.55;
-            let text_width = self.text.measure(&fallback, font_size);
-            self.text.draw(
+            let scale = self.render_scale;
+            let text = self.text_mut();
+            let text_width = text.measure(&fallback, font_size);
+            text.draw(
                 pixmap,
                 &fallback,
-                (rect.x + (rect.width - text_width) * 0.5) * self.render_scale,
-                (rect.y + rect.height * 0.2) * self.render_scale,
-                font_size * self.render_scale,
+                (rect.x + (rect.width - text_width) * 0.5) * scale,
+                (rect.y + rect.height * 0.2) * scale,
+                font_size * scale,
                 text_color,
             );
         }
