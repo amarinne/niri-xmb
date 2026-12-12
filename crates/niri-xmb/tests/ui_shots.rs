@@ -145,8 +145,8 @@ fn zone_center(renderer: &Renderer, pick: impl Fn(&HitTarget) -> bool) -> Option
 }
 
 /// Renders one state, writes its PNG crop when `out` is set, and returns the
-/// final frame's hit zones, one line each.
-fn render_state(config: &Config, state: State, out: Option<&Path>) -> Vec<String> {
+/// final frame's hit zones (one line each) plus its RGBA pixels.
+fn render_state(config: &Config, state: State, out: Option<&Path>) -> (Vec<String>, Vec<u8>) {
     let mut config = config.clone();
     config.animation.enabled = false;
     if matches!(state, State::TitlesOff) {
@@ -165,6 +165,7 @@ fn render_state(config: &Config, state: State, out: Option<&Path>) -> Vec<String
     let visual = match state {
         State::Manual => selection(2, 12),
         State::TitlesStacked | State::NarrowStacked => selection(1, 3),
+        State::Floating => selection(1, 5),
         _ => selection(1, 1),
     };
     let scale: u32 = if matches!(state, State::Scale2) { 2 } else { 1 };
@@ -296,7 +297,7 @@ fn render_state(config: &Config, state: State, out: Option<&Path>) -> Vec<String
         })
         .collect();
     let Some(out) = out else {
-        return zones;
+        return (zones, pixels);
     };
     let panel = renderer
         .hit_zones(SURFACE)
@@ -325,7 +326,7 @@ fn render_state(config: &Config, state: State, out: Option<&Path>) -> Vec<String
     .expect("crop pixmap")
     .save_png(out)
     .expect("save png");
-    zones
+    (zones, pixels)
 }
 
 /// Base config plus one variant per theme file, with the theme referenced the
@@ -392,7 +393,8 @@ fn popup_layout_matches_golden() {
     let config = Config::from_toml_str(&source, example.parent().unwrap()).expect("example config");
     let mut actual = String::new();
     for (state_name, state) in STATES {
-        for zone in render_state(&config, state, None) {
+        let (zones, _) = render_state(&config, state, None);
+        for zone in zones {
             actual.push_str(&format!("{state_name}: {zone}\n"));
         }
     }
@@ -406,5 +408,28 @@ fn popup_layout_matches_golden() {
     assert!(
         actual == expected,
         "popup hit zones changed; review and rerun with UPDATE_GOLDEN=1\n--- expected\n{expected}\n--- actual\n{actual}"
+    );
+}
+
+#[test]
+fn floating_state_renders_visible_floating_window_distinct_from_peek_armed() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let example = root.join("../../config/niri-xmb.toml.example");
+    let source = std::fs::read_to_string(&example).expect("read example config");
+    let config = Config::from_toml_str(&source, example.parent().unwrap()).expect("example config");
+
+    let (floating_zones, floating_pixels) = render_state(&config, State::Floating, None);
+    let (_, peek_armed_pixels) = render_state(&config, State::PeekArmed, None);
+
+    assert!(
+        floating_zones
+            .iter()
+            .any(|zone| zone.contains("window_id: 5")),
+        "State::Floating must place floating window 5 inside the visible canvas; zones:\n{}",
+        floating_zones.join("\n")
+    );
+    assert_ne!(
+        floating_pixels, peek_armed_pixels,
+        "State::Floating must render visibly distinct pixels from State::PeekArmed"
     );
 }

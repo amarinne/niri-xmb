@@ -12,6 +12,13 @@ use crate::model::{OutputModel, WindowModel, WorkspaceModel};
 use crate::surface::SurfaceInfo;
 use tiny_skia::{Color, Pixmap};
 
+/// Gap between a stacked column's focused icon right edge and its right-side titles.
+const STACKED_TITLE_GAP: f32 = 5.0;
+/// Maximum reserved horizontal width for right-side titles beside a stacked column.
+const STACKED_TITLE_CAP: f32 = 110.0;
+/// Minimum horizontal clearance between a stacked title slot and the next column.
+const STACKED_TRAILING_GAP_MIN: f32 = 8.0;
+
 #[derive(Clone, Copy)]
 struct CanvasContext<'a> {
     output: &'a OutputModel,
@@ -50,12 +57,45 @@ struct RowDrawResult {
     overflow: CanvasOverflow,
 }
 
+struct WorkspaceColumnLayout {
+    /// Cumulative physical X center for each tiled column `0..N`, plus entry `N`
+    /// for the first floating window slot.
+    column_x: Vec<f32>,
+    /// Reserved right-side title slot width per tiled column (`0.0` for
+    /// single-window columns or when `show_titles` is false).
+    stacked_title_width: Vec<f32>,
+}
+
+impl WorkspaceColumnLayout {
+    /// Map a uniform `column * column_step` coordinate from `Animator` into the
+    /// row's variable-width physical X space. Exact at integer columns and
+    /// piecewise-linear between them so scroll and reorder animations stay
+    /// centered and continuous.
+    fn map_uniform_x(&self, uniform_x: f32, column_step: f32) -> f32 {
+        let n = self.stacked_title_width.len();
+        if n == 0 || column_step <= 0.0 {
+            return uniform_x;
+        }
+        let u = uniform_x / column_step;
+        if u <= 0.0 {
+            return uniform_x;
+        }
+        if u >= n as f32 {
+            return self.column_x[n] + (u - n as f32) * column_step;
+        }
+        let idx = (u.floor() as usize).min(n - 1);
+        let frac = u - idx as f32;
+        lerp(self.column_x[idx], self.column_x[idx + 1], frac)
+    }
+}
+
 #[derive(Clone, Copy)]
 struct WindowPlacement {
     center_x: f32,
     center_y: f32,
     base_alpha: f32,
     in_vertical_stack: bool,
+    stacked_title_slot: Option<f32>,
 }
 
 struct DrawnWindow<'a> {
@@ -66,6 +106,7 @@ struct DrawnWindow<'a> {
     focus: f32,
     alpha: f32,
     in_vertical_stack: bool,
+    stacked_title_slot: Option<f32>,
 }
 
 impl Renderer {
@@ -140,12 +181,6 @@ impl Renderer {
         };
         let mut visible_rows: Vec<(usize, f32, f32)> = Vec::new();
         let mut window_zones: Vec<HitZone> = Vec::new();
-        let label_bottom = if config.popup.show_labels {
-            local_canvas.y + config.style.label_font_size + 6.0
-        } else {
-            local_canvas.y + 2.0
-        };
-        let mut prev_band_bottom: Option<f32> = None;
         let mut prev_title_bottom: Option<f32> = None;
         let mut overflow = CanvasOverflow::default();
 
@@ -227,21 +262,15 @@ impl Renderer {
 
             // Every row reads its own animated offset, selected or not, so the
             // focal column always reads as "what you get if you go here".
-            let offset = self.anim.row_scroll(workspace.id);
-            let upper_clear_y = prev_band_bottom
-                .into_iter()
-                .chain(prev_title_bottom)
-                .fold(label_bottom, |acc, bottom| acc.max(bottom + 2.0));
             let row_result = self.draw_canvas_row(
                 &mut scratch,
                 &ctx,
                 workspace,
-                (focal_x - offset, row_y - stack_offset),
-                (emphasis, upper_clear_y),
+                (focal_x, row_y - stack_offset),
+                emphasis,
                 &mut window_zones,
             );
             overflow.merge(row_result.overflow);
-            prev_band_bottom = Some(band_bottom);
             prev_title_bottom = row_result.below_title_bottom;
         }
 
@@ -377,7 +406,62 @@ impl Renderer {
         );
     }
 
-    /// One workspace's windows, laid out rightward from `origin.0`.
+    fn stacked_window_label(&mut self, window: &WindowModel) -> String {
+        if window.title.trim().is_empty() {
+            self.icons
+                .app_label(&window.app_id)
+                .unwrap_or_else(|| window.app_id.clone())
+        } else {
+            window.title.clone()
+        }
+    }
+
+    fn workspace_column_layout(
+        &mut self,
+        workspace: &WorkspaceModel,
+        config: &Config,
+        metrics: IconMetrics,
+    ) -> WorkspaceColumnLayout {
+        let col_count = workspace.columns.len();
+        let mut column_x = Vec::with_capacity(col_count + 1);
+        let mut stacked_title_width = Vec::with_capacity(col_count);
+        let mut cursor_x = 0.0_f32;
+        let show_titles = config.popup.show_titles;
+        let title_size = config.style.title_font_size;
+        let trailing_gap = config.style.column_gap.max(STACKED_TRAILING_GAP_MIN);
+
+        for windows in workspace.columns.values() {
+            column_x.push(cursor_x);
+            if show_titles && windows.len() > 1 {
+                let mut max_title_w = 0.0_f32;
+                for window in windows.values() {
+                    let label = self.stacked_window_label(window);
+                    let width = self.text_mut().measure(&label, title_size);
+                    max_title_w = max_title_w.max(width);
+                }
+                let slot_w = max_title_w.ceil().clamp(0.0, STACKED_TITLE_CAP);
+                stacked_title_width.push(slot_w);
+                let advance = if slot_w > 0.0 {
+                    (metrics.focused + STACKED_TITLE_GAP + slot_w + trailing_gap)
+                        .max(metrics.column_step)
+                } else {
+                    metrics.column_step
+                };
+                cursor_x += advance;
+            } else {
+                stacked_title_width.push(0.0);
+                cursor_x += metrics.column_step;
+            }
+        }
+        column_x.push(cursor_x);
+        WorkspaceColumnLayout {
+            column_x,
+            stacked_title_width,
+        }
+    }
+
+    /// One workspace's windows, laid out rightward from `focal_x` after
+    /// applying the row's scroll offset.
     /// Returns the bottom Y of any below-icon title drawn in this row and
     /// whether drawn content extended beyond the top or bottom canvas edge.
     fn draw_canvas_row(
@@ -385,8 +469,8 @@ impl Renderer {
         pixmap: &mut Pixmap,
         ctx: &CanvasContext<'_>,
         workspace: &WorkspaceModel,
-        (start_x, row_y): (f32, f32),
-        (emphasis, upper_clear_y): (f32, f32),
+        (focal_x, row_y): (f32, f32),
+        emphasis: f32,
         zones: &mut Vec<HitZone>,
     ) -> RowDrawResult {
         let selected_window = ctx
@@ -395,8 +479,10 @@ impl Renderer {
             .and_then(|selection| selection.window_id);
         let base_alpha = lerp(ctx.config.style.dim_alpha.clamp(0.0, 1.0), 1.0, emphasis);
         let mut overflow = CanvasOverflow::default();
+        let raw_row_scroll = self.anim.row_scroll(workspace.id);
 
         if workspace.windows().next().is_none() {
+            let start_x = focal_x - raw_row_scroll;
             // An empty workspace still occupies a rung on the vertical axis.
             let radius = ctx.config.style.empty_dot_radius;
             let dot_rect = Rect {
@@ -427,14 +513,25 @@ impl Renderer {
             };
         }
 
+        let col_layout = self.workspace_column_layout(workspace, ctx.config, ctx.metrics);
+        let mapped_scroll = col_layout.map_uniform_x(raw_row_scroll, ctx.metrics.column_step);
+        let start_x = focal_x - mapped_scroll;
+        let col_count = workspace.columns.len();
+        let has_floating = !workspace.floating.is_empty();
+
         let mut drawn: Vec<DrawnWindow<'_>> = Vec::new();
         for (column, windows) in workspace.columns.values().enumerate() {
             let in_vertical_stack = windows.len() > 1;
+            let slot_w = col_layout.stacked_title_width[column];
+            let has_following_column = column + 1 < col_count || has_floating;
+            let stacked_title_slot =
+                (in_vertical_stack && has_following_column && slot_w > 0.0).then_some(slot_w);
             for (stack_row, window) in windows.values().enumerate() {
-                let (slot_x, slot_y) = self.anim.window_slot(window.id).unwrap_or((
+                let (raw_slot_x, slot_y) = self.anim.window_slot(window.id).unwrap_or((
                     column as f32 * ctx.metrics.column_step,
                     stack_row as f32 * ctx.metrics.stack_step,
                 ));
+                let slot_x = col_layout.map_uniform_x(raw_slot_x, ctx.metrics.column_step);
                 if let Some(placed) = self.draw_canvas_window_icon(
                     pixmap,
                     ctx,
@@ -445,6 +542,7 @@ impl Renderer {
                         center_y: row_y + slot_y,
                         base_alpha,
                         in_vertical_stack,
+                        stacked_title_slot,
                     },
                     zones,
                 ) {
@@ -465,10 +563,11 @@ impl Renderer {
 
         let floating_start = workspace.columns.len();
         for (index, window) in workspace.floating.iter().enumerate() {
-            let slot_x = self.anim.window_slot(window.id).map_or(
+            let raw_slot_x = self.anim.window_slot(window.id).map_or(
                 (floating_start + index) as f32 * ctx.metrics.column_step,
                 |slot| slot.0,
             );
+            let slot_x = col_layout.map_uniform_x(raw_slot_x, ctx.metrics.column_step);
             if let Some(placed) = self.draw_canvas_window_icon(
                 pixmap,
                 ctx,
@@ -479,6 +578,7 @@ impl Renderer {
                     center_y: row_y,
                     base_alpha,
                     in_vertical_stack: false,
+                    stacked_title_slot: None,
                 },
                 zones,
             ) {
@@ -493,7 +593,7 @@ impl Renderer {
         }
 
         let below_title_bottom = if ctx.config.popup.show_titles {
-            self.draw_canvas_row_titles(pixmap, ctx, &drawn, selected_window, upper_clear_y)
+            self.draw_canvas_row_titles(pixmap, ctx, &drawn, selected_window)
         } else {
             None
         };
@@ -517,6 +617,7 @@ impl Renderer {
             center_y,
             base_alpha,
             in_vertical_stack,
+            stacked_title_slot,
         } = placement;
         let canvas = ctx.canvas;
         let config = ctx.config;
@@ -569,6 +670,7 @@ impl Renderer {
             focus,
             alpha,
             in_vertical_stack,
+            stacked_title_slot,
         })
     }
 
@@ -578,101 +680,48 @@ impl Renderer {
         ctx: &CanvasContext<'_>,
         drawn: &[DrawnWindow<'_>],
         selected_window: Option<u64>,
-        upper_clear_y: f32,
     ) -> Option<f32> {
         let canvas = ctx.canvas;
         let config = ctx.config;
         let size = config.style.title_font_size;
         let scale = self.render_scale;
-        let min_readable = (size * 2.4).max(24.0);
-        let mut above_spans: Vec<(f32, f32)> = Vec::new();
         let mut below_title_bottom: Option<f32> = None;
 
         for entry in drawn {
             let is_selected = selected_window == Some(entry.window.id);
             if entry.in_vertical_stack {
-                // Only vertical stacks place titles to the right; check sibling
-                // icons in the same vertical band so text never touches an
-                // adjacent column's icon.
-                let label = if entry.window.title.trim().is_empty() {
-                    self.icons
-                        .app_label(&entry.window.app_id)
-                        .unwrap_or_else(|| entry.window.app_id.clone())
-                } else {
-                    entry.window.title.clone()
-                };
-                let right_x = entry.rect.x + entry.rect.width + 5.0;
+                // Vertical stacks always place every visible window's title on
+                // the right inside the column's reserved horizontal title slot,
+                // clamped strictly before any neighbor icon and the canvas edge.
+                let label = self.stacked_window_label(entry.window);
+                let right_x = entry.center_x + ctx.metrics.focused * 0.5 + STACKED_TITLE_GAP;
                 let right_y = entry.center_y - size * 0.42;
-                let (max_right, blocked_by_neighbor) =
-                    right_title_bound(drawn, entry, right_x, right_y, size, canvas);
+                if overlaps_insert_zone(ctx.insert_y, right_y, size, config) {
+                    continue;
+                }
+                let mut max_right = right_title_bound(drawn, entry, right_x, right_y, size, canvas);
+                if let Some(slot_w) = entry.stacked_title_slot {
+                    max_right = max_right.min(right_x + slot_w + 1.0);
+                }
                 let available_right = (max_right - right_x).max(0.0);
-
-                if !blocked_by_neighbor || available_right >= min_readable {
-                    if overlaps_insert_zone(ctx.insert_y, right_y, size, config) {
-                        continue;
-                    }
-                    let text = self.text_mut();
-                    let title = truncate_label_to_width(text, &label, available_right, size);
-                    if !title.is_empty() {
-                        let mut color = if is_selected {
-                            config.style.text.get()
-                        } else {
-                            config.style.muted.get()
-                        };
-                        let weight = if is_selected { 1.0 } else { 0.78 };
-                        color.set_alpha(color.alpha() * entry.alpha * weight);
-                        text.draw(
-                            pixmap,
-                            &title,
-                            right_x * scale,
-                            right_y * scale,
-                            size * scale,
-                            color,
-                        );
-                    }
-                    continue;
-                }
-
-                // When a neighbor column blocks the right side of a stacked
-                // icon, only the focused item falls back above its icon;
-                // unselected blocked rows stay quiet so their titles do not
-                // span across adjacent columns and compete with the focal item.
-                if !is_selected {
-                    continue;
-                }
-                let above_y = entry.rect.y - size - 4.0;
-                if above_y >= upper_clear_y
-                    && !overlaps_insert_zone(ctx.insert_y, above_y, size, config)
-                {
-                    let (span_min, span_max) = clear_horizontal_span(
-                        drawn,
-                        &above_spans,
-                        entry.center_x,
-                        above_y,
-                        size,
-                        canvas,
+                let text = self.text_mut();
+                let title = truncate_label_to_width(text, &label, available_right, size);
+                if !title.is_empty() {
+                    let mut color = if is_selected {
+                        config.style.text.get()
+                    } else {
+                        config.style.muted.get()
+                    };
+                    let weight = if is_selected { 1.0 } else { 0.82 };
+                    color.set_alpha(color.alpha() * entry.alpha * weight);
+                    text.draw(
+                        pixmap,
+                        &title,
+                        right_x * scale,
+                        right_y * scale,
+                        size * scale,
+                        color,
                     );
-                    let avail_above = (span_max - span_min).max(0.0);
-                    if avail_above >= min_readable {
-                        let text = self.text_mut();
-                        let title = truncate_label_to_width(text, &label, avail_above, size);
-                        if !title.is_empty() {
-                            let width = text.measure(&title, size);
-                            let title_x = (entry.center_x - width * 0.5)
-                                .clamp(span_min, (span_max - width).max(span_min));
-                            let mut color = config.style.text.get();
-                            color.set_alpha(color.alpha() * entry.alpha);
-                            text.draw(
-                                pixmap,
-                                &title,
-                                title_x * scale,
-                                above_y * scale,
-                                size * scale,
-                                color,
-                            );
-                            above_spans.push((title_x - 4.0, title_x + width + 4.0));
-                        }
-                    }
                 }
             } else if is_selected {
                 let label = self
@@ -680,13 +729,18 @@ impl Renderer {
                     .app_label(&entry.window.app_id)
                     .unwrap_or_else(|| entry.window.title.clone());
                 let capped = truncate_label(&label, 18);
-                let title_y = (entry.rect.y + entry.rect.height + 2.0)
+                let below_pad = if entry.window.floating {
+                    entry.rect.width * 0.06 + 4.0
+                } else {
+                    2.0
+                };
+                let title_y = (entry.rect.y + entry.rect.height + below_pad)
                     .min(canvas.y + canvas.height - size - 1.0);
                 if overlaps_insert_zone(ctx.insert_y, title_y, size, config) {
                     continue;
                 }
                 let (span_min, span_max) =
-                    clear_horizontal_span(drawn, &[], entry.center_x, title_y, size, canvas);
+                    clear_horizontal_span(drawn, entry.center_x, title_y, size, canvas);
                 let avail_below = (span_max - span_min).max(0.0);
                 let text = self.text_mut();
                 let title = truncate_label_to_width(text, &capped, avail_below, size);
@@ -933,9 +987,8 @@ fn right_title_bound(
     title_y: f32,
     size: f32,
     canvas: Rect,
-) -> (f32, bool) {
+) -> f32 {
     let mut max_right = canvas.x + canvas.width - 4.0;
-    let mut blocked = false;
     let y_min = title_y - 2.0;
     let y_max = title_y + size + 2.0;
     for other in drawn {
@@ -945,20 +998,20 @@ fn right_title_bound(
         if !rects_overlap_y(other.rect, y_min, y_max) {
             continue;
         }
-        if other.rect.x >= entry.rect.x && other.rect.x + other.rect.width > right_x - 5.0 {
-            let limit = other.rect.x - 4.0;
+        if other.rect.x >= entry.rect.x
+            && other.rect.x + other.rect.width > right_x - STACKED_TITLE_GAP
+        {
+            let limit = other.rect.x - 5.0;
             if limit < max_right {
                 max_right = limit;
-                blocked = true;
             }
         }
     }
-    (max_right, blocked)
+    max_right
 }
 
 fn clear_horizontal_span(
     drawn: &[DrawnWindow<'_>],
-    occupied_spans: &[(f32, f32)],
     center_x: f32,
     title_y: f32,
     size: f32,
@@ -982,17 +1035,6 @@ fn clear_horizontal_span(
             min_x = min_x.max(right);
         } else if left >= center_x {
             max_x = max_x.min(left);
-        }
-    }
-
-    for &(sx0, sx1) in occupied_spans {
-        if sx0 <= center_x && sx1 >= center_x {
-            return (0.0, 0.0);
-        }
-        if sx1 <= center_x {
-            min_x = min_x.max(sx1);
-        } else if sx0 >= center_x {
-            max_x = max_x.min(sx0);
         }
     }
 
@@ -1089,6 +1131,7 @@ mod tests {
                 focus: 0.0,
                 alpha: 1.0,
                 in_vertical_stack: true,
+                stacked_title_slot: None,
             },
             DrawnWindow {
                 window: &w_bottom,
@@ -1103,6 +1146,7 @@ mod tests {
                 focus: 1.0,
                 alpha: 1.0,
                 in_vertical_stack: true,
+                stacked_title_slot: None,
             },
             DrawnWindow {
                 window: &w_next,
@@ -1117,41 +1161,54 @@ mod tests {
                 focus: 0.0,
                 alpha: 1.0,
                 in_vertical_stack: false,
+                stacked_title_slot: None,
             },
         ];
 
-        // Row 0 is blocked by column 2's row-0 icon.
-        let (max_right_top, blocked_top) = right_title_bound(
+        // Row 0 stops 5 px before column 2's row-0 icon.
+        let max_right_top = right_title_bound(
             &drawn,
             &drawn[0],
-            drawn[0].rect.x + drawn[0].rect.width + 5.0,
+            drawn[0].center_x + 20.0 + STACKED_TITLE_GAP,
             drawn[0].center_y - 12.0 * 0.42,
             12.0,
             canvas,
         );
-        assert!(blocked_top);
-        assert!((max_right_top - 214.0).abs() < 1e-3);
+        assert!((max_right_top - 213.0).abs() < 1e-3);
 
         // Row 1 has no icon in column 2 at its vertical band, so it gets the full canvas width.
-        let (max_right_bottom, blocked_bottom) = right_title_bound(
+        let max_right_bottom = right_title_bound(
             &drawn,
             &drawn[1],
-            drawn[1].rect.x + drawn[1].rect.width + 5.0,
+            drawn[1].center_x + 20.0 + STACKED_TITLE_GAP,
             drawn[1].center_y - 12.0 * 0.42,
             12.0,
             canvas,
         );
-        assert!(!blocked_bottom);
         assert!((max_right_bottom - (canvas.width - 4.0)).abs() < 1e-3);
 
         // Above row 0 is clear across the canvas, whereas above row 1 is occupied by row 0's icon.
         let (min_above_top, max_above_top) =
-            clear_horizontal_span(&drawn, &[], drawn[0].center_x, 42.0, 12.0, canvas);
+            clear_horizontal_span(&drawn, drawn[0].center_x, 42.0, 12.0, canvas);
         assert!(max_above_top - min_above_top > 300.0);
 
         let (min_above_bottom, max_above_bottom) =
-            clear_horizontal_span(&drawn, &[], drawn[1].center_x, 86.0, 12.0, canvas);
+            clear_horizontal_span(&drawn, drawn[1].center_x, 86.0, 12.0, canvas);
         assert_eq!((min_above_bottom, max_above_bottom), (0.0, 0.0));
+    }
+
+    #[test]
+    fn variable_column_layout_maps_uniform_slots_and_preserves_centering() {
+        let layout = WorkspaceColumnLayout {
+            column_x: vec![0.0, 50.0, 210.0, 260.0],
+            stacked_title_width: vec![0.0, 104.0, 0.0],
+        };
+        assert!((layout.map_uniform_x(0.0, 50.0) - 0.0).abs() < 1e-4);
+        assert!((layout.map_uniform_x(50.0, 50.0) - 50.0).abs() < 1e-4);
+        assert!((layout.map_uniform_x(75.0, 50.0) - 130.0).abs() < 1e-4);
+        assert!((layout.map_uniform_x(100.0, 50.0) - 210.0).abs() < 1e-4);
+        assert!((layout.map_uniform_x(150.0, 50.0) - 260.0).abs() < 1e-4);
+        assert!((layout.map_uniform_x(200.0, 50.0) - 310.0).abs() < 1e-4);
     }
 
     #[test]

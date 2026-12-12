@@ -418,7 +418,9 @@ enum MatrixCell {
     Urgent,
     Drag,
     TitlesStacked,
+    TitlesStackedUpper,
     TitlesOff,
+    Floating,
     Scale2,
     NarrowCanvas,
     NarrowStacked,
@@ -428,7 +430,7 @@ enum MatrixCell {
     UrgentBadge,
 }
 
-const MATRIX_CELLS: [(&str, MatrixCell); 16] = [
+const MATRIX_CELLS: [(&str, MatrixCell); 18] = [
     ("manual", MatrixCell::Manual),
     ("peek-armed", MatrixCell::PeekArmed),
     ("peek", MatrixCell::Peek),
@@ -437,7 +439,9 @@ const MATRIX_CELLS: [(&str, MatrixCell); 16] = [
     ("urgent", MatrixCell::Urgent),
     ("drag", MatrixCell::Drag),
     ("titles-stacked", MatrixCell::TitlesStacked),
+    ("titles-stacked-upper", MatrixCell::TitlesStackedUpper),
     ("titles-off", MatrixCell::TitlesOff),
+    ("floating", MatrixCell::Floating),
     ("scale2", MatrixCell::Scale2),
     ("narrow-canvas", MatrixCell::NarrowCanvas),
     ("narrow-stacked", MatrixCell::NarrowStacked),
@@ -447,7 +451,13 @@ const MATRIX_CELLS: [(&str, MatrixCell); 16] = [
     ("urgent-badge", MatrixCell::UrgentBadge),
 ];
 
-fn build_snapshot(urgent: bool, stacked: bool, long_titles: bool, long_outputs: bool) -> Snapshot {
+fn build_snapshot(
+    urgent: bool,
+    stacked: bool,
+    floating: bool,
+    long_titles: bool,
+    long_outputs: bool,
+) -> Snapshot {
     let host_name = if long_outputs { LONG_HOST } else { HOST };
     let secondary_name = if long_outputs {
         LONG_SECONDARY
@@ -474,6 +484,23 @@ fn build_snapshot(urgent: bool, stacked: bool, long_titles: bool, long_outputs: 
             "row": row
         })
     };
+    let mut ws1_windows = vec![
+        window(1, 1, "kitty", t1, 0, 0),
+        window(2, 1, "firefox", t2, 1, 0),
+        window(3, 1, "org.gnome.Nautilus", t3, files_column, files_row),
+        window(4, 1, "code", "Visual Studio Code", code_column, 0),
+    ];
+    if floating {
+        ws1_windows.push(json!({
+            "id": 5,
+            "workspace_id": 1,
+            "app_id": "org.gnome.Calculator",
+            "title": "Calculator",
+            "focused": false,
+            "urgent": false,
+            "floating": true
+        }));
+    }
     let value = json!({
         "generation": 1,
         "focused_window": 1,
@@ -487,12 +514,7 @@ fn build_snapshot(urgent: bool, stacked: bool, long_titles: bool, long_outputs: 
                 "workspaces": [
                     {
                         "id": 1, "index": 1, "active": true, "focused": true, "active_window": 1,
-                        "windows": [
-                            window(1, 1, "kitty", t1, 0, 0),
-                            window(2, 1, "firefox", t2, 1, 0),
-                            window(3, 1, "org.gnome.Nautilus", t3, files_column, files_row),
-                            window(4, 1, "code", "Visual Studio Code", code_column, 0)
-                        ]
+                        "windows": ws1_windows
                     },
                     {
                         "id": 2, "index": 2, "active": false, "focused": false, "active_window": 11,
@@ -630,6 +652,35 @@ fn canvas_device_boxes(
         .collect()
 }
 
+fn perturb_color(color: StyleColor) -> StyleColor {
+    let [r, g, b, _] = color.to_rgba8();
+    StyleColor::parse(&format!(
+        "#ff{:02x}{:02x}{:02x}",
+        r ^ 0x80,
+        g ^ 0x80,
+        b ^ 0x80
+    ))
+    .expect("perturbed hex color parses")
+}
+
+fn with_perturbed_text_colors(config: &Config) -> Config {
+    let mut perturbed = config.clone();
+    perturbed.style.text = perturb_color(config.style.text);
+    perturbed.style.muted = perturb_color(config.style.muted);
+    perturbed
+}
+
+fn rect_contains_point(rect: Rect, x: f32, y: f32) -> bool {
+    x >= rect.x && y >= rect.y && x < rect.x + rect.width && y < rect.y + rect.height
+}
+
+#[derive(Clone, Copy)]
+struct StackedIconCheck {
+    window_id: u64,
+    icon: Rect,
+    max_right_x: Option<f32>,
+}
+
 struct TextBoundsInput<'a> {
     label: &'a str,
     kind: &'a str,
@@ -639,14 +690,16 @@ struct TextBoundsInput<'a> {
     surface_height: u32,
     scale: u32,
     zones: &'a [HitZone],
-    stacked_icon: Option<Rect>,
+    stacked_icons: &'a [StackedIconCheck],
+    ignore_rects: &'a [Rect],
 }
 
 /// Real pixel-diff check for painted text (`show_titles` or `show_labels`):
 /// 1. Painted diff pixels must be non-empty (cannot cheat by dropping text).
 /// 2. Every painted diff pixel must stay inside a canvas rect (+1 logical px AA tolerance).
-/// 3. When `stacked_icon` is given, diff pixels must exist to the right of the
-///    stacked icon (`x > icon.x + icon.width`, enforcing `UX_SPEC.md:519-521`).
+/// 3. For every visible stacked row in `stacked_icons`, diff pixels must exist to
+///    the right of that row's icon (`x > icon.x + icon.width`) and strictly before
+///    any following column (`x < max_right_x`, enforcing `UX_SPEC.md:515-517`).
 fn check_text_pixel_bounds(input: &TextBoundsInput<'_>) -> Vec<String> {
     let device_w = input.surface_width * input.scale;
     let device_h = input.surface_height * input.scale;
@@ -654,7 +707,7 @@ fn check_text_pixel_bounds(input: &TextBoundsInput<'_>) -> Vec<String> {
     let mut violations = Vec::new();
     let mut diff_count = 0usize;
     let mut outside_pixel: Option<(u32, u32)> = None;
-    let mut right_of_stacked_count = 0usize;
+    let mut right_of_stacked_counts = vec![0usize; input.stacked_icons.len()];
     let s = input.scale as f32;
 
     for y in 0..device_h {
@@ -664,18 +717,27 @@ fn check_text_pixel_bounds(input: &TextBoundsInput<'_>) -> Vec<String> {
             if input.with_text[off..off + 4] == input.without_text[off..off + 4] {
                 continue;
             }
+            let lx = x as f32 / s;
+            let ly = y as f32 / s;
+            if input
+                .ignore_rects
+                .iter()
+                .any(|rect| rect_contains_point(*rect, lx, ly))
+            {
+                continue;
+            }
             diff_count += 1;
             if !canvases.iter().any(|b| b.contains_pixel(x, y)) && outside_pixel.is_none() {
                 outside_pixel = Some((x, y));
             }
-            if let Some(icon) = input.stacked_icon {
-                let lx = x as f32 / s;
-                let ly = y as f32 / s;
+            for (idx, check) in input.stacked_icons.iter().enumerate() {
+                let icon = check.icon;
                 if lx > icon.x + icon.width
+                    && check.max_right_x.is_none_or(|limit| lx < limit)
                     && ly >= icon.y - 2.0
                     && ly <= icon.y + icon.height + 2.0
                 {
-                    right_of_stacked_count += 1;
+                    right_of_stacked_counts[idx] += 1;
                 }
             }
         }
@@ -693,13 +755,14 @@ fn check_text_pixel_bounds(input: &TextBoundsInput<'_>) -> Vec<String> {
             input.label, input.kind
         ));
     }
-    if let Some(icon) = input.stacked_icon
-        && right_of_stacked_count == 0
-    {
-        violations.push(format!(
-            "{}: stacked {} has no painted pixels to the right of stacked icon ({:.1},{:.1} {:.1}x{:.1})",
-            input.label, input.kind, icon.x, icon.y, icon.width, icon.height
-        ));
+    for (idx, check) in input.stacked_icons.iter().enumerate() {
+        if right_of_stacked_counts[idx] == 0 {
+            let icon = check.icon;
+            violations.push(format!(
+                "{}: stacked window {} {} has no painted pixels to the right of stacked icon ({:.1},{:.1} {:.1}x{:.1})",
+                input.label, check.window_id, input.kind, icon.x, icon.y, icon.width, icon.height
+            ));
+        }
     }
     violations
 }
@@ -914,7 +977,11 @@ fn evaluate_matrix_cell(
             | MatrixCell::UrgentGlow
             | MatrixCell::UrgentBadge
     );
-    let stacked = matches!(cell, MatrixCell::TitlesStacked | MatrixCell::NarrowStacked);
+    let stacked = matches!(
+        cell,
+        MatrixCell::TitlesStacked | MatrixCell::TitlesStackedUpper | MatrixCell::NarrowStacked
+    );
+    let floating = matches!(cell, MatrixCell::Floating);
     let long_titles = matches!(
         cell,
         MatrixCell::NarrowCanvas | MatrixCell::NarrowStacked | MatrixCell::LongLabels
@@ -949,10 +1016,12 @@ fn evaluate_matrix_cell(
     }
 
     let host_name = if long_outputs { LONG_HOST } else { HOST };
-    let snapshot = build_snapshot(urgent, stacked, long_titles, long_outputs);
+    let snapshot = build_snapshot(urgent, stacked, floating, long_titles, long_outputs);
     let (sel_ws, sel_win) = match cell {
         MatrixCell::Manual => (2, 12),
         MatrixCell::TitlesStacked | MatrixCell::NarrowStacked => (1, 3),
+        MatrixCell::TitlesStackedUpper => (1, 2),
+        MatrixCell::Floating => (1, 5),
         MatrixCell::Urgent
         | MatrixCell::UrgentRing
         | MatrixCell::UrgentGlow
@@ -994,6 +1063,8 @@ fn evaluate_matrix_cell(
             | MatrixCell::PeekArmed
             | MatrixCell::Drag
             | MatrixCell::TitlesStacked
+            | MatrixCell::TitlesStackedUpper
+            | MatrixCell::Floating
             | MatrixCell::Scale2
             | MatrixCell::NarrowCanvas
             | MatrixCell::NarrowStacked
@@ -1079,40 +1150,139 @@ fn evaluate_matrix_cell(
 
     // Real pixel-diff text bounds verification against rendered canvas rects.
     if config.popup.show_titles {
-        let mut cfg_no_titles = config.clone();
-        cfg_no_titles.popup.show_titles = false;
-        let without_titles = renderer
-            .render(
-                &surface,
-                &snapshot,
-                &cfg_no_titles,
-                drag.as_ref(),
-                Some(&visual),
-            )
-            .expect("no-titles baseline render")
-            .pixels
-            .to_vec();
-        let stacked_icon = if stacked {
-            zones.iter().find_map(|zone| match zone.target {
+        if stacked {
+            // Stacked columns reserve horizontal title space when `show_titles` is
+            // enabled, so toggling `show_titles` shifts trailing columns. Perturb
+            // `text` and `muted` colors with identical layout and mask out window
+            // icon rects to isolate painted title glyphs cleanly.
+            let cfg_recolored = with_perturbed_text_colors(&config);
+            let recolored = renderer
+                .render(
+                    &surface,
+                    &snapshot,
+                    &cfg_recolored,
+                    drag.as_ref(),
+                    Some(&visual),
+                )
+                .expect("recolored-titles baseline render")
+                .pixels
+                .to_vec();
+            let next_col_x = zones.iter().find_map(|zone| match zone.target {
                 HitTarget::Window {
-                    window_id, rect, ..
-                } if window_id == sel_win => Some(rect),
+                    window_id: 4, rect, ..
+                } => Some(rect.x),
                 _ => None,
-            })
+            });
+            let stacked_icons: Vec<StackedIconCheck> = [2u64, 3u64]
+                .into_iter()
+                .filter_map(|id| {
+                    zones.iter().find_map(|zone| match zone.target {
+                        HitTarget::Window {
+                            window_id, rect, ..
+                        } if window_id == id => Some(StackedIconCheck {
+                            window_id,
+                            icon: rect,
+                            max_right_x: next_col_x,
+                        }),
+                        _ => None,
+                    })
+                })
+                .collect();
+            if stacked_icons.len() < 2 {
+                violations.push(format!(
+                    "{label}: expected both stacked rows (ids 2 and 3) visible in hit zones, found {}",
+                    stacked_icons.len()
+                ));
+            }
+            let icon_rects: Vec<Rect> = zones
+                .iter()
+                .filter_map(|zone| match zone.target {
+                    HitTarget::Window { rect, .. } => Some(rect),
+                    _ => None,
+                })
+                .collect();
+            violations.extend(check_text_pixel_bounds(&TextBoundsInput {
+                label: &label,
+                kind: "title",
+                with_text: &pixels,
+                without_text: &recolored,
+                surface_width: width,
+                surface_height: height,
+                scale,
+                zones: &zones,
+                stacked_icons: &stacked_icons,
+                ignore_rects: &icon_rects,
+            }));
         } else {
-            None
-        };
-        violations.extend(check_text_pixel_bounds(&TextBoundsInput {
-            label: &label,
-            kind: "title",
-            with_text: &pixels,
-            without_text: &without_titles,
-            surface_width: width,
-            surface_height: height,
-            scale,
-            zones: &zones,
-            stacked_icon,
-        }));
+            let mut cfg_no_titles = config.clone();
+            cfg_no_titles.popup.show_titles = false;
+            let without_titles = renderer
+                .render(
+                    &surface,
+                    &snapshot,
+                    &cfg_no_titles,
+                    drag.as_ref(),
+                    Some(&visual),
+                )
+                .expect("no-titles baseline render")
+                .pixels
+                .to_vec();
+            violations.extend(check_text_pixel_bounds(&TextBoundsInput {
+                label: &label,
+                kind: "title",
+                with_text: &pixels,
+                without_text: &without_titles,
+                surface_width: width,
+                surface_height: height,
+                scale,
+                zones: &zones,
+                stacked_icons: &[],
+                ignore_rects: &[],
+            }));
+        }
+    }
+    if floating {
+        let win5_rect = zones.iter().find_map(|zone| match zone.target {
+            HitTarget::Window {
+                window_id: 5, rect, ..
+            } => Some(rect),
+            _ => None,
+        });
+        if win5_rect.is_none() {
+            violations.push(format!(
+                "{label}: floating window 5 is missing from visible canvas hit zones"
+            ));
+        } else {
+            // Confirm the floating indicator (disc + dashed ring) itself renders
+            // visibly by comparing the exact same scene with window 5 tiled.
+            let mut tiled_snapshot = snapshot.clone();
+            if let Some(ws1) = tiled_snapshot
+                .outputs
+                .get_mut(host_name)
+                .and_then(|o| o.workspaces.first_mut())
+                && let Some(mut win) = ws1.floating.pop()
+            {
+                win.floating = false;
+                let next_col = ws1.columns.keys().next_back().map_or(1, |c| c + 1);
+                ws1.columns.entry(next_col).or_default().insert(1, win);
+            }
+            let tiled_pixels = renderer
+                .render(
+                    &surface,
+                    &tiled_snapshot,
+                    &config,
+                    drag.as_ref(),
+                    Some(&visual),
+                )
+                .expect("tiled comparison render")
+                .pixels
+                .to_vec();
+            if pixels == tiled_pixels {
+                violations.push(format!(
+                    "{label}: floating window 5 rendered identically to tiled window (floating indicator invisible)"
+                ));
+            }
+        }
     }
     if config.popup.show_labels {
         let mut cfg_no_labels = config.clone();
@@ -1137,7 +1307,8 @@ fn evaluate_matrix_cell(
             surface_height: height,
             scale,
             zones: &zones,
-            stacked_icon: None,
+            stacked_icons: &[],
+            ignore_rects: &[],
         }));
     }
 
@@ -1284,7 +1455,8 @@ fn seeded_clipping_violation_fails_gate() {
         surface_height: h,
         scale: 1,
         zones: &good_zones,
-        stacked_icon: None,
+        stacked_icons: &[],
+        ignore_rects: &[],
     });
     assert!(
         dropped_violations
@@ -1306,7 +1478,8 @@ fn seeded_clipping_violation_fails_gate() {
         surface_height: h,
         scale: 1,
         zones: &good_zones,
-        stacked_icon: None,
+        stacked_icons: &[],
+        ignore_rects: &[],
     });
     assert!(
         escape_violations
@@ -1315,32 +1488,50 @@ fn seeded_clipping_violation_fails_gate() {
         "expected canvas escape text violation, got: {escape_violations:?}"
     );
 
-    let mut below_only = pixels.clone();
-    let below_off = ((190 * w + 140) * 4) as usize;
-    below_only[below_off] = 255;
-    below_only[below_off + 3] = 255;
-    let stacked_icon = Rect {
-        x: 130.0,
-        y: 130.0,
-        width: 32.0,
-        height: 32.0,
-    };
+    let mut one_row_only = pixels.clone();
+    // Paint text only to the right of lower stacked row (id 3); upper row (id 2) is dropped.
+    let lower_right_off = ((190 * w + 172) * 4) as usize;
+    one_row_only[lower_right_off] = 255;
+    one_row_only[lower_right_off + 3] = 255;
+    let stacked_checks = [
+        StackedIconCheck {
+            window_id: 2,
+            icon: Rect {
+                x: 130.0,
+                y: 130.0,
+                width: 32.0,
+                height: 32.0,
+            },
+            max_right_x: Some(250.0),
+        },
+        StackedIconCheck {
+            window_id: 3,
+            icon: Rect {
+                x: 130.0,
+                y: 174.0,
+                width: 32.0,
+                height: 32.0,
+            },
+            max_right_x: Some(250.0),
+        },
+    ];
     let stacked_violations = check_text_pixel_bounds(&TextBoundsInput {
-        label: "seeded-stacked-below-only",
+        label: "seeded-stacked-dropped-upper",
         kind: "title",
-        with_text: &below_only,
+        with_text: &one_row_only,
         without_text: &pixels,
         surface_width: w,
         surface_height: h,
         scale: 1,
         zones: &good_zones,
-        stacked_icon: Some(stacked_icon),
+        stacked_icons: &stacked_checks,
+        ignore_rects: &[],
     });
     assert!(
         stacked_violations
             .iter()
-            .any(|v| v.contains("to the right of stacked icon")),
-        "expected stacked-right violation, got: {stacked_violations:?}"
+            .any(|v| v.contains("stacked window 2") && v.contains("to the right of stacked icon")),
+        "expected dropped upper stacked row violation, got: {stacked_violations:?}"
     );
 }
 
@@ -1452,6 +1643,78 @@ fn count_dual_diff_pixels(a: &[u8], b: &[u8], c: &[u8]) -> usize {
         .count()
 }
 
+fn rects_match(a: Rect, b: Rect) -> bool {
+    (a.x - b.x).abs() < 0.01
+        && (a.y - b.y).abs() < 0.01
+        && (a.width - b.width).abs() < 0.01
+        && (a.height - b.height).abs() < 0.01
+}
+
+fn pixel_rgb_delta(a: &[u8], b: &[u8]) -> u16 {
+    a[0].abs_diff(b[0]) as u16 + a[1].abs_diff(b[1]) as u16 + a[2].abs_diff(b[2]) as u16
+}
+
+struct ShiftedOverlapInput<'a> {
+    with_titles: &'a [u8],
+    with_recolored: &'a [u8],
+    without_titles: &'a [u8],
+    without_recolored: &'a [u8],
+    width: u32,
+    height: u32,
+    rect_with: Rect,
+    rect_without: Rect,
+}
+
+/// Detect title pixels overlapping a window whose icon rect shifted horizontally
+/// when `show_titles` reserved stacked title space, without false positives from
+/// either the icon's shift or its own fallback-icon glyph.
+fn count_shifted_title_overlap_in_rect(input: &ShiftedOverlapInput<'_>) -> usize {
+    let w_px = input.rect_with.width.ceil().max(0.0) as i32;
+    let h_px = input.rect_with.height.ceil().max(0.0) as i32;
+    let x0_with = input.rect_with.x.floor() as i32;
+    let y0_with = input.rect_with.y.floor() as i32;
+    let x0_without = input.rect_without.x.floor() as i32;
+    let y0_without = input.rect_without.y.floor() as i32;
+    let stride = input.width as usize * 4;
+    let mut diffs = 0usize;
+    for dy in 0..h_px {
+        let yw = y0_with + dy;
+        let yo = y0_without + dy;
+        if yw < 0 || yw >= input.height as i32 {
+            continue;
+        }
+        for dx in 0..w_px {
+            let xw = x0_with + dx;
+            let xo = x0_without + dx;
+            if xw < 0 || xw >= input.width as i32 {
+                continue;
+            }
+            let off_w = yw as usize * stride + xw as usize * 4;
+            let delta_w = pixel_rgb_delta(
+                &input.with_titles[off_w..off_w + 4],
+                &input.with_recolored[off_w..off_w + 4],
+            );
+            if delta_w == 0 {
+                continue;
+            }
+            let delta_o =
+                if xo >= 0 && xo < input.width as i32 && yo >= 0 && yo < input.height as i32 {
+                    let off_o = yo as usize * stride + xo as usize * 4;
+                    pixel_rgb_delta(
+                        &input.without_titles[off_o..off_o + 4],
+                        &input.without_recolored[off_o..off_o + 4],
+                    )
+                } else {
+                    0
+                };
+            if delta_o == 0 || delta_w > delta_o + 4 {
+                diffs += 1;
+            }
+        }
+    }
+    diffs
+}
+
 struct TitleOverlapReport {
     total_px: usize,
     details: Vec<String>,
@@ -1471,7 +1734,7 @@ fn check_title_overlap(
         base.popup.canvas_width = ConfigLength::pixels(160.0);
         base.popup.canvas_height = ConfigLength::pixels(120.0);
     }
-    let snapshot = build_snapshot(false, stacked, narrow, false);
+    let snapshot = build_snapshot(false, stacked, false, narrow, false);
     let visual = SelectionVisual {
         output: HOST.into(),
         workspace_id: sel.0,
@@ -1495,8 +1758,12 @@ fn check_title_overlap(
     };
     let open: HashSet<String> = snapshot.outputs.keys().cloned().collect();
 
-    let render = |show_titles: bool, with_hover: bool| -> (Vec<u8>, Vec<HitZone>) {
-        let mut cfg = base.clone();
+    let render = |show_titles: bool, with_hover: bool, recolor: bool| -> (Vec<u8>, Vec<HitZone>) {
+        let mut cfg = if recolor {
+            with_perturbed_text_colors(&base)
+        } else {
+            base.clone()
+        };
         cfg.popup.show_titles = show_titles;
         let mut renderer = Renderer::new();
         renderer.set_panel_input_active(true);
@@ -1531,8 +1798,9 @@ fn check_title_overlap(
         (pixels, zones)
     };
 
-    let (with_titles, zones) = render(true, hover_workspace);
-    let (without_titles, _) = render(false, hover_workspace);
+    let (with_titles, zones) = render(true, hover_workspace, false);
+    let (without_titles, zones_without) = render(false, hover_workspace, false);
+    let mut recolored_pair: Option<(Vec<u8>, Vec<u8>)> = None;
     let mut total_px = 0usize;
     let mut details = Vec::new();
     for zone in &zones {
@@ -1540,8 +1808,34 @@ fn check_title_overlap(
             window_id, rect, ..
         } = zone.target
         {
-            let diff_px =
-                count_diff_pixels_in_rect(&with_titles, &without_titles, width, height, rect);
+            let rect_without = zones_without.iter().find_map(|z| match z.target {
+                HitTarget::Window {
+                    window_id: id,
+                    rect: r,
+                    ..
+                } if id == window_id => Some(r),
+                _ => None,
+            });
+            let diff_px = if rect_without.is_some_and(|rw| rects_match(rect, rw)) {
+                count_diff_pixels_in_rect(&with_titles, &without_titles, width, height, rect)
+            } else {
+                let (with_recolored, without_recolored) = recolored_pair.get_or_insert_with(|| {
+                    (
+                        render(true, hover_workspace, true).0,
+                        render(false, hover_workspace, true).0,
+                    )
+                });
+                count_shifted_title_overlap_in_rect(&ShiftedOverlapInput {
+                    with_titles: &with_titles,
+                    with_recolored,
+                    without_titles: &without_titles,
+                    without_recolored,
+                    width,
+                    height,
+                    rect_with: rect,
+                    rect_without: rect_without.unwrap_or(rect),
+                })
+            };
             if diff_px > 0 {
                 total_px += diff_px;
                 details.push(format!(
@@ -1551,7 +1845,7 @@ fn check_title_overlap(
         }
     }
     if hover_workspace {
-        let (without_titles_no_hover, _) = render(false, false);
+        let (without_titles_no_hover, _) = render(false, false, false);
         let hover_overlap_px =
             count_dual_diff_pixels(&with_titles, &without_titles, &without_titles_no_hover);
         if hover_overlap_px > 0 {
@@ -1592,7 +1886,9 @@ fn popup_titles_do_not_overlap_window_icons() {
         ("peek", false, false, false, (1, 1)),
         ("narrow-canvas", false, true, false, (1, 1)),
         ("titles-stacked", true, false, false, (1, 3)),
+        ("titles-stacked-upper", true, false, false, (1, 2)),
         ("narrow-stacked", true, true, false, (1, 3)),
+        ("narrow-stacked-upper", true, true, false, (1, 2)),
         ("hover-workspace", false, false, true, (1, 1)),
     ];
     let mut violations = Vec::new();

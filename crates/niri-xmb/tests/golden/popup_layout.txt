@@ -158,7 +158,7 @@ titles-stacked: WorkspaceInsert { output: "DP-1", index: 2 } 906.0,740.0 368.0x6
 titles-stacked: Window { workspace_id: 1, window_id: 1, rect: Rect { x: 1024.0, y: 656.0, width: 32.0, height: 32.0 }, canvas: Some(Rect { x: 906.0, y: 597.6, width: 368.0, height: 244.8 }) } 1024.0,656.0 32.0x32.0
 titles-stacked: Window { workspace_id: 1, window_id: 2, rect: Rect { x: 1074.0, y: 656.0, width: 32.0, height: 32.0 }, canvas: Some(Rect { x: 906.0, y: 597.6, width: 368.0, height: 244.8 }) } 1074.0,656.0 32.0x32.0
 titles-stacked: Window { workspace_id: 1, window_id: 3, rect: Rect { x: 1070.0, y: 700.0, width: 40.0, height: 40.0 }, canvas: Some(Rect { x: 906.0, y: 597.6, width: 368.0, height: 244.8 }) } 1070.0,700.0 40.0x40.0
-titles-stacked: Window { workspace_id: 1, window_id: 4, rect: Rect { x: 1124.0, y: 656.0, width: 32.0, height: 32.0 }, canvas: Some(Rect { x: 906.0, y: 597.6, width: 368.0, height: 244.8 }) } 1124.0,656.0 32.0x32.0
+titles-stacked: Window { workspace_id: 1, window_id: 4, rect: Rect { x: 1239.0, y: 656.0, width: 32.0, height: 32.0 }, canvas: Some(Rect { x: 906.0, y: 597.6, width: 368.0, height: 244.8 }) } 1239.0,656.0 32.0x32.0
 titles-stacked: Window { workspace_id: 2, window_id: 11, rect: Rect { x: 1074.0, y: 808.0, width: 32.0, height: 32.0 }, canvas: Some(Rect { x: 906.0, y: 597.6, width: 368.0, height: 244.8 }) } 1074.0,808.0 32.0x32.0
 titles-stacked: Window { workspace_id: 2, window_id: 12, rect: Rect { x: 1124.0, y: 808.0, width: 32.0, height: 32.0 }, canvas: Some(Rect { x: 906.0, y: 597.6, width: 368.0, height: 244.8 }) } 1124.0,808.0 32.0x32.0
 titles-stacked: Workspace { workspace_id: 4 } 1286.0,692.0 368.0x56.0
@@ -218,10 +218,10 @@ floating: Canvas { workspace_id: 3, rect: Rect { x: 906.0, y: 597.6, width: 368.
 floating: WorkspaceInsert { output: "DP-1", index: 1 } 906.0,597.6 368.0x102.4
 floating: WorkspaceInsert { output: "DP-1", index: 2 } 906.0,740.0 368.0x16.0
 floating: WorkspaceInsert { output: "DP-1", index: 3 } 906.0,796.0 368.0x16.0
-floating: Window { workspace_id: 1, window_id: 1, rect: Rect { x: 1070.0, y: 700.0, width: 40.0, height: 40.0 }, canvas: Some(Rect { x: 906.0, y: 597.6, width: 368.0, height: 244.8 }) } 1070.0,700.0 40.0x40.0
-floating: Window { workspace_id: 1, window_id: 2, rect: Rect { x: 1124.0, y: 704.0, width: 32.0, height: 32.0 }, canvas: Some(Rect { x: 906.0, y: 597.6, width: 368.0, height: 244.8 }) } 1124.0,704.0 32.0x32.0
-floating: Window { workspace_id: 1, window_id: 3, rect: Rect { x: 1174.0, y: 704.0, width: 32.0, height: 32.0 }, canvas: Some(Rect { x: 906.0, y: 597.6, width: 368.0, height: 244.8 }) } 1174.0,704.0 32.0x32.0
-floating: Window { workspace_id: 1, window_id: 4, rect: Rect { x: 1224.0, y: 704.0, width: 32.0, height: 32.0 }, canvas: Some(Rect { x: 906.0, y: 597.6, width: 368.0, height: 244.8 }) } 1224.0,704.0 32.0x32.0
+floating: Window { workspace_id: 1, window_id: 2, rect: Rect { x: 924.0, y: 704.0, width: 32.0, height: 32.0 }, canvas: Some(Rect { x: 906.0, y: 597.6, width: 368.0, height: 244.8 }) } 924.0,704.0 32.0x32.0
+floating: Window { workspace_id: 1, window_id: 3, rect: Rect { x: 974.0, y: 704.0, width: 32.0, height: 32.0 }, canvas: Some(Rect { x: 906.0, y: 597.6, width: 368.0, height: 244.8 }) } 974.0,704.0 32.0x32.0
+floating: Window { workspace_id: 1, window_id: 4, rect: Rect { x: 1024.0, y: 704.0, width: 32.0, height: 32.0 }, canvas: Some(Rect { x: 906.0, y: 597.6, width: 368.0, height: 244.8 }) } 1024.0,704.0 32.0x32.0
+floating: Window { workspace_id: 1, window_id: 5, rect: Rect { x: 1070.0, y: 700.0, width: 40.0, height: 40.0 }, canvas: Some(Rect { x: 906.0, y: 597.6, width: 368.0, height: 244.8 }) } 1070.0,700.0 40.0x40.0
 floating: Window { workspace_id: 2, window_id: 11, rect: Rect { x: 1074.0, y: 760.0, width: 32.0, height: 32.0 }, canvas: Some(Rect { x: 906.0, y: 597.6, width: 368.0, height: 244.8 }) } 1074.0,760.0 32.0x32.0
 floating: Window { workspace_id: 2, window_id: 12, rect: Rect { x: 1124.0, y: 760.0, width: 32.0, height: 32.0 }, canvas: Some(Rect { x: 906.0, y: 597.6, width: 368.0, height: 244.8 }) } 1124.0,760.0 32.0x32.0
 floating: Workspace { workspace_id: 4 } 1286.0,692.0 368.0x56.0
@@ -280,7 +280,6 @@ narrow-stacked: WorkspaceInsert { output: "DP-1", index: 2 } 1114.0,740.0 160.0x
 narrow-stacked: Window { workspace_id: 1, window_id: 1, rect: Rect { x: 1128.0, y: 656.0, width: 32.0, height: 32.0 }, canvas: Some(Rect { x: 1114.0, y: 660.0, width: 160.0, height: 120.0 }) } 1128.0,660.0 32.0x28.0
 narrow-stacked: Window { workspace_id: 1, window_id: 2, rect: Rect { x: 1178.0, y: 656.0, width: 32.0, height: 32.0 }, canvas: Some(Rect { x: 1114.0, y: 660.0, width: 160.0, height: 120.0 }) } 1178.0,660.0 32.0x28.0
 narrow-stacked: Window { workspace_id: 1, window_id: 3, rect: Rect { x: 1174.0, y: 700.0, width: 40.0, height: 40.0 }, canvas: Some(Rect { x: 1114.0, y: 660.0, width: 160.0, height: 120.0 }) } 1174.0,700.0 40.0x40.0
-narrow-stacked: Window { workspace_id: 1, window_id: 4, rect: Rect { x: 1228.0, y: 656.0, width: 32.0, height: 32.0 }, canvas: Some(Rect { x: 1114.0, y: 660.0, width: 160.0, height: 120.0 }) } 1228.0,660.0 32.0x28.0
 narrow-stacked: Workspace { workspace_id: 4 } 1286.0,692.0 160.0x56.0
 narrow-stacked: Canvas { workspace_id: 4, rect: Rect { x: 1286.0, y: 660.0, width: 160.0, height: 120.0 } } 1286.0,692.0 160.0x56.0
 narrow-stacked: WorkspaceInsert { output: "eDP-1", index: 1 } 1286.0,660.0 160.0x40.0
