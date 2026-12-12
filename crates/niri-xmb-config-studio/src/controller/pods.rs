@@ -566,16 +566,22 @@ impl StudioApp {
             let sections = consumer_sections(enabled);
             if sections.source {
                 let choice = self.source_choice(consumer);
-                ui.horizontal(|ui| {
-                    // Read-only: the source is assigned on the Buttons page,
-                    // with every other input assignment.
-                    let hint = self.conflict_hint(consumer, &["C1", "C2", "C3", "C4"]);
+                let source_path = if is_pointer {
+                    "gamepad.navi.pointer.source"
+                } else {
+                    "gamepad.navi.pointer.scroll_source"
+                };
+                // Read-only: the source is assigned on the Buttons page,
+                // with every other input assignment.
+                let hint = self.conflict_hint(consumer, &["C1", "C2", "C3", "C4"]);
+                field_row_path(ui, Some(source_path), "Source", |ui| {
                     Self::conflict_marked(ui, hint, |ui| {
                         ui.label(RichText::new(choice.label()).strong());
                     });
                     if active {
                         target = Some(ui.min_rect());
                     }
+                    false
                 });
             }
 
@@ -627,6 +633,8 @@ impl StudioApp {
             // The pedals are shared hardware, so Sync gives one graph; its
             // multipliers are written to scroll as well.
             let (_, base) = bases[0];
+            ui.separator();
+            ui.add_space(4.0);
             ui.label(RichText::new("Speed Pedals").size(11.5).strong());
             ui.add_space(2.0);
             self.pedal_meters(ui, view);
@@ -634,7 +642,7 @@ impl StudioApp {
             self.acceleration_columns(ui, |app, ui, column| {
                 if column == 0 {
                     consumer_frame(false).show(ui, |ui| {
-                        ui.set_max_width((ui.available_width() - 16.0).max(0.0));
+                        ui.set_width(ui.available_width());
                         rows.decel = Some(app.pedal_input_row(ui, "decel_axis"));
                         app.pedal_fields(ui, base, 0..1);
                         rows.accel = Some(app.pedal_input_row(ui, "accel_axis"));
@@ -658,7 +666,7 @@ impl StudioApp {
             return rows;
         }
         consumer_frame(false).show(ui, |ui| {
-            ui.set_max_width((ui.available_width() - 16.0).max(0.0));
+            ui.set_width(ui.available_width());
             ui.label(RichText::new("Speed Pedals").size(11.5).strong());
             ui.add_space(2.0);
             self.pedal_meters(ui, view);
@@ -675,7 +683,7 @@ impl StudioApp {
         self.acceleration_columns(ui, |app, ui, column| {
             let (consumer, base) = bases[column];
             consumer_frame(false).show(ui, |ui| {
-                ui.set_max_width((ui.available_width() - 16.0).max(0.0));
+                ui.set_width(ui.available_width());
                 app.pedal_header(ui, base, Some(consumer));
                 app.pedal_fields(ui, base, 0..3);
                 ui.add_space(4.0);

@@ -48,24 +48,6 @@ impl DpadVectorArtwork {
             );
             let radius = hotspot.w * rect.width() * 0.5;
             match hotspot.control {
-                "ZL" | "ZR" | "L" | "R" => {
-                    // Cover the Xbox shoulder name and print the Switch one.
-                    let trigger = matches!(hotspot.control, "ZL" | "ZR");
-                    let fill = if trigger {
-                        crate::style::ARTWORK_BODY
-                    } else {
-                        crate::style::ARTWORK_BODY_HI
-                    };
-                    let patch = Vec2::new(hotspot.w * rect.width() * 0.7, rect.width() * 0.03);
-                    painter.rect_filled(Rect::from_center_size(center, patch), 2.0, fill);
-                    painter.text(
-                        center,
-                        egui::Align2::CENTER_CENTER,
-                        hotspot.control,
-                        egui::FontId::monospace((rect.width() * 0.02).clamp(7.0, 10.0)),
-                        line,
-                    );
-                }
                 "X" | "Y" | "A" | "B" => {
                     painter.circle_filled(center, radius * 1.08, key);
                     painter.circle_stroke(center, radius * 1.08, stroke);

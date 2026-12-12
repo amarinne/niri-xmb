@@ -231,10 +231,11 @@ impl StudioApp {
             };
             let response = chip_button(ui, &label, *situation == self.buttons.situation);
             for (offset, color) in marks[index].iter().enumerate() {
-                let start = response.rect.left_bottom() + Vec2::new(offset as f32 * 10., -1.);
+                let start =
+                    response.rect.left_bottom() + Vec2::new(7.0 + offset as f32 * 10.0, -2.0);
                 ui.painter().line_segment(
-                    [start, start + Vec2::new(8., 0.)],
-                    Stroke::new(2_f32, *color),
+                    [start, start + Vec2::new(8.0, 0.0)],
+                    Stroke::new(2.0_f32, *color),
                 );
             }
             record_pick_rect(ui.ctx(), &format!("layer:{index}"), response.rect);
@@ -250,6 +251,7 @@ impl StudioApp {
                 self.activate_situation_tab(index);
             }
         }
+        ui.add_space(2.0);
         let can_add = new_modset_seed(&self.model, self.template).is_some();
         let response = ui.add_enabled(
             can_add,

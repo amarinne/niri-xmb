@@ -3,37 +3,47 @@ use crate::StudioApp;
 use crate::focus;
 use crate::live::{GamepadLiveView, LiveState};
 use crate::model::{get_path, set_json_path};
+use crate::style::TEXT_MUTED;
 use crate::widgets::section_card_keyed;
-use eframe::egui::{self, Ui};
+use eframe::egui::{self, Align, Layout, RichText, Ui};
 use serde_json::{Value, json};
+
+const PRESET_OPTIONS: &[(&str, &str)] = &[
+    ("none", "None"),
+    ("auto", "Auto"),
+    ("xbox", "Xbox"),
+    ("ds4", "DS4"),
+    ("flydigi", "FlyDigi"),
+];
+
+const DEFAULT_MODE_OPTIONS: &[(&str, &str)] = &[("game", "Game"), ("navi", "Navi")];
+
+// Keep shared `widgets::combo_field` referenced in non-test builds while
+// this module uses `combo_labeled_field` for Title Case option labels.
+const _: fn(&mut StudioApp, &mut Ui, &str, &str, &[&str]) = StudioApp::combo_field;
 
 impl StudioApp {
     pub(super) fn device_groups(&mut self, ui: &mut Ui) {
         self.show_exact_field_error(ui, "gamepad");
         section_card_keyed(ui, "device-input", "Input", |ui| {
             self.bool_field(ui, "gamepad.enabled", "Enabled");
-            self.combo_field(
-                ui,
-                "gamepad.preset",
-                "Preset",
-                &["none", "auto", "xbox", "ds4", "flydigi"],
-            );
+            self.combo_labeled_field(ui, "gamepad.preset", "Preset", PRESET_OPTIONS);
             self.bool_field(ui, "gamepad.studio_navigation", "Studio Navigation");
         });
         section_card_keyed(ui, "device-list", "Devices", |ui| self.device_rows(ui));
         section_card_keyed(ui, "device-defaults", "Rescue and Defaults", |ui| {
             self.bool_field(ui, "gamepad.rescue_combo", "Rescue Combo");
-            self.combo_field(
+            self.combo_labeled_field(
                 ui,
                 "gamepad.mode.default",
                 "Default Mode",
-                &["game", "navi"],
+                DEFAULT_MODE_OPTIONS,
             );
-            self.bool_field(ui, "gamepad.mode.grab_in_navi", "Grab in navi");
+            self.bool_field(ui, "gamepad.mode.grab_in_navi", "Grab in Navi");
             self.bool_field(
                 ui,
                 "gamepad.mode.reset_on_disconnect",
-                "Reset on disconnect",
+                "Reset on Disconnect",
             );
         });
     }
@@ -56,13 +66,39 @@ impl StudioApp {
                 devices.push((device.clone(), device.clone()));
             }
         }
-        let automatic = ui.selectable_label(
-            selected.is_empty(),
-            crate::i18n::label_for_key("ui.devices.automatic", "Automatic Discovery"),
-        );
-        self.note_content(&automatic);
-        if automatic.clicked() {
-            selected.clear();
+        let mut add_clicked = false;
+        ui.horizontal_wrapped(|ui| {
+            let automatic = ui.add(
+                egui::Button::selectable(
+                    selected.is_empty(),
+                    crate::i18n::label_for_key("ui.devices.automatic", "Automatic Discovery"),
+                )
+                .frame(true),
+            );
+            self.note_content(&automatic);
+            if automatic.clicked() {
+                selected.clear();
+            }
+            // Keep custom paths available without a comma-separated input. The
+            // seed is daemon-valid and can be replaced with the actual event path.
+            let add = ui.button(crate::i18n::label_for_key(
+                "ui.devices.add",
+                "+ Device Path",
+            ));
+            self.note_content(&add);
+            if add.clicked() {
+                add_clicked = true;
+            }
+        });
+        if add_clicked {
+            let unused = (0..)
+                .map(|index| format!("/dev/input/event{index}"))
+                .find(|item| !selected.contains(item))
+                .expect("unused event path");
+            selected.push(unused);
+        }
+        if !devices.is_empty() || !selected.is_empty() {
+            ui.add_space(4.0);
         }
         for (label, device) in devices {
             let group = focus::open_group(ui, &format!("device-row-{device}"), &label, false);
@@ -88,20 +124,6 @@ impl StudioApp {
                 }
             });
             focus::close_group(ui, group, row.response.rect);
-        }
-        // Keep custom paths available without a comma-separated input. The
-        // seed is daemon-valid and can be replaced with the actual event path.
-        let add = ui.button(crate::i18n::label_for_key(
-            "ui.devices.add",
-            "+ Device Path",
-        ));
-        self.note_content(&add);
-        if add.clicked() {
-            let unused = (0..)
-                .map(|index| format!("/dev/input/event{index}"))
-                .find(|item| !selected.contains(item))
-                .expect("unused event path");
-            selected.push(unused);
         }
         for (index, device) in selected.iter_mut().enumerate() {
             let group = focus::open_group(
@@ -136,35 +158,56 @@ impl StudioApp {
         section_card_keyed(ui, "diagnostics-live", "Live State", |ui| {
             // A read-only scroll target is an action field. Up/down are
             // consumed before tree movement while this field holds the ring.
-            let scroll = ui.button(crate::i18n::label_for_key(
-                "ui.devices.live_scroll",
-                "Scroll Readout",
-            ));
-            self.note_content(&scroll);
-            focus::mark_row(
-                ui,
-                egui::Rect::from_min_max(
-                    scroll.rect.left_top() - egui::vec2(1.0, 0.0),
-                    scroll.rect.left_bottom(),
-                ),
-                "Scroll Readout",
-            );
-            ui.ctx().data_mut(|data| {
-                data.insert_temp(egui::Id::new("diagnostics-scroll-field"), scroll.id)
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Raw I/O & Axis Trace")
+                        .size(10.5)
+                        .strong()
+                        .color(TEXT_MUTED),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let scroll = ui.small_button(crate::i18n::label_for_key(
+                        "ui.devices.live_scroll",
+                        "Scroll Readout",
+                    ));
+                    self.note_content(&scroll);
+                    focus::mark_row(
+                        ui,
+                        egui::Rect::from_min_max(
+                            scroll.rect.left_top() - egui::vec2(1.0, 0.0),
+                            scroll.rect.left_bottom(),
+                        ),
+                        "Scroll Readout",
+                    );
+                    ui.ctx().data_mut(|data| {
+                        data.insert_temp(egui::Id::new("diagnostics-scroll-field"), scroll.id)
+                    });
+                });
             });
+            ui.add_space(4.0);
             self.gamepad_diagnostics_body(ui, live, view);
         });
         section_card_keyed(ui, "diagnostics-discovery", "Discovery", |ui| {
             self.bool_field(ui, "gamepad.enabled", "Enabled");
-            self.combo_field(
-                ui,
-                "gamepad.preset",
-                "Preset",
-                &["none", "auto", "xbox", "ds4", "flydigi"],
-            );
-            ui.label(format!("{} connected devices", view.connected));
-            for (label, _) in self.detected_devices() {
-                ui.label(label);
+            self.combo_labeled_field(ui, "gamepad.preset", "Preset", PRESET_OPTIONS);
+            ui.add_space(6.0);
+            let count_text = if view.connected == 1 {
+                "1 Connected Device".to_string()
+            } else {
+                format!("{} Connected Devices", view.connected)
+            };
+            ui.label(RichText::new(count_text).size(11.0).color(TEXT_MUTED));
+            let detected = self.detected_devices();
+            if !detected.is_empty() {
+                ui.add_space(2.0);
+                for (label, _) in detected {
+                    ui.label(
+                        RichText::new(label)
+                            .monospace()
+                            .size(10.0)
+                            .color(TEXT_MUTED),
+                    );
+                }
             }
         });
     }

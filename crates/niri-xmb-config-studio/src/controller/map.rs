@@ -23,6 +23,8 @@ pub(crate) struct MapBody {
     /// Hotspot centres on the drawing as `(control, button code, centre)`,
     /// for the lines from the callout rows to the buttons they edit.
     pub(crate) anchors: Vec<(&'static str, Option<&'static str>, Pos2)>,
+    /// Drawn hotspot bounds and shapes for shape-matched activator rings.
+    pub(crate) anchor_rects: Vec<(&'static str, Option<&'static str>, Rect, HotspotShape)>,
 }
 
 /// The controller page is stacked when it is not wide enough for the fixed
@@ -255,16 +257,34 @@ impl StudioApp {
         let mut clicked = None;
         let mut dropped = None;
         let mut anchors = Vec::new();
+        let mut anchor_rects = Vec::new();
         for hotspot in template.hotspots() {
             let center = Pos2::new(
                 rect.min.x + hotspot.x * rect.width(),
                 rect.min.y + hotspot.y * rect.height(),
             );
-            anchors.push((hotspot.control, hotspot.code, center));
             let hit = Rect::from_center_size(
                 center,
                 Vec2::new(hotspot.w * rect.width(), hotspot.h * rect.width()),
             );
+            let is_trigger = matches!(hotspot.control, "LT" | "RT" | "L2" | "R2" | "ZL" | "ZR");
+            let is_bumper = matches!(hotspot.control, "LB" | "RB" | "L1" | "R1" | "L" | "R");
+            let draw_rect = if is_bumper {
+                let min_h = 12.0_f32;
+                let min_w = 24.0_f32;
+                let lift = if hit.height() < min_h { -0.5 } else { 0.0 };
+                Rect::from_center_size(
+                    Pos2::new(center.x, center.y + lift),
+                    Vec2::new(hit.width().max(min_w), hit.height().max(min_h)),
+                )
+                .expand(0.5)
+            } else if is_trigger {
+                hit.expand(0.5)
+            } else {
+                hit
+            };
+            anchors.push((hotspot.control, hotspot.code, draw_rect.center()));
+            anchor_rects.push((hotspot.control, hotspot.code, draw_rect, hotspot.shape));
             let interact_rect = if hotspot.label {
                 let well_radius = rect.height() * (37.5 / 403.0);
                 hit.union(Rect::from_min_max(
@@ -272,7 +292,7 @@ impl StudioApp {
                     Pos2::new(center.x + 30.0, center.y + well_radius + 20.0),
                 ))
             } else {
-                hit
+                draw_rect
             };
             let selected = self.selected == hotspot.control;
             let response = ui.interact(
@@ -372,8 +392,6 @@ impl StudioApp {
                     }
                 }
                 HotspotShape::Rect { corner_radius } => {
-                    let is_trigger =
-                        matches!(hotspot.control, "LT" | "RT" | "L2" | "R2" | "ZL" | "ZR");
                     let trigger_val = if is_trigger {
                         match hotspot.control {
                             "LT" | "L2" | "ZL" => live.trigger("ABS_Z", "BTN_TL2"),
@@ -384,28 +402,40 @@ impl StudioApp {
                         0.0
                     };
                     let rect_radius: egui::CornerRadius = if is_trigger {
-                        let top_r = (hit.width() * 0.5).round().clamp(6.0, 16.0) as u8;
-                        let bot_r = (hit.width() * 0.26).round().clamp(4.0, 10.0) as u8;
+                        let top_r = (draw_rect.width() * 0.5).round().clamp(6.0, 16.0) as u8;
+                        let bot_r = (draw_rect.width() * 0.26).round().clamp(4.0, 10.0) as u8;
                         egui::CornerRadius {
                             nw: top_r,
                             ne: top_r,
                             sw: bot_r,
                             se: bot_r,
                         }
+                    } else if is_bumper {
+                        ((draw_rect.height() * 0.45).round().clamp(4.0, 9.0) as u8).into()
                     } else {
                         (corner_radius as u8).into()
                     };
+                    if is_trigger || is_bumper {
+                        let base_fill = if is_trigger {
+                            crate::style::ARTWORK_BODY
+                        } else {
+                            crate::style::ARTWORK_BODY_HI
+                        };
+                        ui.painter().rect_filled(draw_rect, rect_radius, base_fill);
+                    }
                     if shape_fill != Color32::TRANSPARENT {
-                        ui.painter().rect_filled(hit, rect_radius, shape_fill);
+                        ui.painter().rect_filled(draw_rect, rect_radius, shape_fill);
                     }
                     if is_trigger && trigger_val > 0.01 {
-                        let fill_h = hit.height() * trigger_val.clamp(0.0, 1.0);
-                        let fill_rect =
-                            Rect::from_min_max(Pos2::new(hit.min.x, hit.max.y - fill_h), hit.max);
+                        let fill_h = draw_rect.height() * trigger_val.clamp(0.0, 1.0);
+                        let fill_rect = Rect::from_min_max(
+                            Pos2::new(draw_rect.min.x, draw_rect.max.y - fill_h),
+                            draw_rect.max,
+                        );
                         let fill_radius = if trigger_val >= 0.88 {
                             rect_radius
                         } else {
-                            let bot_r = (hit.width() * 0.26).round().clamp(4.0, 10.0) as u8;
+                            let bot_r = (draw_rect.width() * 0.26).round().clamp(4.0, 10.0) as u8;
                             egui::CornerRadius {
                                 nw: 0,
                                 ne: 0,
@@ -419,16 +449,43 @@ impl StudioApp {
                             crate::style::with_alpha(crate::style::ACCENT, 160),
                         );
                     }
-                    ui.painter()
-                        .rect_stroke(hit, rect_radius, shape_stroke, StrokeKind::Inside);
+                    ui.painter().rect_stroke(
+                        draw_rect,
+                        rect_radius,
+                        shape_stroke,
+                        StrokeKind::Inside,
+                    );
+                    if is_trigger || is_bumper {
+                        let label_size = if is_bumper {
+                            (draw_rect.height() * 0.60).clamp(7.0, 10.0)
+                        } else {
+                            (draw_rect.width() * 0.40).clamp(7.0, 10.5)
+                        };
+                        let label_color = if is_pressed || selected || drop_hover {
+                            crate::style::WHITE
+                        } else {
+                            crate::style::ARTWORK_INK
+                        };
+                        ui.painter().text(
+                            draw_rect.center(),
+                            Align2::CENTER_CENTER,
+                            hotspot.control,
+                            FontId::monospace(label_size),
+                            label_color,
+                        );
+                    }
                     if is_trigger && trigger_val > 0.01 {
                         let pct_str = format!("{:.0}%", trigger_val * 100.0);
-                        let font_id = FontId::monospace((hit.height() * 0.26).clamp(9.0, 11.0));
+                        let font_id =
+                            FontId::monospace((draw_rect.height() * 0.26).clamp(9.0, 11.0));
                         let galley =
                             ui.painter()
                                 .layout_no_wrap(pct_str, font_id, crate::style::WHITE);
                         let pill_rect = Rect::from_min_size(
-                            Pos2::new(hit.max.x + 5.0, hit.center().y - galley.size().y * 0.5),
+                            Pos2::new(
+                                draw_rect.max.x + 5.0,
+                                draw_rect.center().y - galley.size().y * 0.5,
+                            ),
                             galley.size(),
                         )
                         .expand2(Vec2::new(3.0, 1.5));
@@ -447,7 +504,10 @@ impl StudioApp {
                             StrokeKind::Inside,
                         );
                         ui.painter().galley(
-                            Pos2::new(hit.max.x + 5.0, hit.center().y - galley.size().y * 0.5),
+                            Pos2::new(
+                                draw_rect.max.x + 5.0,
+                                draw_rect.center().y - galley.size().y * 0.5,
+                            ),
                             galley,
                             crate::style::WHITE,
                         );
@@ -554,6 +614,7 @@ impl StudioApp {
             clicked,
             dropped,
             anchors,
+            anchor_rects,
         }
     }
 
@@ -634,7 +695,6 @@ impl StudioApp {
         live: &LiveState,
         view: &GamepadLiveView,
     ) {
-        diagnostics_label(ui, "Raw I/O & Axis Trace");
         let is_connected = view.connected > 0;
         if is_connected && (view.vendor != 0 || view.product != 0) {
             ui.label(
@@ -646,6 +706,7 @@ impl StudioApp {
                 .size(9.5)
                 .color(TEXT_DIM),
             );
+            ui.add_space(6.0);
         } else if is_connected && !view.device_path.is_empty() {
             ui.label(
                 RichText::new(&view.device_path)
@@ -653,16 +714,30 @@ impl StudioApp {
                     .size(9.5)
                     .color(TEXT_DIM),
             );
+            ui.add_space(6.0);
         }
-        ui.add_space(6.0);
         let rate = if live.gamepad_hz > 0.5 {
             format!("{:.0} Hz", live.gamepad_hz)
         } else {
-            "idle".to_string()
+            "Idle".to_string()
+        };
+        let preset_display = match view.preset.as_str() {
+            "none" => "None",
+            "auto" => "Auto",
+            "xbox" => "Xbox",
+            "ds4" => "DS4",
+            "flydigi" => "FlyDigi",
+            "" | "-" | "—" => "—",
+            other => other,
+        };
+        let mode_display = match self.gamepad_mode_name() {
+            "navi" => "Navi",
+            "game" => "Game",
+            _ => "Off",
         };
         ui.horizontal_wrapped(|ui| {
-            metric_chip(ui, "MAPPING", &view.preset);
-            metric_chip(ui, "MODE", self.gamepad_mode_name());
+            metric_chip(ui, "MAPPING", preset_display);
+            metric_chip(ui, "MODE", mode_display);
             metric_chip(ui, "DEVICES", view.connected);
             metric_chip(ui, "STREAM", rate);
             metric_chip(ui, "FRAMES", live.gamepad_frames);

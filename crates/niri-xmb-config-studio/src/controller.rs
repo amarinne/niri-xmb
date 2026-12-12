@@ -8,8 +8,7 @@ mod pods;
 #[cfg(test)]
 mod render_shot;
 
-pub(crate) use hotspots::Template;
-pub(crate) use hotspots::{HINT_OPTIONS, requested_hints};
+pub(crate) use hotspots::{HINT_OPTIONS, HotspotShape, Template, requested_hints};
 pub(crate) use pods::SourceChoice;
 
 use self::hotspots::{is_left_stick, is_right_stick, stick_control_for_template};
@@ -137,44 +136,116 @@ impl StudioApp {
     /// Verb-accessible opt-in card shown while `gamepad.enabled = false`.
     fn controller_disabled_card(&mut self, ui: &mut Ui) {
         let title = crate::i18n::label_for_key("ui.section.controller", "Controller");
-        section_card_keyed(ui, "controller-disabled", title, |ui| {
+        let avail_w = ui.available_width();
+        let avail_h = ui.available_height();
+        let card_w = avail_w.min(600.0);
+        let lead = ((avail_w - card_w) * 0.5).max(0.0);
+        let top_pad = ((avail_h - 210.0) * 0.22).clamp(12.0, 72.0);
+        ui.add_space(top_pad);
+        ui.horizontal(|ui| {
+            if lead > 0.0 {
+                ui.add_space(lead);
+            }
+            ui.allocate_ui_with_layout(
+                Vec2::new(card_w, 0.0),
+                Layout::top_down(Align::Min),
+                |ui| {
+                    ui.set_width(card_w);
+                    let group = crate::focus::open_group(ui, "controller-disabled", title, false);
+                    let frame = card_frame().inner_margin(egui::Margin::same(18));
+                    let response = frame.show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        let texture_id = self.xbox_texture.as_ref().map(egui::TextureHandle::id);
+                        let show_art = card_w >= 480.0 && texture_id.is_some();
+                        if show_art {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 18.0;
+                                let art_w = 160.0;
+                                let art_h = art_w * (403.0 / 441.0);
+                                egui::Frame::new()
+                                    .fill(FIELD_BG)
+                                    .stroke(Stroke::new(1.0_f32, BORDER))
+                                    .corner_radius(8.0)
+                                    .inner_margin(egui::Margin::same(10))
+                                    .show(ui, |ui| {
+                                        let (rect, _) = ui.allocate_exact_size(
+                                            Vec2::new(art_w, art_h),
+                                            Sense::hover(),
+                                        );
+                                        if let Some(id) = texture_id {
+                                            ui.painter().image(
+                                                id,
+                                                rect,
+                                                Rect::from_min_max(
+                                                    Pos2::new(0.0, 0.0),
+                                                    Pos2::new(1.0, 1.0),
+                                                ),
+                                                crate::style::with_alpha(crate::style::WHITE, 130),
+                                            );
+                                        }
+                                    });
+                                ui.vertical(|ui| {
+                                    ui.add_space(10.0);
+                                    self.controller_disabled_copy_and_cta(ui);
+                                });
+                            });
+                        } else {
+                            self.controller_disabled_copy_and_cta(ui);
+                        }
+                    });
+                    crate::focus::close_group(ui, group, response.response.rect);
+                },
+            );
+        });
+    }
+
+    fn controller_disabled_copy_and_cta(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            let (dot_rect, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+            ui.painter().circle_filled(dot_rect.center(), 3.0, TEXT_DIM);
             ui.label(
-                RichText::new(
-                    "Gamepad input is off. Enable it to configure buttons, sticks, and devices.",
-                )
+                RichText::new("Gamepad Off")
+                    .size(15.0)
+                    .strong()
+                    .color(crate::style::TEXT),
+            );
+        });
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new("Enable gamepad input to configure buttons, sticks, and devices.")
                 .size(12.0)
                 .color(TEXT_MUTED),
+        );
+        ui.add_space(14.0);
+        let label = crate::i18n::label_for_key("ui.controller.enable", "Enable Gamepad");
+        let button = crate::tt(
+            ui.add(
+                egui::Button::new(RichText::new(label).strong().color(crate::style::WHITE))
+                    .fill(ACCENT.gamma_multiply(0.60))
+                    .min_size(Vec2::new(0.0, 28.0)),
+            ),
+            "ui.controller.enable",
+        );
+        crate::focus::mark_kind(ui, button.id, crate::focus::FieldKind::Action);
+        crate::focus::mark_row(
+            ui,
+            egui::Rect::from_min_max(
+                button.rect.left_top(),
+                egui::pos2(button.rect.left(), button.rect.bottom()),
+            ),
+            label,
+        );
+        self.note_content(&button);
+        if button.clicked() {
+            crate::model::set_json_path(
+                &mut self.model,
+                "gamepad.enabled",
+                serde_json::Value::Bool(true),
             );
-            ui.add_space(8.0);
-            let label = crate::i18n::label_for_key("ui.controller.enable", "Enable Gamepad");
-            let button = crate::tt(
-                ui.add(
-                    egui::Button::new(RichText::new(label).strong().color(crate::style::WHITE))
-                        .fill(ACCENT.gamma_multiply(0.55)),
-                ),
-                "ui.controller.enable",
-            );
-            crate::focus::mark_kind(ui, button.id, crate::focus::FieldKind::Action);
-            crate::focus::mark_row(
-                ui,
-                egui::Rect::from_min_max(
-                    button.rect.left_top(),
-                    egui::pos2(button.rect.left(), button.rect.bottom()),
-                ),
-                label,
-            );
-            self.note_content(&button);
-            if button.clicked() {
-                crate::model::set_json_path(
-                    &mut self.model,
-                    "gamepad.enabled",
-                    serde_json::Value::Bool(true),
-                );
-                if self.focus.is_active() {
-                    self.focus.sync_later(page_id(self.section.index(), 0));
-                }
+            if self.focus.is_active() {
+                self.focus.sync_later(page_id(self.section.index(), 0));
             }
-        });
+        }
     }
 
     /// The stage card and, on the Analog tab, the live stick card. The wide
@@ -240,13 +311,13 @@ impl StudioApp {
     }
 
     /// Header on the persistent controller stage: connection indicator, device name,
-    /// vendor/product IDs, template toggle (Xbox/DS4/Switch), and live stream telemetry rate.
+    /// and live stream telemetry rate. Shown on Analog, Diagnostics, and Device tabs.
     fn controller_stage_header(&mut self, ui: &mut Ui, live: &LiveState, view: &GamepadLiveView) {
         let is_connected = view.connected > 0;
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new(if view.device_name.is_empty() {
-                    "No controller"
+                    "No Controller"
                 } else {
                     &view.device_name
                 })
@@ -258,9 +329,9 @@ impl StudioApp {
             ui.painter().circle_filled(dot_rect.center(), 3.0, dot);
             ui.label(
                 RichText::new(if is_connected {
-                    "connected"
+                    "Connected"
                 } else {
-                    "not detected"
+                    "Not Detected"
                 })
                 .size(10.0)
                 .color(dot),
@@ -271,33 +342,27 @@ impl StudioApp {
             let rate = if live.gamepad_hz > 0.5 {
                 format!("{:.0} Hz", live.gamepad_hz)
             } else {
-                "idle".to_string()
+                "Idle".to_string()
+            };
+            let mode = match self.gamepad_mode_name() {
+                "navi" => "Navi",
+                "game" => "Game",
+                _ => "Off",
             };
             let count = self.connected_count();
             let count_str = if count > 1 {
-                format!("{count} devices · ")
+                format!("{count} Devices · ")
             } else {
                 String::new()
             };
-            ui.label(
-                RichText::new(format!(
-                    "{count_str}{} · {}",
-                    rate,
-                    self.gamepad_mode_name()
-                ))
-                .monospace()
-                .size(9.5)
-                .color(TEXT_DIM),
+            let telemetry = ui.label(
+                RichText::new(format!("{count_str}{rate} · {mode}"))
+                    .monospace()
+                    .size(9.5)
+                    .color(TEXT_DIM),
             );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let hint = ui.label(
-                    RichText::new("Click a button to inspect and map")
-                        .size(9.0)
-                        .color(TEXT_DIM),
-                );
-                let error = live.status["error"].as_str().unwrap_or(&live.error);
-                crate::widgets::warn_hover(ui, hint.rect, error);
-            });
+            let error = live.status["error"].as_str().unwrap_or(&live.error);
+            crate::widgets::warn_hover(ui, telemetry.rect, error);
         });
     }
 

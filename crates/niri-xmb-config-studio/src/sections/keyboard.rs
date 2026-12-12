@@ -190,13 +190,14 @@ impl StudioApp {
             .iter()
             .filter(|bind| bind.duplicate)
             .count();
-        ui.horizontal(|ui| {
+        let search_width = (ui.available_width() * 0.28).clamp(180.0, 280.0);
+        ui.horizontal_wrapped(|ui| {
             let label = ui.label("Search");
             crate::focus::mark_row(ui, label.rect, "Search");
             let filter = ui.add(
                 egui::TextEdit::singleline(&mut self.keymap_search)
                     .hint_text("Filter chord, action, owner, source, or context")
-                    .desired_width(260.0),
+                    .desired_width(search_width),
             );
             crate::focus::mark_local_text(ui, filter.id);
             self.text_stops.push((
@@ -220,15 +221,6 @@ impl StudioApp {
                     self.keymap_selected = None;
                 }
             }
-            let reload = ui
-                .button("Reload")
-                .on_hover_text("Re-reads every readable shortcut source");
-            self.content_focus.push((reload.id, reload.rect));
-            if reload.clicked() {
-                self.reload_keymap();
-            }
-        });
-        ui.horizontal_wrapped(|ui| {
             let owners = self.shortcuts.owners();
             let owner_step = crate::widgets::combo_arrow_step(ui, "keymap-owner-filter");
             if owner_step != 0 {
@@ -243,7 +235,7 @@ impl StudioApp {
             }
             let owner_label = self.shortcut_owner.as_deref().unwrap_or("All Owners");
             let owner_response = egui::ComboBox::from_id_salt("keymap-owner-filter")
-                .width(130.0)
+                .width(124.0)
                 .selected_text(owner_label)
                 .show_ui(ui, |ui| {
                     if ui
@@ -287,7 +279,7 @@ impl StudioApp {
                 .shortcut_context
                 .map_or("All Contexts", ScopeCategory::label);
             let context_response = egui::ComboBox::from_id_salt("keymap-context-filter")
-                .width(120.0)
+                .width(116.0)
                 .selected_text(context_label)
                 .show_ui(ui, |ui| {
                     if ui
@@ -315,13 +307,21 @@ impl StudioApp {
                 .response;
             self.content_focus
                 .push((context_response.id, context_response.rect));
-            let conflicts = ui.selectable_label(
-                self.shortcut_conflicts_only,
-                crate::i18n::label_for_key("ui.keyboard.conflicts_only", "Conflicts Only"),
+            let conflicts_label =
+                crate::i18n::label_for_key("ui.keyboard.conflicts_only", "Conflicts Only");
+            let conflicts = ui.add(
+                egui::Button::selectable(self.shortcut_conflicts_only, conflicts_label).frame(true),
             );
             self.content_focus.push((conflicts.id, conflicts.rect));
             if conflicts.clicked() {
                 self.shortcut_conflicts_only = !self.shortcut_conflicts_only;
+            }
+            let reload = ui
+                .button("Reload")
+                .on_hover_text("Re-reads every readable shortcut source");
+            self.content_focus.push((reload.id, reload.rect));
+            if reload.clicked() {
+                self.reload_keymap();
             }
             let mut warnings = self.keymap.errors.clone();
             if duplicates > 0 {
@@ -775,10 +775,10 @@ struct KeymapColumns {
 
 impl KeymapColumns {
     fn for_width(width: f32) -> Self {
-        let chord = (width * 0.22).clamp(130.0, 190.0);
-        let owner = (width * 0.13).clamp(80.0, 120.0);
-        let context = (width * 0.15).clamp(90.0, 150.0);
-        let source = (width * 0.16).clamp(90.0, 150.0);
+        let chord = (width * 0.19).clamp(115.0, 165.0);
+        let owner = (width * 0.11).clamp(64.0, 96.0);
+        let context = (width * 0.11).clamp(68.0, 100.0);
+        let source = (width * 0.15).clamp(88.0, 136.0);
         let action = (width - chord - owner - context - source - 40.0).max(80.0);
         Self {
             chord,

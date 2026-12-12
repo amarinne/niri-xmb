@@ -281,16 +281,17 @@ fn nav_item(ui: &mut Ui, selected: bool, label: &str) -> egui::Response {
 /// A key name in a keycap frame for the hint bar.
 fn keycap(ui: &mut Ui, label: &str) {
     egui::Frame::new()
+        .fill(FIELD_BG)
         .stroke(Stroke::new(1.0_f32, BORDER))
-        .corner_radius(4.0)
+        .corner_radius(3.5)
         .inner_margin(egui::Margin {
-            left: 6,
-            right: 6,
+            left: 5,
+            right: 5,
             top: 1,
             bottom: 1,
         })
         .show(ui, |ui| {
-            ui.label(RichText::new(label).size(10.5).monospace().color(TEXT));
+            ui.label(RichText::new(label).size(10.0).monospace().color(TEXT));
         });
 }
 
@@ -998,39 +999,37 @@ impl StudioApp {
         (mode.to_string(), hints)
     }
 
-    /// Floating key hints: a small pill at the bottom centre with the input
-    /// mode plus keycap hints. It takes no layout space and can be turned off
-    /// in the menu. Key names are words because the studio font has no arrow
-    /// glyphs.
+    /// Low-profile bottom footer bar with the active input mode and keycap
+    /// hints. Reserves its own slim band so scrollable content never slides
+    /// under a floating badge. Can be toggled off from the main menu. Key
+    /// names are words because the studio font has no arrow glyphs.
     pub(crate) fn hint_bar(&self, ctx: &egui::Context) {
         if !self.show_hints {
             return;
         }
         let (mode, hints) = self.hint_state();
-        egui::Area::new(egui::Id::new("hint-bar"))
-            .order(egui::Order::Foreground)
-            .anchor(Align2::CENTER_BOTTOM, [0.0, -8.0])
-            .interactable(false)
-            .show(ctx, |ui| {
+        egui::TopBottomPanel::bottom("hint-bar")
+            .exact_height(26.0)
+            .resizable(false)
+            .show_separator_line(true)
+            .frame(
                 egui::Frame::new()
-                    .fill(Color32::from_rgba_unmultiplied(
-                        PANEL.r(),
-                        PANEL.g(),
-                        PANEL.b(),
-                        200,
-                    ))
-                    .corner_radius(10.0)
-                    .inner_margin(egui::Margin::symmetric(10, 3))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 4.0;
-                            ui.label(RichText::new(mode).size(10.0).color(TEXT_DIM));
-                            for (key, verb) in &hints {
-                                keycap(ui, key);
-                                ui.label(RichText::new(verb).size(10.0).color(TEXT_DIM));
-                            }
-                        });
-                    });
+                    .fill(PANEL)
+                    .inner_margin(egui::Margin::symmetric(12, 3)),
+            )
+            .show(ctx, |ui| {
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 5.0;
+                    ui.label(RichText::new(mode).size(10.0).strong().color(TEXT_MUTED));
+                    ui.add_space(4.0);
+                    for (index, (key, verb)) in hints.iter().enumerate() {
+                        if index > 0 {
+                            ui.add_space(4.0);
+                        }
+                        keycap(ui, key);
+                        ui.label(RichText::new(verb).size(10.0).color(TEXT_DIM));
+                    }
+                });
             });
     }
 
@@ -1056,7 +1055,12 @@ impl StudioApp {
                 .as_ref()
                 .map_or("theme file", |theme| theme.label.as_str()),
         ));
-        let offset = if wide { [192.0, -8.0] } else { [8.0, -48.0] };
+        let bottom_inset = if self.show_hints { 26.0 } else { 0.0 };
+        let offset = if wide {
+            [192.0, -(8.0 + bottom_inset)]
+        } else {
+            [8.0, -(48.0 + bottom_inset)]
+        };
         let max_list = (ctx.screen_rect().height() * 0.5).max(120.0);
         let mut open = true;
         egui::Window::new("Pending Changes")
@@ -1066,15 +1070,31 @@ impl StudioApp {
             .title_bar(false)
             .min_width(400.0)
             .max_width(400.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(PANEL)
+                    .stroke(Stroke::new(1.0_f32, BORDER))
+                    .corner_radius(crate::style::CARD_RADIUS)
+                    .inner_margin(egui::Margin::same(12)),
+            )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Pending Changes").size(12.0).strong());
+                    let heading = ui.label(RichText::new("Pending Changes").size(12.5).strong());
+                    crate::widgets::warn_hover(ui, heading.rect, &self.error);
                     if !rows.is_empty() {
-                        ui.label(
-                            RichText::new(rows.len().to_string())
-                                .size(11.0)
-                                .color(TEXT_MUTED),
-                        );
+                        egui::Frame::new()
+                            .fill(FIELD_BG)
+                            .stroke(Stroke::new(1.0_f32, BORDER))
+                            .corner_radius(4.0)
+                            .inner_margin(egui::Margin::symmetric(5, 1))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new(rows.len().to_string())
+                                        .monospace()
+                                        .size(10.0)
+                                        .color(TEXT_MUTED),
+                                );
+                            });
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let close = ui.small_button("Close");
@@ -1084,16 +1104,18 @@ impl StudioApp {
                         }
                     });
                 });
+                ui.add_space(4.0);
+                ui.separator();
+                ui.add_space(6.0);
                 if rows.is_empty() && !self.create_pending {
                     ui.label(RichText::new("Nothing to save.").color(TEXT_DIM));
                 } else if rows.is_empty() {
                     ui.label(RichText::new("New config file").color(TEXT_DIM));
-                    ui.add_space(4.0);
+                    ui.add_space(6.0);
+                    ui.separator();
+                    ui.add_space(6.0);
                     self.open_actions(ui);
                 } else {
-                    let status = ui.label(RichText::new("Validation").size(10.5).color(TEXT_DIM));
-                    crate::widgets::warn_hover(ui, status.rect, &self.error);
-                    ui.add_space(4.0);
                     ScrollArea::vertical()
                         .id_salt("patch-paths")
                         .max_height(max_list)
@@ -1103,7 +1125,7 @@ impl StudioApp {
                             for row in &rows {
                                 if last_file != Some(row.file.as_str()) {
                                     if last_file.is_some() {
-                                        ui.add_space(6.0);
+                                        ui.add_space(8.0);
                                     }
                                     ui.label(
                                         RichText::new(&row.file)
@@ -1111,13 +1133,15 @@ impl StudioApp {
                                             .size(9.5)
                                             .color(TEXT_MUTED),
                                     );
-                                    ui.add_space(2.0);
+                                    ui.add_space(3.0);
                                     last_file = Some(row.file.as_str());
                                 }
                                 crate::change_row(ui, row);
                             }
                         });
-                    ui.add_space(4.0);
+                    ui.add_space(6.0);
+                    ui.separator();
+                    ui.add_space(6.0);
                     self.open_actions(ui);
                 }
             });
