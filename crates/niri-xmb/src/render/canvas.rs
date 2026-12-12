@@ -26,7 +26,17 @@ struct WindowPlacement {
     center_x: f32,
     center_y: f32,
     base_alpha: f32,
-    selected_window: Option<u64>,
+    in_vertical_stack: bool,
+}
+
+struct DrawnWindow<'a> {
+    window: &'a WindowModel,
+    rect: Rect,
+    center_x: f32,
+    center_y: f32,
+    focus: f32,
+    alpha: f32,
+    in_vertical_stack: bool,
 }
 
 impl Renderer {
@@ -98,6 +108,13 @@ impl Renderer {
         let content_half = (workspace_step - metrics.workspace_gap.max(0.0)).max(0.0) * 0.5;
         let mut visible_rows: Vec<(usize, f32, f32)> = Vec::new();
         let mut window_zones: Vec<HitZone> = Vec::new();
+        let label_bottom = if config.popup.show_labels {
+            local_canvas.y + config.style.label_font_size + 6.0
+        } else {
+            local_canvas.y + 2.0
+        };
+        let mut prev_band_bottom: Option<f32> = None;
+        let mut prev_title_bottom: Option<f32> = None;
 
         for (index, workspace) in output.workspaces.iter().enumerate() {
             let row_y = focal_y + index as f32 * workspace_step - scroll_y;
@@ -119,10 +136,18 @@ impl Renderer {
                 width: local_canvas.width,
                 height: (band_bottom - band_top) + half_gap * 2.0,
             };
+            let highlight_top =
+                prev_title_bottom.map_or(band_top, |bottom| band_top.max(bottom + 2.0));
+            let highlight_row = Rect {
+                x: local_canvas.x,
+                y: highlight_top,
+                width: local_canvas.width,
+                height: (band_bottom - highlight_top).max(0.0),
+            };
             if config.style.workspace_hover_outline && self.workspace_hovered(workspace.id) {
                 self.draw_row_highlight(
                     &mut scratch,
-                    clamp_rect(row, local_canvas),
+                    clamp_rect(highlight_row, local_canvas),
                     config.style.surface_hover.get(),
                     (0.16, 0.75),
                     config.style.radius,
@@ -131,7 +156,7 @@ impl Renderer {
             if self.drag_source.is_some() && self.drag_target_workspace == Some(workspace.id) {
                 self.draw_row_highlight(
                     &mut scratch,
-                    clamp_rect(row, local_canvas),
+                    clamp_rect(highlight_row, local_canvas),
                     config.style.selection_border.get(),
                     (0.14, 0.55),
                     config.style.radius,
@@ -154,14 +179,20 @@ impl Renderer {
             // Every row reads its own animated offset, selected or not, so the
             // focal column always reads as "what you get if you go here".
             let offset = self.anim.row_scroll(workspace.id);
-            self.draw_canvas_row(
+            let upper_clear_y = prev_band_bottom
+                .into_iter()
+                .chain(prev_title_bottom)
+                .fold(label_bottom, |acc, bottom| acc.max(bottom + 2.0));
+            let below_title_bottom = self.draw_canvas_row(
                 &mut scratch,
                 &ctx,
                 workspace,
                 (focal_x - offset, row_y - stack_offset),
-                emphasis,
+                (emphasis, upper_clear_y),
                 &mut window_zones,
             );
+            prev_band_bottom = Some(band_bottom);
+            prev_title_bottom = below_title_bottom;
         }
 
         // Gap zones sit between the actual per-row icon bands and in the empty
@@ -293,15 +324,16 @@ impl Renderer {
     }
 
     /// One workspace's windows, laid out rightward from `origin.0`.
+    /// Returns the bottom Y of any below-icon title drawn in this row.
     fn draw_canvas_row(
         &mut self,
         pixmap: &mut Pixmap,
         ctx: &CanvasContext<'_>,
         workspace: &WorkspaceModel,
         (start_x, row_y): (f32, f32),
-        emphasis: f32,
+        (emphasis, upper_clear_y): (f32, f32),
         zones: &mut Vec<HitZone>,
-    ) {
+    ) -> Option<f32> {
         let selected_window = ctx
             .selection
             .filter(|selection| selection.output == ctx.output.name)
@@ -317,9 +349,7 @@ impl Renderer {
                 width: radius * 2.0,
                 height: radius * 2.0,
             };
-            if visible_hit_rect(dot_rect, ctx.canvas).is_none() {
-                return;
-            }
+            visible_hit_rect(dot_rect, ctx.canvas)?;
             let alpha = base_alpha
                 * edge_fade(
                     dot_rect,
@@ -327,21 +357,23 @@ impl Renderer {
                     ctx.metrics.column_step.max(ctx.metrics.stack_step),
                 );
             if alpha <= 0.01 {
-                return;
+                return None;
             }
             let mut dot = ctx.config.style.border_soft.get();
             dot.set_alpha(dot.alpha() * alpha);
             fill_circle(pixmap, start_x, row_y, radius, dot, self.render_scale);
-            return;
+            return None;
         }
 
+        let mut drawn: Vec<DrawnWindow<'_>> = Vec::new();
         for (column, windows) in workspace.columns.values().enumerate() {
+            let in_vertical_stack = windows.len() > 1;
             for (stack_row, window) in windows.values().enumerate() {
                 let (slot_x, slot_y) = self.anim.window_slot(window.id).unwrap_or((
                     column as f32 * ctx.metrics.column_step,
                     stack_row as f32 * ctx.metrics.stack_step,
                 ));
-                self.draw_canvas_window(
+                if let Some(placed) = self.draw_canvas_window_icon(
                     pixmap,
                     ctx,
                     workspace,
@@ -350,10 +382,12 @@ impl Renderer {
                         center_x: start_x + slot_x,
                         center_y: row_y + slot_y,
                         base_alpha,
-                        selected_window,
+                        in_vertical_stack,
                     },
                     zones,
-                );
+                ) {
+                    drawn.push(placed);
+                }
             }
         }
 
@@ -363,7 +397,7 @@ impl Renderer {
                 (floating_start + index) as f32 * ctx.metrics.column_step,
                 |slot| slot.0,
             );
-            self.draw_canvas_window(
+            if let Some(placed) = self.draw_canvas_window_icon(
                 pixmap,
                 ctx,
                 workspace,
@@ -372,27 +406,34 @@ impl Renderer {
                     center_x: start_x + slot_x,
                     center_y: row_y,
                     base_alpha,
-                    selected_window,
+                    in_vertical_stack: false,
                 },
                 zones,
-            );
+            ) {
+                drawn.push(placed);
+            }
         }
+
+        if !ctx.config.popup.show_titles {
+            return None;
+        }
+        self.draw_canvas_row_titles(pixmap, ctx, &drawn, selected_window, upper_clear_y)
     }
 
-    fn draw_canvas_window(
+    fn draw_canvas_window_icon<'a>(
         &mut self,
         pixmap: &mut Pixmap,
         ctx: &CanvasContext<'_>,
         workspace: &WorkspaceModel,
-        window: &WindowModel,
+        window: &'a WindowModel,
         placement: WindowPlacement,
         zones: &mut Vec<HitZone>,
-    ) {
+    ) -> Option<DrawnWindow<'a>> {
         let WindowPlacement {
             center_x,
             center_y,
             base_alpha,
-            selected_window,
+            in_vertical_stack,
         } = placement;
         let canvas = ctx.canvas;
         let config = ctx.config;
@@ -410,7 +451,7 @@ impl Renderer {
         let alpha =
             base_alpha * edge_fade(rect, canvas, metrics.column_step.max(metrics.stack_step));
         if alpha <= 0.01 {
-            return;
+            return None;
         }
         if window.floating {
             self.draw_floating_backing(pixmap, rect, config, alpha);
@@ -437,58 +478,139 @@ impl Renderer {
                 },
             });
         }
-        let stacked_titles =
-            config.popup.show_titles && !window.floating && workspace.max_stack() > 1;
-        if stacked_titles {
-            // A vertical column needs a label on every row. A label below the
-            // icon only describes the selected row and overlaps the next icon
-            // on compact portrait-output canvases.
-            let label = if window.title.trim().is_empty() {
-                self.icons
-                    .app_label(&window.app_id)
-                    .unwrap_or_else(|| window.app_id.clone())
-            } else {
-                window.title.clone()
-            };
-            let size = config.style.title_font_size;
-            let x = rect.x + rect.width + 5.0;
-            let scale = self.render_scale;
-            let text = self.text_mut();
-            let title =
-                truncate_label_to_width(text, &label, (canvas.x + canvas.width - x).max(0.0), size);
-            let mut color = config.style.text.get();
-            color.set_alpha(color.alpha() * alpha);
-            text.draw(
-                pixmap,
-                &title,
-                x * scale,
-                (center_y - size * 0.42) * scale,
-                size * scale,
-                color,
-            );
-        } else if config.popup.show_titles && selected_window == Some(window.id) {
-            let label = self
-                .icons
-                .app_label(&window.app_id)
-                .unwrap_or_else(|| window.title.clone());
-            let size = config.style.title_font_size;
-            let capped = truncate_label(&label, 18);
-            let scale = self.render_scale;
-            let text = self.text_mut();
-            let title = truncate_label_to_width(text, &capped, (canvas.width - 8.0).max(0.0), size);
-            let width = text.measure(&title, size);
-            let title_x = clamp_title_x(center_x, width, canvas);
-            let mut color = config.style.text.get();
-            color.set_alpha(color.alpha() * focus);
-            text.draw(
-                pixmap,
-                &title,
-                title_x * scale,
-                ((rect.y + rect.height + 4.0).min(canvas.y + canvas.height - size - 1.0)) * scale,
-                size * scale,
-                color,
-            );
+        Some(DrawnWindow {
+            window,
+            rect,
+            center_x,
+            center_y,
+            focus,
+            alpha,
+            in_vertical_stack,
+        })
+    }
+
+    fn draw_canvas_row_titles(
+        &mut self,
+        pixmap: &mut Pixmap,
+        ctx: &CanvasContext<'_>,
+        drawn: &[DrawnWindow<'_>],
+        selected_window: Option<u64>,
+        upper_clear_y: f32,
+    ) -> Option<f32> {
+        let canvas = ctx.canvas;
+        let config = ctx.config;
+        let size = config.style.title_font_size;
+        let scale = self.render_scale;
+        let min_readable = (size * 2.4).max(24.0);
+        let mut above_spans: Vec<(f32, f32)> = Vec::new();
+        let mut below_title_bottom: Option<f32> = None;
+
+        for entry in drawn {
+            if entry.in_vertical_stack {
+                // Only vertical stacks place titles to the right; check sibling
+                // icons in the same vertical band so text never touches an
+                // adjacent column's icon.
+                let label = if entry.window.title.trim().is_empty() {
+                    self.icons
+                        .app_label(&entry.window.app_id)
+                        .unwrap_or_else(|| entry.window.app_id.clone())
+                } else {
+                    entry.window.title.clone()
+                };
+                let right_x = entry.rect.x + entry.rect.width + 5.0;
+                let right_y = entry.center_y - size * 0.42;
+                let (max_right, blocked_by_neighbor) =
+                    right_title_bound(drawn, entry, right_x, right_y, size, canvas);
+                let available_right = (max_right - right_x).max(0.0);
+
+                if !blocked_by_neighbor || available_right >= min_readable {
+                    let text = self.text_mut();
+                    let title = truncate_label_to_width(text, &label, available_right, size);
+                    if !title.is_empty() {
+                        let mut color = config.style.text.get();
+                        color.set_alpha(color.alpha() * entry.alpha);
+                        text.draw(
+                            pixmap,
+                            &title,
+                            right_x * scale,
+                            right_y * scale,
+                            size * scale,
+                            color,
+                        );
+                    }
+                    continue;
+                }
+
+                // When a neighbor column occupies the row immediately beside
+                // this stacked row, place the title cleanly above the icon if
+                // vertical clearance exists instead of colliding or stubbing.
+                let above_y = entry.rect.y - size - 4.0;
+                if above_y >= upper_clear_y {
+                    let (span_min, span_max) = clear_horizontal_span(
+                        drawn,
+                        &above_spans,
+                        entry.center_x,
+                        above_y,
+                        size,
+                        canvas,
+                    );
+                    let avail_above = (span_max - span_min).max(0.0);
+                    if avail_above >= min_readable {
+                        let text = self.text_mut();
+                        let title = truncate_label_to_width(text, &label, avail_above, size);
+                        if !title.is_empty() {
+                            let width = text.measure(&title, size);
+                            let title_x = (entry.center_x - width * 0.5)
+                                .clamp(span_min, (span_max - width).max(span_min));
+                            let mut color = config.style.text.get();
+                            color.set_alpha(color.alpha() * entry.alpha);
+                            text.draw(
+                                pixmap,
+                                &title,
+                                title_x * scale,
+                                above_y * scale,
+                                size * scale,
+                                color,
+                            );
+                            above_spans.push((title_x - 4.0, title_x + width + 4.0));
+                        }
+                    }
+                }
+            } else if selected_window == Some(entry.window.id) {
+                let label = self
+                    .icons
+                    .app_label(&entry.window.app_id)
+                    .unwrap_or_else(|| entry.window.title.clone());
+                let capped = truncate_label(&label, 18);
+                let title_y = (entry.rect.y + entry.rect.height + 2.0)
+                    .min(canvas.y + canvas.height - size - 1.0);
+                let (span_min, span_max) =
+                    clear_horizontal_span(drawn, &[], entry.center_x, title_y, size, canvas);
+                let avail_below = (span_max - span_min).max(0.0);
+                let text = self.text_mut();
+                let title = truncate_label_to_width(text, &capped, avail_below, size);
+                if !title.is_empty() {
+                    let width = text.measure(&title, size);
+                    let title_x = (entry.center_x - width * 0.5)
+                        .clamp(span_min, (span_max - width).max(span_min));
+                    let mut color = config.style.text.get();
+                    color.set_alpha(color.alpha() * entry.focus);
+                    text.draw(
+                        pixmap,
+                        &title,
+                        title_x * scale,
+                        title_y * scale,
+                        size * scale,
+                        color,
+                    );
+                    let bottom = title_y + size;
+                    below_title_bottom =
+                        Some(below_title_bottom.map_or(bottom, |prev| prev.max(bottom)));
+                }
+            }
         }
+
+        below_title_bottom
     }
 
     fn draw_row_highlight(
@@ -499,11 +621,14 @@ impl Renderer {
         (fill_alpha, line_alpha): (f32, f32),
         radius: f32,
     ) {
+        let (x, y, w, h) = (row.x + 2.0, row.y, row.width - 4.0, row.height);
+        if w <= 1.0 || h <= 1.0 {
+            return;
+        }
         let mut fill = base;
         fill.set_alpha(fill.alpha() * fill_alpha);
         let mut line = base;
         line.set_alpha(line.alpha() * line_alpha);
-        let (x, y, w, h) = (row.x + 2.0, row.y + 2.0, row.width - 4.0, row.height - 4.0);
         fill_rounded_rect(
             pixmap,
             RoundedRect::new(x, y, w, h, radius),
@@ -630,6 +755,84 @@ impl Renderer {
     }
 }
 
+fn rects_overlap_y(rect: Rect, y_min: f32, y_max: f32) -> bool {
+    rect.y < y_max && rect.y + rect.height > y_min
+}
+
+fn right_title_bound(
+    drawn: &[DrawnWindow<'_>],
+    entry: &DrawnWindow<'_>,
+    right_x: f32,
+    title_y: f32,
+    size: f32,
+    canvas: Rect,
+) -> (f32, bool) {
+    let mut max_right = canvas.x + canvas.width - 4.0;
+    let mut blocked = false;
+    let y_min = title_y - 2.0;
+    let y_max = title_y + size + 2.0;
+    for other in drawn {
+        if other.window.id == entry.window.id {
+            continue;
+        }
+        if !rects_overlap_y(other.rect, y_min, y_max) {
+            continue;
+        }
+        if other.rect.x >= entry.rect.x && other.rect.x + other.rect.width > right_x - 5.0 {
+            let limit = other.rect.x - 4.0;
+            if limit < max_right {
+                max_right = limit;
+                blocked = true;
+            }
+        }
+    }
+    (max_right, blocked)
+}
+
+fn clear_horizontal_span(
+    drawn: &[DrawnWindow<'_>],
+    occupied_spans: &[(f32, f32)],
+    center_x: f32,
+    title_y: f32,
+    size: f32,
+    canvas: Rect,
+) -> (f32, f32) {
+    let mut min_x = canvas.x + 4.0;
+    let mut max_x = canvas.x + canvas.width - 4.0;
+    let y_min = title_y - 1.0;
+    let y_max = title_y + size + 2.0;
+
+    for other in drawn {
+        if !rects_overlap_y(other.rect, y_min, y_max) {
+            continue;
+        }
+        let left = other.rect.x - 4.0;
+        let right = other.rect.x + other.rect.width + 4.0;
+        if left <= center_x && right >= center_x {
+            return (0.0, 0.0);
+        }
+        if right <= center_x {
+            min_x = min_x.max(right);
+        } else if left >= center_x {
+            max_x = max_x.min(left);
+        }
+    }
+
+    for &(sx0, sx1) in occupied_spans {
+        if sx0 <= center_x && sx1 >= center_x {
+            return (0.0, 0.0);
+        }
+        if sx1 <= center_x {
+            min_x = min_x.max(sx1);
+        } else if sx0 >= center_x {
+            max_x = max_x.min(sx0);
+        }
+    }
+
+    (min_x, max_x)
+}
+
+#[cfg(test)]
 fn clamp_title_x(center_x: f32, width: f32, canvas: Rect) -> f32 {
     let min_x = canvas.x + 4.0;
     let max_x = (canvas.x + canvas.width - width - 4.0).max(min_x);
@@ -675,5 +878,112 @@ mod tests {
                 canvas.x + canvas.width - 4.0
             );
         }
+    }
+
+    fn test_window(id: u64) -> WindowModel {
+        WindowModel {
+            id,
+            workspace_id: 1,
+            app_id: format!("app-{id}"),
+            title: format!("Window {id}"),
+            focused: false,
+            urgent: false,
+            floating: false,
+            column: None,
+            tile_width: 400.0,
+            tile_height: 300.0,
+            x: None,
+            y: None,
+        }
+    }
+
+    #[test]
+    fn stacked_right_title_bound_stops_before_neighbor_and_frees_lower_rows() {
+        let canvas = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 368.0,
+            height: 244.0,
+        };
+        let w_top = test_window(2);
+        let w_bottom = test_window(3);
+        let w_next = test_window(4);
+        let drawn = [
+            DrawnWindow {
+                window: &w_top,
+                rect: Rect {
+                    x: 168.0,
+                    y: 58.0,
+                    width: 32.0,
+                    height: 32.0,
+                },
+                center_x: 184.0,
+                center_y: 74.0,
+                focus: 0.0,
+                alpha: 1.0,
+                in_vertical_stack: true,
+            },
+            DrawnWindow {
+                window: &w_bottom,
+                rect: Rect {
+                    x: 164.0,
+                    y: 102.0,
+                    width: 40.0,
+                    height: 40.0,
+                },
+                center_x: 184.0,
+                center_y: 122.0,
+                focus: 1.0,
+                alpha: 1.0,
+                in_vertical_stack: true,
+            },
+            DrawnWindow {
+                window: &w_next,
+                rect: Rect {
+                    x: 218.0,
+                    y: 58.0,
+                    width: 32.0,
+                    height: 32.0,
+                },
+                center_x: 234.0,
+                center_y: 74.0,
+                focus: 0.0,
+                alpha: 1.0,
+                in_vertical_stack: false,
+            },
+        ];
+
+        // Row 0 is blocked by column 2's row-0 icon.
+        let (max_right_top, blocked_top) = right_title_bound(
+            &drawn,
+            &drawn[0],
+            drawn[0].rect.x + drawn[0].rect.width + 5.0,
+            drawn[0].center_y - 12.0 * 0.42,
+            12.0,
+            canvas,
+        );
+        assert!(blocked_top);
+        assert!((max_right_top - 214.0).abs() < 1e-3);
+
+        // Row 1 has no icon in column 2 at its vertical band, so it gets the full canvas width.
+        let (max_right_bottom, blocked_bottom) = right_title_bound(
+            &drawn,
+            &drawn[1],
+            drawn[1].rect.x + drawn[1].rect.width + 5.0,
+            drawn[1].center_y - 12.0 * 0.42,
+            12.0,
+            canvas,
+        );
+        assert!(!blocked_bottom);
+        assert!((max_right_bottom - (canvas.width - 4.0)).abs() < 1e-3);
+
+        // Above row 0 is clear across the canvas, whereas above row 1 is occupied by row 0's icon.
+        let (min_above_top, max_above_top) =
+            clear_horizontal_span(&drawn, &[], drawn[0].center_x, 42.0, 12.0, canvas);
+        assert!(max_above_top - min_above_top > 300.0);
+
+        let (min_above_bottom, max_above_bottom) =
+            clear_horizontal_span(&drawn, &[], drawn[1].center_x, 86.0, 12.0, canvas);
+        assert_eq!((min_above_bottom, max_above_bottom), (0.0, 0.0));
     }
 }

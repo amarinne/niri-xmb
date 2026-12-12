@@ -106,14 +106,33 @@ impl Renderer {
                 alpha,
             );
         } else {
-            let mut plate = config.style.border.get();
-            plate.set_alpha(plate.alpha() * alpha);
-            fill_rounded_rect(
-                pixmap,
-                RoundedRect::new(rect.x, rect.y, rect.width, rect.height, rect.width * 0.22),
-                plate,
-                self.render_scale,
-            );
+            let corner = rect.width * 0.22;
+            let plate_rect = RoundedRect::new(rect.x, rect.y, rect.width, rect.height, corner);
+            if relative_luminance(config.style.background.get()) > 0.5 {
+                let mut plate = config.style.text.get();
+                plate.set_alpha(plate.alpha() * 0.09 * alpha);
+                fill_rounded_rect(pixmap, plate_rect, plate, self.render_scale);
+
+                let mut outline = config.style.text.get();
+                outline.set_alpha(outline.alpha() * 0.22 * alpha);
+                stroke_rounded_rect(
+                    pixmap,
+                    RoundedRect::new(
+                        rect.x + 0.5,
+                        rect.y + 0.5,
+                        rect.width - 1.0,
+                        rect.height - 1.0,
+                        (corner - 0.5).max(0.0),
+                    ),
+                    outline,
+                    1.0,
+                    self.render_scale,
+                );
+            } else {
+                let mut plate = config.style.border.get();
+                plate.set_alpha(plate.alpha() * alpha);
+                fill_rounded_rect(pixmap, plate_rect, plate, self.render_scale);
+            }
             let fallback = window
                 .app_id
                 .chars()
@@ -195,4 +214,18 @@ impl Renderer {
             }
         }
     }
+}
+
+fn relative_luminance(color: tiny_skia::Color) -> f32 {
+    fn to_linear(channel: f32) -> f32 {
+        let value = channel.clamp(0.0, 1.0);
+        if value <= 0.04045 {
+            value / 12.92
+        } else {
+            ((value + 0.055) / 1.055).powf(2.4)
+        }
+    }
+    0.2126 * to_linear(color.red())
+        + 0.7152 * to_linear(color.green())
+        + 0.0722 * to_linear(color.blue())
 }
