@@ -154,3 +154,67 @@ fn desktop_keys_hold_modifiers_ignore_device_repeat_and_never_repeat_on_tick() {
     );
     assert!(tracker.keyboard_hold.is_empty());
 }
+
+#[test]
+fn navi_tracker_reset_clears_toggle_and_mixed_latches_holds_and_deferred_taps() {
+    let at = Duration::from_millis;
+    for mode in [XhbActivation::Toggle, XhbActivation::Mixed] {
+        let mut config = GamepadConfig::default();
+        config.navi.xhb.activation = mode;
+        config.navi.modset[0]
+            .bindings
+            .insert("BTN_SOUTH".into(), "key.a".into());
+        let mut tracker = navi_tracker_from(config);
+
+        // Latch modset 0 via clean tap.
+        tracker.update_at(&key(K::BTN_TL, 1), at(1000));
+        tracker.update_at(&key(K::BTN_TL, 0), at(1010));
+        assert_eq!(tracker.xhb.active(), Some(0));
+
+        // Hold a modset keyboard key, a Base pointer button, and a deferred combo member.
+        assert_eq!(
+            tracker.update_at(&key(K::BTN_SOUTH, 1), at(1020)),
+            keyboard(K::KEY_A, true)
+        );
+        assert_eq!(
+            tracker.update_at(&key(K::BTN_WEST, 1), at(1025)),
+            vec![GamepadEvent::PointerButton {
+                button: K::BTN_MIDDLE.0,
+                pressed: true,
+            }]
+        );
+        assert!(
+            tracker
+                .update_at(&key(K::BTN_START, 1), at(1030))
+                .is_empty()
+        );
+
+        // Reset releases active holds, clears the latch, and cancels the deferred tap.
+        let released = tracker.reset();
+        assert!(released.contains(&GamepadEvent::Keyboard {
+            code: K::KEY_A.0,
+            pressed: false,
+        }));
+        assert!(released.contains(&GamepadEvent::PointerButton {
+            button: K::BTN_MIDDLE.0,
+            pressed: false,
+        }));
+        assert_eq!(released.len(), 2, "{mode:?}: no deferred tap on reset");
+        assert_eq!(tracker.xhb.active(), None, "{mode:?}: reset clears latch");
+
+        // Releasing the previously held deferred button emits nothing.
+        assert!(
+            tracker
+                .update_at(&key(K::BTN_START, 0), at(1040))
+                .is_empty()
+        );
+        // Subsequent press uses Base, confirming latch stays cleared.
+        assert_eq!(
+            tracker.update_at(&key(K::BTN_SOUTH, 1), at(1050)),
+            vec![GamepadEvent::PointerButton {
+                button: K::BTN_LEFT.0,
+                pressed: true,
+            }]
+        );
+    }
+}

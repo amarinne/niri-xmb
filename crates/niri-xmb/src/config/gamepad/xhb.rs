@@ -413,4 +413,174 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn xhb_defaults_round_trip_and_disabled_preserves_stored_modsets() {
+        let defaults = GamepadXhbConfig::default();
+        assert!(defaults.enabled);
+        assert_eq!(defaults.activation, XhbActivation::Hold);
+        assert_eq!(defaults.tap_ms, 280);
+        assert!(!defaults.return_after_action);
+
+        for activation in [
+            XhbActivation::Hold,
+            XhbActivation::Toggle,
+            XhbActivation::Mixed,
+        ] {
+            let xhb = GamepadXhbConfig {
+                enabled: false,
+                activation,
+                tap_ms: 210,
+                return_after_action: true,
+            };
+            let restored: GamepadXhbConfig =
+                toml::from_str(&toml::to_string(&xhb).unwrap()).unwrap();
+            assert_eq!(restored, xhb);
+        }
+
+        let mut navi = super::super::GamepadNaviConfig::default();
+        navi.xhb.enabled = false;
+        let expected_modsets = navi.modset.clone();
+        let restored: super::super::GamepadNaviConfig =
+            toml::from_str(&toml::to_string(&navi).unwrap()).unwrap();
+        assert!(!restored.xhb.enabled);
+        assert_eq!(restored.modset, expected_modsets);
+        assert!(restored.validate_all().is_empty());
+    }
+
+    #[test]
+    fn default_modsets_match_spec_activators_order_and_bindings() {
+        let sets = default_modsets();
+        assert_eq!(sets.len(), 4);
+        assert_eq!(sets[0].activator, vec!["BTN_TL"]);
+        assert_eq!(sets[1].activator, vec!["BTN_TR"]);
+        assert_eq!(sets[2].activator, vec!["ABS_Z", "ABS_RZ"]);
+        assert_eq!(sets[3].activator, vec!["BTN_TL", "BTN_TR"]);
+
+        assert_eq!(
+            sets[0].bindings,
+            BTreeMap::from([
+                ("BTN_DPAD_LEFT".into(), "niri.focus-workspace-prev".into()),
+                ("BTN_DPAD_RIGHT".into(), "niri.focus-workspace-next".into()),
+                ("BTN_DPAD_UP".into(), "niri.focus-window-prev".into()),
+                ("BTN_DPAD_DOWN".into(), "niri.focus-window-next".into()),
+            ])
+        );
+        let expected_movement = BTreeMap::from([
+            (
+                "BTN_DPAD_LEFT".into(),
+                "niri.move-window-workspace-prev".into(),
+            ),
+            (
+                "BTN_DPAD_RIGHT".into(),
+                "niri.move-window-workspace-next".into(),
+            ),
+            ("BTN_DPAD_UP".into(), "niri.move-column-left".into()),
+            ("BTN_DPAD_DOWN".into(), "niri.move-column-right".into()),
+        ]);
+        assert_eq!(sets[1].bindings, expected_movement);
+        assert_eq!(sets[3].bindings, expected_movement);
+        assert_eq!(
+            sets[2].bindings,
+            BTreeMap::from([
+                ("BTN_DPAD_LEFT".into(), "niri.focus-monitor-prev".into()),
+                ("BTN_DPAD_RIGHT".into(), "niri.focus-monitor-next".into()),
+                ("BTN_DPAD_UP".into(), "niri.move-window-monitor-prev".into()),
+                (
+                    "BTN_DPAD_DOWN".into(),
+                    "niri.move-window-monitor-next".into()
+                ),
+                ("BTN_SOUTH".into(), "niri.focus-monitor-next".into()),
+            ])
+        );
+
+        let single_axis = |axis: &str| GamepadModsetConfig {
+            name: String::new(),
+            activator: vec![axis.into()],
+            bindings: BTreeMap::new(),
+        };
+        assert_eq!(single_axis("ABS_Z").display_name(), "LT Pull");
+        assert_eq!(single_axis("ABS_RZ").display_name(), "RT Pull");
+    }
+
+    #[test]
+    fn modset_validation_enforces_max_arity_aliases_invalid_axes_and_activator_bindings() {
+        let entry =
+            |name: &str, activator: &[&str], bindings: &[(&str, &str)]| GamepadModsetConfig {
+                name: name.into(),
+                activator: activator.iter().map(|input| (*input).into()).collect(),
+                bindings: bindings
+                    .iter()
+                    .map(|(k, v)| ((*k).into(), (*v).into()))
+                    .collect(),
+            };
+
+        // Eight valid modsets including a four-input composed activator and numeric button codes.
+        let eight = vec![
+            entry("One", &["310"], &[("BTN_SOUTH", "key.a")]),
+            entry("Two", &["0x137"], &[("BTN_SOUTH", "key.b")]),
+            entry("Three", &["ABS_Z"], &[("BTN_SOUTH", "key.c")]),
+            entry("Four", &["ABS_RZ"], &[("BTN_SOUTH", "key.d")]),
+            entry("Five", &["BTN_TL", "BTN_TR"], &[("BTN_SOUTH", "key.e")]),
+            entry("Six", &["ABS_Z", "ABS_RZ"], &[("BTN_SOUTH", "key.f")]),
+            entry("Seven", &["BTN_THUMBL", "ABS_Z"], &[("BTN_SOUTH", "key.g")]),
+            entry(
+                "Eight",
+                &["BTN_THUMBL", "BTN_THUMBR", "ABS_Z", "ABS_RZ"],
+                &[("BTN_SOUTH", "key.h")],
+            ),
+        ];
+        assert!(
+            validate_modsets(&eight).is_empty(),
+            "{:?}",
+            validate_modsets(&eight)
+        );
+
+        // Non-trigger axes are rejected.
+        for (bad_axis, expected) in [
+            ("ABS_X", "only ABS_Z and ABS_RZ"),
+            ("ABS_Y", "only ABS_Z and ABS_RZ"),
+            ("ABS_RX", "only ABS_Z and ABS_RZ"),
+            ("ABS_RY", "only ABS_Z and ABS_RZ"),
+            ("ABS_HAT0X", "unknown gamepad axis"),
+        ] {
+            let errors = validate_modsets(&[entry("BadAxis", &[bad_axis], &[])]);
+            assert!(
+                errors.iter().any(|error| error.contains(expected)),
+                "{bad_axis}: {errors:?}"
+            );
+        }
+
+        // Cross-entry activator uniqueness rejects reordered numeric aliases even with distinct names.
+        let alias_collision = vec![
+            entry("First", &["BTN_TL", "BTN_TR"], &[]),
+            entry("Second", &["0x137", "310"], &[]),
+        ];
+        let errors = validate_modsets(&alias_collision);
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains("regardless of button order")),
+            "{errors:?}"
+        );
+
+        // Activator buttons cannot have modset-table actions in their own or another modset,
+        // including via numeric alias.
+        for bad_sets in [
+            vec![entry("OwnName", &["BTN_TL"], &[("BTN_TL", "key.a")])],
+            vec![entry("OwnAlias", &["BTN_TL"], &[("310", "key.a")])],
+            vec![
+                entry("Left", &["BTN_TL"], &[]),
+                entry("Right", &["BTN_TR"], &[("BTN_TL", "key.a")]),
+            ],
+        ] {
+            let errors = validate_modsets(&bad_sets);
+            assert!(
+                errors
+                    .iter()
+                    .any(|error| error.contains("mod buttons keep their Base tap")),
+                "{bad_sets:?}: {errors:?}"
+            );
+        }
+    }
 }

@@ -563,3 +563,494 @@ fn modsets_and_pedals_dispatch_then_reset_to_base() {
         );
     }
 }
+
+#[test]
+fn holding_multiple_activators_alone_suppresses_all_base_taps_and_latches() {
+    use crate::config::GamepadModsetConfig;
+    for mode in [
+        XhbActivation::Hold,
+        XhbActivation::Toggle,
+        XhbActivation::Mixed,
+    ] {
+        for (release_first, release_second) in [
+            (KeyCode::BTN_TL, KeyCode::BTN_TR),
+            (KeyCode::BTN_TR, KeyCode::BTN_TL),
+        ] {
+            let mut config = configured();
+            config.navi.xhb.activation = mode;
+            let mut tracker = navi_tracker_from(config);
+            let at = Duration::from_millis;
+            assert!(
+                tracker
+                    .update_at(&key(KeyCode::BTN_TL, 1), at(1000))
+                    .is_empty()
+            );
+            assert!(
+                tracker
+                    .update_at(&key(KeyCode::BTN_TR, 1), at(1005))
+                    .is_empty()
+            );
+            assert_eq!(tracker.xhb.active(), Some(3));
+            assert!(
+                tracker
+                    .update_at(&key(release_first, 0), at(1010))
+                    .is_empty(),
+                "{mode:?}: first released activator must not emit Base tap"
+            );
+            assert!(
+                tracker
+                    .update_at(&key(release_second, 0), at(1015))
+                    .is_empty(),
+                "{mode:?}: second released activator must not emit Base tap"
+            );
+            assert_eq!(
+                tracker.xhb.active(),
+                None,
+                "{mode:?}: multi-activator hold must not latch"
+            );
+        }
+
+        // Three-button composed activator held alone suppresses all three Base taps.
+        let mut config = GamepadConfig::default();
+        config.navi.xhb.activation = mode;
+        config
+            .navi
+            .bindings
+            .insert("BTN_WEST".into(), "key.w".into());
+        config
+            .navi
+            .bindings
+            .insert("BTN_NORTH".into(), "key.n".into());
+        config
+            .navi
+            .bindings
+            .insert("BTN_THUMBL".into(), "key.l".into());
+        config.navi.modset = vec![GamepadModsetConfig {
+            name: "Triple".into(),
+            activator: vec!["BTN_WEST".into(), "BTN_NORTH".into(), "BTN_THUMBL".into()],
+            bindings: Default::default(),
+        }];
+        let mut tracker = navi_tracker_from(config);
+        let at = Duration::from_millis;
+        for (idx, code) in [KeyCode::BTN_WEST, KeyCode::BTN_NORTH, KeyCode::BTN_THUMBL]
+            .into_iter()
+            .enumerate()
+        {
+            assert!(
+                tracker
+                    .update_at(&key(code, 1), at(2000 + idx as u64 * 5))
+                    .is_empty()
+            );
+        }
+        assert_eq!(tracker.xhb.active(), Some(0));
+        for (idx, code) in [KeyCode::BTN_NORTH, KeyCode::BTN_THUMBL, KeyCode::BTN_WEST]
+            .into_iter()
+            .enumerate()
+        {
+            assert!(
+                tracker
+                    .update_at(&key(code, 0), at(2020 + idx as u64 * 5))
+                    .is_empty(),
+                "{mode:?}: releasing {code:?} in 3-button hold must not tap"
+            );
+        }
+        assert_eq!(tracker.xhb.active(), None);
+    }
+}
+
+#[test]
+fn unbound_button_during_activation_suppresses_base_tap_and_latch() {
+    for mode in [
+        XhbActivation::Hold,
+        XhbActivation::Toggle,
+        XhbActivation::Mixed,
+    ] {
+        let mut config = configured();
+        config.navi.xhb.activation = mode;
+        // Ensure BTN_THUMBL is unbound in both Base and every modset.
+        assert!(!config.navi.bindings.contains_key("BTN_THUMBL"));
+        assert!(
+            config
+                .navi
+                .modset
+                .iter()
+                .all(|set| !set.bindings.contains_key("BTN_THUMBL"))
+        );
+        let mut tracker = navi_tracker_from(config);
+        let at = Duration::from_millis;
+        assert!(
+            tracker
+                .update_at(&key(KeyCode::BTN_TL, 1), at(1000))
+                .is_empty()
+        );
+        assert_eq!(tracker.xhb.active(), Some(0));
+        assert!(
+            tracker
+                .update_at(&key(KeyCode::BTN_THUMBL, 1), at(1010))
+                .is_empty()
+        );
+        assert!(
+            tracker
+                .update_at(&key(KeyCode::BTN_THUMBL, 0), at(1015))
+                .is_empty()
+        );
+        assert!(
+            tracker
+                .update_at(&key(KeyCode::BTN_TL, 0), at(1020))
+                .is_empty(),
+            "{mode:?}: unbound button press must suppress activator Base tap"
+        );
+        assert_eq!(
+            tracker.xhb.active(),
+            None,
+            "{mode:?}: unbound button press must prevent latching"
+        );
+    }
+}
+
+#[test]
+fn unused_activator_tap_emits_immediately_and_mixed_obeys_tap_ms_boundary() {
+    let at = Duration::from_millis;
+    let side_tap = vec![
+        GamepadEvent::PointerButton {
+            button: KeyCode::BTN_SIDE.0,
+            pressed: true,
+        },
+        GamepadEvent::PointerButton {
+            button: KeyCode::BTN_SIDE.0,
+            pressed: false,
+        },
+    ];
+    let extra_tap = vec![
+        GamepadEvent::PointerButton {
+            button: KeyCode::BTN_EXTRA.0,
+            pressed: true,
+        },
+        GamepadEvent::PointerButton {
+            button: KeyCode::BTN_EXTRA.0,
+            pressed: false,
+        },
+    ];
+
+    // Hold: immediate Base tap on release, never latches.
+    {
+        let mut tracker = navi_tracker_from(configured());
+        assert!(
+            tracker
+                .update_at(&key(KeyCode::BTN_TL, 1), at(1000))
+                .is_empty()
+        );
+        assert_eq!(
+            tracker.update_at(&key(KeyCode::BTN_TL, 0), at(1010)),
+            side_tap
+        );
+        assert_eq!(tracker.xhb.active(), None);
+    }
+
+    // Toggle: immediate Base tap on latch, long-press switch (> tap_ms), and unlatch.
+    {
+        let mut config = configured();
+        config.navi.xhb.activation = XhbActivation::Toggle;
+        let mut tracker = navi_tracker_from(config);
+        assert!(
+            tracker
+                .update_at(&key(KeyCode::BTN_TL, 1), at(1000))
+                .is_empty()
+        );
+        assert_eq!(
+            tracker.update_at(&key(KeyCode::BTN_TL, 0), at(1010)),
+            side_tap
+        );
+        assert_eq!(tracker.xhb.active(), Some(0));
+
+        // Toggle has no tap_ms cap: a 450 ms clean press still switches the latch and emits Base tap.
+        assert!(
+            tracker
+                .update_at(&key(KeyCode::BTN_TR, 1), at(2000))
+                .is_empty()
+        );
+        assert_eq!(
+            tracker.update_at(&key(KeyCode::BTN_TR, 0), at(2450)),
+            extra_tap
+        );
+        assert_eq!(tracker.xhb.active(), Some(1));
+
+        // Same-button clean tap clears the latch and still emits its Base tap.
+        assert!(
+            tracker
+                .update_at(&key(KeyCode::BTN_TR, 1), at(3000))
+                .is_empty()
+        );
+        assert_eq!(
+            tracker.update_at(&key(KeyCode::BTN_TR, 0), at(3020)),
+            extra_tap
+        );
+        assert_eq!(tracker.xhb.active(), None);
+    }
+
+    // Mixed: exact boundary tap_ms vs tap_ms + 1 for default (280 ms) and minimum (150 ms).
+    for tap_ms in [280_u64, 150_u64] {
+        let mut config = configured();
+        config.navi.xhb.activation = XhbActivation::Mixed;
+        config.navi.xhb.tap_ms = tap_ms;
+        let mut tracker = navi_tracker_from(config);
+
+        // Long press at tap_ms + 1: emits Base tap immediately, does NOT latch.
+        assert!(
+            tracker
+                .update_at(&key(KeyCode::BTN_TL, 1), at(1000))
+                .is_empty()
+        );
+        assert_eq!(
+            tracker.update_at(&key(KeyCode::BTN_TL, 0), at(1000 + tap_ms + 1)),
+            side_tap
+        );
+        assert_eq!(
+            tracker.xhb.active(),
+            None,
+            "tap_ms={tap_ms}: duration {} must not latch",
+            tap_ms + 1
+        );
+
+        // Clean tap at exact tap_ms: emits Base tap immediately AND latches.
+        assert!(
+            tracker
+                .update_at(&key(KeyCode::BTN_TL, 1), at(2000))
+                .is_empty()
+        );
+        assert_eq!(
+            tracker.update_at(&key(KeyCode::BTN_TL, 0), at(2000 + tap_ms)),
+            side_tap
+        );
+        assert_eq!(
+            tracker.xhb.active(),
+            Some(0),
+            "tap_ms={tap_ms}: exact boundary must latch"
+        );
+
+        // Clean tap of other single-button activator switches latch and emits its Base tap.
+        assert!(
+            tracker
+                .update_at(&key(KeyCode::BTN_TR, 1), at(3000))
+                .is_empty()
+        );
+        assert_eq!(
+            tracker.update_at(&key(KeyCode::BTN_TR, 0), at(3000 + tap_ms)),
+            extra_tap
+        );
+        assert_eq!(tracker.xhb.active(), Some(1));
+
+        // Clean tap of latched activator clears latch and emits its Base tap.
+        assert!(
+            tracker
+                .update_at(&key(KeyCode::BTN_TR, 1), at(4000))
+                .is_empty()
+        );
+        assert_eq!(
+            tracker.update_at(&key(KeyCode::BTN_TR, 0), at(4000 + tap_ms)),
+            extra_tap
+        );
+        assert_eq!(tracker.xhb.active(), None);
+    }
+}
+
+#[test]
+fn physical_match_overrides_latch_and_return_after_action_keeps_physical_hold() {
+    let at = Duration::from_millis;
+    for mode in [XhbActivation::Toggle, XhbActivation::Mixed] {
+        let mut config = configured();
+        config.navi.xhb.activation = mode;
+        let mut tracker = navi_tracker_from(config);
+
+        // Latch LB (modset 0).
+        tracker.update_at(&key(KeyCode::BTN_TL, 1), at(1000));
+        tracker.update_at(&key(KeyCode::BTN_TL, 0), at(1010));
+        assert_eq!(tracker.xhb.active(), Some(0));
+
+        // Physical trigger-axis match (modset 2) overrides latch, then restores latch on release.
+        tracker.update_at(&abs(AbsoluteAxisCode::ABS_Z, 255), at(1020));
+        tracker.update_at(&abs(AbsoluteAxisCode::ABS_RZ, 255), at(1020));
+        assert_eq!(tracker.xhb.active(), Some(2));
+        assert_eq!(
+            tracker.update_at(&key(KeyCode::BTN_SOUTH, 1), at(1025)),
+            keyboard(KeyCode::KEY_G, true)
+        );
+        tracker.update_at(&key(KeyCode::BTN_SOUTH, 0), at(1030));
+        tracker.update_at(&abs(AbsoluteAxisCode::ABS_Z, 0), at(1035));
+        tracker.update_at(&abs(AbsoluteAxisCode::ABS_RZ, 0), at(1035));
+        assert_eq!(tracker.xhb.active(), Some(0));
+
+        // Physical RB chord overrides latch, and releasing RB after chord preserves the LB latch.
+        tracker.update_at(&key(KeyCode::BTN_TR, 1), at(1040));
+        assert_eq!(tracker.xhb.active(), Some(1));
+        assert_eq!(
+            tracker.update_at(&key(KeyCode::BTN_SOUTH, 1), at(1045)),
+            keyboard(KeyCode::KEY_B, true)
+        );
+        tracker.update_at(&key(KeyCode::BTN_SOUTH, 0), at(1050));
+        tracker.update_at(&key(KeyCode::BTN_TR, 0), at(1055));
+        assert_eq!(tracker.xhb.active(), Some(0));
+
+        // With return_after_action = true in Toggle/Mixed, a physically held activator stays active.
+        let mut ret_config = configured();
+        ret_config.navi.xhb.activation = mode;
+        ret_config.navi.xhb.return_after_action = true;
+        let mut ret_tracker = navi_tracker_from(ret_config);
+        ret_tracker.update_at(&key(KeyCode::BTN_TL, 1), at(2000));
+        assert_eq!(ret_tracker.xhb.active(), Some(0));
+        assert_eq!(
+            ret_tracker.update_at(&key(KeyCode::BTN_SOUTH, 1), at(2010)),
+            keyboard(KeyCode::KEY_A, true)
+        );
+        assert_eq!(
+            ret_tracker.xhb.active(),
+            Some(0),
+            "{mode:?}: return_after_action must not clear a physically held activator"
+        );
+        ret_tracker.update_at(&key(KeyCode::BTN_SOUTH, 0), at(2020));
+        ret_tracker.update_at(&key(KeyCode::BTN_TL, 0), at(2030));
+        assert_eq!(ret_tracker.xhb.active(), None);
+    }
+}
+
+#[test]
+fn trigger_threshold_boundary_and_trigger_plus_button_composed_modset() {
+    use crate::config::GamepadModsetConfig;
+    let entry = |name: &str, inputs: &[&str], action: &str| GamepadModsetConfig {
+        name: name.into(),
+        activator: inputs.iter().map(|s| (*s).into()).collect(),
+        bindings: [("BTN_SOUTH".into(), action.into())].into(),
+    };
+    let ranges = HashMap::from([(AbsoluteAxisCode::ABS_Z.0, (0, 100))]);
+    for mode in [
+        XhbActivation::Hold,
+        XhbActivation::Toggle,
+        XhbActivation::Mixed,
+    ] {
+        let mut config = GamepadConfig::default();
+        config.navi.xhb.activation = mode;
+        config.navi.pointer.trigger_threshold = 0.5;
+        config.navi.modset = vec![
+            entry("Button", &["BTN_TL"], "key.a"),
+            entry("Trigger", &["ABS_Z"], "key.b"),
+            entry("Composed", &["ABS_Z", "BTN_TL"], "key.c"),
+        ];
+        let runtime = Arc::new(NaviRuntime::from_config(&config).unwrap());
+        let mut tracker = NaviTracker::new(runtime, ranges.clone());
+
+        // Below threshold (0.49 < 0.5): inactive, uses Base.
+        tracker.update(&abs(AbsoluteAxisCode::ABS_Z, 49));
+        assert_eq!(tracker.xhb.active(), None);
+        assert_eq!(
+            tracker.update(&key(KeyCode::BTN_SOUTH, 1)),
+            vec![GamepadEvent::PointerButton {
+                button: KeyCode::BTN_LEFT.0,
+                pressed: true,
+            }]
+        );
+        tracker.update(&key(KeyCode::BTN_SOUTH, 0));
+
+        // At threshold (0.50 >= 0.5): activates single trigger modset.
+        tracker.update(&abs(AbsoluteAxisCode::ABS_Z, 50));
+        assert_eq!(tracker.xhb.active(), Some(1));
+        assert_eq!(
+            tracker.update(&key(KeyCode::BTN_SOUTH, 1)),
+            keyboard(KeyCode::KEY_B, true)
+        );
+        tracker.update(&key(KeyCode::BTN_SOUTH, 0));
+
+        // Dropping back below threshold (0.49) deactivates trigger modset cleanly without latching.
+        tracker.update(&abs(AbsoluteAxisCode::ABS_Z, 49));
+        assert_eq!(tracker.xhb.active(), None);
+
+        // Trigger + button composed modset wins by specificity over both single modsets.
+        tracker.update(&key(KeyCode::BTN_TL, 1));
+        assert_eq!(tracker.xhb.active(), Some(0));
+        tracker.update(&abs(AbsoluteAxisCode::ABS_Z, 50));
+        assert_eq!(tracker.xhb.active(), Some(2));
+        assert_eq!(
+            tracker.update(&key(KeyCode::BTN_SOUTH, 1)),
+            keyboard(KeyCode::KEY_C, true)
+        );
+        tracker.update(&key(KeyCode::BTN_SOUTH, 0));
+
+        // Releasing trigger below threshold falls back to remaining button modset [0].
+        tracker.update(&abs(AbsoluteAxisCode::ABS_Z, 49));
+        assert_eq!(tracker.xhb.active(), Some(0));
+        assert_eq!(
+            tracker.update(&key(KeyCode::BTN_SOUTH, 1)),
+            keyboard(KeyCode::KEY_A, true)
+        );
+        tracker.update(&key(KeyCode::BTN_SOUTH, 0));
+
+        // Releasing button returns to Base and never latches.
+        tracker.update(&key(KeyCode::BTN_TL, 0));
+        assert_eq!(
+            tracker.xhb.active(),
+            None,
+            "{mode:?}: composed must not latch"
+        );
+
+        // Trigger + button held alone without third button also never latches or taps.
+        tracker.update(&abs(AbsoluteAxisCode::ABS_Z, 50));
+        tracker.update(&key(KeyCode::BTN_TL, 1));
+        assert_eq!(tracker.xhb.active(), Some(2));
+        tracker.update(&abs(AbsoluteAxisCode::ABS_Z, 0));
+        assert_eq!(tracker.xhb.active(), Some(0));
+        tracker.update(&key(KeyCode::BTN_TL, 0));
+        assert_eq!(
+            tracker.xhb.active(),
+            None,
+            "{mode:?}: trigger-composed hold must never latch"
+        );
+    }
+}
+
+#[test]
+fn disabled_xhb_disables_all_modsets_triggers_latches_and_deferral() {
+    for mode in [
+        XhbActivation::Hold,
+        XhbActivation::Toggle,
+        XhbActivation::Mixed,
+    ] {
+        let mut config = configured();
+        config.navi.xhb.enabled = false;
+        config.navi.xhb.activation = mode;
+        let mut tracker = navi_tracker_from(config);
+
+        // With xhb disabled, BTN_TL fires Base pointer.back immediately on press (not deferred).
+        assert_eq!(
+            tracker.update(&key(KeyCode::BTN_TL, 1)),
+            vec![GamepadEvent::PointerButton {
+                button: KeyCode::BTN_SIDE.0,
+                pressed: true,
+            }]
+        );
+        assert_eq!(tracker.xhb.active(), None);
+        assert_eq!(
+            tracker.update(&key(KeyCode::BTN_SOUTH, 1)),
+            vec![GamepadEvent::PointerButton {
+                button: KeyCode::BTN_LEFT.0,
+                pressed: true,
+            }]
+        );
+        tracker.update(&key(KeyCode::BTN_SOUTH, 0));
+        assert_eq!(
+            tracker.update(&key(KeyCode::BTN_TL, 0)),
+            vec![GamepadEvent::PointerButton {
+                button: KeyCode::BTN_SIDE.0,
+                pressed: false,
+            }]
+        );
+        assert_eq!(tracker.xhb.active(), None);
+
+        // Trigger-axis modsets are also disabled.
+        tracker.update(&abs(AbsoluteAxisCode::ABS_Z, 255));
+        tracker.update(&abs(AbsoluteAxisCode::ABS_RZ, 255));
+        assert_eq!(tracker.xhb.active(), None);
+        assert_eq!(
+            tracker.update(&key(KeyCode::BTN_DPAD_LEFT, 1)),
+            keyboard(KeyCode::KEY_LEFT, true)
+        );
+    }
+}

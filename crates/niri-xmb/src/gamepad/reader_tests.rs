@@ -754,3 +754,101 @@ fn idle_reader_sleeps_on_wake_pipe_and_switches_to_8ms_when_stick_deflects() {
         Duration::from_millis(200)
     );
 }
+
+#[test]
+fn event_boundary_popup_open_combo_and_mode_toggle_keep_precedence_with_held_modset() {
+    use crate::config::NaviAction;
+
+    let mut config = GamepadConfig {
+        open_combo: vec!["BTN_SELECT".into(), "BTN_START".into()],
+        ..GamepadConfig::default()
+    };
+    config.mode.toggle = vec!["BTN_MODE".into(), "BTN_THUMBR".into()];
+    config.navi.modset[0]
+        .bindings
+        .insert("BTN_SOUTH".into(), "key.a".into());
+    config.navi.modset[0]
+        .bindings
+        .insert("BTN_NORTH".into(), "xmb.toggle".into());
+    config.navi.modset[0]
+        .bindings
+        .insert("BTN_SELECT".into(), "key.s".into());
+    config.navi.modset[0]
+        .bindings
+        .insert("BTN_START".into(), "key.t".into());
+    config.navi.modset[0]
+        .bindings
+        .insert("BTN_MODE".into(), "key.m".into());
+    config.navi.modset[0]
+        .bindings
+        .insert("BTN_THUMBR".into(), "key.r".into());
+
+    // 1. Mode toggle keeps precedence over a held modset and consumes the completing press.
+    {
+        let mut context = PadContext::new(GamepadMode::Navi);
+        let mut mapper = PadMapper::new(&config, context.clone(), HashMap::new());
+        assert!(feed(&mut mapper, key(KeyCode::BTN_TL, 1)).is_empty());
+        assert!(feed(&mut mapper, key(KeyCode::BTN_MODE, 1)).is_empty());
+        let (toggle, events) =
+            mapper.feed(&key(KeyCode::BTN_THUMBR, 1), Duration::from_secs(1), true);
+        assert!(
+            toggle,
+            "mode toggle must win while modset activator is held"
+        );
+        assert!(
+            events.is_empty(),
+            "completing toggle press must be consumed"
+        );
+        context.toggle();
+        assert!(mapper.sync(context).is_empty());
+        assert!(feed(&mut mapper, key(KeyCode::BTN_THUMBR, 0)).is_empty());
+        assert!(feed(&mut mapper, key(KeyCode::BTN_MODE, 0)).is_empty());
+        assert!(feed(&mut mapper, key(KeyCode::BTN_TL, 0)).is_empty());
+    }
+
+    // 2. open_combo keeps precedence over a held modset in Navi mode; no modset or Base taps leak.
+    {
+        let mut mapper = mapper(&config, false, false, GamepadMode::Navi);
+        assert!(feed(&mut mapper, key(KeyCode::BTN_TL, 1)).is_empty());
+        assert!(feed(&mut mapper, key(KeyCode::BTN_SELECT, 1)).is_empty());
+        assert_eq!(
+            feed(&mut mapper, key(KeyCode::BTN_START, 1)),
+            vec![GamepadEvent::Navi(NaviAction::XmbToggle)]
+        );
+        assert!(feed(&mut mapper, key(KeyCode::BTN_START, 0)).is_empty());
+        assert!(feed(&mut mapper, key(KeyCode::BTN_SELECT, 0)).is_empty());
+        assert!(feed(&mut mapper, key(KeyCode::BTN_TL, 0)).is_empty());
+    }
+
+    // 3. Popup verbs keep precedence over non-toggle modset bindings while activator is held,
+    //    except the documented modset xmb.toggle override on the same button.
+    {
+        let mut context = PadContext::new(GamepadMode::Navi);
+        let mut mapper = PadMapper::new(&config, context.clone(), HashMap::new());
+        assert!(feed(&mut mapper, key(KeyCode::BTN_TL, 1)).is_empty());
+        context.focus(None, true);
+        mapper.sync(context.clone());
+
+        assert_eq!(
+            feed(&mut mapper, key(KeyCode::BTN_SOUTH, 1)),
+            vec![GamepadEvent::Popup(PopupVerb::Confirm)],
+            "popup Confirm must beat modset key.a while BTN_TL is held"
+        );
+        assert!(feed(&mut mapper, key(KeyCode::BTN_SOUTH, 0)).is_empty());
+
+        assert_eq!(
+            feed(&mut mapper, key(KeyCode::BTN_DPAD_LEFT, 1)),
+            vec![GamepadEvent::Popup(PopupVerb::Left)],
+            "popup Left must beat modset niri.focus-workspace-prev while BTN_TL is held"
+        );
+        assert!(feed(&mut mapper, key(KeyCode::BTN_DPAD_LEFT, 0)).is_empty());
+
+        // Documented exception: modset xmb.toggle beats popup Confirm on BTN_NORTH.
+        assert_eq!(
+            feed(&mut mapper, key(KeyCode::BTN_NORTH, 1)),
+            vec![GamepadEvent::Navi(NaviAction::XmbToggle)]
+        );
+        assert!(feed(&mut mapper, key(KeyCode::BTN_NORTH, 0)).is_empty());
+        assert!(feed(&mut mapper, key(KeyCode::BTN_TL, 0)).is_empty());
+    }
+}

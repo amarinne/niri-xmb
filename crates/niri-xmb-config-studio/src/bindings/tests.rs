@@ -1089,9 +1089,8 @@ fn page_center(rects: &PageRects, name: &str) -> egui::Pos2 {
 
 /// Drag and drop in both directions through the real Buttons page: actions
 /// onto a callout, a cross cell, and a pad hotspot; buttons onto picker
-/// items. Ignored by default (headless, slow); run explicitly.
+/// items. Set `NIRI_XMB_DND_PNG_DIR` to save evidence renders.
 #[test]
-#[ignore = "headless drag-and-drop probe; run explicitly"]
 fn drag_and_drop_assigns_in_both_directions() {
     use crate::widgets::drag_chip_state;
     let Some(mut harness) = studio_harness([1440.0, 1020.0], EXAMPLE_CONFIG) else {
@@ -1153,27 +1152,24 @@ fn drag_and_drop_assigns_in_both_directions() {
         _ => None,
     };
 
-    harness
-        .render()
-        .expect("render")
-        .save(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../target/dnd-before.png"
-        ))
-        .expect("save render");
+    let save_render = |harness: &mut Harness<StudioApp>, name: &str| {
+        if let Ok(dir) = std::env::var("NIRI_XMB_DND_PNG_DIR") {
+            let path = std::path::PathBuf::from(dir).join(name);
+            harness
+                .render()
+                .expect("render")
+                .save(&path)
+                .expect("save render");
+        }
+    };
+
+    save_render(&mut harness, "dnd-before.png");
     // Action chip -> callout row. The mid-drag frame proves the ghost is
-    // painted and leaves the evidence render.
+    // painted and optionally saves the evidence render.
     drag_with(&mut harness, open_popup_chip, lt, |harness| {
         let preview = drag_chip_state(&harness.ctx).expect("drag preview mid-drag");
         assert_eq!(preview.label, "Toggle Popup");
-        harness
-            .render()
-            .expect("render")
-            .save(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../../target/dnd-mid-drag.png"
-            ))
-            .expect("save mid-drag render");
+        save_render(harness, "dnd-mid-drag.png");
     });
     assert_eq!(binding(&harness, "BTN_TL2").as_deref(), Some("xmb.toggle"));
     assert_eq!(
@@ -1200,14 +1196,7 @@ fn drag_and_drop_assigns_in_both_directions() {
         Some("BTN_SOUTH"),
         "a pad drop moves the dock"
     );
-    harness
-        .render()
-        .expect("render")
-        .save(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../target/dnd-actions-onto-buttons.png"
-        ))
-        .expect("save render");
+    save_render(&mut harness, "dnd-actions-onto-buttons.png");
     // Callout button -> key cap. A button dropped on a picker item assigns
     // there, and the dock follows it instead of staying on the old button.
     drag(&mut harness, lb, key_w);
@@ -1228,14 +1217,7 @@ fn drag_and_drop_assigns_in_both_directions() {
     drag(&mut harness, hotspot("BTN_MODE"), key_e);
     assert_eq!(binding(&harness, "BTN_MODE").as_deref(), Some("key.e"));
     assert_eq!(dock_code(&harness).as_deref(), Some("BTN_MODE"));
-    harness
-        .render()
-        .expect("render")
-        .save(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../target/dnd-buttons-onto-actions.png"
-        ))
-        .expect("save render");
+    save_render(&mut harness, "dnd-buttons-onto-actions.png");
 }
 
 /// The D-pad and face groups share one geometry, and the shoulder and stick
@@ -1358,7 +1340,6 @@ fn binding_defaults_follow_the_activator_after_rename_and_reorder() {
 }
 
 #[test]
-#[ignore = "headless set drag-and-drop probe; run explicitly"]
 fn drag_and_drop_assigns_in_set_view() {
     let Some(mut harness) = studio_harness([1440.0, 1060.0], EXAMPLE_CONFIG) else {
         return;

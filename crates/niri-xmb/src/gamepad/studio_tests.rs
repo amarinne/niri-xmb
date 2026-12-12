@@ -696,3 +696,177 @@ fn ordinary_focus_change_keeps_held_keys_and_buttons_in_ledger_while_clearing_la
         })
     );
 }
+
+#[test]
+fn mapper_sync_clears_toggle_and_mixed_latches_holds_and_deferred_taps_across_transitions() {
+    use super::context::PadContext;
+    use crate::config::{GamepadConfig, GamepadMode, XhbActivation};
+    use std::time::Duration;
+
+    let at = Duration::from_millis;
+    for mode in [XhbActivation::Toggle, XhbActivation::Mixed] {
+        let mut config = GamepadConfig::default();
+        config.navi.xhb.activation = mode;
+        config.navi.modset[0]
+            .bindings
+            .insert("BTN_SOUTH".into(), "key.a".into());
+        let mut context = PadContext::new(GamepadMode::Navi);
+        context.focus(Some((1, "kitty".into())), false);
+        let mut mapper = mapper(&config, context.clone());
+
+        // 1. Mode switch (Navi -> Game -> Navi) clears latch, releases active holds, and drops deferred taps.
+        mapper.feed(&key(KeyCode::BTN_TL, 1), at(1000), true);
+        mapper.feed(&key(KeyCode::BTN_TL, 0), at(1010), true);
+        assert_eq!(
+            mapper.feed(&key(KeyCode::BTN_SOUTH, 1), at(1020), true).1,
+            vec![GamepadEvent::Keyboard {
+                code: KeyCode::KEY_A.0,
+                pressed: true,
+            }]
+        );
+        assert!(
+            mapper
+                .feed(&key(KeyCode::BTN_START, 1), at(1025), true)
+                .1
+                .is_empty()
+        );
+        context.toggle();
+        assert_eq!(
+            mapper.sync(context.clone()),
+            vec![GamepadEvent::Keyboard {
+                code: KeyCode::KEY_A.0,
+                pressed: false,
+            }]
+        );
+        assert!(
+            mapper
+                .feed(&key(KeyCode::BTN_START, 0), at(1030), true)
+                .1
+                .is_empty()
+        );
+        assert!(
+            mapper
+                .feed(&key(KeyCode::BTN_SOUTH, 0), at(1035), true)
+                .1
+                .is_empty()
+        );
+        context.toggle();
+        assert!(mapper.sync(context.clone()).is_empty());
+        assert_eq!(
+            mapper.feed(&key(KeyCode::BTN_SOUTH, 1), at(1040), true).1,
+            vec![GamepadEvent::PointerButton {
+                button: KeyCode::BTN_LEFT.0,
+                pressed: true,
+            }],
+            "{mode:?}: mode switch must clear latch"
+        );
+        mapper.feed(&key(KeyCode::BTN_SOUTH, 0), at(1045), true);
+
+        // 2. Ordinary focus transition clears both Toggle and Mixed latches while keeping held outputs.
+        mapper.feed(&key(KeyCode::BTN_TL, 1), at(2000), true);
+        mapper.feed(&key(KeyCode::BTN_TL, 0), at(2010), true);
+        assert_eq!(
+            mapper.feed(&key(KeyCode::BTN_WEST, 1), at(2020), true).1,
+            vec![GamepadEvent::PointerButton {
+                button: KeyCode::BTN_MIDDLE.0,
+                pressed: true,
+            }]
+        );
+        context.focus(Some((2, "firefox".into())), false);
+        assert!(mapper.sync(context.clone()).is_empty());
+        assert_eq!(
+            mapper.feed(&key(KeyCode::BTN_SOUTH, 1), at(2030), true).1,
+            vec![GamepadEvent::PointerButton {
+                button: KeyCode::BTN_LEFT.0,
+                pressed: true,
+            }],
+            "{mode:?}: focus transition must clear latch"
+        );
+        mapper.feed(&key(KeyCode::BTN_SOUTH, 0), at(2035), true);
+        assert_eq!(
+            mapper.feed(&key(KeyCode::BTN_WEST, 0), at(2040), true).1,
+            vec![GamepadEvent::PointerButton {
+                button: KeyCode::BTN_MIDDLE.0,
+                pressed: false,
+            }]
+        );
+
+        // 3. Recovery transition clears latch, releases active holds, and drops deferred taps.
+        mapper.feed(&key(KeyCode::BTN_TL, 1), at(3000), true);
+        mapper.feed(&key(KeyCode::BTN_TL, 0), at(3010), true);
+        assert_eq!(
+            mapper.feed(&key(KeyCode::BTN_SOUTH, 1), at(3020), true).1,
+            vec![GamepadEvent::Keyboard {
+                code: KeyCode::KEY_A.0,
+                pressed: true,
+            }]
+        );
+        assert!(
+            mapper
+                .feed(&key(KeyCode::BTN_START, 1), at(3025), true)
+                .1
+                .is_empty()
+        );
+        context.defaults(true);
+        assert_eq!(
+            mapper.sync(context.clone()),
+            vec![GamepadEvent::Keyboard {
+                code: KeyCode::KEY_A.0,
+                pressed: false,
+            }]
+        );
+        assert!(
+            mapper
+                .feed(&key(KeyCode::BTN_START, 0), at(3030), true)
+                .1
+                .is_empty()
+        );
+        assert!(
+            mapper
+                .feed(&key(KeyCode::BTN_SOUTH, 0), at(3035), true)
+                .1
+                .is_empty()
+        );
+        context.defaults(false);
+        assert!(mapper.sync(context.clone()).is_empty());
+
+        // 4. Disconnect cleanup (reader_loop exit) clears latch, releases active holds, and drops deferred taps.
+        mapper.feed(&key(KeyCode::BTN_TL, 1), at(4000), true);
+        mapper.feed(&key(KeyCode::BTN_TL, 0), at(4010), true);
+        assert_eq!(
+            mapper.feed(&key(KeyCode::BTN_SOUTH, 1), at(4020), true).1,
+            vec![GamepadEvent::Keyboard {
+                code: KeyCode::KEY_A.0,
+                pressed: true,
+            }]
+        );
+        assert!(
+            mapper
+                .feed(&key(KeyCode::BTN_START, 1), at(4025), true)
+                .1
+                .is_empty()
+        );
+        assert_eq!(
+            mapper.tracker.reset(),
+            vec![GamepadEvent::Keyboard {
+                code: KeyCode::KEY_A.0,
+                pressed: false,
+            }]
+        );
+        assert!(
+            mapper
+                .feed(&key(KeyCode::BTN_START, 0), at(4030), true)
+                .1
+                .is_empty()
+        );
+        mapper.feed(&key(KeyCode::BTN_SOUTH, 0), at(4035), true);
+        assert_eq!(
+            mapper.feed(&key(KeyCode::BTN_SOUTH, 1), at(4040), true).1,
+            vec![GamepadEvent::PointerButton {
+                button: KeyCode::BTN_LEFT.0,
+                pressed: true,
+            }],
+            "{mode:?}: disconnect reset must clear latch"
+        );
+    }
+}
