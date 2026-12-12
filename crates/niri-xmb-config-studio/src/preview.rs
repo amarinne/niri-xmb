@@ -1,12 +1,13 @@
 //! Live popup preview: rendering, hover targets, urgent simulation and clicks.
 
 use crate::model::map_len;
+use crate::style::{ACCENT, FIELD_BG, TEXT, TEXT_HIGHLIGHT, with_alpha};
 use crate::widgets::{SectionId, section_card_keyed, segmented_option_label};
 use crate::{BORDER, StudioApp, TEXT_DIM, metric_chip, on_off};
 use eframe::egui;
 use egui::TextureHandle;
 use egui::{
-    Align, ColorImage, CursorIcon, Layout, Pos2, Rect, RichText, Sense, Stroke, StrokeKind,
+    Align, ColorImage, CursorIcon, FontId, Layout, Pos2, Rect, RichText, Sense, Stroke, StrokeKind,
     TextureOptions, Ui, Vec2,
 };
 use niri_xmb::config::Config;
@@ -236,11 +237,8 @@ impl StudioApp {
                     ),
                 };
                 ui.horizontal(|ui| {
-                    ui.scope(|ui| {
-                        metric_chip(ui, "Theme", &theme_name);
-                    })
-                    .response
-                    .on_hover_text(theme_tip);
+                    preview_theme_chip(ui, &theme_name, self.theme_file.is_some())
+                        .on_hover_text(theme_tip);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let label = if self.preview.urgent {
                             "Clear Urgent"
@@ -265,10 +263,18 @@ impl StudioApp {
                 ui.add_space(6.0);
                 let available = ui.available_size();
                 let stacked = available.x >= 760.0;
-                let preview_height = if stacked {
-                    available.y.clamp(200.0, 240.0)
+                // Anchor preview height to the viewport height rather than
+                // remaining scroll height so sticky pinning never shrinks or
+                // re-renders the stage while scrolling.
+                let viewport_h = if self.content_visible_height > 0.0 {
+                    self.content_visible_height
                 } else {
-                    available.y.clamp(220.0, 320.0)
+                    available.y
+                };
+                let preview_height = if stacked {
+                    (viewport_h * 0.32).clamp(168.0, 196.0)
+                } else {
+                    (viewport_h * 0.42).clamp(220.0, 320.0)
                 };
                 let preview_width = available.x.max(220.0);
                 self.live_xmb_preview(ui, Vec2::new(preview_width, preview_height));
@@ -666,6 +672,53 @@ impl StudioApp {
             }
         }
     }
+}
+
+fn preview_theme_chip(ui: &mut Ui, value: &str, themed: bool) -> egui::Response {
+    let label =
+        ui.painter()
+            .layout_no_wrap("Theme".to_string(), FontId::proportional(8.5), TEXT_DIM);
+    let value_color = if themed { TEXT_HIGHLIGHT } else { TEXT };
+    let value_galley =
+        ui.painter()
+            .layout_no_wrap(value.to_string(), FontId::monospace(9.0), value_color);
+    let padding = 6.0;
+    let gap = 4.0;
+    let dot_space = if themed { 9.0 } else { 0.0 };
+    let size = Vec2::new(
+        padding * 2.0 + dot_space + label.size().x + gap + value_galley.size().x,
+        18.0,
+    );
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    let (fill, stroke) = if themed {
+        (
+            with_alpha(ACCENT, 26),
+            Stroke::new(1.0_f32, with_alpha(ACCENT, 120)),
+        )
+    } else {
+        (FIELD_BG, Stroke::new(1.0_f32, BORDER))
+    };
+    ui.painter()
+        .rect(rect, 4.0, fill, stroke, StrokeKind::Inside);
+    let mut x = rect.left() + padding;
+    if themed {
+        ui.painter()
+            .circle_filled(Pos2::new(x + 2.5, rect.center().y), 2.5, ACCENT);
+        x += dot_space;
+    }
+    let label_w = label.size().x;
+    ui.painter().galley(
+        Pos2::new(x, rect.center().y - label.size().y * 0.5),
+        label,
+        TEXT_DIM,
+    );
+    x += label_w + gap;
+    ui.painter().galley(
+        Pos2::new(x, rect.center().y - value_galley.size().y * 0.5),
+        value_galley,
+        value_color,
+    );
+    response
 }
 
 fn paint_preview_frame(ui: &Ui, stage_rect: Rect, rect: Rect, texture: &TextureHandle) {

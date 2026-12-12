@@ -131,7 +131,7 @@
       "reason": "side-effect"
     },
     "behavior.snap_cursor_after_drop": {
-      "label": "Snap Cursor After Drop"
+      "label": "Snap Cursor"
     },
     "gamepad.button_glyphs": {
       "description": "Auto follows the connected pad",
@@ -579,7 +579,7 @@
       "label": "Ring Width"
     },
     "style.workspace_hover_outline": {
-      "label": "Workspace Hover Outline"
+      "label": "Hover Outline"
     },
     "theme": {
       "label": "Theme File"
