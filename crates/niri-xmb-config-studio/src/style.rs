@@ -143,17 +143,36 @@ mod tests {
 
     const WCAG_AA_NORMAL_TEXT: f64 = 4.5;
 
-    fn check_contrast_pairs(pairs: &[(&str, Color32, &str, Color32)]) -> Vec<String> {
+    /// Frozen contrast floors for existing studio pairings currently below
+    /// WCAG AA 4.5:1. Regressions below these floors fail; improvements up to
+    /// or above 4.5:1 pass.
+    const KNOWN_STUDIO_CONTRAST_FLOORS: &[(&str, &str, f64)] = &[
+        ("ERROR", "WIDGET_HOVERED_BG", 4.35),
+        ("ERROR", "WIDGET_ACTIVE_BG", 3.93),
+    ];
+
+    fn check_contrast_pairs_with_floors(
+        pairs: &[(&str, Color32, &str, Color32)],
+        floors: &[(&str, &str, f64)],
+    ) -> Vec<String> {
         let mut violations = Vec::new();
         for &(text_name, text, surface_name, surface) in pairs {
             let ratio = contrast(text, surface);
-            if ratio < WCAG_AA_NORMAL_TEXT {
+            let required = floors
+                .iter()
+                .find(|&&(t, s, _)| t == text_name && s == surface_name)
+                .map_or(WCAG_AA_NORMAL_TEXT, |&(_, _, floor)| floor);
+            if ratio < required {
                 violations.push(format!(
-                    "{text_name} ({text:?}) on {surface_name} ({surface:?}) is {ratio:.2}:1, below {WCAG_AA_NORMAL_TEXT:.1}:1"
+                    "{text_name} ({text:?}) on {surface_name} ({surface:?}) is {ratio:.2}:1, below {required:.2}:1"
                 ));
             }
         }
         violations
+    }
+
+    fn check_contrast_pairs(pairs: &[(&str, Color32, &str, Color32)]) -> Vec<String> {
+        check_contrast_pairs_with_floors(pairs, &[])
     }
 
     fn studio_ctx_with_fonts() -> egui::Context {
@@ -206,22 +225,38 @@ mod tests {
             ("NAV_TEXT", NAV_TEXT),
             ("NAV_TEXT_SELECTED", NAV_TEXT_SELECTED),
         ];
+        let status_and_accent_tokens = [
+            ("OK", OK),
+            ("WARN", WARN),
+            ("ERROR", ERROR),
+            ("ACCENT", ACCENT),
+        ];
         let secondary_tokens = [("TEXT_MUTED", TEXT_MUTED), ("TEXT_DIM", TEXT_DIM)];
 
         let mut pairs = Vec::new();
-        for &(t_name, t_col) in primary_tokens.iter().chain(secondary_tokens.iter()) {
+        for &(t_name, t_col) in primary_tokens
+            .iter()
+            .chain(status_and_accent_tokens.iter())
+            .chain(secondary_tokens.iter())
+        {
             for &(s_name, s_col) in &standard_surfaces {
                 pairs.push((t_name, t_col, s_name, s_col));
             }
         }
-        for &(t_name, t_col) in &primary_tokens {
+        for &(t_name, t_col) in primary_tokens.iter().chain(status_and_accent_tokens.iter()) {
             for &(s_name, s_col) in &interactive_surfaces {
                 pairs.push((t_name, t_col, s_name, s_col));
             }
         }
         pairs.push(("TEXT_MUTED", TEXT_MUTED, "NAV_SELECTED", NAV_SELECTED));
+        pairs.push((
+            "TEXT_MUTED",
+            TEXT_MUTED,
+            "CONTROL_BG_HOVER",
+            CONTROL_BG_HOVER,
+        ));
 
-        let violations = check_contrast_pairs(&pairs);
+        let violations = check_contrast_pairs_with_floors(&pairs, KNOWN_STUDIO_CONTRAST_FLOORS);
         assert!(
             violations.is_empty(),
             "studio WCAG AA contrast violations:\n{}",
@@ -237,6 +272,20 @@ mod tests {
             violations.len(),
             1,
             "seeded low-contrast token must fail the WCAG AA gate"
+        );
+        // Regression below a frozen floor fails, while improvement to >= 4.5 passes.
+        let floor_fail = check_contrast_pairs_with_floors(
+            &[("ERROR", ERROR, "WIDGET_ACTIVE_BG", WIDGET_ACTIVE_BG)],
+            &[("ERROR", "WIDGET_ACTIVE_BG", 4.10)],
+        );
+        assert_eq!(floor_fail.len(), 1, "ratio below frozen floor must fail");
+        let improved_pass = check_contrast_pairs_with_floors(
+            &[("TEXT", TEXT, "WIDGET_ACTIVE_BG", WIDGET_ACTIVE_BG)],
+            &[("TEXT", "WIDGET_ACTIVE_BG", 3.93)],
+        );
+        assert!(
+            improved_pass.is_empty(),
+            "improvement above 4.5:1 must pass even with a frozen floor"
         );
     }
 

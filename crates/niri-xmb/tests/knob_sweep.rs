@@ -11,8 +11,8 @@
 //! Set `KNOB_SWEEP_REPORT=<path>` to emit the full JSON report.
 
 use niri_xmb::config::{
-    AnchorX, AnchorY, BackgroundMode, Config, ConfigLength, PopupOutputs, PopupPlacement,
-    PopupPosition, UrgentIndicator,
+    AnchorX, AnchorY, BackgroundMode, BarConfig, Config, ConfigLength, PopupOutputs,
+    PopupPlacement, PopupPosition, PopupSurfaceMode, UrgentIndicator,
 };
 use niri_xmb::draw::StyleColor;
 use niri_xmb::model::Snapshot;
@@ -24,30 +24,30 @@ use serde_json::json;
 use std::collections::{HashMap, HashSet};
 
 const HOST: &str = "DP-1";
+const SECONDARY_HOST: &str = "eDP-1";
 const SURFACE: usize = 1;
+const BAR_SURFACE: usize = 2;
 const EPSILON_PX: f32 = 0.5;
-
-/// Knobs exposed in Studio's Theme tab that currently have no effect in popup
-/// rendering (only consumed by bar rendering). Tracked honestly so `check.sh`
-/// stays green while Track T / Track V reports flag them.
-const KNOWN_DEAD_KNOBS: &[(&str, &str)] = &[
-    (
-        "style.surface",
-        "only read by bar renderer (render/bar.rs); unused in popup renderer",
-    ),
-    (
-        "style.gap",
-        "only read by bar renderer (render/bar.rs); unused in popup renderer",
-    ),
-];
 
 #[derive(Debug, Clone, Serialize)]
 struct KnobResult {
     key: String,
+    scope: &'static str,
     clean: bool,
     visible_change: bool,
     clipped: bool,
     notes: String,
+}
+
+#[derive(Clone, Copy)]
+enum DistinctRule {
+    /// Every tested variant must produce a distinct rendered signature.
+    AllDistinct,
+    /// Numeric triple (`min`, `default`, `max`): `min != max` and at least two
+    /// distinct pairs across `(min, default)`, `(default, max)`, `(min, max)`.
+    NumericTriple,
+    /// `popup.outputs`: `combined` must differ from both `focused` and `all`.
+    CombinedDistinct,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -79,6 +79,18 @@ enum ProbeScene {
     /// Full-surface render (uncropped) so panel position/fixed/placement changes
     /// are directly observable in surface pixels and hit zones.
     FullSurface,
+    /// Native workspace bar surface (`SurfaceKind::Bar(0)`) for bar-scoped style
+    /// knobs (`style.surface`, `style.gap`) consumed by `render/bar.rs`.
+    Bar,
+}
+
+impl ProbeScene {
+    fn scope(self) -> &'static str {
+        match self {
+            ProbeScene::Bar => "bar",
+            _ => "popup",
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -260,22 +272,78 @@ impl SweepContext {
         })
     }
 
-    fn render_via_full_surface(
+    fn render_via_bar(&mut self, config: &Config) -> Option<RenderedSample> {
+        let snapshot = &self.snap_normal;
+        let mut cfg = config.clone();
+        cfg.animation.enabled = false;
+        if cfg.bars.is_empty() {
+            cfg.bars.push(BarConfig {
+                output: HOST.into(),
+                width: 420,
+                height: 38,
+                show_capsule: true,
+                ..BarConfig::default()
+            });
+        }
+        let bar = &cfg.bars[0];
+        let (width, height) = (bar.width, bar.height);
+        let surface = SurfaceInfo {
+            id: BAR_SURFACE,
+            kind: SurfaceKind::Bar(0),
+            output: HOST.into(),
+            global_x: 0.0,
+            global_y: 0.0,
+            width,
+            height,
+            configured: true,
+            frame_ready: true,
+            needs_full_redraw: true,
+            scale_factor: 1,
+        };
+        self.renderer.clear_hover(BAR_SURFACE);
+        let rendered = self.renderer.render(&surface, snapshot, &cfg, None, None)?;
+        let hash = fnv1a_64(rendered.pixels);
+        let zones = self.renderer.hit_zones(BAR_SURFACE);
+        let surface_rect = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: width as f32,
+            height: height as f32,
+        };
+        let mut clipped = zones.is_empty();
+        for zone in zones {
+            if zone.rect.width <= 0.0 || zone.rect.height <= 0.0 {
+                continue;
+            }
+            if !rect_contains(surface_rect, zone.rect) {
+                clipped = true;
+            }
+        }
+        Some(RenderedSample {
+            width,
+            height,
+            hash,
+            clipped,
+        })
+    }
+
+    fn render_full_surface_on_output(
         &mut self,
         config: &Config,
+        output_name: &str,
         with_drag: bool,
     ) -> Option<RenderedSample> {
         let snapshot = &self.snap_normal;
         let mut cfg = config.clone();
         cfg.animation.enabled = false;
-        let host = snapshot.outputs.get(HOST)?;
+        let host = snapshot.outputs.get(output_name)?;
         let (width, height) = (host.width as u32, host.height as u32);
         let surface = SurfaceInfo {
             id: SURFACE,
             kind: SurfaceKind::Popup,
-            output: HOST.into(),
-            global_x: 0.0,
-            global_y: 0.0,
+            output: output_name.into(),
+            global_x: host.x as f64,
+            global_y: host.y as f64,
             width,
             height,
             configured: true,
@@ -292,7 +360,8 @@ impl SweepContext {
         self.renderer.clear_hover(SURFACE);
         self.renderer.clear_popup_offsets();
         self.renderer.set_panel_input_active(true);
-        self.renderer.set_popup_cursor_origin(HOST, 300.0, 200.0);
+        self.renderer
+            .set_popup_cursor_origin(output_name, 300.0, 200.0);
         let open: HashSet<String> = snapshot.outputs.keys().cloned().collect();
         for _ in 0..3 {
             self.renderer
@@ -365,6 +434,14 @@ impl SweepContext {
         })
     }
 
+    fn render_via_full_surface(
+        &mut self,
+        config: &Config,
+        with_drag: bool,
+    ) -> Option<RenderedSample> {
+        self.render_full_surface_on_output(config, HOST, with_drag)
+    }
+
     fn render_probe(&mut self, config: &Config, scene: ProbeScene) -> Option<RenderedSample> {
         if !config.validate_all().is_empty() {
             return None;
@@ -395,13 +472,15 @@ impl SweepContext {
             }
             ProbeScene::Drag => self.render_via_full_surface(config, true),
             ProbeScene::FullSurface => self.render_via_full_surface(config, false),
+            ProbeScene::Bar => self.render_via_bar(config),
         }
     }
 
-    fn sweep_knob(
+    fn sweep_knob_with_rule(
         &mut self,
         key: &str,
         scene: ProbeScene,
+        rule: DistinctRule,
         variants: Vec<(&str, Config)>,
     ) -> KnobResult {
         let mut samples: Vec<(&str, Option<RenderedSample>)> = Vec::with_capacity(variants.len());
@@ -420,7 +499,7 @@ impl SweepContext {
 
         let mut clipped = false;
         let mut clipped_labels = Vec::new();
-        let mut signatures: Vec<(u32, u32, u64)> = Vec::new();
+        let mut signatures: Vec<(&str, (u32, u32, u64))> = Vec::new();
         for (label, sample) in &samples {
             match sample {
                 Some(s) => {
@@ -428,7 +507,7 @@ impl SweepContext {
                         clipped = true;
                         clipped_labels.push(format!("{label}:clipped"));
                     }
-                    signatures.push((s.width, s.height, s.hash));
+                    signatures.push((label, (s.width, s.height, s.hash)));
                 }
                 None => {
                     clipped = true;
@@ -437,33 +516,96 @@ impl SweepContext {
             }
         }
 
-        let visible_change = signatures.windows(2).any(|w| w[0] != w[1])
-            || signatures
-                .first()
-                .is_some_and(|first| signatures.iter().any(|s| s != first));
+        let unique_sigs: HashSet<(u32, u32, u64)> =
+            signatures.iter().map(|(_, sig)| *sig).collect();
+        let (visible_change, rule_note) = if signatures.len() != variants.len() {
+            (false, "missing rendered sample".to_string())
+        } else {
+            match rule {
+                DistinctRule::AllDistinct => {
+                    let ok = unique_sigs.len() == variants.len();
+                    let note = if ok {
+                        format!("all {} variants distinct and clean", variants.len())
+                    } else {
+                        format!(
+                            "expected {} distinct variants, got {}",
+                            variants.len(),
+                            unique_sigs.len()
+                        )
+                    };
+                    (ok, note)
+                }
+                DistinctRule::NumericTriple => {
+                    assert_eq!(signatures.len(), 3, "NumericTriple requires 3 variants");
+                    let min_sig = signatures[0].1;
+                    let def_sig = signatures[1].1;
+                    let max_sig = signatures[2].1;
+                    let distinct_pairs = usize::from(min_sig != def_sig)
+                        + usize::from(def_sig != max_sig)
+                        + usize::from(min_sig != max_sig);
+                    let ok = min_sig != max_sig && distinct_pairs >= 2;
+                    let note = if ok {
+                        format!(
+                            "{}/3 numeric variants distinct ({distinct_pairs}/3 pairs differ)",
+                            unique_sigs.len()
+                        )
+                    } else {
+                        format!(
+                            "numeric sweep failed distinctness (unique={}, pairs={distinct_pairs}, min==max={})",
+                            unique_sigs.len(),
+                            min_sig == max_sig
+                        )
+                    };
+                    (ok, note)
+                }
+                DistinctRule::CombinedDistinct => {
+                    let focused = signatures
+                        .iter()
+                        .find(|(l, _)| *l == "focused")
+                        .map(|(_, s)| *s);
+                    let all = signatures
+                        .iter()
+                        .find(|(l, _)| *l == "all")
+                        .map(|(_, s)| *s);
+                    let combined = signatures
+                        .iter()
+                        .find(|(l, _)| *l == "combined")
+                        .map(|(_, s)| *s);
+                    let ok = matches!((focused, all, combined), (Some(f), Some(a), Some(c)) if c != f && c != a);
+                    let note = if ok {
+                        "combined differs from focused/all; focused & all share single-surface host rendering (popup.rs:519-523)".to_string()
+                    } else {
+                        "popup.outputs combined did not differ from focused and all".to_string()
+                    };
+                    (ok, note)
+                }
+            }
+        };
         let clean = visible_change && !clipped;
 
-        let notes = if let Some((_, reason)) = KNOWN_DEAD_KNOBS.iter().find(|&&(k, _)| k == key) {
-            if !visible_change && !clipped {
-                format!("known dead knob: {reason}")
-            } else {
-                format!("unexpected change on known dead knob ({reason})")
-            }
-        } else if !clipped_labels.is_empty() {
+        let notes = if !clipped_labels.is_empty() {
             format!("clipping/failure in: {}", clipped_labels.join(", "))
-        } else if !visible_change {
-            "no visible pixel change across tested variants".to_string()
         } else {
-            format!("{} variants distinct and clean", variants.len())
+            rule_note
         };
 
         KnobResult {
             key: key.to_string(),
+            scope: scene.scope(),
             clean,
             visible_change,
             clipped,
             notes,
         }
+    }
+
+    fn sweep_knob(
+        &mut self,
+        key: &str,
+        scene: ProbeScene,
+        variants: Vec<(&str, Config)>,
+    ) -> KnobResult {
+        self.sweep_knob_with_rule(key, scene, DistinctRule::AllDistinct, variants)
     }
 
     fn sweep_color(
@@ -481,9 +623,10 @@ impl SweepContext {
             &mut perturbed_cfg,
             StyleColor::parse(perturbed_hex).expect("perturbed hex"),
         );
-        self.sweep_knob(
+        self.sweep_knob_with_rule(
             key,
             scene,
+            DistinctRule::AllDistinct,
             vec![("default", default_cfg), ("perturbed", perturbed_cfg)],
         )
     }
@@ -502,9 +645,10 @@ impl SweepContext {
             mutate(&mut cfg, v);
             cfg
         };
-        self.sweep_knob(
+        self.sweep_knob_with_rule(
             key,
             scene,
+            DistinctRule::NumericTriple,
             vec![
                 ("min", make(values[0])),
                 ("default", make(values[1])),
@@ -526,11 +670,124 @@ impl SweepContext {
             mutate(&mut cfg, v);
             cfg
         };
-        self.sweep_knob(
+        self.sweep_knob_with_rule(
             key,
             scene,
+            DistinctRule::AllDistinct,
             vec![("false", make(false)), ("true", make(true))],
         )
+    }
+
+    fn sweep_surface_mode_behavior(&mut self) -> KnobResult {
+        let variants = [
+            ("fixed", PopupSurfaceMode::Fixed),
+            ("follow_active", PopupSurfaceMode::FollowActive),
+            ("mirror", PopupSurfaceMode::Mirror),
+        ];
+        let mut parsed_modes = Vec::new();
+        let mut clipped = false;
+        let mut errors = Vec::new();
+        for (toml_val, expected) in variants {
+            let src = format!("[popup]\nsurface_mode = {toml_val:?}\n");
+            match Config::from_toml_str(&src, std::path::Path::new(".")) {
+                Ok(mut cfg) => {
+                    cfg.animation.enabled = false;
+                    if cfg.popup.surface_mode != expected {
+                        errors.push(format!("{toml_val}: parsed {:?}", cfg.popup.surface_mode));
+                    }
+                    if !cfg.validate_all().is_empty() {
+                        errors.push(format!("{toml_val}: validate_all failed"));
+                    }
+                    parsed_modes.push(cfg.popup.surface_mode);
+                    match self.render_probe(&cfg, ProbeScene::FullSurface) {
+                        Some(s) if !s.clipped => {}
+                        _ => {
+                            clipped = true;
+                            errors.push(format!("{toml_val}: render clipped/failed"));
+                        }
+                    }
+                }
+                Err(err) => errors.push(format!("{toml_val}: parse error {err:#}")),
+            }
+        }
+        let invalid_rejected = Config::from_toml_str(
+            "[popup]\nsurface_mode = \"invalid_mode\"\n",
+            std::path::Path::new("."),
+        )
+        .is_err();
+        if !invalid_rejected {
+            errors.push("invalid surface_mode was not rejected".into());
+        }
+        let distinct = parsed_modes.len() == 3
+            && parsed_modes[0] != parsed_modes[1]
+            && parsed_modes[1] != parsed_modes[2]
+            && parsed_modes[0] != parsed_modes[2];
+        let visible_change = distinct && invalid_rejected && errors.is_empty();
+        let clean = visible_change && !clipped;
+        KnobResult {
+            key: "popup.surface_mode".into(),
+            scope: "behavior",
+            clean,
+            visible_change,
+            clipped,
+            notes: if clean {
+                "all 3 surface_mode variants parse, validate, render cleanly; invalid value rejected"
+                    .into()
+            } else {
+                errors.join("; ")
+            },
+        }
+    }
+
+    fn sweep_follow_delay_behavior(&mut self) -> KnobResult {
+        let values = [0u64, 250, 60_000];
+        let mut parsed = Vec::new();
+        let mut clipped = false;
+        let mut errors = Vec::new();
+        for ms in values {
+            let src = format!("[popup]\nfollow_delay_ms = {ms}\n");
+            match Config::from_toml_str(&src, std::path::Path::new(".")) {
+                Ok(mut cfg) => {
+                    cfg.animation.enabled = false;
+                    if cfg.popup.follow_delay_ms != ms {
+                        errors.push(format!("{ms}: parsed {}", cfg.popup.follow_delay_ms));
+                    }
+                    if !cfg.validate_all().is_empty() {
+                        errors.push(format!("{ms}: validate_all failed"));
+                    }
+                    parsed.push(cfg.popup.follow_delay_ms);
+                    match self.render_probe(&cfg, ProbeScene::FullSurface) {
+                        Some(s) if !s.clipped => {}
+                        _ => {
+                            clipped = true;
+                            errors.push(format!("{ms}: render clipped/failed"));
+                        }
+                    }
+                }
+                Err(err) => errors.push(format!("{ms}: parse error {err:#}")),
+            }
+        }
+        let mut over_max = base_config();
+        over_max.popup.follow_delay_ms = 60_001;
+        let out_of_range_rejected = !over_max.validate_all().is_empty();
+        if !out_of_range_rejected {
+            errors.push("follow_delay_ms=60001 was not rejected".into());
+        }
+        let distinct = parsed == values;
+        let visible_change = distinct && out_of_range_rejected && errors.is_empty();
+        let clean = visible_change && !clipped;
+        KnobResult {
+            key: "popup.follow_delay_ms".into(),
+            scope: "behavior",
+            clean,
+            visible_change,
+            clipped,
+            notes: if clean {
+                "0/250/60000 ms parse, validate, render cleanly; 60001 rejected".into()
+            } else {
+                errors.join("; ")
+            },
+        }
     }
 }
 
@@ -545,11 +802,12 @@ fn run_full_knob_sweep() -> SweepReport {
     let noop = |_: &mut Config| {};
     let mut results = Vec::new();
 
-    // --- Popup enums ---
-    results.push(
-        ctx.sweep_knob(
+    // --- Popup enums & behavior ---
+    {
+        let mut outputs_res = ctx.sweep_knob_with_rule(
             "popup.outputs",
             ProbeScene::Rich,
+            DistinctRule::CombinedDistinct,
             [
                 ("focused", PopupOutputs::Focused),
                 ("all", PopupOutputs::All),
@@ -562,8 +820,22 @@ fn run_full_knob_sweep() -> SweepReport {
                 (name, cfg)
             })
             .collect(),
-        ),
-    );
+        );
+        // Also confirm multi-output `All` renders distinct host canvases per output.
+        let mut all_cfg = base_config();
+        all_cfg.popup.outputs = PopupOutputs::All;
+        let host_a = ctx.render_full_surface_on_output(&all_cfg, HOST, false);
+        let host_b = ctx.render_full_surface_on_output(&all_cfg, SECONDARY_HOST, false);
+        let multi_ok = matches!((host_a, host_b), (Some(a), Some(b)) if !a.clipped && !b.clipped && (a.width, a.height, a.hash) != (b.width, b.height, b.hash));
+        if !multi_ok {
+            outputs_res.visible_change = false;
+            outputs_res.clean = false;
+            outputs_res.notes = "popup.outputs=all failed multi-output host render check".into();
+        }
+        results.push(outputs_res);
+    }
+    results.push(ctx.sweep_surface_mode_behavior());
+    results.push(ctx.sweep_follow_delay_behavior());
     results.push(
         ctx.sweep_knob(
             "popup.position",
@@ -659,6 +931,37 @@ fn run_full_knob_sweep() -> SweepReport {
             ConfigLength::pixels(500.0),
         ],
     ));
+    {
+        let mut placement_output_res = ctx.sweep_knob(
+            "popup.placements.0.output",
+            ProbeScene::FullSurface,
+            [("host", HOST), ("secondary", SECONDARY_HOST)]
+                .into_iter()
+                .map(|(name, output)| {
+                    let mut cfg = base_config();
+                    cfg.popup.position = PopupPosition::Anchored;
+                    cfg.popup.placements = vec![PopupPlacement {
+                        output: output.into(),
+                        x: AnchorX::Left,
+                        y: AnchorY::Top,
+                        margin: ConfigLength::pixels(48.0),
+                    }];
+                    (name, cfg)
+                })
+                .collect(),
+        );
+        let mut empty_out = base_config();
+        empty_out.popup.placements = vec![PopupPlacement {
+            output: String::new(),
+            ..PopupPlacement::default()
+        }];
+        if empty_out.validate_all().is_empty() {
+            placement_output_res.visible_change = false;
+            placement_output_res.clean = false;
+            placement_output_res.notes = "empty placement output was not rejected".into();
+        }
+        results.push(placement_output_res);
+    }
     results.push(
         ctx.sweep_knob(
             "popup.placements.x",
@@ -811,7 +1114,7 @@ fn run_full_knob_sweep() -> SweepReport {
     ));
     results.push(ctx.sweep_color(
         "style.surface",
-        ProbeScene::Rich,
+        ProbeScene::Bar,
         noop,
         |c, v| c.style.surface = v,
         "#ffff00ff",
@@ -981,7 +1284,7 @@ fn run_full_knob_sweep() -> SweepReport {
     ));
     results.push(ctx.sweep_triple(
         "style.gap",
-        ProbeScene::Rich,
+        ProbeScene::Bar,
         noop,
         |c, v| c.style.gap = v,
         [0.0, 10.0, 20.0],
@@ -1091,8 +1394,15 @@ fn track_t_popup_and_style_knob_sweep() {
         std::fs::write(out_path, json + "\n").expect("write KNOB_SWEEP_REPORT");
     }
 
+    let popup_count = report.knobs.iter().filter(|k| k.scope == "popup").count();
+    let bar_count = report.knobs.iter().filter(|k| k.scope == "bar").count();
+    let behavior_count = report
+        .knobs
+        .iter()
+        .filter(|k| k.scope == "behavior")
+        .count();
     println!(
-        "KNOB SWEEP: {}/{} clean ({:.1}%)",
+        "KNOB SWEEP: {}/{} clean ({:.1}%) [popup={popup_count}, bar={bar_count}, behavior={behavior_count}]",
         report.clean_knobs,
         report.total_knobs,
         report.score * 100.0
@@ -1100,42 +1410,23 @@ fn track_t_popup_and_style_knob_sweep() {
     for knob in &report.knobs {
         if !knob.clean {
             println!(
-                "  FLAGGED {:30} visible_change={} clipped={} ({})",
-                knob.key, knob.visible_change, knob.clipped, knob.notes
+                "  FLAGGED {:30} [{}] visible_change={} clipped={} ({})",
+                knob.key, knob.scope, knob.visible_change, knob.clipped, knob.notes
             );
         }
     }
 
-    let mut unexpected = Vec::new();
-    let mut seen_known_dead = HashSet::new();
-    for knob in &report.knobs {
-        let known_dead = KNOWN_DEAD_KNOBS.iter().any(|&(k, _)| k == knob.key);
-        if known_dead {
-            seen_known_dead.insert(knob.key.clone());
-            if knob.clipped {
-                unexpected.push(format!(
-                    "known dead knob {} clipped/panicked: {}",
-                    knob.key, knob.notes
-                ));
-            }
-            if knob.visible_change {
-                unexpected.push(format!(
-                    "known dead knob {} now produces visible pixel changes; remove from KNOWN_DEAD_KNOBS",
-                    knob.key
-                ));
-            }
-        } else if !knob.clean {
-            unexpected.push(format!(
-                "{}: visible_change={}, clipped={} ({})",
-                knob.key, knob.visible_change, knob.clipped, knob.notes
-            ));
-        }
-    }
-    for &(k, _) in KNOWN_DEAD_KNOBS {
-        if !seen_known_dead.contains(k) {
-            unexpected.push(format!("stale KNOWN_DEAD_KNOBS entry {k} not swept"));
-        }
-    }
+    let unexpected: Vec<String> = report
+        .knobs
+        .iter()
+        .filter(|knob| !knob.clean)
+        .map(|knob| {
+            format!(
+                "{} [{}]: visible_change={}, clipped={} ({})",
+                knob.key, knob.scope, knob.visible_change, knob.clipped, knob.notes
+            )
+        })
+        .collect();
 
     assert!(
         unexpected.is_empty(),
@@ -1154,11 +1445,24 @@ fn seeded_dead_knob_is_flagged() {
         vec![
             ("min", base.clone()),
             ("default", base.clone()),
-            ("max", base),
+            ("max", base.clone()),
         ],
     );
     assert!(
         !result.visible_change && !result.clean,
         "seeded no-op knob must be flagged with visible_change=false and clean=false; got {result:?}"
+    );
+
+    // Partial enum collapse (2 identical variants out of 3) must fail AllDistinct.
+    let mut changed = base.clone();
+    changed.popup.show_labels = true;
+    let partial = ctx.sweep_knob(
+        "seeded.partial_enum",
+        ProbeScene::Rich,
+        vec![("a", base.clone()), ("b", base), ("c", changed)],
+    );
+    assert!(
+        !partial.visible_change && !partial.clean,
+        "partial enum collapse must fail AllDistinct; got {partial:?}"
     );
 }

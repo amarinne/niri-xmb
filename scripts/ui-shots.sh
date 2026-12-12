@@ -2,7 +2,11 @@
 # Render the UI review shot matrix into target/ui-climb/.
 #
 # Usage:
-#   scripts/ui-shots.sh
+#   scripts/ui-shots.sh [--repo <path>]
+#
+# Options:
+#   --repo <path>         repository/worktree to build and render
+#                         (default: parent directory of this script)
 #
 # Output:
 #   studio/*.png     config studio, through render_studio_png
@@ -12,40 +16,71 @@
 #   logs/*.log       one log per render job
 #
 # Variables:
-#   UI_SHOTS_OUT          output directory (default: target/ui-climb)
-#   UI_SHOTS_JOBS         parallel render jobs (default: 4)
-#   UI_SHOTS_LIVE_CONFIG  config rendered read-only as the "live" popup style
-#                         (default: ~/.config/niri-xmb/config.toml when present;
-#                         set it empty to skip)
+#   UI_SHOTS_OUT              output directory (default: <repo>/target/ui-climb)
+#   UI_SHOTS_JOBS             parallel render jobs (default: 4)
+#   UI_SHOTS_LIVE_CONFIG      config rendered read-only as the "live" popup style
+#                             (default: ~/.config/niri-xmb/config.toml when present;
+#                             set it empty to skip)
+#   UI_SHOTS_FIXTURE_PATH     deterministic fixture config path copied from the repo
+#                             (default: <out>/.fixture/config.toml, or
+#                             /tmp/niri-xmb-eval-fixture/config.toml when
+#                             UI_SHOTS_NEUTRAL_FIXTURE=1)
+#   UI_SHOTS_NEUTRAL_FIXTURE  set to 1 to default fixture path to
+#                             /tmp/niri-xmb-eval-fixture/config.toml
 #
-# Every job runs with an empty XDG_RUNTIME_DIR and without NIRI_SOCKET, so a
-# running daemon or compositor never leaks into a shot. Only the directories
-# listed above are replaced; other files under the output directory, such as
-# per-track scores.jsonl, stay.
+# Every job runs with an empty XDG_RUNTIME_DIR, without NIRI_SOCKET, and without
+# inherited SHOT_* variables, so a running daemon, compositor, or caller env never
+# leaks into a shot. Only the directories listed above are replaced; other files
+# under the output directory, such as per-track scores.jsonl, stay.
 
 set -euo pipefail
 
 ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-cd "$ROOT_DIR"
 
-case "${1:-}" in
-    "") ;;
-    -h | --help)
-        sed -n '2,25p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
-        exit 0
-        ;;
-    *)
-        printf 'Unknown argument: %s\n' "$1" >&2
-        exit 2
-        ;;
-esac
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --repo)
+            if [ $# -lt 2 ]; then
+                printf 'Missing value for --repo\n' >&2
+                exit 2
+            fi
+            ROOT_DIR="$(cd -- "$2" && pwd)"
+            shift 2
+            ;;
+        --repo=*)
+            ROOT_DIR="$(cd -- "${1#--repo=}" && pwd)"
+            shift
+            ;;
+        -h | --help)
+            sed -n '2,35p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+            exit 0
+            ;;
+        *)
+            printf 'Unknown argument: %s\n' "$1" >&2
+            exit 2
+            ;;
+    esac
+done
+
+if [ ! -f "$ROOT_DIR/Cargo.toml" ]; then
+    printf 'Not a repository root (--repo): %s\n' "$ROOT_DIR" >&2
+    exit 2
+fi
+cd "$ROOT_DIR"
 
 OUT="${UI_SHOTS_OUT:-$ROOT_DIR/target/ui-climb}"
 mkdir -p "$OUT"
 OUT="$(cd -- "$OUT" && pwd)"
 JOBS="${UI_SHOTS_JOBS:-4}"
 LIVE_CONFIG="${UI_SHOTS_LIVE_CONFIG-$HOME/.config/niri-xmb/config.toml}"
-CONFIG="$ROOT_DIR/config/niri-xmb.toml.example"
+if [ -n "${UI_SHOTS_FIXTURE_PATH:-}" ]; then
+    FIXTURE_CONFIG="$UI_SHOTS_FIXTURE_PATH"
+elif [ "${UI_SHOTS_NEUTRAL_FIXTURE:-0}" = "1" ]; then
+    FIXTURE_CONFIG="/tmp/niri-xmb-eval-fixture/config.toml"
+else
+    FIXTURE_CONFIG="$OUT/.fixture/config.toml"
+fi
+FIXTURE_DIR="$(dirname -- "$FIXTURE_CONFIG")"
 TARGET_DIR="$(cargo metadata --no-deps --format-version 1 | jq -r .target_directory)"
 NIRI_XMB="$TARGET_DIR/debug/niri-xmb"
 
@@ -60,12 +95,16 @@ tree_state() {
 before_tree="$(tree_state)"
 
 # Studio shots: name|VAR=value|VAR=value. Unset variables use the harness
-# defaults: 1440x920, Panel section, Theme popup tab, Xbox template.
+# defaults: 1440x920, Panel section, Placements popup tab, Xbox template.
 # SHOT_HOVER seeds a fixed niri snapshot for the popup preview; the value
 # `workspace` also hovers a workspace row. Never add SHOT_HOT: hot save
 # writes the config file.
 STUDIO_SHOTS=(
-    "panel-landing|SHOT_SECTION=panel|SHOT_HOVER=seed"
+    "panel-landing|SHOT_SECTION=panel|SHOT_POPUP_TAB=panel|SHOT_HOVER=seed"
+    "panel-placements-populated|SHOT_SECTION=panel|SHOT_POPUP_TAB=panel|SHOT_PLACEMENT_SEED=1|SHOT_HOVER=seed"
+    "panel-theme-switched|SHOT_SECTION=panel|SHOT_POPUP_TAB=theme|SHOT_THEME=themes/noctalia.toml|SHOT_HOVER=seed"
+    "panel-theme-urgent|SHOT_SECTION=panel|SHOT_POPUP_TAB=theme|SHOT_SCROLL_BOTTOM=1|SHOT_HOVER=seed"
+    "controller-disabled|SHOT_SECTION=controller|SHOT_GAMEPAD_DISABLED=1"
     "controller-bindings|SHOT_SECTION=controller|SHOT_HOVER=seed"
     "controller-bindings-ds4|SHOT_SECTION=controller|SHOT_TEMPLATE=ds4"
     "controller-bindings-switch|SHOT_SECTION=controller|SHOT_TEMPLATE=switch"
@@ -85,14 +124,37 @@ STUDIO_SHOTS=(
     "popup-panel|SHOT_SECTION=popup|SHOT_POPUP_TAB=panel|SHOT_HOVER=seed"
     "popup-behavior|SHOT_SECTION=popup|SHOT_POPUP_TAB=behavior|SHOT_HOVER=seed"
     "popup-inputs|SHOT_SECTION=popup|SHOT_POPUP_TAB=inputs|SHOT_HOVER=seed"
-    "bars|SHOT_SECTION=bars"
+    "bars-auto|SHOT_SECTION=bars"
+    "bars-configured|SHOT_SECTION=bars|SHOT_BAR_SEED=1"
     "keyboard|SHOT_SECTION=keyboard"
     "flydigi-idle|SHOT_SECTION=flydigi|SHOT_FLYDIGI_STATE=idle"
     "flydigi-all|SHOT_SECTION=flydigi|SHOT_FLYDIGI_SECTION=all"
-    "w1100-controller-bindings|SHOT_SECTION=controller|SHOT_W=1100|SHOT_H=800"
-    "w1100-popup-theme|SHOT_SECTION=popup|SHOT_POPUP_TAB=theme|SHOT_HOVER=seed|SHOT_W=1100|SHOT_H=800"
-    "w900-controller-bindings|SHOT_SECTION=controller|SHOT_W=900|SHOT_H=700"
-    "w900-popup-panel|SHOT_SECTION=popup|SHOT_POPUP_TAB=panel|SHOT_HOVER=seed|SHOT_W=900|SHOT_H=700"
+    "s1920-popup-theme|SHOT_SECTION=popup|SHOT_POPUP_TAB=theme|SHOT_HOVER=seed|SHOT_W=1920|SHOT_H=1080"
+    "s3000-popup-theme|SHOT_SECTION=popup|SHOT_POPUP_TAB=theme|SHOT_HOVER=seed|SHOT_W=3000|SHOT_H=1400"
+    "s1100-popup-theme|SHOT_SECTION=popup|SHOT_POPUP_TAB=theme|SHOT_HOVER=seed|SHOT_W=1100|SHOT_H=800"
+    "s900-popup-theme|SHOT_SECTION=popup|SHOT_POPUP_TAB=theme|SHOT_HOVER=seed|SHOT_W=900|SHOT_H=600"
+    "s1920-popup-panel|SHOT_SECTION=popup|SHOT_POPUP_TAB=panel|SHOT_HOVER=seed|SHOT_W=1920|SHOT_H=1080"
+    "s900-popup-panel|SHOT_SECTION=popup|SHOT_POPUP_TAB=panel|SHOT_HOVER=seed|SHOT_W=900|SHOT_H=600"
+    "s1100-controller-bindings|SHOT_SECTION=controller|SHOT_W=1100|SHOT_H=800"
+    "s900-controller-bindings|SHOT_SECTION=controller|SHOT_W=900|SHOT_H=600"
+)
+
+# Popup states rendered by tests/ui_shots.rs (order matches `STATES`).
+POPUP_STATES=(
+    manual
+    peek-armed
+    peek
+    hover-workspace
+    hover-window
+    urgent
+    drag
+    titles-stacked
+    titles-off
+    scale2
+    floating
+    insert-line
+    drag-invalid
+    narrow-stacked
 )
 
 step '1/5 build daemon and test binaries'
@@ -119,17 +181,40 @@ for exe in "$NIRI_XMB" "$STUDIO_EXE" "$POPUP_EXE"; do
 done
 
 step "2/5 render shots into ${OUT#"$ROOT_DIR"/} ($JOBS jobs)"
-rm -rf "$OUT/studio" "$OUT/popup" "$OUT/logs" "$OUT/.runtime" "$OUT/.jobs"
-rm -f "$OUT"/contact-*.png "$OUT/manifest.json"
+for dir in "$OUT/studio" "$OUT/popup" "$OUT/logs" "$OUT/.runtime" "$OUT/.jobs"; do
+    if [ -e "$dir" ]; then
+        rm -r -- "$dir"
+    fi
+done
+for old in "$OUT"/contact-*.png "$OUT/manifest.json"; do
+    if [ -e "$old" ]; then
+        rm -- "$old"
+    fi
+done
 mkdir -p "$OUT/studio" "$OUT/popup" "$OUT/logs" "$OUT/.jobs"
 mkdir -m 700 "$OUT/.runtime"
 
+# Populate neutral fixture directory so checkout paths never leak into studio
+# top-bar screenshots (`ui.rs:333`).
+if [ -d "$FIXTURE_DIR/themes" ]; then
+    rm -r -- "$FIXTURE_DIR/themes"
+fi
+mkdir -p "$FIXTURE_DIR/themes"
+cp -- "$ROOT_DIR/config/niri-xmb.toml.example" "$FIXTURE_CONFIG"
+cp -- "$ROOT_DIR"/themes/*.toml "$FIXTURE_DIR/themes/"
+
 # Run one test executable from its crate directory, as `cargo test` does.
+# Strip NIRI_SOCKET and every inherited SHOT_* variable before applying job vars.
 # $1 job name, $2 crate dir, $3 executable, $4 test filter, rest VAR=value.
 run_job() {
     local name="$1" dir="$2" exe="$3" filter="$4"
     shift 4
-    if (cd "$ROOT_DIR/$dir" && env -u NIRI_SOCKET XDG_RUNTIME_DIR="$OUT/.runtime" "$@" \
+    local unset_args=(-u NIRI_SOCKET)
+    local var
+    while IFS= read -r var; do
+        [ -n "$var" ] && unset_args+=(-u "$var")
+    done < <(compgen -e | grep '^SHOT_' || true)
+    if (cd "$ROOT_DIR/$dir" && env "${unset_args[@]}" XDG_RUNTIME_DIR="$OUT/.runtime" "$@" \
         "$exe" "$filter" --ignored --nocapture --test-threads=1) >"$OUT/logs/$name.log" 2>&1; then
         printf 'ok      %s\n' "$name"
     else
@@ -148,7 +233,11 @@ spawn() {
     running=$((running + 1))
 }
 
-popup_env=(SHOT_OUT_DIR="$OUT/popup" SHOT_CONFIG="$CONFIG")
+popup_env=(
+    SHOT_OUT_DIR="$OUT/popup"
+    SHOT_CONFIG="$FIXTURE_CONFIG"
+    SHOT_THEMES="$FIXTURE_DIR/themes"
+)
 live_used=""
 if [ -n "$LIVE_CONFIG" ] && [ -f "$LIVE_CONFIG" ]; then
     popup_env+=(SHOT_LIVE_CONFIG="$LIVE_CONFIG")
@@ -164,7 +253,7 @@ for entry in "${STUDIO_SHOTS[@]}"; do
     printf '%s\t%s\n' "$name" "$(printf '%s\n' "${vars[@]}" | jq -R . | jq -sc 'map(select(. != "") | split("=") | {(.[0]): (.[1:] | join("="))}) | add // {}')" \
         >>"$OUT/.jobs/studio.tsv"
     spawn "studio-$name" crates/niri-xmb-config-studio "$STUDIO_EXE" render_studio_png \
-        SHOT_CONFIG="$CONFIG" SHOT_NIRI_XMB="$NIRI_XMB" SHOT_OUT="$OUT/studio/$name.png" "${vars[@]}"
+        SHOT_CONFIG="$FIXTURE_CONFIG" SHOT_NIRI_XMB="$NIRI_XMB" SHOT_OUT="$OUT/studio/$name.png" "${vars[@]}"
 done
 wait
 
@@ -194,15 +283,14 @@ if command -v montage >/dev/null 2>&1; then
     done <"$OUT/.jobs/studio.tsv"
     sheet studio 4x 480x "${studio_pngs[@]}"
     # One row per style, states in matrix order.
-    popup_states=(manual peek-armed peek hover-workspace hover-window urgent drag titles-stacked titles-off scale2)
     popup_pngs=()
     while IFS= read -r -d '' peek_file; do
         style="${peek_file%-peek.png}"
-        for state in "${popup_states[@]}"; do
+        for state in "${POPUP_STATES[@]}"; do
             popup_pngs+=("$OUT/popup/$style-$state.png")
         done
     done < <(find "$OUT/popup" -name '*-peek.png' -printf '%f\0' | sort -z)
-    sheet popup "${#popup_states[@]}x" 320x "${popup_pngs[@]}"
+    sheet popup "${#POPUP_STATES[@]}x" 320x "${popup_pngs[@]}"
 else
     printf 'WARNING: ImageMagick montage not found; skipping contact sheets.\n' >&2
 fi
@@ -236,12 +324,49 @@ jq -s --arg head "$head_sha" --argjson dirty "$(if [ -n "$before_tree" ]; then e
     --arg live "$live_used" \
     --argjson sheets "$(printf '%s\n' "${sheets[@]}" | jq -R . | jq -sc 'map(select(. != ""))')" \
     '{generated_at: $generated, git_head: $head, tree_dirty: $dirty,
-      command: "scripts/ui-shots.sh", live_style_config: ($live | select(. != "")),
+      command: "scripts/ui-shots.sh",
+      live_style_config: (if $live == "" then null else $live end),
       counts: (group_by(.group) | map({(.[0].group): length}) | add),
       contact_sheets: $sheets, shots: .}' \
     "$OUT/.jobs/shots.jsonl" >"$OUT/manifest.json"
+
+# Validate manifest and output completeness.
+jq -e '.shots | length > 0' "$OUT/manifest.json" >/dev/null || {
+    printf 'Manifest has no shots: %s\n' "$OUT/manifest.json" >&2
+    exit 1
+}
+missing_shots=()
+while IFS=$'\t' read -r name _; do
+    if [ ! -s "$OUT/studio/$name.png" ] || ! jq -e --arg name "$name" '.shots | any(.group == "studio" and .name == $name)' "$OUT/manifest.json" >/dev/null; then
+        missing_shots+=("studio/$name.png")
+    fi
+done <"$OUT/.jobs/studio.tsv"
+expected_styles=(example)
+for theme_file in "$FIXTURE_DIR"/themes/*.toml; do
+    expected_styles+=("$(basename "$theme_file" .toml)")
+done
+if [ -n "$live_used" ]; then
+    expected_styles+=(live)
+fi
+for style in "${expected_styles[@]}"; do
+    for state in "${POPUP_STATES[@]}"; do
+        shot_name="$style-$state"
+        if [ ! -s "$OUT/popup/$shot_name.png" ] || ! jq -e --arg name "$shot_name" '.shots | any(.group == "popup" and .name == $name)' "$OUT/manifest.json" >/dev/null; then
+            missing_shots+=("popup/$shot_name.png")
+        fi
+    done
+done
+if [ "${#missing_shots[@]}" -gt 0 ]; then
+    printf 'Missing or empty shots in output/manifest:\n' >&2
+    printf '  %s\n' "${missing_shots[@]}" >&2
+    exit 1
+fi
+
 jq -r '.counts | to_entries | map("  \(.key): \(.value)") | .[]' "$OUT/manifest.json"
-rm -rf "$OUT/.jobs" "$OUT/.runtime"
+rm -r -- "$OUT/.jobs" "$OUT/.runtime"
+if [ "$FIXTURE_DIR" = "$OUT/.fixture" ] && [ -d "$OUT/.fixture" ]; then
+    rm -r -- "$OUT/.fixture"
+fi
 
 step '5/5 tree unchanged'
 if [ "$(tree_state)" != "$before_tree" ]; then

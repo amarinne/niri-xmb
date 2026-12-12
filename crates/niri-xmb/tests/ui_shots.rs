@@ -14,12 +14,12 @@
 //! Variables: `SHOT_OUT_DIR` (required), `SHOT_CONFIG` (base config, default:
 //! the example config), `SHOT_THEMES` (directory of theme files, default:
 //! `themes/`), `SHOT_LIVE_CONFIG` (an extra config rendered as the `live`
-//! style; read only, skipped when unset or invalid).
+//! style; read only, skipped when unset or empty, panics on load error).
 
-use niri_xmb::config::Config;
+use niri_xmb::config::{Config, ConfigLength};
 use niri_xmb::model::Snapshot;
 use niri_xmb::preview::snapshot_from_json;
-use niri_xmb::render::{DragVisual, HitTarget, Renderer, SelectionVisual};
+use niri_xmb::render::{DragVisual, HitTarget, InsertVisual, Renderer, SelectionVisual};
 use niri_xmb::surface::{SurfaceInfo, SurfaceKind};
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
@@ -30,25 +30,39 @@ const SURFACE: usize = 1;
 
 /// Two outputs. Workspace 1 is focused and holds one window per column; with
 /// `stacked`, window 3 sits below window 2 in a vertical column instead.
+/// With `floating`, window 5 is added as a floating window on workspace 1.
 /// Window 12 and workspace 2 are urgent only in the urgent state.
-fn snapshot(urgent: bool, stacked: bool) -> Snapshot {
+fn snapshot(urgent: bool, stacked: bool, floating: bool) -> Snapshot {
     let (files_column, files_row, code_column) = if stacked { (1, 1, 2) } else { (2, 0, 3) };
     let window = |id: u64, ws: u64, app: &str, title: &str, column: usize, row: usize| {
         json!({"id": id, "workspace_id": ws, "app_id": app, "title": title,
                "focused": id == 1, "urgent": urgent && id == 12,
                "column": column, "row": row})
     };
+    let mut ws1_windows = vec![
+        window(1, 1, "kitty", "Terminal", 0, 0),
+        window(2, 1, "firefox", "Firefox Web Browser", 1, 0),
+        window(3, 1, "org.gnome.Nautilus", "Files", files_column, files_row),
+        window(4, 1, "code", "Visual Studio Code", code_column, 0),
+    ];
+    if floating {
+        ws1_windows.push(json!({
+            "id": 5,
+            "workspace_id": 1,
+            "app_id": "org.gnome.Calculator",
+            "title": "Calculator",
+            "focused": false,
+            "urgent": false,
+            "floating": true
+        }));
+    }
     let value = json!({
         "generation": 1,
         "focused_window": 1,
         "outputs": [
             {"name": HOST, "x": 0, "y": 0, "width": 2560, "height": 1440, "workspaces": [
                 {"id": 1, "index": 1, "active": true, "focused": true, "active_window": 1,
-                 "windows": [
-                    window(1, 1, "kitty", "Terminal", 0, 0),
-                    window(2, 1, "firefox", "Firefox Web Browser", 1, 0),
-                    window(3, 1, "org.gnome.Nautilus", "Files", files_column, files_row),
-                    window(4, 1, "code", "Visual Studio Code", code_column, 0)]},
+                 "windows": ws1_windows},
                 {"id": 2, "index": 2, "active": false, "focused": false, "active_window": 11,
                  "urgent": urgent,
                  "windows": [
@@ -81,9 +95,17 @@ enum State {
     TitlesStacked,
     TitlesOff,
     Scale2,
+    /// Floating window on workspace 1 (tests `floating_backing`).
+    Floating,
+    /// Active drag targeting workspace insert line between rows 1 and 2.
+    InsertLine,
+    /// Active drag over an invalid drop target.
+    DragInvalid,
+    /// Narrow canvas (160x120) with a vertically stacked column.
+    NarrowStacked,
 }
 
-const STATES: [(&str, State); 10] = [
+const STATES: [(&str, State); 14] = [
     ("manual", State::Manual),
     ("peek-armed", State::PeekArmed),
     ("peek", State::Peek),
@@ -94,6 +116,10 @@ const STATES: [(&str, State); 10] = [
     ("titles-stacked", State::TitlesStacked),
     ("titles-off", State::TitlesOff),
     ("scale2", State::Scale2),
+    ("floating", State::Floating),
+    ("insert-line", State::InsertLine),
+    ("drag-invalid", State::DragInvalid),
+    ("narrow-stacked", State::NarrowStacked),
 ];
 
 fn selection(workspace_id: u64, window_id: u64) -> SelectionVisual {
@@ -126,13 +152,19 @@ fn render_state(config: &Config, state: State, out: Option<&Path>) -> Vec<String
     if matches!(state, State::TitlesOff) {
         config.popup.show_titles = false;
     }
+    if matches!(state, State::NarrowStacked) {
+        config.popup.canvas_width = ConfigLength::pixels(160.0);
+        config.popup.canvas_height = ConfigLength::pixels(120.0);
+        config.popup.show_titles = true;
+    }
     let snapshot = snapshot(
         matches!(state, State::Urgent),
-        matches!(state, State::TitlesStacked),
+        matches!(state, State::TitlesStacked | State::NarrowStacked),
+        matches!(state, State::Floating),
     );
     let visual = match state {
         State::Manual => selection(2, 12),
-        State::TitlesStacked => selection(1, 3),
+        State::TitlesStacked | State::NarrowStacked => selection(1, 3),
         _ => selection(1, 1),
     };
     let scale: u32 = if matches!(state, State::Scale2) { 2 } else { 1 };
@@ -155,7 +187,15 @@ fn render_state(config: &Config, state: State, out: Option<&Path>) -> Vec<String
     let mut renderer = Renderer::new();
     renderer.set_panel_input_active(matches!(
         state,
-        State::Manual | State::PeekArmed | State::Drag | State::TitlesStacked | State::Scale2
+        State::Manual
+            | State::PeekArmed
+            | State::Drag
+            | State::InsertLine
+            | State::DragInvalid
+            | State::Floating
+            | State::TitlesStacked
+            | State::NarrowStacked
+            | State::Scale2
     ));
     let open: HashSet<String> = snapshot.outputs.keys().cloned().collect();
     for _ in 0..3 {
@@ -200,6 +240,37 @@ fn render_state(config: &Config, state: State, out: Option<&Path>) -> Vec<String
                 target_workspace: Some(2),
                 insert: None,
                 invalid: false,
+            })
+        }
+        State::InsertLine => {
+            let (x, y) = zone_center(
+                &renderer,
+                |target| matches!(target, HitTarget::WorkspaceInsert { output, index } if output == HOST && *index == 2),
+            )
+            .expect("workspace insert slot 2");
+            Some(DragVisual {
+                window_id: 2,
+                app_id: "firefox".into(),
+                global_x: x,
+                global_y: y,
+                target_workspace: None,
+                insert: Some(InsertVisual {
+                    output: HOST.into(),
+                    index: 2,
+                }),
+                invalid: false,
+            })
+        }
+        State::DragInvalid => {
+            let (x, y) = zone_center(&renderer, other_workspace).expect("workspace 2 row");
+            Some(DragVisual {
+                window_id: 2,
+                app_id: "firefox".into(),
+                global_x: x,
+                global_y: y,
+                target_workspace: Some(2),
+                insert: None,
+                invalid: true,
             })
         }
         _ => None,
@@ -279,11 +350,16 @@ fn styles(base: &Path, themes: &Path) -> Vec<(String, Config)> {
             .unwrap_or_else(|error| panic!("theme {name}: {error:#}"));
         styles.push((name, config));
     }
-    if let Some(live) = std::env::var_os("SHOT_LIVE_CONFIG") {
-        match Config::load(Path::new(&live)) {
-            Ok(config) => styles.push(("live".to_string(), config)),
-            Err(error) => eprintln!("skipping live style: {error:#}"),
-        }
+    if let Some(live) = std::env::var_os("SHOT_LIVE_CONFIG")
+        && !live.is_empty()
+    {
+        let config = Config::load(Path::new(&live)).unwrap_or_else(|error| {
+            panic!(
+                "SHOT_LIVE_CONFIG={} failed to load: {error:#}",
+                Path::new(&live).display()
+            )
+        });
+        styles.push(("live".to_string(), config));
     }
     styles
 }

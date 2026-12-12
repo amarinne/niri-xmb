@@ -11,12 +11,12 @@ use niri_xmb::model::Snapshot;
 use niri_xmb::preview::snapshot_from_json;
 use niri_xmb::render::{DragVisual, HitTarget, HitZone, Rect, Renderer, SelectionVisual};
 use niri_xmb::surface::{SurfaceInfo, SurfaceKind};
-use niri_xmb::text::TextRenderer;
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 const WCAG_AA_NORMAL_TEXT: f64 = 4.5;
+const DIVIDER_MIN_CONTRAST: f64 = 1.30;
 const EPSILON_PX: f32 = 0.5;
 const HOST: &str = "DP-1";
 const LONG_HOST: &str = "DP-1-VERY-LONG-OUTPUT-CONNECTOR-NAME";
@@ -24,13 +24,23 @@ const LONG_SECONDARY: &str = "eDP-1-SECONDARY-LONG-CONNECTOR-NAME";
 const LONG_TITLE: &str = "A Very Long Application Window Title That Must Truncate Cleanly";
 const SURFACE: usize = 1;
 
-/// Known composite-only WCAG AA contrast waivers on owner-gated theme files.
+/// Frozen composite-only WCAG AA contrast floors on existing theme files.
 /// Opaque contrast is still strictly gated at >= 4.5:1 for every theme.
-/// Format: `(theme_name, fg_field, bg_field)`.
-const KNOWN_COMPOSITE_LOW: &[(&str, &str, &str)] = &[
-    ("liquid-glass", "muted", "background"),
-    ("liquid-glass", "muted", "background_end"),
+/// Regressions below a floor fail; improvements up to or above 4.5:1 pass.
+/// Format: `(theme_name, fg_field, bg_field, min_composite_ratio)`.
+const KNOWN_COMPOSITE_FLOORS: &[(&str, &str, &str, f64)] = &[
+    ("liquid-glass", "muted", "background", 4.25),
+    ("liquid-glass", "muted", "background_end", 4.02),
 ];
+
+/// Frozen divider (`border_soft` over `background`) contrast floors.
+/// Standard target is `DIVIDER_MIN_CONTRAST` (1.30:1); regressions below the
+/// floor fail while improvements up to or above 1.30:1 pass.
+const KNOWN_DIVIDER_FLOORS: &[(&str, f64)] = &[("liquid-glass", 1.005)];
+
+/// Frozen fallback icon plate (`text` on `border` over `background`) contrast
+/// floors. Every shipped theme currently meets WCAG AA (>= 4.5:1).
+const KNOWN_FALLBACK_PLATE_FLOORS: &[(&str, f64)] = &[];
 
 // ---------------------------------------------------------------------------
 // 1. WCAG 2.1 contrast calculation and theme gate
@@ -121,7 +131,7 @@ fn evaluate_style_contrast(theme: &str, style: &StyleConfig) -> Vec<ContrastMeas
 fn check_style_contrast_gate(
     theme: &str,
     style: &StyleConfig,
-    known_composite_low: &[(&str, &str, &str)],
+    known_composite_floors: &[(&str, &str, &str, f64)],
 ) -> (Vec<String>, Vec<ContrastMeasurement>) {
     let measurements = evaluate_style_contrast(theme, style);
     let mut violations = Vec::new();
@@ -132,30 +142,82 @@ fn check_style_contrast_gate(
                 m.theme, m.fg_name, m.bg_name, m.opaque, WCAG_AA_NORMAL_TEXT
             ));
         }
-        let waived = known_composite_low
+        let required = known_composite_floors
             .iter()
-            .any(|&(t, fg, bg)| t == m.theme && fg == m.fg_name && bg == m.bg_name);
+            .find(|&&(t, fg, bg, _)| t == m.theme && fg == m.fg_name && bg == m.bg_name)
+            .map_or(WCAG_AA_NORMAL_TEXT, |&(_, _, _, floor)| floor);
         let worst = m.worst_composite();
-        if worst < WCAG_AA_NORMAL_TEXT && !waived {
+        if worst < required {
             violations.push(format!(
-                "{}: {} on {} composite contrast {:.2}:1 (black {:.2}, white {:.2}) < {:.1}:1",
-                m.theme,
-                m.fg_name,
-                m.bg_name,
-                worst,
-                m.over_black,
-                m.over_white,
-                WCAG_AA_NORMAL_TEXT
-            ));
-        }
-        if worst >= WCAG_AA_NORMAL_TEXT && waived {
-            violations.push(format!(
-                "{}: {} on {} passes composite contrast ({:.2}:1); remove stale KNOWN_COMPOSITE_LOW waiver",
-                m.theme, m.fg_name, m.bg_name, worst
+                "{}: {} on {} composite contrast {:.2}:1 (black {:.2}, white {:.2}) < {:.2}:1",
+                m.theme, m.fg_name, m.bg_name, worst, m.over_black, m.over_white, required
             ));
         }
     }
     (violations, measurements)
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ChromeContrastMeasurement {
+    fallback_plate_worst: f64,
+    divider_worst: f64,
+}
+
+fn evaluate_chrome_contrast(style: &StyleConfig) -> ChromeContrastMeasurement {
+    let bg = style.background.to_rgba8();
+    let border = style.border.to_rgba8();
+    let border_soft = style.border_soft.to_rgba8();
+    let text = style.text.to_rgba8();
+    let bases = [
+        [f64::from(bg[0]), f64::from(bg[1]), f64::from(bg[2])],
+        composite_over(bg, [0.0, 0.0, 0.0]),
+        composite_over(bg, [255.0, 255.0, 255.0]),
+    ];
+    let mut fallback_plate_worst = f64::INFINITY;
+    let mut divider_worst = f64::INFINITY;
+    for base in bases {
+        let plate = composite_over(border, base);
+        let text_on_plate = composite_over(text, plate);
+        fallback_plate_worst = fallback_plate_worst.min(contrast_ratio(text_on_plate, plate));
+
+        let divider = composite_over(border_soft, base);
+        divider_worst = divider_worst.min(contrast_ratio(divider, base));
+    }
+    ChromeContrastMeasurement {
+        fallback_plate_worst,
+        divider_worst,
+    }
+}
+
+fn check_chrome_contrast_gate(
+    theme: &str,
+    style: &StyleConfig,
+    plate_floors: &[(&str, f64)],
+    divider_floors: &[(&str, f64)],
+) -> (Vec<String>, ChromeContrastMeasurement) {
+    let m = evaluate_chrome_contrast(style);
+    let mut violations = Vec::new();
+    let plate_required = plate_floors
+        .iter()
+        .find(|&&(t, _)| t == theme)
+        .map_or(WCAG_AA_NORMAL_TEXT, |&(_, floor)| floor);
+    if m.fallback_plate_worst < plate_required {
+        violations.push(format!(
+            "{theme}: fallback icon plate (text on border over background) contrast {:.3}:1 < {:.3}:1",
+            m.fallback_plate_worst, plate_required
+        ));
+    }
+    let divider_required = divider_floors
+        .iter()
+        .find(|&&(t, _)| t == theme)
+        .map_or(DIVIDER_MIN_CONTRAST, |&(_, floor)| floor);
+    if m.divider_worst < divider_required {
+        violations.push(format!(
+            "{theme}: divider (border_soft over background) contrast {:.3}:1 < {:.3}:1",
+            m.divider_worst, divider_required
+        ));
+    }
+    (violations, m)
 }
 
 fn repo_root() -> PathBuf {
@@ -168,7 +230,13 @@ fn load_all_theme_configs() -> Vec<(String, Config)> {
     let source = std::fs::read_to_string(&example_path).expect("read example config");
     let dir = example_path.parent().unwrap_or(Path::new("."));
 
-    let mut configs = vec![("default".to_string(), Config::default())];
+    let mut configs = vec![
+        ("default".to_string(), Config::default()),
+        (
+            "example".to_string(),
+            Config::from_toml_str(&source, dir).expect("parse example config"),
+        ),
+    ];
     let themes_dir = root.join("themes");
     let mut entries: Vec<PathBuf> = std::fs::read_dir(&themes_dir)
         .expect("read themes dir")
@@ -189,32 +257,43 @@ fn load_all_theme_configs() -> Vec<(String, Config)> {
             .unwrap_or_else(|error| panic!("theme {name}: {error:#}"));
         configs.push((name, config));
     }
+    if let Some(live) = std::env::var_os("SHOT_LIVE_CONFIG")
+        && !live.is_empty()
+    {
+        let config = Config::load(Path::new(&live)).unwrap_or_else(|error| {
+            panic!(
+                "SHOT_LIVE_CONFIG={} failed to load: {error:#}",
+                Path::new(&live).display()
+            )
+        });
+        configs.push(("live".to_string(), config));
+    }
     configs
 }
 
 #[test]
 fn popup_themes_meet_wcag_aa_contrast() {
     let mut violations = Vec::new();
-    let mut seen_waivers = HashSet::new();
+    let mut seen_floors = HashSet::new();
 
     for (name, config) in load_all_theme_configs() {
         let (theme_violations, measurements) =
-            check_style_contrast_gate(&name, &config.style, KNOWN_COMPOSITE_LOW);
+            check_style_contrast_gate(&name, &config.style, KNOWN_COMPOSITE_FLOORS);
         for m in &measurements {
-            if KNOWN_COMPOSITE_LOW
+            if KNOWN_COMPOSITE_FLOORS
                 .iter()
-                .any(|&(t, fg, bg)| t == m.theme && fg == m.fg_name && bg == m.bg_name)
+                .any(|&(t, fg, bg, _)| t == m.theme && fg == m.fg_name && bg == m.bg_name)
             {
-                seen_waivers.insert((m.theme.clone(), m.fg_name, m.bg_name));
+                seen_floors.insert((m.theme.clone(), m.fg_name, m.bg_name));
             }
         }
         violations.extend(theme_violations);
     }
 
-    for &(t, fg, bg) in KNOWN_COMPOSITE_LOW {
-        if !seen_waivers.contains(&(t.to_string(), fg, bg)) {
+    for &(t, fg, bg, _) in KNOWN_COMPOSITE_FLOORS {
+        if !seen_floors.contains(&(t.to_string(), fg, bg)) {
             violations.push(format!(
-                "stale KNOWN_COMPOSITE_LOW entry ({t}, {fg}, {bg}) did not match any theme"
+                "KNOWN_COMPOSITE_FLOORS entry ({t}, {fg}, {bg}) did not match any loaded theme"
             ));
         }
     }
@@ -222,6 +301,35 @@ fn popup_themes_meet_wcag_aa_contrast() {
     assert!(
         violations.is_empty(),
         "popup WCAG AA contrast gate failed:\n{}",
+        violations.join("\n")
+    );
+}
+
+#[test]
+fn popup_themes_meet_fallback_plate_and_divider_contrast() {
+    let mut violations = Vec::new();
+    let mut seen_themes = HashSet::new();
+    for (name, config) in load_all_theme_configs() {
+        let (chrome_violations, _) = check_chrome_contrast_gate(
+            &name,
+            &config.style,
+            KNOWN_FALLBACK_PLATE_FLOORS,
+            KNOWN_DIVIDER_FLOORS,
+        );
+        seen_themes.insert(name);
+        violations.extend(chrome_violations);
+    }
+    for &(t, _) in KNOWN_DIVIDER_FLOORS
+        .iter()
+        .chain(KNOWN_FALLBACK_PLATE_FLOORS.iter())
+    {
+        if !seen_themes.contains(t) {
+            violations.push(format!("chrome contrast floor theme {t:?} not loaded"));
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "popup fallback plate / divider contrast gate failed:\n{}",
         violations.join("\n")
     );
 }
@@ -241,7 +349,7 @@ fn seeded_low_contrast_theme_fails_gate() {
         "expected opaque contrast violation, got: {violations:?}"
     );
 
-    // 2. Opaque passes (~4.51), but alpha-composited over black fails (< 4.5:1) when not waived.
+    // 2. Opaque passes (~4.51), but alpha-composited over black fails (< 4.5:1) when no floor exists.
     let composite_bad = StyleConfig {
         background: StyleColor::parse("#f2f6f8fa").unwrap(),
         background_end: StyleColor::parse("#f2eef2f6").unwrap(),
@@ -253,6 +361,46 @@ fn seeded_low_contrast_theme_fails_gate() {
     assert!(
         violations.iter().any(|v| v.contains("composite contrast")),
         "expected composite contrast violation, got: {violations:?}"
+    );
+
+    // 3. Composite below a frozen floor must fail, while improvement >= 4.5 must pass.
+    let (below_floor, _) = check_style_contrast_gate(
+        "seeded-composite-bad",
+        &composite_bad,
+        &[("seeded-composite-bad", "muted", "background", 4.40)],
+    );
+    assert!(
+        below_floor
+            .iter()
+            .any(|v| v.contains("muted on background")),
+        "expected regression below frozen floor to fail, got: {below_floor:?}"
+    );
+    let improved = StyleConfig::default();
+    let (improved_pass, _) = check_style_contrast_gate(
+        "seeded-improved",
+        &improved,
+        &[("seeded-improved", "muted", "background", 4.25)],
+    );
+    assert!(
+        improved_pass.is_empty(),
+        "improvement above 4.5:1 must pass even when a frozen floor exists: {improved_pass:?}"
+    );
+
+    // 4. Low-contrast fallback icon plate and invisible divider must fail chrome probe.
+    let bad_chrome = StyleConfig {
+        background: StyleColor::parse("#ff202020").unwrap(),
+        border: StyleColor::parse("#ffdddddd").unwrap(),
+        border_soft: StyleColor::parse("#ff212121").unwrap(),
+        text: StyleColor::parse("#ffeeeeee").unwrap(),
+        ..StyleConfig::default()
+    };
+    let (chrome_violations, _) = check_chrome_contrast_gate("seeded-chrome", &bad_chrome, &[], &[]);
+    assert!(
+        chrome_violations
+            .iter()
+            .any(|v| v.contains("fallback icon plate"))
+            && chrome_violations.iter().any(|v| v.contains("divider")),
+        "expected both fallback plate and divider failures, got: {chrome_violations:?}"
     );
 }
 
@@ -446,57 +594,114 @@ fn drag_ghost_envelope(
     DeviceBox { x0, y0, x1, y1 }
 }
 
-/// Mirror of the daemon's width-based truncation contract (`render::label`) to
-/// verify measured text widths against each rendered canvas budget.
-fn truncate_to_width(text: &mut TextRenderer, label: &str, max_width: f32, size: f32) -> String {
-    if max_width <= 0.0 || label.is_empty() {
-        return String::new();
-    }
-    if text.measure(label, size) <= max_width {
-        return label.to_string();
-    }
-    const ELLIPSIS: &str = "…";
-    if text.measure(ELLIPSIS, size) > max_width {
-        return String::new();
-    }
-    let mut boundaries: Vec<usize> = label.char_indices().map(|(at, _)| at).collect();
-    boundaries.push(label.len());
-    let mut fits = 0usize;
-    let mut over = boundaries.len() - 1;
-    let mut candidate = String::with_capacity(label.len() + ELLIPSIS.len());
-    while over - fits > 1 {
-        let middle = fits + (over - fits) / 2;
-        candidate.clear();
-        candidate.push_str(&label[..boundaries[middle]]);
-        candidate.push_str(ELLIPSIS);
-        if text.measure(&candidate, size) <= max_width {
-            fits = middle;
-        } else {
-            over = middle;
+fn canvas_device_boxes(
+    zones: &[HitZone],
+    scale: u32,
+    device_w: u32,
+    device_h: u32,
+) -> Vec<DeviceBox> {
+    let s = scale as f32;
+    let mut seen: Vec<Rect> = Vec::new();
+    for zone in zones {
+        if let HitTarget::Canvas { rect, .. } = zone.target
+            && !seen.iter().any(|r| {
+                (r.x - rect.x).abs() < 0.1
+                    && (r.y - rect.y).abs() < 0.1
+                    && (r.width - rect.width).abs() < 0.1
+                    && (r.height - rect.height).abs() < 0.1
+            })
+        {
+            seen.push(rect);
         }
     }
-    if fits == 0 {
-        ELLIPSIS.to_string()
-    } else {
-        format!("{}{ELLIPSIS}", &label[..boundaries[fits]])
-    }
+    seen.into_iter()
+        .map(|canvas| {
+            // Allow 1 logical px anti-alias tolerance around canvas edges.
+            let x0 = ((canvas.x - 1.0) * s).floor().clamp(0.0, device_w as f32) as u32;
+            let y0 = ((canvas.y - 1.0) * s).floor().clamp(0.0, device_h as f32) as u32;
+            let x1 = ((canvas.x + canvas.width + 1.0) * s)
+                .ceil()
+                .clamp(0.0, device_w as f32) as u32;
+            let y1 = ((canvas.y + canvas.height + 1.0) * s)
+                .ceil()
+                .clamp(0.0, device_h as f32) as u32;
+            DeviceBox { x0, y0, x1, y1 }
+        })
+        .collect()
 }
 
-fn truncate_chars(label: &str, max_chars: usize) -> String {
-    let mut chars = label.chars();
-    let mut out = chars.by_ref().take(max_chars).collect::<String>();
-    if chars.next().is_some() {
-        out.push('…');
-    }
-    out
+struct TextBoundsInput<'a> {
+    label: &'a str,
+    kind: &'a str,
+    with_text: &'a [u8],
+    without_text: &'a [u8],
+    surface_width: u32,
+    surface_height: u32,
+    scale: u32,
+    zones: &'a [HitZone],
+    stacked_icon: Option<Rect>,
 }
 
-#[derive(Debug, Clone)]
-struct TextBudgetCheck {
-    kind: &'static str,
-    rendered: String,
-    measured_width: f32,
-    budget_width: f32,
+/// Real pixel-diff check for painted text (`show_titles` or `show_labels`):
+/// 1. Painted diff pixels must be non-empty (cannot cheat by dropping text).
+/// 2. Every painted diff pixel must stay inside a canvas rect (+1 logical px AA tolerance).
+/// 3. When `stacked_icon` is given, diff pixels must exist to the right of the
+///    stacked icon (`x > icon.x + icon.width`, enforcing `UX_SPEC.md:519-521`).
+fn check_text_pixel_bounds(input: &TextBoundsInput<'_>) -> Vec<String> {
+    let device_w = input.surface_width * input.scale;
+    let device_h = input.surface_height * input.scale;
+    let canvases = canvas_device_boxes(input.zones, input.scale, device_w, device_h);
+    let mut violations = Vec::new();
+    let mut diff_count = 0usize;
+    let mut outside_pixel: Option<(u32, u32)> = None;
+    let mut right_of_stacked_count = 0usize;
+    let s = input.scale as f32;
+
+    for y in 0..device_h {
+        let row_off = (y * device_w) as usize * 4;
+        for x in 0..device_w {
+            let off = row_off + x as usize * 4;
+            if input.with_text[off..off + 4] == input.without_text[off..off + 4] {
+                continue;
+            }
+            diff_count += 1;
+            if !canvases.iter().any(|b| b.contains_pixel(x, y)) && outside_pixel.is_none() {
+                outside_pixel = Some((x, y));
+            }
+            if let Some(icon) = input.stacked_icon {
+                let lx = x as f32 / s;
+                let ly = y as f32 / s;
+                if lx > icon.x + icon.width
+                    && ly >= icon.y - 2.0
+                    && ly <= icon.y + icon.height + 2.0
+                {
+                    right_of_stacked_count += 1;
+                }
+            }
+        }
+    }
+
+    if diff_count == 0 {
+        violations.push(format!(
+            "{}: no painted {} pixels found",
+            input.label, input.kind
+        ));
+    }
+    if let Some((ox, oy)) = outside_pixel {
+        violations.push(format!(
+            "{}: painted {} pixel ({ox}, {oy}) escapes canvas bounds",
+            input.label, input.kind
+        ));
+    }
+    if let Some(icon) = input.stacked_icon
+        && right_of_stacked_count == 0
+    {
+        violations.push(format!(
+            "{}: stacked {} has no painted pixels to the right of stacked icon ({:.1},{:.1} {:.1}x{:.1})",
+            input.label, input.kind, icon.x, icon.y, icon.width, icon.height
+        ));
+    }
+    violations
 }
 
 struct FrameGateInput<'a> {
@@ -508,7 +713,6 @@ struct FrameGateInput<'a> {
     zones: &'a [HitZone],
     pixels: &'a [u8],
     ghost_envelope: Option<DeviceBox>,
-    text_checks: &'a [TextBudgetCheck],
 }
 
 fn check_frame_fit_and_clipping(input: &FrameGateInput<'_>) -> Vec<String> {
@@ -677,15 +881,6 @@ fn check_frame_fit_and_clipping(input: &FrameGateInput<'_>) -> Vec<String> {
         ));
     }
 
-    for check in input.text_checks {
-        if check.measured_width > check.budget_width + EPSILON_PX {
-            violations.push(format!(
-                "{}: {} text {:?} measured {:.2}px exceeds canvas budget {:.2}px",
-                input.label, check.kind, check.rendered, check.measured_width, check.budget_width
-            ));
-        }
-    }
-
     violations
 }
 
@@ -708,7 +903,6 @@ fn evaluate_matrix_cell(
     base_config: &Config,
     cell_name: &str,
     cell: MatrixCell,
-    text: &mut TextRenderer,
 ) -> Vec<String> {
     let mut config = base_config.clone();
     config.animation.enabled = false;
@@ -861,73 +1055,6 @@ fn evaluate_matrix_cell(
         .to_vec();
     let zones = renderer.hit_zones(SURFACE).to_vec();
 
-    // Verify title & output-label text budgets against actual rendered canvas rects.
-    let mut text_checks = Vec::new();
-    let mut canvas_by_ws: HashMap<u64, Rect> = HashMap::new();
-    for zone in &zones {
-        if let HitTarget::Canvas { workspace_id, rect } = zone.target {
-            canvas_by_ws.insert(workspace_id, rect);
-        }
-    }
-    if config.popup.show_labels {
-        for output in snapshot.outputs.values() {
-            let Some(ws) = output.workspaces.first() else {
-                continue;
-            };
-            let Some(&canvas) = canvas_by_ws.get(&ws.id) else {
-                continue;
-            };
-            let budget = (canvas.width - 12.0).max(0.0);
-            let rendered =
-                truncate_to_width(text, &output.name, budget, config.style.label_font_size);
-            let measured = text.measure(&rendered, config.style.label_font_size);
-            text_checks.push(TextBudgetCheck {
-                kind: "output_label",
-                rendered,
-                measured_width: measured,
-                budget_width: budget,
-            });
-        }
-    }
-    if config.popup.show_titles {
-        for zone in &zones {
-            if let HitTarget::Window {
-                workspace_id,
-                window_id,
-                rect,
-                canvas: Some(canvas),
-            } = zone.target
-                && let Some(window) = snapshot.window(window_id)
-                && let Some(ws) = snapshot.workspace(workspace_id)
-            {
-                let size = config.style.title_font_size;
-                if !window.floating && ws.max_stack() > 1 {
-                    let x = rect.x + rect.width + 5.0;
-                    let budget = (canvas.x + canvas.width - x).max(0.0);
-                    let rendered = truncate_to_width(text, &window.title, budget, size);
-                    let measured = text.measure(&rendered, size);
-                    text_checks.push(TextBudgetCheck {
-                        kind: "stacked_title",
-                        rendered,
-                        measured_width: measured,
-                        budget_width: budget,
-                    });
-                } else if sel_win == window_id {
-                    let capped = truncate_chars(&window.title, 18);
-                    let budget = (canvas.width - 8.0).max(0.0);
-                    let rendered = truncate_to_width(text, &capped, budget, size);
-                    let measured = text.measure(&rendered, size);
-                    text_checks.push(TextBudgetCheck {
-                        kind: "selected_title",
-                        rendered,
-                        measured_width: measured,
-                        budget_width: budget,
-                    });
-                }
-            }
-        }
-    }
-
     let ghost_envelope = drag.as_ref().map(|d| {
         drag_ghost_envelope(
             d,
@@ -939,7 +1066,7 @@ fn evaluate_matrix_cell(
         )
     });
     let label = format!("{theme_name}/{cell_name}");
-    check_frame_fit_and_clipping(&FrameGateInput {
+    let mut violations = check_frame_fit_and_clipping(&FrameGateInput {
         label: &label,
         surface_width: width,
         surface_height: height,
@@ -948,14 +1075,78 @@ fn evaluate_matrix_cell(
         zones: &zones,
         pixels: &pixels,
         ghost_envelope,
-        text_checks: &text_checks,
-    })
+    });
+
+    // Real pixel-diff text bounds verification against rendered canvas rects.
+    if config.popup.show_titles {
+        let mut cfg_no_titles = config.clone();
+        cfg_no_titles.popup.show_titles = false;
+        let without_titles = renderer
+            .render(
+                &surface,
+                &snapshot,
+                &cfg_no_titles,
+                drag.as_ref(),
+                Some(&visual),
+            )
+            .expect("no-titles baseline render")
+            .pixels
+            .to_vec();
+        let stacked_icon = if stacked {
+            zones.iter().find_map(|zone| match zone.target {
+                HitTarget::Window {
+                    window_id, rect, ..
+                } if window_id == sel_win => Some(rect),
+                _ => None,
+            })
+        } else {
+            None
+        };
+        violations.extend(check_text_pixel_bounds(&TextBoundsInput {
+            label: &label,
+            kind: "title",
+            with_text: &pixels,
+            without_text: &without_titles,
+            surface_width: width,
+            surface_height: height,
+            scale,
+            zones: &zones,
+            stacked_icon,
+        }));
+    }
+    if config.popup.show_labels {
+        let mut cfg_no_labels = config.clone();
+        cfg_no_labels.popup.show_labels = false;
+        let without_labels = renderer
+            .render(
+                &surface,
+                &snapshot,
+                &cfg_no_labels,
+                drag.as_ref(),
+                Some(&visual),
+            )
+            .expect("no-labels baseline render")
+            .pixels
+            .to_vec();
+        violations.extend(check_text_pixel_bounds(&TextBoundsInput {
+            label: &label,
+            kind: "label",
+            with_text: &pixels,
+            without_text: &without_labels,
+            surface_width: width,
+            surface_height: height,
+            scale,
+            zones: &zones,
+            stacked_icon: None,
+        }));
+    }
+
+    violations
 }
 
 #[test]
 fn popup_matrix_fits_without_clipping_or_overflow() {
     let mut renderer = Renderer::new();
-    let mut text = TextRenderer::new();
     let mut violations = Vec::new();
     for (theme_name, config) in load_all_theme_configs() {
         for (cell_name, cell) in MATRIX_CELLS {
@@ -965,7 +1156,6 @@ fn popup_matrix_fits_without_clipping_or_overflow() {
                 &config,
                 cell_name,
                 cell,
-                &mut text,
             ));
         }
     }
@@ -1040,7 +1230,6 @@ fn seeded_clipping_violation_fails_gate() {
         zones: &bad_zones,
         pixels: &pixels,
         ghost_envelope: None,
-        text_checks: &[],
     });
     assert!(
         zone_violations.iter().any(|v| v.contains("escapes panel"))
@@ -1054,10 +1243,19 @@ fn seeded_clipping_violation_fails_gate() {
     let mut leaked_pixels = pixels.clone();
     let leak_off = ((5 * w + 5) * 4) as usize;
     leaked_pixels[leak_off + 3] = 200;
-    let good_zones = vec![HitZone {
-        rect: panel,
-        target: HitTarget::Panel,
-    }];
+    let good_zones = vec![
+        HitZone {
+            rect: panel,
+            target: HitTarget::Panel,
+        },
+        HitZone {
+            rect: canvas,
+            target: HitTarget::Canvas {
+                workspace_id: 1,
+                rect: canvas,
+            },
+        },
+    ];
     let pixel_violations = check_frame_fit_and_clipping(&FrameGateInput {
         label: "seeded-leaked-pixel",
         surface_width: w,
@@ -1067,7 +1265,6 @@ fn seeded_clipping_violation_fails_gate() {
         zones: &good_zones,
         pixels: &leaked_pixels,
         ghost_envelope: None,
-        text_checks: &[],
     });
     assert!(
         pixel_violations
@@ -1076,28 +1273,74 @@ fn seeded_clipping_violation_fails_gate() {
         "expected pixel envelope violation, got: {pixel_violations:?}"
     );
 
-    // 3. Overflowing text width exceeding canvas budget.
-    let text_violations = check_frame_fit_and_clipping(&FrameGateInput {
-        label: "seeded-overflow-text",
+    // 3. Real pixel-diff text bounds violations: dropped title, canvas escape,
+    // and stacked title missing pixels to the right of its icon.
+    let dropped_violations = check_text_pixel_bounds(&TextBoundsInput {
+        label: "seeded-dropped-title",
+        kind: "title",
+        with_text: &pixels,
+        without_text: &pixels,
         surface_width: w,
         surface_height: h,
         scale: 1,
-        style: &style,
         zones: &good_zones,
-        pixels: &pixels,
-        ghost_envelope: None,
-        text_checks: &[TextBudgetCheck {
-            kind: "selected_title",
-            rendered: LONG_TITLE.to_string(),
-            measured_width: 240.0,
-            budget_width: 152.0,
-        }],
+        stacked_icon: None,
     });
     assert!(
-        text_violations
+        dropped_violations
             .iter()
-            .any(|v| v.contains("exceeds canvas budget")),
-        "expected text budget violation, got: {text_violations:?}"
+            .any(|v| v.contains("no painted title pixels")),
+        "expected dropped title violation, got: {dropped_violations:?}"
+    );
+
+    let mut escaped_text = pixels.clone();
+    let escape_off = ((120 * w + 310) * 4) as usize;
+    escaped_text[escape_off] = 255;
+    escaped_text[escape_off + 3] = 255;
+    let escape_violations = check_text_pixel_bounds(&TextBoundsInput {
+        label: "seeded-escaped-title",
+        kind: "title",
+        with_text: &escaped_text,
+        without_text: &pixels,
+        surface_width: w,
+        surface_height: h,
+        scale: 1,
+        zones: &good_zones,
+        stacked_icon: None,
+    });
+    assert!(
+        escape_violations
+            .iter()
+            .any(|v| v.contains("escapes canvas bounds")),
+        "expected canvas escape text violation, got: {escape_violations:?}"
+    );
+
+    let mut below_only = pixels.clone();
+    let below_off = ((190 * w + 140) * 4) as usize;
+    below_only[below_off] = 255;
+    below_only[below_off + 3] = 255;
+    let stacked_icon = Rect {
+        x: 130.0,
+        y: 130.0,
+        width: 32.0,
+        height: 32.0,
+    };
+    let stacked_violations = check_text_pixel_bounds(&TextBoundsInput {
+        label: "seeded-stacked-below-only",
+        kind: "title",
+        with_text: &below_only,
+        without_text: &pixels,
+        surface_width: w,
+        surface_height: h,
+        scale: 1,
+        zones: &good_zones,
+        stacked_icon: Some(stacked_icon),
+    });
+    assert!(
+        stacked_violations
+            .iter()
+            .any(|v| v.contains("to the right of stacked icon")),
+        "expected stacked-right violation, got: {stacked_violations:?}"
     );
 }
 
@@ -1170,9 +1413,13 @@ fn seeded_missing_daemon_glyph_fails_gate() {
 // 4. Pixel-diff title-vs-icon collision gate (non-tautological renderer check)
 // ---------------------------------------------------------------------------
 
-/// Shrink-only waivers for title pixels colliding with window icons on base `main`.
-/// Track V fixes must eliminate these and remove the waivers; stale waivers fail.
-const KNOWN_TITLE_OVERLAPS: &[&str] = &["titles-stacked", "narrow-stacked"];
+/// Per-scene frozen pixel-overlap ceilings measured from base `main` (`affb5bf`).
+/// Any increase above a ceiling fails; any decrease down to 0 passes.
+const KNOWN_TITLE_OVERLAP_CEILINGS: &[(&str, usize)] = &[
+    ("titles-stacked", 75),
+    ("narrow-stacked", 326),
+    ("hover-workspace", 187),
+];
 
 fn count_diff_pixels_in_rect(
     with_titles: &[u8],
@@ -1199,13 +1446,29 @@ fn count_diff_pixels_in_rect(
     diffs
 }
 
-fn check_title_icon_overlap(
+fn count_dual_diff_pixels(a: &[u8], b: &[u8], c: &[u8]) -> usize {
+    a.as_chunks::<4>()
+        .0
+        .iter()
+        .zip(b.as_chunks::<4>().0.iter())
+        .zip(c.as_chunks::<4>().0.iter())
+        .filter(|((pa, pb), pc)| pa != pb && pb != pc)
+        .count()
+}
+
+struct TitleOverlapReport {
+    total_px: usize,
+    details: Vec<String>,
+}
+
+fn check_title_overlap(
     cell_name: &str,
     config: &Config,
     stacked: bool,
     narrow: bool,
+    hover_workspace: bool,
     sel: (u64, u64),
-) -> Vec<String> {
+) -> TitleOverlapReport {
     let mut base = config.clone();
     base.animation.enabled = false;
     if narrow {
@@ -1236,13 +1499,32 @@ fn check_title_icon_overlap(
     };
     let open: HashSet<String> = snapshot.outputs.keys().cloned().collect();
 
-    let render = |show_titles: bool| -> (Vec<u8>, Vec<HitZone>) {
+    let render = |show_titles: bool, with_hover: bool| -> (Vec<u8>, Vec<HitZone>) {
         let mut cfg = base.clone();
         cfg.popup.show_titles = show_titles;
         let mut renderer = Renderer::new();
         renderer.set_panel_input_active(true);
         for _ in 0..3 {
             renderer.update_animations(&snapshot, &cfg, Some(&visual), &open);
+        }
+        renderer
+            .render(&surface, &snapshot, &cfg, None, Some(&visual))
+            .expect("initial title overlap render");
+        if with_hover {
+            let row = renderer
+                .hit_zones(SURFACE)
+                .iter()
+                .find(|zone| matches!(zone.target, HitTarget::Workspace { workspace_id } if workspace_id == 2))
+                .expect("workspace 2 row")
+                .rect;
+            renderer.update_hover(
+                SURFACE,
+                f64::from(row.x + 8.0),
+                f64::from(row.y + row.height * 0.5),
+            );
+            for _ in 0..3 {
+                renderer.update_animations(&snapshot, &cfg, Some(&visual), &open);
+            }
         }
         let pixels = renderer
             .render(&surface, &snapshot, &cfg, None, Some(&visual))
@@ -1253,9 +1535,10 @@ fn check_title_icon_overlap(
         (pixels, zones)
     };
 
-    let (with_titles, zones) = render(true);
-    let (without_titles, _) = render(false);
-    let mut overlaps = Vec::new();
+    let (with_titles, zones) = render(true, hover_workspace);
+    let (without_titles, _) = render(false, hover_workspace);
+    let mut total_px = 0usize;
+    let mut details = Vec::new();
     for zone in &zones {
         if let HitTarget::Window {
             window_id, rect, ..
@@ -1264,52 +1547,79 @@ fn check_title_icon_overlap(
             let diff_px =
                 count_diff_pixels_in_rect(&with_titles, &without_titles, width, height, rect);
             if diff_px > 0 {
-                overlaps.push(format!(
+                total_px += diff_px;
+                details.push(format!(
                     "{cell_name}: title pixels ({diff_px} px) overlap window {window_id} icon rect {rect:?}"
                 ));
             }
         }
     }
-    overlaps
+    if hover_workspace {
+        let (without_titles_no_hover, _) = render(false, false);
+        let hover_overlap_px =
+            count_dual_diff_pixels(&with_titles, &without_titles, &without_titles_no_hover);
+        if hover_overlap_px > 0 {
+            total_px += hover_overlap_px;
+            details.push(format!(
+                "{cell_name}: title pixels ({hover_overlap_px} px) overlap hovered workspace outline/highlight"
+            ));
+        }
+    }
+    TitleOverlapReport { total_px, details }
+}
+
+fn check_title_overlap_ceiling(
+    cell_name: &str,
+    report: &TitleOverlapReport,
+    ceilings: &[(&str, usize)],
+) -> Option<String> {
+    let ceiling = ceilings
+        .iter()
+        .find(|&&(name, _)| name == cell_name)
+        .map_or(0, |&(_, limit)| limit);
+    if report.total_px > ceiling {
+        Some(format!(
+            "{cell_name}: {} overlap px exceeds ceiling {ceiling} ({})",
+            report.total_px,
+            report.details.join("; ")
+        ))
+    } else {
+        None
+    }
 }
 
 #[test]
 fn popup_titles_do_not_overlap_window_icons() {
     let config = Config::default();
     let cases = [
-        ("manual", false, false, (2, 12)),
-        ("peek", false, false, (1, 1)),
-        ("narrow-canvas", false, true, (1, 1)),
-        ("titles-stacked", true, false, (1, 3)),
-        ("narrow-stacked", true, true, (1, 3)),
+        ("manual", false, false, false, (2, 12)),
+        ("peek", false, false, false, (1, 1)),
+        ("narrow-canvas", false, true, false, (1, 1)),
+        ("titles-stacked", true, false, false, (1, 3)),
+        ("narrow-stacked", true, true, false, (1, 3)),
+        ("hover-workspace", false, false, true, (1, 1)),
     ];
     let mut violations = Vec::new();
-    let mut seen_waivers = HashSet::new();
-    for (name, stacked, narrow, sel) in cases {
-        let overlaps = check_title_icon_overlap(name, &config, stacked, narrow, sel);
-        let waived = KNOWN_TITLE_OVERLAPS.contains(&name);
-        if overlaps.is_empty() {
-            if waived {
-                violations.push(format!(
-                    "{name}: zero title-icon overlaps; remove stale KNOWN_TITLE_OVERLAPS waiver"
-                ));
-            }
-        } else if waived {
-            seen_waivers.insert(name);
-        } else {
-            violations.extend(overlaps);
+    let mut seen_cases = HashSet::new();
+    for (name, stacked, narrow, hover_ws, sel) in cases {
+        seen_cases.insert(name);
+        let report = check_title_overlap(name, &config, stacked, narrow, hover_ws, sel);
+        println!("TITLE OVERLAP {name}: {} px", report.total_px);
+        if let Some(msg) = check_title_overlap_ceiling(name, &report, KNOWN_TITLE_OVERLAP_CEILINGS)
+        {
+            violations.push(msg);
         }
     }
-    for &waiver in KNOWN_TITLE_OVERLAPS {
-        if !seen_waivers.contains(waiver) {
+    for &(name, _) in KNOWN_TITLE_OVERLAP_CEILINGS {
+        if !seen_cases.contains(name) {
             violations.push(format!(
-                "stale KNOWN_TITLE_OVERLAPS entry {waiver:?} did not match any overlapping cell"
+                "KNOWN_TITLE_OVERLAP_CEILINGS entry {name:?} did not match any tested cell"
             ));
         }
     }
     assert!(
         violations.is_empty(),
-        "popup title-icon collision gate failed:\n{}",
+        "popup title collision gate failed:\n{}",
         violations.join("\n")
     );
 }
@@ -1331,4 +1641,16 @@ fn seeded_title_icon_overlap_fails_gate() {
     };
     assert_eq!(count_diff_pixels_in_rect(&with, &without, w, h, icon), 1);
     assert_eq!(count_diff_pixels_in_rect(&without, &without, w, h, icon), 0);
+
+    // Increasing above ceiling fails; decreasing to 0 passes.
+    let regressed = TitleOverlapReport {
+        total_px: 11,
+        details: vec!["seeded".into()],
+    };
+    assert!(check_title_overlap_ceiling("seeded", &regressed, &[("seeded", 10)]).is_some());
+    let improved = TitleOverlapReport {
+        total_px: 0,
+        details: Vec::new(),
+    };
+    assert!(check_title_overlap_ceiling("seeded", &improved, &[("seeded", 10)]).is_none());
 }

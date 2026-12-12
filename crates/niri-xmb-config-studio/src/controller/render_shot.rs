@@ -12,8 +12,13 @@
 //! `SHOT_ZOOM` (manual zoom multiplier on top of the fit),
 //! `SHOT_TAB` (bindings | analog | pedals | diagnostics | device),
 //! `SHOT_SEL` (control id such as `L STICK` or `RT`), `SHOT_TEMPLATE`
-//! (xbox | ds4 | switch), `SHOT_SECTION` (controller | flydigi | popup |
-//! keyboard), `SHOT_POPUP_TAB` (theme | panel | behavior | bars | inputs),
+//! (xbox | ds4 | switch), `SHOT_SECTION` (panel | popup | bars | controller |
+//! flydigi | keyboard), `SHOT_POPUP_TAB` (panel | placements | theme | behavior |
+//! inputs; default: panel), `SHOT_GAMEPAD_DISABLED` (1: keep gamepad disabled on
+//! Controller so the first-run Enable card is captured), `SHOT_BAR_SEED` (1:
+//! seed one configured bar on `DP-1`), `SHOT_PLACEMENT_SEED` (1: seed one
+//! configured placement on `DP-1`), `SHOT_THEME` (theme path passed to
+//! `change_theme`), `SHOT_SCROLL_BOTTOM` (1: scroll content area to bottom),
 //! `SHOT_POPUP_KEYS` (type the Up key list), `SHOT_POPUP_INVALID_KEY` (type the Down key list),
 //! `SHOT_FLYDIGI_STATE` (idle | busy | disconnected | dirty | confirm),
 //! `SHOT_FLYDIGI_SLOT` (0..3), `SHOT_FLYDIGI_SECTION` (all | none | profile |
@@ -314,7 +319,24 @@ fn render_studio_png() {
         _ => Section::Popup,
     };
     if app.section == Section::Controller {
-        app.model["gamepad"]["enabled"] = serde_json::json!(true);
+        let disabled = matches!(
+            std::env::var("SHOT_GAMEPAD_DISABLED").ok().as_deref(),
+            Some("1" | "true")
+        );
+        app.model["gamepad"]["enabled"] = serde_json::json!(!disabled);
+    }
+    if matches!(
+        std::env::var("SHOT_BAR_SEED").ok().as_deref(),
+        Some("1" | "true")
+    ) {
+        app.model["bars"] = serde_json::json!([crate::validation::default_bar("DP-1".into())]);
+    }
+    if matches!(
+        std::env::var("SHOT_PLACEMENT_SEED").ok().as_deref(),
+        Some("1" | "true")
+    ) {
+        app.model["popup"]["placements"] =
+            serde_json::json!([crate::validation::default_placement("DP-1".into())]);
     }
     if app.section == Section::FlyDigi {
         let state =
@@ -357,11 +379,12 @@ fn render_studio_png() {
         }
     }
     if app.section == Section::Popup {
-        app.popup_tab = match env_or("SHOT_POPUP_TAB", "theme").as_str() {
+        app.popup_tab = match env_or("SHOT_POPUP_TAB", "panel").as_str() {
+            "theme" => PopupTab::Theme,
             "panel" | "placements" => PopupTab::PanelPlacements,
             "behavior" => PopupTab::BehaviorPeekAnimation,
             "inputs" => PopupTab::Inputs,
-            _ => PopupTab::Theme,
+            _ => PopupTab::PanelPlacements,
         };
     }
     app.controller_tab = match env_or("SHOT_TAB", "bindings").as_str() {
@@ -431,6 +454,31 @@ fn render_studio_png() {
             _ => "xbox",
         },
     );
+    if let Ok(theme_raw) = std::env::var("SHOT_THEME")
+        && !theme_raw.is_empty()
+    {
+        let config_dir = app.config_dir();
+        let theme_arg = if std::path::Path::new(&theme_raw).is_relative()
+            && !config_dir.join(&theme_raw).is_file()
+        {
+            let repo_candidate = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../..")
+                .join(&theme_raw);
+            if repo_candidate.is_file() {
+                repo_candidate.display().to_string()
+            } else {
+                theme_raw
+            }
+        } else {
+            theme_raw
+        };
+        app.change_theme(Some(theme_arg.clone()));
+        assert!(
+            app.theme_file.is_some(),
+            "SHOT_THEME={theme_arg:?} failed to load relative to {}",
+            config_dir.display()
+        );
+    }
     if std::env::var_os("SHOT_SEL").is_none() {
         app.selected = app.template.default_control();
     }
@@ -545,6 +593,22 @@ fn render_studio_png() {
     }
     if let Ok(section) = std::env::var("SHOT_FLYDIGI_SCROLL") {
         scroll_to_flydigi_card(&mut harness, &section);
+    }
+    let scroll_bottom = matches!(
+        std::env::var("SHOT_SCROLL_BOTTOM").ok().as_deref(),
+        Some("1" | "true")
+    );
+    if scroll_bottom {
+        let id = harness
+            .state()
+            .content_scroll_id
+            .expect("content scroll area");
+        let max = harness.state().content_scroll_max;
+        let mut state = egui::scroll_area::State::load(&harness.ctx, id).unwrap_or_default();
+        state.offset.y = max;
+        state.store(&harness.ctx, id);
+        harness.step();
+        harness.step();
     }
     if std::env::var_os("SHOT_XHB_SETTINGS").is_some() {
         harness
@@ -707,6 +771,16 @@ fn render_studio_png() {
             .input_mut()
             .events
             .push(egui::Event::PointerMoved(rect.center()));
+    }
+    if scroll_bottom {
+        let id = harness
+            .state()
+            .content_scroll_id
+            .expect("content scroll area");
+        let max = harness.state().content_scroll_max;
+        let mut state = egui::scroll_area::State::load(&harness.ctx, id).unwrap_or_default();
+        state.offset.y = max;
+        state.store(&harness.ctx, id);
     }
     for _ in 0..3 {
         harness.step();

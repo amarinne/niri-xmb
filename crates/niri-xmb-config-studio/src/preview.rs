@@ -479,13 +479,23 @@ impl StudioApp {
         let pointer = pointer.or_else(|| {
             (std::env::var("SHOT_HOVER").ok().as_deref() == Some("workspace"))
                 .then(|| {
-                    self.preview
-                        .frame
-                        .as_ref()?
-                        .zones
+                    let focused_ws = selection.as_ref().map(|sel| sel.workspace_id);
+                    let zones = &self.preview.frame.as_ref()?.zones;
+                    let zone = zones
                         .iter()
-                        .find(|zone| matches!(zone.target, PreviewTarget::Workspace { .. }))
-                        .map(|zone| (zone.x + zone.width * 0.5, zone.y + zone.height * 0.5))
+                        .find(|zone| {
+                            matches!(
+                                zone.target,
+                                PreviewTarget::Workspace { workspace_id }
+                                    if Some(workspace_id) != focused_ws
+                            )
+                        })
+                        .or_else(|| {
+                            zones
+                                .iter()
+                                .find(|zone| matches!(zone.target, PreviewTarget::Workspace { .. }))
+                        })?;
+                    Some((zone.x + 8.0, zone.y + zone.height * 0.5))
                 })
                 .flatten()
         });
