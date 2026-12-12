@@ -1,13 +1,14 @@
 //! Theme and colors page body plus theme file discovery and creation.
 
-use crate::model::{expand_home, get_path, set_json_path};
+use crate::model::{expand_home, get_path, map_len, set_json_path};
+use crate::style::{ACCENT, BORDER, FIELD_BG, TEXT_HIGHLIGHT, TEXT_MUTED, with_alpha};
 use crate::widgets::{
     NumericSpec, SectionId, Unit, combo_arrow_step, field_row_path, input_width,
-    responsive_group_columns_min, responsive_table, section_card_keyed,
+    responsive_group_columns_min, responsive_table, section_card_keyed, stable_label_width,
 };
 use crate::{ActionErrorKind, StudioApp, i18n, mini_heading, tt};
 use eframe::egui;
-use egui::{Align, ComboBox, Layout, Sense, Ui, Vec2};
+use egui::{Align, ComboBox, FontId, Layout, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 use niri_xmb::config::{
     Config, STYLE_FONT_SIZE_MAX, STYLE_ICON_SIZE_MAX, STYLE_LENGTH_MAX, slider_typical,
 };
@@ -330,27 +331,35 @@ impl StudioApp {
             self.style_numbers(ui, PANEL_NUMBERS);
             if show_angle {
                 ui.add_space(4.0);
+                let row_origin = ui.cursor().min;
+                let label_width = stable_label_width(ui);
                 self.numeric_field(
                     ui,
                     "style.background_angle",
                     "Background Angle",
                     PANEL_BACKGROUND_ANGLE,
                 );
-                self.theme_owner_hover(ui, "style.background_angle");
+                self.theme_owner_mark(
+                    ui,
+                    "style.background_angle",
+                    "Background Angle",
+                    row_origin,
+                    label_width,
+                );
             }
         });
         section_card_keyed(ui, SectionId::PopupItems.key(), "Items / Selection", |ui| {
             mini_heading(ui, "Hover");
-            responsive_group_columns_min(self, ui, 2, 2, 240.0, |app, ui, group| {
-                if group == 0 {
-                    app.theme_bool_field(
-                        ui,
-                        "style.workspace_hover_outline",
-                        "Workspace Hover Outline",
-                    );
+            responsive_group_columns_min(self, ui, 2, 2, 250.0, |app, ui, group| {
+                let (path, label) = if group == 0 {
+                    ("style.workspace_hover_outline", "Hover Outline")
                 } else {
-                    app.theme_bool_field(ui, "style.icon_outline", "Icon Outline");
-                }
+                    ("style.icon_outline", "Icon Outline")
+                };
+                let row_origin = ui.cursor().min;
+                let label_width = stable_label_width(ui);
+                app.bool_field(ui, path, label);
+                app.theme_owner_mark(ui, path, label, row_origin, label_width);
             });
             ui.add_space(4.0);
             self.style_colors(ui, HOVER_COLORS);
@@ -374,26 +383,38 @@ impl StudioApp {
             responsive_group_columns_min(self, ui, 2, 2, 300.0, |app, ui, group| {
                 if group == 0 {
                     for &(path, label) in BAR_STYLE_COLORS {
+                        let row_origin = ui.cursor().min;
+                        let label_width = stable_label_width(ui);
                         app.color_field(ui, path, label);
-                        app.theme_owner_hover(ui, path);
+                        app.theme_owner_mark(ui, path, label, row_origin, label_width);
                     }
                 } else {
                     for &(path, label, spec) in BAR_STYLE_NUMBERS {
+                        let row_origin = ui.cursor().min;
+                        let label_width = stable_label_width(ui);
                         app.numeric_field(ui, path, label, spec);
-                        app.theme_owner_hover(ui, path);
+                        app.theme_owner_mark(ui, path, label, row_origin, label_width);
                     }
                 }
             });
         });
         section_card_keyed(ui, SectionId::PopupUrgent.key(), "Urgent", |ui| {
             self.style_colors(ui, URGENT_COLORS);
+            let row_origin = ui.cursor().min;
+            let label_width = stable_label_width(ui);
             self.segmented_field(
                 ui,
                 "style.urgent_indicator",
                 "Indicator",
                 &["none", "ring", "glow", "badge"],
             );
-            self.theme_owner_hover(ui, "style.urgent_indicator");
+            self.theme_owner_mark(
+                ui,
+                "style.urgent_indicator",
+                "Indicator",
+                row_origin,
+                label_width,
+            );
             let numbers =
                 match get_path(&self.model, "style.urgent_indicator").and_then(Value::as_str) {
                     Some("ring") => Some(URGENT_RING_NUMBERS),
@@ -419,32 +440,16 @@ impl StudioApp {
         });
     }
 
-    /// Left-aligned checkbox for long hover-outline toggles so labels start
-    /// cleanly inside the card without overhanging the left border.
-    fn theme_bool_field(&mut self, ui: &mut Ui, path: &str, fallback: &str) {
-        let mut value = get_path(&self.model, path)
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let label = i18n::label_for_path(path, fallback);
-        let mut response = ui.checkbox(&mut value, label);
-        if let Some(hover) = i18n::hover_for(Some(path), label) {
-            response = response.on_hover_text(hover);
-        }
-        self.content_focus.push((response.id, response.rect));
-        crate::focus::mark_kind(ui, response.id, crate::focus::FieldKind::Toggle);
-        crate::focus::mark_label(ui, response.id, label);
-        if response.changed() {
-            set_json_path(&mut self.model, path, Value::Bool(value));
-        }
-        self.theme_owner_hover(ui, path);
-    }
-
-    /// Per-field ownership cue only where a style key writes to the active
-    /// theme file instead of `config.toml`. Takes no layout space.
-    fn theme_owner_hover(&self, ui: &mut Ui, path: &str) {
-        if self.field_error(path).is_some() {
-            return;
-        }
+    /// Visual ownership dot and hover cue on every style field that writes to
+    /// the active theme file instead of `config.toml`. Takes no layout space.
+    fn theme_owner_mark(
+        &self,
+        ui: &mut Ui,
+        path: &str,
+        fallback: &str,
+        row_origin: Pos2,
+        label_width: f32,
+    ) {
         let Some(key) = path.strip_prefix(concat!("style", ".")) else {
             return;
         };
@@ -454,30 +459,55 @@ impl StudioApp {
         if !theme.keys.contains(key) {
             return;
         }
-        if let Some((_, rect)) = self.content_focus.last() {
+        let label = i18n::label_for_path(path, fallback);
+        let text_width = ui
+            .painter()
+            .layout_no_wrap(label.to_string(), FontId::proportional(12.0), TEXT_MUTED)
+            .size()
+            .x;
+        let dot_x = (row_origin.x + label_width - text_width - 7.0).max(row_origin.x + 3.0);
+        let center = Pos2::new(dot_x, row_origin.y + 11.0);
+        ui.painter().circle_filled(center, 2.5, ACCENT);
+        let tip = format!("Writes to {}", theme.label);
+        let dot_rect = Rect::from_center_size(center, Vec2::splat(10.0));
+        ui.interact(
+            dot_rect,
+            ui.id().with(("theme-owner-dot", path)),
+            Sense::hover(),
+        )
+        .on_hover_text(&tip);
+        if self.field_error(path).is_none()
+            && let Some((_, rect)) = self.content_focus.last()
+        {
             ui.interact(*rect, ui.id().with(("theme-owner", path)), Sense::hover())
-                .on_hover_text(format!("Writes to {}", theme.label));
+                .on_hover_text(tip);
         }
     }
 
     fn style_colors(&mut self, ui: &mut Ui, fields: &[(&str, &str)]) {
         responsive_table(self, ui, 2, fields, |app, ui, &(path, label)| {
+            let row_origin = ui.cursor().min;
+            let label_width = stable_label_width(ui);
             app.color_field(ui, path, label);
-            app.theme_owner_hover(ui, path);
+            app.theme_owner_mark(ui, path, label, row_origin, label_width);
         });
     }
 
     fn style_numbers(&mut self, ui: &mut Ui, fields: &[(&str, &str, NumericSpec<f64>)]) {
         responsive_table(self, ui, 2, fields, |app, ui, &(path, label, spec)| {
+            let row_origin = ui.cursor().min;
+            let label_width = stable_label_width(ui);
             app.numeric_field(ui, path, label, spec);
-            app.theme_owner_hover(ui, path);
+            app.theme_owner_mark(ui, path, label, row_origin, label_width);
         });
     }
 
     fn style_u64s(&mut self, ui: &mut Ui, fields: &[(&str, &str, NumericSpec<u64>)]) {
         responsive_table(self, ui, 2, fields, |app, ui, &(path, label, spec)| {
+            let row_origin = ui.cursor().min;
+            let label_width = stable_label_width(ui);
             app.numeric_field(ui, path, label, spec);
-            app.theme_owner_hover(ui, path);
+            app.theme_owner_mark(ui, path, label, row_origin, label_width);
         });
     }
 
@@ -487,6 +517,8 @@ impl StudioApp {
             .unwrap_or("linear")
             .to_string();
         let old = mode.clone();
+        let row_origin = ui.cursor().min;
+        let label_width = stable_label_width(ui);
         let slots = &mut self.content_focus;
         let changed = field_row_path(ui, Some("style.background_mode"), "Background Mode", |ui| {
             let mut changed = false;
@@ -529,7 +561,13 @@ impl StudioApp {
             );
         }
         self.show_field_error(ui, "style.background_mode");
-        self.theme_owner_hover(ui, "style.background_mode");
+        self.theme_owner_mark(
+            ui,
+            "style.background_mode",
+            "Background Mode",
+            row_origin,
+            label_width,
+        );
     }
 
     /// Theme picker: one `Theme file` dropdown listing the themes beside the
@@ -623,7 +661,73 @@ impl StudioApp {
                 }
             }
         }
+        self.theme_ownership_strip(ui);
     }
+
+    fn theme_ownership_strip(&self, ui: &mut Ui) {
+        ui.add_space(4.0);
+        let label_width = stable_label_width(ui);
+        let spacing = ui.spacing().item_spacing.x;
+        let remaining = (ui.available_width() - label_width - spacing).max(64.0);
+        ui.horizontal(|ui| {
+            ui.allocate_exact_size(Vec2::new(label_width, 19.0), Sense::hover());
+            ui.scope(|ui| {
+                ui.set_max_width(remaining);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
+                    match &self.theme_file {
+                        Some(theme) => {
+                            let name = theme_display_name(&theme.label);
+                            let owned = theme.keys.len();
+                            let total = map_len(&self.model["style"]);
+                            ownership_pill(ui, &format!("Theme file: {name}"), true).on_hover_text(
+                                format!("Writes {owned} of {total} style keys to {}", theme.label),
+                            );
+                            ownership_pill(ui, "Layout & overrides: config.toml", false)
+                                .on_hover_text("Unmatched style keys and layout settings");
+                        }
+                        None => {
+                            ownership_pill(ui, "Edits save to config.toml", false)
+                                .on_hover_text("Select or create a theme file to split style keys");
+                        }
+                    }
+                });
+            });
+        });
+    }
+}
+
+fn ownership_pill(ui: &mut Ui, text: &str, accent: bool) -> egui::Response {
+    let text_color = if accent { TEXT_HIGHLIGHT } else { TEXT_MUTED };
+    let galley =
+        ui.painter()
+            .layout_no_wrap(text.to_string(), FontId::proportional(10.5), text_color);
+    let dot_space = if accent { 10.0 } else { 0.0 };
+    let pad_x = 8.0;
+    let size = Vec2::new(pad_x * 2.0 + dot_space + galley.size().x, 19.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    let (fill, stroke) = if accent {
+        (
+            with_alpha(ACCENT, 26),
+            Stroke::new(1.0_f32, with_alpha(ACCENT, 120)),
+        )
+    } else {
+        (FIELD_BG, Stroke::new(1.0_f32, BORDER))
+    };
+    ui.painter()
+        .rect(rect, 9.5, fill, stroke, StrokeKind::Inside);
+    let mut x = rect.left() + pad_x;
+    if accent {
+        ui.painter()
+            .circle_filled(Pos2::new(x + 2.5, rect.center().y), 2.5, ACCENT);
+        x += dot_space;
+    }
+    ui.painter().galley(
+        Pos2::new(x, rect.center().y - galley.size().y * 0.5),
+        galley,
+        text_color,
+    );
+    response
 }
 
 fn fill_mode_label(mode: &str) -> &'static str {

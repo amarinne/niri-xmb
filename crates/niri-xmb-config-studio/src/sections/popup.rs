@@ -1,7 +1,7 @@
 //! Panel, placements, behavior, peek and animation page bodies.
 
 use super::list;
-use crate::model::{array_len, get_path, set_json_path};
+use crate::model::array_len;
 use crate::widgets::{
     NumericSpec, SectionId, Unit, responsive_group_columns, responsive_group_columns_min,
     section_card_keyed,
@@ -9,7 +9,7 @@ use crate::widgets::{
 use crate::{
     ANIMATION_SLIDER_MAX_MS, ANIMATION_SLIDER_MIN_MS, ANIMATION_SLIDER_STEP_MS, PopupTab,
     StudioApp, TEXT_MUTED, TIMING_SLIDER_MAX_MS, TIMING_SLIDER_MIN_MS, TIMING_SLIDER_STEP_MS, card,
-    i18n, mini_heading, tt, validation,
+    card_frame, i18n, mini_heading, tt, validation,
 };
 use eframe::egui;
 use egui::{Align, Layout, RichText, Ui, Vec2};
@@ -140,53 +140,68 @@ impl StudioApp {
 
     fn behavior_drop(&mut self, ui: &mut Ui) {
         mini_heading(ui, "Drop Behavior");
-        self.popup_left_bool_field(ui, "behavior.empty_drop_floats", "Empty Drop Floats");
-        self.popup_left_bool_field(ui, "behavior.floating_drop_tiles", "Floating Drop Tiles");
-        self.popup_left_bool_field(ui, "behavior.focus_after_drop", "Focus After Drop");
-        self.popup_left_bool_field(
-            ui,
-            "behavior.snap_cursor_after_drop",
-            "Snap Cursor After Drop",
-        );
-    }
-
-    fn popup_left_bool_field(&mut self, ui: &mut Ui, path: &str, fallback: &str) {
-        let mut value = get_path(&self.model, path)
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false);
-        let label = i18n::label_for_path(path, fallback);
-        let mut response = ui.checkbox(&mut value, label);
-        if let Some(hover) = i18n::hover_for(Some(path), label) {
-            response = response.on_hover_text(hover);
-        }
-        self.content_focus.push((response.id, response.rect));
-        crate::focus::mark_kind(ui, response.id, crate::focus::FieldKind::Toggle);
-        crate::focus::mark_label(ui, response.id, label);
-        if response.changed() {
-            set_json_path(&mut self.model, path, serde_json::Value::Bool(value));
-        }
+        self.bool_field(ui, "behavior.empty_drop_floats", "Empty Drop Floats");
+        self.bool_field(ui, "behavior.floating_drop_tiles", "Floating Drop Tiles");
+        self.bool_field(ui, "behavior.focus_after_drop", "Focus After Drop");
+        self.bool_field(ui, "behavior.snap_cursor_after_drop", "Snap Cursor");
     }
 
     pub(crate) fn popup_section(&mut self, ui: &mut Ui) {
         let width = ui.available_width();
-        if width >= 960.0 {
+        if width >= 1060.0 {
             let preview_width = (width * 0.36).clamp(360.0, 540.0);
+            let scroll_y = self
+                .content_scroll_id
+                .and_then(|id| egui::scroll_area::State::load(ui.ctx(), id))
+                .map_or(0.0, |state| state.offset.y.max(0.0));
+            let tab_key = self.popup_tab.label();
+            let preview_h_id = ui.id().with(("popup-sticky-preview-h", tab_key));
+            let right_h_id = ui.id().with(("popup-sticky-right-h", tab_key));
+            let (last_preview_h, last_right_h) = ui.ctx().memory(|mem| {
+                (
+                    mem.data.get_temp::<f32>(preview_h_id).unwrap_or(0.0),
+                    mem.data.get_temp::<f32>(right_h_id).unwrap_or(0.0),
+                )
+            });
+            let max_sticky = (last_right_h - last_preview_h).max(0.0);
+            let sticky_offset = scroll_y.min(max_sticky);
+            let mut preview_h = last_preview_h;
+            let mut right_h = last_right_h;
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
                     ui.set_width(preview_width);
+                    if sticky_offset > 0.0 {
+                        ui.add_space(sticky_offset);
+                    }
+                    let preview_top = ui.cursor().min.y;
                     self.popup_preview_card(ui);
+                    preview_h = (ui.cursor().min.y - preview_top).max(0.0);
                 });
                 ui.add_space(12.0);
                 ui.vertical(|ui| {
                     ui.set_width(ui.available_width());
+                    let right_top = ui.cursor().min.y;
                     card(ui, |ui| self.popup_tabs_panel(ui));
+                    right_h = (ui.cursor().min.y - right_top).max(0.0);
                 });
             });
+            if (preview_h - last_preview_h).abs() > 0.5 || (right_h - last_right_h).abs() > 0.5 {
+                ui.ctx().memory_mut(|mem| {
+                    mem.data.insert_temp(preview_h_id, preview_h);
+                    mem.data.insert_temp(right_h_id, right_h);
+                });
+                ui.ctx().request_repaint();
+            }
         } else {
             self.popup_preview_card(ui);
+            card_frame().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                self.popup_tabs_panel(ui);
+            });
             ui.add_space(8.0);
-            card(ui, |ui| self.popup_tabs_panel(ui));
         }
+        // Keep the last control row clear of the floating shortcut hint pill.
+        ui.add_space(44.0);
     }
 
     fn popup_tabs_panel(&mut self, ui: &mut Ui) {
@@ -259,10 +274,10 @@ impl StudioApp {
             .is_some_and(|mode| mode == "follow_active");
         responsive_group_columns_min(self, ui, 2, 2, 300.0, |app, ui, group| {
             if group == 0 {
-                mini_heading(ui, "Size & Layout");
+                mini_heading(ui, "Surface & Size");
                 app.panel_size_layout(ui, follow_active);
             } else {
-                mini_heading(ui, "Position & Visibility");
+                mini_heading(ui, "Placement & Canvas");
                 app.panel_position_visibility(ui, fixed_position, combined);
             }
         });

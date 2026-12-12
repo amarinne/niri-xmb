@@ -3,8 +3,8 @@
 use super::list;
 use crate::model::{array_len, set_json_path};
 use crate::widgets::{
-    NumericSpec, SectionId, Unit, responsive_group_columns_min, right_label, section_card_keyed,
-    stable_label_width,
+    NumericSpec, SectionId, Unit, field_row_path, responsive_group_columns_min, right_label,
+    section_card_keyed, stable_label_width,
 };
 use crate::{StudioApp, TEXT_MUTED, i18n, mini_heading, style_color, tt, validation};
 use eframe::egui;
@@ -30,15 +30,14 @@ impl StudioApp {
     pub(crate) fn bars_section(&mut self, ui: &mut Ui) {
         section_card_keyed(ui, SectionId::PopupBars.key(), "Bars", |ui| {
             let mut bars_enabled = self.model["bars_enabled"].as_bool().unwrap_or(true);
-            let enabled_label = i18n::label_for_path("bars_enabled", "Enabled");
-            let toggle = tt(
-                ui.checkbox(&mut bars_enabled, enabled_label),
-                "bars_enabled",
-            );
-            self.content_focus.push((toggle.id, toggle.rect));
-            crate::focus::mark_kind(ui, toggle.id, crate::focus::FieldKind::Toggle);
-            crate::focus::mark_label(ui, toggle.id, enabled_label);
-            if toggle.changed() {
+            let slots = &mut self.content_focus;
+            let changed = field_row_path(ui, Some("bars_enabled"), "Enabled", |ui| {
+                let toggle = ui.checkbox(&mut bars_enabled, "");
+                slots.push((toggle.id, toggle.rect));
+                crate::focus::mark_kind(ui, toggle.id, crate::focus::FieldKind::Toggle);
+                toggle.changed()
+            });
+            if changed {
                 set_json_path(&mut self.model, "bars_enabled", Value::Bool(bars_enabled));
             }
             ui.add_space(6.0);
@@ -170,6 +169,8 @@ impl StudioApp {
                 }
             }
         });
+        // Keep the last bar control row clear of the floating shortcut hint pill.
+        ui.add_space(44.0);
     }
 
     fn bar_identity(&mut self, ui: &mut Ui, base: &str, max_width: u64, max_height: u64) {
