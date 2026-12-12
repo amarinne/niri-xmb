@@ -141,16 +141,165 @@ mod tests {
         (a.max(b) + 0.05) / (a.min(b) + 0.05)
     }
 
-    #[test]
-    fn text_tokens_meet_wcag_aa_on_studio_surfaces() {
-        for text in [TEXT, TEXT_MUTED, TEXT_DIM] {
-            for surface in [BG, PANEL, CARD, FIELD_BG, WIDGET_INACTIVE_BG] {
-                let ratio = contrast(text, surface);
-                assert!(
-                    ratio >= 4.5,
-                    "{text:?} on {surface:?} is {ratio:.2}:1, below 4.5:1"
-                );
+    const WCAG_AA_NORMAL_TEXT: f64 = 4.5;
+
+    fn check_contrast_pairs(pairs: &[(&str, Color32, &str, Color32)]) -> Vec<String> {
+        let mut violations = Vec::new();
+        for &(text_name, text, surface_name, surface) in pairs {
+            let ratio = contrast(text, surface);
+            if ratio < WCAG_AA_NORMAL_TEXT {
+                violations.push(format!(
+                    "{text_name} ({text:?}) on {surface_name} ({surface:?}) is {ratio:.2}:1, below {WCAG_AA_NORMAL_TEXT:.1}:1"
+                ));
             }
         }
+        violations
+    }
+
+    fn studio_ctx_with_fonts() -> egui::Context {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |_| {});
+        ctx
+    }
+
+    fn missing_studio_glyphs(ctx: &egui::Context, text: &str) -> Vec<char> {
+        let font_id = egui::FontId::proportional(14.0);
+        ctx.fonts(|fonts| {
+            let mut missing = Vec::new();
+            for ch in text.chars() {
+                if ch.is_whitespace() {
+                    continue;
+                }
+                if !fonts.has_glyph(&font_id, ch) && !missing.contains(&ch) {
+                    missing.push(ch);
+                }
+            }
+            missing
+        })
+    }
+
+    #[test]
+    fn text_tokens_meet_wcag_aa_on_studio_surfaces() {
+        let standard_surfaces = [
+            ("BG", BG),
+            ("PANEL", PANEL),
+            ("CARD", CARD),
+            ("FIELD_BG", FIELD_BG),
+            ("WIDGET_INACTIVE_BG", WIDGET_INACTIVE_BG),
+            ("CONTROL_BG", CONTROL_BG),
+            ("SURFACE_RAISED", SURFACE_RAISED),
+            ("SURFACE_WELL", SURFACE_WELL),
+            ("SURFACE_TRAY", SURFACE_TRAY),
+            ("SURFACE_TRAY_ALT", SURFACE_TRAY_ALT),
+        ];
+        let interactive_surfaces = [
+            ("NAV_SELECTED", NAV_SELECTED),
+            ("WIDGET_HOVERED_BG", WIDGET_HOVERED_BG),
+            ("WIDGET_ACTIVE_BG", WIDGET_ACTIVE_BG),
+            ("CONTROL_BG_HOVER", CONTROL_BG_HOVER),
+        ];
+        let primary_tokens = [
+            ("TEXT", TEXT),
+            ("TEXT_BRIGHT", TEXT_BRIGHT),
+            ("TEXT_EMPHASIS", TEXT_EMPHASIS),
+            ("TEXT_HIGHLIGHT", TEXT_HIGHLIGHT),
+            ("NAV_TEXT", NAV_TEXT),
+            ("NAV_TEXT_SELECTED", NAV_TEXT_SELECTED),
+        ];
+        let secondary_tokens = [("TEXT_MUTED", TEXT_MUTED), ("TEXT_DIM", TEXT_DIM)];
+
+        let mut pairs = Vec::new();
+        for &(t_name, t_col) in primary_tokens.iter().chain(secondary_tokens.iter()) {
+            for &(s_name, s_col) in &standard_surfaces {
+                pairs.push((t_name, t_col, s_name, s_col));
+            }
+        }
+        for &(t_name, t_col) in &primary_tokens {
+            for &(s_name, s_col) in &interactive_surfaces {
+                pairs.push((t_name, t_col, s_name, s_col));
+            }
+        }
+        pairs.push(("TEXT_MUTED", TEXT_MUTED, "NAV_SELECTED", NAV_SELECTED));
+
+        let violations = check_contrast_pairs(&pairs);
+        assert!(
+            violations.is_empty(),
+            "studio WCAG AA contrast violations:\n{}",
+            violations.join("\n")
+        );
+    }
+
+    #[test]
+    fn seeded_low_contrast_token_fails_gate() {
+        let low = Color32::from_rgb(72, 78, 88);
+        let violations = check_contrast_pairs(&[("SEEDED_LOW", low, "CARD", CARD)]);
+        assert_eq!(
+            violations.len(),
+            1,
+            "seeded low-contrast token must fail the WCAG AA gate"
+        );
+    }
+
+    #[test]
+    fn studio_font_covers_catalog_and_en_locale() {
+        let ctx = studio_ctx_with_fonts();
+        let mut missing = Vec::new();
+
+        for entry in crate::i18n::CATALOG {
+            for ch in missing_studio_glyphs(&ctx, entry.label) {
+                missing.push(format!(
+                    "CATALOG {}.label: U+{:04X} ({ch:?})",
+                    entry.key, ch as u32
+                ));
+            }
+            if let Some(tip) = entry.tip {
+                for ch in missing_studio_glyphs(&ctx, tip.text) {
+                    missing.push(format!(
+                        "CATALOG {}.tip: U+{:04X} ({ch:?})",
+                        entry.key, ch as u32
+                    ));
+                }
+            }
+        }
+
+        let locale_path = format!("{}/locales/en.json", env!("CARGO_MANIFEST_DIR"));
+        let raw = std::fs::read_to_string(&locale_path).expect("read locales/en.json");
+        let doc: serde_json::Value =
+            serde_json::from_str(&raw).expect("locales/en.json parses as JSON");
+        let messages = doc["messages"]
+            .as_object()
+            .expect("locales/en.json has messages object");
+        assert!(!messages.is_empty(), "locales/en.json must not be empty");
+        for (key, entry) in messages {
+            for field in ["label", "description"] {
+                if let Some(text) = entry.get(field).and_then(serde_json::Value::as_str) {
+                    for ch in missing_studio_glyphs(&ctx, text) {
+                        missing.push(format!(
+                            "locales/en.json {key}.{field}: U+{:04X} ({ch:?})",
+                            ch as u32
+                        ));
+                    }
+                }
+            }
+        }
+
+        assert!(
+            missing.is_empty(),
+            "studio default font is missing glyphs used in UI copy:\n{}",
+            missing.join("\n")
+        );
+    }
+
+    #[test]
+    fn seeded_missing_studio_glyph_fails_gate() {
+        let ctx = studio_ctx_with_fonts();
+        let trigram = char::from_u32(0x2637).expect("valid scalar");
+        let check_mark = char::from_u32(0x2713).expect("valid scalar");
+        let probe = format!("Apply {trigram} {check_mark}");
+        let missing = missing_studio_glyphs(&ctx, &probe);
+        assert!(
+            missing.contains(&trigram) && missing.contains(&check_mark),
+            "seeded missing glyphs must be flagged by studio font gate; got {missing:?}"
+        );
     }
 }

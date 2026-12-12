@@ -60,37 +60,38 @@ tree_state() {
 before_tree="$(tree_state)"
 
 # Studio shots: name|VAR=value|VAR=value. Unset variables use the harness
-# defaults: 1440x920, Controller section, Bindings tab, Xbox template.
+# defaults: 1440x920, Panel section, Theme popup tab, Xbox template.
 # SHOT_HOVER seeds a fixed niri snapshot for the popup preview; the value
 # `workspace` also hovers a workspace row. Never add SHOT_HOT: hot save
 # writes the config file.
 STUDIO_SHOTS=(
-    "controller-bindings|SHOT_HOVER=seed"
-    "controller-bindings-ds4|SHOT_TEMPLATE=ds4"
-    "controller-bindings-switch|SHOT_TEMPLATE=switch"
-    "controller-modset-single|SHOT_SITUATION=0"
-    "controller-modset-composed|SHOT_SITUATION=3"
-    "controller-modsets-lines|SHOT_LINES=1"
-    "controller-dock-south|SHOT_DOCK=BTN_SOUTH"
-    "controller-dock-combo|SHOT_COMBO=open"
-    "controller-xhb-settings|SHOT_XHB_SETTINGS=1"
-    "controller-analog-lstick|SHOT_TAB=analog|SHOT_SEL=L STICK"
-    "controller-analog-rt|SHOT_TAB=analog|SHOT_SEL=RT"
-    "controller-diagnostics|SHOT_TAB=diagnostics"
-    "controller-device|SHOT_TAB=device"
-    "controller-changes|SHOT_CHANGES=1"
+    "panel-landing|SHOT_SECTION=panel|SHOT_HOVER=seed"
+    "controller-bindings|SHOT_SECTION=controller|SHOT_HOVER=seed"
+    "controller-bindings-ds4|SHOT_SECTION=controller|SHOT_TEMPLATE=ds4"
+    "controller-bindings-switch|SHOT_SECTION=controller|SHOT_TEMPLATE=switch"
+    "controller-modset-single|SHOT_SECTION=controller|SHOT_SITUATION=0"
+    "controller-modset-composed|SHOT_SECTION=controller|SHOT_SITUATION=3"
+    "controller-modsets-lines|SHOT_SECTION=controller|SHOT_LINES=1"
+    "controller-dock-south|SHOT_SECTION=controller|SHOT_DOCK=BTN_SOUTH"
+    "controller-dock-combo|SHOT_SECTION=controller|SHOT_COMBO=open"
+    "controller-xhb-settings|SHOT_SECTION=controller|SHOT_XHB_SETTINGS=1"
+    "controller-analog-lstick|SHOT_SECTION=controller|SHOT_TAB=analog|SHOT_SEL=L STICK"
+    "controller-analog-rt|SHOT_SECTION=controller|SHOT_TAB=analog|SHOT_SEL=RT"
+    "controller-diagnostics|SHOT_SECTION=controller|SHOT_TAB=diagnostics"
+    "controller-device|SHOT_SECTION=controller|SHOT_TAB=device"
+    "controller-changes|SHOT_SECTION=controller|SHOT_CHANGES=1"
     "popup-theme|SHOT_SECTION=popup|SHOT_POPUP_TAB=theme|SHOT_HOVER=seed"
     "popup-theme-hover|SHOT_SECTION=popup|SHOT_POPUP_TAB=theme|SHOT_HOVER=workspace"
     "popup-panel|SHOT_SECTION=popup|SHOT_POPUP_TAB=panel|SHOT_HOVER=seed"
     "popup-behavior|SHOT_SECTION=popup|SHOT_POPUP_TAB=behavior|SHOT_HOVER=seed"
-    "popup-bars|SHOT_SECTION=popup|SHOT_POPUP_TAB=bars|SHOT_HOVER=seed"
     "popup-inputs|SHOT_SECTION=popup|SHOT_POPUP_TAB=inputs|SHOT_HOVER=seed"
+    "bars|SHOT_SECTION=bars"
     "keyboard|SHOT_SECTION=keyboard"
     "flydigi-idle|SHOT_SECTION=flydigi|SHOT_FLYDIGI_STATE=idle"
     "flydigi-all|SHOT_SECTION=flydigi|SHOT_FLYDIGI_SECTION=all"
-    "w1100-controller-bindings|SHOT_W=1100|SHOT_H=800"
+    "w1100-controller-bindings|SHOT_SECTION=controller|SHOT_W=1100|SHOT_H=800"
     "w1100-popup-theme|SHOT_SECTION=popup|SHOT_POPUP_TAB=theme|SHOT_HOVER=seed|SHOT_W=1100|SHOT_H=800"
-    "w900-controller-bindings|SHOT_W=900|SHOT_H=700"
+    "w900-controller-bindings|SHOT_SECTION=controller|SHOT_W=900|SHOT_H=700"
     "w900-popup-panel|SHOT_SECTION=popup|SHOT_POPUP_TAB=panel|SHOT_HOVER=seed|SHOT_W=900|SHOT_H=700"
 )
 
