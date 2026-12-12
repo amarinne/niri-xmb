@@ -49,8 +49,8 @@ impl IconMetrics {
 }
 
 impl Renderer {
-    /// Dark disc behind a floating window icon so it stays readable over the
-    /// panel gradient.
+    /// Disc and dashed circular outline behind a floating window icon so it
+    /// stands out from tiled windows across dark and light themes.
     pub(super) fn draw_floating_backing(
         &mut self,
         pixmap: &mut Pixmap,
@@ -58,16 +58,24 @@ impl Renderer {
         config: &Config,
         alpha: f32,
     ) {
+        let alpha = alpha.clamp(0.0, 1.0);
+        let cx = rect.x + rect.width * 0.5;
+        let cy = rect.y + rect.height * 0.5;
+        let radius = rect.width * 0.56;
         let mut color = config.style.floating_backing.get();
-        color.set_alpha(color.alpha() * alpha.clamp(0.0, 1.0));
-        fill_circle(
-            pixmap,
-            rect.x + rect.width * 0.5,
-            rect.y + rect.height * 0.5,
-            rect.width * 0.56,
-            color,
-            self.render_scale,
-        );
+        color.set_alpha(color.alpha() * alpha);
+        fill_circle(pixmap, cx, cy, radius, color, self.render_scale);
+
+        let bg = config.style.background.get();
+        let ring_base = floating_ring_color(config);
+        let ring_alpha = if relative_luminance(bg) > 0.5 {
+            0.72
+        } else {
+            0.78
+        };
+        let mut ring = ring_base;
+        ring.set_alpha(ring.alpha() * ring_alpha * alpha);
+        stroke_dashed_circle(pixmap, cx, cy, radius, ring, 1.25, self.render_scale);
     }
 
     /// Draw an app icon at `rect`, dimmed to `alpha`.
@@ -228,4 +236,111 @@ fn relative_luminance(color: tiny_skia::Color) -> f32 {
     0.2126 * to_linear(color.red())
         + 0.7152 * to_linear(color.green())
         + 0.0722 * to_linear(color.blue())
+}
+
+fn contrast_ratio(a: tiny_skia::Color, b: tiny_skia::Color) -> f32 {
+    let la = relative_luminance(a);
+    let lb = relative_luminance(b);
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+
+fn floating_ring_color(config: &Config) -> tiny_skia::Color {
+    let bg = config.style.background.get();
+    let accent = config.style.accent.get();
+    if contrast_ratio(accent, bg) >= 3.5 {
+        accent
+    } else {
+        config.style.text.get()
+    }
+}
+
+fn stroke_dashed_circle(
+    pixmap: &mut Pixmap,
+    cx: f32,
+    cy: f32,
+    radius: f32,
+    color: tiny_skia::Color,
+    width: f32,
+    scale: f32,
+) {
+    if !radius.is_finite()
+        || !width.is_finite()
+        || radius <= 0.0
+        || width <= 0.0
+        || color.alpha() <= 0.0
+    {
+        return;
+    }
+    let mut pb = tiny_skia::PathBuilder::new();
+    pb.push_circle(cx, cy, radius);
+    let Some(path) = pb.finish() else {
+        return;
+    };
+    let segments = if radius < 12.0 { 8.0 } else { 12.0 };
+    let period = (std::f32::consts::TAU * radius / segments).max(4.0);
+    let dash = (period * 0.46).max(1.0);
+    let gap = (period - dash).max(1.5);
+    let mut paint = tiny_skia::Paint::default();
+    paint.set_color(color);
+    paint.anti_alias = true;
+    let stroke = tiny_skia::Stroke {
+        width,
+        line_cap: tiny_skia::LineCap::Round,
+        dash: tiny_skia::StrokeDash::new(vec![dash, gap], 0.0),
+        ..tiny_skia::Stroke::default()
+    };
+    pixmap.stroke_path(
+        &path,
+        &paint,
+        &stroke,
+        tiny_skia::Transform::from_scale(scale, scale),
+        None,
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::draw::StyleColor;
+
+    #[test]
+    fn floating_backing_draws_contrast_ring_and_preserves_backing_fill() {
+        let mut renderer = Renderer::new();
+        let rect = Rect {
+            x: 24.0,
+            y: 24.0,
+            width: 32.0,
+            height: 32.0,
+        };
+
+        // Dark default theme: ring uses high-contrast accent and fill reflects floating_backing.
+        let dark = Config::default();
+        let mut dark_perturbed = dark.clone();
+        dark_perturbed.style.floating_backing = StyleColor::parse("#ffff00aa").unwrap();
+
+        let mut pm_a = Pixmap::new(80, 80).unwrap();
+        renderer.draw_floating_backing(&mut pm_a, rect, &dark, 1.0);
+        let mut pm_b = Pixmap::new(80, 80).unwrap();
+        renderer.draw_floating_backing(&mut pm_b, rect, &dark_perturbed, 1.0);
+        assert_ne!(
+            pm_a.data(),
+            pm_b.data(),
+            "floating_backing fill must remain visible"
+        );
+
+        // Light theme with low-contrast accent falls back to high-contrast text color.
+        let mut light = Config::default();
+        light.style.background = StyleColor::parse("#f2f6f8fa").unwrap();
+        light.style.accent = StyleColor::parse("#ffe8eef2").unwrap();
+        light.style.text = StyleColor::parse("#ff1c1c1e").unwrap();
+        light.style.floating_backing = StyleColor::parse("#00ffffff").unwrap();
+        assert!(contrast_ratio(floating_ring_color(&light), light.style.background.get()) >= 4.5);
+
+        let mut pm_light = Pixmap::new(80, 80).unwrap();
+        renderer.draw_floating_backing(&mut pm_light, rect, &light, 1.0);
+        assert!(
+            pm_light.data().iter().any(|&b| b != 0),
+            "dashed ring must remain visible even when floating_backing is transparent"
+        );
+    }
 }

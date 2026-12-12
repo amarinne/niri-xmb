@@ -19,6 +19,35 @@ struct CanvasContext<'a> {
     config: &'a Config,
     selection: Option<&'a SelectionVisual>,
     metrics: IconMetrics,
+    insert_y: Option<f32>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct CanvasOverflow {
+    top: bool,
+    bottom: bool,
+}
+
+impl CanvasOverflow {
+    fn record_vertical(&mut self, top: f32, bottom: f32, canvas: Rect) {
+        if top < canvas.y - 0.25 {
+            self.top = true;
+        }
+        if bottom > canvas.y + canvas.height + 0.25 {
+            self.bottom = true;
+        }
+    }
+
+    fn merge(&mut self, other: Self) {
+        self.top |= other.top;
+        self.bottom |= other.bottom;
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct RowDrawResult {
+    below_title_bottom: Option<f32>,
+    overflow: CanvasOverflow,
 }
 
 #[derive(Clone, Copy)]
@@ -93,19 +122,22 @@ impl Renderer {
         let zone_start = zones.len();
 
         let metrics = IconMetrics::new(config);
-        let ctx = CanvasContext {
-            output,
-            canvas: local_canvas,
-            config,
-            selection,
-            metrics,
-        };
         let focal_x = local_canvas.x + local_canvas.width * 0.5;
         let focal_y = local_canvas.y + local_canvas.height * 0.5;
         let scroll_y = self.anim.column_scroll(&output.name);
         let workspace_step = metrics.workspace_step(output);
         let half_gap = metrics.workspace_gap.max(0.0) * 0.5;
         let content_half = (workspace_step - metrics.workspace_gap.max(0.0)).max(0.0) * 0.5;
+        let insert_y =
+            self.insert_indicator_y(output, local_canvas, config, workspace_step, content_half);
+        let ctx = CanvasContext {
+            output,
+            canvas: local_canvas,
+            config,
+            selection,
+            metrics,
+            insert_y,
+        };
         let mut visible_rows: Vec<(usize, f32, f32)> = Vec::new();
         let mut window_zones: Vec<HitZone> = Vec::new();
         let label_bottom = if config.popup.show_labels {
@@ -115,6 +147,7 @@ impl Renderer {
         };
         let mut prev_band_bottom: Option<f32> = None;
         let mut prev_title_bottom: Option<f32> = None;
+        let mut overflow = CanvasOverflow::default();
 
         for (index, workspace) in output.workspaces.iter().enumerate() {
             let row_y = focal_y + index as f32 * workspace_step - scroll_y;
@@ -136,29 +169,45 @@ impl Renderer {
                 width: local_canvas.width,
                 height: (band_bottom - band_top) + half_gap * 2.0,
             };
-            let highlight_top =
-                prev_title_bottom.map_or(band_top, |bottom| band_top.max(bottom + 2.0));
+            let is_selected_ws = selection
+                .is_some_and(|sel| sel.output == output.name && sel.workspace_id == workspace.id);
+            let highlight_inset = if is_selected_ws {
+                0.0
+            } else {
+                ((metrics.focused - metrics.base) * 0.25).clamp(0.0, 2.0)
+            };
+            let base_highlight_top = band_top + highlight_inset;
+            let highlight_bottom = (band_bottom - highlight_inset).max(base_highlight_top);
+            let highlight_top = prev_title_bottom.map_or(base_highlight_top, |bottom| {
+                base_highlight_top.max(bottom + 4.0)
+            });
             let highlight_row = Rect {
                 x: local_canvas.x,
                 y: highlight_top,
                 width: local_canvas.width,
-                height: (band_bottom - highlight_top).max(0.0),
+                height: (highlight_bottom - highlight_top).max(0.0),
             };
             if config.style.workspace_hover_outline && self.workspace_hovered(workspace.id) {
+                let base = config.style.surface_hover.get();
+                let fill_alpha = (base.alpha() * 0.45).min(0.14);
+                let line_alpha = (base.alpha() * 2.4).min(0.48);
                 self.draw_row_highlight(
                     &mut scratch,
                     clamp_rect(highlight_row, local_canvas),
-                    config.style.surface_hover.get(),
-                    (0.16, 0.75),
+                    base,
+                    (fill_alpha, line_alpha),
                     config.style.radius,
                 );
             }
             if self.drag_source.is_some() && self.drag_target_workspace == Some(workspace.id) {
+                let base = config.style.selection_border.get();
+                let fill_alpha = (base.alpha() * 0.22).min(0.14);
+                let line_alpha = (base.alpha() * 1.1).min(0.62);
                 self.draw_row_highlight(
                     &mut scratch,
                     clamp_rect(highlight_row, local_canvas),
-                    config.style.selection_border.get(),
-                    (0.14, 0.55),
+                    base,
+                    (fill_alpha, line_alpha),
                     config.style.radius,
                 );
             }
@@ -183,7 +232,7 @@ impl Renderer {
                 .into_iter()
                 .chain(prev_title_bottom)
                 .fold(label_bottom, |acc, bottom| acc.max(bottom + 2.0));
-            let below_title_bottom = self.draw_canvas_row(
+            let row_result = self.draw_canvas_row(
                 &mut scratch,
                 &ctx,
                 workspace,
@@ -191,8 +240,14 @@ impl Renderer {
                 (emphasis, upper_clear_y),
                 &mut window_zones,
             );
+            overflow.merge(row_result.overflow);
             prev_band_bottom = Some(band_bottom);
-            prev_title_bottom = below_title_bottom;
+            prev_title_bottom = row_result.below_title_bottom;
+        }
+
+        if overflow.top || overflow.bottom {
+            let fade_logical = 14.0_f32.min(local_canvas.height * 0.16);
+            apply_vertical_edge_fade(&mut scratch, overflow, fade_logical, s);
         }
 
         // Gap zones sit between the actual per-row icon bands and in the empty
@@ -240,14 +295,7 @@ impl Renderer {
         }
         zones.extend(window_zones);
 
-        self.draw_insert_indicator(
-            &mut scratch,
-            output,
-            local_canvas,
-            config,
-            workspace_step,
-            content_half,
-        );
+        self.draw_insert_indicator(&mut scratch, local_canvas, config, insert_y);
         if config.popup.show_labels {
             // Overlay the name in the canvas corner instead of reserving a
             // header row, so toggling labels never shifts the content.
@@ -276,25 +324,20 @@ impl Renderer {
         self.canvas_scratch = Some(scratch);
     }
 
-    /// Draw the line where a new workspace would open between rows.
-    fn draw_insert_indicator(
-        &mut self,
-        pixmap: &mut Pixmap,
+    fn insert_indicator_y(
+        &self,
         output: &OutputModel,
         canvas: Rect,
         config: &Config,
         workspace_step: f32,
         content_half: f32,
-    ) {
-        let Some(insert) = self
+    ) -> Option<f32> {
+        let insert = self
             .drag_insert
             .as_ref()
-            .filter(|insert| insert.output == output.name)
-        else {
-            return;
-        };
+            .filter(|insert| insert.output == output.name)?;
         if output.workspaces.is_empty() {
-            return;
+            return None;
         }
         let index = insert.index.clamp(1, output.workspaces.len());
         let scroll_y = self.anim.column_scroll(&output.name);
@@ -304,9 +347,20 @@ impl Renderer {
         } else {
             focal_y + (index as f32 - 1.5) * workspace_step - scroll_y
         };
-        if y < canvas.y || y > canvas.y + canvas.height {
+        (y >= canvas.y && y <= canvas.y + canvas.height).then_some(y)
+    }
+
+    /// Draw the line where a new workspace would open between rows.
+    fn draw_insert_indicator(
+        &mut self,
+        pixmap: &mut Pixmap,
+        canvas: Rect,
+        config: &Config,
+        insert_y: Option<f32>,
+    ) {
+        let Some(y) = insert_y else {
             return;
-        }
+        };
         let mut color = if self.drag_invalid {
             config.style.urgent.get()
         } else {
@@ -324,7 +378,8 @@ impl Renderer {
     }
 
     /// One workspace's windows, laid out rightward from `origin.0`.
-    /// Returns the bottom Y of any below-icon title drawn in this row.
+    /// Returns the bottom Y of any below-icon title drawn in this row and
+    /// whether drawn content extended beyond the top or bottom canvas edge.
     fn draw_canvas_row(
         &mut self,
         pixmap: &mut Pixmap,
@@ -333,12 +388,13 @@ impl Renderer {
         (start_x, row_y): (f32, f32),
         (emphasis, upper_clear_y): (f32, f32),
         zones: &mut Vec<HitZone>,
-    ) -> Option<f32> {
+    ) -> RowDrawResult {
         let selected_window = ctx
             .selection
             .filter(|selection| selection.output == ctx.output.name)
             .and_then(|selection| selection.window_id);
         let base_alpha = lerp(ctx.config.style.dim_alpha.clamp(0.0, 1.0), 1.0, emphasis);
+        let mut overflow = CanvasOverflow::default();
 
         if workspace.windows().next().is_none() {
             // An empty workspace still occupies a rung on the vertical axis.
@@ -349,7 +405,9 @@ impl Renderer {
                 width: radius * 2.0,
                 height: radius * 2.0,
             };
-            visible_hit_rect(dot_rect, ctx.canvas)?;
+            if visible_hit_rect(dot_rect, ctx.canvas).is_none() {
+                return RowDrawResult::default();
+            }
             let alpha = base_alpha
                 * edge_fade(
                     dot_rect,
@@ -357,12 +415,16 @@ impl Renderer {
                     ctx.metrics.column_step.max(ctx.metrics.stack_step),
                 );
             if alpha <= 0.01 {
-                return None;
+                return RowDrawResult::default();
             }
+            overflow.record_vertical(dot_rect.y, dot_rect.y + dot_rect.height, ctx.canvas);
             let mut dot = ctx.config.style.border_soft.get();
             dot.set_alpha(dot.alpha() * alpha);
             fill_circle(pixmap, start_x, row_y, radius, dot, self.render_scale);
-            return None;
+            return RowDrawResult {
+                below_title_bottom: None,
+                overflow,
+            };
         }
 
         let mut drawn: Vec<DrawnWindow<'_>> = Vec::new();
@@ -386,6 +448,16 @@ impl Renderer {
                     },
                     zones,
                 ) {
+                    let extra = if placed.window.floating {
+                        placed.rect.width * 0.06 + 1.0
+                    } else {
+                        0.0
+                    };
+                    overflow.record_vertical(
+                        placed.rect.y - extra,
+                        placed.rect.y + placed.rect.height + extra,
+                        ctx.canvas,
+                    );
                     drawn.push(placed);
                 }
             }
@@ -410,14 +482,25 @@ impl Renderer {
                 },
                 zones,
             ) {
+                let extra = placed.rect.width * 0.06 + 1.0;
+                overflow.record_vertical(
+                    placed.rect.y - extra,
+                    placed.rect.y + placed.rect.height + extra,
+                    ctx.canvas,
+                );
                 drawn.push(placed);
             }
         }
 
-        if !ctx.config.popup.show_titles {
-            return None;
+        let below_title_bottom = if ctx.config.popup.show_titles {
+            self.draw_canvas_row_titles(pixmap, ctx, &drawn, selected_window, upper_clear_y)
+        } else {
+            None
+        };
+        RowDrawResult {
+            below_title_bottom,
+            overflow,
         }
-        self.draw_canvas_row_titles(pixmap, ctx, &drawn, selected_window, upper_clear_y)
     }
 
     fn draw_canvas_window_icon<'a>(
@@ -506,6 +589,7 @@ impl Renderer {
         let mut below_title_bottom: Option<f32> = None;
 
         for entry in drawn {
+            let is_selected = selected_window == Some(entry.window.id);
             if entry.in_vertical_stack {
                 // Only vertical stacks place titles to the right; check sibling
                 // icons in the same vertical band so text never touches an
@@ -524,11 +608,19 @@ impl Renderer {
                 let available_right = (max_right - right_x).max(0.0);
 
                 if !blocked_by_neighbor || available_right >= min_readable {
+                    if overlaps_insert_zone(ctx.insert_y, right_y, size, config) {
+                        continue;
+                    }
                     let text = self.text_mut();
                     let title = truncate_label_to_width(text, &label, available_right, size);
                     if !title.is_empty() {
-                        let mut color = config.style.text.get();
-                        color.set_alpha(color.alpha() * entry.alpha);
+                        let mut color = if is_selected {
+                            config.style.text.get()
+                        } else {
+                            config.style.muted.get()
+                        };
+                        let weight = if is_selected { 1.0 } else { 0.78 };
+                        color.set_alpha(color.alpha() * entry.alpha * weight);
                         text.draw(
                             pixmap,
                             &title,
@@ -541,11 +633,17 @@ impl Renderer {
                     continue;
                 }
 
-                // When a neighbor column occupies the row immediately beside
-                // this stacked row, place the title cleanly above the icon if
-                // vertical clearance exists instead of colliding or stubbing.
+                // When a neighbor column blocks the right side of a stacked
+                // icon, only the focused item falls back above its icon;
+                // unselected blocked rows stay quiet so their titles do not
+                // span across adjacent columns and compete with the focal item.
+                if !is_selected {
+                    continue;
+                }
                 let above_y = entry.rect.y - size - 4.0;
-                if above_y >= upper_clear_y {
+                if above_y >= upper_clear_y
+                    && !overlaps_insert_zone(ctx.insert_y, above_y, size, config)
+                {
                     let (span_min, span_max) = clear_horizontal_span(
                         drawn,
                         &above_spans,
@@ -576,7 +674,7 @@ impl Renderer {
                         }
                     }
                 }
-            } else if selected_window == Some(entry.window.id) {
+            } else if is_selected {
                 let label = self
                     .icons
                     .app_label(&entry.window.app_id)
@@ -584,6 +682,9 @@ impl Renderer {
                 let capped = truncate_label(&label, 18);
                 let title_y = (entry.rect.y + entry.rect.height + 2.0)
                     .min(canvas.y + canvas.height - size - 1.0);
+                if overlaps_insert_zone(ctx.insert_y, title_y, size, config) {
+                    continue;
+                }
                 let (span_min, span_max) =
                     clear_horizontal_span(drawn, &[], entry.center_x, title_y, size, canvas);
                 let avail_below = (span_max - span_min).max(0.0);
@@ -626,9 +727,9 @@ impl Renderer {
             return;
         }
         let mut fill = base;
-        fill.set_alpha(fill.alpha() * fill_alpha);
+        fill.set_alpha(fill_alpha.clamp(0.0, 1.0));
         let mut line = base;
-        line.set_alpha(line.alpha() * line_alpha);
+        line.set_alpha(line_alpha.clamp(0.0, 1.0));
         fill_rounded_rect(
             pixmap,
             RoundedRect::new(x, y, w, h, radius),
@@ -637,9 +738,9 @@ impl Renderer {
         );
         stroke_rounded_rect(
             pixmap,
-            RoundedRect::new(x + 0.5, y + 0.5, w - 1.0, h - 1.0, radius),
+            RoundedRect::new(x + 0.625, y + 0.625, w - 1.25, h - 1.25, radius),
             line,
-            1.0,
+            1.25,
             self.render_scale,
         );
     }
@@ -653,11 +754,12 @@ impl Renderer {
             config.style.radius,
         );
         let mut fill = config.style.surface_hover.get();
-        fill.set_alpha(fill.alpha() * 0.24);
+        fill.set_alpha((fill.alpha() * 0.65).clamp(0.0, 0.14));
         fill_rounded_rect(pixmap, frame, fill, self.render_scale);
-        let mut line = config.style.surface_hover.get();
-        line.set_alpha(line.alpha() * 0.9);
-        stroke_rounded_rect(pixmap, frame, line, 1.0, self.render_scale);
+        let mut line = config.style.selection_border.get();
+        let line_alpha = (line.alpha() * 1.35).clamp(0.0, 0.62);
+        line.set_alpha(line_alpha);
+        stroke_rounded_rect(pixmap, frame, line, 1.5, self.render_scale);
     }
 
     fn draw_drag_placeholder(
@@ -753,6 +855,71 @@ impl Renderer {
             height: rect.height + 10.0,
         })
     }
+}
+
+fn apply_vertical_edge_fade(
+    pixmap: &mut Pixmap,
+    overflow: CanvasOverflow,
+    fade_logical_px: f32,
+    scale: f32,
+) {
+    let height = pixmap.height() as usize;
+    let width = pixmap.width() as usize;
+    if height == 0 || width == 0 {
+        return;
+    }
+    let fade_px = ((fade_logical_px * scale).round() as usize).min(height / 3);
+    if fade_px == 0 {
+        return;
+    }
+    let pixels = pixmap.pixels_mut();
+    if overflow.top {
+        for y in 0..fade_px {
+            let t = y as f32 / fade_px as f32;
+            let factor = t * t * (3.0 - 2.0 * t);
+            scale_pixmap_row(&mut pixels[y * width..(y + 1) * width], factor);
+        }
+    }
+    if overflow.bottom {
+        for i in 0..fade_px {
+            let y = height - 1 - i;
+            let t = i as f32 / fade_px as f32;
+            let factor = t * t * (3.0 - 2.0 * t);
+            scale_pixmap_row(&mut pixels[y * width..(y + 1) * width], factor);
+        }
+    }
+}
+
+fn scale_pixmap_row(row: &mut [tiny_skia::PremultipliedColorU8], factor: f32) {
+    let scale = (factor.clamp(0.0, 1.0) * 256.0).round() as u32;
+    if scale >= 256 {
+        return;
+    }
+    if scale == 0 {
+        row.fill(tiny_skia::PremultipliedColorU8::TRANSPARENT);
+        return;
+    }
+    for px in row {
+        let a = px.alpha() as u32;
+        if a == 0 {
+            continue;
+        }
+        let na = ((a * scale + 128) >> 8).min(255) as u8;
+        let nr = ((px.red() as u32 * scale + 128) >> 8).min(na as u32) as u8;
+        let ng = ((px.green() as u32 * scale + 128) >> 8).min(na as u32) as u8;
+        let nb = ((px.blue() as u32 * scale + 128) >> 8).min(na as u32) as u8;
+        if let Some(scaled) = tiny_skia::PremultipliedColorU8::from_rgba(nr, ng, nb, na) {
+            *px = scaled;
+        }
+    }
+}
+
+fn overlaps_insert_zone(insert_y: Option<f32>, title_y: f32, size: f32, config: &Config) -> bool {
+    let Some(insert_y) = insert_y else {
+        return false;
+    };
+    let half_band = config.style.icon_size.max(28) as f32 * 0.5 + 8.0;
+    title_y < insert_y + half_band && title_y + size > insert_y - half_band
 }
 
 fn rects_overlap_y(rect: Rect, y_min: f32, y_max: f32) -> bool {
@@ -985,5 +1152,40 @@ mod tests {
         let (min_above_bottom, max_above_bottom) =
             clear_horizontal_span(&drawn, &[], drawn[1].center_x, 86.0, 12.0, canvas);
         assert_eq!((min_above_bottom, max_above_bottom), (0.0, 0.0));
+    }
+
+    #[test]
+    fn vertical_edge_fade_dissolves_overflow_edges_and_preserves_interior() {
+        let mut pm = Pixmap::new(16, 48).unwrap();
+        let solid = tiny_skia::PremultipliedColorU8::from_rgba(120, 180, 240, 240).unwrap();
+        pm.pixels_mut().fill(solid);
+
+        apply_vertical_edge_fade(
+            &mut pm,
+            CanvasOverflow {
+                top: true,
+                bottom: true,
+            },
+            14.0,
+            1.0,
+        );
+
+        let row_alpha = |y: usize| pm.pixels()[y * 16].alpha();
+        assert_eq!(row_alpha(0), 0, "top clipped edge must dissolve to zero");
+        assert_eq!(
+            row_alpha(47),
+            0,
+            "bottom clipped edge must dissolve to zero"
+        );
+        assert!(row_alpha(7) > 0 && row_alpha(7) < 240);
+        assert_eq!(row_alpha(24), 240, "interior rows must stay untouched");
+    }
+
+    #[test]
+    fn insert_zone_overlap_detects_colliding_title_band() {
+        let config = Config::default();
+        assert!(!overlaps_insert_zone(None, 100.0, 12.0, &config));
+        assert!(overlaps_insert_zone(Some(106.0), 100.0, 12.0, &config));
+        assert!(!overlaps_insert_zone(Some(180.0), 100.0, 12.0, &config));
     }
 }
