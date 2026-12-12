@@ -1165,3 +1165,170 @@ fn seeded_missing_daemon_glyph_fails_gate() {
         "seeded missing glyphs must be flagged; got: {missing:?}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// 4. Pixel-diff title-vs-icon collision gate (non-tautological renderer check)
+// ---------------------------------------------------------------------------
+
+/// Shrink-only waivers for title pixels colliding with window icons on base `main`.
+/// Track V fixes must eliminate these and remove the waivers; stale waivers fail.
+const KNOWN_TITLE_OVERLAPS: &[&str] = &["titles-stacked", "narrow-stacked"];
+
+fn count_diff_pixels_in_rect(
+    with_titles: &[u8],
+    without_titles: &[u8],
+    width: u32,
+    height: u32,
+    rect: Rect,
+) -> usize {
+    let x0 = (rect.x.floor() as i32).clamp(0, width as i32) as u32;
+    let y0 = (rect.y.floor() as i32).clamp(0, height as i32) as u32;
+    let x1 = ((rect.x + rect.width).ceil() as i32).clamp(0, width as i32) as u32;
+    let y1 = ((rect.y + rect.height).ceil() as i32).clamp(0, height as i32) as u32;
+    let stride = width as usize * 4;
+    let mut diffs = 0usize;
+    for y in y0..y1 {
+        let row_off = y as usize * stride;
+        for x in x0..x1 {
+            let off = row_off + x as usize * 4;
+            if with_titles[off..off + 4] != without_titles[off..off + 4] {
+                diffs += 1;
+            }
+        }
+    }
+    diffs
+}
+
+fn check_title_icon_overlap(
+    cell_name: &str,
+    config: &Config,
+    stacked: bool,
+    narrow: bool,
+    sel: (u64, u64),
+) -> Vec<String> {
+    let mut base = config.clone();
+    base.animation.enabled = false;
+    if narrow {
+        base.popup.canvas_width = ConfigLength::pixels(160.0);
+        base.popup.canvas_height = ConfigLength::pixels(120.0);
+    }
+    let snapshot = build_snapshot(false, stacked, narrow, false);
+    let visual = SelectionVisual {
+        output: HOST.into(),
+        workspace_id: sel.0,
+        window_id: Some(sel.1),
+        anchors: HashMap::new(),
+    };
+    let host = &snapshot.outputs[HOST];
+    let (width, height) = (host.width as u32, host.height as u32);
+    let surface = SurfaceInfo {
+        id: SURFACE,
+        kind: SurfaceKind::Popup,
+        output: HOST.into(),
+        global_x: 0.0,
+        global_y: 0.0,
+        width,
+        height,
+        configured: true,
+        frame_ready: true,
+        needs_full_redraw: true,
+        scale_factor: 1,
+    };
+    let open: HashSet<String> = snapshot.outputs.keys().cloned().collect();
+
+    let render = |show_titles: bool| -> (Vec<u8>, Vec<HitZone>) {
+        let mut cfg = base.clone();
+        cfg.popup.show_titles = show_titles;
+        let mut renderer = Renderer::new();
+        renderer.set_panel_input_active(true);
+        for _ in 0..3 {
+            renderer.update_animations(&snapshot, &cfg, Some(&visual), &open);
+        }
+        let pixels = renderer
+            .render(&surface, &snapshot, &cfg, None, Some(&visual))
+            .expect("title overlap probe renders")
+            .pixels
+            .to_vec();
+        let zones = renderer.hit_zones(SURFACE).to_vec();
+        (pixels, zones)
+    };
+
+    let (with_titles, zones) = render(true);
+    let (without_titles, _) = render(false);
+    let mut overlaps = Vec::new();
+    for zone in &zones {
+        if let HitTarget::Window {
+            window_id, rect, ..
+        } = zone.target
+        {
+            let diff_px =
+                count_diff_pixels_in_rect(&with_titles, &without_titles, width, height, rect);
+            if diff_px > 0 {
+                overlaps.push(format!(
+                    "{cell_name}: title pixels ({diff_px} px) overlap window {window_id} icon rect {rect:?}"
+                ));
+            }
+        }
+    }
+    overlaps
+}
+
+#[test]
+fn popup_titles_do_not_overlap_window_icons() {
+    let config = Config::default();
+    let cases = [
+        ("manual", false, false, (2, 12)),
+        ("peek", false, false, (1, 1)),
+        ("narrow-canvas", false, true, (1, 1)),
+        ("titles-stacked", true, false, (1, 3)),
+        ("narrow-stacked", true, true, (1, 3)),
+    ];
+    let mut violations = Vec::new();
+    let mut seen_waivers = HashSet::new();
+    for (name, stacked, narrow, sel) in cases {
+        let overlaps = check_title_icon_overlap(name, &config, stacked, narrow, sel);
+        let waived = KNOWN_TITLE_OVERLAPS.contains(&name);
+        if overlaps.is_empty() {
+            if waived {
+                violations.push(format!(
+                    "{name}: zero title-icon overlaps; remove stale KNOWN_TITLE_OVERLAPS waiver"
+                ));
+            }
+        } else if waived {
+            seen_waivers.insert(name);
+        } else {
+            violations.extend(overlaps);
+        }
+    }
+    for &waiver in KNOWN_TITLE_OVERLAPS {
+        if !seen_waivers.contains(waiver) {
+            violations.push(format!(
+                "stale KNOWN_TITLE_OVERLAPS entry {waiver:?} did not match any overlapping cell"
+            ));
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "popup title-icon collision gate failed:\n{}",
+        violations.join("\n")
+    );
+}
+
+#[test]
+fn seeded_title_icon_overlap_fails_gate() {
+    let (w, h) = (80u32, 80u32);
+    let without = vec![0u8; (w * h * 4) as usize];
+    let mut with = without.clone();
+    // Seed 1 title pixel inside icon rect (20..40, 20..40).
+    let off = ((25 * w + 25) * 4) as usize;
+    with[off] = 255;
+    with[off + 3] = 255;
+    let icon = Rect {
+        x: 20.0,
+        y: 20.0,
+        width: 20.0,
+        height: 20.0,
+    };
+    assert_eq!(count_diff_pixels_in_rect(&with, &without, w, h, icon), 1);
+    assert_eq!(count_diff_pixels_in_rect(&without, &without, w, h, icon), 0);
+}
