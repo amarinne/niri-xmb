@@ -109,7 +109,7 @@ STUDIO_SHOTS=(
     "controller-bindings-ds4|SHOT_SECTION=controller|SHOT_TEMPLATE=ds4"
     "controller-bindings-switch|SHOT_SECTION=controller|SHOT_TEMPLATE=switch"
     "controller-modset-single|SHOT_SECTION=controller|SHOT_SITUATION=0"
-    "controller-modset-composed|SHOT_SECTION=controller|SHOT_SITUATION=3"
+    "controller-modset-rb|SHOT_SECTION=controller|SHOT_SITUATION=1"
     "controller-modsets-lines|SHOT_SECTION=controller|SHOT_LINES=1"
     "controller-dock-south|SHOT_SECTION=controller|SHOT_DOCK=BTN_SOUTH"
     "controller-dock-combo|SHOT_SECTION=controller|SHOT_COMBO=open"

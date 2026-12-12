@@ -1413,13 +1413,9 @@ fn seeded_missing_daemon_glyph_fails_gate() {
 // 4. Pixel-diff title-vs-icon collision gate (non-tautological renderer check)
 // ---------------------------------------------------------------------------
 
-/// Per-scene frozen pixel-overlap ceilings measured from base `main` (`affb5bf`).
-/// Any increase above a ceiling fails; any decrease down to 0 passes.
-const KNOWN_TITLE_OVERLAP_CEILINGS: &[(&str, usize)] = &[
-    ("titles-stacked", 75),
-    ("narrow-stacked", 326),
-    ("hover-workspace", 187),
-];
+/// Per-scene pixel-overlap ceilings (zero waivers after Track V-Fix R2 landed).
+/// Every tested scene must achieve 0 px title-vs-icon / hover-outline overlap.
+const KNOWN_TITLE_OVERLAP_CEILINGS: &[(&str, usize)] = &[];
 
 fn count_diff_pixels_in_rect(
     with_titles: &[u8],
