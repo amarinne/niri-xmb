@@ -1,12 +1,16 @@
 //! Bars page body and the small bar preview.
 
 use super::list;
+use crate::model::{array_len, set_json_path};
 use crate::widgets::{
-    NumericSpec, SectionId, Unit, responsive_group_columns_min, section_card_keyed,
+    NumericSpec, SectionId, Unit, responsive_group_columns_min, right_label, section_card_keyed,
+    stable_label_width,
 };
-use crate::{StudioApp, TEXT_MUTED, i18n, style_color, tt, validation};
+use crate::{StudioApp, TEXT_MUTED, i18n, mini_heading, style_color, tt, validation};
 use eframe::egui;
-use egui::{Align, Layout, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
+use egui::{
+    Align, Align2, FontId, Layout, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2,
+};
 use niri_xmb::config::{
     MAX_BAR_SCROLL_REPEAT_MS, MAX_BAR_THICKNESS_PX, MAX_LOGICAL_DIMENSION_PX, slider_typical,
 };
@@ -25,10 +29,22 @@ const BAR_ALIGN_OPTIONS: &[(&str, &str)] =
 impl StudioApp {
     pub(crate) fn bars_section(&mut self, ui: &mut Ui) {
         section_card_keyed(ui, SectionId::PopupBars.key(), "Bars", |ui| {
-            self.bool_field(ui, "bars_enabled", "Enabled");
-            let bars_enabled = self.model["bars_enabled"].as_bool().unwrap_or(true);
-            ui.add_space(4.0);
-            let count = self.model["bars"].as_array().map_or(0, Vec::len);
+            let mut bars_enabled = self.model["bars_enabled"].as_bool().unwrap_or(true);
+            let enabled_label = i18n::label_for_path("bars_enabled", "Enabled");
+            let toggle = tt(
+                ui.checkbox(&mut bars_enabled, enabled_label),
+                "bars_enabled",
+            );
+            self.content_focus.push((toggle.id, toggle.rect));
+            crate::focus::mark_kind(ui, toggle.id, crate::focus::FieldKind::Toggle);
+            crate::focus::mark_label(ui, toggle.id, enabled_label);
+            if toggle.changed() {
+                set_json_path(&mut self.model, "bars_enabled", Value::Bool(bars_enabled));
+            }
+            ui.add_space(6.0);
+            ui.separator();
+            ui.add_space(6.0);
+            let count = array_len(&self.model["bars"]);
             if count == 0 {
                 if bars_enabled {
                     let automatic = tt(
@@ -111,13 +127,21 @@ impl StudioApp {
                     // column when the panel is too narrow for two.
                     responsive_group_columns_min(self, ui, 2, 2, 340.0, |app, ui, group| {
                         if group == 0 {
+                            mini_heading(ui, "Geometry & Output");
                             app.bar_identity(ui, &base, max_width, max_height);
                         } else {
+                            mini_heading(ui, "Display & Scroll");
                             app.bar_display(ui, &base);
                         }
                     });
-                    ui.add_space(6.0);
-                    self.bar_preview(ui, &preview, ui.available_width());
+                    ui.add_space(8.0);
+                    let label_width = stable_label_width(ui);
+                    let spacing = ui.spacing().item_spacing.x;
+                    let preview_max = (ui.available_width() - label_width - spacing).max(160.0);
+                    ui.horizontal(|ui| {
+                        right_label(ui, label_width, "Preview");
+                        self.bar_preview(ui, &preview, preview_max);
+                    });
                 });
             }
             if let Some(index) = remove
@@ -244,18 +268,40 @@ impl StudioApp {
         let surface = style_color(style["surface"].as_str().unwrap_or(""));
         let hover = style_color(style["surface_hover"].as_str().unwrap_or(""));
         let accent = style_color(style["accent"].as_str().unwrap_or(""));
-        painter.rect_filled(rect, 8.0, background);
-        painter.rect_stroke(rect, 8.0, Stroke::new(1.0_f32, border), StrokeKind::Inside);
+        let text = style_color(style["text"].as_str().unwrap_or(""));
+        let gap = style["gap"].as_f64().unwrap_or(6.0).clamp(2.0, 16.0) as f32;
+        let show_labels = bar["show_workspace_labels"].as_bool().unwrap_or(true);
+        let radius = (height * 0.25).clamp(5.0, 12.0);
+        painter.rect_filled(rect, radius, background);
+        painter.rect_stroke(
+            rect,
+            radius,
+            Stroke::new(1.0_f32, border),
+            StrokeKind::Inside,
+        );
+        let step = 14.0 + gap;
         for index in 0..4 {
-            let center = Pos2::new(rect.min.x + 18.0 + index as f32 * 24.0, rect.center().y);
-            painter.circle_filled(center, 7.0, if index == 0 { hover } else { surface });
-            if bar["show_capsule"].as_bool().unwrap_or(false) {
-                let capsule = Rect::from_min_size(
-                    Pos2::new(rect.max.x - 58.0, rect.center().y - 5.0),
-                    Vec2::new(28.0, 10.0),
-                );
-                painter.rect_filled(capsule, 5.0, accent);
+            let center = Pos2::new(rect.min.x + 18.0 + index as f32 * step, rect.center().y);
+            if center.x + 10.0 > rect.max.x - 68.0 {
+                break;
             }
+            painter.circle_filled(center, 7.0, if index == 0 { hover } else { surface });
+            if show_labels {
+                painter.text(
+                    center,
+                    Align2::CENTER_CENTER,
+                    format!("{}", index + 1),
+                    FontId::proportional(9.0),
+                    text,
+                );
+            }
+        }
+        if bar["show_capsule"].as_bool().unwrap_or(false) {
+            let capsule = Rect::from_min_size(
+                Pos2::new(rect.max.x - 58.0, rect.center().y - 5.0),
+                Vec2::new(28.0, 10.0),
+            );
+            painter.rect_filled(capsule, 5.0, accent);
         }
         if bar["show_active_indicator"].as_bool().unwrap_or(false) {
             painter.circle_filled(Pos2::new(rect.max.x - 18.0, rect.center().y), 3.0, accent);

@@ -2,10 +2,10 @@
 
 use crate::model::{expand_home, get_path, set_json_path};
 use crate::widgets::{
-    NumericSpec, SectionId, Unit, combo_arrow_step, field_row_path, input_width, responsive_table,
-    section_card_keyed,
+    NumericSpec, SectionId, Unit, combo_arrow_step, field_row_path, input_width,
+    responsive_group_columns_min, responsive_table, section_card_keyed,
 };
-use crate::{ActionErrorKind, StudioApp, tt};
+use crate::{ActionErrorKind, StudioApp, i18n, mini_heading, tt};
 use eframe::egui;
 use egui::{Align, ComboBox, Layout, Sense, Ui, Vec2};
 use niri_xmb::config::{
@@ -16,11 +16,26 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const PANEL_COLORS: &[(&str, &str)] = &[
+const PANEL_COLORS_FLAT: &[(&str, &str)] = &[
+    ("style.background", "Background"),
     ("style.border", "Border"),
     ("style.shadow", "Shadow"),
     ("style.floating_backing", "Floating Backing"),
 ];
+const PANEL_COLORS_GRADIENT: &[(&str, &str)] = &[
+    ("style.background", "Background"),
+    ("style.background_end", "Background End"),
+    ("style.border", "Border"),
+    ("style.shadow", "Shadow"),
+    ("style.floating_backing", "Floating Backing"),
+];
+const PANEL_BACKGROUND_ANGLE: NumericSpec<f64> = NumericSpec::new(
+    0.0,
+    360.0,
+    slider_typical::STYLE_BACKGROUND_ANGLE,
+    1.0,
+    Unit::Deg,
+);
 const PANEL_NUMBERS: &[(&str, &str, NumericSpec<f64>)] = &[
     (
         "style.panel_radius",
@@ -89,13 +104,24 @@ const PANEL_NUMBERS: &[(&str, &str, NumericSpec<f64>)] = &[
         ),
     ),
 ];
+const HOVER_COLORS: &[(&str, &str)] = &[("style.surface_hover", "Surface Hover")];
 const ITEM_COLORS: &[(&str, &str)] = &[
-    ("style.surface", "Surface"),
-    ("style.surface_hover", "Surface Hover"),
-    ("style.border_soft", "Soft Border"),
     ("style.accent", "Accent"),
     ("style.selection_border", "Selection Border"),
+    ("style.border_soft", "Soft Border"),
 ];
+const BAR_STYLE_COLORS: &[(&str, &str)] = &[("style.surface", "Surface")];
+const BAR_STYLE_NUMBERS: &[(&str, &str, NumericSpec<f64>)] = &[(
+    "style.gap",
+    "Gap",
+    NumericSpec::new(
+        0.0,
+        STYLE_LENGTH_MAX as f64,
+        slider_typical::STYLE_GAP,
+        0.5,
+        Unit::Px,
+    ),
+)];
 const ITEM_NUMBERS: &[(&str, &str, NumericSpec<f64>)] = &[
     (
         "style.radius",
@@ -170,17 +196,6 @@ const TEXT_NUMBERS: &[(&str, &str, NumericSpec<f64>)] = &[
     ),
 ];
 const LAYOUT_NUMBERS: &[(&str, &str, NumericSpec<f64>)] = &[
-    (
-        "style.gap",
-        "Gap",
-        NumericSpec::new(
-            0.0,
-            STYLE_LENGTH_MAX as f64,
-            slider_typical::STYLE_GAP,
-            0.5,
-            Unit::Px,
-        ),
-    ),
     (
         "style.canvas_gap",
         "Canvas Gap",
@@ -297,53 +312,78 @@ impl StudioApp {
         });
         section_card_keyed(ui, SectionId::PopupStylePanel.key(), "Panel", |ui| {
             self.background_mode_field(ui);
-            self.color_field(ui, "style.background", "Background");
-            self.theme_owner_hover(ui, "style.background");
             let mode = get_path(&self.model, "style.background_mode")
                 .and_then(Value::as_str)
-                .unwrap_or("linear");
-            let (show_end, show_angle) = background_fields_visible(mode);
-            if show_end {
-                self.color_field(ui, "style.background_end", "Background End");
-                self.theme_owner_hover(ui, "style.background_end");
-            }
-            self.style_colors(ui, PANEL_COLORS);
+                .unwrap_or("linear")
+                .to_string();
+            let (show_end, show_angle) = background_fields_visible(&mode);
+            ui.add_space(4.0);
+            self.style_colors(
+                ui,
+                if show_end {
+                    PANEL_COLORS_GRADIENT
+                } else {
+                    PANEL_COLORS_FLAT
+                },
+            );
+            ui.add_space(4.0);
             self.style_numbers(ui, PANEL_NUMBERS);
             if show_angle {
+                ui.add_space(4.0);
                 self.numeric_field(
                     ui,
                     "style.background_angle",
                     "Background Angle",
-                    NumericSpec::new(
-                        0.0,
-                        360.0,
-                        slider_typical::STYLE_BACKGROUND_ANGLE,
-                        1.0,
-                        Unit::Deg,
-                    ),
+                    PANEL_BACKGROUND_ANGLE,
                 );
                 self.theme_owner_hover(ui, "style.background_angle");
             }
         });
         section_card_keyed(ui, SectionId::PopupItems.key(), "Items / Selection", |ui| {
+            mini_heading(ui, "Hover");
+            responsive_group_columns_min(self, ui, 2, 2, 240.0, |app, ui, group| {
+                if group == 0 {
+                    app.theme_bool_field(
+                        ui,
+                        "style.workspace_hover_outline",
+                        "Workspace Hover Outline",
+                    );
+                } else {
+                    app.theme_bool_field(ui, "style.icon_outline", "Icon Outline");
+                }
+            });
+            ui.add_space(4.0);
+            self.style_colors(ui, HOVER_COLORS);
+            ui.add_space(8.0);
+            mini_heading(ui, "Selection & Icons");
             self.style_colors(ui, ITEM_COLORS);
-            self.style_numbers(ui, ITEM_NUMBERS);
+            ui.add_space(4.0);
             self.style_u64s(ui, ITEM_SIZES);
-            self.bool_field(
-                ui,
-                "style.workspace_hover_outline",
-                "Workspace Hover Outline",
-            );
-            self.theme_owner_hover(ui, "style.workspace_hover_outline");
-            self.bool_field(ui, "style.icon_outline", "Icon Outline");
-            self.theme_owner_hover(ui, "style.icon_outline");
+            ui.add_space(4.0);
+            self.style_numbers(ui, ITEM_NUMBERS);
         });
         section_card_keyed(ui, SectionId::PopupText.key(), "Text", |ui| {
             self.style_colors(ui, TEXT_COLORS);
+            ui.add_space(4.0);
             self.style_numbers(ui, TEXT_NUMBERS);
         });
         section_card_keyed(ui, SectionId::PopupLayout.key(), "Layout / Spacing", |ui| {
             self.style_numbers(ui, LAYOUT_NUMBERS);
+        });
+        section_card_keyed(ui, "ui.section.popup.bar-style", "Bar Style", |ui| {
+            responsive_group_columns_min(self, ui, 2, 2, 300.0, |app, ui, group| {
+                if group == 0 {
+                    for &(path, label) in BAR_STYLE_COLORS {
+                        app.color_field(ui, path, label);
+                        app.theme_owner_hover(ui, path);
+                    }
+                } else {
+                    for &(path, label, spec) in BAR_STYLE_NUMBERS {
+                        app.numeric_field(ui, path, label, spec);
+                        app.theme_owner_hover(ui, path);
+                    }
+                }
+            });
         });
         section_card_keyed(ui, SectionId::PopupUrgent.key(), "Urgent", |ui| {
             self.style_colors(ui, URGENT_COLORS);
@@ -379,6 +419,26 @@ impl StudioApp {
         });
     }
 
+    /// Left-aligned checkbox for long hover-outline toggles so labels start
+    /// cleanly inside the card without overhanging the left border.
+    fn theme_bool_field(&mut self, ui: &mut Ui, path: &str, fallback: &str) {
+        let mut value = get_path(&self.model, path)
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let label = i18n::label_for_path(path, fallback);
+        let mut response = ui.checkbox(&mut value, label);
+        if let Some(hover) = i18n::hover_for(Some(path), label) {
+            response = response.on_hover_text(hover);
+        }
+        self.content_focus.push((response.id, response.rect));
+        crate::focus::mark_kind(ui, response.id, crate::focus::FieldKind::Toggle);
+        crate::focus::mark_label(ui, response.id, label);
+        if response.changed() {
+            set_json_path(&mut self.model, path, Value::Bool(value));
+        }
+        self.theme_owner_hover(ui, path);
+    }
+
     /// Per-field ownership cue only where a style key writes to the active
     /// theme file instead of `config.toml`. Takes no layout space.
     fn theme_owner_hover(&self, ui: &mut Ui, path: &str) {
@@ -401,21 +461,21 @@ impl StudioApp {
     }
 
     fn style_colors(&mut self, ui: &mut Ui, fields: &[(&str, &str)]) {
-        responsive_table(self, ui, 3, fields, |app, ui, &(path, label)| {
+        responsive_table(self, ui, 2, fields, |app, ui, &(path, label)| {
             app.color_field(ui, path, label);
             app.theme_owner_hover(ui, path);
         });
     }
 
     fn style_numbers(&mut self, ui: &mut Ui, fields: &[(&str, &str, NumericSpec<f64>)]) {
-        responsive_table(self, ui, 3, fields, |app, ui, &(path, label, spec)| {
+        responsive_table(self, ui, 2, fields, |app, ui, &(path, label, spec)| {
             app.numeric_field(ui, path, label, spec);
             app.theme_owner_hover(ui, path);
         });
     }
 
     fn style_u64s(&mut self, ui: &mut Ui, fields: &[(&str, &str, NumericSpec<u64>)]) {
-        responsive_table(self, ui, 3, fields, |app, ui, &(path, label, spec)| {
+        responsive_table(self, ui, 2, fields, |app, ui, &(path, label, spec)| {
             app.numeric_field(ui, path, label, spec);
             app.theme_owner_hover(ui, path);
         });
@@ -502,6 +562,7 @@ impl StudioApp {
             options.push(old.clone());
         }
         let slots = &mut self.content_focus;
+        let mut create_clicked = false;
         field_row_path(ui, Some("theme"), "Theme File", |ui| {
             let mut changed = false;
             let step = combo_arrow_step(ui, "theme-selector");
@@ -518,8 +579,11 @@ impl StudioApp {
                     changed = true;
                 }
             }
+            let button_label = i18n::label_for_key("ui.action.new_theme", "+ New Theme");
+            let combo_width =
+                (ui.available_width() - 112.0 - ui.spacing().item_spacing.x).clamp(90.0, 260.0);
             let menu = ComboBox::from_id_salt("theme-selector")
-                .width(input_width(ui).clamp(90.0, 280.0))
+                .width(combo_width)
                 .selected_text(if selected.is_empty() {
                     "(none)".to_string()
                 } else {
@@ -538,27 +602,27 @@ impl StudioApp {
                     }
                 });
             slots.push((menu.response.id, menu.response.rect));
+            let new_theme = tt(ui.button(button_label), "ui.action.new_theme");
+            slots.push((new_theme.id, new_theme.rect));
+            crate::focus::mark_label(ui, new_theme.id, button_label);
+            create_clicked = new_theme.clicked();
             changed
         });
         if selected != old {
             let next = (!selected.trim().is_empty()).then_some(selected);
             self.change_theme(next);
         }
-        ui.horizontal(|ui| {
-            let new_theme = tt(ui.button("+ New Theme"), "ui.action.new_theme");
-            self.content_focus.push((new_theme.id, new_theme.rect));
-            if new_theme.clicked() {
-                match create_theme_file(&active_path, &self.model) {
-                    Some(path) => self.change_theme(Some(path)),
-                    None => {
-                        self.set_action_error(
-                            ActionErrorKind::Other,
-                            "Could not create a theme file beside the config",
-                        );
-                    }
+        if create_clicked {
+            match create_theme_file(&active_path, &self.model) {
+                Some(path) => self.change_theme(Some(path)),
+                None => {
+                    self.set_action_error(
+                        ActionErrorKind::Other,
+                        "Could not create a theme file beside the config",
+                    );
                 }
             }
-        });
+        }
     }
 }
 
@@ -906,6 +970,7 @@ mod tests {
             ("Urgent", URGENT_RING_NUMBERS),
             ("Urgent", URGENT_GLOW_NUMBERS),
             ("Urgent", URGENT_BADGE_NUMBERS),
+            ("Bar Style", BAR_STYLE_NUMBERS),
         ] {
             for &(path, label, spec) in table {
                 assert_slider_typical(&format!("{card}: {label}"), spec, default(path));
