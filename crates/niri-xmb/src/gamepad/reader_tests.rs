@@ -24,7 +24,7 @@ fn keyboard(code: KeyCode, pressed: bool) -> Vec<GamepadEvent> {
 }
 
 #[test]
-fn event_boundary_navi_studio_uses_most_specific_modset_then_base() {
+fn event_boundary_navi_studio_uses_first_held_modset_then_base() {
     let mut config = GamepadConfig::default();
     config
         .navi
@@ -33,25 +33,28 @@ fn event_boundary_navi_studio_uses_most_specific_modset_then_base() {
     config.navi.modset[0]
         .bindings
         .insert("BTN_SOUTH".into(), "key.b".into());
-    config.navi.modset.push(GamepadModsetConfig {
-        name: "Custom".into(),
-        activator: vec!["BTN_THUMBL".into(), "BTN_TL".into()],
-        bindings: [("BTN_SOUTH".into(), "key.c".into())].into(),
-    });
+    config.navi.modset.insert(
+        0,
+        GamepadModsetConfig {
+            name: "Custom".into(),
+            activator: vec!["BTN_THUMBL".into()],
+            bindings: [("BTN_SOUTH".into(), "key.c".into())].into(),
+        },
+    );
     for (studio, set, hold, expected) in [
         (false, false, false, KeyCode::KEY_A),
         (true, false, false, KeyCode::KEY_A),
-        (false, false, true, KeyCode::KEY_A),
+        (false, false, true, KeyCode::KEY_C),
         (false, true, true, KeyCode::KEY_C),
         (false, true, false, KeyCode::KEY_B),
         (true, true, true, KeyCode::KEY_C),
     ] {
         let mut mapper = mapper(&config, studio, false, GamepadMode::Navi);
-        if hold {
-            feed(&mut mapper, key(KeyCode::BTN_THUMBL, 1));
-        }
         if set {
             feed(&mut mapper, key(KeyCode::BTN_TL, 1));
+        }
+        if hold {
+            feed(&mut mapper, key(KeyCode::BTN_THUMBL, 1));
         }
         assert_eq!(
             feed(&mut mapper, key(KeyCode::BTN_SOUTH, 1)),

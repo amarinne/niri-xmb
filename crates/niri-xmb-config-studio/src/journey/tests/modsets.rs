@@ -65,8 +65,7 @@ fn modset_add_edit_validate_save_reload_delete_keys_only() {
     );
     activate(&mut harness, "settings");
     replace(&mut harness, "name", "Custom navigation");
-    let seed = journey_value(&harness, &format!("gamepad.navi.modset.{before}.activator"));
-    // Chips compose inputs; there is no free-text field to enter ABS_X.
+    // Chips single-select one valid activator; there is no free-text field to enter ABS_X.
     assert!(
         !page_rects(&harness.ctx)
             .picks
@@ -74,11 +73,21 @@ fn modset_add_edit_validate_save_reload_delete_keys_only() {
             .any(|(key, _)| key == "modset:activator:ABS_X")
     );
     activate(&mut harness, "activator:ABS_Z");
-    let mut expected = seed.as_array().unwrap().clone();
-    expected.push(serde_json::json!("ABS_Z"));
+    let expected = serde_json::json!(["ABS_Z"]);
     assert_eq!(
         journey_value(&harness, &format!("gamepad.navi.modset.{before}.activator")),
-        serde_json::json!(expected)
+        expected
+    );
+    assert!(
+        harness.state().field_errors.is_empty(),
+        "{:?}",
+        harness.state().field_errors
+    );
+    // Clicking the already-selected activator chip is a clean no-op.
+    activate(&mut harness, "activator:ABS_Z");
+    assert_eq!(
+        journey_value(&harness, &format!("gamepad.navi.modset.{before}.activator")),
+        expected
     );
     assert!(
         harness.state().field_errors.is_empty(),
@@ -100,7 +109,7 @@ fn modset_add_edit_validate_save_reload_delete_keys_only() {
     );
     assert_eq!(
         journey_value(&harness, &format!("gamepad.navi.modset.{before}.activator")),
-        serde_json::json!(expected)
+        expected
     );
     if harness.state().buttons.situation != Situation::Set(before) {
         engine_goto(&mut harness, Region::Situations, before + 1, 20);

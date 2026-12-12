@@ -1012,7 +1012,7 @@ mod persistence_tests {
         let before = template_model().clone();
         let mut after = before.clone();
         after["gamepad"]["navi"]["modset"][0]["name"] = json!("Navigation");
-        after["gamepad"]["navi"]["modset"][2]["bindings"]["BTN_SOUTH"] = json!("key.q");
+        after["gamepad"]["navi"]["modset"][1]["bindings"]["BTN_SOUTH"] = json!("key.q");
         let patch = compute_patch(&before, &after);
         assert_eq!(
             patch.set["gamepad.navi.modset"],

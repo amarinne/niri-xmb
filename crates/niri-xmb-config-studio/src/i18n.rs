@@ -336,7 +336,7 @@ mod tests {
         assert_eq!(hover_for(None, "Pull"), None);
         assert_eq!(
             hover_for(Some("gamepad.navi.xhb.activation"), "Activation"),
-            Some("Composed and trigger activators are hold-only")
+            Some("Trigger activators are hold-only")
         );
         assert_eq!(
             hover_for(Some("ui.curve.pull"), "Pull"),

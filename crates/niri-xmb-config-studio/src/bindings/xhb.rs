@@ -67,17 +67,15 @@ pub(super) fn new_modset_seed(model: &Value, template: Template) -> Option<Value
                     .into_iter()
                     .flatten()
                     .any(|set| {
-                        codes(&set["activator"]).len() == 1
-                            && codes(&set["activator"]).iter().any(|existing| {
-                                niri_xmb::config::gamepad_modset_input(existing).ok()
+                        codes(&set["activator"]).iter().any(|existing| {
+                            niri_xmb::config::gamepad_modset_input(existing).ok()
+                                == niri_xmb::config::gamepad_modset_input(input).ok()
+                        }) || set["bindings"].as_object().is_some_and(|bindings| {
+                            bindings.keys().any(|button| {
+                                niri_xmb::config::gamepad_modset_input(button).ok()
                                     == niri_xmb::config::gamepad_modset_input(input).ok()
                             })
-                            || set["bindings"].as_object().is_some_and(|bindings| {
-                                bindings.keys().any(|button| {
-                                    niri_xmb::config::gamepad_modset_input(button).ok()
-                                        == niri_xmb::config::gamepad_modset_input(input).ok()
-                                })
-                            })
+                        })
                     })
         })?;
     Some(json!({"activator": [input], "bindings": {}}))
@@ -110,10 +108,9 @@ pub(super) fn input_label(template: Template, input: &str) -> String {
 
 pub(super) fn activation_badge(model: &Value, index: usize) -> String {
     let inputs = codes(&model["gamepad"]["navi"]["modset"][index]["activator"]);
-    if inputs.len() > 1
-        || inputs
-            .iter()
-            .any(|input| MODSET_AXES.contains(&input.as_str()))
+    if inputs
+        .iter()
+        .any(|input| MODSET_AXES.contains(&input.as_str()))
     {
         i18n::label_for_key("ui.modset.hold_only", "Hold Only").to_string()
     } else {
@@ -123,12 +120,6 @@ pub(super) fn activation_badge(model: &Value, index: usize) -> String {
                 .unwrap_or("hold"),
         )
     }
-}
-
-/// Composed activators inherit Base directly, so only they need the note.
-pub(super) fn layer_tooltip(model: &Value, index: usize) -> Option<String> {
-    (codes(&model["gamepad"]["navi"]["modset"][index]["activator"]).len() > 1)
-        .then(|| "Inherits Base, not its components".to_string())
 }
 
 /// Only the selected layer's activator receives a badge. Other mod buttons
@@ -430,9 +421,6 @@ pub(super) fn set_callout(
         view.detail.clear();
         view.dimmed = true;
     }
-    if let Some(note) = layer_tooltip(model, set) {
-        view.tooltip = note;
-    }
 }
 
 #[cfg(test)]
@@ -440,14 +428,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn composed_layers_inherit_base_directly_and_badge_only_their_activators() {
+    fn modset_layers_inherit_base_and_badge_only_their_activator() {
         let mut model = template_model().clone();
-        model["gamepad"]["navi"]["modset"][3]["bindings"] = json!({});
-        let view = callout_view(Template::Xbox, &model, &Situation::Set(3), "BTN_DPAD_UP");
+        model["gamepad"]["navi"]["modset"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"activator": ["ABS_Z"], "bindings": {}}));
+        let view = callout_view(Template::Xbox, &model, &Situation::Set(2), "BTN_DPAD_UP");
         assert_eq!(view.raw.as_deref(), Some("key.up"));
         assert!(view.dimmed && !view.accent);
         assert!(view.detail.is_empty());
-        assert!(view.tooltip.contains("Inherits Base, not its components"));
+        assert!(view.tooltip.is_empty());
         for activation in ["hold", "toggle", "mixed"] {
             model["gamepad"]["navi"]["xhb"]["activation"] = json!(activation);
             assert_eq!(
@@ -455,7 +446,6 @@ mod tests {
                 crate::widgets::segmented_option_label(activation)
             );
             assert_eq!(activation_badge(&model, 2), "Hold Only");
-            assert_eq!(activation_badge(&model, 3), "Hold Only");
         }
         let other = callout_view(Template::Xbox, &model, &Situation::Set(0), "BTN_TR");
         assert!(

@@ -166,7 +166,7 @@ pub(super) struct NaviRuntime {
     xhb_return_after_action: bool,
     tap_window: Duration,
     sets: Vec<HashMap<u16, NaviAction>>,
-    activators: Vec<Vec<GamepadModsetInput>>,
+    activators: Vec<GamepadModsetInput>,
     mod_buttons: HashSet<u16>,
     pub(super) mode_toggle: HashSet<u16>,
     pub(super) open_combo: HashSet<u16>,
@@ -189,6 +189,23 @@ impl NaviRuntime {
     pub(super) fn from_config(config: &GamepadConfig) -> Result<Self> {
         let navi: &GamepadNaviConfig = &config.navi;
         let pointer = &navi.pointer;
+        let activators: Vec<GamepadModsetInput> = navi
+            .modset
+            .iter()
+            .map(|set| {
+                if set.activator.len() != crate::config::MODSET_MAX_BUTTONS {
+                    anyhow::bail!("modset activator must contain exactly 1 button or trigger axis");
+                }
+                gamepad_modset_input(&set.activator[0])
+            })
+            .collect::<Result<_>>()?;
+        let mod_buttons = activators
+            .iter()
+            .filter_map(|input| match *input {
+                GamepadModsetInput::Button(code) => Some(code),
+                GamepadModsetInput::Axis(_) => None,
+            })
+            .collect();
         Ok(Self {
             xhb_enabled: navi.xhb.enabled,
             xhb_activation: navi.xhb.activation,
@@ -199,25 +216,8 @@ impl NaviRuntime {
                 .iter()
                 .map(|set| navi_action_map(&set.bindings))
                 .collect::<Result<_>>()?,
-            activators: navi
-                .modset
-                .iter()
-                .map(|set| {
-                    set.activator
-                        .iter()
-                        .map(|button| gamepad_modset_input(button))
-                        .collect()
-                })
-                .collect::<Result<_>>()?,
-            mod_buttons: navi
-                .modset
-                .iter()
-                .flat_map(|set| &set.activator)
-                .filter_map(|button| match gamepad_modset_input(button) {
-                    Ok(GamepadModsetInput::Button(code)) => Some(code),
-                    _ => None,
-                })
-                .collect(),
+            activators,
+            mod_buttons,
             mode_toggle: config.mode_toggle_codes()?,
             open_combo: config.open_combo_codes()?,
             default_mode: config.mode.default,
@@ -1237,7 +1237,14 @@ mod tests {
 
     #[test]
     fn navi_modsets_resolve_dpad_and_triggers() {
-        let mut tracker = navi_tracker();
+        let mut config = GamepadConfig::default();
+        config.navi.modset.push(modset(
+            "monitors",
+            &["ABS_Z"],
+            "BTN_DPAD_RIGHT",
+            "niri.focus-monitor-next",
+        ));
+        let mut tracker = navi_tracker_from(config);
         assert!(tracker.update(&key(KeyCode::BTN_TL, 1)).is_empty());
         assert_eq!(
             tracker.update(&key(KeyCode::BTN_DPAD_LEFT, 1)),
@@ -1249,7 +1256,6 @@ mod tests {
         tracker.update(&key(KeyCode::BTN_TL, 0));
 
         tracker.update(&abs(AbsoluteAxisCode::ABS_Z, 255));
-        tracker.update(&abs(AbsoluteAxisCode::ABS_RZ, 255));
         assert_eq!(
             tracker.update(&key(KeyCode::BTN_DPAD_RIGHT, 1)),
             vec![GamepadEvent::Navi(NaviAction::Niri(
@@ -1326,25 +1332,33 @@ mod tests {
     }
 
     #[test]
-    fn most_specific_modset_wins_regardless_of_name() {
+    fn list_order_wins_when_multiple_single_activators_are_held() {
         let mut config = GamepadConfig::default();
         config.navi.modset = Vec::from([
             modset(
-                "aaa_one_trigger",
+                "zzz_first_trigger",
                 &["ABS_Z"],
                 "BTN_DPAD_LEFT",
                 "niri.focus-monitor-prev",
             ),
             modset(
-                "zzz_two_triggers",
-                &["ABS_Z", "ABS_RZ"],
+                "aaa_second_trigger",
+                &["ABS_RZ"],
                 "BTN_DPAD_LEFT",
                 "niri.focus-monitor-next",
             ),
         ]);
         let mut tracker = navi_tracker_from(config);
-        tracker.update(&abs(AbsoluteAxisCode::ABS_Z, 255));
         tracker.update(&abs(AbsoluteAxisCode::ABS_RZ, 255));
+        tracker.update(&abs(AbsoluteAxisCode::ABS_Z, 255));
+        assert_eq!(
+            tracker.update(&key(KeyCode::BTN_DPAD_LEFT, 1)),
+            vec![GamepadEvent::Navi(NaviAction::Niri(
+                crate::config::NaviNiriAction::FocusMonitorPrev
+            ))]
+        );
+        tracker.update(&key(KeyCode::BTN_DPAD_LEFT, 0));
+        tracker.update(&abs(AbsoluteAxisCode::ABS_Z, 0));
         assert_eq!(
             tracker.update(&key(KeyCode::BTN_DPAD_LEFT, 1)),
             vec![GamepadEvent::Navi(NaviAction::Niri(

@@ -367,11 +367,6 @@ const LABEL_KEY_EXCEPTIONS: &[KeyException] = &[
         reason: "The key's _ms is a unit; the numeric widget shows ms (UX-R-050).",
     },
     KeyException {
-        key: "gamepad.navi.modset.*.activator",
-        label: "Activator Inputs",
-        reason: "Adds context the key leaves implicit.",
-    },
-    KeyException {
         key: "gamepad.navi.modset.*.name",
         label: "Modset Name",
         reason: "Adds context the key leaves implicit.",

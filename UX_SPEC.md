@@ -135,39 +135,36 @@ Modsets under `gamepad.navi.modset` replace Base bindings while their activators
 are held. D-pad hats and `BTN_DPAD_*` events resolve the same bindings.
 Navi actions call Niri directly.
 
-Each modset has an optional `name`, an `activator` list, and a `bindings`
-table. An omitted name shows the activator's button labels: `LB`, `LT Pull`,
-or a composed `LB+RB`. A name that is set must be unique and wins over the
-derived label. The derived label is never stored: it follows the controller
-layout (`L1` on a PlayStation pad, `LB` on an Xbox pad). Configure up to eight modsets with one to four distinct inputs each.
-Inputs accept evdev button names, 16-bit button codes, and trigger axes
-`ABS_Z` or `ABS_RZ`. Other axes are invalid. No two entries can have the same
-activator set, regardless of order or button aliases. Trigger inputs count as
-held at `gamepad.navi.pointer.trigger_threshold`.
+Each modset has an optional `name`, a single-entry `activator` list, and a
+`bindings` table. An omitted name shows the activator's label: `LB` or
+`LT Pull`. A name that is set must be unique and wins over the derived label.
+The derived label is never stored: it follows the controller layout (`L1` on a
+PlayStation pad, `LB` on an Xbox pad). Configure up to eight modsets with
+exactly one input each (honoring FFXIV XHB Principle 4: no gesture needs more
+than one modifier plus one button). Inputs accept evdev button names, 16-bit
+button codes, and trigger axes `ABS_Z` or `ABS_RZ`. Other axes are invalid. No
+two entries can share the same activator, including button aliases. Trigger
+inputs count as held at `gamepad.navi.pointer.trigger_threshold`.
 
-All inputs in an activator must be held. Press order does not matter. The
-largest matching activator wins; list order breaks equal-size ties. A button
-unbound in the winning modset uses Base directly. It never tries another
-modset. Releasing an activator input selects the largest remaining match,
-or Base when none matches. The old separate Hold tables and their migrations
-are removed. Old configurations require an explicit conversion before loading.
+When multiple single-activator modsets are physically held at once, config list
+order wins (first matching modset wins). A button unbound in the winning modset
+uses Base directly. It never tries another modset. Releasing an activator input
+selects the first remaining held modset in list order, or Base when none
+matches. The old separate Hold tables and their migrations are removed. Old
+configurations require an explicit conversion before loading.
 
-Defaults provide `LB` on `BTN_TL`, `RB` on `BTN_TR`, a composed `LB+RB`
-entry on both buttons, and `LT Pull+RT Pull` on both trigger axes. The first
-entry focuses workspaces and windows. The second and composed entries move
-windows and columns. The trigger entry focuses and moves between monitors.
-The trigger entry precedes the composed entry and wins when both match.
-These bindings include the old default Hold actions. The default buttons are
-the left and right shoulders; every activator is editable.
+Defaults provide `LB` on `BTN_TL` and `RB` on `BTN_TR`. The first entry focuses
+workspaces and windows. The second entry moves windows and columns. The default
+buttons are the left and right shoulders; every activator is editable.
 
 Settings stay under `gamepad.navi.xhb`. `enabled` defaults to true.
-`activation = "hold"` selects while held. `toggle` latches an unused single-button
-tap and clears it on the next tap of that button. Another single-button tap
-switches the latch. `mixed` latches only a clean tap within `tap_ms`.
-The default tap window is 280 ms; the valid range is 150 through 500 ms.
-Composed activators and activators containing axes are hold-only in every mode.
-A physical match takes precedence over a latch. Mode switches, recovery,
-and disconnects clear the state.
+`activation = "hold"` selects while held. `toggle` latches an unused
+single-button tap and clears it on the next tap of that button. Another
+single-button tap switches the latch. `mixed` latches only a clean tap within
+`tap_ms`. The default tap window is 280 ms; the valid range is 150 through
+500 ms. Trigger-axis activators are hold-only in every mode. A physical match
+takes precedence over a latch. Mode switches, recovery, and disconnects clear
+the state.
 
 `return_after_action` defaults to false. When true, an action from the active
 modset's own table clears only a latch. A physically held activator remains
@@ -199,17 +196,16 @@ toolbar and drawing keep their rects when a panel opens.
 Every layer uses the same controller drawing. Overrides use the accent colour.
 Unbound inputs show their Base actions dimmed with “(Base)”. Activator buttons
 have an Activator badge and a ring. Trigger-axis activators show
-“Activator · pull” on the LT or RT callout. Composed layers inherit Base
-directly, without inheriting their component layers. Selecting a callout opens
+“Activator Pull” on the LT or RT callout. Selecting a callout opens
 the binding dock for the selected layer.
 
-The selected layer shows hold, toggle, or mixed activation. Composed and
-trigger-axis activators show hold only. Layer settings contains enable,
-activation, tap window, clear latch, name, activator chips, and Delete for
-the selected modset. Delete requires confirmation. Activator chips select one
-to four valid inputs. Press together edits the Open popup and Game / Desktop
-combos and the shared Trigger counts as held at slider. Display holds Layout,
-Lines, Reset all, and the default diff with Revert. The daemon validator
+The selected layer shows hold, toggle, or mixed activation. Trigger-axis
+activators show hold only. Layer settings contains enable, activation, tap
+window, clear latch, name, activator chips, and Delete for the selected modset.
+Delete requires confirmation. Activator chips select one valid button or trigger
+axis (single-select replacement). Press together edits the Open popup and Game /
+Desktop combos and the shared Trigger counts as held at slider. Display holds
+Layout, Lines, Reset all, and the default diff with Revert. The daemon validator
 prevents invalid changes and supplies messages on the field through hover
 cards. Field errors block Save.
 

@@ -338,11 +338,11 @@ activation = "hold"         # Single-button entries: hold, toggle, or mixed.
 tap_ms = 280                # Clean tap window in Mixed mode; valid range: 150-500 ms.
 return_after_action = false # Clear a latch after a modset binding. Held activators stay active.
 
-# At most 8 entries; each activator has 1-4 distinct buttons or trigger axes.
-# The largest matching activator wins. List order breaks equal-size ties.
+# At most 8 entries; each activator has 1 button or trigger axis (ABS_Z/ABS_RZ).
+# When multiple activators are held, config list order wins.
 # An unbound button uses Base, without trying another modset.
-# Composed and trigger activators are hold-only. Order does not matter.
-# A modset is named after its activator buttons; add name = "..." to rename it.
+# Trigger activators are hold-only.
+# A modset is named after its activator; add name = "..." to rename it.
 [[gamepad.navi.modset]]
 activator = ["BTN_TL"] # The default is the left shoulder button.
 [gamepad.navi.modset.bindings]
@@ -353,24 +353,6 @@ BTN_DPAD_DOWN = "niri.focus-window-next"
 
 [[gamepad.navi.modset]]
 activator = ["BTN_TR"] # The default is the right shoulder button.
-[gamepad.navi.modset.bindings]
-BTN_DPAD_LEFT = "niri.move-window-workspace-prev"
-BTN_DPAD_RIGHT = "niri.move-window-workspace-next"
-BTN_DPAD_UP = "niri.move-column-left"
-BTN_DPAD_DOWN = "niri.move-column-right"
-
-# Keep monitor actions first when both composed activators match.
-[[gamepad.navi.modset]]
-activator = ["ABS_Z", "ABS_RZ"]
-[gamepad.navi.modset.bindings]
-BTN_DPAD_LEFT = "niri.focus-monitor-prev"
-BTN_DPAD_RIGHT = "niri.focus-monitor-next"
-BTN_DPAD_UP = "niri.move-window-monitor-prev"
-BTN_DPAD_DOWN = "niri.move-window-monitor-next"
-BTN_SOUTH = "niri.focus-monitor-next"
-
-[[gamepad.navi.modset]]
-activator = ["BTN_TL", "BTN_TR"]
 [gamepad.navi.modset.bindings]
 BTN_DPAD_LEFT = "niri.move-window-workspace-prev"
 BTN_DPAD_RIGHT = "niri.move-window-workspace-next"

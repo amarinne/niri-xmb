@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const XHB_TAP_MIN_MS: u64 = 150;
 pub const XHB_TAP_MAX_MS: u64 = 500;
 pub const MODSET_MAX_COUNT: usize = 8;
-pub const MODSET_MAX_BUTTONS: usize = 4;
+pub const MODSET_MAX_BUTTONS: usize = 1;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -90,20 +90,6 @@ pub fn default_modsets() -> Vec<GamepadModsetConfig> {
     vec![
         entry("", &["BTN_TL"], &navigation),
         entry("", &["BTN_TR"], &movement),
-        // Keep monitor actions ahead of the composed button entry on a tie.
-        entry(
-            "",
-            &["ABS_Z", "ABS_RZ"],
-            &[
-                ("BTN_DPAD_LEFT", "niri.focus-monitor-prev"),
-                ("BTN_DPAD_RIGHT", "niri.focus-monitor-next"),
-                ("BTN_DPAD_UP", "niri.move-window-monitor-prev"),
-                ("BTN_DPAD_DOWN", "niri.move-window-monitor-next"),
-                ("BTN_SOUTH", "niri.focus-monitor-next"),
-            ],
-        ),
-        // The old equal-size fallback selected the window map.
-        entry("", &["BTN_TL", "BTN_TR"], &movement),
     ]
 }
 
@@ -223,8 +209,10 @@ pub fn validate_modsets(sets: &[GamepadModsetConfig]) -> Vec<String> {
         if !names.insert(set.display_name()) {
             errors.push(format!("{path}.name must be unique"));
         }
-        if set.activator.is_empty() || set.activator.len() > MODSET_MAX_BUTTONS {
-            errors.push(format!("{path}.activator must contain 1 to {MODSET_MAX_BUTTONS} distinct buttons or trigger axes"));
+        if set.activator.len() != MODSET_MAX_BUTTONS {
+            errors.push(format!(
+                "{path}.activator must contain exactly 1 button or trigger axis"
+            ));
         }
         let mut codes = BTreeSet::new();
         let mut valid = true;
@@ -254,10 +242,12 @@ pub fn validate_modsets(sets: &[GamepadModsetConfig]) -> Vec<String> {
                 }
             }
         }
-        if valid && !codes.is_empty() && !activators.insert(codes) {
-            errors.push(format!(
-                "{path}.activator must be unique regardless of button order"
-            ));
+        if valid
+            && set.activator.len() == MODSET_MAX_BUTTONS
+            && let Some(code) = codes.iter().next().copied()
+            && !activators.insert(code)
+        {
+            errors.push(format!("{path}.activator must be unique"));
         }
         for button in set.bindings.keys() {
             if super::gamepad_button_code(button).is_ok_and(|code| modifiers.contains(&code)) {
@@ -281,12 +271,10 @@ mod tests {
         assert!(validate_modsets(&sets).is_empty());
         assert_eq!(modset_label(&sets, 0), "LB");
         assert_eq!(modset_label(&sets, 1), "RB");
-        assert_eq!(modset_label(&sets, 2), "LT Pull+RT Pull");
-        assert_eq!(modset_label(&sets, 3), "LB+RB");
         let mut custom = sets.clone();
         custom[0].name = "Navigation".into();
         assert_eq!(modset_label(&custom, 0), "Navigation");
-        assert_eq!(modset_label(&custom, 3), "LB+RB");
+        assert_eq!(modset_label(&custom, 1), "RB");
         let config = super::super::GamepadNaviConfig::default();
         let restored =
             toml::from_str::<super::super::GamepadNaviConfig>(&toml::to_string(&config).unwrap())
@@ -317,9 +305,9 @@ mod tests {
             bindings: BTreeMap::new(),
         };
         assert_eq!(set(&["BTN_TL"]).display_name(), "LB");
-        assert_eq!(set(&["BTN_TL", "BTN_TR"]).display_name(), "LB+RB");
-        assert_eq!(set(&["ABS_Z", "ABS_RZ"]).display_name(), "LT Pull+RT Pull");
-        assert_eq!(set(&["BTN_TL", "BTN_TR"]).display_name(), "LB+RB");
+        assert_eq!(set(&["BTN_TR"]).display_name(), "RB");
+        assert_eq!(set(&["ABS_Z"]).display_name(), "LT Pull");
+        assert_eq!(set(&["ABS_RZ"]).display_name(), "RT Pull");
         assert_eq!(set(&["0x130"]).display_name(), "A");
         let mut named = set(&["BTN_TL"]);
         named.name = " Navigation ".into();
@@ -337,7 +325,7 @@ mod tests {
     #[test]
     fn derived_names_are_not_stored_in_config_json() {
         let config: super::super::GamepadNaviConfig = toml::from_str(
-            "modset = [{ activator = ['BTN_TL', 'BTN_TR'], bindings = { BTN_SOUTH = 'key.q' } }]",
+            "modset = [{ activator = ['BTN_TL'], bindings = { BTN_SOUTH = 'key.q' } }]",
         )
         .unwrap();
         let json = serde_json::to_value(&config).unwrap();
@@ -345,7 +333,7 @@ mod tests {
         let saved = toml::to_string(&config).unwrap();
         assert!(!saved.contains("name"), "{saved}");
         let named: super::super::GamepadNaviConfig = toml::from_str(
-            "modset = [{ name = 'LB+RB', activator = ['BTN_TL', 'BTN_TR'] }, { name = 'Nav', activator = ['BTN_TL'] }]",
+            "modset = [{ name = 'LB', activator = ['BTN_TL'] }, { name = 'Nav', activator = ['BTN_TR'] }]",
         )
         .unwrap();
         let json = serde_json::to_value(&named).unwrap();
@@ -353,14 +341,22 @@ mod tests {
         assert_eq!(json["modset"][1]["name"], "Nav");
     }
     #[test]
-    fn constraints_reject_alias_duplicates_axes_empty_and_oversized_entries() {
+    fn constraints_reject_alias_duplicates_axes_empty_and_multi_activator_entries() {
         for (activator, expected) in [
-            (vec![], "1 to 4"),
+            (vec![], "must contain exactly 1 button or trigger axis"),
             (vec!["ABS_X"], "activator"),
+            (
+                vec!["BTN_TL", "BTN_TR"],
+                "must contain exactly 1 button or trigger axis",
+            ),
+            (
+                vec!["ABS_Z", "ABS_RZ"],
+                "must contain exactly 1 button or trigger axis",
+            ),
             (vec!["BTN_TL", "310"], "duplicate"),
             (
                 vec!["BTN_SOUTH", "BTN_EAST", "BTN_NORTH", "BTN_WEST", "BTN_TL"],
-                "1 to 4",
+                "must contain exactly 1 button or trigger axis",
             ),
         ] {
             let sets = vec![GamepadModsetConfig {
@@ -368,17 +364,16 @@ mod tests {
                 activator: activator.into_iter().map(str::to_string).collect(),
                 bindings: BTreeMap::new(),
             }];
+            let errors = validate_modsets(&sets);
             assert!(
-                validate_modsets(&sets)
-                    .iter()
-                    .any(|error| error.contains(expected))
+                errors.iter().any(|error| error.contains(expected)),
+                "{sets:?}: {errors:?}"
             );
         }
         let mut sets = default_modsets();
-        sets.push(sets[2].clone());
-        sets.last_mut().unwrap().activator.reverse();
-        sets[2].name = "Monitors".into();
-        sets.last_mut().unwrap().name = "Monitors".into();
+        sets.push(sets[0].clone());
+        sets[0].name = "Left".into();
+        sets.last_mut().unwrap().name = "Left".into();
         let errors = validate_modsets(&sets);
         assert!(
             errors
@@ -388,7 +383,7 @@ mod tests {
         assert!(
             errors
                 .iter()
-                .any(|error| error.contains("regardless of button order"))
+                .any(|error| error.contains("activator must be unique"))
         );
         sets.resize(9, sets[0].clone());
         assert!(validate_modsets(&sets)[0].contains("at most 8"));
@@ -451,11 +446,9 @@ mod tests {
     #[test]
     fn default_modsets_match_spec_activators_order_and_bindings() {
         let sets = default_modsets();
-        assert_eq!(sets.len(), 4);
+        assert_eq!(sets.len(), 2);
         assert_eq!(sets[0].activator, vec!["BTN_TL"]);
         assert_eq!(sets[1].activator, vec!["BTN_TR"]);
-        assert_eq!(sets[2].activator, vec!["ABS_Z", "ABS_RZ"]);
-        assert_eq!(sets[3].activator, vec!["BTN_TL", "BTN_TR"]);
 
         assert_eq!(
             sets[0].bindings,
@@ -479,20 +472,6 @@ mod tests {
             ("BTN_DPAD_DOWN".into(), "niri.move-column-right".into()),
         ]);
         assert_eq!(sets[1].bindings, expected_movement);
-        assert_eq!(sets[3].bindings, expected_movement);
-        assert_eq!(
-            sets[2].bindings,
-            BTreeMap::from([
-                ("BTN_DPAD_LEFT".into(), "niri.focus-monitor-prev".into()),
-                ("BTN_DPAD_RIGHT".into(), "niri.focus-monitor-next".into()),
-                ("BTN_DPAD_UP".into(), "niri.move-window-monitor-prev".into()),
-                (
-                    "BTN_DPAD_DOWN".into(),
-                    "niri.move-window-monitor-next".into()
-                ),
-                ("BTN_SOUTH".into(), "niri.focus-monitor-next".into()),
-            ])
-        );
 
         let single_axis = |axis: &str| GamepadModsetConfig {
             name: String::new(),
@@ -504,7 +483,7 @@ mod tests {
     }
 
     #[test]
-    fn modset_validation_enforces_max_arity_aliases_invalid_axes_and_activator_bindings() {
+    fn modset_validation_enforces_single_activator_aliases_invalid_axes_and_activator_bindings() {
         let entry =
             |name: &str, activator: &[&str], bindings: &[(&str, &str)]| GamepadModsetConfig {
                 name: name.into(),
@@ -515,26 +494,37 @@ mod tests {
                     .collect(),
             };
 
-        // Eight valid modsets including a four-input composed activator and numeric button codes.
+        // Eight valid single-activator modsets including numeric button codes and trigger axes.
         let eight = vec![
             entry("One", &["310"], &[("BTN_SOUTH", "key.a")]),
             entry("Two", &["0x137"], &[("BTN_SOUTH", "key.b")]),
             entry("Three", &["ABS_Z"], &[("BTN_SOUTH", "key.c")]),
             entry("Four", &["ABS_RZ"], &[("BTN_SOUTH", "key.d")]),
-            entry("Five", &["BTN_TL", "BTN_TR"], &[("BTN_SOUTH", "key.e")]),
-            entry("Six", &["ABS_Z", "ABS_RZ"], &[("BTN_SOUTH", "key.f")]),
-            entry("Seven", &["BTN_THUMBL", "ABS_Z"], &[("BTN_SOUTH", "key.g")]),
-            entry(
-                "Eight",
-                &["BTN_THUMBL", "BTN_THUMBR", "ABS_Z", "ABS_RZ"],
-                &[("BTN_SOUTH", "key.h")],
-            ),
+            entry("Five", &["BTN_THUMBL"], &[("BTN_SOUTH", "key.e")]),
+            entry("Six", &["BTN_THUMBR"], &[("BTN_SOUTH", "key.f")]),
+            entry("Seven", &["BTN_WEST"], &[("BTN_SOUTH", "key.g")]),
+            entry("Eight", &["BTN_NORTH"], &[("BTN_SOUTH", "key.h")]),
         ];
         assert!(
             validate_modsets(&eight).is_empty(),
             "{:?}",
             validate_modsets(&eight)
         );
+
+        // Multi-activator modsets (2+ inputs) are rejected.
+        for bad_multi in [
+            &["BTN_TL", "BTN_TR"][..],
+            &["ABS_Z", "ABS_RZ"][..],
+            &["BTN_TL", "ABS_Z"][..],
+        ] {
+            let errors = validate_modsets(&[entry("Multi", bad_multi, &[])]);
+            assert!(
+                errors
+                    .iter()
+                    .any(|error| error.contains("must contain exactly 1 button or trigger axis")),
+                "{bad_multi:?}: {errors:?}"
+            );
+        }
 
         // Non-trigger axes are rejected.
         for (bad_axis, expected) in [
@@ -551,16 +541,16 @@ mod tests {
             );
         }
 
-        // Cross-entry activator uniqueness rejects reordered numeric aliases even with distinct names.
+        // Cross-entry activator uniqueness rejects numeric aliases even with distinct names.
         let alias_collision = vec![
-            entry("First", &["BTN_TL", "BTN_TR"], &[]),
-            entry("Second", &["0x137", "310"], &[]),
+            entry("First", &["BTN_TL"], &[]),
+            entry("Second", &["310"], &[]),
         ];
         let errors = validate_modsets(&alias_collision);
         assert!(
             errors
                 .iter()
-                .any(|error| error.contains("regardless of button order")),
+                .any(|error| error.contains("activator must be unique")),
             "{errors:?}"
         );
 
