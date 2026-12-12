@@ -200,8 +200,8 @@ impl StudioApp {
             });
             ui.add_space(8.0);
         }
-        // Keep the last control row clear of the floating shortcut hint pill.
-        ui.add_space(44.0);
+        // Breathing room below the last control card above the bottom hint bar.
+        ui.add_space(16.0);
     }
 
     fn popup_tabs_panel(&mut self, ui: &mut Ui) {

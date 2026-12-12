@@ -1,5 +1,12 @@
 # Changes
 
+## Unreleased
+
+- Change gamepad modsets to a single activator per modset (`LB` and `RB` by default), replacing multi-activator chords; legacy v0.4.0 multi-activator entries are ignored with a warning on daemon load while Config Studio validation flags them for removal.
+- Fix popup window titles colliding with neighboring icons, hovered workspace outlines, and drag insertion lines; soften vertical edge fade on narrow scrolled stacks, add contrast-aware light-theme fallback icon tiles, and clarify window hover and floating rings.
+- Change Config Studio Panel and Bars pages to pin `Live Preview` while scrolling, mark theme-file-owned style fields with accent dots and a save-target legend, separate bar-only `Surface` and `Gap` into a `Bar Style` card, widen sliders to two-column grids, and gate inactive `Fixed X/Y` and `Follow Delay` fields.
+- Change Config Studio first-run setup to reserve a slim centered bottom key-hint bar (eliminating control overlap), center the `Gamepad Off` opt-in card, show Title Case labels in `Preset`, `Default Mode`, and `Theme File` dropdowns, paint crisp vector shoulder/trigger badges with shape-matched activator halos, align `Speed Pedals` with `Pointer Curve`, and put Keyboard search and filters on one toolbar row.
+
 ## 0.4.0 (2026-12-03)
 
 - Overhaul onboarding to be Panel-first and modular: lead `README.md`, `CONFIG_STUDIO.md`, and `niri-xmb-config-studio.desktop` with the workspace Panel and split optional guides into `docs/{noctalia,gamepad,flydigi}.md`; default `gamepad.enabled` to `false` (skipping `/dev/input` discovery, `/dev/uinput` emitter setup, and Studio pad takeover until enabled); accept `[panel]` as a serde alias for `[popup]` and reject unknown top-level config keys; add `niri-xmb init`, align `config/niri-xmb.toml.example` strictly with built-in defaults, and tighten `--help` and CLI diagnostics.

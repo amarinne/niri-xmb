@@ -943,6 +943,62 @@ fn json_resolution_matches_daemon_theme_merge() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+#[test]
+fn load_drops_legacy_v040_multi_activator_modsets_while_strict_parse_rejects_them() {
+    let dir = std::env::temp_dir().join(format!(
+        "niri-xmb-config-legacy-modsets-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let config_path = dir.join("config.toml");
+    let source = r#"
+[gamepad]
+enabled = true
+
+[[gamepad.navi.modset]]
+activator = ["BTN_TL"]
+[gamepad.navi.modset.bindings]
+BTN_DPAD_LEFT = "niri.focus-workspace-prev"
+
+[[gamepad.navi.modset]]
+activator = ["BTN_TR"]
+[gamepad.navi.modset.bindings]
+BTN_DPAD_RIGHT = "niri.move-window-workspace-next"
+
+[[gamepad.navi.modset]]
+activator = ["BTN_TL", "BTN_TR"]
+[gamepad.navi.modset.bindings]
+BTN_DPAD_UP = "niri.move-window-workspace-prev"
+
+[[gamepad.navi.modset]]
+activator = ["ABS_Z", "ABS_RZ"]
+[gamepad.navi.modset.bindings]
+BTN_SOUTH = "niri.focus-monitor-next"
+"#;
+    std::fs::write(&config_path, source).unwrap();
+
+    // Disk load migrates v0.4.0 configs cleanly so upgraded daemons keep starting.
+    let loaded = Config::load(&config_path).expect("v0.4.0 config must load");
+    assert_eq!(loaded.gamepad.navi.modset.len(), 2);
+    assert_eq!(loaded.gamepad.navi.modset[0].activator, ["BTN_TL"]);
+    assert_eq!(loaded.gamepad.navi.modset[1].activator, ["BTN_TR"]);
+
+    // Strict parsing (used by Studio validation) still rejects multi-activator entries.
+    let err = format!(
+        "{:#}",
+        Config::from_toml_str(source, &dir).expect_err("strict parse must reject multi-activator")
+    );
+    assert!(
+        err.contains("must contain exactly 1 button or trigger axis"),
+        "{err}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// Colours are parsed once at load, so an invalid one is refused there
 /// rather than silently becoming black at render time.
 #[test]

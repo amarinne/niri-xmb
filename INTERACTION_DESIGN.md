@@ -516,7 +516,6 @@ The Buttons page selects Base or a modset from the Layers chips.
 Every layer uses the same controller drawing and binding dock.
 Overrides use the accent colour. Inherited actions show “(Base)” in dim text.
 Activators have a ring and an Activator badge. Trigger axes show “Activator · pull”.
-Composed layers inherit Base directly, without inheriting component bindings.
 The selected layer shows hold, toggle, mixed, or hold only for trigger inputs.
 The collapsed Layer settings group edits activation, name, and activator chips.
 The daemon validator prevents invalid chip selections and supplies field messages.

@@ -390,7 +390,7 @@ struct StudioApp {
     /// Main menu (close at the rail): Save & Restart, Undo, Redo, Restart
     /// daemon, Changes.
     show_menu: bool,
-    /// The floating key-hint pill at the bottom; a stored preference.
+    /// Bottom status footer showing active input mode and key hints.
     show_hints: bool,
     /// Selected menu row. Always an enabled one; arrows skip disabled rows.
     menu_index: usize,

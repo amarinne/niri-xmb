@@ -1038,8 +1038,11 @@ impl StudioApp {
                         keycap(ui, key);
                         ui.label(RichText::new(verb).size(10.0).color(TEXT_DIM));
                     }
-                    let end_x = ui.cursor().min.x;
-                    ui.data_mut(|data| data.insert_temp(width_id, (end_x - start_x).max(0.0)));
+                    let width = (ui.cursor().min.x - start_x).max(0.0);
+                    ui.data_mut(|data| data.insert_temp(width_id, width));
+                    if (width - measured).abs() > 0.5 {
+                        ctx.request_repaint();
+                    }
                 });
             });
     }

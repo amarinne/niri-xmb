@@ -72,8 +72,9 @@ impl Config {
         };
         let value: toml::Value = toml::from_str(&source).context("failed to parse config")?;
         let config_dir = path.parent().unwrap_or_else(|| Path::new("."));
-        let config = Self::resolve_toml_value(value, config_dir, false)
+        let mut config = Self::resolve_toml_value(value, config_dir, false)
             .with_context(|| format!("while loading {}", path.display()))?;
+        config.drop_legacy_multi_activator_modsets(path);
         config
             .validate()
             .context("invalid configuration")
@@ -162,6 +163,29 @@ impl Config {
             config.validate().context("invalid configuration")?;
         }
         Ok(config)
+    }
+
+    /// Drop legacy v0.4.0 multi-activator modsets on disk load so existing
+    /// configs keep starting after the single-activator change. Strict
+    /// validation (`from_toml_str` / Studio patch checks) still rejects them.
+    fn drop_legacy_multi_activator_modsets(&mut self, path: &Path) {
+        let mut index = 0usize;
+        self.gamepad.navi.modset.retain(|set| {
+            let current = index;
+            index += 1;
+            if set.activator.len() > 1 {
+                tracing::warn!(
+                    path = %path.display(),
+                    modset_index = current,
+                    modset = %set.display_name(),
+                    activator = ?set.activator,
+                    "ignoring removed multi-activator modset from legacy config; \
+                     edit or remove it to use a single activator"
+                );
+                return false;
+            }
+            true
+        });
     }
 
     /// Apply deprecated switches without silently changing behavior.

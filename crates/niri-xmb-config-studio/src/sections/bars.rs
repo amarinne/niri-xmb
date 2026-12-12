@@ -169,8 +169,8 @@ impl StudioApp {
                 }
             }
         });
-        // Keep the last bar control row clear of the floating shortcut hint pill.
-        ui.add_space(44.0);
+        // Breathing room below the last bar card above the bottom hint bar.
+        ui.add_space(16.0);
     }
 
     fn bar_identity(&mut self, ui: &mut Ui, base: &str, max_width: u64, max_height: u64) {
