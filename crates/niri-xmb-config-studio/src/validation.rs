@@ -1028,17 +1028,27 @@ mod tests {
     }
 
     #[test]
-    fn equal_modset_activators_are_flagged_at_the_input() {
+    fn equal_and_multi_modset_activators_are_flagged_at_the_input() {
         let model = json!({"gamepad": {"navi": {"modset": [
-            {"name": "One", "activator": ["BTN_TL", "BTN_TR"], "bindings": {}},
-            {"name": "Two", "activator": ["BTN_TR", "310"], "bindings": {}}
+            {"name": "One", "activator": ["BTN_TL"], "bindings": {}},
+            {"name": "Two", "activator": ["310"], "bindings": {}},
+            {"name": "Multi", "activator": ["BTN_TR", "ABS_Z"], "bindings": {}}
         ]}}});
         let errors = errors_for(model);
         assert!(
             errors
                 .iter()
                 .any(|error| error.path == "gamepad.navi.modset.1.activator"
-                    && error.message.contains("regardless of button order")),
+                    && error.message.contains("activator must be unique")),
+            "{errors:?}"
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.path == "gamepad.navi.modset.2.activator"
+                    && error
+                        .message
+                        .contains("must contain exactly 1 button or trigger axis")),
             "{errors:?}"
         );
     }

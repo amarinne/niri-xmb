@@ -156,7 +156,11 @@ mod tests {
         let before = json!({"gamepad":{"navi":{"modset":[{"name":"Custom","activator":["BTN_WEST"],"bindings":{"BTN_SOUTH":"key.a"}}]}}});
         let mut after = before.clone();
         after["gamepad"]["navi"]["modset"][0]["bindings"]["BTN_SOUTH"] = json!("key.b");
-        after["gamepad"]["navi"]["modset"][0]["activator"] = json!(["BTN_NORTH", "ABS_Z"]);
+        after["gamepad"]["navi"]["modset"][0]["activator"] = json!(["ABS_Z"]);
+        after["gamepad"]["navi"]["modset"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"activator": ["BTN_NORTH"], "bindings": {}}));
         let patch = compute_patch(&before, &after);
         assert_eq!(patch.set.len(), 1);
         let rows = change_rows(&before, &patch, "config.toml");
@@ -167,11 +171,17 @@ mod tests {
             .unwrap();
         assert_eq!(binding.before, "\"key.a\"");
         assert_eq!(binding.after, "\"key.b\"");
+        let activator = rows
+            .iter()
+            .find(|row| row.path.ends_with("activator.0"))
+            .unwrap();
+        assert_eq!(activator.before, "\"BTN_WEST\"");
+        assert_eq!(activator.after, "\"ABS_Z\"");
         let deleted = change_rows(&after, &compute_patch(&after, &before), "config.toml");
         assert!(
             deleted
                 .iter()
-                .any(|row| row.path.ends_with("activator.1") && row.removed)
+                .any(|row| row.path.ends_with("modset.1.activator.0") && row.removed)
         );
     }
 

@@ -43,7 +43,7 @@ BTN_DPAD_LEFT = "key.left"
 
 [[gamepad.navi.modset]]
 name = "Monitors"
-activator = ["ABS_Z", "ABS_RZ"]
+activator = ["ABS_Z"]
 [gamepad.navi.modset.bindings]
 BTN_DPAD_LEFT = "niri.focus-monitor-prev"
 BTN_DPAD_RIGHT = "niri.focus-monitor-next"

@@ -1,4 +1,4 @@
-//! Mod set state. Largest held activator wins; list order breaks ties.
+//! Mod set state. First held activator in config list order wins.
 use crate::config::{GamepadModsetInput as Input, XhbActivation};
 use std::{
     collections::{HashMap, HashSet},
@@ -7,7 +7,7 @@ use std::{
 
 pub(super) struct XhbState {
     mode: XhbActivation,
-    activators: Vec<Vec<Input>>,
+    activators: Vec<Input>,
     down: HashSet<Input>,
     clean: HashMap<u16, Duration>,
     window: Duration,
@@ -15,7 +15,7 @@ pub(super) struct XhbState {
 }
 
 impl XhbState {
-    pub(super) fn new(mode: XhbActivation, activators: Vec<Vec<Input>>) -> Self {
+    pub(super) fn new(mode: XhbActivation, activators: Vec<Input>) -> Self {
         Self {
             mode,
             activators,
@@ -31,15 +31,12 @@ impl XhbState {
     pub(super) fn press(&mut self, code: u16, now: Duration, window: Duration) {
         self.clean.clear();
         self.window = window;
-        if self
-            .activators
-            .iter()
-            .any(|buttons| buttons.contains(&Input::Button(code)))
-        {
+        let input = Input::Button(code);
+        if self.activators.contains(&input) {
             if self.down.is_empty() {
                 self.clean.insert(code, now);
             }
-            self.down.insert(Input::Button(code));
+            self.down.insert(input);
         }
     }
     pub(super) fn release(&mut self, code: u16, now: Duration) {
@@ -53,7 +50,7 @@ impl XhbState {
                 && let Some(index) = self
                     .activators
                     .iter()
-                    .position(|buttons| buttons.as_slice() == [Input::Button(code)])
+                    .position(|input| *input == Input::Button(code))
             {
                 self.latch = if self.latch == Some(index) {
                     None
@@ -66,7 +63,7 @@ impl XhbState {
     }
     pub(super) fn axis(&mut self, code: u16, held: bool) {
         let input = Input::Axis(code);
-        if !self.activators.iter().any(|inputs| inputs.contains(&input)) {
+        if !self.activators.contains(&input) {
             return;
         }
         if held {
@@ -80,12 +77,7 @@ impl XhbState {
     pub(super) fn active(&self) -> Option<usize> {
         self.activators
             .iter()
-            .enumerate()
-            .filter(|(_, buttons)| {
-                !buttons.is_empty() && buttons.iter().all(|code| self.down.contains(code))
-            })
-            .max_by_key(|(index, buttons)| (buttons.len(), std::cmp::Reverse(*index)))
-            .map(|(index, _)| index)
+            .position(|input| self.down.contains(input))
             .or(self.latch)
     }
     /// Only the latch clears. Physical activators stay active until release.

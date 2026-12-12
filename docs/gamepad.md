@@ -97,11 +97,11 @@ In Navi mode, analog triggers scale pointer and scroll speed around the baseline
 
 `gamepad.navi.modset` holds up to eight binding maps layered over Base (`gamepad.navi.bindings`):
 
-- Each entry defines an `activator` list of 1–4 distinct buttons or trigger axes (`ABS_Z`, `ABS_RZ`), an optional `name` (overrides the derived label such as `LB` or `LB+RB`), and a `bindings` table.
-- All activator inputs must be held, in any order. The largest matching activator wins; list order breaks ties. Unbound inputs fall back directly to Base.
+- Each entry defines a single-element `activator` list with 1 button or trigger axis (`ABS_Z`, `ABS_RZ`), an optional `name` (overrides the derived label such as `LB` or `LT Pull`), and a `bindings` table.
+- When multiple single-activator modsets are held at once, config list order wins (first matching modset wins). Unbound inputs fall back directly to Base.
 - `gamepad.navi.xhb` holds shared activation settings:
   - `enabled` (default `true`)
-  - `activation`: `"hold"` (active while pressed), `"toggle"`, or `"mixed"` (latches single-button taps; composed and trigger activators are always hold-only)
+  - `activation`: `"hold"` (active while pressed), `"toggle"`, or `"mixed"` (latches single-button taps; trigger activators are always hold-only)
   - `tap_ms`: default `280`, range `150`–`500` ms
   - `return_after_action`: clears latched modsets only (held activators stay active)
 - Removed legacy keys (old fixed set keys and `gamepad.navi.layers`) fail validation; edit `config.toml` to remove or convert them, or back up the file and run `niri-xmb init`.

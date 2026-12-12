@@ -229,22 +229,31 @@ fn callout_labels_describe_each_situation() {
     assert_eq!(desktop.main, "Left Click");
     assert!(!desktop.dimmed);
 
-    // LB is a activator input in the default config: the callout keeps the tap
-    // action visible, and the modifier tag names the pages it opens.
+    // LB is an activator input in the default config: the callout keeps the tap
+    // action visible, and the modifier tag names the page it opens.
     let lb = callout_view(Template::Xbox, &model, &Situation::Desktop, "BTN_TL");
     assert_eq!(lb.main, "Back Mouse Button");
     assert_eq!(
         links::modifier_page_names(&model, Template::Xbox, "BTN_TL"),
-        ["LB", "LB+RB"]
+        ["LB"]
     );
 
-    // Trigger buttons share their axis with the modset, so the pedal is a
-    // modifier too and the mode-toggle detail reaches Guide.
-    let lt = callout_view(Template::Xbox, &model, &Situation::Desktop, "BTN_TL2");
+    // Trigger buttons share their axis with trigger modsets when configured.
+    let mut with_trigger = model.clone();
+    with_trigger["gamepad"]["navi"]["modset"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"activator": ["ABS_Z"], "bindings": {}}));
+    let lt = callout_view(
+        Template::Xbox,
+        &with_trigger,
+        &Situation::Desktop,
+        "BTN_TL2",
+    );
     assert_eq!(lt.main, "Decel");
     assert_eq!(
-        links::modifier_page_names(&model, Template::Xbox, "BTN_TL2"),
-        ["LT Pull+RT Pull"]
+        links::modifier_page_names(&with_trigger, Template::Xbox, "BTN_TL2"),
+        ["LT Pull"]
     );
     assert!(
         links::modifier_page_names(&model, Template::Xbox, "BTN_SOUTH").is_empty(),
@@ -281,11 +290,23 @@ fn a_changed_binding_renders_its_action_without_a_marker() {
 
 #[test]
 fn dpad_collapses_to_one_line_for_a_key_family() {
-    let model = default_model();
+    let mut model = default_model();
     let desktop = dpad_view(Template::Xbox, &model, &Situation::Desktop);
     assert_eq!(desktop.summary, "Arrow Keys");
     let hold = dpad_view(Template::Xbox, &model, &Situation::Set(0));
     assert_eq!(hold.summary, "Workspace Left / Right · Window Up / Down");
+    model["gamepad"]["navi"]["modset"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "activator": ["ABS_Z"],
+            "bindings": {
+                "BTN_DPAD_LEFT": "niri.focus-monitor-prev",
+                "BTN_DPAD_RIGHT": "niri.focus-monitor-next",
+                "BTN_DPAD_UP": "niri.move-window-monitor-prev",
+                "BTN_DPAD_DOWN": "niri.move-window-monitor-next",
+            }
+        }));
     let monitor = dpad_view(Template::Xbox, &model, &Situation::Set(2));
     assert_eq!(
         monitor.summary,
@@ -463,7 +484,7 @@ fn drop_retargets_the_dock_and_keeps_search() {
         "a drop keeps the filtered action list"
     );
 
-    state.open_dock_code("BTN_SOUTH", Situation::Set(3));
+    state.open_dock_code("BTN_SOUTH", Situation::Set(0));
     state.retarget_dock("BTN_DPAD_UP", &Situation::Set(1));
     assert!(matches!(
         state.dock_target(),
@@ -505,14 +526,14 @@ fn modset_fallbacks_resolve_to_the_real_action() {
 
 #[test]
 fn default_modset_chips_show_the_activator_label_once() {
-    let model = default_model();
+    let mut model = default_model();
     assert_eq!(xhb::layer_label(Template::Xbox, &model, 0), "LB");
     assert_eq!(xhb::layer_label(Template::Xbox, &model, 1), "RB");
-    assert_eq!(
-        xhb::layer_label(Template::Xbox, &model, 2),
-        "LT Pull+RT Pull"
-    );
-    assert_eq!(xhb::layer_label(Template::Xbox, &model, 3), "LB+RB");
+    model["gamepad"]["navi"]["modset"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"activator": ["ABS_Z"], "bindings": {}}));
+    assert_eq!(xhb::layer_label(Template::Xbox, &model, 2), "LT Pull");
     let mut named = model.clone();
     named["gamepad"]["navi"]["modset"][0]["name"] = json!("Navigation");
     assert_eq!(
@@ -562,7 +583,14 @@ fn new_modset_seed_stores_no_name_and_follows_the_layout() {
 #[test]
 fn inspector_lists_modset_overrides() {
     let mut model = default_model();
-    model["gamepad"]["navi"]["modset"][3]["bindings"]["BTN_SOUTH"] = json!("key.q");
+    model["gamepad"]["navi"]["modset"][1]["bindings"]["BTN_SOUTH"] = json!("key.q");
+    model["gamepad"]["navi"]["modset"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "activator": ["ABS_Z"],
+            "bindings": {"BTN_SOUTH": "niri.focus-monitor-next"}
+        }));
     let parts = inspector_parts(&model, Template::Xbox, "BTN_SOUTH");
     assert!(
         parts.iter().any(|part| part == "Base: Left Click"),
@@ -572,11 +600,9 @@ fn inspector_lists_modset_overrides() {
         parts.iter().any(|part| part == "Popup verbs: Confirm"),
         "{parts:?}"
     );
-    assert!(parts.iter().any(|part| part == "LB+RB: Q"), "{parts:?}");
+    assert!(parts.iter().any(|part| part == "RB: Q"), "{parts:?}");
     assert!(
-        parts
-            .iter()
-            .any(|part| part == "LT Pull+RT Pull: Next Monitor"),
+        parts.iter().any(|part| part == "LT Pull: Next Monitor"),
         "{parts:?}"
     );
 }
@@ -588,8 +614,8 @@ fn compact_cross_labels_use_inherited_actions_once() {
     model["gamepad"]["navi"]["bindings"]["BTN_DPAD_DOWN"] =
         json!("niri.move-window-workspace-next");
     // Unbound modset cells inherit Base.
-    model["gamepad"]["navi"]["modset"][3]["bindings"] = json!({});
-    let situation = Situation::Set(3);
+    model["gamepad"]["navi"]["modset"][1]["bindings"] = json!({});
+    let situation = Situation::Set(1);
     let view = dpad_view(Template::Xbox, &model, &situation);
     assert_eq!(view.cells[0].action, "Prev Workspace");
     assert_eq!(view.cells[3].action, "Window to Next WS");
@@ -850,11 +876,11 @@ fn dock_and_callouts_keep_their_rects_when_selection_changes() {
     assert_eq!(empty.callouts, combo.callouts);
 
     // The selected modset keeps the same drawing and dock.
-    harness.state_mut().buttons.situation = Situation::Set(2);
+    harness.state_mut().buttons.situation = Situation::Set(1);
     harness
         .state_mut()
         .buttons
-        .open_dock_code("BTN_DPAD_UP", Situation::Set(2));
+        .open_dock_code("BTN_DPAD_UP", Situation::Set(1));
     harness.step();
     let set = page_rects(&harness.ctx);
     assert!(set.dock.is_some());
@@ -1270,7 +1296,7 @@ fn set_picker_fallback_reset_and_validation_use_daemon_contract() {
     let mut model = default_model();
     let base = model["gamepad"]["navi"]["bindings"].clone();
 
-    for set in 0..4 {
+    for set in 0..modset_count(&model) {
         let situation = Situation::Set(set);
         assert_eq!(
             picker_groups(&situation),
@@ -1308,7 +1334,7 @@ fn set_picker_fallback_reset_and_validation_use_daemon_contract() {
     // Reset keeps the modset settings, so repair the invalid value first
     // and prove it survives along with a cleared set map.
     model["gamepad"]["navi"]["xhb"]["tap_ms"] = json!(310);
-    model["gamepad"]["navi"]["modset"][3]["bindings"] = json!({"BTN_SOUTH": "key.q"});
+    model["gamepad"]["navi"]["modset"][1]["bindings"] = json!({"BTN_SOUTH": "key.q"});
     reset_bindings_model(&mut model);
     assert_eq!(model["gamepad"]["navi"]["xhb"]["tap_ms"], json!(310));
     assert_eq!(
@@ -1346,7 +1372,7 @@ fn drag_and_drop_assigns_in_set_view() {
     };
     open_bindings(&mut harness);
     // Every modset stays visible, including an empty one.
-    let situation = Situation::Set(3);
+    let situation = Situation::Set(1);
     harness.state_mut().buttons.situation = situation.clone();
     harness
         .state_mut()
@@ -1371,7 +1397,7 @@ fn drag_and_drop_assigns_in_set_view() {
     assert_eq!(harness.state().model["gamepad"]["navi"]["bindings"], before);
     // The selected drawing has one pair of crosses. Copy an inherited Base
     // action between slots without writing to a different modset.
-    harness.state_mut().model["gamepad"]["navi"]["modset"][3]["bindings"]
+    harness.state_mut().model["gamepad"]["navi"]["modset"][1]["bindings"]
         .as_object_mut()
         .unwrap()
         .remove("BTN_DPAD_UP");
@@ -1441,7 +1467,7 @@ fn open_dock_shows_all_its_content_without_scrolling() {
 
 #[test]
 fn shoulders_and_triggers_are_the_modifiers_of_their_pages() {
-    let model = default_model();
+    let mut model = default_model();
     assert_eq!(
         links::page_modifiers(&model, &Situation::Set(0)),
         ["BTN_TL"]
@@ -1450,16 +1476,22 @@ fn shoulders_and_triggers_are_the_modifiers_of_their_pages() {
         links::page_modifiers(&model, &Situation::Set(1)),
         ["BTN_TR"]
     );
-    assert_eq!(
-        links::page_modifiers(&model, &Situation::Set(3)),
-        ["BTN_TL", "BTN_TR"]
-    );
     assert!(links::page_modifiers(&model, &Situation::Desktop).is_empty());
-    // The monitor modset names its own inputs and activates with
-    // both triggers.
+    // Trigger-axis modsets map to their physical trigger buttons on the drawing.
+    model["gamepad"]["navi"]["modset"]
+        .as_array_mut()
+        .unwrap()
+        .extend([
+            json!({"activator": ["ABS_Z"], "bindings": {}}),
+            json!({"activator": ["ABS_RZ"], "bindings": {}}),
+        ]);
     assert_eq!(
         links::page_modifiers(&model, &Situation::Set(2)),
-        ["BTN_TL2", "BTN_TR2"]
+        ["BTN_TL2"]
+    );
+    assert_eq!(
+        links::page_modifiers(&model, &Situation::Set(3)),
+        ["BTN_TR2"]
     );
     // Every modifier button has its own colour.
     let colors = ["BTN_TL", "BTN_TR", "BTN_TL2", "BTN_TR2"].map(links::modifier_color);
@@ -1469,14 +1501,15 @@ fn shoulders_and_triggers_are_the_modifiers_of_their_pages() {
             "colour {index} repeats"
         );
     }
-    // Tabs carry one colour bar per modifier of their page.
+    // Each modset tab carries one colour bar for its single activator.
     let app_marks = |situation: &Situation| {
         links::page_modifiers(&model, situation)
             .into_iter()
             .map(links::modifier_color)
             .count()
     };
-    assert_eq!(app_marks(&Situation::Set(3)), 2);
+    assert_eq!(app_marks(&Situation::Set(0)), 1);
+    assert_eq!(app_marks(&Situation::Set(2)), 1);
 }
 
 #[test]

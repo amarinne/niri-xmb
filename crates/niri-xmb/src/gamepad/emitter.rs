@@ -138,7 +138,7 @@ mod tests {
             .navi
             .bindings
             .insert("BTN_WEST".into(), "key.f9".into());
-        config.navi.modset[2]
+        config.navi.modset[1]
             .bindings
             .insert("BTN_SOUTH".into(), "key.f8".into());
         let codes = keyboard_codes(&config).unwrap();

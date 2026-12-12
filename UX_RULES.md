@@ -53,7 +53,7 @@ controller-studio and UI hill-climb plans of 2026-11-04 in the same
 | UX-R-032 | Make the sticks act as a normal mouse, also while the popup is open. The popup treats that pointer as a normal mouse. | "Sticks emulate a normal mouse and move regardless of the popup" (condensed by INT) | state owner decisions 2026-11-04 (3), POP-5 | review | daemon tests for POP-5 |
 | UX-R-033 | Send a button bound to a keyboard key as a normal key down and key up. The compositor does the repeating. | "least responsibility" (condensed by INT) | state owner decisions 2026-11-04 (1), DESK-1 | review | daemon tests for DESK-1 |
 | UX-R-014 | Name pad buttons with PlayStation names in owner-facing text: x is cross (South), circle is East, square is West, triangle is North. | "im usually mentioning buttons in ps mapping, x is cross" | nav brief answer 5, 2026-11-05; memory `owner-pad-button-names` | review | — |
-| UX-R-031 | Call shoulder sets "modsets". A modset may have several activator buttons; a combined set is composed, not a separate key. Modifier names must not clash with mouse or keyboard names. | "i dont like bank / mod set" (brief); "it should be modset as key, allow setting more modsets, 1+2 should not be a key, they should be composed."; "m1 m2 conflict with mouse button ... shift, alt ... confuse with keyboard" | state MODSET-1, 2026-11-05 (L1004); L970, 2026-11-04 | review | — |
+| UX-R-031 | Call shoulder sets "modsets". Each modset has exactly one activator (a single button or trigger axis `ABS_Z`/`ABS_RZ`), honoring FFXIV XHB Principle 4 ("no gesture needs more than one modifier plus one button"). Modifier names must not clash with mouse or keyboard names. (History: 2026-11-05 originally allowed composed 2–4 input activators; owner ruled 2026-12-12 to scrap multi-activator modsets for `UIH-5-OWNER`.) | "i dont like bank / mod set" (brief); "m1 m2 conflict with mouse button ... shift, alt ... confuse with keyboard"; "scrap multi activator" (2026-12-12, `UIH-5-OWNER`) | state MODSET-1, 2026-11-05 (L1004); L970, 2026-11-04; owner ruling 2026-12-12 (`UIH-5-OWNER`) | review | `validate_modsets` (`MODSET_MAX_BUTTONS = 1`) |
 
 ### Fields, numbers, and text
 
@@ -128,7 +128,8 @@ These are not rules. They stay listed so they do not come back.
 | The studio binding takes priority inside the studio (CS-8, "within the studio the studio bind takes prio"); the "In the studio" tab | UX-R-005: no studio mapping | state UI-4, UI-5, 2026-11-05 |
 | "Keep these controls?" probation (CS-9) | Dropped: "skip that. its probably overengineering" | state 2026-11-04 (L960) |
 | "Show learning overlay" and its settings (UX-85, UX-102) | UX-R-015: no learning overlay | state OVR-1, 2026-11-05 |
-| Bank 1 / Bank 2 / Bank 1+2 names; `mod1/mod2/mod12` keys | UX-R-031: composed modsets | state MODSET-1, 2026-11-05 |
+| Bank 1 / Bank 2 / Bank 1+2 names; `mod1/mod2/mod12` keys | UX-R-031: modsets (amended 2026-12-12 to single activator) | state MODSET-1, 2026-11-05 |
+| Multi-activator / composed modsets (2–4 inputs, `LB+RB`, `LT Pull+RT Pull`) | UX-R-031 (amended 2026-12-12): single activator per modset, honoring FFXIV XHB Principle 4 (`UIH-5-OWNER`) | "scrap multi activator" (owner, 2026-12-12) |
 | LL / RR double-tap sets; L>R and R>L as separate sets | One L+R set, then modsets | state owner decisions 2026-11-04 (2) |
 | Holds as a separate feature | Folded into modsets: "[Holds] should be folded in so they dont overlap." | state 2026-11-05 (L1010) |
 | Set tabs on the Buttons page (UX-105) | Modsets as layers over Base (UX-R-024) | state UI-3 / S5, 2026-11-05 |

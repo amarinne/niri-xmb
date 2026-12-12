@@ -295,10 +295,17 @@ fn failed_grab_retries_every_250ms_for_five_seconds() {
 #[test]
 fn navi_studio_uses_base_and_trigger_modsets() {
     use super::context::PadContext;
-    use crate::config::{GamepadConfig, GamepadMode, NaviAction, NaviNiriAction};
+    use crate::config::{
+        GamepadConfig, GamepadMode, GamepadModsetConfig, NaviAction, NaviNiriAction,
+    };
     use evdev::AbsoluteAxisCode;
     use std::time::Duration;
-    let config = GamepadConfig::default();
+    let mut config = GamepadConfig::default();
+    config.navi.modset.push(GamepadModsetConfig {
+        name: "Monitors".into(),
+        activator: vec!["ABS_Z".into()],
+        bindings: [("BTN_DPAD_LEFT".into(), "niri.focus-monitor-prev".into())].into(),
+    });
     let mut context = PadContext::new(GamepadMode::Navi);
     context.focus(Some((1, "niri-xmb-config-studio".into())), false);
     let mut mapper = mapper(&config, context);
@@ -321,7 +328,6 @@ fn navi_studio_uses_base_and_trigger_modsets() {
         }]
     );
     mapper.feed(&abs(AbsoluteAxisCode::ABS_Z, 255), Duration::ZERO, true);
-    mapper.feed(&abs(AbsoluteAxisCode::ABS_RZ, 255), Duration::ZERO, true);
     assert_eq!(
         mapper
             .feed(&key(KeyCode::BTN_DPAD_LEFT, 1), Duration::ZERO, true)

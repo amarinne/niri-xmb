@@ -46,7 +46,7 @@ fn single_set_modes_keep_taps_fallback_and_release_identity() {
 }
 
 #[test]
-fn unbound_modsets_use_base_without_less_specific_fallback() {
+fn unbound_modsets_use_base_without_falling_through_to_other_held_modsets() {
     for held in [
         vec![K::BTN_TL],
         vec![K::BTN_TR],
@@ -57,9 +57,13 @@ fn unbound_modsets_use_base_without_less_specific_fallback() {
         for set in &mut config.navi.modset {
             set.bindings.clear();
         }
-        config.navi.modset[0]
+        config.navi.modset[1]
             .bindings
             .insert("BTN_SOUTH".into(), "key.h".into());
+        config
+            .navi
+            .bindings
+            .insert("BTN_SOUTH".into(), "key.s".into());
         config
             .navi
             .bindings
@@ -68,10 +72,17 @@ fn unbound_modsets_use_base_without_less_specific_fallback() {
         for button in &held {
             tracker.update(&key(*button, 1));
         }
-        if held == [K::BTN_TL] {
+        if held == [K::BTN_TR] {
             assert_eq!(
                 tracker.update(&key(K::BTN_SOUTH, 1)),
                 keyboard(K::KEY_H, true)
+            );
+        } else {
+            // When BTN_TL (index 0) is held alone or with BTN_TR (index 1),
+            // index 0 wins by list order and unbound BTN_SOUTH falls back to Base.
+            assert_eq!(
+                tracker.update(&key(K::BTN_SOUTH, 1)),
+                keyboard(K::KEY_S, true)
             );
         }
         assert_eq!(

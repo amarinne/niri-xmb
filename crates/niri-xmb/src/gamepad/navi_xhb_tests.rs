@@ -5,12 +5,7 @@ use evdev::KeyCode;
 
 fn configured() -> GamepadConfig {
     let mut config = GamepadConfig::default();
-    for (set, action) in config
-        .navi
-        .modset
-        .iter_mut()
-        .zip(["key.a", "key.b", "key.g", "key.e"])
-    {
+    for (set, action) in config.navi.modset.iter_mut().zip(["key.a", "key.b"]) {
         set.bindings.insert("BTN_SOUTH".into(), action.into());
     }
     config
@@ -24,7 +19,7 @@ fn keyboard(code: KeyCode, pressed: bool) -> Vec<GamepadEvent> {
 }
 
 #[test]
-fn composed_modset_is_order_independent_in_every_mode_and_releases_to_remaining() {
+fn multiple_held_single_activators_use_list_order_and_release_to_remaining() {
     for mode in [
         XhbActivation::Hold,
         XhbActivation::Toggle,
@@ -54,10 +49,11 @@ fn composed_modset_is_order_independent_in_every_mode_and_releases_to_remaining(
             );
             tracker.update(&key(KeyCode::BTN_SOUTH, 0));
             tracker.update(&key(other, 1));
-            assert_eq!(tracker.xhb.active(), Some(3));
+            // Config list order wins regardless of press order: index 0 (LB) beats index 1 (RB).
+            assert_eq!(tracker.xhb.active(), Some(0));
             assert_eq!(
                 tracker.update(&key(KeyCode::BTN_SOUTH, 1)),
-                keyboard(KeyCode::KEY_E, true)
+                keyboard(KeyCode::KEY_A, true)
             );
             tracker.update(&key(KeyCode::BTN_SOUTH, 0));
             tracker.update(&key(first, 0));
@@ -123,28 +119,30 @@ fn modset_base_tap_reset_and_deferred_combo_member() {
 }
 
 #[test]
-fn pedals_stay_active_and_specificity_selects_monitor_modset() {
-    for set in [0, 1, 3] {
+fn pedals_stay_active_with_button_and_trigger_modsets() {
+    use crate::config::GamepadModsetConfig;
+    for set in [1, 2] {
         let mut config = configured();
+        // Put a single-trigger monitor modset first so list order selects it when pulled.
+        config.navi.modset.insert(
+            0,
+            GamepadModsetConfig {
+                name: "Monitors".into(),
+                activator: vec!["ABS_Z".into()],
+                bindings: [("BTN_DPAD_LEFT".into(), "niri.focus-monitor-prev".into())].into(),
+            },
+        );
         config.navi.pointer.accel.smoothing_ms = 0.0;
         config.navi.pointer.scroll_accel.smoothing_ms = 0.0;
         config.navi.pointer.accel.decel_floor = 0.0;
         config.navi.pointer.scroll_accel.decel_floor = 0.0;
         let mut tracker = navi_tracker_from(config);
         match set {
-            0 => {
-                tracker.update(&key(KeyCode::BTN_TL, 1));
-            }
             1 => {
-                tracker.update(&key(KeyCode::BTN_TR, 1));
-            }
-            3 => {
                 tracker.update(&key(KeyCode::BTN_TL, 1));
-                tracker.update(&key(KeyCode::BTN_TR, 1));
             }
             _ => {
-                tracker.update(&abs(AbsoluteAxisCode::ABS_Z, 255));
-                tracker.update(&abs(AbsoluteAxisCode::ABS_RZ, 255));
+                tracker.update(&key(KeyCode::BTN_TR, 1));
             }
         }
         assert_eq!(tracker.xhb.active(), Some(set));
@@ -173,11 +171,10 @@ fn pedals_stay_active_and_specificity_selects_monitor_modset() {
         tracker.update(&abs(AbsoluteAxisCode::ABS_RZ, 0));
         tracker.update(&abs(AbsoluteAxisCode::ABS_Z, 255));
         assert!(tick(&mut tracker).is_empty(), "brake stops both consumers");
-        tracker.update(&abs(AbsoluteAxisCode::ABS_RZ, 255));
         assert_eq!(
             tracker.xhb.active(),
-            Some(2),
-            "monitor actions keep their default priority even with both button activators held"
+            Some(0),
+            "earlier trigger modset wins by config list order while button activator is also held"
         );
         assert_eq!(
             tracker.update(&key(KeyCode::BTN_DPAD_LEFT, 1)),
@@ -237,11 +234,11 @@ fn disabled_modsets_use_base_bindings() {
 }
 
 #[test]
-fn custom_activators_use_specificity_stable_ties_and_direct_base_fallback() {
+fn custom_activators_use_list_order_and_direct_base_fallback() {
     use crate::config::GamepadModsetConfig;
-    let entry = |name: &str, inputs: &[&str], bindings: &[(&str, &str)]| GamepadModsetConfig {
+    let entry = |name: &str, input: &str, bindings: &[(&str, &str)]| GamepadModsetConfig {
         name: name.into(),
-        activator: inputs.iter().map(|input| (*input).into()).collect(),
+        activator: vec![input.into()],
         bindings: bindings
             .iter()
             .map(|(code, action)| ((*code).into(), (*action).into()))
@@ -249,22 +246,13 @@ fn custom_activators_use_specificity_stable_ties_and_direct_base_fallback() {
     };
     let mut config = GamepadConfig::default();
     config.navi.modset = vec![
+        entry("First", "BTN_WEST", &[("BTN_SOUTH", "key.a")]),
         entry(
-            "Custom",
-            &["BTN_WEST"],
-            &[("BTN_SOUTH", "key.a"), ("BTN_EAST", "key.c")],
+            "Second",
+            "BTN_NORTH",
+            &[("BTN_SOUTH", "key.b"), ("BTN_EAST", "key.c")],
         ),
-        entry(
-            "Pair",
-            &["BTN_WEST", "BTN_NORTH"],
-            &[("BTN_SOUTH", "key.b")],
-        ),
-        entry(
-            "Other pair",
-            &["BTN_WEST", "BTN_THUMBL"],
-            &[("BTN_SOUTH", "key.d")],
-        ),
-        entry("Triple", &["BTN_WEST", "BTN_NORTH", "BTN_THUMBL"], &[]),
+        entry("Third", "BTN_THUMBL", &[("BTN_SOUTH", "key.d")]),
     ];
     config
         .navi
@@ -282,74 +270,59 @@ fn custom_activators_use_specificity_stable_ties_and_direct_base_fallback() {
         .validate()
         .is_ok()
     );
-    let mut ties = config.clone();
-    ties.navi.modset.truncate(3);
+    // Press in reverse config order (Third -> Second -> First): earliest in config list wins.
     let mut tracker = navi_tracker_from(config);
     for (input, expected) in [
-        (KeyCode::BTN_WEST, 0),
         (KeyCode::BTN_THUMBL, 2),
-        (KeyCode::BTN_NORTH, 3),
+        (KeyCode::BTN_NORTH, 1),
+        (KeyCode::BTN_WEST, 0),
     ] {
         tracker.update(&key(input, 1));
         assert_eq!(tracker.xhb.active(), Some(expected));
     }
     assert_eq!(
         tracker.update(&key(KeyCode::BTN_SOUTH, 1)),
-        keyboard(KeyCode::KEY_F, true)
+        keyboard(KeyCode::KEY_A, true),
+        "list order wins, not press order"
     );
     tracker.update(&key(KeyCode::BTN_SOUTH, 0));
-    let mut tracker = navi_tracker_from(ties);
-    for input in [KeyCode::BTN_THUMBL, KeyCode::BTN_NORTH, KeyCode::BTN_WEST] {
-        tracker.update(&key(input, 1));
-    }
-    assert_eq!(
-        tracker.xhb.active(),
-        Some(1),
-        "list order breaks a tie, not press order"
-    );
     assert_eq!(
         tracker.update(&key(KeyCode::BTN_EAST, 1)),
         keyboard(KeyCode::KEY_E, true),
-        "unbound pair skips the single entry"
+        "unbound button in winning modset falls back to Base, skipping other held modsets"
+    );
+    tracker.update(&key(KeyCode::BTN_EAST, 0));
+    // Releasing index 0 falls back to index 1 (next held modset in config order).
+    tracker.update(&key(KeyCode::BTN_WEST, 0));
+    assert_eq!(tracker.xhb.active(), Some(1));
+    assert_eq!(
+        tracker.update(&key(KeyCode::BTN_EAST, 1)),
+        keyboard(KeyCode::KEY_C, true)
     );
 }
 
 #[test]
-fn composed_and_trigger_activators_never_latch_and_unconfigured_axes_do_not_cancel_a_tap() {
+fn trigger_activators_never_latch_and_unconfigured_axes_do_not_cancel_a_tap() {
     use crate::config::GamepadModsetConfig;
     for mode in [XhbActivation::Toggle, XhbActivation::Mixed] {
-        for inputs in [
-            vec!["BTN_WEST", "BTN_NORTH"],
-            vec!["BTN_WEST", "ABS_Z"],
-            vec!["ABS_Z"],
-        ] {
+        for axis in [AbsoluteAxisCode::ABS_Z, AbsoluteAxisCode::ABS_RZ] {
+            let name = if axis == AbsoluteAxisCode::ABS_Z {
+                "ABS_Z"
+            } else {
+                "ABS_RZ"
+            };
             let mut config = GamepadConfig::default();
             config.navi.xhb.activation = mode;
             config.navi.modset = vec![GamepadModsetConfig {
-                name: "Custom".into(),
-                activator: inputs.iter().map(|input| (*input).into()).collect(),
+                name: "Trigger".into(),
+                activator: vec![name.into()],
                 bindings: Default::default(),
             }];
             let mut tracker = navi_tracker_from(config);
-            for input in &inputs {
-                if *input == "ABS_Z" {
-                    tracker.update(&abs(AbsoluteAxisCode::ABS_Z, 255));
-                } else {
-                    tracker.update(&key(
-                        if *input == "BTN_WEST" {
-                            KeyCode::BTN_WEST
-                        } else {
-                            KeyCode::BTN_NORTH
-                        },
-                        1,
-                    ));
-                }
-            }
+            tracker.update(&abs(axis, 255));
             assert_eq!(tracker.xhb.active(), Some(0));
-            tracker.update(&key(KeyCode::BTN_WEST, 0));
-            tracker.update(&key(KeyCode::BTN_NORTH, 0));
-            tracker.update(&abs(AbsoluteAxisCode::ABS_Z, 0));
-            assert_eq!(tracker.xhb.active(), None, "{mode:?} {inputs:?}");
+            tracker.update(&abs(axis, 0));
+            assert_eq!(tracker.xhb.active(), None, "{mode:?} {name}");
         }
         let mut config = configured();
         config.navi.modset.truncate(1);
@@ -527,20 +500,29 @@ fn return_after_action_waits_for_a_deferred_tap_and_keeps_a_consumed_combo() {
 
 #[test]
 fn modsets_and_pedals_dispatch_then_reset_to_base() {
+    use crate::config::GamepadModsetConfig;
     for (events, expected) in [
         (vec![KeyCode::BTN_TL], KeyCode::KEY_A),
         (vec![KeyCode::BTN_TR], KeyCode::KEY_B),
-        (vec![KeyCode::BTN_TL, KeyCode::BTN_TR], KeyCode::KEY_E),
-        (vec![KeyCode::BTN_TR, KeyCode::BTN_TL], KeyCode::KEY_E),
+        (vec![KeyCode::BTN_TL, KeyCode::BTN_TR], KeyCode::KEY_A),
+        (vec![KeyCode::BTN_TR, KeyCode::BTN_TL], KeyCode::KEY_A),
     ] {
-        let mut tracker = navi_tracker_from(configured());
+        let mut config = configured();
+        config.navi.modset.insert(
+            0,
+            GamepadModsetConfig {
+                name: "Trigger".into(),
+                activator: vec!["ABS_Z".into()],
+                bindings: [("BTN_SOUTH".into(), "key.g".into())].into(),
+            },
+        );
+        let mut tracker = navi_tracker_from(config);
         for code in events {
             tracker.update(&key(code, 1));
         }
         for pedals in [false, true] {
             if pedals {
                 tracker.update(&abs(AbsoluteAxisCode::ABS_Z, 255));
-                tracker.update(&abs(AbsoluteAxisCode::ABS_RZ, 255));
             }
             let expected = if pedals { KeyCode::KEY_G } else { expected };
             assert_eq!(
@@ -590,7 +572,7 @@ fn holding_multiple_activators_alone_suppresses_all_base_taps_and_latches() {
                     .update_at(&key(KeyCode::BTN_TR, 1), at(1005))
                     .is_empty()
             );
-            assert_eq!(tracker.xhb.active(), Some(3));
+            assert_eq!(tracker.xhb.active(), Some(0));
             assert!(
                 tracker
                     .update_at(&key(release_first, 0), at(1010))
@@ -606,11 +588,11 @@ fn holding_multiple_activators_alone_suppresses_all_base_taps_and_latches() {
             assert_eq!(
                 tracker.xhb.active(),
                 None,
-                "{mode:?}: multi-activator hold must not latch"
+                "{mode:?}: holding multiple activators must not latch"
             );
         }
 
-        // Three-button composed activator held alone suppresses all three Base taps.
+        // Three separate single-activator modsets held together suppress all three Base taps.
         let mut config = GamepadConfig::default();
         config.navi.xhb.activation = mode;
         config
@@ -625,11 +607,23 @@ fn holding_multiple_activators_alone_suppresses_all_base_taps_and_latches() {
             .navi
             .bindings
             .insert("BTN_THUMBL".into(), "key.l".into());
-        config.navi.modset = vec![GamepadModsetConfig {
-            name: "Triple".into(),
-            activator: vec!["BTN_WEST".into(), "BTN_NORTH".into(), "BTN_THUMBL".into()],
-            bindings: Default::default(),
-        }];
+        config.navi.modset = vec![
+            GamepadModsetConfig {
+                name: "West".into(),
+                activator: vec!["BTN_WEST".into()],
+                bindings: Default::default(),
+            },
+            GamepadModsetConfig {
+                name: "North".into(),
+                activator: vec!["BTN_NORTH".into()],
+                bindings: Default::default(),
+            },
+            GamepadModsetConfig {
+                name: "ThumbL".into(),
+                activator: vec!["BTN_THUMBL".into()],
+                bindings: Default::default(),
+            },
+        ];
         let mut tracker = navi_tracker_from(config);
         let at = Duration::from_millis;
         for (idx, code) in [KeyCode::BTN_WEST, KeyCode::BTN_NORTH, KeyCode::BTN_THUMBL]
@@ -651,7 +645,7 @@ fn holding_multiple_activators_alone_suppresses_all_base_taps_and_latches() {
                 tracker
                     .update_at(&key(code, 0), at(2020 + idx as u64 * 5))
                     .is_empty(),
-                "{mode:?}: releasing {code:?} in 3-button hold must not tap"
+                "{mode:?}: releasing {code:?} in 3-activator hold must not tap"
             );
         }
         assert_eq!(tracker.xhb.active(), None);
@@ -856,10 +850,16 @@ fn unused_activator_tap_emits_immediately_and_mixed_obeys_tap_ms_boundary() {
 
 #[test]
 fn physical_match_overrides_latch_and_return_after_action_keeps_physical_hold() {
+    use crate::config::GamepadModsetConfig;
     let at = Duration::from_millis;
     for mode in [XhbActivation::Toggle, XhbActivation::Mixed] {
         let mut config = configured();
         config.navi.xhb.activation = mode;
+        config.navi.modset.push(GamepadModsetConfig {
+            name: "Trigger".into(),
+            activator: vec!["ABS_Z".into()],
+            bindings: [("BTN_SOUTH".into(), "key.g".into())].into(),
+        });
         let mut tracker = navi_tracker_from(config);
 
         // Latch LB (modset 0).
@@ -869,7 +869,6 @@ fn physical_match_overrides_latch_and_return_after_action_keeps_physical_hold() 
 
         // Physical trigger-axis match (modset 2) overrides latch, then restores latch on release.
         tracker.update_at(&abs(AbsoluteAxisCode::ABS_Z, 255), at(1020));
-        tracker.update_at(&abs(AbsoluteAxisCode::ABS_RZ, 255), at(1020));
         assert_eq!(tracker.xhb.active(), Some(2));
         assert_eq!(
             tracker.update_at(&key(KeyCode::BTN_SOUTH, 1), at(1025)),
@@ -877,7 +876,6 @@ fn physical_match_overrides_latch_and_return_after_action_keeps_physical_hold() 
         );
         tracker.update_at(&key(KeyCode::BTN_SOUTH, 0), at(1030));
         tracker.update_at(&abs(AbsoluteAxisCode::ABS_Z, 0), at(1035));
-        tracker.update_at(&abs(AbsoluteAxisCode::ABS_RZ, 0), at(1035));
         assert_eq!(tracker.xhb.active(), Some(0));
 
         // Physical RB chord overrides latch, and releasing RB after chord preserves the LB latch.
@@ -914,11 +912,11 @@ fn physical_match_overrides_latch_and_return_after_action_keeps_physical_hold() 
 }
 
 #[test]
-fn trigger_threshold_boundary_and_trigger_plus_button_composed_modset() {
+fn trigger_threshold_boundary_and_list_order_with_button_modset() {
     use crate::config::GamepadModsetConfig;
-    let entry = |name: &str, inputs: &[&str], action: &str| GamepadModsetConfig {
+    let entry = |name: &str, input: &str, action: &str| GamepadModsetConfig {
         name: name.into(),
-        activator: inputs.iter().map(|s| (*s).into()).collect(),
+        activator: vec![input.into()],
         bindings: [("BTN_SOUTH".into(), action.into())].into(),
     };
     let ranges = HashMap::from([(AbsoluteAxisCode::ABS_Z.0, (0, 100))]);
@@ -931,9 +929,8 @@ fn trigger_threshold_boundary_and_trigger_plus_button_composed_modset() {
         config.navi.xhb.activation = mode;
         config.navi.pointer.trigger_threshold = 0.5;
         config.navi.modset = vec![
-            entry("Button", &["BTN_TL"], "key.a"),
-            entry("Trigger", &["ABS_Z"], "key.b"),
-            entry("Composed", &["ABS_Z", "BTN_TL"], "key.c"),
+            entry("Button", "BTN_TL", "key.a"),
+            entry("Trigger", "ABS_Z", "key.b"),
         ];
         let runtime = Arc::new(NaviRuntime::from_config(&config).unwrap());
         let mut tracker = NaviTracker::new(runtime, ranges.clone());
@@ -963,19 +960,10 @@ fn trigger_threshold_boundary_and_trigger_plus_button_composed_modset() {
         tracker.update(&abs(AbsoluteAxisCode::ABS_Z, 49));
         assert_eq!(tracker.xhb.active(), None);
 
-        // Trigger + button composed modset wins by specificity over both single modsets.
-        tracker.update(&key(KeyCode::BTN_TL, 1));
-        assert_eq!(tracker.xhb.active(), Some(0));
+        // Holding both Button (index 0) and Trigger (index 1): config list order picks index 0.
         tracker.update(&abs(AbsoluteAxisCode::ABS_Z, 50));
-        assert_eq!(tracker.xhb.active(), Some(2));
-        assert_eq!(
-            tracker.update(&key(KeyCode::BTN_SOUTH, 1)),
-            keyboard(KeyCode::KEY_C, true)
-        );
-        tracker.update(&key(KeyCode::BTN_SOUTH, 0));
-
-        // Releasing trigger below threshold falls back to remaining button modset [0].
-        tracker.update(&abs(AbsoluteAxisCode::ABS_Z, 49));
+        assert_eq!(tracker.xhb.active(), Some(1));
+        tracker.update(&key(KeyCode::BTN_TL, 1));
         assert_eq!(tracker.xhb.active(), Some(0));
         assert_eq!(
             tracker.update(&key(KeyCode::BTN_SOUTH, 1)),
@@ -983,37 +971,52 @@ fn trigger_threshold_boundary_and_trigger_plus_button_composed_modset() {
         );
         tracker.update(&key(KeyCode::BTN_SOUTH, 0));
 
-        // Releasing button returns to Base and never latches.
+        // Releasing Button falls back to remaining held Trigger modset [1].
         tracker.update(&key(KeyCode::BTN_TL, 0));
+        assert_eq!(tracker.xhb.active(), Some(1));
+        assert_eq!(
+            tracker.update(&key(KeyCode::BTN_SOUTH, 1)),
+            keyboard(KeyCode::KEY_B, true)
+        );
+        tracker.update(&key(KeyCode::BTN_SOUTH, 0));
+
+        // Releasing Trigger returns to Base and never latches.
+        tracker.update(&abs(AbsoluteAxisCode::ABS_Z, 49));
         assert_eq!(
             tracker.xhb.active(),
             None,
-            "{mode:?}: composed must not latch"
+            "{mode:?}: trigger modset must not latch"
         );
 
-        // Trigger + button held alone without third button also never latches or taps.
+        // Holding Trigger + Button alone without a third button also never latches or taps.
         tracker.update(&abs(AbsoluteAxisCode::ABS_Z, 50));
         tracker.update(&key(KeyCode::BTN_TL, 1));
-        assert_eq!(tracker.xhb.active(), Some(2));
+        assert_eq!(tracker.xhb.active(), Some(0));
         tracker.update(&abs(AbsoluteAxisCode::ABS_Z, 0));
         assert_eq!(tracker.xhb.active(), Some(0));
         tracker.update(&key(KeyCode::BTN_TL, 0));
         assert_eq!(
             tracker.xhb.active(),
             None,
-            "{mode:?}: trigger-composed hold must never latch"
+            "{mode:?}: trigger+button simultaneous hold must never latch"
         );
     }
 }
 
 #[test]
 fn disabled_xhb_disables_all_modsets_triggers_latches_and_deferral() {
+    use crate::config::GamepadModsetConfig;
     for mode in [
         XhbActivation::Hold,
         XhbActivation::Toggle,
         XhbActivation::Mixed,
     ] {
         let mut config = configured();
+        config.navi.modset.push(GamepadModsetConfig {
+            name: "Trigger".into(),
+            activator: vec!["ABS_Z".into()],
+            bindings: [("BTN_DPAD_LEFT".into(), "niri.focus-monitor-prev".into())].into(),
+        });
         config.navi.xhb.enabled = false;
         config.navi.xhb.activation = mode;
         let mut tracker = navi_tracker_from(config);
@@ -1046,7 +1049,6 @@ fn disabled_xhb_disables_all_modsets_triggers_latches_and_deferral() {
 
         // Trigger-axis modsets are also disabled.
         tracker.update(&abs(AbsoluteAxisCode::ABS_Z, 255));
-        tracker.update(&abs(AbsoluteAxisCode::ABS_RZ, 255));
         assert_eq!(tracker.xhb.active(), None);
         assert_eq!(
             tracker.update(&key(KeyCode::BTN_DPAD_LEFT, 1)),

@@ -91,14 +91,18 @@ fn trigger_hotspots_carry_codes_across_templates_and_switch_triggers_respond() {
 #[test]
 fn modset_trigger_axis_locks_drawing_callout_while_preserving_global_button_reservation() {
     let mut model = template_model().clone();
-    // Default modset 2 has activator ["ABS_Z", "ABS_RZ"].
+    // Add a single-trigger modset at index 2 with activator ["ABS_Z"].
+    model["gamepad"]["navi"]["modset"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"activator": ["ABS_Z"], "bindings": {}}));
     assert!(
         set_modifier(&model, 2, "BTN_TL2"),
         "LT callout must be locked on its own trigger-axis modset"
     );
     assert!(
-        set_modifier(&model, 2, "BTN_TR2"),
-        "RT callout must be locked on its own trigger-axis modset"
+        !set_modifier(&model, 2, "BTN_TR2"),
+        "RT callout must not be locked on an ABS_Z-only modset"
     );
     // Editing or swapping BTN_TL2 inside modset 2 must be blocked.
     apply_picker_choice(
@@ -118,7 +122,7 @@ fn modset_trigger_axis_locks_drawing_callout_while_preserving_global_button_rese
         "BTN_SOUTH"
     ));
 
-    // UX_SPEC.md:169 global button activator reservation must remain intact:
+    // UX_SPEC.md global button activator reservation must remain intact:
     // RB (BTN_TR, activator of modset 1) is still reserved on modset 0.
     assert!(
         set_modifier(&model, 0, "BTN_TR"),

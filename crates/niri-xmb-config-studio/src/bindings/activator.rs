@@ -2,21 +2,22 @@
 use super::*;
 use niri_xmb::config::{GamepadModsetConfig, validate_modsets};
 
-pub(super) fn toggle_candidate(
+fn matches_input(
+    existing: &str,
+    input: &str,
+    parsed: Option<niri_xmb::config::GamepadModsetInput>,
+) -> bool {
+    existing == input
+        || (parsed.is_some() && niri_xmb::config::gamepad_modset_input(existing).ok() == parsed)
+}
+
+pub(super) fn select_candidate(
     sets: &[GamepadModsetConfig],
     index: usize,
     input: &str,
 ) -> Result<Vec<String>, String> {
     let mut candidate = sets.to_vec();
-    let inputs = &mut candidate[index].activator;
-    let parsed = niri_xmb::config::gamepad_modset_input(input).ok();
-    if let Some(position) = inputs.iter().position(|existing| {
-        existing == input || niri_xmb::config::gamepad_modset_input(existing).ok() == parsed
-    }) {
-        inputs.remove(position);
-    } else {
-        inputs.push(input.to_string());
-    }
+    candidate[index].activator = vec![input.to_string()];
     // Unrelated name or binding errors must not prevent repairing an activator.
     let before = validate_modsets(sets);
     let prefix = format!("gamepad.navi.modset[{index}].activator");
@@ -43,27 +44,26 @@ impl StudioApp {
             .map(|(code, _)| (*code).to_string())
             .chain(MODSET_AXES.iter().map(|code| (*code).to_string()))
             .collect::<Vec<_>>();
-        // Keep hand-written evdev inputs visible and removable too.
+        // Keep hand-written evdev inputs visible and replaceable too.
         for input in &set.activator {
-            if !inputs.iter().any(|option| {
-                option == input
-                    || niri_xmb::config::gamepad_modset_input(input).is_ok_and(|parsed| {
-                        niri_xmb::config::gamepad_modset_input(option).ok() == Some(parsed)
-                    })
-            }) {
+            let parsed = niri_xmb::config::gamepad_modset_input(input).ok();
+            if !inputs
+                .iter()
+                .any(|option| matches_input(option, input, parsed))
+            {
                 inputs.push(input.clone());
             }
         }
-        crate::widgets::field_row_path(ui, Some(&path), "Activator Inputs", |ui| {
+        crate::widgets::field_row_path(ui, Some(&path), "Activator", |ui| {
             ui.horizontal_wrapped(|ui| {
                 for input in inputs {
                     let parsed = niri_xmb::config::gamepad_modset_input(&input).ok();
-                    let selected = set.activator.iter().any(|existing| {
-                        existing == &input
-                            || parsed.is_some()
-                                && niri_xmb::config::gamepad_modset_input(existing).ok() == parsed
-                    });
-                    let candidate = toggle_candidate(&sets, index, &input);
+                    let selected = set
+                        .activator
+                        .iter()
+                        .any(|existing| matches_input(existing, &input, parsed));
+                    let already_selected = set.activator.len() == 1 && selected;
+                    let candidate = select_candidate(&sets, index, &input);
                     let response = ui.add_enabled(
                         candidate.is_ok(),
                         egui::Button::new(xhb::input_label(self.template, &input))
@@ -78,6 +78,7 @@ impl StudioApp {
                         response.rect,
                     );
                     if response.clicked()
+                        && !already_selected
                         && let Ok(value) = &candidate
                     {
                         set_json_path(&mut self.model, &path, json!(value));
@@ -100,7 +101,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn picker_prevents_empty_duplicate_and_overfull_activators_with_daemon_errors() {
+    fn picker_replaces_activator_and_validates_against_daemon_rules() {
         let sets = vec![
             GamepadModsetConfig {
                 name: "One".into(),
@@ -109,37 +110,30 @@ mod tests {
             },
             GamepadModsetConfig {
                 name: "Two".into(),
-                activator: vec!["BTN_TL".into(), "ABS_Z".into()],
+                activator: vec!["ABS_Z".into()],
                 bindings: Default::default(),
             },
         ];
+        // Clicking the already-selected chip is valid (no error, keeps single activator).
+        assert_eq!(select_candidate(&sets, 0, "BTN_TL").unwrap(), ["BTN_TL"]);
+        // Selecting another free button replaces the activator cleanly.
+        assert_eq!(select_candidate(&sets, 0, "BTN_TR").unwrap(), ["BTN_TR"]);
+        assert_eq!(select_candidate(&sets, 0, "ABS_RZ").unwrap(), ["ABS_RZ"]);
+        // Selecting an activator already used by another modset is rejected.
         assert_eq!(
-            toggle_candidate(&sets, 0, "BTN_TL").unwrap_err(),
-            "gamepad.navi.modset[0].activator must contain 1 to 4 distinct buttons or trigger axes"
+            select_candidate(&sets, 0, "ABS_Z").unwrap_err(),
+            "gamepad.navi.modset[1].activator must be unique"
         );
-        assert_eq!(
-            toggle_candidate(&sets, 0, "ABS_Z").unwrap_err(),
-            "gamepad.navi.modset[1].activator must be unique regardless of button order"
-        );
+        // Non-trigger axes are rejected with the daemon's error wording.
         assert!(
-            toggle_candidate(&sets, 0, "ABS_X")
+            select_candidate(&sets, 0, "ABS_X")
                 .unwrap_err()
                 .contains("only ABS_Z and ABS_RZ can be held")
         );
-        assert_eq!(
-            toggle_candidate(&sets, 0, "BTN_TR").unwrap(),
-            ["BTN_TL", "BTN_TR"]
-        );
-        let mut four = sets.clone();
-        four[0].activator = vec!["BTN_TL", "BTN_TR", "ABS_Z", "ABS_RZ"]
-            .into_iter()
-            .map(str::to_string)
-            .collect();
-        assert!(
-            toggle_candidate(&four, 0, "BTN_SOUTH")
-                .unwrap_err()
-                .contains("1 to 4")
-        );
+        // Selecting one chip repairs a hand-written multi-activator entry.
+        let mut broken = sets.clone();
+        broken[0].activator = vec!["BTN_TL".into(), "BTN_TR".into()];
+        assert_eq!(select_candidate(&broken, 0, "BTN_TL").unwrap(), ["BTN_TL"]);
     }
 
     #[test]
@@ -149,7 +143,7 @@ mod tests {
             .bindings
             .insert("BTN_SOUTH".into(), "pointer.left".into());
         assert!(
-            toggle_candidate(&sets, 1, "BTN_SOUTH")
+            select_candidate(&sets, 1, "BTN_SOUTH")
                 .unwrap_err()
                 .contains("mod buttons keep their Base tap")
         );

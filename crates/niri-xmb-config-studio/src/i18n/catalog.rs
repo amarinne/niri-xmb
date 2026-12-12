@@ -25,7 +25,7 @@ pub static CATALOG: &[Entry] = &[
     e!("gamepad.popup.*.keys", "Keyboard Keys"),
     e!("gamepad.popup.*.buttons", "Gamepad Buttons"),
     t!("gamepad.navi.xhb.activation", "Activation", Constraint,
-       "Composed and trigger activators are hold-only"),
+       "Trigger activators are hold-only"),
     t!("gamepad.navi.xhb.return_after_action", "Clear Latch After Action", Constraint,
        "Held activators stay active"),
     e!("gamepad.navi.xhb.enabled", "Enable Modsets"),
@@ -228,8 +228,8 @@ pub static CATALOG: &[Entry] = &[
     e!("ui.modset.activator_pull", "Activator Pull"),
     e!("ui.modset.hold_only", "Hold Only"),
     // -- gamepad ------------------------------------------------------------
-    t!("gamepad.navi.modset.*.activator", "Activator Inputs", Constraint,
-       "One to four inputs; largest match wins"),
+    t!("gamepad.navi.modset.*.activator", "Activator", Constraint,
+       "One button or trigger axis; first held wins"),
     t!("gamepad.navi.modset.*.name", "Modset Name", Constraint,
        "Must be unique and non-empty"),
     // -- style ------------------------------------------------------------

@@ -165,8 +165,8 @@
       "reason": "constraint"
     },
     "gamepad.navi.modset.*.activator": {
-      "description": "One to four inputs; largest match wins",
-      "label": "Activator Inputs",
+      "description": "One button or trigger axis; first held wins",
+      "label": "Activator",
       "reason": "constraint"
     },
     "gamepad.navi.modset.*.name": {
@@ -314,7 +314,7 @@
       "reason": "side-effect"
     },
     "gamepad.navi.xhb.activation": {
-      "description": "Composed and trigger activators are hold-only",
+      "description": "Trigger activators are hold-only",
       "label": "Activation",
       "reason": "constraint"
     },
