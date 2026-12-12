@@ -76,7 +76,7 @@ hover-workspace: Window { workspace_id: 1, window_id: 1, rect: Rect { x: 1070.0,
 hover-workspace: Window { workspace_id: 1, window_id: 2, rect: Rect { x: 1124.0, y: 704.0, width: 32.0, height: 32.0 }, canvas: Some(Rect { x: 906.0, y: 597.6, width: 368.0, height: 244.8 }) } 1124.0,704.0 32.0x32.0
 hover-workspace: Window { workspace_id: 1, window_id: 3, rect: Rect { x: 1174.0, y: 704.0, width: 32.0, height: 32.0 }, canvas: Some(Rect { x: 906.0, y: 597.6, width: 368.0, height: 244.8 }) } 1174.0,704.0 32.0x32.0
 hover-workspace: Window { workspace_id: 1, window_id: 4, rect: Rect { x: 1224.0, y: 704.0, width: 32.0, height: 32.0 }, canvas: Some(Rect { x: 906.0, y: 597.6, width: 368.0, height: 244.8 }) } 1224.0,704.0 32.0x32.0
-hover-workspace: Window { workspace_id: 2, window_id: 11, rect: Rect { x: 1070.0, y: 756.0, width: 40.0, height: 40.0 }, canvas: Some(Rect { x: 906.0, y: 597.6, width: 368.0, height: 244.8 }) } 1070.0,756.0 40.0x40.0
+hover-workspace: Window { workspace_id: 2, window_id: 11, rect: Rect { x: 1074.0, y: 760.0, width: 32.0, height: 32.0 }, canvas: Some(Rect { x: 906.0, y: 597.6, width: 368.0, height: 244.8 }) } 1074.0,760.0 32.0x32.0
 hover-workspace: Window { workspace_id: 2, window_id: 12, rect: Rect { x: 1124.0, y: 760.0, width: 32.0, height: 32.0 }, canvas: Some(Rect { x: 906.0, y: 597.6, width: 368.0, height: 244.8 }) } 1124.0,760.0 32.0x32.0
 hover-workspace: Workspace { workspace_id: 4 } 1286.0,692.0 368.0x56.0
 hover-workspace: Canvas { workspace_id: 4, rect: Rect { x: 1286.0, y: 597.6, width: 368.0, height: 244.8 } } 1286.0,692.0 368.0x56.0

@@ -168,8 +168,17 @@ fn render_state(config: &Config, state: State, out: Option<&Path>) -> Vec<String
     let other_workspace = |target: &HitTarget| matches!(target, HitTarget::Workspace { workspace_id } if *workspace_id == 2);
     let drag = match state {
         State::HoverWorkspace => {
-            let (x, y) = zone_center(&renderer, other_workspace).expect("workspace 2 row");
-            renderer.update_hover(SURFACE, x, y);
+            let row = renderer
+                .hit_zones(SURFACE)
+                .iter()
+                .find(|zone| other_workspace(&zone.target))
+                .expect("workspace 2 row")
+                .rect;
+            renderer.update_hover(
+                SURFACE,
+                f64::from(row.x + 8.0),
+                f64::from(row.y + row.height * 0.5),
+            );
             None
         }
         State::HoverWindow => {
