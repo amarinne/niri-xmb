@@ -3,7 +3,7 @@
 use crate::model::{expand_home, get_path, map_len, set_json_path};
 use crate::style::{ACCENT, BORDER, FIELD_BG, TEXT_HIGHLIGHT, TEXT_MUTED, with_alpha};
 use crate::widgets::{
-    NumericSpec, SectionId, Unit, combo_arrow_step, field_row_path, input_width,
+    NumericSpec, SectionId, Unit, combo_arrow_step, field_row_path, input_width, label_galley,
     responsive_group_columns_min, responsive_table, section_card_keyed, stable_label_width,
 };
 use crate::{ActionErrorKind, StudioApp, i18n, mini_heading, tt};
@@ -352,7 +352,7 @@ impl StudioApp {
             mini_heading(ui, "Hover");
             responsive_group_columns_min(self, ui, 2, 2, 250.0, |app, ui, group| {
                 let (path, label) = if group == 0 {
-                    ("style.workspace_hover_outline", "Hover Outline")
+                    ("style.workspace_hover_outline", "Workspace Hover Outline")
                 } else {
                     ("style.icon_outline", "Icon Outline")
                 };
@@ -441,7 +441,8 @@ impl StudioApp {
     }
 
     /// Visual ownership dot and hover cue on every style field that writes to
-    /// the active theme file instead of `config.toml`. Takes no layout space.
+    /// the active theme file instead of the active config file. Takes no layout
+    /// space.
     fn theme_owner_mark(
         &self,
         ui: &mut Ui,
@@ -460,13 +461,16 @@ impl StudioApp {
             return;
         }
         let label = i18n::label_for_path(path, fallback);
-        let text_width = ui
-            .painter()
-            .layout_no_wrap(label.to_string(), FontId::proportional(12.0), TEXT_MUTED)
-            .size()
-            .x;
-        let dot_x = (row_origin.x + label_width - text_width - 7.0).max(row_origin.x + 3.0);
-        let center = Pos2::new(dot_x, row_origin.y + 11.0);
+        let galley = label_galley(ui, label_width, label);
+        let row_height = (galley.size().y + 2.0).max(22.0);
+        let (first_width, first_center_y) = galley
+            .rows
+            .first()
+            .map(|row| (row.size.x, row.rect().center().y))
+            .unwrap_or((galley.size().x, galley.size().y * 0.5));
+        let top_y = row_origin.y + (row_height - galley.size().y) * 0.5;
+        let dot_x = (row_origin.x + label_width - first_width - 7.0).max(row_origin.x + 3.0);
+        let center = Pos2::new(dot_x, top_y + first_center_y);
         ui.painter().circle_filled(center, 2.5, ACCENT);
         let tip = format!("Writes to {}", theme.label);
         let dot_rect = Rect::from_center_size(center, Vec2::splat(10.0));
@@ -664,33 +668,41 @@ impl StudioApp {
         self.theme_ownership_strip(ui);
     }
 
+    fn theme_ownership_pills(&self) -> (Option<(String, String)>, (String, String)) {
+        let config_name = self.config_file_label();
+        let config_hover = self.config_hover_path().to_string();
+        match &self.theme_file {
+            Some(theme) => {
+                let owned = theme.keys.len();
+                let total = map_len(&self.model["style"]);
+                (
+                    Some((
+                        "Theme file".to_string(),
+                        format!("Writes {owned} of {total} style keys to {}", theme.label),
+                    )),
+                    (format!("Other: {config_name}"), config_hover),
+                )
+            }
+            None => (None, (format!("Saves to {config_name}"), config_hover)),
+        }
+    }
+
     fn theme_ownership_strip(&self, ui: &mut Ui) {
         ui.add_space(4.0);
         let label_width = stable_label_width(ui);
         let spacing = ui.spacing().item_spacing.x;
         let remaining = (ui.available_width() - label_width - spacing).max(64.0);
+        let (theme_pill, config_pill) = self.theme_ownership_pills();
         ui.horizontal(|ui| {
             ui.allocate_exact_size(Vec2::new(label_width, 19.0), Sense::hover());
             ui.scope(|ui| {
                 ui.set_max_width(remaining);
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
-                    match &self.theme_file {
-                        Some(theme) => {
-                            let name = theme_display_name(&theme.label);
-                            let owned = theme.keys.len();
-                            let total = map_len(&self.model["style"]);
-                            ownership_pill(ui, &format!("Theme file: {name}"), true).on_hover_text(
-                                format!("Writes {owned} of {total} style keys to {}", theme.label),
-                            );
-                            ownership_pill(ui, "Layout & overrides: config.toml", false)
-                                .on_hover_text("Unmatched style keys and layout settings");
-                        }
-                        None => {
-                            ownership_pill(ui, "Edits save to config.toml", false)
-                                .on_hover_text("Select or create a theme file to split style keys");
-                        }
+                    if let Some((text, tip)) = theme_pill {
+                        ownership_pill(ui, &text, true).on_hover_text(tip);
                     }
+                    ownership_pill(ui, &config_pill.0, false).on_hover_text(config_pill.1);
                 });
             });
         });
@@ -1121,5 +1133,82 @@ mod tests {
         assert_eq!(parsed["style"]["background"].as_str(), Some("#f2141218"));
         assert_eq!(parsed["style"]["accent"].as_str(), Some("#ffd0bcff"));
         assert_eq!(parsed["style"]["text"].as_str(), Some("#ff112233"));
+    }
+
+    #[test]
+    fn save_target_helpers_use_active_config_filename_never_hardcoded() {
+        use crate::widgets::config_filename;
+        use egui_kittest::Harness;
+        use std::sync::atomic::Ordering;
+
+        assert_eq!(
+            config_filename("/tmp/niri-custom/my-niri.toml"),
+            "my-niri.toml"
+        );
+        assert_eq!(
+            config_filename("  ~/.config/niri-xmb/custom.toml  "),
+            "custom.toml"
+        );
+        assert_eq!(config_filename(""), "config.toml");
+        assert_eq!(config_filename("   "), "config.toml");
+
+        let dir = std::env::temp_dir().join(format!(
+            "niri-xmb-custom-config-label-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("themes")).expect("create temp dir");
+        let custom_path = dir.join("my-niri.toml");
+        fs::write(&custom_path, "[popup]\n").expect("write custom config");
+        let theme_path = dir.join("themes/noctalia.toml");
+        fs::write(&theme_path, "[style]\nbackground = \"#ff111111\"\n").expect("write theme");
+
+        let mut harness = Harness::builder().with_size([900.0, 600.0]).build_eframe({
+            let custom_path = custom_path.clone();
+            move |cc| StudioApp::new(cc, custom_path, PathBuf::from("/nonexistent/niri-xmb"))
+        });
+        harness.state().live_stop.store(true, Ordering::Relaxed);
+        if let Some(handle) = harness.state_mut().live_thread.take() {
+            let _ = handle.join();
+        }
+        let custom_str = custom_path.display().to_string();
+        {
+            let app = harness.state_mut();
+            app.loaded_config_path = custom_str.clone();
+            app.config_path = custom_str.clone();
+            app.theme_file = None;
+
+            assert_eq!(app.config_file_label(), "my-niri.toml");
+            assert_eq!(app.config_hover_path(), custom_str);
+
+            let (theme_pill, config_pill) = app.theme_ownership_pills();
+            assert!(theme_pill.is_none());
+            assert_eq!(config_pill.0, "Saves to my-niri.toml");
+            assert_eq!(config_pill.1, custom_str);
+            assert!(!config_pill.0.contains("config.toml"));
+
+            let (chip_name, chip_tip) = app.preview_theme_chip_info();
+            assert_eq!(chip_name, "Built-in");
+            assert!(chip_tip.contains("my-niri.toml"), "{chip_tip}");
+            assert!(!chip_tip.contains("config.toml"), "{chip_tip}");
+
+            app.theme_file = Some(crate::model::ThemeFile {
+                label: "themes/noctalia.toml".to_string(),
+                path: theme_path.clone(),
+                sha256: "deadbeef".to_string(),
+                keys: ["background".to_string()].into_iter().collect(),
+            });
+            let (theme_pill, config_pill) = app.theme_ownership_pills();
+            let (theme_text, theme_tip) = theme_pill.expect("active theme pill");
+            assert_eq!(theme_text, "Theme file");
+            assert!(
+                theme_tip.contains("themes/noctalia.toml"),
+                "hover should include full theme path: {theme_tip}"
+            );
+            assert_eq!(config_pill.0, "Other: my-niri.toml");
+            assert_eq!(config_pill.1, custom_str);
+            assert!(!config_pill.0.contains("config.toml"));
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 }

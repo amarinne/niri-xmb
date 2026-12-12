@@ -140,7 +140,7 @@ pub static CATALOG: &[Entry] = &[
     e!("behavior.empty_drop_floats", "Empty Drop Floats"),
     e!("behavior.floating_drop_tiles", "Floating Drop Tiles"),
     e!("behavior.focus_after_drop", "Focus After Drop"),
-    e!("behavior.snap_cursor_after_drop", "Snap Cursor"),
+    e!("behavior.snap_cursor_after_drop", "Snap Cursor After Drop"),
     // -- popup ------------------------------------------------------------
     t!("popup.outputs", "Outputs", SpecialValue,
        "Combined merges every output into one canvas"),
@@ -188,7 +188,7 @@ pub static CATALOG: &[Entry] = &[
     // -- style ------------------------------------------------------------
     e!("style.urgent_indicator", "Indicator"),
     e!("style.icon_size", "Icon Size"),
-    e!("style.workspace_hover_outline", "Hover Outline"),
+    e!("style.workspace_hover_outline", "Workspace Hover Outline"),
     e!("style.icon_outline", "Icon Outline"),
     e!("style.icon_size_focused", "Focused Icon Size"),
     // -- other ------------------------------------------------------------

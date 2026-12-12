@@ -302,11 +302,6 @@ const LABEL_KEY_EXCEPTIONS: &[KeyException] = &[
         reason: "Drops words the card or page already names.",
     },
     KeyException {
-        key: "behavior.snap_cursor_after_drop",
-        label: "Snap Cursor",
-        reason: "Drops words the Drop Behavior heading already names.",
-    },
-    KeyException {
         key: "peek.click_through_delay_ms",
         label: "Click Through Delay",
         reason: "Drops the ms suffix; the box shows the unit.",
@@ -345,11 +340,6 @@ const LABEL_KEY_EXCEPTIONS: &[KeyException] = &[
         key: "theme",
         label: "Theme File",
         reason: "Names the config key in words; the card heading is Theme.",
-    },
-    KeyException {
-        key: "style.workspace_hover_outline",
-        label: "Hover Outline",
-        reason: "Shortens label under the Hover heading so right-aligned rows stay clear of the card edge.",
     },
     KeyException {
         key: "style.icon_size_focused",

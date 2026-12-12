@@ -955,21 +955,54 @@ pub(super) fn numeric_widths(ui: &Ui, unit: Unit) -> (f32, f32) {
     (slider, value)
 }
 
+/// Active config filename for save-target labels, falling back to
+/// `"config.toml"` only when the path is blank or has no file component.
+pub(crate) fn config_filename(path: &str) -> &str {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return "config.toml";
+    }
+    std::path::Path::new(trimmed)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())
+        .unwrap_or("config.toml")
+}
+
+/// Lay out a form row label at 12 pt proportional, wrapping right-aligned only
+/// when the single-line text would exceed `width` and cross the card border.
+pub(super) fn label_galley(ui: &Ui, width: f32, label: &str) -> std::sync::Arc<egui::Galley> {
+    let font = FontId::proportional(12.0);
+    let single = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), font.clone(), TEXT_MUTED);
+    if single.size().x <= width {
+        return single;
+    }
+    let mut job = egui::text::LayoutJob::simple(label.to_string(), font, TEXT_MUTED, width);
+    job.halign = egui::Align::RIGHT;
+    ui.painter().layout_job(job)
+}
+
 /// Form label with its right edge flush against the input that follows.
 ///
 /// Reserves a fixed-width box (so every input in a column starts at the same
-/// x) and paints the text right-aligned inside it. A `Label` widget cannot do
-/// this: `Ui::add_sized` centers its content, and a shrink-to-text galley in
-/// a `top_down(Align::RIGHT)` box still lands on the left.
+/// x) and paints the text right-aligned inside it. Labels wider than `width`
+/// wrap right-aligned inside the box so text never crosses the card border.
 pub(super) fn right_label(ui: &mut Ui, width: f32, label: &str) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 22.0), Sense::hover());
-    ui.painter().text(
-        rect.right_center(),
-        Align2::RIGHT_CENTER,
-        label,
-        FontId::proportional(12.0),
-        TEXT_MUTED,
-    );
+    let galley = label_galley(ui, width, label);
+    let wrapped = galley.job.halign == egui::Align::RIGHT;
+    let height = (galley.size().y + 2.0).max(22.0);
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+    let paint_pos = if wrapped {
+        Pos2::new(rect.right(), rect.center().y - galley.size().y * 0.5)
+    } else {
+        Pos2::new(
+            rect.right() - galley.size().x,
+            rect.center().y - galley.size().y * 0.5,
+        )
+    };
+    ui.painter().galley(paint_pos, galley, TEXT_MUTED);
     response
 }
 
@@ -1054,6 +1087,22 @@ fn length_typical(
 }
 
 impl StudioApp {
+    /// Active config filename for compact save-target labels.
+    pub(crate) fn config_file_label(&self) -> &str {
+        config_filename(self.active_config_path())
+    }
+
+    /// Trimmed active config path for hover tooltips, falling back to
+    /// `"config.toml"` only when blank.
+    pub(crate) fn config_hover_path(&self) -> &str {
+        let trimmed = self.active_config_path().trim();
+        if trimmed.is_empty() {
+            "config.toml"
+        } else {
+            trimmed
+        }
+    }
+
     /// An output name box with a picker of the live outputs. The text box
     /// stays for outputs that are not connected; the on-screen keyboard
     /// types into it.
@@ -2033,6 +2082,110 @@ mod tests {
             assert!(
                 spread(&lefts) > 20.0,
                 "column {column} labels look left-aligned or degenerate: {lefts:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn long_canonical_field_labels_stay_inside_card_inner_left_edge() {
+        let targets = [
+            ("style.workspace_hover_outline", "Workspace Hover Outline"),
+            ("behavior.snap_cursor_after_drop", "Snap Cursor After Drop"),
+            ("style.icon_outline", "Icon Outline"),
+            ("behavior.focus_after_drop", "Focus After Drop"),
+        ];
+        for width in [1440.0_f32, 1100.0, 900.0] {
+            // Simulate the right-hand popup pane width at side-by-side (>=1060)
+            // and stacked (<1060) window widths.
+            let pane_width = if width >= 1060.0 {
+                width - (width * 0.36).clamp(360.0, 540.0) - 48.0
+            } else {
+                width - 32.0
+            };
+            let ctx = egui::Context::default();
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::Vec2::new(pane_width, 900.0),
+                )),
+                ..Default::default()
+            };
+            let mut card_inner_left = 0.0_f32;
+            let mut checkbox_lefts = Vec::new();
+            let output = ctx.run(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    card_frame().show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        card_inner_left = ui.cursor().min.x;
+                        ui.columns(2, |cols| {
+                            for (path, fallback) in targets {
+                                field_row_path(&mut cols[0], Some(path), fallback, |ui| {
+                                    let mut checked = false;
+                                    let resp = ui.checkbox(&mut checked, "");
+                                    checkbox_lefts.push(resp.rect.left());
+                                    resp.changed()
+                                });
+                            }
+                            field_row_path(
+                                &mut cols[1],
+                                Some("style.icon_outline"),
+                                "Icon Outline",
+                                |ui| {
+                                    let mut checked = false;
+                                    ui.checkbox(&mut checked, "").changed()
+                                },
+                            );
+                        });
+                    });
+                });
+            });
+
+            let mut checked_labels = 0_usize;
+            let mut col0_rights = Vec::new();
+            for shape in &output.shapes {
+                if let egui::epaint::Shape::Text(text) = &shape.shape {
+                    let rendered = text.galley.text();
+                    let matches_target = targets.iter().any(|(_, label)| *label == rendered);
+                    if !matches_target {
+                        continue;
+                    }
+                    let visual = text.galley.rect.translate(text.pos.to_vec2());
+                    // Ignore the column-1 Icon Outline copy when checking column 0 alignment.
+                    if visual.left() < card_inner_left + pane_width * 0.45 {
+                        assert!(
+                            visual.left() >= card_inner_left - 0.5,
+                            "width {width}: label {rendered:?} crossed card inner left edge ({:.1} < {:.1})",
+                            visual.left(),
+                            card_inner_left
+                        );
+                        col0_rights.push(visual.right());
+                        checked_labels += 1;
+                    }
+                }
+            }
+            assert_eq!(
+                checked_labels,
+                targets.len(),
+                "width {width}: expected all {} column-0 labels to render",
+                targets.len()
+            );
+            let right_spread = col0_rights
+                .iter()
+                .cloned()
+                .fold(f32::NEG_INFINITY, f32::max)
+                - col0_rights.iter().cloned().fold(f32::INFINITY, f32::min);
+            assert!(
+                right_spread <= 1.5,
+                "width {width}: column-0 label right edges differ by {right_spread:.1}px: {col0_rights:?}"
+            );
+            let checkbox_spread = checkbox_lefts
+                .iter()
+                .cloned()
+                .fold(f32::NEG_INFINITY, f32::max)
+                - checkbox_lefts.iter().cloned().fold(f32::INFINITY, f32::min);
+            assert!(
+                checkbox_spread <= 0.5,
+                "width {width}: checkboxes are not right-aligned uniformly: {checkbox_lefts:?}"
             );
         }
     }

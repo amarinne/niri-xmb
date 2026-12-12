@@ -143,7 +143,11 @@ impl StudioApp {
         self.bool_field(ui, "behavior.empty_drop_floats", "Empty Drop Floats");
         self.bool_field(ui, "behavior.floating_drop_tiles", "Floating Drop Tiles");
         self.bool_field(ui, "behavior.focus_after_drop", "Focus After Drop");
-        self.bool_field(ui, "behavior.snap_cursor_after_drop", "Snap Cursor");
+        self.bool_field(
+            ui,
+            "behavior.snap_cursor_after_drop",
+            "Snap Cursor After Drop",
+        );
     }
 
     pub(crate) fn popup_section(&mut self, ui: &mut Ui) {

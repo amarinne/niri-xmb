@@ -210,32 +210,39 @@ impl PreviewState {
 }
 
 impl StudioApp {
+    pub(crate) fn preview_theme_chip_info(&self) -> (String, String) {
+        let total_style_keys = map_len(&self.model["style"]);
+        match &self.theme_file {
+            Some(theme) => {
+                let name = std::path::Path::new(&theme.label)
+                    .file_name()
+                    .and_then(|file| file.to_str())
+                    .unwrap_or(&theme.label)
+                    .to_string();
+                let owned = theme.keys.len();
+                let tip = format!(
+                    "Writes {owned} of {total_style_keys} style keys to {}",
+                    theme.label
+                );
+                (name, tip)
+            }
+            None => (
+                "Built-in".to_string(),
+                format!(
+                    "All {total_style_keys} style keys write to {}",
+                    self.config_hover_path()
+                ),
+            ),
+        }
+    }
+
     pub(crate) fn popup_preview_card(&mut self, ui: &mut Ui) {
         section_card_keyed(
             ui,
             SectionId::PopupLivePreview.key(),
             "Live Preview",
             |ui| {
-                let total_style_keys = map_len(&self.model["style"]);
-                let (theme_name, theme_tip) = match &self.theme_file {
-                    Some(theme) => {
-                        let name = std::path::Path::new(&theme.label)
-                            .file_name()
-                            .and_then(|file| file.to_str())
-                            .unwrap_or(&theme.label)
-                            .to_string();
-                        let owned = theme.keys.len();
-                        let tip = format!(
-                            "Writes {owned} of {total_style_keys} style keys to {}",
-                            theme.label
-                        );
-                        (name, tip)
-                    }
-                    None => (
-                        "Built-in".to_string(),
-                        format!("All {total_style_keys} style keys write to config.toml"),
-                    ),
-                };
+                let (theme_name, theme_tip) = self.preview_theme_chip_info();
                 ui.horizontal(|ui| {
                     preview_theme_chip(ui, &theme_name, self.theme_file.is_some())
                         .on_hover_text(theme_tip);
