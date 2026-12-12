@@ -392,7 +392,9 @@
       "reason": "consequence"
     },
     "popup.canvas_height": {
-      "label": "Canvas Height"
+      "description": "Used only when Outputs is Combined",
+      "label": "Canvas Height",
+      "reason": "constraint"
     },
     "popup.canvas_width": {
       "description": "Used only when Outputs is Combined",
@@ -400,13 +402,19 @@
       "reason": "constraint"
     },
     "popup.fixed_x": {
-      "label": "Fixed X"
+      "description": "Used only when Position is Fixed",
+      "label": "Fixed X",
+      "reason": "constraint"
     },
     "popup.fixed_y": {
-      "label": "Fixed Y"
+      "description": "Used only when Position is Fixed",
+      "label": "Fixed Y",
+      "reason": "constraint"
     },
     "popup.follow_delay_ms": {
-      "label": "Follow Delay"
+      "description": "Used only when Surface Mode is Follow Active",
+      "label": "Follow Delay",
+      "reason": "constraint"
     },
     "popup.height": {
       "label": "Height"
@@ -487,7 +495,9 @@
       "label": "Floating Backing"
     },
     "style.gap": {
-      "label": "Gap"
+      "description": "Applies to native bars only",
+      "label": "Gap",
+      "reason": "constraint"
     },
     "style.icon_outline": {
       "label": "Icon Outline"
@@ -534,7 +544,9 @@
       "label": "Stack Gap"
     },
     "style.surface": {
-      "label": "Surface"
+      "description": "Applies to native bars only",
+      "label": "Surface",
+      "reason": "constraint"
     },
     "style.surface_hover": {
       "label": "Surface Hover"

@@ -100,38 +100,51 @@ pub(crate) fn input_list(text: &str) -> Value {
 impl StudioApp {
     pub(crate) fn popup_verbs_editor(&mut self, ui: &mut Ui) {
         begin_page_rects(ui.ctx());
-        ui.label(RichText::new("Popup Inputs").strong());
         self.segmented_field(
             ui,
             "gamepad.popup_confirm_button",
             "Confirm Button",
             &["cross", "circle"],
         );
+        ui.add_space(4.0);
         ui.label(
             RichText::new("Comma-separated keys and buttons; auto follows Confirm")
                 .size(11.0)
                 .color(TEXT_MUTED),
         );
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            ui.add_sized([80.0, 18.0], egui::Label::new("Verb"));
-            ui.add_sized(
-                [150.0, 18.0],
-                egui::Label::new(i18n::label_for_path(
-                    "gamepad.popup.*.keys",
-                    "Keyboard Keys",
-                )),
-            );
-            ui.label(i18n::label_for_path(
-                "gamepad.popup.*.buttons",
-                "Gamepad Buttons",
-            ));
-        });
+        ui.add_space(6.0);
+        ui.separator();
+        ui.add_space(6.0);
+        let spacing = ui.spacing().item_spacing.x;
         let row_width = ui
             .available_width()
             .min(ui.clip_rect().right() - ui.cursor().left() - 12.0);
-        let buttons_width =
-            (row_width - 80.0 - 150.0 - 70.0 - 3.0 * ui.spacing().item_spacing.x).max(80.0);
+        let usable = (row_width - 80.0 - 70.0 - 3.0 * spacing).max(160.0);
+        let keys_width = (usable * 0.42).clamp(130.0, 300.0);
+        let buttons_width = (usable - keys_width).max(80.0);
+        ui.horizontal(|ui| {
+            for (width, heading) in [
+                (80.0, "Verb"),
+                (
+                    keys_width,
+                    i18n::label_for_path("gamepad.popup.*.keys", "Keyboard Keys"),
+                ),
+                (
+                    buttons_width,
+                    i18n::label_for_path("gamepad.popup.*.buttons", "Gamepad Buttons"),
+                ),
+            ] {
+                ui.allocate_ui_with_layout(
+                    Vec2::new(width, 18.0),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.set_min_width(width);
+                        ui.label(RichText::new(heading).size(10.5).strong().color(TEXT_DIM));
+                    },
+                );
+            }
+        });
+        ui.add_space(2.0);
         for verb in PopupVerb::ALL {
             let name = verb.name();
             let label = crate::widgets::segmented_option_label(name);
@@ -140,8 +153,15 @@ impl StudioApp {
                 let key = format!("popup-inputs-{name}");
                 crate::sections::list::row_group(ui, &key, &label, |ui| {
                     ui.horizontal_top(|ui| {
-                        ui.add_sized([80.0, 24.0], egui::Label::new(&label));
-                        for (field, width) in [("keys", 150.0), ("buttons", buttons_width)] {
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(80.0, 24.0),
+                            Layout::left_to_right(Align::Center),
+                            |ui| {
+                                ui.set_min_width(80.0);
+                                ui.label(&label);
+                            },
+                        );
+                        for (field, width) in [("keys", keys_width), ("buttons", buttons_width)] {
                             ui.allocate_ui_with_layout(
                                 Vec2::new(width, 0.0),
                                 Layout::top_down(Align::Min),
@@ -169,6 +189,7 @@ impl StudioApp {
                     })
                 });
             });
+            ui.add_space(2.0);
         }
     }
 

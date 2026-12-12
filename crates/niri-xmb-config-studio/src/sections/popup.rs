@@ -1,6 +1,7 @@
 //! Panel, placements, behavior, peek and animation page bodies.
 
 use super::list;
+use crate::model::{array_len, get_path, set_json_path};
 use crate::widgets::{
     NumericSpec, SectionId, Unit, responsive_group_columns, responsive_group_columns_min,
     section_card_keyed,
@@ -90,7 +91,9 @@ const DRAG_THRESHOLD_SPEC: NumericSpec<f64> = NumericSpec::new(
 
 impl StudioApp {
     fn behavior_fields(&mut self, ui: &mut Ui) {
-        responsive_group_columns(self, ui, 3, 3, |app, ui, group| match group {
+        // 3 groups wrapped round-robin into 2 columns puts Input + Drop Behavior
+        // in column 0 and Close When in column 1 while keeping stop order intact.
+        responsive_group_columns_min(self, ui, 3, 2, 300.0, |app, ui, group| match group {
             0 => app.behavior_input(ui),
             1 => app.behavior_close(ui),
             _ => app.behavior_drop(ui),
@@ -137,26 +140,43 @@ impl StudioApp {
 
     fn behavior_drop(&mut self, ui: &mut Ui) {
         mini_heading(ui, "Drop Behavior");
-        self.bool_field(ui, "behavior.empty_drop_floats", "Empty Drop Floats");
-        self.bool_field(ui, "behavior.floating_drop_tiles", "Floating Drop Tiles");
-        self.bool_field(ui, "behavior.focus_after_drop", "Focus After Drop");
-        self.bool_field(
+        self.popup_left_bool_field(ui, "behavior.empty_drop_floats", "Empty Drop Floats");
+        self.popup_left_bool_field(ui, "behavior.floating_drop_tiles", "Floating Drop Tiles");
+        self.popup_left_bool_field(ui, "behavior.focus_after_drop", "Focus After Drop");
+        self.popup_left_bool_field(
             ui,
             "behavior.snap_cursor_after_drop",
             "Snap Cursor After Drop",
         );
     }
 
+    fn popup_left_bool_field(&mut self, ui: &mut Ui, path: &str, fallback: &str) {
+        let mut value = get_path(&self.model, path)
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        let label = i18n::label_for_path(path, fallback);
+        let mut response = ui.checkbox(&mut value, label);
+        if let Some(hover) = i18n::hover_for(Some(path), label) {
+            response = response.on_hover_text(hover);
+        }
+        self.content_focus.push((response.id, response.rect));
+        crate::focus::mark_kind(ui, response.id, crate::focus::FieldKind::Toggle);
+        crate::focus::mark_label(ui, response.id, label);
+        if response.changed() {
+            set_json_path(&mut self.model, path, serde_json::Value::Bool(value));
+        }
+    }
+
     pub(crate) fn popup_section(&mut self, ui: &mut Ui) {
         let width = ui.available_width();
         if width >= 960.0 {
-            let preview_width = (width * 0.44).clamp(420.0, 680.0);
+            let preview_width = (width * 0.36).clamp(360.0, 540.0);
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
                     ui.set_width(preview_width);
                     self.popup_preview_card(ui);
                 });
-                ui.add_space(10.0);
+                ui.add_space(12.0);
                 ui.vertical(|ui| {
                     ui.set_width(ui.available_width());
                     card(ui, |ui| self.popup_tabs_panel(ui));
@@ -197,8 +217,7 @@ impl StudioApp {
             PopupTab::BehaviorPeekAnimation => self.behavior_peek_animation_fields(ui),
             PopupTab::Theme => self.style_fields(ui),
             PopupTab::Inputs => {
-                // A Group without a card frame: the editor keeps its layout.
-                list::row_group(ui, "popup-inputs", "Inputs", |ui| {
+                section_card_keyed(ui, "ui.section.popup.inputs", "Inputs", |ui| {
                     self.show_exact_field_error(ui, "gamepad.popup");
                     self.popup_verbs_editor(ui);
                 });
@@ -232,20 +251,24 @@ impl StudioApp {
         let combined = self.model["popup"]["outputs"]
             .as_str()
             .is_some_and(|outputs| outputs == "combined");
-        responsive_group_columns(self, ui, 2, 2, |app, ui, group| {
+        let fixed_position = self.model["popup"]["position"]
+            .as_str()
+            .is_some_and(|position| position == "fixed");
+        let follow_active = self.model["popup"]["surface_mode"]
+            .as_str()
+            .is_some_and(|mode| mode == "follow_active");
+        responsive_group_columns_min(self, ui, 2, 2, 300.0, |app, ui, group| {
             if group == 0 {
-                mini_heading(ui, "Panel Surface");
-                app.panel_surface(ui);
-                app.panel_timing(ui);
+                mini_heading(ui, "Size & Layout");
+                app.panel_size_layout(ui, follow_active);
             } else {
-                mini_heading(ui, "Placement and Canvas");
-                app.panel_placement(ui, combined);
-                app.panel_labels(ui);
+                mini_heading(ui, "Position & Visibility");
+                app.panel_position_visibility(ui, fixed_position, combined);
             }
         });
     }
 
-    fn panel_surface(&mut self, ui: &mut Ui) {
+    fn panel_size_layout(&mut self, ui: &mut Ui, follow_active: bool) {
         self.segmented_field(
             ui,
             "popup.outputs",
@@ -266,25 +289,21 @@ impl StudioApp {
         );
         self.length_field(ui, "popup.width", ConfigLengthKind::Dimension, "Width");
         self.length_field(ui, "popup.height", ConfigLengthKind::Dimension, "Height");
+        ui.add_enabled_ui(follow_active, |ui| {
+            self.numeric_field(
+                ui,
+                "popup.follow_delay_ms",
+                "Follow Delay",
+                FOLLOW_DELAY_SPEC,
+            );
+        });
     }
 
-    fn panel_timing(&mut self, ui: &mut Ui) {
-        self.numeric_field(
-            ui,
-            "popup.follow_delay_ms",
-            "Follow Delay",
-            FOLLOW_DELAY_SPEC,
-        );
-    }
-
-    fn panel_labels(&mut self, ui: &mut Ui) {
-        self.bool_field(ui, "popup.show_labels", "Show Labels");
-        self.bool_field(ui, "popup.show_titles", "Show Titles");
-    }
-
-    fn panel_placement(&mut self, ui: &mut Ui, combined: bool) {
-        self.length_field(ui, "popup.fixed_x", ConfigLengthKind::Offset, "Fixed X");
-        self.length_field(ui, "popup.fixed_y", ConfigLengthKind::Offset, "Fixed Y");
+    fn panel_position_visibility(&mut self, ui: &mut Ui, fixed_position: bool, combined: bool) {
+        ui.add_enabled_ui(fixed_position, |ui| {
+            self.length_field(ui, "popup.fixed_x", ConfigLengthKind::Offset, "Fixed X");
+            self.length_field(ui, "popup.fixed_y", ConfigLengthKind::Offset, "Fixed Y");
+        });
         ui.add_enabled_ui(combined, |ui| {
             self.length_field(
                 ui,
@@ -299,6 +318,8 @@ impl StudioApp {
                 "Canvas Height",
             );
         });
+        self.bool_field(ui, "popup.show_labels", "Show Labels");
+        self.bool_field(ui, "popup.show_titles", "Show Titles");
     }
 
     fn popup_peek_fields(&mut self, ui: &mut Ui) {
@@ -361,9 +382,7 @@ impl StudioApp {
 
     /// The Placements list: one row Group per placement, then "+ Add".
     fn placements_ui(&mut self, ui: &mut Ui) {
-        let count = self.model["popup"]["placements"]
-            .as_array()
-            .map_or(0, Vec::len);
+        let count = array_len(&self.model["popup"]["placements"]);
         if count == 0 {
             ui.label(RichText::new("No placements").size(11.0).color(TEXT_MUTED));
         }

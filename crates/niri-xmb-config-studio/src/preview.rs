@@ -1,8 +1,8 @@
 //! Live popup preview: rendering, hover targets, urgent simulation and clicks.
 
-use crate::model::{array_len, map_len};
-use crate::widgets::{SectionId, section_card_keyed};
-use crate::{BORDER, StudioApp, TEXT_DIM, TEXT_MUTED, metric_chip, on_off};
+use crate::model::map_len;
+use crate::widgets::{SectionId, section_card_keyed, segmented_option_label};
+use crate::{BORDER, StudioApp, TEXT_DIM, metric_chip, on_off};
 use eframe::egui;
 use egui::TextureHandle;
 use egui::{
@@ -213,24 +213,49 @@ impl StudioApp {
         section_card_keyed(
             ui,
             SectionId::PopupLivePreview.key(),
-            "Live preview",
+            "Live Preview",
             |ui| {
+                let total_style_keys = map_len(&self.model["style"]);
+                let (theme_name, theme_tip) = match &self.theme_file {
+                    Some(theme) => {
+                        let name = std::path::Path::new(&theme.label)
+                            .file_name()
+                            .and_then(|file| file.to_str())
+                            .unwrap_or(&theme.label)
+                            .to_string();
+                        let owned = theme.keys.len();
+                        let tip = format!(
+                            "Writes {owned} of {total_style_keys} style keys to {}",
+                            theme.label
+                        );
+                        (name, tip)
+                    }
+                    None => (
+                        "Built-in".to_string(),
+                        format!("All {total_style_keys} style keys write to config.toml"),
+                    ),
+                };
                 ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(
-                            "Rendered from the daemon's popup renderer; edits update live.",
-                        )
-                        .size(10.0)
-                        .color(TEXT_MUTED),
-                    );
+                    ui.scope(|ui| {
+                        metric_chip(ui, "Theme", &theme_name);
+                    })
+                    .response
+                    .on_hover_text(theme_tip);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let label = if self.preview.urgent {
-                            "Clear urgent simulation"
+                            "Clear Urgent"
                         } else {
-                            "Send urgent notice"
+                            "Simulate Urgent"
                         };
                         let urgent = ui.small_button(label);
                         self.content_focus.push((urgent.id, urgent.rect));
+                        if self.preview.urgent {
+                            crate::widgets::warn_hover(
+                                ui,
+                                urgent.rect,
+                                "Urgent notice is simulated locally in this preview",
+                            );
+                        }
                         if urgent.clicked() {
                             self.preview.urgent = !self.preview.urgent;
                             self.preview.key = None;
@@ -239,114 +264,51 @@ impl StudioApp {
                 });
                 ui.add_space(6.0);
                 let available = ui.available_size();
-                let wide = available.x >= 760.0;
-                let preview_height = available.y.min(if wide { 360.0 } else { 300.0 }).max(220.0);
-                let preview_width = if wide {
-                    (available.x * 0.62).clamp(280.0, 760.0)
+                let stacked = available.x >= 760.0;
+                let preview_height = if stacked {
+                    available.y.clamp(200.0, 240.0)
                 } else {
-                    available.x.max(220.0)
+                    available.y.clamp(220.0, 320.0)
                 };
-                if wide {
-                    let meta_width = (available.x - preview_width - 14.0).max(160.0);
-                    ui.horizontal_top(|ui| {
-                        ui.allocate_ui_with_layout(
-                            Vec2::new(preview_width, preview_height),
-                            Layout::top_down(Align::Min),
-                            |ui| {
-                                ui.set_min_width(preview_width);
-                                ui.set_min_height(preview_height);
-                                self.live_xmb_preview(ui, Vec2::new(preview_width, preview_height));
-                            },
-                        );
-                        ui.add_space(14.0);
-                        ui.allocate_ui_with_layout(
-                            Vec2::new(meta_width, preview_height),
-                            Layout::top_down(Align::Min),
-                            |ui| {
-                                ui.set_max_width(meta_width);
-                                self.popup_preview_meta(ui);
-                            },
-                        );
-                    });
-                } else {
-                    self.live_xmb_preview(ui, Vec2::new(preview_width, preview_height));
-                    ui.add_space(10.0);
-                    self.popup_preview_meta(ui);
-                }
+                let preview_width = available.x.max(220.0);
+                self.live_xmb_preview(ui, Vec2::new(preview_width, preview_height));
+                ui.add_space(6.0);
+                self.popup_preview_summary(ui);
             },
         );
     }
 
-    fn popup_preview_meta(&self, ui: &mut Ui) {
-        ui.vertical(|ui| {
-            ui.label(RichText::new("Current Panel").size(12.0).strong());
-            ui.add_space(4.0);
-            ui.horizontal_wrapped(|ui| {
-                metric_chip(
-                    ui,
-                    "outputs",
+    fn popup_preview_summary(&self, ui: &mut Ui) {
+        let summary = ui.horizontal_wrapped(|ui| {
+            metric_chip(
+                ui,
+                "Outputs",
+                segmented_option_label(
                     self.model["popup"]["outputs"].as_str().unwrap_or("focused"),
-                );
-                metric_chip(
-                    ui,
-                    "position",
+                ),
+            );
+            metric_chip(
+                ui,
+                "Position",
+                segmented_option_label(
                     self.model["popup"]["position"].as_str().unwrap_or("cursor"),
-                );
-                metric_chip(
-                    ui,
-                    "surface",
+                ),
+            );
+            metric_chip(
+                ui,
+                "Surface",
+                segmented_option_label(
                     self.model["popup"]["surface_mode"]
                         .as_str()
                         .unwrap_or("fixed"),
-                );
-                metric_chip(
-                    ui,
-                    "labels",
-                    on_off(self.model["popup"]["show_labels"].as_bool()),
-                );
-                metric_chip(
-                    ui,
-                    "titles",
-                    on_off(self.model["popup"]["show_titles"].as_bool()),
-                );
-                metric_chip(
-                    ui,
-                    "anim",
-                    format!(
-                        "{} ms",
-                        self.model["animation"]["panel_ms"].as_f64().unwrap_or(0.0)
-                    ),
-                );
-            });
-            ui.add_space(8.0);
-            ui.label(
-                RichText::new("Click a window or workspace to focus it")
-                    .size(10.0)
-                    .color(TEXT_MUTED),
+                ),
             );
-            if self.preview.urgent {
-                crate::widgets::warn_hover(
-                    ui,
-                    ui.min_rect(),
-                    "Urgent notice is simulated locally in this preview.",
-                );
-            }
-            ui.add_space(8.0);
-            ui.horizontal_wrapped(|ui| {
-                metric_chip(ui, "bars", array_len(&self.model["bars"]));
-                metric_chip(
-                    ui,
-                    "placements",
-                    array_len(&self.model["popup"]["placements"]),
-                );
-                metric_chip(
-                    ui,
-                    "navi binds",
-                    map_len(&self.model["gamepad"]["navi"]["bindings"]),
-                );
-                metric_chip(ui, "popup verbs", map_len(&self.model["gamepad"]["popup"]));
-            });
         });
+        summary.response.on_hover_text(format!(
+            "Labels {} · Titles {}",
+            on_off(self.model["popup"]["show_labels"].as_bool()),
+            on_off(self.model["popup"]["show_titles"].as_bool()),
+        ));
     }
 
     fn live_xmb_preview(&mut self, ui: &mut Ui, max: Vec2) {
