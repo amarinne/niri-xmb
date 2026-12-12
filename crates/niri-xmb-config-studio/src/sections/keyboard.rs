@@ -309,9 +309,8 @@ impl StudioApp {
                 .push((context_response.id, context_response.rect));
             let conflicts_label =
                 crate::i18n::label_for_key("ui.keyboard.conflicts_only", "Conflicts Only");
-            let conflicts = ui.add(
-                egui::Button::selectable(self.shortcut_conflicts_only, conflicts_label).frame(true),
-            );
+            let conflicts =
+                ui.add(egui::Button::new(conflicts_label).selected(self.shortcut_conflicts_only));
             self.content_focus.push((conflicts.id, conflicts.rect));
             if conflicts.clicked() {
                 self.shortcut_conflicts_only = !self.shortcut_conflicts_only;

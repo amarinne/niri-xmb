@@ -623,14 +623,14 @@ impl StudioApp {
             let menu = ComboBox::from_id_salt("theme-selector")
                 .width(combo_width)
                 .selected_text(if selected.is_empty() {
-                    "(none)".to_string()
+                    "None".to_string()
                 } else {
                     theme_display_name(&selected).to_string()
                 })
                 .show_ui(ui, |ui| {
                     for option in &options {
                         let label = if option.is_empty() {
-                            "(none)"
+                            "None"
                         } else {
                             theme_display_name(option)
                         };

@@ -1020,6 +1020,15 @@ impl StudioApp {
             .show(ctx, |ui| {
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 5.0;
+                    let width_id = ui.id().with("hint-bar-content-width");
+                    let measured = ui
+                        .data(|data| data.get_temp::<f32>(width_id))
+                        .unwrap_or(0.0);
+                    let pad = ((ui.available_width() - measured) * 0.5).max(0.0);
+                    if pad > 0.0 {
+                        ui.add_space(pad);
+                    }
+                    let start_x = ui.cursor().min.x;
                     ui.label(RichText::new(mode).size(10.0).strong().color(TEXT_MUTED));
                     ui.add_space(4.0);
                     for (index, (key, verb)) in hints.iter().enumerate() {
@@ -1029,6 +1038,8 @@ impl StudioApp {
                         keycap(ui, key);
                         ui.label(RichText::new(verb).size(10.0).color(TEXT_DIM));
                     }
+                    let end_x = ui.cursor().min.x;
+                    ui.data_mut(|data| data.insert_temp(width_id, (end_x - start_x).max(0.0)));
                 });
             });
     }
