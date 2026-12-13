@@ -640,7 +640,8 @@ impl Renderer {
         if window.floating {
             self.draw_floating_backing(pixmap, rect, config, alpha);
         }
-        if config.style.icon_outline && self.window_hovered(window.id) {
+        let hover_outline = config.style.icon_outline && self.window_hovered(window.id);
+        if hover_outline {
             self.draw_hover_window(pixmap, rect, config);
         }
         if self.drag_source == Some(window.id) {
@@ -661,6 +662,7 @@ impl Renderer {
                 IconVisual {
                     emphasis: focus,
                     selected,
+                    hover_outline,
                     alpha,
                 },
             );
@@ -861,6 +863,7 @@ impl Renderer {
             IconVisual {
                 emphasis: 0.0,
                 selected: false,
+                hover_outline: false,
                 alpha: alpha * 0.32,
             },
         );
@@ -924,6 +927,7 @@ impl Renderer {
             IconVisual {
                 emphasis: 0.0,
                 selected: false,
+                hover_outline: false,
                 alpha: 1.0,
             },
         );

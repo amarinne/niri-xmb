@@ -9,11 +9,12 @@ use crate::draw::{
 use crate::model::{OutputModel, WindowModel, WorkspaceModel};
 use tiny_skia::{Color, Pixmap};
 
-/// Emphasis, selection state, and base opacity for rendering a window icon.
+/// Emphasis, selection/hover state, and base opacity for rendering a window icon.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct IconVisual {
     pub(super) emphasis: f32,
     pub(super) selected: bool,
+    pub(super) hover_outline: bool,
     pub(super) alpha: f32,
 }
 
@@ -90,7 +91,7 @@ impl Renderer {
     ///
     /// Selection is conveyed by focal position, scale, opacity, and an optional
     /// unified focus rim (`style.focus_rim`, applied only to the selected
-    /// window, never to hovered non-selected icons).
+    /// window when it is not already framed by a hover outline).
     pub(super) fn draw_window_icon(
         &mut self,
         pixmap: &mut Pixmap,
@@ -102,7 +103,7 @@ impl Renderer {
         let emphasis = visual.emphasis.clamp(0.0, 1.0);
         // Emphasis lifts an icon back to full opacity as it eases into focus.
         let alpha = lerp(visual.alpha.clamp(0.0, 1.0), 1.0, emphasis);
-        let rim_emphasis = if config.style.focus_rim && visual.selected {
+        let rim_emphasis = if config.style.focus_rim && visual.selected && !visual.hover_outline {
             emphasis
         } else {
             0.0

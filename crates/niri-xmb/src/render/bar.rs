@@ -132,6 +132,7 @@ impl Renderer {
                     IconVisual {
                         emphasis: 0.0,
                         selected: false,
+                        hover_outline: false,
                         alpha: 1.0,
                     },
                 );

@@ -1946,3 +1946,149 @@ fn seeded_title_icon_overlap_fails_gate() {
     };
     assert!(check_title_overlap_ceiling("seeded", &improved, &[("seeded", 10)]).is_none());
 }
+
+#[test]
+fn focus_rim_avoids_double_border_when_selected_window_is_hovered() {
+    let snapshot = build_snapshot(false, false, false, false, false);
+    let host = &snapshot.outputs[HOST];
+    let (width, height) = (host.width as u32, host.height as u32);
+    let surface = SurfaceInfo {
+        id: SURFACE,
+        kind: SurfaceKind::Popup,
+        output: HOST.into(),
+        global_x: 0.0,
+        global_y: 0.0,
+        width,
+        height,
+        configured: true,
+        frame_ready: true,
+        needs_full_redraw: true,
+        scale_factor: 1,
+    };
+    let visual = SelectionVisual {
+        output: HOST.into(),
+        workspace_id: 1,
+        window_id: Some(1),
+        anchors: HashMap::new(),
+    };
+    let open: HashSet<String> = snapshot.outputs.keys().cloned().collect();
+
+    let render_case =
+        |base: &Config, focus_rim: bool, icon_outline: bool, hover_win: Option<u64>| {
+            let mut cfg = base.clone();
+            cfg.animation.enabled = false;
+            cfg.style.focus_rim = focus_rim;
+            cfg.style.icon_outline = icon_outline;
+            let mut renderer = Renderer::new();
+            renderer.set_panel_input_active(true);
+            for _ in 0..3 {
+                renderer.update_animations(&snapshot, &cfg, Some(&visual), &open);
+            }
+            renderer
+                .render(&surface, &snapshot, &cfg, None, Some(&visual))
+                .expect("initial focus-rim render");
+            if let Some(target_id) = hover_win {
+                let rect = renderer
+                    .hit_zones(SURFACE)
+                    .iter()
+                    .find_map(|zone| match zone.target {
+                        HitTarget::Window {
+                            window_id, rect, ..
+                        } if window_id == target_id => Some(rect),
+                        _ => None,
+                    })
+                    .expect("hovered window hit zone");
+                renderer.update_hover(
+                    SURFACE,
+                    f64::from(rect.x + rect.width * 0.5),
+                    f64::from(rect.y + rect.height * 0.5),
+                );
+                for _ in 0..3 {
+                    renderer.update_animations(&snapshot, &cfg, Some(&visual), &open);
+                }
+            }
+            let pixels = renderer
+                .render(&surface, &snapshot, &cfg, None, Some(&visual))
+                .expect("final focus-rim render")
+                .pixels
+                .to_vec();
+            let zones = renderer.hit_zones(SURFACE).to_vec();
+            (pixels, zones)
+        };
+
+    let expand = |rect: Rect, pad: f32| Rect {
+        x: rect.x - pad,
+        y: rect.y - pad,
+        width: rect.width + pad * 2.0,
+        height: rect.height + pad * 2.0,
+    };
+    let find_rect = |zones: &[HitZone], target_id: u64| {
+        zones
+            .iter()
+            .find_map(|zone| match zone.target {
+                HitTarget::Window {
+                    window_id, rect, ..
+                } if window_id == target_id => Some(rect),
+                _ => None,
+            })
+            .expect("window rect")
+    };
+
+    let crisp_configs: Vec<_> = load_all_theme_configs()
+        .into_iter()
+        .filter(|(_, cfg)| cfg.style.focus_rim)
+        .collect();
+    assert!(
+        crisp_configs.len() >= 4,
+        "expected all four crisp presets with focus_rim=true"
+    );
+
+    for (name, cfg) in crisp_configs {
+        let (unhovered_rim, zones) = render_case(&cfg, true, true, None);
+        let (unhovered_plain, _) = render_case(&cfg, false, true, None);
+        let sel_box = expand(find_rect(&zones, 1), 6.0);
+        let other_box = expand(find_rect(&zones, 4), 6.0);
+
+        assert!(
+            count_diff_pixels_in_rect(&unhovered_rim, &unhovered_plain, width, height, sel_box) > 0,
+            "{name}: focus_rim should render on selected unhovered window"
+        );
+
+        // Selected + hovered with hover outline enabled: keep hover feedback, suppress focus_rim.
+        let (both_rim, _) = render_case(&cfg, true, true, Some(1));
+        let (both_plain, _) = render_case(&cfg, false, true, Some(1));
+        assert!(
+            count_diff_pixels_in_rect(&both_rim, &unhovered_rim, width, height, sel_box) > 0,
+            "{name}: hover feedback must remain visible when hovering the selected window"
+        );
+        assert_eq!(
+            count_diff_pixels_in_rect(&both_rim, &both_plain, width, height, sel_box),
+            0,
+            "{name}: selected+hovered window must not stack focus_rim inside the hover outline"
+        );
+
+        // Selected + hovered with hover outline disabled: focus_rim stays visible.
+        let (no_outline_rim, _) = render_case(&cfg, true, false, Some(1));
+        let (no_outline_plain, _) = render_case(&cfg, false, false, Some(1));
+        assert!(
+            count_diff_pixels_in_rect(&no_outline_rim, &no_outline_plain, width, height, sel_box)
+                > 0,
+            "{name}: focus_rim should stay visible when icon_outline is disabled"
+        );
+
+        // Unselected hovered window never receives focus_rim.
+        let (hover_other_rim, _) = render_case(&cfg, true, true, Some(4));
+        let (hover_other_plain, _) = render_case(&cfg, false, true, Some(4));
+        assert_eq!(
+            count_diff_pixels_in_rect(
+                &hover_other_rim,
+                &hover_other_plain,
+                width,
+                height,
+                other_box
+            ),
+            0,
+            "{name}: unselected hovered window must not receive focus_rim"
+        );
+    }
+}
