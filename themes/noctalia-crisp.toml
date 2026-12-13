@@ -1,0 +1,20 @@
+# Crisp Noctalia preset: cool teal dark scheme with higher hover/divider
+# legibility, coral-red urgent indicator, 3 px empty-workspace dots, panel
+# bevel, and unified selected-icon rim.
+[style]
+background = "#f2182022"
+background_end = "#f20e1415"
+surface = "#660f2a30"
+surface_hover = "#6882d3e1"
+border = "#4c82d3e1"
+border_soft = "#3682d3e1"
+accent = "#ff82d3e1"
+selection_border = "#b082d3e1"
+text = "#ffdee3e5"
+muted = "#ffb1cbd0"
+urgent = "#ffff7575"
+shadow = "#4e000000"
+floating_backing = "#d8233f46"
+empty_dot_radius = 3.0
+panel_bevel = true
+focus_rim = true

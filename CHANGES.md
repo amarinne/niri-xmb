@@ -6,6 +6,7 @@
 - Fix popup window titles colliding with neighboring icons, hovered workspace outlines, and drag insertion lines; soften vertical edge fade on narrow scrolled stacks, add contrast-aware light-theme fallback icon tiles, and clarify window hover and floating rings.
 - Change Config Studio Panel and Bars pages to pin `Live Preview` while scrolling, mark theme-file-owned style fields with accent dots and a save-target legend, separate bar-only `Surface` and `Gap` into a `Bar Style` card, widen sliders to two-column grids, and gate inactive `Fixed X/Y` and `Follow Delay` fields.
 - Change Config Studio first-run setup to reserve a slim centered bottom key-hint bar (eliminating control overlap), center the `Gamepad Off` opt-in card, show Title Case labels in `Preset`, `Default Mode`, and `Theme File` dropdowns, paint crisp vector shoulder/trigger badges with shape-matched activator halos, align `Speed Pedals` with `Pointer Curve`, and put Keyboard search and filters on one toolbar row.
+- Add opt-in `style.panel_bevel` and `style.focus_rim` toggles (both default `false`) plus four swappable `*-crisp.toml` theme presets (`liquid-glass-crisp`, `dank-crisp`, `material-3-crisp`, `noctalia-crisp`) selectable under `Panel › Theme › Theme File` while keeping existing theme files unchanged.
 
 ## 0.4.0 (2026-12-03)
 

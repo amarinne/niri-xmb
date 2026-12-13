@@ -99,6 +99,10 @@ pub struct StyleConfig {
     pub workspace_hover_outline: bool,
     /// Draw the hover outline around the window icon under the pointer.
     pub icon_outline: bool,
+    /// Draw a subtle 1 px inner specular bevel along the popup panel edge.
+    pub panel_bevel: bool,
+    /// Draw a unified focused rim and elevation shadow on the selected icon.
+    pub focus_rim: bool,
     /// Radius of the dot standing in for an empty workspace.
     pub empty_dot_radius: f32,
     /// Font size for workspace and output names.
@@ -148,6 +152,8 @@ impl Default for StyleConfig {
             shadow_spread: 4.0,
             workspace_hover_outline: true,
             icon_outline: true,
+            panel_bevel: false,
+            focus_rim: false,
             empty_dot_radius: 1.0,
             label_font_size: 12.0,
             title_font_size: 12.0,

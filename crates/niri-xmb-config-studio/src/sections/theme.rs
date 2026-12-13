@@ -329,6 +329,19 @@ impl StudioApp {
             );
             ui.add_space(4.0);
             self.style_numbers(ui, PANEL_NUMBERS);
+            ui.add_space(4.0);
+            {
+                let row_origin = ui.cursor().min;
+                let label_width = stable_label_width(ui);
+                self.bool_field(ui, "style.panel_bevel", "Panel Bevel");
+                self.theme_owner_mark(
+                    ui,
+                    "style.panel_bevel",
+                    "Panel Bevel",
+                    row_origin,
+                    label_width,
+                );
+            }
             if show_angle {
                 ui.add_space(4.0);
                 let row_origin = ui.cursor().min;
@@ -370,6 +383,13 @@ impl StudioApp {
             self.style_u64s(ui, ITEM_SIZES);
             ui.add_space(4.0);
             self.style_numbers(ui, ITEM_NUMBERS);
+            ui.add_space(4.0);
+            {
+                let row_origin = ui.cursor().min;
+                let label_width = stable_label_width(ui);
+                self.bool_field(ui, "style.focus_rim", "Focus Rim");
+                self.theme_owner_mark(ui, "style.focus_rim", "Focus Rim", row_origin, label_width);
+            }
         });
         section_card_keyed(ui, SectionId::PopupText.key(), "Text", |ui| {
             self.style_colors(ui, TEXT_COLORS);

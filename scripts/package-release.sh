@@ -33,10 +33,9 @@ install -Dm644 niri-xmb-config-studio.desktop \
     "$stage/share/applications/niri-xmb-config-studio.desktop"
 install -Dm644 config/niri-xmb.toml.example \
     "$stage/config/niri-xmb.toml.example"
-install -Dm644 themes/dank.toml "$stage/themes/dank.toml"
-install -Dm644 themes/noctalia.toml "$stage/themes/noctalia.toml"
-install -Dm644 themes/material-3-expressive.toml "$stage/themes/material-3-expressive.toml"
-install -Dm644 themes/liquid-glass.toml "$stage/themes/liquid-glass.toml"
+for theme in themes/*.toml; do
+    install -Dm644 "$theme" "$stage/themes/$(basename "$theme")"
+done
 install -Dm644 niri-xmb.service "$stage/niri-xmb.service"
 install -Dm644 udev/60-niri-xmb-gamepad.rules \
     "$stage/udev/60-niri-xmb-gamepad.rules"

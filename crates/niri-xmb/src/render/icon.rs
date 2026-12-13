@@ -4,10 +4,18 @@ use crate::anim::lerp;
 use crate::config::{Config, UrgentIndicator};
 use crate::draw::{
     IconBitmap, RoundedRect, blit_icon_alpha, fill_circle, fill_radial_glow, fill_rounded_rect,
-    stroke_rounded_rect,
+    perceived_luminance, stroke_rounded_rect, stroke_rounded_rect_vertical_gradient,
 };
 use crate::model::{OutputModel, WindowModel, WorkspaceModel};
-use tiny_skia::Pixmap;
+use tiny_skia::{Color, Pixmap};
+
+/// Emphasis, selection state, and base opacity for rendering a window icon.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct IconVisual {
+    pub(super) emphasis: f32,
+    pub(super) selected: bool,
+    pub(super) alpha: f32,
+}
 
 /// Icon sizing derived from the style config, shared by every popup layout.
 #[derive(Debug, Clone, Copy)]
@@ -78,27 +86,39 @@ impl Renderer {
         stroke_dashed_circle(pixmap, cx, cy, radius, ring, 1.25, self.render_scale);
     }
 
-    /// Draw an app icon at `rect`, dimmed to `alpha`.
+    /// Draw an app icon at `rect` with `visual` emphasis/opacity.
     ///
-    /// Selection is conveyed by the fixed focal position, scale, and opacity.
+    /// Selection is conveyed by focal position, scale, opacity, and an optional
+    /// unified focus rim (`style.focus_rim`, applied only to the selected
+    /// window, never to hovered non-selected icons).
     pub(super) fn draw_window_icon(
         &mut self,
         pixmap: &mut Pixmap,
         rect: Rect,
         window: &WindowModel,
         config: &Config,
-        emphasis: f32,
-        alpha: f32,
+        visual: IconVisual,
     ) {
-        // Focus has no halo: position, scale, and opacity show selection.
-        // Urgency has a separate configurable indicator.
-        let emphasis = emphasis.clamp(0.0, 1.0);
+        let emphasis = visual.emphasis.clamp(0.0, 1.0);
+        // Emphasis lifts an icon back to full opacity as it eases into focus.
+        let alpha = lerp(visual.alpha.clamp(0.0, 1.0), 1.0, emphasis);
+        let rim_emphasis = if config.style.focus_rim && visual.selected {
+            emphasis
+        } else {
+            0.0
+        };
+        let is_fallback = self.icons.get(&window.app_id).is_none();
+        if rim_emphasis > 0.01 {
+            if is_fallback {
+                self.draw_focused_fallback_shadow(pixmap, rect, config, rim_emphasis, alpha);
+            } else {
+                self.draw_focused_icon_lift(pixmap, rect, config, rim_emphasis, alpha);
+            }
+        }
         let urgent_badge = window.urgent && config.style.urgent_indicator == UrgentIndicator::Badge;
         if window.urgent && !urgent_badge {
             self.draw_urgent_indicator(pixmap, rect, config);
         }
-        // Emphasis lifts an icon back to full opacity as it eases into focus.
-        let alpha = lerp(alpha.clamp(0.0, 1.0), 1.0, emphasis);
         if let Some((width, height, pixels)) = self.icons.get(&window.app_id) {
             let icon_size = rect.width.min(rect.height).round() * self.render_scale;
             blit_icon_alpha(
@@ -116,30 +136,31 @@ impl Renderer {
         } else {
             let corner = rect.width * 0.22;
             let plate_rect = RoundedRect::new(rect.x, rect.y, rect.width, rect.height, corner);
+            let border_rect = RoundedRect::new(
+                rect.x + 0.5,
+                rect.y + 0.5,
+                rect.width - 1.0,
+                rect.height - 1.0,
+                (corner - 0.5).max(0.0),
+            );
             if relative_luminance(config.style.background.get()) > 0.5 {
                 let mut plate = config.style.text.get();
                 plate.set_alpha(plate.alpha() * 0.09 * alpha);
                 fill_rounded_rect(pixmap, plate_rect, plate, self.render_scale);
 
-                let mut outline = config.style.text.get();
-                outline.set_alpha(outline.alpha() * 0.22 * alpha);
-                stroke_rounded_rect(
-                    pixmap,
-                    RoundedRect::new(
-                        rect.x + 0.5,
-                        rect.y + 0.5,
-                        rect.width - 1.0,
-                        rect.height - 1.0,
-                        (corner - 0.5).max(0.0),
-                    ),
-                    outline,
-                    1.0,
-                    self.render_scale,
-                );
+                let passive = (1.0 - rim_emphasis).clamp(0.0, 1.0);
+                if passive > 0.01 {
+                    let mut outline = config.style.text.get();
+                    outline.set_alpha(outline.alpha() * 0.22 * alpha * passive);
+                    stroke_rounded_rect(pixmap, border_rect, outline, 1.0, self.render_scale);
+                }
             } else {
                 let mut plate = config.style.border.get();
                 plate.set_alpha(plate.alpha() * alpha);
                 fill_rounded_rect(pixmap, plate_rect, plate, self.render_scale);
+            }
+            if rim_emphasis > 0.01 {
+                self.draw_focused_fallback_rim(pixmap, border_rect, config, rim_emphasis, alpha);
             }
             let fallback = window
                 .app_id
@@ -166,6 +187,140 @@ impl Renderer {
         if urgent_badge {
             self.draw_urgent_indicator(pixmap, rect, config);
         }
+    }
+
+    fn draw_focused_fallback_shadow(
+        &self,
+        pixmap: &mut Pixmap,
+        rect: Rect,
+        config: &Config,
+        emphasis: f32,
+        alpha: f32,
+    ) {
+        let strength = emphasis.clamp(0.0, 1.0) * alpha.clamp(0.0, 1.0);
+        if strength <= 0.01 {
+            return;
+        }
+        let corner = rect.width * 0.22;
+        let bg = config.style.background.get();
+        let light_t = ((perceived_luminance(bg) - 0.25) / 0.55).clamp(0.0, 1.0);
+        let shadow_rect = RoundedRect::new(
+            rect.x,
+            rect.y + 0.75 * emphasis,
+            rect.width,
+            rect.height,
+            corner,
+        );
+        let mid_shadow = Color::from_rgba(0.04, 0.06, 0.10, lerp(0.10, 0.05, light_t) * strength)
+            .unwrap_or(Color::TRANSPARENT);
+        let bot_shadow = Color::from_rgba(0.04, 0.06, 0.10, lerp(0.32, 0.16, light_t) * strength)
+            .unwrap_or(Color::TRANSPARENT);
+        stroke_rounded_rect_vertical_gradient(
+            pixmap,
+            shadow_rect,
+            &[
+                (0.0, Color::TRANSPARENT),
+                (0.55, mid_shadow),
+                (1.0, bot_shadow),
+            ],
+            1.75,
+            self.render_scale,
+        );
+    }
+
+    fn draw_focused_fallback_rim(
+        &self,
+        pixmap: &mut Pixmap,
+        border_rect: RoundedRect,
+        config: &Config,
+        emphasis: f32,
+        alpha: f32,
+    ) {
+        let strength = emphasis.clamp(0.0, 1.0) * alpha.clamp(0.0, 1.0);
+        if strength <= 0.01 {
+            return;
+        }
+        let bg = config.style.background.get();
+        let light_t = ((perceived_luminance(bg) - 0.25) / 0.55).clamp(0.0, 1.0);
+        let accent = config.style.accent.get();
+        let rim_r = lerp(accent.red(), 1.0, lerp(0.45, 0.10, light_t));
+        let rim_g = lerp(accent.green(), 1.0, lerp(0.45, 0.10, light_t));
+        let rim_b = lerp(accent.blue(), 1.0, lerp(0.45, 0.10, light_t));
+        let top_alpha = lerp(0.62, 0.68, light_t) * strength;
+        let bot_alpha = lerp(0.26, 0.34, light_t) * strength;
+        let top_rim =
+            Color::from_rgba(rim_r, rim_g, rim_b, top_alpha).unwrap_or(Color::TRANSPARENT);
+        let bot_rim =
+            Color::from_rgba(rim_r, rim_g, rim_b, bot_alpha).unwrap_or(Color::TRANSPARENT);
+        stroke_rounded_rect_vertical_gradient(
+            pixmap,
+            border_rect,
+            &[(0.0, top_rim), (1.0, bot_rim)],
+            1.25,
+            self.render_scale,
+        );
+    }
+
+    fn draw_focused_icon_lift(
+        &self,
+        pixmap: &mut Pixmap,
+        rect: Rect,
+        config: &Config,
+        emphasis: f32,
+        alpha: f32,
+    ) {
+        let strength = emphasis.clamp(0.0, 1.0) * alpha.clamp(0.0, 1.0);
+        if strength <= 0.01 {
+            return;
+        }
+        let size = rect.width.max(rect.height);
+        let corner = size * 0.22;
+        let bg = config.style.background.get();
+        let light_t = ((perceived_luminance(bg) - 0.25) / 0.55).clamp(0.0, 1.0);
+
+        let outer = RoundedRect::new(
+            rect.x - 0.75,
+            rect.y - 0.5 + 0.5 * emphasis,
+            rect.width + 1.5,
+            rect.height + 1.25,
+            corner + 0.75,
+        );
+        let top_shadow = Color::from_rgba(0.04, 0.06, 0.10, lerp(0.08, 0.04, light_t) * strength)
+            .unwrap_or(Color::TRANSPARENT);
+        let bot_shadow = Color::from_rgba(0.04, 0.06, 0.10, lerp(0.28, 0.14, light_t) * strength)
+            .unwrap_or(Color::TRANSPARENT);
+        stroke_rounded_rect_vertical_gradient(
+            pixmap,
+            outer,
+            &[(0.0, top_shadow), (1.0, bot_shadow)],
+            1.75,
+            self.render_scale,
+        );
+
+        let accent = config.style.accent.get();
+        let rim_r = lerp(accent.red(), 1.0, lerp(0.50, 0.15, light_t));
+        let rim_g = lerp(accent.green(), 1.0, lerp(0.50, 0.15, light_t));
+        let rim_b = lerp(accent.blue(), 1.0, lerp(0.50, 0.15, light_t));
+        let top_alpha = lerp(0.42, 0.44, light_t) * strength;
+        let bot_alpha = lerp(0.14, 0.18, light_t) * strength;
+        let top_rim =
+            Color::from_rgba(rim_r, rim_g, rim_b, top_alpha).unwrap_or(Color::TRANSPARENT);
+        let bot_rim =
+            Color::from_rgba(rim_r, rim_g, rim_b, bot_alpha).unwrap_or(Color::TRANSPARENT);
+        let inner = RoundedRect::new(
+            rect.x - 0.5,
+            rect.y - 0.5,
+            rect.width + 1.0,
+            rect.height + 1.0,
+            corner + 0.5,
+        );
+        stroke_rounded_rect_vertical_gradient(
+            pixmap,
+            inner,
+            &[(0.0, top_rim), (1.0, bot_rim)],
+            1.25,
+            self.render_scale,
+        );
     }
 
     pub(super) fn draw_urgent_indicator(&self, pixmap: &mut Pixmap, rect: Rect, config: &Config) {

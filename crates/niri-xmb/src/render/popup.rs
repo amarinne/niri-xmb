@@ -5,7 +5,8 @@ use crate::anim::lerp;
 use crate::config::{AnchorX, AnchorY, BackgroundMode, Config, PopupOutputs, PopupPosition};
 use crate::draw::{
     RoundedFill, RoundedRect, ScaleBlit, blit_scaled_premult_to_clear, fill_rect,
-    fill_rounded_fill, fill_rounded_rect, stroke_rounded_rect,
+    fill_rounded_fill, fill_rounded_rect, perceived_luminance, stroke_rounded_rect,
+    stroke_rounded_rect_vertical_gradient,
 };
 use crate::model::{OutputModel, Snapshot};
 use crate::surface::DamageRect;
@@ -31,6 +32,7 @@ struct PanelChromeKey {
     background_angle_bits: u32,
     border: [u32; 4],
     border_width_bits: u32,
+    panel_bevel: bool,
 }
 
 pub(super) struct CachedPanelChrome {
@@ -127,6 +129,9 @@ fn draw_panel_chrome(
         },
     };
     fill_rounded_fill(pixmap, panel_rect, fill, scale);
+    if config.style.panel_bevel {
+        draw_panel_inner_bevel(pixmap, panel, config, scale);
+    }
     stroke_rounded_rect(
         pixmap,
         RoundedRect::new(
@@ -142,6 +147,37 @@ fn draw_panel_chrome(
             config.style.border.get()
         },
         config.style.border_width,
+        scale,
+    );
+}
+
+/// Subtle 1 px inner top-edge specular highlight scaled with theme luminance
+/// when `style.panel_bevel` is enabled.
+fn draw_panel_inner_bevel(pixmap: &mut Pixmap, panel: Rect, config: &Config, scale: f32) {
+    let bg = config.style.background.get();
+    if bg.alpha() <= 0.05 {
+        return;
+    }
+    let inset = (config.style.border_width.max(0.0) * 0.5 + 1.0).clamp(1.0, 4.0);
+    let w = panel.width - inset * 2.0;
+    let h = panel.height - inset * 2.0;
+    if w <= 2.0 || h <= 2.0 {
+        return;
+    }
+    let radius = (config.style.panel_radius - inset).max(0.0);
+    let light_t = ((perceived_luminance(bg) - 0.25) / 0.55).clamp(0.0, 1.0);
+    let top_alpha = lerp(0.18, 0.85, light_t) * bg.alpha();
+    let mid_alpha = lerp(0.04, 0.18, light_t) * bg.alpha();
+    let bottom_alpha = lerp(0.04, 0.08, light_t) * bg.alpha();
+    let top = Color::from_rgba(1.0, 1.0, 1.0, top_alpha).unwrap_or(Color::TRANSPARENT);
+    let mid = Color::from_rgba(1.0, 1.0, 1.0, mid_alpha).unwrap_or(Color::TRANSPARENT);
+    let clear = Color::TRANSPARENT;
+    let bottom = Color::from_rgba(0.06, 0.09, 0.14, bottom_alpha).unwrap_or(Color::TRANSPARENT);
+    stroke_rounded_rect_vertical_gradient(
+        pixmap,
+        RoundedRect::new(panel.x + inset, panel.y + inset, w, h, radius),
+        &[(0.0, top), (0.34, mid), (0.65, clear), (1.0, bottom)],
+        1.0,
         scale,
     );
 }
@@ -578,6 +614,7 @@ impl Renderer {
             background_angle_bits: config.style.background_angle.to_bits(),
             border: color_bits(border_color),
             border_width_bits: config.style.border_width.to_bits(),
+            panel_bevel: config.style.panel_bevel,
         };
 
         let hit = self

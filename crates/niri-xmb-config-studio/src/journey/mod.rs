@@ -1404,7 +1404,7 @@ mod tests {
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/journey/themes");
         std::fs::remove_dir_all(&journey_dir).ok();
         let mut harness = open_popup(PopupTab::Theme);
-        assert_eq!(harness.state().content_focus.len(), 63);
+        assert_eq!(harness.state().content_focus.len(), 65);
 
         // Fill mode radial -> flat hides the end color; -> linear shows
         // the end color and the angle row.
@@ -1415,14 +1415,14 @@ mod tests {
             serde_json::json!("flat")
         );
         harness.step();
-        assert_eq!(harness.state().content_focus.len(), 61);
+        assert_eq!(harness.state().content_focus.len(), 63);
         step(&mut harness, 1);
         assert_eq!(
             journey_value(&harness, "style.background_mode"),
             serde_json::json!("linear")
         );
         harness.step();
-        assert_eq!(harness.state().content_focus.len(), 64);
+        assert_eq!(harness.state().content_focus.len(), 66);
         leave_editing(&mut harness);
 
         // Background hex retypes; the swatch stop next door stays put.
@@ -1441,13 +1441,13 @@ mod tests {
         // Urgent indicator badge -> none drops the badge radius row.
         // Linear mode showed the angle row at 24, so the indicator sits
         // one stop later than the radial map.
-        activate(&mut harness, 50);
+        activate(&mut harness, 52);
         assert_eq!(
             journey_value(&harness, "style.urgent_indicator"),
             serde_json::json!("none")
         );
         harness.step();
-        assert_eq!(harness.state().content_focus.len(), 63);
+        assert_eq!(harness.state().content_focus.len(), 65);
         leave_editing(&mut harness);
 
         // + New theme writes a valid file beside the journey config and

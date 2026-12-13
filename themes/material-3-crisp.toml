@@ -1,0 +1,20 @@
+# Crisp Material 3 expressive preset: dark purple-tinted surface with lavender
+# accent, higher hover/divider legibility, coral-red urgent indicator, 3 px
+# empty-workspace dots, panel bevel, and unified selected-icon rim.
+[style]
+background = "#f2141218"
+background_end = "#f20a090d"
+surface = "#662b2930"
+surface_hover = "#68d0bcff"
+border = "#4cd0bcff"
+border_soft = "#36d0bcff"
+accent = "#ffd0bcff"
+selection_border = "#b0d0bcff"
+text = "#ffe6e1e5"
+muted = "#ffb9b2ba"
+urgent = "#ffff7b72"
+shadow = "#4e000000"
+floating_backing = "#d8393446"
+empty_dot_radius = 3.0
+panel_bevel = true
+focus_rim = true

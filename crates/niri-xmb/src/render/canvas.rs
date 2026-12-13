@@ -1,7 +1,7 @@
 use super::Renderer;
 use super::geometry::{Rect, clamp_rect, edge_fade, visible_hit_rect};
 use super::hit::{DragVisual, HitTarget, HitZone, SelectionVisual, push_insert_zone};
-use super::icon::IconMetrics;
+use super::icon::{IconMetrics, IconVisual};
 use super::label::{truncate_label, truncate_label_to_width};
 use crate::anim::lerp;
 use crate::config::Config;
@@ -649,7 +649,21 @@ impl Renderer {
             // is the result" while the ghost follows the pointer.
             self.draw_drag_placeholder(pixmap, rect, window, config, alpha);
         } else {
-            self.draw_window_icon(pixmap, rect, window, config, focus, alpha);
+            let selected = ctx
+                .selection
+                .and_then(|selection| selection.window_id)
+                .is_some_and(|id| id == window.id);
+            self.draw_window_icon(
+                pixmap,
+                rect,
+                window,
+                config,
+                IconVisual {
+                    emphasis: focus,
+                    selected,
+                    alpha,
+                },
+            );
         }
         if let Some(hit_rect) = visible_hit_rect(rect, canvas) {
             zones.push(HitZone {
@@ -839,7 +853,17 @@ impl Renderer {
             1.5,
             self.render_scale,
         );
-        self.draw_window_icon(pixmap, rect, window, config, 0.0, alpha * 0.32);
+        self.draw_window_icon(
+            pixmap,
+            rect,
+            window,
+            config,
+            IconVisual {
+                emphasis: 0.0,
+                selected: false,
+                alpha: alpha * 0.32,
+            },
+        );
     }
 
     pub(super) fn render_drag_ghost(
@@ -892,7 +916,17 @@ impl Renderer {
             x: None,
             y: None,
         };
-        self.draw_window_icon(pixmap, rect, &ghost_window, config, 0.0, 1.0);
+        self.draw_window_icon(
+            pixmap,
+            rect,
+            &ghost_window,
+            config,
+            IconVisual {
+                emphasis: 0.0,
+                selected: false,
+                alpha: 1.0,
+            },
+        );
         if drag.invalid {
             stroke_rounded_rect(
                 pixmap,

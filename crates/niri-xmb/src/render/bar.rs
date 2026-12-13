@@ -1,6 +1,7 @@
 use super::Renderer;
 use super::geometry::Rect;
 use super::hit::{HitTarget, HitZone};
+use super::icon::IconVisual;
 use crate::config::{BarConfig, Config, Edge};
 use crate::draw::{RoundedRect, fill_circle, fill_rounded_rect, stroke_rounded_rect};
 use crate::model::{OutputModel, WorkspaceModel};
@@ -123,7 +124,17 @@ impl Renderer {
                         height: icon_size as f32,
                     }
                 };
-                self.draw_window_icon(pixmap, icon_rect, window, config, 0.0, 1.0);
+                self.draw_window_icon(
+                    pixmap,
+                    icon_rect,
+                    window,
+                    config,
+                    IconVisual {
+                        emphasis: 0.0,
+                        selected: false,
+                        alpha: 1.0,
+                    },
+                );
                 zones.push(HitZone {
                     rect: icon_rect,
                     target: HitTarget::Window {

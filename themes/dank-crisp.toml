@@ -1,0 +1,20 @@
+# Crisp dank preset: warm rosy/mauve dark scheme with higher hover/divider
+# legibility, coral-red urgent indicator, 3 px empty-workspace dots, panel
+# bevel, and unified selected-icon rim.
+[style]
+background = "#f2221d1d"
+background_end = "#f2161313"
+surface = "#66664c4f"
+surface_hover = "#68debfc2"
+border = "#4cdebfc2"
+border_soft = "#36debfc2"
+accent = "#ffdebfc2"
+selection_border = "#b0debfc2"
+text = "#ffe9e1e0"
+muted = "#ffbdb3b3"
+urgent = "#ffff6b6e"
+shadow = "#4e000000"
+floating_backing = "#d846383a"
+empty_dot_radius = 3.0
+panel_bevel = true
+focus_rim = true

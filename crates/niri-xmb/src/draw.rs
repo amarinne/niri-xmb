@@ -257,6 +257,68 @@ pub fn stroke_rounded_rect(
     }
 }
 
+/// Approximate perceptual luminance in `0.0..=1.0` for adapting subtle chrome
+/// depth cues between dark and light themes.
+pub fn perceived_luminance(color: Color) -> f32 {
+    (0.2126 * color.red() + 0.7152 * color.green() + 0.0722 * color.blue()).clamp(0.0, 1.0)
+}
+
+/// Stroke a rounded rectangle outline with a vertical linear gradient from top
+/// (`y`) to bottom (`y + h`).
+pub fn stroke_rounded_rect_vertical_gradient(
+    pixmap: &mut Pixmap,
+    rect: RoundedRect,
+    stops: &[(f32, Color)],
+    width: f32,
+    scale: f32,
+) {
+    let RoundedRect { x, y, w, h, r } = rect;
+    if !w.is_finite()
+        || !h.is_finite()
+        || !width.is_finite()
+        || w <= 0.0
+        || h <= 0.0
+        || width <= 0.0
+        || stops.is_empty()
+    {
+        return;
+    }
+    let r = clamp_corner_radius(w, h, r);
+    let gradient_stops: Vec<GradientStop> = stops
+        .iter()
+        .map(|&(pos, color)| GradientStop::new(pos.clamp(0.0, 1.0), color))
+        .collect();
+    let Some(shader) = LinearGradient::new(
+        Point::from_xy(x, y),
+        Point::from_xy(x, y + h),
+        gradient_stops,
+        SpreadMode::Pad,
+        Transform::identity(),
+    ) else {
+        return;
+    };
+    let paint = Paint {
+        shader,
+        anti_alias: true,
+        ..Paint::default()
+    };
+    let stroke = Stroke {
+        width,
+        line_cap: LineCap::Round,
+        line_join: LineJoin::Round,
+        ..Stroke::default()
+    };
+    if let Some(path) = rounded_rect_path(x, y, w, h, r) {
+        pixmap.stroke_path(
+            &path,
+            &paint,
+            &stroke,
+            Transform::from_scale(scale, scale),
+            None,
+        );
+    }
+}
+
 /// Draw a filled circle.
 pub fn fill_circle(pixmap: &mut Pixmap, cx: f32, cy: f32, r: f32, color: Color, scale: f32) {
     if r <= 0.0 {

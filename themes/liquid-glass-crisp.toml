@@ -1,0 +1,20 @@
+# Crisp liquid-glass preset: WCAG AA muted contrast, visible cool-slate glass
+# edges and dividers, 3 px empty-workspace dots, panel bevel, and unified
+# selected-icon rim.
+[style]
+background = "#f2f6f8fa"
+background_end = "#f2eef2f6"
+surface = "#66ffffff"
+surface_hover = "#40007aff"
+border = "#481c2430"
+border_soft = "#301c2430"
+accent = "#ff007aff"
+selection_border = "#90007aff"
+text = "#ff1c1c1e"
+muted = "#ff525258"
+urgent = "#ffff3b30"
+shadow = "#26000000"
+floating_backing = "#dcd0dae6"
+empty_dot_radius = 3.0
+panel_bevel = true
+focus_rim = true

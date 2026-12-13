@@ -1096,6 +1096,16 @@ fn run_full_knob_sweep() -> SweepReport {
         noop,
         |c, v| c.style.icon_outline = v,
     ));
+    results.push(
+        ctx.sweep_bool("style.panel_bevel", ProbeScene::Rich, noop, |c, v| {
+            c.style.panel_bevel = v
+        }),
+    );
+    results.push(
+        ctx.sweep_bool("style.focus_rim", ProbeScene::Rich, noop, |c, v| {
+            c.style.focus_rim = v
+        }),
+    );
 
     // --- Style colors (all 13) ---
     results.push(ctx.sweep_color(

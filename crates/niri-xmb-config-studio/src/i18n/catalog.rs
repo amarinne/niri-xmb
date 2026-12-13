@@ -190,6 +190,8 @@ pub static CATALOG: &[Entry] = &[
     e!("style.icon_size", "Icon Size"),
     e!("style.workspace_hover_outline", "Workspace Hover Outline"),
     e!("style.icon_outline", "Icon Outline"),
+    e!("style.panel_bevel", "Panel Bevel"),
+    e!("style.focus_rim", "Focus Rim"),
     e!("style.icon_size_focused", "Focused Icon Size"),
     // -- other ------------------------------------------------------------
     t!("bars_enabled", "Enabled", SideEffect,

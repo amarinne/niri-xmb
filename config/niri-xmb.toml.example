@@ -160,6 +160,8 @@ shadow = "#4e000000"            # panel drop shadow
 floating_backing = "#be0c1016"  # disc behind floating icons and the drag ghost
 workspace_hover_outline = true  # outline the hovered workspace row
 icon_outline = true             # outline the hovered window icon
+panel_bevel = false             # draw a subtle 1 px inner highlight along the panel edge
+focus_rim = false               # draw a unified outline and shadow on the selected icon
 
 radius = 12.0          # small elements, e.g. the urgency ring
 panel_radius = 32.0    # the popup panel itself

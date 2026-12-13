@@ -494,6 +494,9 @@
     "style.floating_backing": {
       "label": "Floating Backing"
     },
+    "style.focus_rim": {
+      "label": "Focus Rim"
+    },
     "style.gap": {
       "description": "Applies to native bars only",
       "label": "Gap",
@@ -513,6 +516,9 @@
     },
     "style.muted": {
       "label": "Muted"
+    },
+    "style.panel_bevel": {
+      "label": "Panel Bevel"
     },
     "style.panel_padding": {
       "label": "Panel Padding"
