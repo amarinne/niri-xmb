@@ -351,16 +351,29 @@ pub(super) struct DockKey {
     pub tall: u8,
 }
 
-/// The dock's own key action for a layout id. Only ids present in
-/// `KEY_ACTIONS` become pickable; the rest stay painted but inert.
+/// The dock's own key action for a layout id. Every key on the shared ANSI
+/// board resolves to its evdev `key.*` action.
 fn dock_key_action(id: &str) -> Option<&'static str> {
     let action = match id {
         "escape" => "key.esc",
+        "print" => "key.sysrq",
+        "bracketleft" => "key.leftbrace",
+        "bracketright" => "key.rightbrace",
+        "quote" => "key.apostrophe",
         "return" => "key.enter",
-        "ctrlleft" => "key.leftctrl",
         "shiftleft" => "key.leftshift",
-        "altleft" => "key.leftalt",
+        "period" => "key.dot",
+        "shiftright" => "key.rightshift",
+        "ctrlleft" => "key.leftctrl",
         "superleft" => "key.leftmeta",
+        "altleft" => "key.leftalt",
+        "altright" => "key.rightalt",
+        "superright" => "key.rightmeta",
+        "menu" => "key.compose",
+        "ctrlright" => "key.rightctrl",
+        "kpdivide" => "key.kpslash",
+        "kpmultiply" => "key.kpasterisk",
+        "kpdecimal" => "key.kpdot",
         other => {
             return KEY_ACTIONS
                 .iter()
@@ -369,6 +382,50 @@ fn dock_key_action(id: &str) -> Option<&'static str> {
         }
     };
     KEY_ACTIONS.contains(&action).then_some(action)
+}
+
+/// Compact cap label for the miniature dock keyboard. Most keys use the shared
+/// `keymap::key_label`; only 5-character labels on 1u caps shorten so they stay
+/// readable without clipping or touching adjacent keys.
+fn dock_cap_label(id: &str) -> String {
+    match id {
+        "print" => "PRT".to_string(),
+        "scrolllock" => "SLK".to_string(),
+        "pause" => "PAU".to_string(),
+        "kpenter" => "ENT".to_string(),
+        other => keymap::key_label(other),
+    }
+}
+
+/// Extra search keywords so users can find keys by common cap abbreviations
+/// or everyday names (such as `pgup`, `prtsc`, `numpad`, `period`, `bracket`).
+fn key_search_aliases(action: &str) -> &'static str {
+    match action {
+        "key.sysrq" => "prtsc print screen",
+        "key.scrolllock" => "scrlk",
+        "key.pause" => "break",
+        "key.grave" => "backtick tilde",
+        "key.backspace" => "bksp",
+        "key.insert" => "ins",
+        "key.pageup" => "pgup",
+        "key.delete" => "del",
+        "key.pagedown" => "pgdn",
+        "key.capslock" => "caps",
+        "key.numlock" => "num numpad keypad",
+        "key.leftbrace" => "bracketleft open bracket",
+        "key.rightbrace" => "bracketright close bracket",
+        "key.apostrophe" => "quote single",
+        "key.dot" => "period",
+        "key.compose" => "menu application context",
+        "key.kpslash" => "numpad keypad divide",
+        "key.kpasterisk" => "numpad keypad multiply",
+        "key.kpminus" => "numpad keypad subtract",
+        "key.kpplus" => "numpad keypad add",
+        "key.kpenter" => "numpad keypad return",
+        "key.kpdot" => "numpad keypad decimal period",
+        other if other.starts_with("key.kp") => "numpad keypad",
+        _ => "",
+    }
 }
 
 /// Every dock key action the shared ANSI layout can carry, in layout order.
@@ -383,27 +440,16 @@ pub(super) fn layout_key_actions() -> Vec<&'static str> {
         .collect()
 }
 
-/// Quarter-unit column where the numeric keypad starts in the shared layout.
-const KEYPAD_START: u16 = 74;
-
-/// The miniature keyboard's rows, taken from the shared ANSI layout so it
-/// matches the Keyboard page. Together they carry every key action exactly
-/// once; any action missing from the layout is appended as a final cap row
-/// rather than dropped.
+/// The miniature keyboard's rows, taken from the shared full-size ANSI layout
+/// (including the numeric keypad) so it matches the Keyboard page. Together
+/// they carry every key action exactly once; any action missing from the layout
+/// is appended as a final cap row rather than dropped.
 pub(super) fn keyboard_rows() -> Vec<Vec<DockKey>> {
     let mut rows: Vec<Vec<DockKey>> = Vec::new();
     let mut present = std::collections::BTreeSet::new();
     for row in keymap::ANSI_ROWS {
-        // The numeric keypad has no pickable action. Leaving it out keeps the
-        // board narrow enough to show without a scrollbar.
-        let mut start = 0u16;
         let caps = row
             .iter()
-            .take_while(|(_, units)| {
-                let inside = start < KEYPAD_START;
-                start += *units as u16;
-                inside
-            })
             .map(|(id, units)| {
                 let action = (!id.is_empty()).then(|| dock_key_action(id)).flatten();
                 if let Some(action) = action {
@@ -414,7 +460,7 @@ pub(super) fn keyboard_rows() -> Vec<Vec<DockKey>> {
                     label: if id.is_empty() {
                         String::new()
                     } else {
-                        keymap::key_label(id)
+                        dock_cap_label(id)
                     },
                     action,
                     units: *units,
@@ -458,6 +504,24 @@ fn keyboard_columns(rows: &[Vec<DockKey>]) -> f32 {
     rows.iter()
         .map(|row| row.iter().map(|key| f32::from(key.units) / 4.0).sum())
         .fold(0.0_f32, f32::max)
+}
+
+fn fit_cap_font(ui: &Ui, label: &str, cap_width: f32, cell: f32) -> f32 {
+    let base = (cell * 0.38).clamp(5.0, 11.0);
+    if label.is_empty() {
+        return base;
+    }
+    let measured = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), egui::FontId::proportional(base), TEXT)
+        .size()
+        .x;
+    let max_width = (cap_width - 3.0).max(1.0);
+    if measured > max_width {
+        (base * max_width / measured).clamp(4.0, base)
+    } else {
+        base
+    }
 }
 
 fn keyboard_visual(ui: &mut Ui, width: f32, current: &str) -> Option<DockPick> {
@@ -506,9 +570,13 @@ fn keyboard_visual_rows(
             let cap = crate::widgets::key_cap(Pos2::new(x, y), cell, key.units, key.tall);
             match key.action {
                 Some(action) => {
-                    let font = (cell * 0.38)
-                        .min((cap.width() - 4.0) / (key.label.chars().count().max(1) as f32 * 0.62))
-                        .clamp(6.0, 11.0);
+                    let font = fit_cap_font(ui, &key.label, cap.width(), cell);
+                    let full = action_label(action);
+                    let tooltip = if full.eq_ignore_ascii_case(&key.label) {
+                        ""
+                    } else {
+                        full.as_str()
+                    };
                     merge_pick(
                         &mut picked,
                         zone_pick(
@@ -528,7 +596,7 @@ fn keyboard_visual_rows(
                                 font,
                                 boxed: true,
                                 radius: 2.0,
-                                tooltip: "",
+                                tooltip,
                             },
                         ),
                     );
@@ -730,6 +798,7 @@ pub(super) fn dock_picker(
                         .filter(|(action, label)| {
                             action.to_lowercase().contains(needle)
                                 || label.to_lowercase().contains(needle)
+                                || key_search_aliases(action).contains(needle)
                         })
                         .collect();
                     if items.is_empty() {
@@ -799,5 +868,182 @@ mod tests {
             icons::spec_id("xmb.toggle").map(|(id, _)| id),
             icons::spec_id("niri.toggle-overview").map(|(id, _)| id)
         );
+    }
+
+    #[test]
+    fn every_ansi_key_is_pickable_and_parses_to_evdev_keycode() {
+        let rows = keyboard_rows();
+        let keys: Vec<&DockKey> = rows
+            .iter()
+            .flatten()
+            .filter(|key| !key.id.is_empty())
+            .collect();
+        assert_eq!(keys.len(), 104, "all 104 ANSI keys must appear in the dock");
+        let mut seen = std::collections::BTreeSet::new();
+        for key in keys {
+            let action = key
+                .action
+                .unwrap_or_else(|| panic!("ANSI key {:?} must be pickable", key.id));
+            assert!(seen.insert(action), "duplicate key action {action}");
+            let parsed = niri_xmb::config::parse_navi_action(action)
+                .unwrap_or_else(|err| panic!("{action} failed daemon parse: {err}"));
+            assert!(
+                matches!(parsed, niri_xmb::config::NaviAction::Key(_)),
+                "{action} did not parse as a keyboard key"
+            );
+            let label = action_label(action);
+            assert!(!label.is_empty(), "{action} has empty label");
+            assert_ne!(label, action, "{action} fell back to raw id");
+        }
+        assert_eq!(seen.len(), KEY_ACTIONS.len());
+    }
+
+    #[test]
+    fn extended_key_labels_and_search_aliases_cover_navigation_and_keypad() {
+        for (action, expected) in [
+            ("key.home", "Home"),
+            ("key.end", "End"),
+            ("key.pageup", "Page Up"),
+            ("key.pagedown", "Page Down"),
+            ("key.insert", "Insert"),
+            ("key.sysrq", "Print Screen"),
+            ("key.scrolllock", "Scroll Lock"),
+            ("key.pause", "Pause"),
+            ("key.capslock", "Caps Lock"),
+            ("key.numlock", "Num Lock"),
+            ("key.compose", "Menu"),
+            ("key.rightshift", "Right Shift"),
+            ("key.rightctrl", "Right Ctrl"),
+            ("key.rightalt", "Right Alt"),
+            ("key.rightmeta", "Right Super"),
+            ("key.kpenter", "KP Enter"),
+            ("key.kpplus", "KP +"),
+            ("key.kpdot", "KP ."),
+            ("key.grave", "`"),
+            ("key.leftbrace", "["),
+            ("key.apostrophe", "'"),
+            ("key.dot", "."),
+        ] {
+            assert_eq!(action_label(action), expected, "{action}");
+        }
+        assert!(key_search_aliases("key.pageup").contains("pgup"));
+        assert!(key_search_aliases("key.pagedown").contains("pgdn"));
+        assert!(key_search_aliases("key.sysrq").contains("prtsc"));
+        assert!(key_search_aliases("key.kp5").contains("numpad"));
+        assert!(key_search_aliases("key.dot").contains("period"));
+    }
+
+    #[test]
+    fn dock_lets_user_pick_and_drag_navigation_and_keypad_keys() {
+        let niri = crate::journey::daemon_binary();
+        if !niri.is_file() {
+            return;
+        }
+        let config = std::path::PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../config/niri-xmb.toml.example"
+        ));
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size([1440.0, 1020.0])
+            .build_eframe(|cc| StudioApp::new(cc, config, niri));
+        harness.step();
+        {
+            let app = harness.state_mut();
+            app.model["gamepad"]["enabled"] = serde_json::json!(true);
+            app.section = crate::Section::Controller;
+            app.controller_tab = crate::controller::ControllerTab::Bindings;
+            app.buttons
+                .open_dock_code("BTN_DPAD_UP", Situation::Desktop);
+        }
+        harness.step();
+        harness.step();
+
+        let rects = page_rects(&harness.ctx);
+        for action in KEY_ACTIONS {
+            let pick_key = format!("dock:{action}");
+            assert!(
+                rects.picks.iter().any(|(name, _)| name == &pick_key),
+                "missing rendered dock key {pick_key}"
+            );
+        }
+        let find_center = |rects: &PageRects, name: &str| {
+            rects
+                .picks
+                .iter()
+                .chain(rects.callouts.iter())
+                .find(|(key, _)| key == name)
+                .map(|(_, rect)| rect.center())
+                .unwrap_or_else(|| panic!("missing rect {name}"))
+        };
+
+        // Right-clicking Home assigns it to the currently edited control (D-pad Up).
+        let home = find_center(&rects, "dock:key.home");
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::PointerMoved(home));
+        harness.input_mut().events.push(egui::Event::PointerButton {
+            pos: home,
+            button: egui::PointerButton::Secondary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.step();
+        harness.input_mut().events.push(egui::Event::PointerButton {
+            pos: home,
+            button: egui::PointerButton::Secondary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.step();
+        assert_eq!(
+            harness.state().model["gamepad"]["navi"]["bindings"]["BTN_DPAD_UP"],
+            serde_json::json!("key.home")
+        );
+
+        // Dragging Page Down and KP Enter onto callouts assigns them directly.
+        for (action, button) in [
+            ("key.pagedown", "BTN_DPAD_DOWN"),
+            ("key.pageup", "BTN_DPAD_LEFT"),
+            ("key.end", "BTN_DPAD_RIGHT"),
+            ("key.kpenter", "BTN_SOUTH"),
+        ] {
+            let rects = page_rects(&harness.ctx);
+            let from = find_center(&rects, &format!("dock:{action}"));
+            let to = find_center(&rects, button);
+            harness
+                .input_mut()
+                .events
+                .push(egui::Event::PointerMoved(from));
+            harness.input_mut().events.push(egui::Event::PointerButton {
+                pos: from,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            });
+            harness.step();
+            harness
+                .input_mut()
+                .events
+                .push(egui::Event::PointerMoved(from + Vec2::new(10.0, 0.0)));
+            harness.step();
+            harness
+                .input_mut()
+                .events
+                .push(egui::Event::PointerMoved(to));
+            harness.step();
+            harness.input_mut().events.push(egui::Event::PointerButton {
+                pos: to,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            });
+            harness.step();
+            assert_eq!(
+                harness.state().model["gamepad"]["navi"]["bindings"][button],
+                serde_json::json!(action),
+                "dragging {action} onto {button}"
+            );
+        }
     }
 }
