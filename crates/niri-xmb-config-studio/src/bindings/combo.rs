@@ -4,7 +4,7 @@
 use super::*;
 
 impl StudioApp {
-    pub(super) fn dock_combo(&mut self, ui: &mut Ui, kind: ComboKind) {
+    pub(super) fn dock_combo(&mut self, ui: &mut Ui, kind: ComboKind, embedded: bool) {
         let other = codes(combo_value(&self.model["gamepad"], kind.other()));
         // Seed the draft from the model when the dock target changes; picks
         // and arrow cycles edit the draft across frames, Apply writes it
@@ -28,18 +28,20 @@ impl StudioApp {
         let mut apply = false;
         ui.horizontal(|ui| {
             ui.label(RichText::new(kind.label()).size(12.0).strong());
-            ui.label(
-                RichText::new("Press Both Together")
-                    .size(10.0)
-                    .color(TEXT_MUTED),
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let close_button = ui.small_button("Close");
-                self.note_content(&close_button);
-                if close_button.clicked() {
-                    close = true;
-                }
-            });
+            if !embedded {
+                ui.label(
+                    RichText::new("Press Both Together")
+                        .size(10.0)
+                        .color(TEXT_MUTED),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let close_button = ui.small_button("Close");
+                    self.note_content(&close_button);
+                    if close_button.clicked() {
+                        close = true;
+                    }
+                });
+            }
         });
         ui.add_space(6.0);
         ui.horizontal(|ui| {
@@ -108,6 +110,13 @@ impl StudioApp {
             record_pick_rect(ui.ctx(), "combo:clear", clear_button.rect);
             if clear_button.clicked() {
                 clear = true;
+            }
+            if embedded {
+                let cancel_button = ui.small_button("Cancel");
+                self.note_content(&cancel_button);
+                if cancel_button.clicked() {
+                    close = true;
+                }
             }
         });
         if clear {

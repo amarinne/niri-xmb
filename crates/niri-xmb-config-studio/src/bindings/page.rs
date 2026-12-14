@@ -19,71 +19,18 @@ impl StudioApp {
         }
         self.buttons
             .refresh_changes(self.template, self.model_revision, &self.model);
-        let available = ui.available_width();
-        if available >= SIDEBAR_SPLIT_MIN {
-            let main_width = (available - SIDEBAR_WIDTH - SIDEBAR_GAP).max(0.0);
-            let origin = ui.cursor().min;
-            let bottom_limit = ui.max_rect().bottom().max(origin.y + 4000.0);
-            // Fixed-x columns: nothing inside the left control rail can ever
-            // nudge the controller stage or dock horizontally when a panel opens.
-            let sidebar_rect =
-                Rect::from_min_max(origin, Pos2::new(origin.x + SIDEBAR_WIDTH, bottom_limit));
-            let mut sidebar_ui = ui.new_child(
-                egui::UiBuilder::new()
-                    .max_rect(sidebar_rect)
-                    .layout(Layout::top_down(Align::Min)),
-            );
-            sidebar_ui.set_width(SIDEBAR_WIDTH);
-            self.buttons_control_rail(&mut sidebar_ui);
-            sidebar_ui.add_space(8.0);
-            self.buttons_panel(&mut sidebar_ui, true);
-            let sidebar_height = (sidebar_ui.min_rect().bottom() - origin.y).max(0.0);
-
-            let main_left = origin.x + SIDEBAR_WIDTH + SIDEBAR_GAP;
-            let main_rect = Rect::from_min_max(
-                Pos2::new(main_left, origin.y),
-                Pos2::new(main_left + main_width, bottom_limit),
-            );
-            let mut main_ui = ui.new_child(
-                egui::UiBuilder::new()
-                    .max_rect(main_rect)
-                    .layout(Layout::top_down(Align::Min)),
-            );
-            main_ui.set_width(main_width);
-            main_ui.add_space(self.lane_space());
-            self.buttons_stage(&mut main_ui, live);
-            self.callout_trash_overlay(&mut main_ui);
-            self.stick_menu_overlay(&mut main_ui);
-            self.callouts_focus_pass(&mut main_ui);
-            if let Some(code) = crate::widgets::take_tag_click(main_ui.ctx()) {
-                self.open_modifier_page(&code);
-            }
-            main_ui.add_space(6.0);
-            self.buttons_dock(&mut main_ui);
-            self.dock_focus_pass(&mut main_ui);
-            let main_height = (main_ui.min_rect().bottom() - origin.y).max(0.0);
-
-            ui.allocate_exact_size(
-                Vec2::new(available, sidebar_height.max(main_height)),
-                Sense::hover(),
-            );
-            ui.add_space(4.0);
-        } else {
-            self.buttons_toolbar(ui);
-            self.layer_bar(ui);
-            self.buttons_stage(ui, live);
-            self.callout_trash_overlay(ui);
-            self.stick_menu_overlay(ui);
-            self.callouts_focus_pass(ui);
-            self.buttons_panel(ui, false);
-            if let Some(code) = crate::widgets::take_tag_click(ui.ctx()) {
-                self.open_modifier_page(&code);
-            }
-            ui.add_space(6.0);
-            self.buttons_dock(ui);
-            self.dock_focus_pass(ui);
-            ui.add_space(4.0);
+        self.buttons_toolbar(ui);
+        self.buttons_stage(ui, live);
+        self.callout_trash_overlay(ui);
+        self.stick_menu_overlay(ui);
+        self.callouts_focus_pass(ui);
+        if let Some(code) = crate::widgets::take_tag_click(ui.ctx()) {
+            self.open_modifier_page(&code);
         }
+        ui.add_space(6.0);
+        self.buttons_dock(ui);
+        self.dock_focus_pass(ui);
+        ui.add_space(4.0);
         // Close (any close input) shuts the dock in the verb ladder.
         // The ghost follows the pointer while a button or action is dragged,
         // so the drag is visible on every side of the page.
@@ -101,42 +48,139 @@ impl StudioApp {
         }
     }
 
-    /// The active utility panel: directly below its toggle buttons in the left
-    /// control column on wide layouts, or compactly below the drawing when
-    /// narrow. Never shifts the toolbar or controller drawing.
-    fn buttons_panel(&mut self, ui: &mut Ui, in_sidebar: bool) {
-        let Some(panel) = self.buttons.panel else {
-            return;
-        };
+    /// Render the active utility panel inside the reserved bottom dock so
+    /// toggling Modset Settings, Press Together, or Display never shifts the
+    /// toolbar, controller drawing, or dock frame.
+    fn buttons_panel_in_dock(
+        &mut self,
+        ui: &mut Ui,
+        panel: ButtonsPanel,
+        combo: Option<ComboKind>,
+        dock_rect: Rect,
+    ) {
         let group = open_group(ui, "buttons-panel", panel.title(), false);
-        let available = ui.available_width();
-        let width = if in_sidebar {
-            available
-        } else {
-            available.min(540.0)
-        };
-        let frame = egui::Frame::new()
-            .fill(crate::style::SURFACE_RAISED)
-            .stroke(Stroke::new(1.0_f32, BORDER))
-            .corner_radius(crate::style::CARD_RADIUS)
-            .inner_margin(egui::Margin::symmetric(12, 9));
-        let margin = frame.inner_margin.sum().x;
-        let response = frame.show(ui, |ui| {
-            ui.set_width((width - margin).max(0.0));
-            match panel {
-                ButtonsPanel::LayerSettings => self.layer_settings_body(ui),
-                ButtonsPanel::PressTogether => self.press_together_body(ui),
-                ButtonsPanel::Display => self.display_panel(ui, in_sidebar),
+        let mut close_panel = false;
+        let (header, _) = ui.allocate_exact_size(
+            Vec2::new(ui.available_width(), DOCK_HEADER_HEIGHT),
+            Sense::hover(),
+        );
+        ui.painter().text(
+            Pos2::new(header.left() + 2.0, header.center().y),
+            egui::Align2::LEFT_CENTER,
+            panel.title(),
+            egui::FontId::proportional(11.5),
+            TEXT,
+        );
+        let close_rect = Rect::from_min_size(
+            Pos2::new(header.right() - DOCK_CLOSE_WIDTH, header.top()),
+            Vec2::new(DOCK_CLOSE_WIDTH, header.height()),
+        );
+        let close_button = ui
+            .scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(close_rect)
+                    .layout(Layout::centered_and_justified(egui::Direction::TopDown)),
+                |ui| ui.add(egui::Button::new("Close").min_size(close_rect.size())),
+            )
+            .inner;
+        self.note_content(&close_button);
+        record_pick_rect(ui.ctx(), "panel:close", close_button.rect);
+        if close_button.clicked() {
+            close_panel = true;
+        }
+        ui.add_space(6.0);
+        match panel {
+            ButtonsPanel::LayerSettings => self.layer_settings_body(ui),
+            ButtonsPanel::PressTogether => {
+                let available = ui.available_width();
+                if let Some(kind) = combo
+                    && available >= 760.0
+                {
+                    let left_w = 430.0_f32.min(available * 0.5);
+                    let right_w = (available - left_w - 24.0).clamp(260.0, 340.0);
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = 12.0;
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(left_w, 0.0),
+                            Layout::top_down(Align::Min),
+                            |ui| {
+                                ui.set_width(left_w);
+                                self.press_together_body(ui);
+                            },
+                        );
+                        ui.separator();
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(right_w, 0.0),
+                            Layout::top_down(Align::Min),
+                            |ui| {
+                                ui.set_width(right_w);
+                                self.dock_combo(ui, kind, true);
+                            },
+                        );
+                    });
+                } else {
+                    let width = available.min(460.0);
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(width, 0.0),
+                        Layout::top_down(Align::Min),
+                        |ui| {
+                            ui.set_width(width);
+                            self.press_together_body(ui);
+                        },
+                    );
+                    if let Some(kind) = combo {
+                        ui.add_space(8.0);
+                        ui.separator();
+                        ui.add_space(6.0);
+                        self.dock_combo(ui, kind, true);
+                    }
+                }
             }
-        });
-        close_group(ui, group, response.response.rect);
-        record_panel_rect(ui.ctx(), response.response.rect);
-        if !in_sidebar {
-            ui.add_space(8.0);
+            ButtonsPanel::Display => self.display_panel(ui),
+        }
+        close_group(ui, group, dock_rect);
+        record_panel_rect(ui.ctx(), dock_rect);
+        if close_panel {
+            self.buttons.panel = None;
+            if matches!(self.buttons.dock, Some(DockTarget::Combo(_))) {
+                self.buttons.close_dock();
+            }
         }
     }
 
-    fn display_panel(&mut self, ui: &mut Ui, in_sidebar: bool) {
+    fn display_panel(&mut self, ui: &mut Ui) {
+        let available = ui.available_width();
+        let has_changes = !self.buttons.changes.is_empty();
+        if available >= 820.0 && has_changes {
+            let left_w = 320.0_f32;
+            let right_w = (available - left_w - 24.0).max(300.0);
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                ui.allocate_ui_with_layout(
+                    Vec2::new(left_w, 0.0),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        ui.set_width(left_w);
+                        self.display_controls(ui);
+                    },
+                );
+                ui.separator();
+                ui.allocate_ui_with_layout(
+                    Vec2::new(right_w, 0.0),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        ui.set_width(right_w);
+                        self.defaults_panel(ui);
+                    },
+                );
+            });
+        } else {
+            self.display_controls(ui);
+            self.defaults_panel(ui);
+        }
+    }
+
+    fn display_controls(&mut self, ui: &mut Ui) {
         ui.horizontal_wrapped(|ui| {
             let reset_all = tt(ui.button("Reset All"), "ui.buttons.reset_all");
             self.note_content(&reset_all);
@@ -159,6 +203,7 @@ impl StudioApp {
                 crate::prefs::store_show_lines(self.buttons.show_lines);
             }
         });
+        ui.add_space(4.0);
         crate::widgets::field_row_path(ui, Some("gamepad.button_glyphs"), "Layout", |ui| {
             let current = requested_hints(&self.model);
             let selected_label = HINT_OPTIONS
@@ -190,7 +235,6 @@ impl StudioApp {
             record_pick_rect(ui.ctx(), "display:layout", layout.response.rect);
             false
         });
-        self.defaults_panel(ui, in_sidebar);
     }
 
     /// What the mode-toggle combo does, for its chip tooltip. No combo means
@@ -204,48 +248,74 @@ impl StudioApp {
         }
     }
 
-    fn defaults_panel(&mut self, ui: &mut Ui, in_sidebar: bool) {
+    fn defaults_panel(&mut self, ui: &mut Ui) {
         let changes = self.buttons.changes.clone();
         let mut revert = None;
         if changes.is_empty() {
             return;
         }
         ui.add_space(2.0);
-        let mut draw_rows = |ui: &mut Ui| {
-            for (index, change) in changes.iter().enumerate() {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(&change.label).size(10.5).strong());
-                    ui.label(
-                        RichText::new(&change.current)
-                            .size(10.0)
-                            .color(TEXT_MUTED)
-                            .strikethrough(),
-                    );
-                    ui.label(RichText::new("->").size(10.0).color(TEXT_DIM));
-                    ui.label(RichText::new(&change.default).size(10.0).color(OK));
-                    let revert_button = ui.small_button("Revert");
-                    self.note_content(&revert_button);
-                    record_pick_rect(
-                        ui.ctx(),
-                        &format!("display:revert:{index}"),
-                        revert_button.rect,
-                    );
-                    if revert_button.clicked() {
-                        revert = Some(index);
-                    }
-                });
-            }
+        let draw_row = |app: &mut Self, ui: &mut Ui, index: usize, change: &DefaultChange| {
+            let mut clicked = false;
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(&change.label).size(10.5).strong());
+                ui.label(
+                    RichText::new(&change.current)
+                        .size(10.0)
+                        .color(TEXT_MUTED)
+                        .strikethrough(),
+                );
+                ui.label(RichText::new("->").size(10.0).color(TEXT_DIM));
+                ui.label(RichText::new(&change.default).size(10.0).color(OK));
+                let revert_button = ui.small_button("Revert");
+                app.note_content(&revert_button);
+                record_pick_rect(
+                    ui.ctx(),
+                    &format!("display:revert:{index}"),
+                    revert_button.rect,
+                );
+                if revert_button.clicked() {
+                    clicked = true;
+                }
+            });
+            clicked
         };
-        if in_sidebar {
-            egui::ScrollArea::vertical()
-                .id_salt("buttons-defaults-scroll")
-                .max_height(280.0)
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    draw_rows(ui);
-                });
+        if ui.available_width() >= 860.0 && changes.len() > 8 {
+            let split = changes.len().div_ceil(2);
+            let col_w = ((ui.available_width() - 16.0) * 0.5).max(300.0);
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 16.0;
+                ui.allocate_ui_with_layout(
+                    Vec2::new(col_w, 0.0),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        ui.set_width(col_w);
+                        for (index, change) in changes.iter().enumerate().take(split) {
+                            if draw_row(self, ui, index, change) {
+                                revert = Some(index);
+                            }
+                        }
+                    },
+                );
+                ui.allocate_ui_with_layout(
+                    Vec2::new(col_w, 0.0),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        ui.set_width(col_w);
+                        for (index, change) in changes.iter().enumerate().skip(split) {
+                            if draw_row(self, ui, index, change) {
+                                revert = Some(index);
+                            }
+                        }
+                    },
+                );
+            });
         } else {
-            draw_rows(ui);
+            for (index, change) in changes.iter().enumerate() {
+                if draw_row(self, ui, index, change) {
+                    revert = Some(index);
+                }
+            }
         }
         if let Some(index) = revert {
             revert_change(&mut self.model, &changes[index]);
@@ -256,9 +326,11 @@ impl StudioApp {
         let origin = ui.cursor().min;
         let width = ui.available_width();
         if width >= 820.0 {
-            let gap = 10.0;
-            let center = (width * 0.3).clamp(280.0, 340.0);
-            let side = ((width - center - gap * 2.0) * 0.5).clamp(240.0, 310.0);
+            let gap = if width >= 1100.0 { 16.0 } else { 10.0 };
+            let center = (width * 0.28).clamp(280.0, 480.0);
+            let side = ((width - center - gap * 2.0) * 0.5).max(240.0);
+            let map_height = (center * 0.62).clamp(200.0, 340.0);
+            let side_pad = ((map_height - 216.0) * 0.42).clamp(0.0, 32.0);
             let mut drawn = None;
             ui.horizontal_top(|ui| {
                 // The explicit gaps below are the only spacing: the layout's
@@ -270,6 +342,9 @@ impl StudioApp {
                     Layout::top_down(Align::Min),
                     |ui| {
                         ui.set_width(side);
+                        if side_pad > 0.0 {
+                            ui.add_space(side_pad);
+                        }
                         self.left_column(ui);
                     },
                 );
@@ -293,12 +368,15 @@ impl StudioApp {
                     Layout::top_down(Align::Min),
                     |ui| {
                         ui.set_width(side);
+                        if side_pad > 0.0 {
+                            ui.add_space(side_pad);
+                        }
                         self.right_column(ui);
                     },
                 );
             });
             if let Some(map) = drawn {
-                self.draw_links(ui, &map, origin);
+                self.draw_links(ui, &map);
             }
         } else {
             ui.vertical_centered(|ui| {
@@ -364,7 +442,11 @@ impl StudioApp {
             badge: None,
             dimmed: roles.dimmed,
             accent: false,
-            tooltip: format!("{face}\n{}", roles.tooltip),
+            tooltip: if roles.tooltip.is_empty() {
+                String::new()
+            } else {
+                format!("{face}\n{}", roles.tooltip)
+            },
         };
         let outcome = self.draw_callout(ui, &view, mirrored);
         record_callout_rect(ui.ctx(), face, outcome.response.rect);
@@ -577,7 +659,7 @@ impl StudioApp {
             )
             .size()
             .x;
-        let summary = if summary_width + 80. <= ui.available_width() {
+        let summary = if summary_width + 80. <= ui.available_width().min(246.0) {
             &view.summary
         } else {
             ""
@@ -685,10 +767,9 @@ impl StudioApp {
         (ui.clip_rect().height() - used - PAGE_TAIL).clamp(DOCK_MIN_HEIGHT, DOCK_HEIGHT)
     }
 
-    /// One reserved box below the drawing. With nothing selected it holds one
-    /// instruction line; with a selected control it holds the action groups;
-    /// with a combo chip it holds the two-input editor. Its height never
-    /// changes, so the drawing and callouts never move.
+    /// One reserved full-width box below the drawing: holds the action palette,
+    /// the selected button's editor, a combo editor, or the active utility
+    /// panel. Its height never changes, so the toolbar and drawing never move.
     fn buttons_dock(&mut self, ui: &mut Ui) {
         let available = ui.available_width();
         let width = available.min(DOCK_MAX_WIDTH);
@@ -702,7 +783,9 @@ impl StudioApp {
         let rect =
             Rect::from_min_size(Pos2::new(slot.left(), slot.top()), Vec2::new(width, height));
         record_dock_rect(ui.ctx(), rect);
-        let open = self.buttons.dock.is_some();
+        let panel = self.buttons.panel;
+        let target = self.buttons.dock.clone();
+        let open = target.is_some() || panel.is_some();
         ui.painter().rect(
             rect,
             8.0,
@@ -714,7 +797,6 @@ impl StudioApp {
             StrokeKind::Inside,
         );
         let inner = rect.shrink2(Vec2::new(12.0, 7.0));
-        let target = self.buttons.dock.clone();
         // A plain child UI, not a scope: the reserved rect above already
         // advanced the page cursor by the full dock height.
         let mut child = ui.new_child(
@@ -722,17 +804,26 @@ impl StudioApp {
                 .max_rect(inner)
                 .layout(Layout::top_down(Align::Min)),
         );
+        let picker_height = (inner.height() - DOCK_HEADER_HEIGHT - 36.0).max(150.0);
         let scroll = egui::ScrollArea::vertical()
             .id_salt("buttons-dock-content")
             .max_height(inner.height())
             .auto_shrink([false, false])
             .show(&mut child, |child| {
-                match target {
-                    None => self.dock_palette(child),
-                    Some(DockTarget::Button { code, situation }) => {
-                        self.dock_button(child, &code, &situation);
+                match (panel, target) {
+                    (Some(panel), Some(DockTarget::Combo(kind)))
+                        if panel == ButtonsPanel::PressTogether =>
+                    {
+                        self.buttons_panel_in_dock(child, panel, Some(kind), rect);
                     }
-                    Some(DockTarget::Combo(kind)) => self.dock_combo(child, kind),
+                    (Some(panel), None) => {
+                        self.buttons_panel_in_dock(child, panel, None, rect);
+                    }
+                    (_, Some(DockTarget::Button { code, situation })) => {
+                        self.dock_button(child, &code, &situation, picker_height);
+                    }
+                    (_, Some(DockTarget::Combo(kind))) => self.dock_combo(child, kind, false),
+                    (None, None) => self.dock_palette(child, picker_height),
                 }
                 #[cfg(test)]
                 if child
@@ -850,7 +941,7 @@ impl StudioApp {
         }
     }
 
-    fn dock_button(&mut self, ui: &mut Ui, code: &str, situation: &Situation) {
+    fn dock_button(&mut self, ui: &mut Ui, code: &str, situation: &Situation, picker_height: f32) {
         let mut close = false;
         let mut reset = false;
         // A modset key has no action to pick: its card replaces the picker.
@@ -948,7 +1039,7 @@ impl StudioApp {
         if reset_button.clicked() {
             reset = true;
         }
-        ui.add_space(2.0);
+        ui.add_space(4.0);
         if let Some(set) = held_set {
             self.modset_key_card(ui, set);
             if close {
@@ -957,14 +1048,6 @@ impl StudioApp {
             }
             return;
         }
-        if matches!(situation, Situation::Set(_)) {
-            let (action, _) = fallback_text(&self.model, self.template, situation, code)
-                .unwrap_or_else(|| ("Nothing".to_string(), "Base".to_string()));
-            let text = i18n::label_for_key("ui.buttons.falls_back_to", "Fallback: {action}")
-                .replace("{action}", &action);
-            ui.label(RichText::new(text).size(9.5).color(TEXT_MUTED));
-        }
-        ui.add_space(2.0);
         let needle = self.buttons.search.trim().to_lowercase();
         let mut assign_to = None;
         ui.ctx().data_mut(|data| {
@@ -982,6 +1065,7 @@ impl StudioApp {
             &needle,
             &mut self.buttons.key_mods,
             &modsets,
+            picker_height,
         ) {
             Some(DockPick::Explore(action)) => {
                 // A plain click only shows where the action is used.
@@ -1022,22 +1106,40 @@ impl StudioApp {
         }
     }
 
-    /// The dock with no control selected: every action, ready to drag onto
-    /// a button. Dropping a button on an item binds it the same way.
-    fn dock_palette(&mut self, ui: &mut Ui) {
+    /// The dock with no control selected: every action, sharing the exact same
+    /// header row and picker geometry as a selected button so clicking a
+    /// control never shifts the keyboard or mouse.
+    fn dock_palette(&mut self, ui: &mut Ui, picker_height: f32) {
+        let situation = self.buttons.situation.clone();
         let (header, _) = ui.allocate_exact_size(
             Vec2::new(ui.available_width(), DOCK_HEADER_HEIGHT),
             Sense::hover(),
         );
-        ui.painter().text(
-            header.left_center(),
-            egui::Align2::LEFT_CENTER,
-            i18n::label_for_key("ui.buttons.drag_hint", "Drag Onto a Button"),
-            egui::FontId::proportional(10.5),
+        let slots = dock_header_slots(header);
+        let title = situation.label(self.template, &self.model);
+        let galley = crate::widgets::elided_galley(
+            ui.painter(),
+            &title,
+            egui::FontId::proportional(11.5),
+            TEXT_MUTED,
+            (slots.title.width() - 4.0).max(1.0),
+        );
+        ui.painter().galley(
+            Pos2::new(
+                slots.title.left() + 2.0,
+                slots.title.center().y - galley.size().y * 0.5,
+            ),
+            galley,
             TEXT_MUTED,
         );
-        ui.add_space(2.0);
-        let situation = self.buttons.situation.clone();
+        let search = dock_search_field(ui, slots.search, &mut self.buttons.search, true);
+        self.buttons.search_rect = Some(search.rect);
+        self.text_stops
+            .push((self.content_focus.len(), crate::osk::OskTarget::DockSearch));
+        self.note_content(&search);
+        record_pick_rect(ui.ctx(), "dock:search", search.rect);
+        ui.add_space(4.0);
+        let needle = self.buttons.search.trim().to_lowercase();
         ui.ctx().data_mut(|data| {
             data.insert_temp(
                 dock::explored_id(),
@@ -1045,7 +1147,15 @@ impl StudioApp {
             );
         });
         let modsets = activator::modset_items(self.template, &self.model);
-        match dock_picker(ui, &situation, "", "", &mut self.buttons.key_mods, &modsets) {
+        match dock_picker(
+            ui,
+            &situation,
+            "",
+            &needle,
+            &mut self.buttons.key_mods,
+            &modsets,
+            picker_height,
+        ) {
             Some(DockPick::Explore(action)) => {
                 self.buttons.explored = if self.buttons.explored.as_deref() == Some(&action) {
                     None
@@ -1060,6 +1170,27 @@ impl StudioApp {
             }
             // A right click needs a selected control.
             Some(DockPick::Assign(_)) | None => {}
+        }
+        if let Some(action) = &self.buttons.explored {
+            let users = BUTTONS
+                .iter()
+                .filter(|(button, _)| {
+                    current_action(&self.model, &situation, button).as_deref() == Some(action)
+                })
+                .map(|(button, _)| button_face_label(self.template, button))
+                .collect::<Vec<_>>();
+            let scope = situation.label(self.template, &self.model);
+            let text = if users.is_empty() {
+                format!("{}: not bound in {scope}", action_label(action))
+            } else {
+                format!(
+                    "{}: bound to {} in {scope}",
+                    action_label(action),
+                    users.join(", ")
+                )
+            };
+            ui.add_space(4.0);
+            ui.label(RichText::new(text).size(10.0).color(TEXT));
         }
     }
 
