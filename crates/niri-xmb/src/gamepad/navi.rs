@@ -166,7 +166,7 @@ pub(super) struct NaviRuntime {
     xhb_return_after_action: bool,
     tap_window: Duration,
     sets: Vec<HashMap<u16, NaviAction>>,
-    activators: Vec<GamepadModsetInput>,
+    activators: Vec<Vec<GamepadModsetInput>>,
     mod_buttons: HashSet<u16>,
     pub(super) mode_toggle: HashSet<u16>,
     pub(super) open_combo: HashSet<u16>,
@@ -189,18 +189,27 @@ impl NaviRuntime {
     pub(super) fn from_config(config: &GamepadConfig) -> Result<Self> {
         let navi: &GamepadNaviConfig = &config.navi;
         let pointer = &navi.pointer;
-        let activators: Vec<GamepadModsetInput> = navi
+        let activators: Vec<Vec<GamepadModsetInput>> = navi
             .modset
             .iter()
             .map(|set| {
-                if set.activator.len() != crate::config::MODSET_MAX_BUTTONS {
-                    anyhow::bail!("modset activator must contain exactly 1 button or trigger axis");
+                if set.activator.is_empty()
+                    || set.activator.len() > crate::config::MODSET_MAX_BUTTONS
+                {
+                    anyhow::bail!(
+                        "modset activator must contain 1 to {} buttons or trigger axes",
+                        crate::config::MODSET_MAX_BUTTONS
+                    );
                 }
-                gamepad_modset_input(&set.activator[0])
+                set.activator
+                    .iter()
+                    .map(|input| gamepad_modset_input(input))
+                    .collect::<Result<Vec<_>>>()
             })
             .collect::<Result<_>>()?;
         let mod_buttons = activators
             .iter()
+            .flatten()
             .filter_map(|input| match *input {
                 GamepadModsetInput::Button(code) => Some(code),
                 GamepadModsetInput::Axis(_) => None,
@@ -662,12 +671,18 @@ impl NaviTracker {
             }
             if self.deferred_buttons.contains(&code) {
                 self.combo_press(code);
-                let own = if self.navi.mod_buttons.contains(&code) {
+                // A mod button only holds its modset: no Base or modset action.
+                let mod_button = self.navi.xhb_enabled && self.navi.mod_buttons.contains(&code);
+                let own = if mod_button {
                     None
                 } else {
                     self.set_action(code)
                 };
-                let resolved = own.or_else(|| self.navi.bindings.get(&code).copied());
+                let resolved = if mod_button {
+                    None
+                } else {
+                    own.or_else(|| self.navi.bindings.get(&code).copied())
+                };
                 if let Some(action) = resolved
                     && (!toggles_only || action == NaviAction::XmbToggle)
                 {
@@ -1272,22 +1287,16 @@ mod tests {
     }
 
     #[test]
-    fn activator_button_tap_runs_its_own_action_on_release() {
-        let mut tracker = navi_tracker();
+    fn mod_button_only_holds_its_modset_even_with_a_base_binding() {
+        // A Base binding left on a mod button by an older config never runs.
+        let mut config = GamepadConfig::default();
+        config
+            .navi
+            .bindings
+            .insert("BTN_TL".into(), "pointer.back".into());
+        let mut tracker = navi_tracker_from(config);
         assert!(tracker.update(&key(KeyCode::BTN_TL, 1)).is_empty());
-        assert_eq!(
-            tracker.update(&key(KeyCode::BTN_TL, 0)),
-            vec![
-                GamepadEvent::PointerButton {
-                    button: PointerButton::Side.code(),
-                    pressed: true,
-                },
-                GamepadEvent::PointerButton {
-                    button: PointerButton::Side.code(),
-                    pressed: false,
-                },
-            ]
-        );
+        assert!(tracker.update(&key(KeyCode::BTN_TL, 0)).is_empty());
     }
 
     #[test]
@@ -1311,11 +1320,10 @@ mod tests {
             .navi
             .bindings
             .insert("BTN_WEST".into(), "key.leftctrl+leftshift+t".into());
-        // An activator tap runs the same combo as one deferred press.
         config
             .navi
             .bindings
-            .insert("BTN_TL".into(), "key.ctrl+w".into());
+            .insert("BTN_NORTH".into(), "key.ctrl+w".into());
         let mut tracker = navi_tracker_from(config);
         let keys = |codes: &[KeyCode], pressed: bool| {
             codes
@@ -1344,14 +1352,19 @@ mod tests {
             tracker.update(&key(KeyCode::BTN_WEST, 0)),
             keys(&reversed, false)
         );
-        assert!(tracker.update(&key(KeyCode::BTN_TL, 1)).is_empty());
-        let mut tap = keys(&[KeyCode::KEY_LEFTCTRL, KeyCode::KEY_W], true);
-        tap.extend(keys(&[KeyCode::KEY_W, KeyCode::KEY_LEFTCTRL], false));
-        assert_eq!(tracker.update(&key(KeyCode::BTN_TL, 0)), tap);
+        // Aliases resolve to the same left-hand keys.
+        assert_eq!(
+            tracker.update(&key(KeyCode::BTN_NORTH, 1)),
+            keys(&[KeyCode::KEY_LEFTCTRL, KeyCode::KEY_W], true)
+        );
+        assert_eq!(
+            tracker.update(&key(KeyCode::BTN_NORTH, 0)),
+            keys(&[KeyCode::KEY_W, KeyCode::KEY_LEFTCTRL], false)
+        );
     }
 
     #[test]
-    fn dpad_hold_input_taps_on_release_like_any_other_button() {
+    fn dpad_mod_button_only_holds_its_modset() {
         let mut config = GamepadConfig::default();
         config.navi.modset = Vec::from([modset(
             "dpad",
@@ -1361,19 +1374,8 @@ mod tests {
         )]);
         let mut tracker = navi_tracker_from(config);
         assert!(tracker.update(&key(KeyCode::BTN_DPAD_UP, 1)).is_empty());
-        assert_eq!(
-            tracker.update(&key(KeyCode::BTN_DPAD_UP, 0)),
-            vec![
-                GamepadEvent::Keyboard {
-                    code: KeyCode::KEY_UP.0,
-                    pressed: true,
-                },
-                GamepadEvent::Keyboard {
-                    code: KeyCode::KEY_UP.0,
-                    pressed: false,
-                },
-            ]
-        );
+        // Its Base Up key never runs while it holds a modset.
+        assert!(tracker.update(&key(KeyCode::BTN_DPAD_UP, 0)).is_empty());
     }
 
     #[test]
@@ -2201,17 +2203,11 @@ mod tests {
         assert!(tick_dt(&mut tracker, 30).is_empty());
         assert!(tracker.update(&key(KeyCode::BTN_TL, 0)).is_empty());
 
-        // Holding deferred activator BTN_TR (bound to Scroll): no continuous scroll on tick;
-        // unused release emits exactly one tap step (no double-emit).
+        // Holding activator BTN_TR (Base Scroll left by an older config):
+        // no scroll on tick, and none on an unused release.
         assert!(tracker.update(&key(KeyCode::BTN_TR, 1)).is_empty());
         assert!(tick_dt(&mut tracker, 60).is_empty());
-        assert_eq!(
-            tracker.update(&key(KeyCode::BTN_TR, 0)),
-            vec![GamepadEvent::PointerScroll {
-                steps: 1.0,
-                horizontal: 0.0,
-            }]
-        );
+        assert!(tracker.update(&key(KeyCode::BTN_TR, 0)).is_empty());
 
         // Used deferred scroll chord emits zero scroll on tick and zero on release.
         assert!(tracker.update(&key(KeyCode::BTN_TR, 1)).is_empty());

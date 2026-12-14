@@ -75,6 +75,7 @@ impl Config {
         let mut config = Self::resolve_toml_value(value, config_dir, false)
             .with_context(|| format!("while loading {}", path.display()))?;
         config.drop_legacy_multi_activator_modsets(path);
+        config.warn_mod_button_base_bindings(path);
         config
             .validate()
             .context("invalid configuration")
@@ -165,22 +166,49 @@ impl Config {
         Ok(config)
     }
 
-    /// Drop legacy v0.4.0 multi-activator modsets on disk load so existing
-    /// configs keep starting after the single-activator change. Strict
-    /// validation (`from_toml_str` / Studio patch checks) still rejects them.
+    /// A mod button only holds its modset. A Base binding left on one from
+    /// an older config never runs; say so once per load.
+    fn warn_mod_button_base_bindings(&self, path: &Path) {
+        let navi = &self.gamepad.navi;
+        for set in navi.modset.iter().filter(|set| set.activator.len() == 1) {
+            let Ok(GamepadModsetInput::Button(code)) = gamepad_modset_input(&set.activator[0])
+            else {
+                continue;
+            };
+            for (button, action) in &navi.bindings {
+                if gamepad_button_code(button).ok() == Some(code) {
+                    tracing::warn!(
+                        path = %path.display(),
+                        button = %button,
+                        action = %action,
+                        modset = %set.display_name(),
+                        "ignoring Base binding on a modset button; remove it from gamepad.navi.bindings"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Drop chord modsets whose buttons are not all modset keys (such as
+    /// v0.4.0's LT Pull+RT Pull) on disk load, so existing configs keep
+    /// starting. Strict validation (`from_toml_str` / Studio patch checks)
+    /// still rejects them.
     fn drop_legacy_multi_activator_modsets(&mut self, path: &Path) {
+        let all = self.gamepad.navi.modset.clone();
         let mut index = 0usize;
         self.gamepad.navi.modset.retain(|set| {
             let current = index;
             index += 1;
-            if set.activator.len() > 1 {
+            if set.activator.len() > 1
+                && !set.activator.iter().all(|input| is_modset_key(&all, input))
+            {
                 tracing::warn!(
                     path = %path.display(),
                     modset_index = current,
                     modset = %set.display_name(),
                     activator = ?set.activator,
-                    "ignoring removed multi-activator modset from legacy config; \
-                     edit or remove it to use a single activator"
+                    "ignoring chord modset whose buttons are not all modset keys; \
+                     give each button its own modset or remove the chord"
                 );
                 return false;
             }

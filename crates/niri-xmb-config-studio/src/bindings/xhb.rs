@@ -1,7 +1,7 @@
 //! Modset layers share the Base controller drawing and binding dock.
 use super::*;
 use egui::Color32;
-use niri_xmb::config::{MODSET_MAX_COUNT, XHB_TAP_MAX_MS, XHB_TAP_MIN_MS};
+use niri_xmb::config::{XHB_TAP_MAX_MS, XHB_TAP_MIN_MS};
 
 /// The modset's name: the user's own, or the activator's button labels in
 /// the current layout. A stored name equal to the derived label under any
@@ -54,38 +54,6 @@ pub(super) fn default_set_action(model: &Value, index: usize, code: &str) -> Opt
         .cloned()
 }
 
-pub(super) fn new_modset_seed(model: &Value, template: Template) -> Option<Value> {
-    if modset_count(model) >= MODSET_MAX_COUNT {
-        return None;
-    }
-    let names: BTreeSet<_> = (0..modset_count(model))
-        .map(|index| set_label(template, model, index))
-        .collect();
-    let input = BUTTONS
-        .iter()
-        .map(|(code, _)| *code)
-        .chain(MODSET_AXES.iter().copied())
-        .find(|input| {
-            !names.contains(&input_label(template, input))
-                && !model["gamepad"]["navi"]["modset"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .any(|set| {
-                        codes(&set["activator"]).iter().any(|existing| {
-                            niri_xmb::config::gamepad_modset_input(existing).ok()
-                                == niri_xmb::config::gamepad_modset_input(input).ok()
-                        }) || set["bindings"].as_object().is_some_and(|bindings| {
-                            bindings.keys().any(|button| {
-                                niri_xmb::config::gamepad_modset_input(button).ok()
-                                    == niri_xmb::config::gamepad_modset_input(input).ok()
-                            })
-                        })
-                    })
-        })?;
-    Some(json!({"activator": [input], "bindings": {}}))
-}
-
 /// Chip text names the inputs once when the label is the derived activator
 /// label, and shows both when the user gave the modset its own name.
 pub(super) fn layer_label(template: Template, model: &Value, index: usize) -> String {
@@ -113,9 +81,11 @@ pub(super) fn input_label(template: Template, input: &str) -> String {
 
 pub(super) fn activation_badge(model: &Value, index: usize) -> String {
     let inputs = codes(&model["gamepad"]["navi"]["modset"][index]["activator"]);
-    if inputs
-        .iter()
-        .any(|input| MODSET_AXES.contains(&input.as_str()))
+    // Trigger pulls and chords never latch.
+    if inputs.len() > 1
+        || inputs
+            .iter()
+            .any(|input| MODSET_AXES.contains(&input.as_str()))
     {
         i18n::label_for_key("ui.modset.hold_only", "Hold Only").to_string()
     } else {
@@ -127,8 +97,8 @@ pub(super) fn activation_badge(model: &Value, index: usize) -> String {
     }
 }
 
-/// Only the selected layer's activator receives a badge. Other mod buttons
-/// still keep their Base taps, as enforced by the daemon validator.
+/// Whether `code` (or its trigger axis) is one of this modset's activator
+/// inputs: its key, or one of a chord's keys.
 pub(super) fn selected_activator(model: &Value, index: usize, code: &str) -> bool {
     let (button, axis) = input_aliases(code);
     let parsed_button = niri_xmb::config::gamepad_modset_input(button).ok();
@@ -147,18 +117,8 @@ pub(super) fn selected_activator(model: &Value, index: usize, code: &str) -> boo
 }
 
 impl StudioApp {
-    /// Close cancels an open Delete confirmation or Add Modset first.
     pub(crate) fn cancel_layer_delete(&mut self) -> bool {
-        let deleting = self.buttons.delete_layer.take().is_some();
-        deleting | std::mem::take(&mut self.buttons.adding_modset)
-    }
-
-    /// Start or cancel Add Modset. The modset row then asks for the button
-    /// to hold.
-    pub(super) fn add_modset(&mut self, was_adding: bool) {
-        self.buttons.adding_modset =
-            !was_adding && new_modset_seed(&self.model, self.template).is_some();
-        self.buttons.row_focus_pending = self.buttons.adding_modset;
+        self.buttons.delete_layer.take().is_some()
     }
 
     /// One fixed-height row above the drawing: layer chips on the left, one
@@ -257,27 +217,11 @@ impl StudioApp {
                 self.activate_situation_tab(index);
             }
         }
+        // No modset yet: the divider still names the group, and the
+        // picker's New Modset item is the way to add one.
         if situations.len() == 1 {
             self.modsets_divider(ui);
-        }
-        let can_add = new_modset_seed(&self.model, self.template).is_some();
-        let label = i18n::label_for_key("ui.modset.add", "Add Modset");
-        let response = ui.add_enabled(
-            can_add,
-            egui::Button::new(label).selected(self.buttons.adding_modset),
-        );
-        record_pick_rect(ui.ctx(), "layer:add", response.rect);
-        if can_add {
-            items.push((response.rect, label.to_string()));
-        }
-        if self
-            .focus
-            .item_focused(ItemGroup::Situations, situations.len())
-        {
-            paint_focus_ring(ui, response.rect);
-        }
-        if response.clicked() {
-            self.activate_situation_tab(situations.len());
+            ui.label(RichText::new(i18n::label_for_key("ui.modset.none", "None")).color(TEXT_DIM));
         }
     }
 
@@ -372,18 +316,14 @@ impl StudioApp {
             },
         );
         close_group(ui, group, response.response.rect);
-        if let Situation::Set(index) = self.buttons.situation
-            && !self.buttons.adding_modset
-        {
+        if let Situation::Set(index) = self.buttons.situation {
             self.show_errors_for_prefix(ui, &format!("gamepad.navi.modset.{index}"));
         }
         ui.add_space(self.lane_space());
     }
 
     fn layer_bar_row(&mut self, ui: &mut Ui, width: f32) {
-        if self.buttons.adding_modset {
-            self.new_modset_row(ui);
-        } else if let Situation::Set(index) = self.buttons.situation {
+        if let Situation::Set(index) = self.buttons.situation {
             self.modset_row(ui, index, width);
         } else {
             self.buttons.delete_layer = None;
@@ -408,7 +348,16 @@ impl StudioApp {
 
     fn modset_row(&mut self, ui: &mut Ui, index: usize, width: f32) {
         let left = ui.cursor().left();
-        self.modset_activator_field(ui, index);
+        // The button that holds it. Moving it is a picker pick, like any
+        // other binding.
+        let inputs = codes(&self.model["gamepad"]["navi"]["modset"][index]["activator"]);
+        let held = inputs
+            .iter()
+            .map(|input| input_label(self.template, input))
+            .collect::<Vec<_>>()
+            .join("+");
+        ui.label(RichText::new(i18n::label_for_key("ui.modset.hold", "Hold")).color(TEXT_MUTED));
+        ui.label(RichText::new(held).color(TEXT).strong());
         ui.add_space(8.0);
         let path = format!("gamepad.navi.modset.{index}.name");
         self.inline_text(
@@ -470,9 +419,8 @@ impl StudioApp {
         self.note_content(&confirm);
         record_pick_rect(ui.ctx(), "modset:confirm-delete", confirm.rect);
         if confirm.clicked() {
-            if let Some(sets) = self.model["gamepad"]["navi"]["modset"].as_array_mut() {
-                sets.remove(index);
-            }
+            // A key's chords cannot outlive it.
+            activator::delete_modset(&mut self.model, index);
             self.buttons.delete_layer = None;
             self.buttons.situation = Situation::Desktop;
             self.buttons.close_dock();
@@ -585,18 +533,20 @@ mod tests {
             other.badge.is_none(),
             "another layer's activator is inherited"
         );
-        // Base names what each mod button holds: the default name, or the
-        // user's own.
+        // A modset key reads as its modset in Base: the default name, or the
+        // user's own; its pedal role stays as the detail.
         let base = callout_view(Template::Xbox, &model, &Situation::Desktop, "BTN_TL2");
-        assert!(base.detail.ends_with("Hold · Modset"), "{}", base.detail);
+        assert_eq!(base.main, "Modset");
+        assert_eq!(base.detail, "Decel");
         model["gamepad"]["navi"]["modset"][2]["name"] = json!("Browser");
         let base = callout_view(Template::Xbox, &model, &Situation::Desktop, "BTN_TL2");
-        assert!(base.detail.ends_with("Hold · Browser"), "{}", base.detail);
-        let plain = callout_view(Template::Xbox, &model, &Situation::Desktop, "BTN_SOUTH");
-        assert!(!plain.detail.contains("Hold"));
+        assert_eq!(base.main, "Browser");
         let trigger = callout_view(Template::Xbox, &model, &Situation::Set(2), "BTN_TL2");
         assert_eq!(trigger.badge.as_deref(), Some("Activator Pull"));
-        assert_eq!(trigger.main, "Decel");
+        assert_eq!(trigger.main, "Browser");
         assert_eq!(trigger.detail, "Hold Only");
+        // Dimmed in another layer, where it cannot be bound.
+        let elsewhere = callout_view(Template::Xbox, &model, &Situation::Set(0), "BTN_TL2");
+        assert!(elsewhere.dimmed && elsewhere.badge.is_none());
     }
 }

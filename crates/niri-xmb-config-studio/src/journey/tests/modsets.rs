@@ -43,6 +43,29 @@ fn activate(harness: &mut Harness<StudioApp>, name: &str) {
     press_verb(harness, Verb::Confirm);
 }
 
+/// Pad verbs open `code`'s dock and confirm the dock item `item`.
+fn bind_from_dock(harness: &mut Harness<StudioApp>, code: &str, item: &str) {
+    let index = harness
+        .state()
+        .buttons
+        .callout_rects
+        .iter()
+        .position(|(drawn, _)| drawn == code)
+        .expect("callout is drawn");
+    engine_goto(harness, Region::Callouts, index, 60);
+    press_verb(harness, Verb::Confirm);
+    assert!(harness.state().buttons.dock.is_some(), "{code} dock opens");
+    let pick = node_labelled(harness, item, |node| {
+        matches!(
+            node.kind,
+            crate::focus::NodeKind::Item(crate::focus::ItemGroup::Dock, _)
+        )
+    });
+    goto(harness, pick);
+    press_verb(harness, Verb::Confirm);
+    press_verb(harness, Verb::Close);
+}
+
 #[test]
 fn modset_add_edit_validate_save_reload_delete_keys_only() {
     let config = journey_config("modset_crud");
@@ -56,37 +79,23 @@ fn modset_add_edit_validate_save_reload_delete_keys_only() {
         .as_array()
         .unwrap()
         .len();
-    engine_goto(&mut harness, Region::Situations, before + 1, 20);
-    press_verb(&mut harness, Verb::Confirm);
-    // Add asks for the button to hold; picking one creates the modset on it.
-    activate(&mut harness, "new:BTN_THUMBR");
-    assert_eq!(harness.state().buttons.situation, Situation::Set(before));
-    assert!(
-        harness.state().field_errors.is_empty(),
-        "Add creates a valid entry"
-    );
-    activate(&mut harness, "settings");
-    replace(&mut harness, "name", "Custom navigation");
-    // Chips single-select one valid activator; there is no free-text field to enter ABS_X.
-    assert!(
-        !page_rects(&harness.ctx)
-            .picks
-            .iter()
-            .any(|(key, _)| key == "modset:activator:ABS_X")
-    );
-    activate(&mut harness, "activator:ABS_Z");
-    let expected = serde_json::json!(["ABS_Z"]);
+    // A modset is a picker item: bind New Modset to R3 from its dock.
+    bind_from_dock(&mut harness, "BTN_THUMBR", "modset.new");
     assert_eq!(
         journey_value(&harness, &format!("gamepad.navi.modset.{before}.activator")),
-        expected
+        serde_json::json!(["BTN_THUMBR"])
     );
     assert!(
         harness.state().field_errors.is_empty(),
-        "{:?}",
-        harness.state().field_errors
+        "binding New Modset creates a valid entry"
     );
-    // Clicking the already-selected activator chip is a clean no-op.
-    activate(&mut harness, "activator:ABS_Z");
+    engine_goto(&mut harness, Region::Situations, before + 1, 20);
+    press_verb(&mut harness, Verb::Confirm);
+    assert_eq!(harness.state().buttons.situation, Situation::Set(before));
+    replace(&mut harness, "name", "Custom navigation");
+    // Binding the modset's own item to another button moves it there.
+    bind_from_dock(&mut harness, "BTN_THUMBL", &format!("modset.{before}"));
+    let expected = serde_json::json!(["BTN_THUMBL"]);
     assert_eq!(
         journey_value(&harness, &format!("gamepad.navi.modset.{before}.activator")),
         expected

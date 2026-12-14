@@ -11,7 +11,7 @@ fn keyboard(code: K, pressed: bool) -> Vec<GamepadEvent> {
 }
 
 #[test]
-fn single_set_modes_keep_taps_fallback_and_release_identity() {
+fn single_set_modes_latch_without_a_base_tap_and_keep_release_identity() {
     for mode in [
         XhbActivation::Hold,
         XhbActivation::Toggle,
@@ -36,11 +36,10 @@ fn single_set_modes_keep_taps_fallback_and_release_identity() {
             keyboard(K::KEY_A, false)
         );
         assert_eq!(tracker.xhb.active(), None, "chord cannot latch");
+        // A lone tap only latches (Toggle, Mixed); the stale Base binding
+        // on the mod button never runs.
         assert!(tracker.update_at(&key(K::BTN_TL, 1), at(2000)).is_empty());
-        assert_eq!(
-            tracker.update_at(&key(K::BTN_TL, 0), at(2010)),
-            [keyboard(K::KEY_B, true), keyboard(K::KEY_B, false)].concat()
-        );
+        assert!(tracker.update_at(&key(K::BTN_TL, 0), at(2010)).is_empty());
         assert_eq!(tracker.xhb.active().is_some(), mode != XhbActivation::Hold);
     }
 }

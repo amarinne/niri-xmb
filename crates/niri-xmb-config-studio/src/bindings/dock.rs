@@ -807,6 +807,7 @@ pub(super) fn dock_picker(
     current: &str,
     needle: &str,
     mods: &mut Vec<&'static str>,
+    modsets: &[(String, String)],
 ) -> Option<DockPick> {
     let mut picked = None;
     if !needle.is_empty() {
@@ -865,7 +866,84 @@ pub(super) fn dock_picker(
         });
     }
     ui.add_space(6.0);
-    merge_pick(&mut picked, desktop_visual(ui, current));
+    // Modsets sit beside Desktop / Niri when the row has room for both.
+    let modset_width = modset_panel_width(ui, modsets);
+    let available = ui.available_width();
+    if available >= modset_width + 6.0 + DESKTOP_MIN_WIDTH {
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let desktop = available - modset_width - 6.0;
+            ui.allocate_ui(Vec2::new(desktop, DESKTOP_MAX_HEIGHT), |ui| {
+                merge_pick(&mut picked, desktop_visual(ui, current));
+            });
+            merge_pick(
+                &mut picked,
+                modset_visual(ui, modsets, current, modset_width),
+            );
+        });
+    } else {
+        merge_pick(&mut picked, desktop_visual(ui, current));
+        ui.add_space(6.0);
+        merge_pick(
+            &mut picked,
+            modset_visual(ui, modsets, current, available.min(modset_width)),
+        );
+    }
+    picked
+}
+
+/// Desktop / Niri wraps its rows below this width.
+const DESKTOP_MIN_WIDTH: f32 = 420.0;
+/// The tallest Desktop / Niri box, wrapped.
+const DESKTOP_MAX_HEIGHT: f32 = 118.0;
+
+fn modset_panel_width(ui: &Ui, modsets: &[(String, String)]) -> f32 {
+    let chips = modsets
+        .iter()
+        .map(|(action, label)| action_chip_width(ui, action, label))
+        .sum::<f32>()
+        + 3.0 * modsets.len().saturating_sub(1) as f32;
+    (chips + 16.0).clamp(140.0, 300.0)
+}
+
+/// Modsets are bindable like any action: each existing modset (binding it
+/// moves the modset to that button) and New Modset.
+fn modset_visual(
+    ui: &mut Ui,
+    modsets: &[(String, String)],
+    current: &str,
+    width: f32,
+) -> Option<DockPick> {
+    let rows = {
+        let inner = width - 16.0;
+        let mut rows = 1;
+        let mut used = 0.0;
+        for (action, label) in modsets {
+            let chip = action_chip_width(ui, action, label);
+            if used > 0.0 && used + 3.0 + chip > inner {
+                rows += 1;
+                used = 0.0;
+            }
+            used += chip + 3.0;
+        }
+        rows
+    };
+    let height = (24.0 + rows as f32 * 25.0).max(78.0);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+    panel_box(ui, rect, "MODSETS");
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(Rect::from_min_max(
+                rect.min + Vec2::new(8.0, 20.0),
+                rect.max - Vec2::new(8.0, 4.0),
+            ))
+            .layout(Layout::left_to_right(Align::Min).with_main_wrap(true)),
+    );
+    child.spacing_mut().item_spacing = Vec2::new(3.0, 3.0);
+    let mut picked = None;
+    for (action, label) in modsets {
+        merge_pick(&mut picked, action_chip(&mut child, action, label, current));
+    }
     picked
 }
 

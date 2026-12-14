@@ -435,20 +435,6 @@ mod tests {
         key(harness, egui::Key::Enter);
     }
 
-    /// The "Add Modset" chip's index in the Modsets group.
-    fn plus_modset(harness: &Harness<StudioApp>) -> usize {
-        let id = node_labelled(harness, "Add Modset", |node| {
-            matches!(
-                node.kind,
-                crate::focus::NodeKind::Item(ItemGroup::Situations, _)
-            )
-        });
-        match harness.state().focus.node(id).map(|node| node.kind.clone()) {
-            Some(crate::focus::NodeKind::Item(_, index)) => index,
-            _ => unreachable!(),
-        }
-    }
-
     fn callout_index(harness: &Harness<StudioApp>, code: &str) -> usize {
         harness
             .state()
@@ -510,7 +496,7 @@ mod tests {
     }
 
     /// D7 Buttons layers, verbs only: the ring reaches a chip, confirm
-    /// selects it, confirm on "Add Modset" creates a valid modset.
+    /// selects it, and the New Modset dock item makes a button a modset key.
     #[test]
     fn buttons_situation_tabs_keys_only() {
         let mut harness = open_bindings();
@@ -526,26 +512,32 @@ mod tests {
             .as_array()
             .unwrap()
             .len();
-        let plus = plus_modset(&harness);
-        engine_goto(&mut harness, Region::Situations, plus, 12);
-        key(&mut harness, egui::Key::Enter);
-        // Add Modset asks for the button to hold before it creates anything.
-        assert!(harness.state().buttons.adding_modset);
         let count = |harness: &Harness<StudioApp>| {
             journey_value(harness, "gamepad.navi.modset")
                 .as_array()
                 .unwrap()
                 .len()
         };
-        assert_eq!(count(&harness), before);
-        buttons_activate(&mut harness, "modset:new:BTN_THUMBL");
+        // A modset is a picker item: bind New Modset to L3 from its dock.
+        let thumb = callout_index(&harness, "BTN_THUMBL");
+        engine_goto(&mut harness, Region::Callouts, thumb, 60);
+        key(&mut harness, egui::Key::Enter);
+        assert!(harness.state().buttons.dock.is_some());
+        let pick = node_labelled(&harness, "modset.new", |node| {
+            matches!(node.kind, crate::focus::NodeKind::Item(ItemGroup::Dock, _))
+        });
+        goto(&mut harness, pick);
+        press_verb(&mut harness, Verb::Confirm);
         assert_eq!(count(&harness), before + 1);
         assert_eq!(
             journey_value(&harness, "gamepad.navi.modset")[before]["activator"],
             serde_json::json!(["BTN_THUMBL"])
         );
-        assert_eq!(harness.state().buttons.situation, Situation::Set(before));
-        assert!(!harness.state().buttons.adding_modset);
+        assert_eq!(
+            journey_value(&harness, "gamepad.navi.bindings.BTN_THUMBL"),
+            serde_json::Value::Null,
+            "a modset key has no other binding"
+        );
     }
 
     /// Next and previous cycle the layers while the Layers group has the
