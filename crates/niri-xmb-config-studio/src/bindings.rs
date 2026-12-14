@@ -13,7 +13,7 @@ use crate::widgets::{
     PickerChoice, Unit, callout_row, chip_button, clear_drag_chip, combo_arrow_step, cross_group,
     drag_chip, numeric_slider_tracked, released_payload, stacked_callout,
 };
-use crate::{ACCENT, BORDER, OK, StudioApp, TEXT, TEXT_DIM, TEXT_MUTED, card_frame, i18n, tt};
+use crate::{ACCENT, BORDER, OK, StudioApp, TEXT, TEXT_DIM, TEXT_MUTED, i18n, tt};
 
 mod activator;
 #[cfg(test)]
@@ -254,15 +254,28 @@ const PADDLES: [&str; 4] = [
 
 /// The dock below the drawing keeps this height whether or not a control is
 /// selected, so selecting or closing a button never moves the page.
-pub(crate) const DOCK_HEIGHT: f32 = 312.0;
+pub(crate) const DOCK_HEIGHT: f32 = 324.0;
 /// The smallest dock height; a shorter window scrolls the dock contents.
 const DOCK_MIN_HEIGHT: f32 = 300.0;
 /// Page height below the dock: the gap, the card margin, the card spacing
 /// and the section's bottom space.
 const PAGE_TAIL: f32 = 50.0;
 /// The picker groups size to their chips, so the dock never needs the full
-/// page width; cap it and align it to the left edge of the page.
-const DOCK_MAX_WIDTH: f32 = 1360.0;
+/// page width; cap it to match the controller stage directly above it.
+const DOCK_MAX_WIDTH: f32 = 980.0;
+/// Above this content width, Layers, Layer details, and utility panels sit in
+/// a dedicated left control column beside the controller stage and dock so
+/// related controls stay together and opening a panel never pushes the dock.
+const SIDEBAR_SPLIT_MIN: f32 = 1320.0;
+/// Width of the left control column in the side-by-side workspace. Gives
+/// `field_row_tracked` enough room for capped sliders without widening the
+/// column when a panel opens.
+const SIDEBAR_WIDTH: f32 = 424.0;
+/// Horizontal gap between the left control column and the controller workspace.
+const SIDEBAR_GAP: f32 = 16.0;
+/// Reserved height for the active layer detail block inside the control column,
+/// so switching Base and Modsets never shifts the panel toggles below it.
+const LAYER_DETAIL_HEIGHT: f32 = 52.0;
 /// Height of the visual mouse/keyboard row inside the dock. The desktop
 /// groups, one error line, and the inspector fill the rest, so the dock
 /// never needs to grow.
@@ -297,13 +310,16 @@ fn dock_header_slots(row: Rect) -> DockHeaderSlots {
         Pos2::new(row.right() - DOCK_CLOSE_WIDTH, row.top()),
         Vec2::new(DOCK_CLOSE_WIDTH, row.height()),
     );
-    let reset = Rect::from_min_size(
-        Pos2::new(close.left() - DOCK_HEADER_GAP - DOCK_RESET_WIDTH, row.top()),
-        Vec2::new(DOCK_RESET_WIDTH, row.height()),
-    );
     let search_left = title.right() + DOCK_HEADER_GAP;
     let icons_width = DOCK_ICON_SIZE * 2.0 + DOCK_ICON_GAP;
-    let search_width = (reset.left() - DOCK_HEADER_GAP - icons_width - search_left)
+    let reset_gap = 12.0;
+    let search_width = (close.left()
+        - DOCK_HEADER_GAP
+        - DOCK_RESET_WIDTH
+        - reset_gap
+        - icons_width
+        - DOCK_HEADER_GAP
+        - search_left)
         .clamp(DOCK_SEARCH_MIN_WIDTH, DOCK_SEARCH_MAX_WIDTH);
     let search = Rect::from_min_size(
         Pos2::new(search_left, row.top()),
@@ -316,6 +332,12 @@ fn dock_header_slots(row: Rect) -> DockHeaderSlots {
     let refresh = Rect::from_min_size(
         Pos2::new(trash.right() + DOCK_ICON_GAP, row.top()),
         Vec2::splat(DOCK_ICON_SIZE),
+    );
+    let reset_left =
+        (refresh.right() + reset_gap).min(close.left() - DOCK_HEADER_GAP - DOCK_RESET_WIDTH);
+    let reset = Rect::from_min_size(
+        Pos2::new(reset_left, row.top()),
+        Vec2::new(DOCK_RESET_WIDTH, row.height()),
     );
     DockHeaderSlots {
         title,

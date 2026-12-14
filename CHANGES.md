@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Change Config Studio `Controller › Buttons` to a side-by-side workspace that groups layers, selected-modset controls, utility toggles, and the open settings panel in one left control column beside the controller stage and aligned action dock (keeping **Modset Settings** next to **Modsets** and preventing open panels from pushing the dock off-screen).
 - Add key combo bindings such as `key.leftctrl+w` and `key.ctrl+shift+t` (up to 4 keys, pressed in order and released in reverse), with **Modifiers** toggles on the Config Studio dock keyboard.
 - Change Config Studio modsets into bindable modifier keys: drag **New Modset** (or an existing modset, to move it) from the dock's **Modsets** group onto a button, and that button holds the modset and nothing else. The dock shows every action to drag when no control is selected; a modset key's dock offers **Edit Modset**, **Delete Modset**, and **Chord With**; the row under the layer chips holds the selected modset's **Name** and **Delete Modset**.
 - Change modset buttons to hold only their modset: their Base binding no longer taps on release, and the defaults drop LB = mouse Back and RB = mouse Forward. A Base binding left on a modset button logs a warning and never runs.

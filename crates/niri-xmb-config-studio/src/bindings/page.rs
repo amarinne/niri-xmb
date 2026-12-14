@@ -19,20 +19,71 @@ impl StudioApp {
         }
         self.buttons
             .refresh_changes(self.template, self.model_revision, &self.model);
-        self.buttons_toolbar(ui);
-        self.layer_bar(ui);
-        self.buttons_stage(ui, live);
-        self.callout_trash_overlay(ui);
-        self.stick_menu_overlay(ui);
-        self.callouts_focus_pass(ui);
-        self.buttons_panel(ui);
-        if let Some(code) = crate::widgets::take_tag_click(ui.ctx()) {
-            self.open_modifier_page(&code);
+        let available = ui.available_width();
+        if available >= SIDEBAR_SPLIT_MIN {
+            let main_width = (available - SIDEBAR_WIDTH - SIDEBAR_GAP).max(0.0);
+            let origin = ui.cursor().min;
+            let bottom_limit = ui.max_rect().bottom().max(origin.y + 4000.0);
+            // Fixed-x columns: nothing inside the left control rail can ever
+            // nudge the controller stage or dock horizontally when a panel opens.
+            let sidebar_rect =
+                Rect::from_min_max(origin, Pos2::new(origin.x + SIDEBAR_WIDTH, bottom_limit));
+            let mut sidebar_ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(sidebar_rect)
+                    .layout(Layout::top_down(Align::Min)),
+            );
+            sidebar_ui.set_width(SIDEBAR_WIDTH);
+            self.buttons_control_rail(&mut sidebar_ui);
+            sidebar_ui.add_space(8.0);
+            self.buttons_panel(&mut sidebar_ui, true);
+            let sidebar_height = (sidebar_ui.min_rect().bottom() - origin.y).max(0.0);
+
+            let main_left = origin.x + SIDEBAR_WIDTH + SIDEBAR_GAP;
+            let main_rect = Rect::from_min_max(
+                Pos2::new(main_left, origin.y),
+                Pos2::new(main_left + main_width, bottom_limit),
+            );
+            let mut main_ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(main_rect)
+                    .layout(Layout::top_down(Align::Min)),
+            );
+            main_ui.set_width(main_width);
+            main_ui.add_space(self.lane_space());
+            self.buttons_stage(&mut main_ui, live);
+            self.callout_trash_overlay(&mut main_ui);
+            self.stick_menu_overlay(&mut main_ui);
+            self.callouts_focus_pass(&mut main_ui);
+            if let Some(code) = crate::widgets::take_tag_click(main_ui.ctx()) {
+                self.open_modifier_page(&code);
+            }
+            main_ui.add_space(6.0);
+            self.buttons_dock(&mut main_ui);
+            self.dock_focus_pass(&mut main_ui);
+            let main_height = (main_ui.min_rect().bottom() - origin.y).max(0.0);
+
+            ui.allocate_exact_size(
+                Vec2::new(available, sidebar_height.max(main_height)),
+                Sense::hover(),
+            );
+            ui.add_space(4.0);
+        } else {
+            self.buttons_toolbar(ui);
+            self.layer_bar(ui);
+            self.buttons_stage(ui, live);
+            self.callout_trash_overlay(ui);
+            self.stick_menu_overlay(ui);
+            self.callouts_focus_pass(ui);
+            self.buttons_panel(ui, false);
+            if let Some(code) = crate::widgets::take_tag_click(ui.ctx()) {
+                self.open_modifier_page(&code);
+            }
+            ui.add_space(6.0);
+            self.buttons_dock(ui);
+            self.dock_focus_pass(ui);
+            ui.add_space(4.0);
         }
-        ui.add_space(6.0);
-        self.buttons_dock(ui);
-        self.dock_focus_pass(ui);
-        ui.add_space(4.0);
         // Close (any close input) shuts the dock in the verb ladder.
         // The ghost follows the pointer while a button or action is dragged,
         // so the drag is visible on every side of the page.
@@ -50,30 +101,42 @@ impl StudioApp {
         }
     }
 
-    /// The one panel under the drawing. The toolbar owns the choice, so this
-    /// body only draws the open panel: same left edge, same label column.
-    fn buttons_panel(&mut self, ui: &mut Ui) {
+    /// The active utility panel: directly below its toggle buttons in the left
+    /// control column on wide layouts, or compactly below the drawing when
+    /// narrow. Never shifts the toolbar or controller drawing.
+    fn buttons_panel(&mut self, ui: &mut Ui, in_sidebar: bool) {
         let Some(panel) = self.buttons.panel else {
             return;
         };
         let group = open_group(ui, "buttons-panel", panel.title(), false);
-        let width = ui.available_width();
-        let frame = card_frame().inner_margin(egui::Margin::symmetric(12, 9));
+        let available = ui.available_width();
+        let width = if in_sidebar {
+            available
+        } else {
+            available.min(540.0)
+        };
+        let frame = egui::Frame::new()
+            .fill(crate::style::SURFACE_RAISED)
+            .stroke(Stroke::new(1.0_f32, BORDER))
+            .corner_radius(crate::style::CARD_RADIUS)
+            .inner_margin(egui::Margin::symmetric(12, 9));
         let margin = frame.inner_margin.sum().x;
         let response = frame.show(ui, |ui| {
             ui.set_width((width - margin).max(0.0));
             match panel {
                 ButtonsPanel::LayerSettings => self.layer_settings_body(ui),
                 ButtonsPanel::PressTogether => self.press_together_body(ui),
-                ButtonsPanel::Display => self.display_panel(ui),
+                ButtonsPanel::Display => self.display_panel(ui, in_sidebar),
             }
         });
         close_group(ui, group, response.response.rect);
         record_panel_rect(ui.ctx(), response.response.rect);
-        ui.add_space(8.0);
+        if !in_sidebar {
+            ui.add_space(8.0);
+        }
     }
 
-    fn display_panel(&mut self, ui: &mut Ui) {
+    fn display_panel(&mut self, ui: &mut Ui, in_sidebar: bool) {
         ui.horizontal_wrapped(|ui| {
             let reset_all = tt(ui.button("Reset All"), "ui.buttons.reset_all");
             self.note_content(&reset_all);
@@ -127,7 +190,7 @@ impl StudioApp {
             record_pick_rect(ui.ctx(), "display:layout", layout.response.rect);
             false
         });
-        self.defaults_panel(ui);
+        self.defaults_panel(ui, in_sidebar);
     }
 
     /// What the mode-toggle combo does, for its chip tooltip. No combo means
@@ -141,35 +204,48 @@ impl StudioApp {
         }
     }
 
-    fn defaults_panel(&mut self, ui: &mut Ui) {
+    fn defaults_panel(&mut self, ui: &mut Ui, in_sidebar: bool) {
         let changes = self.buttons.changes.clone();
         let mut revert = None;
         if changes.is_empty() {
             return;
         }
         ui.add_space(2.0);
-        for (index, change) in changes.iter().enumerate() {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(&change.label).size(10.5).strong());
-                ui.label(
-                    RichText::new(&change.current)
-                        .size(10.0)
-                        .color(TEXT_MUTED)
-                        .strikethrough(),
-                );
-                ui.label(RichText::new("->").size(10.0).color(TEXT_DIM));
-                ui.label(RichText::new(&change.default).size(10.0).color(OK));
-                let revert_button = ui.small_button("Revert");
-                self.note_content(&revert_button);
-                record_pick_rect(
-                    ui.ctx(),
-                    &format!("display:revert:{index}"),
-                    revert_button.rect,
-                );
-                if revert_button.clicked() {
-                    revert = Some(index);
-                }
-            });
+        let mut draw_rows = |ui: &mut Ui| {
+            for (index, change) in changes.iter().enumerate() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(&change.label).size(10.5).strong());
+                    ui.label(
+                        RichText::new(&change.current)
+                            .size(10.0)
+                            .color(TEXT_MUTED)
+                            .strikethrough(),
+                    );
+                    ui.label(RichText::new("->").size(10.0).color(TEXT_DIM));
+                    ui.label(RichText::new(&change.default).size(10.0).color(OK));
+                    let revert_button = ui.small_button("Revert");
+                    self.note_content(&revert_button);
+                    record_pick_rect(
+                        ui.ctx(),
+                        &format!("display:revert:{index}"),
+                        revert_button.rect,
+                    );
+                    if revert_button.clicked() {
+                        revert = Some(index);
+                    }
+                });
+            }
+        };
+        if in_sidebar {
+            egui::ScrollArea::vertical()
+                .id_salt("buttons-defaults-scroll")
+                .max_height(280.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    draw_rows(ui);
+                });
+        } else {
+            draw_rows(ui);
         }
         if let Some(index) = revert {
             revert_change(&mut self.model, &changes[index]);
@@ -182,7 +258,7 @@ impl StudioApp {
         if width >= 820.0 {
             let gap = 10.0;
             let center = (width * 0.3).clamp(280.0, 340.0);
-            let side = ((width - center - gap * 2.0) * 0.5).clamp(240.0, 300.0);
+            let side = ((width - center - gap * 2.0) * 0.5).clamp(240.0, 310.0);
             let mut drawn = None;
             ui.horizontal_top(|ui| {
                 // The explicit gaps below are the only spacing: the layout's
@@ -222,7 +298,7 @@ impl StudioApp {
                 );
             });
             if let Some(map) = drawn {
-                self.draw_links(ui, &map);
+                self.draw_links(ui, &map, origin);
             }
         } else {
             ui.vertical_centered(|ui| {
