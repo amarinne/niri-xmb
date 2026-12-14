@@ -327,8 +327,11 @@ impl StudioApp {
         let width = ui.available_width();
         if width >= 820.0 {
             let gap = if width >= 1100.0 { 16.0 } else { 10.0 };
-            let center = (width * 0.28).clamp(280.0, 480.0);
-            let side = ((width - center - gap * 2.0) * 0.5).max(240.0);
+            let center = (width * 0.29).clamp(280.0, 500.0);
+            // Anchor the stage toward the left edge to balance the left nav
+            // rail and align with the left-anchored toolbar, Mouse + Keyboard
+            // dock block, and the Analog tab's controller column.
+            let side = ((width - center - gap * 2.0) * 0.5).clamp(240.0, 290.0);
             let map_height = (center * 0.62).clamp(200.0, 340.0);
             let side_pad = ((map_height - 216.0) * 0.42).clamp(0.0, 32.0);
             let mut drawn = None;
