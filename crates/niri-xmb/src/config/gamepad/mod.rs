@@ -665,8 +665,6 @@ pub(super) fn default_navi_bindings() -> BTreeMap<String, String> {
         ("BTN_NORTH", "xmb.toggle"),
         ("BTN_SELECT", "key.esc"),
         ("BTN_START", "key.leftmeta"),
-        ("BTN_TL", "pointer.back"),
-        ("BTN_TR", "pointer.forward"),
         ("BTN_DPAD_UP", "key.up"),
         ("BTN_DPAD_DOWN", "key.down"),
         ("BTN_DPAD_LEFT", "key.left"),

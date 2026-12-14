@@ -1028,7 +1028,7 @@ mod tests {
     }
 
     #[test]
-    fn equal_and_multi_modset_activators_are_flagged_at_the_input() {
+    fn equal_activators_and_loose_chords_are_flagged_at_the_input() {
         let model = json!({"gamepad": {"navi": {"modset": [
             {"name": "One", "activator": ["BTN_TL"], "bindings": {}},
             {"name": "Two", "activator": ["310"], "bindings": {}},
@@ -1046,9 +1046,7 @@ mod tests {
             errors
                 .iter()
                 .any(|error| error.path == "gamepad.navi.modset.2.activator"
-                    && error
-                        .message
-                        .contains("must contain exactly 1 button or trigger axis")),
+                    && error.message.contains("is not a modset key")),
             "{errors:?}"
         );
     }

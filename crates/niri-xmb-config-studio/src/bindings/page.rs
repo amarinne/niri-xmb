@@ -379,12 +379,7 @@ impl StudioApp {
             // An action dropped on this callout is assigned to its button.
             let action = action.0.clone();
             let situation = self.buttons.situation.clone();
-            apply_picker_choice(
-                &mut self.model,
-                &situation,
-                code,
-                PickerChoice::Action(action),
-            );
+            self.assign_action(&situation, code, action);
             select_code_for(self, code);
             let situation = self.buttons.situation.clone();
             self.buttons.retarget_dock(code, &situation);
@@ -657,16 +652,7 @@ impl StudioApp {
             .auto_shrink([false, false])
             .show(&mut child, |child| {
                 match target {
-                    None => {
-                        child.label(
-                            RichText::new(i18n::label_for_key(
-                                "ui.buttons.select_control",
-                                "Select a Control",
-                            ))
-                            .size(10.5)
-                            .color(TEXT_DIM),
-                        );
-                    }
+                    None => self.dock_palette(child),
                     Some(DockTarget::Button { code, situation }) => {
                         self.dock_button(child, &code, &situation);
                     }
@@ -791,8 +777,9 @@ impl StudioApp {
     fn dock_button(&mut self, ui: &mut Ui, code: &str, situation: &Situation) {
         let mut close = false;
         let mut reset = false;
-        let selects_sets =
-            matches!(situation, Situation::Set(index) if set_modifier(&self.model, *index, code));
+        // A modset key has no action to pick: its card replaces the picker.
+        let held_set = activator::modset_key(&self.model, code);
+        let selects_sets = held_set.is_some();
         let current = current_action(&self.model, situation, code);
         let default = default_action_for(&self.model, situation, code);
         let mut choice = None;
@@ -886,10 +873,11 @@ impl StudioApp {
             reset = true;
         }
         ui.add_space(2.0);
-        if selects_sets {
-            ui.label("Selects modsets; edit its Base tap");
+        if let Some(set) = held_set {
+            self.modset_key_card(ui, set);
             if close {
                 self.buttons.close_dock();
+                self.deselect_control();
             }
             return;
         }
@@ -910,12 +898,14 @@ impl StudioApp {
             );
         });
         self.sync_key_modifiers(code, situation, current.as_deref().unwrap_or(""));
+        let modsets = activator::modset_items(self.template, &self.model);
         match dock_picker(
             ui,
             situation,
             current.as_deref().unwrap_or(""),
             &needle,
             &mut self.buttons.key_mods,
+            &modsets,
         ) {
             Some(DockPick::Explore(action)) => {
                 // A plain click only shows where the action is used.
@@ -939,14 +929,12 @@ impl StudioApp {
         if let Some((target, action)) = assign_to {
             // A button dropped on an item is assigned that item's action in
             // the situation the dock is showing; the dock stays open.
-            apply_picker_choice(
-                &mut self.model,
-                situation,
-                &target,
-                PickerChoice::Action(action),
-            );
+            self.assign_action(situation, &target, action);
             select_code_for(self, &target);
             self.buttons.retarget_dock(&target, situation);
+        } else if let Some(PickerChoice::Action(action)) = choice {
+            self.assign_action(situation, code, action);
+            select_code_for(self, code);
         } else if let Some(choice) = choice {
             // Picking an action changes the binding in place; the dock stays
             // open on the same button so a misclick can be corrected at once.
@@ -955,6 +943,47 @@ impl StudioApp {
         } else if close {
             self.buttons.close_dock();
             self.deselect_control();
+        }
+    }
+
+    /// The dock with no control selected: every action, ready to drag onto
+    /// a button. Dropping a button on an item binds it the same way.
+    fn dock_palette(&mut self, ui: &mut Ui) {
+        let (header, _) = ui.allocate_exact_size(
+            Vec2::new(ui.available_width(), DOCK_HEADER_HEIGHT),
+            Sense::hover(),
+        );
+        ui.painter().text(
+            header.left_center(),
+            egui::Align2::LEFT_CENTER,
+            i18n::label_for_key("ui.buttons.drag_hint", "Drag Onto a Button"),
+            egui::FontId::proportional(10.5),
+            TEXT_MUTED,
+        );
+        ui.add_space(2.0);
+        let situation = self.buttons.situation.clone();
+        ui.ctx().data_mut(|data| {
+            data.insert_temp(
+                dock::explored_id(),
+                self.buttons.explored.clone().unwrap_or_default(),
+            );
+        });
+        let modsets = activator::modset_items(self.template, &self.model);
+        match dock_picker(ui, &situation, "", "", &mut self.buttons.key_mods, &modsets) {
+            Some(DockPick::Explore(action)) => {
+                self.buttons.explored = if self.buttons.explored.as_deref() == Some(&action) {
+                    None
+                } else {
+                    Some(action)
+                };
+            }
+            Some(DockPick::AssignTo { code, action }) => {
+                self.assign_action(&situation, &code, action);
+                select_code_for(self, &code);
+                self.buttons.retarget_dock(&code, &situation);
+            }
+            // A right click needs a selected control.
+            Some(DockPick::Assign(_)) | None => {}
         }
     }
 

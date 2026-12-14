@@ -670,6 +670,9 @@
     "ui.buttons.default_set_fallback": {
       "label": "Default: Base"
     },
+    "ui.buttons.drag_hint": {
+      "label": "Drag Onto a Button"
+    },
     "ui.buttons.falls_back_to": {
       "label": "Fallback: {action}"
     },
@@ -688,9 +691,6 @@
     },
     "ui.buttons.search": {
       "label": "Search Actions"
-    },
-    "ui.buttons.select_control": {
-      "label": "Select a Control"
     },
     "ui.buttons.set_fallback": {
       "description": "Removes the modset binding",
@@ -1341,16 +1341,11 @@
     "ui.modset.activator_pull": {
       "label": "Activator Pull"
     },
-    "ui.modset.add": {
-      "description": "Up to eight modsets",
-      "label": "Add Modset",
-      "reason": "constraint"
-    },
     "ui.modset.cancel": {
       "label": "Keep Modset"
     },
-    "ui.modset.cancel_add": {
-      "label": "Cancel"
+    "ui.modset.chord_with": {
+      "label": "Chord With"
     },
     "ui.modset.confirm_delete": {
       "label": "Delete"
@@ -1360,6 +1355,9 @@
     },
     "ui.modset.delete_confirm": {
       "label": "Delete This Modset?"
+    },
+    "ui.modset.edit": {
+      "label": "Edit Modset"
     },
     "ui.modset.hold": {
       "label": "Hold"
@@ -1384,6 +1382,9 @@
     },
     "ui.modset.new": {
       "label": "New Modset"
+    },
+    "ui.modset.none": {
+      "label": "None"
     },
     "ui.modset.nothing_held": {
       "label": "Nothing Held"

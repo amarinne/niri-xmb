@@ -316,8 +316,8 @@ BTN_WEST = "pointer.middle"         # X / Square
 BTN_NORTH = "xmb.toggle"            # Y / Triangle: toggle the manual popup
 BTN_SELECT = "key.esc"              # Back / Share
 BTN_START = "key.leftmeta"          # Start: desktop Super
-BTN_TL = "pointer.back"             # LB / L1
-BTN_TR = "pointer.forward"          # RB / R1
+# LB and RB hold the default modsets below. A modset button has no Base
+# binding of its own.
 BTN_DPAD_UP = "key.up"
 BTN_DPAD_DOWN = "key.down"
 BTN_DPAD_LEFT = "key.left"
@@ -341,10 +341,13 @@ activation = "hold"         # Single-button entries: hold, toggle, or mixed.
 tap_ms = 280                # Clean tap window in Mixed mode; valid range: 150-500 ms.
 return_after_action = false # Clear a latch after a modset binding. Held activators stay active.
 
-# At most 8 entries; each activator has 1 button or trigger axis (ABS_Z/ABS_RZ).
-# When multiple activators are held, config list order wins.
+# At most 8 entries. A one-input activator (a button, or trigger axis
+# ABS_Z/ABS_RZ) makes that input a modset key, with no Base binding of its own.
+# A chord activator lists 2 to 4 modset keys: activator = ["BTN_TL", "BTN_TR"].
+# When several activators are held, the largest fully held one wins; config
+# list order breaks ties.
 # An unbound button uses Base, without trying another modset.
-# Trigger activators are hold-only.
+# Trigger activators and chords are hold-only.
 # A modset is named after its activator; add name = "..." to rename it.
 [[gamepad.navi.modset]]
 activator = ["BTN_TL"] # The default is the left shoulder button.

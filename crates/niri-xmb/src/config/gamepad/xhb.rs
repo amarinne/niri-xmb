@@ -6,7 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const XHB_TAP_MIN_MS: u64 = 150;
 pub const XHB_TAP_MAX_MS: u64 = 500;
 pub const MODSET_MAX_COUNT: usize = 8;
-pub const MODSET_MAX_BUTTONS: usize = 1;
+/// A chord modset holds up to this many modset keys together.
+pub const MODSET_MAX_BUTTONS: usize = 4;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -187,6 +188,17 @@ impl GamepadXhbConfig {
     }
 }
 
+/// Whether `input` is the whole activator of some modset.
+pub fn is_modset_key(sets: &[GamepadModsetConfig], input: &str) -> bool {
+    let Ok(parsed) = super::gamepad_modset_input(input) else {
+        return false;
+    };
+    sets.iter().any(|set| {
+        set.activator.len() == 1
+            && super::gamepad_modset_input(&set.activator[0]).ok() == Some(parsed)
+    })
+}
+
 pub fn validate_modsets(sets: &[GamepadModsetConfig]) -> Vec<String> {
     let mut errors = Vec::new();
     if sets.len() > MODSET_MAX_COUNT {
@@ -209,9 +221,9 @@ pub fn validate_modsets(sets: &[GamepadModsetConfig]) -> Vec<String> {
         if !names.insert(set.display_name()) {
             errors.push(format!("{path}.name must be unique"));
         }
-        if set.activator.len() != MODSET_MAX_BUTTONS {
+        if set.activator.is_empty() || set.activator.len() > MODSET_MAX_BUTTONS {
             errors.push(format!(
-                "{path}.activator must contain exactly 1 button or trigger axis"
+                "{path}.activator must contain 1 to {MODSET_MAX_BUTTONS} buttons or trigger axes"
             ));
         }
         let mut codes = BTreeSet::new();
@@ -233,7 +245,7 @@ pub fn validate_modsets(sets: &[GamepadModsetConfig]) -> Vec<String> {
                                 .any(|key| super::gamepad_button_code(key).ok() == Some(code))
                         })
                     {
-                        errors.push(format!("{path}.activator: {button} has a binding in gamepad.navi.modset[{other}]; mod buttons keep their Base tap"));
+                        errors.push(format!("{path}.activator: {button} has a binding in gamepad.navi.modset[{other}]; a mod button only holds its modset"));
                     }
                 }
                 Err(error) => {
@@ -242,16 +254,25 @@ pub fn validate_modsets(sets: &[GamepadModsetConfig]) -> Vec<String> {
                 }
             }
         }
-        if valid
-            && set.activator.len() == MODSET_MAX_BUTTONS
-            && let Some(code) = codes.iter().next().copied()
-            && !activators.insert(code)
-        {
+        // A chord combines modset keys: each input already holds a modset
+        // of its own.
+        if set.activator.len() > 1 {
+            for button in &set.activator {
+                if !is_modset_key(sets, button) {
+                    errors.push(format!(
+                        "{path}.activator: {button} is not a modset key; a chord combines modset keys"
+                    ));
+                }
+            }
+        }
+        if valid && !set.activator.is_empty() && !activators.insert(codes.clone()) {
             errors.push(format!("{path}.activator must be unique"));
         }
         for button in set.bindings.keys() {
             if super::gamepad_button_code(button).is_ok_and(|code| modifiers.contains(&code)) {
-                errors.push(format!("{path}.bindings.{button}: mod buttons keep their Base tap; configure it in gamepad.navi.bindings"));
+                errors.push(format!(
+                    "{path}.bindings.{button}: a mod button only holds its modset"
+                ));
             }
         }
         super::collect(
@@ -341,22 +362,16 @@ mod tests {
         assert_eq!(json["modset"][1]["name"], "Nav");
     }
     #[test]
-    fn constraints_reject_alias_duplicates_axes_empty_and_multi_activator_entries() {
+    fn constraints_reject_alias_duplicates_axes_empty_and_loose_chords() {
         for (activator, expected) in [
-            (vec![], "must contain exactly 1 button or trigger axis"),
+            (vec![], "must contain 1 to 4 buttons or trigger axes"),
             (vec!["ABS_X"], "activator"),
-            (
-                vec!["BTN_TL", "BTN_TR"],
-                "must contain exactly 1 button or trigger axis",
-            ),
-            (
-                vec!["ABS_Z", "ABS_RZ"],
-                "must contain exactly 1 button or trigger axis",
-            ),
+            (vec!["BTN_TL", "BTN_TR"], "is not a modset key"),
+            (vec!["ABS_Z", "ABS_RZ"], "is not a modset key"),
             (vec!["BTN_TL", "310"], "duplicate"),
             (
                 vec!["BTN_SOUTH", "BTN_EAST", "BTN_NORTH", "BTN_WEST", "BTN_TL"],
-                "must contain exactly 1 button or trigger axis",
+                "must contain 1 to 4 buttons or trigger axes",
             ),
         ] {
             let sets = vec![GamepadModsetConfig {
@@ -511,20 +526,38 @@ mod tests {
             validate_modsets(&eight)
         );
 
-        // Multi-activator modsets (2+ inputs) are rejected.
-        for bad_multi in [
+        // A chord needs every input to be a modset key of its own.
+        for loose in [
             &["BTN_TL", "BTN_TR"][..],
             &["ABS_Z", "ABS_RZ"][..],
             &["BTN_TL", "ABS_Z"][..],
         ] {
-            let errors = validate_modsets(&[entry("Multi", bad_multi, &[])]);
+            let errors = validate_modsets(&[entry("Multi", loose, &[])]);
             assert!(
                 errors
                     .iter()
-                    .any(|error| error.contains("must contain exactly 1 button or trigger axis")),
-                "{bad_multi:?}: {errors:?}"
+                    .any(|error| error.contains("is not a modset key")),
+                "{loose:?}: {errors:?}"
             );
         }
+        let chorded = vec![
+            entry("Left", &["BTN_TL"], &[]),
+            entry("Right", &["BTN_TR"], &[]),
+            entry("Both", &["BTN_TL", "BTN_TR"], &[("BTN_SOUTH", "key.a")]),
+        ];
+        assert!(
+            validate_modsets(&chorded).is_empty(),
+            "{:?}",
+            validate_modsets(&chorded)
+        );
+        // The same chord twice, in any order, is a duplicate.
+        let mut twice = chorded.clone();
+        twice.push(entry("Again", &["BTN_TR", "BTN_TL"], &[]));
+        assert!(
+            validate_modsets(&twice)
+                .iter()
+                .any(|error| error.contains("must be unique"))
+        );
 
         // Non-trigger axes are rejected.
         for (bad_axis, expected) in [
@@ -568,7 +601,7 @@ mod tests {
             assert!(
                 errors
                     .iter()
-                    .any(|error| error.contains("mod buttons keep their Base tap")),
+                    .any(|error| error.contains("a mod button only holds its modset")),
                 "{bad_sets:?}: {errors:?}"
             );
         }

@@ -326,7 +326,7 @@ fn modset_daemon_warning_and_page_banners_preserve_every_control_rect() {
             .state()
             .field_errors
             .iter()
-            .any(|error| error.message.contains("mod buttons keep their Base tap")),
+            .any(|error| error.message.contains("a mod button only holds its modset")),
         "{:?}",
         harness.state().field_errors
     );

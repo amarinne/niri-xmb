@@ -572,10 +572,7 @@ pub(crate) struct PageState {
     /// click that happened frames ago.
     explored_synced: Option<String>,
     delete_layer: Option<usize>,
-    /// Add Modset is asking for the button the new modset holds.
-    pub(crate) adding_modset: bool,
-    /// Delete or Add was just pressed: the ring moves to the row's first
-    /// choice (Keep Modset, or the first Hold chip).
+    /// Delete was just pressed: the confirmation rings its safe choice.
     row_focus_pending: bool,
     /// Modifiers lit on the dock keyboard, in stored order, and the control
     /// they were last synced to.
@@ -1251,17 +1248,34 @@ pub(crate) fn callout_view(
             if !combos.is_empty() {
                 detail.push(format!("Tap · {}", combos.join(" + ")));
             }
-            // Base names the modset a mod button opens when held.
-            for set in 0..modset_count(model) {
-                if xhb::selected_activator(model, set, code) {
-                    detail.push(format!("Hold · {}", xhb::hold_target(model, set)));
-                }
-            }
             view.detail = detail.join(" · ");
         }
         Situation::Set(set) => {
             xhb::set_callout(&mut view, template, model, *set, code);
             view.raw = resolved_set_action(model, *set, code);
+        }
+    }
+    // A modset key reads as its modset in every layer: lit in Base and in
+    // its own layer, dimmed in the others.
+    if let Some(set) = activator::modset_key(model, code) {
+        view.main = xhb::hold_target(model, set);
+        view.raw = Some(activator::modset_action(set));
+        view.accent = true;
+        // Lit where it is held: Base, its own layer, and its chords' layers.
+        view.dimmed = matches!(
+            situation,
+            Situation::Set(shown) if !xhb::selected_activator(model, *shown, code)
+        );
+        view.tooltip.clear();
+        match situation {
+            // A layer it holds keeps the Activator badge from `set_callout`.
+            Situation::Set(shown) if xhb::selected_activator(model, *shown, code) => {
+                view.detail = xhb::activation_badge(model, *shown);
+            }
+            _ => {
+                view.badge = None;
+                view.detail = pedal_role(model, code).unwrap_or_default().to_string();
+            }
         }
     }
     view
@@ -1466,9 +1480,8 @@ fn set_or_remove(model: &mut Value, path: &str, code: &str, action: Option<&str>
 /// click is the complete edit, so this is the only place that resolves a
 /// situation to its TOML table.
 fn apply_picker_choice(model: &mut Value, situation: &Situation, code: &str, choice: PickerChoice) {
-    if let Situation::Set(index) = situation
-        && set_modifier(model, *index, code)
-    {
+    // A modset key holds its modset and nothing else, in every layer.
+    if activator::modset_key(model, code).is_some() {
         return;
     }
     let table = situation.binding_table_path();
@@ -1489,9 +1502,7 @@ fn swap_bindings(model: &mut Value, situation: &Situation, from: &str, to: &str)
     if same_button_identity(from, to) || from.is_empty() || to.is_empty() {
         return false;
     }
-    if let Situation::Set(set) = situation
-        && (set_modifier(model, *set, from) || set_modifier(model, *set, to))
-    {
+    if activator::modset_key(model, from).is_some() || activator::modset_key(model, to).is_some() {
         return false;
     }
     let action = |code: &str| match situation {

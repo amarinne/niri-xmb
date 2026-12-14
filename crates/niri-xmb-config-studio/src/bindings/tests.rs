@@ -229,10 +229,11 @@ fn callout_labels_describe_each_situation() {
     assert_eq!(desktop.main, "Left Click");
     assert!(!desktop.dimmed);
 
-    // LB is an activator input in the default config: the callout keeps the tap
-    // action visible, and the modifier tag names the page it opens.
+    // LB holds a modset in the default config: Base reads it as its modset
+    // key, and the modifier tag names the page it opens.
     let lb = callout_view(Template::Xbox, &model, &Situation::Desktop, "BTN_TL");
-    assert_eq!(lb.main, "Back Mouse Button");
+    assert_eq!(lb.main, "Modset");
+    assert!(lb.accent && !lb.dimmed);
     assert_eq!(
         links::modifier_page_names(&model, Template::Xbox, "BTN_TL"),
         ["LB"]
@@ -250,7 +251,7 @@ fn callout_labels_describe_each_situation() {
         &Situation::Desktop,
         "BTN_TL2",
     );
-    assert_eq!(lt.main, "Decel");
+    assert_eq!((lt.main.as_str(), lt.detail.as_str()), ("Modset", "Decel"));
     assert_eq!(
         links::modifier_page_names(&with_trigger, Template::Xbox, "BTN_TL2"),
         ["LT Pull"]
@@ -422,13 +423,15 @@ fn picker_lists_only_actions_valid_in_that_situation() {
 fn add_seeds_are_valid_and_never_placeholders() {
     let model = default_model();
     let mut seeded = model.clone();
-    while let Some(seed) = xhb::new_modset_seed(&seeded, Template::Xbox) {
-        seeded["gamepad"]["navi"]["modset"]
-            .as_array_mut()
-            .unwrap()
-            .push(seed);
+    for (code, _) in BUTTONS {
+        if modset_count(&seeded) == niri_xmb::config::MODSET_MAX_COUNT {
+            break;
+        }
+        if activator::bind_modset(&mut seeded, code, activator::ModsetItem::New).is_err() {
+            continue;
+        }
         let config =
-            Config::from_json_value(&seeded, std::path::Path::new(".")).expect("valid modset seed");
+            Config::from_json_value(&seeded, std::path::Path::new(".")).expect("valid new modset");
         assert!(config.validate_all().is_empty());
     }
     assert_eq!(modset_count(&seeded), niri_xmb::config::MODSET_MAX_COUNT);
@@ -543,41 +546,32 @@ fn default_modset_chips_show_the_activator_label_once() {
 }
 
 #[test]
-fn new_modset_seed_stores_no_name_and_follows_the_layout() {
-    let model = default_model();
-    let mut seed = xhb::new_modset_seed(&model, Template::Xbox).expect("free input");
-    assert!(seed.get("name").is_none(), "{seed}");
-    let input = seed["activator"][0]
-        .as_str()
-        .expect("one input")
-        .to_string();
-    let mut model = model;
-    model["gamepad"]["navi"]["modset"]
-        .as_array_mut()
-        .expect("modsets")
-        .push(seed.take());
-    let index = modset_count(&model) - 1;
+fn new_modset_stores_no_name_and_follows_the_layout() {
+    let mut model = default_model();
+    let input = "BTN_THUMBL";
+    let index =
+        activator::bind_modset(&mut model, input, activator::ModsetItem::New).expect("free button");
+    assert!(
+        model["gamepad"]["navi"]["modset"][index]
+            .get("name")
+            .is_none(),
+        "{}",
+        model["gamepad"]["navi"]["modset"][index]
+    );
     // The name is the assigned button as the current layout draws it.
     for template in [Template::Xbox, Template::Ds4, Template::Switch] {
-        let label = xhb::input_label(template, &input);
+        let label = xhb::input_label(template, input);
         assert_eq!(xhb::set_label(template, &model, index), label);
         assert_eq!(xhb::layer_label(template, &model, index), label);
     }
     // A name saved by an older build that equals the derived label under any
     // layout is old seeded data and follows the layout too.
     model["gamepad"]["navi"]["modset"][index]["name"] =
-        json!(xhb::input_label(Template::Xbox, &input));
+        json!(xhb::input_label(Template::Xbox, input));
     assert_eq!(
         xhb::set_label(Template::Ds4, &model, index),
-        xhb::input_label(Template::Ds4, &input)
+        xhb::input_label(Template::Ds4, input)
     );
-    // An explicit name equal to the next free button label steers the seed
-    // to another input so the new entry stays valid.
-    let mut named = model.clone();
-    named["gamepad"]["navi"]["modset"][0]["name"] =
-        json!(xhb::input_label(Template::Xbox, "BTN_NORTH"));
-    let seed = xhb::new_modset_seed(&named, Template::Xbox).expect("free input");
-    assert_ne!(seed["activator"][0], json!("BTN_NORTH"));
 }
 
 #[test]
@@ -1223,15 +1217,6 @@ fn drag_and_drop_assigns_in_both_directions() {
         "a pad drop moves the dock"
     );
     save_render(&mut harness, "dnd-actions-onto-buttons.png");
-    // Callout button -> key cap. A button dropped on a picker item assigns
-    // there, and the dock follows it instead of staying on the old button.
-    drag(&mut harness, lb, key_w);
-    assert_eq!(binding(&harness, "BTN_TL").as_deref(), Some("key.w"));
-    assert_eq!(
-        dock_code(&harness).as_deref(),
-        Some("BTN_TL"),
-        "an AssignTo drop moves the dock"
-    );
     // Cross-cell button -> desktop chip.
     drag(&mut harness, b_cell, prev_ws_chip);
     assert_eq!(
@@ -1244,6 +1229,19 @@ fn drag_and_drop_assigns_in_both_directions() {
     assert_eq!(binding(&harness, "BTN_MODE").as_deref(), Some("key.e"));
     assert_eq!(dock_code(&harness).as_deref(), Some("BTN_MODE"));
     save_render(&mut harness, "dnd-buttons-onto-actions.png");
+    // Callout button -> key cap. A modset key takes no action: the drop
+    // changes nothing, and the dock follows it to show its modset card.
+    drag(&mut harness, lb, key_w);
+    assert_eq!(binding(&harness, "BTN_TL"), None);
+    assert_eq!(
+        activator::modset_key(&harness.state().model, "BTN_TL"),
+        Some(0)
+    );
+    assert_eq!(
+        dock_code(&harness).as_deref(),
+        Some("BTN_TL"),
+        "an AssignTo drop moves the dock"
+    );
 }
 
 /// The D-pad and face groups share one geometry, and the shoulder and stick
@@ -1656,7 +1654,7 @@ fn changed_control_shows_no_callout_marker_and_no_reset_pill() {
         return;
     };
     open_bindings(&mut harness);
-    harness.state_mut().model["gamepad"]["navi"]["bindings"]["BTN_TL"] =
+    harness.state_mut().model["gamepad"]["navi"]["bindings"]["BTN_SELECT"] =
         serde_json::json!("pointer.right");
     harness.step();
     harness.step();
@@ -1664,7 +1662,7 @@ fn changed_control_shows_no_callout_marker_and_no_reset_pill() {
         Template::Xbox,
         &harness.state().model,
         &Situation::Desktop,
-        "BTN_TL",
+        "BTN_SELECT",
     );
     assert_eq!(view.main, "Right Click");
     // Reset lives in the dock only; the callouts carry no Reset field.

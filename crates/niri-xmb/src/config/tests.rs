@@ -981,21 +981,23 @@ BTN_SOUTH = "niri.focus-monitor-next"
 "#;
     std::fs::write(&config_path, source).unwrap();
 
-    // Disk load migrates v0.4.0 configs cleanly so upgraded daemons keep starting.
+    // Disk load keeps the LB+RB chord (both are modset keys) and drops the
+    // LT Pull+RT Pull chord (neither is), so upgraded daemons keep starting.
     let loaded = Config::load(&config_path).expect("v0.4.0 config must load");
-    assert_eq!(loaded.gamepad.navi.modset.len(), 2);
+    assert_eq!(loaded.gamepad.navi.modset.len(), 3);
     assert_eq!(loaded.gamepad.navi.modset[0].activator, ["BTN_TL"]);
     assert_eq!(loaded.gamepad.navi.modset[1].activator, ["BTN_TR"]);
+    assert_eq!(
+        loaded.gamepad.navi.modset[2].activator,
+        ["BTN_TL", "BTN_TR"]
+    );
 
-    // Strict parsing (used by Studio validation) still rejects multi-activator entries.
+    // Strict parsing (used by Studio validation) still rejects the loose chord.
     let err = format!(
         "{:#}",
-        Config::from_toml_str(source, &dir).expect_err("strict parse must reject multi-activator")
+        Config::from_toml_str(source, &dir).expect_err("strict parse must reject a loose chord")
     );
-    assert!(
-        err.contains("must contain exactly 1 button or trigger axis"),
-        "{err}"
-    );
+    assert!(err.contains("is not a modset key"), "{err}");
     std::fs::remove_dir_all(&dir).ok();
 }
 
