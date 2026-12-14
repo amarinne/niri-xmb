@@ -20,6 +20,7 @@ impl StudioApp {
         self.buttons
             .refresh_changes(self.template, self.model_revision, &self.model);
         self.buttons_toolbar(ui);
+        self.layer_bar(ui);
         self.buttons_stage(ui, live);
         self.callout_trash_overlay(ui);
         self.stick_menu_overlay(ui);
@@ -62,7 +63,6 @@ impl StudioApp {
         let response = frame.show(ui, |ui| {
             ui.set_width((width - margin).max(0.0));
             match panel {
-                ButtonsPanel::NewModset => self.new_modset_body(ui),
                 ButtonsPanel::LayerSettings => self.layer_settings_body(ui),
                 ButtonsPanel::PressTogether => self.press_together_body(ui),
                 ButtonsPanel::Display => self.display_panel(ui),

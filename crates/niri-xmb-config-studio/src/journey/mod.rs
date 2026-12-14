@@ -530,10 +530,7 @@ mod tests {
         engine_goto(&mut harness, Region::Situations, plus, 12);
         key(&mut harness, egui::Key::Enter);
         // Add Modset asks for the button to hold before it creates anything.
-        assert_eq!(
-            harness.state().buttons.panel,
-            Some(crate::bindings::ButtonsPanel::NewModset)
-        );
+        assert!(harness.state().buttons.adding_modset);
         let count = |harness: &Harness<StudioApp>| {
             journey_value(harness, "gamepad.navi.modset")
                 .as_array()
@@ -548,7 +545,7 @@ mod tests {
             serde_json::json!(["BTN_THUMBL"])
         );
         assert_eq!(harness.state().buttons.situation, Situation::Set(before));
-        assert_eq!(harness.state().buttons.panel, None);
+        assert!(!harness.state().buttons.adding_modset);
     }
 
     /// Next and previous cycle the layers while the Layers group has the
