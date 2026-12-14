@@ -146,14 +146,10 @@ impl StudioApp {
         self.buttons.delete_layer.take().is_some()
     }
 
+    /// Open or close the Add Modset panel, which asks for the button to hold.
     pub(super) fn add_modset(&mut self) {
-        if let Some(seed) = new_modset_seed(&self.model, self.template) {
-            let index = modset_count(&self.model);
-            if let Some(sets) = self.model["gamepad"]["navi"]["modset"].as_array_mut() {
-                sets.push(seed);
-                self.buttons.situation = Situation::Set(index);
-                self.buttons.close_dock();
-            }
+        if new_modset_seed(&self.model, self.template).is_some() {
+            self.buttons.toggle_panel(ButtonsPanel::NewModset);
         }
     }
 
@@ -255,7 +251,8 @@ impl StudioApp {
         let can_add = new_modset_seed(&self.model, self.template).is_some();
         let response = ui.add_enabled(
             can_add,
-            egui::Button::new(i18n::label_for_key("ui.modset.add", "Add Modset")),
+            egui::Button::new(i18n::label_for_key("ui.modset.add", "Add Modset"))
+                .selected(self.buttons.panel == Some(ButtonsPanel::NewModset)),
         );
         record_pick_rect(ui.ctx(), "layer:add", response.rect);
         if can_add {

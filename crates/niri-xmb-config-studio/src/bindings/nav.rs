@@ -134,6 +134,11 @@ impl StudioApp {
         let Some((key, _)) = self.buttons.dock_items.get(index) else {
             return;
         };
+        if let Some(name) = key.strip_prefix("modifier:") {
+            let name = name.to_string();
+            super::key_mods::toggle_modifier(&mut self.buttons.key_mods, &name);
+            return;
+        }
         let choice = match key.as_str() {
             "nothing" => PickerChoice::Nothing,
             "default" => PickerChoice::Default,

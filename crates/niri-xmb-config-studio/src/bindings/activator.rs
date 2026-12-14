@@ -30,69 +30,130 @@ pub(super) fn select_candidate(
     Ok(candidate[index].activator.clone())
 }
 
+/// Whether a new modset held on `input` passes the daemon validator.
+pub(super) fn new_candidate(sets: &[GamepadModsetConfig], input: &str) -> Result<(), String> {
+    let mut candidate = sets.to_vec();
+    candidate.push(GamepadModsetConfig {
+        name: String::new(),
+        activator: vec![input.to_string()],
+        bindings: Default::default(),
+    });
+    let before = validate_modsets(sets);
+    match validate_modsets(&candidate)
+        .into_iter()
+        .find(|error| !before.contains(error))
+    {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
+}
+
+fn model_sets(model: &Value) -> Vec<GamepadModsetConfig> {
+    serde_json::from_value(model["gamepad"]["navi"]["modset"].clone()).unwrap_or_default()
+}
+
+/// Every input a modset may hold, plus hand-written ones already in `held`.
+fn activator_inputs(held: &[String]) -> Vec<String> {
+    let mut inputs = BUTTONS
+        .iter()
+        .map(|(code, _)| (*code).to_string())
+        .chain(MODSET_AXES.iter().map(|code| (*code).to_string()))
+        .collect::<Vec<_>>();
+    for input in held {
+        let parsed = niri_xmb::config::gamepad_modset_input(input).ok();
+        if !inputs
+            .iter()
+            .any(|option| matches_input(option, input, parsed))
+        {
+            inputs.push(input.clone());
+        }
+    }
+    inputs
+}
+
 impl StudioApp {
+    /// One chip per input. Inputs the daemon would reject stay visible but
+    /// disabled, with the reason on hover. Returns the clicked input.
+    fn activator_chips(
+        &mut self,
+        ui: &mut Ui,
+        pick_prefix: &str,
+        held: &[String],
+        candidate: impl Fn(&str) -> Result<(), String>,
+    ) -> Option<String> {
+        let mut clicked = None;
+        ui.horizontal_wrapped(|ui| {
+            for input in activator_inputs(held) {
+                let parsed = niri_xmb::config::gamepad_modset_input(&input).ok();
+                let selected = held
+                    .iter()
+                    .any(|existing| matches_input(existing, &input, parsed));
+                let check = candidate(&input);
+                let response = ui.add_enabled(
+                    check.is_ok(),
+                    egui::Button::new(xhb::input_label(self.template, &input)).selected(selected),
+                );
+                if check.is_ok() {
+                    self.note_content(&response);
+                }
+                record_pick_rect(ui.ctx(), &format!("{pick_prefix}:{input}"), response.rect);
+                if response.clicked() && check.is_ok() {
+                    clicked = Some(input.clone());
+                }
+                if let Err(error) = check
+                    && response.contains_pointer()
+                {
+                    crate::widgets::warn_hover(ui, response.rect, error);
+                }
+            }
+        });
+        clicked
+    }
+
     pub(super) fn modset_activator_field(&mut self, ui: &mut Ui, index: usize) {
         let path = format!("gamepad.navi.modset.{index}.activator");
-        let sets: Vec<GamepadModsetConfig> =
-            serde_json::from_value(self.model["gamepad"]["navi"]["modset"].clone())
-                .unwrap_or_default();
+        let sets = model_sets(&self.model);
         let Some(set) = sets.get(index) else {
             return;
         };
-        let mut inputs = BUTTONS
-            .iter()
-            .map(|(code, _)| (*code).to_string())
-            .chain(MODSET_AXES.iter().map(|code| (*code).to_string()))
-            .collect::<Vec<_>>();
-        // Keep hand-written evdev inputs visible and replaceable too.
-        for input in &set.activator {
-            let parsed = niri_xmb::config::gamepad_modset_input(input).ok();
-            if !inputs
-                .iter()
-                .any(|option| matches_input(option, input, parsed))
-            {
-                inputs.push(input.clone());
-            }
-        }
+        let held = set.activator.clone();
+        let mut picked = None;
         crate::widgets::field_row_path(ui, Some(&path), "Activator", |ui| {
-            ui.horizontal_wrapped(|ui| {
-                for input in inputs {
-                    let parsed = niri_xmb::config::gamepad_modset_input(&input).ok();
-                    let selected = set
-                        .activator
-                        .iter()
-                        .any(|existing| matches_input(existing, &input, parsed));
-                    let already_selected = set.activator.len() == 1 && selected;
-                    let candidate = select_candidate(&sets, index, &input);
-                    let response = ui.add_enabled(
-                        candidate.is_ok(),
-                        egui::Button::new(xhb::input_label(self.template, &input))
-                            .selected(selected),
-                    );
-                    if candidate.is_ok() {
-                        self.note_content(&response);
-                    }
-                    record_pick_rect(
-                        ui.ctx(),
-                        &format!("modset:activator:{input}"),
-                        response.rect,
-                    );
-                    if response.clicked()
-                        && !already_selected
-                        && let Ok(value) = &candidate
-                    {
-                        set_json_path(&mut self.model, &path, json!(value));
-                    }
-                    if let Err(error) = candidate
-                        && response.contains_pointer()
-                    {
-                        crate::widgets::warn_hover(ui, response.rect, error);
-                    }
-                }
+            picked = self.activator_chips(ui, "modset:activator", &held, |input| {
+                select_candidate(&sets, index, input).map(|_| ())
             });
             false
         });
+        // A click on the lone selected chip keeps the activator as it is.
+        let already = held.len() == 1 && picked.as_deref() == held.first().map(String::as_str);
+        if let Some(input) = picked
+            && !already
+            && let Ok(value) = select_candidate(&sets, index, &input)
+        {
+            set_json_path(&mut self.model, &path, json!(value));
+        }
         self.show_field_error(ui, &path);
+    }
+
+    /// The Add Modset panel: pick the button to hold, and the modset is
+    /// created on it and selected.
+    pub(super) fn new_modset_body(&mut self, ui: &mut Ui) {
+        let sets = model_sets(&self.model);
+        let mut picked = None;
+        crate::widgets::field_row_path(ui, None, "Activator", |ui| {
+            picked =
+                self.activator_chips(ui, "modset:new", &[], |input| new_candidate(&sets, input));
+            false
+        });
+        if let Some(input) = picked {
+            let index = modset_count(&self.model);
+            if let Some(list) = self.model["gamepad"]["navi"]["modset"].as_array_mut() {
+                list.push(json!({"activator": [input], "bindings": {}}));
+                self.buttons.situation = Situation::Set(index);
+                self.buttons.panel = None;
+                self.buttons.close_dock();
+            }
+        }
     }
 }
 
@@ -134,6 +195,27 @@ mod tests {
         let mut broken = sets.clone();
         broken[0].activator = vec!["BTN_TL".into(), "BTN_TR".into()];
         assert_eq!(select_candidate(&broken, 0, "BTN_TL").unwrap(), ["BTN_TL"]);
+    }
+
+    #[test]
+    fn new_modset_offers_free_inputs_and_explains_taken_ones() {
+        let sets = niri_xmb::config::default_modsets();
+        assert!(new_candidate(&sets, "BTN_THUMBL").is_ok());
+        assert!(new_candidate(&sets, "BTN_THUMBR").is_ok());
+        let taken = &sets[0].activator[0];
+        assert!(
+            new_candidate(&sets, taken)
+                .unwrap_err()
+                .contains("must be unique")
+        );
+        // A button bound inside another modset cannot become a mod button.
+        let bound = sets[0].bindings.keys().next().expect("default binding");
+        assert!(
+            new_candidate(&sets, bound)
+                .unwrap_err()
+                .contains("mod buttons keep their Base tap")
+        );
+        assert!(new_candidate(&sets, "ABS_X").is_err());
     }
 
     #[test]

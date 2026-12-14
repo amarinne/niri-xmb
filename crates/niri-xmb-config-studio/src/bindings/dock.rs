@@ -524,9 +524,20 @@ fn fit_cap_font(ui: &Ui, label: &str, cap_width: f32, cell: f32) -> f32 {
     }
 }
 
-fn keyboard_visual(ui: &mut Ui, width: f32, current: &str) -> Option<DockPick> {
+fn keyboard_visual(
+    ui: &mut Ui,
+    width: f32,
+    current: &str,
+    mods: &mut Vec<&'static str>,
+) -> Option<DockPick> {
     let rows = keyboard_rows();
-    keyboard_visual_rows(ui, width.min(keyboard_min_width(ui, &rows)), current, &rows)
+    keyboard_visual_rows(
+        ui,
+        width.min(keyboard_min_width(ui, &rows)),
+        current,
+        &rows,
+        mods,
+    )
 }
 
 fn keyboard_visual_rows(
@@ -534,6 +545,7 @@ fn keyboard_visual_rows(
     width: f32,
     current: &str,
     rows: &[Vec<DockKey>],
+    mods: &mut Vec<&'static str>,
 ) -> Option<DockPick> {
     const PAD: f32 = 4.0;
     let columns = keyboard_columns(rows);
@@ -542,6 +554,14 @@ fn keyboard_visual_rows(
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
     panel_box(ui, rect, "KEYBOARD");
     record_pick_rect(ui.ctx(), "keyboard-board", rect);
+    super::key_mods::modifier_toggles(
+        ui,
+        Rect::from_min_max(
+            Pos2::new(rect.left() + 70.0, rect.top() + 3.0),
+            Pos2::new(rect.right() - 6.0, rect.top() + 18.0),
+        ),
+        mods,
+    );
     let board = Rect::from_min_max(
         Pos2::new(rect.left() + 6.0, rect.top() + 20.0),
         Pos2::new(rect.right() - 6.0, rect.bottom() - 6.0),
@@ -570,6 +590,8 @@ fn keyboard_visual_rows(
             let cap = crate::widgets::key_cap(Pos2::new(x, y), cell, key.units, key.tall);
             match key.action {
                 Some(action) => {
+                    let action = super::key_mods::with_modifiers(mods, action);
+                    let action = action.as_str();
                     let font = fit_cap_font(ui, &key.label, cap.width(), cell);
                     let full = action_label(action);
                     let tooltip = if full.eq_ignore_ascii_case(&key.label) {
@@ -784,6 +806,7 @@ pub(super) fn dock_picker(
     situation: &Situation,
     current: &str,
     needle: &str,
+    mods: &mut Vec<&'static str>,
 ) -> Option<DockPick> {
     let mut picked = None;
     if !needle.is_empty() {
@@ -808,7 +831,13 @@ pub(super) fn dock_picker(
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = Vec2::new(3.0, 3.0);
                         for (action, label) in items {
-                            merge_pick(&mut picked, action_chip(ui, action, label, current));
+                            let combo = super::key_mods::with_modifiers(mods, action);
+                            let label = if combo == *action {
+                                label.clone()
+                            } else {
+                                action_label(&combo)
+                            };
+                            merge_pick(&mut picked, action_chip(ui, &combo, &label, current));
                         }
                     });
                 }
@@ -825,14 +854,14 @@ pub(super) fn dock_picker(
         ui.add_space(4.0);
         merge_pick(
             &mut picked,
-            keyboard_visual(ui, ui.available_width(), current),
+            keyboard_visual(ui, ui.available_width(), current, mods),
         );
     } else {
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             merge_pick(&mut picked, mouse_visual(ui, MOUSE_WIDTH, current));
             let rest = ui.available_width();
-            merge_pick(&mut picked, keyboard_visual(ui, rest, current));
+            merge_pick(&mut picked, keyboard_visual(ui, rest, current, mods));
         });
     }
     ui.add_space(6.0);

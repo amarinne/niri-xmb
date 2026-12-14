@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add key combo bindings such as `key.leftctrl+w` and `key.ctrl+shift+t` (up to 4 keys, pressed in order and released in reverse), with **Modifiers** toggles on the Config Studio dock keyboard.
+- Change Config Studio **Add Modset** to ask for the button to hold before creating the modset, instead of picking the first free button.
+- Fix Config Studio failing to load configs that make the daemon log a warning: daemon logs now go to stderr, away from `config-json` output.
 - Change gamepad modsets to a single activator per modset (`LB` and `RB` by default), replacing multi-activator chords; legacy v0.4.0 multi-activator entries are ignored with a warning on daemon load while Config Studio validation flags them for removal.
 - Fix popup window titles colliding with neighboring icons, hovered workspace outlines, and drag insertion lines; soften vertical edge fade on narrow scrolled stacks, add contrast-aware light-theme fallback icon tiles, and clarify window hover and floating rings.
 - Change Config Studio Panel and Bars pages to pin `Live Preview` while scrolling, mark theme-file-owned style fields with accent dots and a save-target legend, separate bar-only `Surface` and `Gap` into a `Bar Style` card, widen sliders to two-column grids, and gate inactive `Fixed X/Y` and `Follow Delay` fields.

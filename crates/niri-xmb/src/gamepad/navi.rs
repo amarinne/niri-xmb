@@ -4,9 +4,9 @@ use super::GamepadEvent;
 use super::xhb::XhbState;
 use crate::config::{
     GamepadConfig, GamepadMode, GamepadModsetInput, GamepadNaviConfig, GamepadPointerAccelConfig,
-    GamepadPointerStick, GamepadTriggerPoint, NaviAction, PedalInput, PointerButton, PointerSource,
-    SpeedSocd, XhbActivation, decel_factor, gamepad_button_code, gamepad_modset_input,
-    parse_navi_action, pedal_input, shape_trigger, shape_value,
+    GamepadPointerStick, GamepadTriggerPoint, KeyChord, NaviAction, PedalInput, PointerButton,
+    PointerSource, SpeedSocd, XhbActivation, decel_factor, gamepad_button_code,
+    gamepad_modset_input, parse_navi_action, pedal_input, shape_trigger, shape_value,
 };
 use anyhow::Result;
 use evdev::{AbsoluteAxisCode, EventType, InputEvent};
@@ -270,6 +270,16 @@ fn navi_action_map(
         .collect()
 }
 
+/// Press a chord's keys in order, or release them in reverse.
+fn key_events(chord: KeyChord, pressed: bool) -> Vec<GamepadEvent> {
+    let event = |&code| GamepadEvent::Keyboard { code, pressed };
+    if pressed {
+        chord.codes().iter().map(event).collect()
+    } else {
+        chord.codes().iter().rev().map(event).collect()
+    }
+}
+
 pub(super) fn is_trigger_axis(code: u16) -> bool {
     code == AbsoluteAxisCode::ABS_Z.0 || code == AbsoluteAxisCode::ABS_RZ.0
 }
@@ -351,7 +361,7 @@ pub(super) struct NaviTracker {
     /// Buttons currently held that act as the brake or gas pedal.
     pedal_buttons: HashSet<u16>,
     pointer_hold: HashMap<u16, PointerButton>,
-    keyboard_hold: HashMap<u16, u16>,
+    keyboard_hold: HashMap<u16, KeyChord>,
     axes: HashMap<u16, f32>,
     dpad: HatMachine,
     pointer_socd: SpeedSocdState,
@@ -414,10 +424,7 @@ impl NaviTracker {
         let mut released: Vec<_> = self
             .keyboard_hold
             .drain()
-            .map(|(_, code)| GamepadEvent::Keyboard {
-                code,
-                pressed: false,
-            })
+            .flat_map(|(_, chord)| key_events(chord, false))
             .collect();
         released.extend(
             self.pointer_hold
@@ -584,11 +591,8 @@ impl NaviTracker {
                 pressed: false,
             });
         }
-        if let Some(key) = self.keyboard_hold.remove(&code) {
-            events.push(GamepadEvent::Keyboard {
-                code: key,
-                pressed: false,
-            });
+        if let Some(chord) = self.keyboard_hold.remove(&code) {
+            events.extend(key_events(chord, false));
         }
         let pending = self.pending.remove(&code);
         let set = self.pending_sets.remove(&code);
@@ -615,16 +619,11 @@ impl NaviTracker {
                     pressed: false,
                 },
             ],
-            NaviAction::Key(key) => vec![
-                GamepadEvent::Keyboard {
-                    code: key,
-                    pressed: true,
-                },
-                GamepadEvent::Keyboard {
-                    code: key,
-                    pressed: false,
-                },
-            ],
+            NaviAction::Key(chord) => {
+                let mut events = key_events(chord, true);
+                events.extend(key_events(chord, false));
+                events
+            }
             NaviAction::Scroll(direction) => self
                 .digital_scroll_event(direction, 0)
                 .into_iter()
@@ -680,7 +679,7 @@ impl NaviTracker {
                 }
                 return Vec::new();
             }
-            self.button_press(code, toggles_only).into_iter().collect()
+            self.button_press(code, toggles_only)
         } else {
             if !self.pressed.remove(&code) {
                 return Vec::new();
@@ -698,11 +697,13 @@ impl NaviTracker {
         }
     }
 
-    fn button_press(&mut self, code: u16, toggles_only: bool) -> Option<GamepadEvent> {
+    fn button_press(&mut self, code: u16, toggles_only: bool) -> Vec<GamepadEvent> {
         let (action, from_set) = self.action_and_source(code);
-        let action = action?;
+        let Some(action) = action else {
+            return Vec::new();
+        };
         if toggles_only && action != NaviAction::XmbToggle {
-            return None;
+            return Vec::new();
         }
         if from_set && self.navi.xhb_return_after_action {
             self.xhb.note_set_action();
@@ -713,8 +714,8 @@ impl NaviTracker {
         self.dispatch_action(code, action)
     }
 
-    fn dispatch_action(&mut self, code: u16, action: NaviAction) -> Option<GamepadEvent> {
-        match action {
+    fn dispatch_action(&mut self, code: u16, action: NaviAction) -> Vec<GamepadEvent> {
+        let event = match action {
             NaviAction::Pointer(button) => {
                 self.pointer_hold.insert(code, button);
                 Some(GamepadEvent::PointerButton {
@@ -730,14 +731,12 @@ impl NaviTracker {
             NaviAction::Move(..) => None,
             NaviAction::Niri(action) => Some(GamepadEvent::Navi(NaviAction::Niri(action))),
             NaviAction::XmbToggle => Some(GamepadEvent::Navi(NaviAction::XmbToggle)),
-            NaviAction::Key(key_code) => {
-                self.keyboard_hold.insert(code, key_code);
-                Some(GamepadEvent::Keyboard {
-                    code: key_code,
-                    pressed: true,
-                })
+            NaviAction::Key(chord) => {
+                self.keyboard_hold.insert(code, chord);
+                return key_events(chord, true);
             }
-        }
+        };
+        event.into_iter().collect()
     }
 
     fn action_for(&self, code: u16) -> Option<NaviAction> {
@@ -1303,6 +1302,52 @@ mod tests {
         );
         tracker.update(&key(KeyCode::BTN_DPAD_LEFT, 0));
         assert!(tracker.update(&key(KeyCode::BTN_TL, 0)).is_empty());
+    }
+
+    #[test]
+    fn key_combo_holds_in_order_and_releases_in_reverse() {
+        let mut config = GamepadConfig::default();
+        config
+            .navi
+            .bindings
+            .insert("BTN_WEST".into(), "key.leftctrl+leftshift+t".into());
+        // An activator tap runs the same combo as one deferred press.
+        config
+            .navi
+            .bindings
+            .insert("BTN_TL".into(), "key.ctrl+w".into());
+        let mut tracker = navi_tracker_from(config);
+        let keys = |codes: &[KeyCode], pressed: bool| {
+            codes
+                .iter()
+                .map(|code| GamepadEvent::Keyboard {
+                    code: code.0,
+                    pressed,
+                })
+                .collect::<Vec<_>>()
+        };
+        let chord = [
+            KeyCode::KEY_LEFTCTRL,
+            KeyCode::KEY_LEFTSHIFT,
+            KeyCode::KEY_T,
+        ];
+        assert_eq!(
+            tracker.update(&key(KeyCode::BTN_WEST, 1)),
+            keys(&chord, true)
+        );
+        let reversed = [
+            KeyCode::KEY_T,
+            KeyCode::KEY_LEFTSHIFT,
+            KeyCode::KEY_LEFTCTRL,
+        ];
+        assert_eq!(
+            tracker.update(&key(KeyCode::BTN_WEST, 0)),
+            keys(&reversed, false)
+        );
+        assert!(tracker.update(&key(KeyCode::BTN_TL, 1)).is_empty());
+        let mut tap = keys(&[KeyCode::KEY_LEFTCTRL, KeyCode::KEY_W], true);
+        tap.extend(keys(&[KeyCode::KEY_W, KeyCode::KEY_LEFTCTRL], false));
+        assert_eq!(tracker.update(&key(KeyCode::BTN_TL, 0)), tap);
     }
 
     #[test]

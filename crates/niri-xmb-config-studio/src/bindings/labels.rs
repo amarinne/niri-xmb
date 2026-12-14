@@ -29,19 +29,28 @@ pub(super) fn action_cell_label(action: &str) -> String {
 /// What a bound action does, in plain words. Custom or unknown ids stay raw so
 /// a hand-written value is never hidden.
 pub(super) fn action_label(action: &str) -> String {
+    if let Some(keys) = action.strip_prefix("key.")
+        && keys.contains('+')
+    {
+        return keys
+            .split('+')
+            .map(|key| action_label(&format!("key.{key}")))
+            .collect::<Vec<_>>()
+            .join("+");
+    }
     if let Some(key) = action.strip_prefix("key.") {
         return match key {
             "esc" => "Esc".to_string(),
             "enter" | "return" => "Enter".to_string(),
             "space" => "Space".to_string(),
             "tab" => "Tab".to_string(),
-            "leftctrl" => "Ctrl".to_string(),
+            "leftctrl" | "ctrl" => "Ctrl".to_string(),
             "rightctrl" => "Right Ctrl".to_string(),
-            "leftshift" => "Shift".to_string(),
+            "leftshift" | "shift" => "Shift".to_string(),
             "rightshift" => "Right Shift".to_string(),
-            "leftalt" => "Alt".to_string(),
+            "leftalt" | "alt" => "Alt".to_string(),
             "rightalt" => "Right Alt".to_string(),
-            "leftmeta" => "Super".to_string(),
+            "leftmeta" | "super" | "meta" | "win" => "Super".to_string(),
             "rightmeta" => "Right Super".to_string(),
             "capslock" => "Caps Lock".to_string(),
             "numlock" => "Num Lock".to_string(),

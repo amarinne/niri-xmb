@@ -24,6 +24,7 @@ mod combo;
 mod diff;
 mod dock;
 mod icons;
+mod key_mods;
 mod labels;
 mod links;
 mod nav;
@@ -422,6 +423,8 @@ fn dock_icon_button(
 /// toolbar remembers the choice for the session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ButtonsPanel {
+    /// Opened by Add Modset: choose the button the new modset holds.
+    NewModset,
     LayerSettings,
     PressTogether,
     Display,
@@ -430,6 +433,7 @@ pub(crate) enum ButtonsPanel {
 impl ButtonsPanel {
     pub(super) const fn title(self) -> &'static str {
         match self {
+            Self::NewModset => "Add Modset",
             Self::LayerSettings => "Modset Settings",
             Self::PressTogether => "Press Together",
             Self::Display => "Display",
@@ -439,6 +443,7 @@ impl ButtonsPanel {
     /// Page-rect key of the toolbar toggle, so headless probes can find it.
     pub(super) const fn pick_key(self) -> &'static str {
         match self {
+            Self::NewModset => "layer:add",
             Self::LayerSettings => "modset:settings",
             Self::PressTogether => "modset:press-together",
             Self::Display => "display",
@@ -571,6 +576,10 @@ pub(crate) struct PageState {
     /// click that happened frames ago.
     explored_synced: Option<String>,
     delete_layer: Option<usize>,
+    /// Modifiers lit on the dock keyboard, in stored order, and the control
+    /// they were last synced to.
+    key_mods: Vec<&'static str>,
+    key_mods_for: Option<(String, Situation)>,
     /// The combo dock's First/Second draft. Frame-locals would rebuild it
     /// from the model every frame and eat picks before Apply runs.
     combo_draft: Option<ComboDraft>,
@@ -641,6 +650,7 @@ impl PageState {
     pub(crate) fn close_dock(&mut self) {
         self.dock = None;
         self.combo_draft = None;
+        self.key_mods_for = None;
         self.search.clear();
         self.explored = None;
     }
