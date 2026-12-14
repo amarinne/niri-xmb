@@ -121,153 +121,18 @@ impl StudioApp {
         self.buttons.delete_layer.take().is_some()
     }
 
-    /// Side-by-side left control column header: layer chips, fixed-height
-    /// selected-layer controls, and utility panel toggles stacked together so
-    /// Modsets, active-layer actions, and Modset Settings sit in one sightline.
-    pub(super) fn buttons_control_rail(&mut self, ui: &mut Ui) {
-        let situations = visible_situations(&self.model);
-        if !situations.contains(&self.buttons.situation) {
-            self.buttons.situation = Situation::Desktop;
-            self.follow_dock_to_situation();
-        }
-        self.buttons.tab_rects.clear();
-        let mut items: Vec<(Rect, String)> = Vec::new();
-        let marks = self.tab_marks(&situations);
-        let width = ui.available_width();
-        let frame = egui::Frame::new()
-            .fill(crate::style::SURFACE_RAISED)
-            .stroke(Stroke::new(1.0_f32, BORDER))
-            .corner_radius(crate::style::CARD_RADIUS)
-            .inner_margin(egui::Margin::symmetric(12, 10));
-        let margin = frame.inner_margin.sum().x;
-        let inner_width = (width - margin).max(0.0);
-        let card = frame.show(ui, |ui| {
-            ui.set_width(inner_width);
-            // 1. Layer selector: Base and Modsets chips.
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
-                self.toolbar_layers(ui, &situations, &marks, &mut items);
-            });
-            ui.add_space(6.0);
-            ui.separator();
-            ui.add_space(4.0);
-            // 2. Active layer detail block (fixed height so switching Base and
-            // Modsets never shifts the utility toggles below).
-            let layer_group = open_group(ui, "buttons-layer", "Layer", false);
-            let layer_resp = ui.allocate_ui_with_layout(
-                Vec2::new(inner_width, LAYER_DETAIL_HEIGHT),
-                Layout::top_down(Align::Min),
-                |ui| {
-                    ui.set_min_size(Vec2::new(inner_width, LAYER_DETAIL_HEIGHT));
-                    self.sidebar_layer_detail(ui);
-                },
-            );
-            close_group(ui, layer_group, layer_resp.response.rect);
-            if let Situation::Set(index) = self.buttons.situation {
-                self.show_errors_for_prefix(ui, &format!("gamepad.navi.modset.{index}"));
-            }
-            ui.add_space(4.0);
-            ui.separator();
-            ui.add_space(6.0);
-            // 3. Utility panel toggles anchored directly above the open panel.
-            let toolbar_group = open_group(ui, "buttons-toolbar", "Modsets", false);
-            let toggles_resp = ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
-                self.toolbar_panels_ltr(ui);
-            });
-            close_group(ui, toolbar_group, toggles_resp.response.rect);
-        });
-        record_toolbar_rect(ui.ctx(), card.response.rect);
-        self.focus
-            .register_items(ItemGroup::Situations, None, &items);
-    }
-
-    fn sidebar_layer_detail(&mut self, ui: &mut Ui) {
-        let Situation::Set(index) = self.buttons.situation else {
-            self.buttons.delete_layer = None;
-            ui.allocate_ui_with_layout(
-                Vec2::new(ui.available_width(), LAYER_DETAIL_HEIGHT),
-                Layout::left_to_right(Align::Center),
-                |ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    ui.label(
-                        RichText::new(i18n::label_for_key(
-                            "ui.modset.nothing_held",
-                            "Nothing Held",
-                        ))
-                        .color(TEXT)
-                        .strong(),
-                    );
-                    ui.label(RichText::new("·").color(TEXT_DIM));
-                    ui.label(
-                        RichText::new(i18n::label_for_key(
-                            "ui.modset.inherit_base",
-                            "Modsets Inherit Base",
-                        ))
-                        .color(TEXT_MUTED),
-                    );
-                },
-            );
-            return;
-        };
-        let inputs = codes(&self.model["gamepad"]["navi"]["modset"][index]["activator"]);
-        let held = inputs
-            .iter()
-            .map(|input| input_label(self.template, input))
-            .collect::<Vec<_>>()
-            .join("+");
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            ui.label(
-                RichText::new(i18n::label_for_key("ui.modset.hold", "Hold")).color(TEXT_MUTED),
-            );
-            ui.label(RichText::new(held).color(TEXT).strong());
-            ui.add_space(4.0);
-            let confirming = self.buttons.delete_layer == Some(index);
-            let delete = ui.add(
-                egui::Button::new(i18n::label_for_key("ui.modset.delete", "Delete Modset"))
-                    .selected(confirming),
-            );
-            self.note_content(&delete);
-            record_pick_rect(ui.ctx(), "modset:delete", delete.rect);
-            if delete.clicked() && !confirming {
-                self.buttons.delete_layer = Some(index);
-                self.buttons.row_focus_pending = true;
-            }
-            if self.buttons.delete_layer == Some(index) {
-                self.delete_confirm(ui, index);
-            }
-        });
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            let path = format!("gamepad.navi.modset.{index}.name");
-            self.inline_text(
-                ui,
-                &path,
-                i18n::label_for_key("ui.modset.name", "Name"),
-                122.0,
-            );
-            ui.add_space(4.0);
-            ui.label(
-                RichText::new(i18n::label_for_key(
-                    "ui.modset.inherit_note",
-                    "Dimmed Buttons Use Base",
-                ))
-                .size(10.0)
-                .color(TEXT_DIM),
-            );
-        });
-    }
-
-    /// Compact stacked toolbar for narrower windows: layer chips and panel
-    /// toggles stay grouped together on the left instead of separated by a
-    /// full-width void.
+    /// Single-row control band on wide windows (two fixed-height rows when
+    /// narrow): Base and Modset chips sit directly beside Modset Settings,
+    /// Press Together, and Display, followed by the selected modset's Name and
+    /// Delete controls. Switching layers or opening a panel never shifts height.
     pub(super) fn buttons_toolbar(&mut self, ui: &mut Ui) {
         let situations = visible_situations(&self.model);
         if !situations.contains(&self.buttons.situation) {
             self.buttons.situation = Situation::Desktop;
             self.follow_dock_to_situation();
+        }
+        if !matches!(self.buttons.situation, Situation::Set(_)) {
+            self.buttons.delete_layer = None;
         }
         self.buttons.tab_rects.clear();
         let mut items: Vec<(Rect, String)> = Vec::new();
@@ -279,12 +144,19 @@ impl StudioApp {
                 Vec2::new(width, TOOLBAR_HEIGHT),
                 Layout::left_to_right(Align::Center),
                 |ui| {
+                    ui.set_min_size(Vec2::new(width, TOOLBAR_HEIGHT));
                     ui.spacing_mut().item_spacing.x = 6.0;
                     self.toolbar_layers(ui, &situations, &marks, &mut items);
                     ui.add_space(6.0);
                     ui.separator();
                     ui.add_space(4.0);
                     self.toolbar_panels_ltr(ui);
+                    if let Situation::Set(index) = self.buttons.situation {
+                        ui.add_space(6.0);
+                        ui.separator();
+                        ui.add_space(4.0);
+                        self.modset_inline_controls(ui, index);
+                    }
                 },
             )
             .response
@@ -300,17 +172,36 @@ impl StudioApp {
                 Vec2::new(width, TOOLBAR_HEIGHT),
                 Layout::left_to_right(Align::Center),
                 |ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    self.toolbar_panels_ltr(ui);
+                    ui.set_min_size(Vec2::new(width, TOOLBAR_HEIGHT));
+                    egui::ScrollArea::horizontal()
+                        .id_salt("buttons-toolbar-controls")
+                        .max_width(width)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            ui.set_min_height(TOOLBAR_HEIGHT);
+                            ui.horizontal_centered(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                self.toolbar_panels_ltr(ui);
+                                if let Situation::Set(index) = self.buttons.situation {
+                                    ui.add_space(6.0);
+                                    ui.separator();
+                                    ui.add_space(4.0);
+                                    self.modset_inline_controls(ui, index);
+                                }
+                            });
+                        });
                 },
             );
             Rect::from_min_max(origin, Pos2::new(origin.x + width, ui.cursor().top()))
         };
         close_group(ui, group, row);
+        if let Situation::Set(index) = self.buttons.situation {
+            self.show_errors_for_prefix(ui, &format!("gamepad.navi.modset.{index}"));
+        }
         record_toolbar_rect(ui.ctx(), row);
         self.focus
             .register_items(ItemGroup::Situations, None, &items);
-        ui.add_space(2.0);
+        ui.add_space(self.lane_space());
     }
 
     fn toolbar_layers(
@@ -321,9 +212,11 @@ impl StudioApp {
         items: &mut Vec<(Rect, String)>,
     ) {
         for (index, situation) in situations.iter().enumerate() {
-            // Base stands apart: modsets are what a held button switches to.
+            // Base stands apart from held modsets with a thin separator.
             if index == 1 {
-                self.modsets_divider(ui);
+                ui.add_space(2.0);
+                ui.separator();
+                ui.add_space(2.0);
             }
             let label = match situation {
                 Situation::Desktop => "Base".to_string(),
@@ -351,20 +244,6 @@ impl StudioApp {
                 self.activate_situation_tab(index);
             }
         }
-        // No modset yet: the divider still names the group, and the
-        // picker's New Modset item is the way to add one.
-        if situations.len() == 1 {
-            self.modsets_divider(ui);
-            ui.label(RichText::new(i18n::label_for_key("ui.modset.none", "None")).color(TEXT_DIM));
-        }
-    }
-
-    fn modsets_divider(&self, ui: &mut Ui) {
-        ui.add_space(4.0);
-        ui.separator();
-        ui.label(
-            RichText::new(i18n::label_for_key("ui.modset.layers", "Modsets")).color(TEXT_MUTED),
-        );
     }
 
     fn toolbar_panels_ltr(&mut self, ui: &mut Ui) {
@@ -397,109 +276,96 @@ impl StudioApp {
         record_pick_rect(ui.ctx(), panel.pick_key(), response.rect);
         if response.clicked() {
             self.buttons.toggle_panel(panel);
+            if self.buttons.panel.is_some() {
+                self.buttons.close_dock();
+                self.deselect_control();
+            } else if matches!(self.buttons.dock, Some(DockTarget::Combo(_))) {
+                self.buttons.close_dock();
+            }
         }
     }
 
     pub(super) fn layer_settings_body(&mut self, ui: &mut Ui) {
-        self.bool_field(ui, "gamepad.navi.xhb.enabled", "Enable Modsets");
-        self.segmented_field(
-            ui,
-            "gamepad.navi.xhb.activation",
-            "Activation",
-            &["hold", "toggle", "mixed"],
-        );
-        self.numeric_field(
-            ui,
-            "gamepad.navi.xhb.tap_ms",
-            "Tap Window",
-            NumericSpec::new(XHB_TAP_MIN_MS, XHB_TAP_MAX_MS, 180.0..=380.0, 1.0, Unit::Ms),
-        );
-        self.bool_field(
-            ui,
-            "gamepad.navi.xhb.return_after_action",
-            "Clear Latch After Action",
-        );
+        let available = ui.available_width();
+        if available >= 760.0 {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 24.0;
+                ui.allocate_ui_with_layout(
+                    Vec2::new(360.0, 0.0),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        ui.set_width(360.0);
+                        self.bool_field(ui, "gamepad.navi.xhb.enabled", "Enable Modsets");
+                        self.segmented_field(
+                            ui,
+                            "gamepad.navi.xhb.activation",
+                            "Activation",
+                            &["hold", "toggle", "mixed"],
+                        );
+                    },
+                );
+                let right = (available - 384.0).clamp(340.0, 440.0);
+                ui.allocate_ui_with_layout(
+                    Vec2::new(right, 0.0),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        ui.set_width(right);
+                        self.numeric_field(
+                            ui,
+                            "gamepad.navi.xhb.tap_ms",
+                            "Tap Window",
+                            NumericSpec::new(
+                                XHB_TAP_MIN_MS,
+                                XHB_TAP_MAX_MS,
+                                180.0..=380.0,
+                                1.0,
+                                Unit::Ms,
+                            ),
+                        );
+                        self.bool_field(
+                            ui,
+                            "gamepad.navi.xhb.return_after_action",
+                            "Clear Latch After Action",
+                        );
+                    },
+                );
+            });
+        } else {
+            let width = available.min(440.0);
+            ui.allocate_ui_with_layout(Vec2::new(width, 0.0), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(width);
+                self.bool_field(ui, "gamepad.navi.xhb.enabled", "Enable Modsets");
+                self.segmented_field(
+                    ui,
+                    "gamepad.navi.xhb.activation",
+                    "Activation",
+                    &["hold", "toggle", "mixed"],
+                );
+                self.numeric_field(
+                    ui,
+                    "gamepad.navi.xhb.tap_ms",
+                    "Tap Window",
+                    NumericSpec::new(XHB_TAP_MIN_MS, XHB_TAP_MAX_MS, 180.0..=380.0, 1.0, Unit::Ms),
+                );
+                self.bool_field(
+                    ui,
+                    "gamepad.navi.xhb.return_after_action",
+                    "Clear Latch After Action",
+                );
+            });
+        }
         self.show_exact_field_error(ui, "gamepad.navi.modset");
     }
 
-    /// The row under the toolbar says what the selected layer is and holds
-    /// its own controls: Base explains itself; a modset shows the button
-    /// that holds it, its name, and Delete; Add Modset asks for the button.
-    /// One fixed height, so switching layers never moves the drawing.
-    pub(super) fn layer_bar(&mut self, ui: &mut Ui) {
-        let width = ui.available_width();
-        let group = open_group(ui, "buttons-layer", "Layer", false);
-        // A narrow page scrolls the row sideways instead of wrapping it, so
-        // the drawing below keeps its place for every layer.
-        let response = ui.allocate_ui_with_layout(
-            Vec2::new(width, TOOLBAR_HEIGHT),
-            Layout::left_to_right(Align::Center),
-            |ui| {
-                ui.set_min_size(Vec2::new(width, TOOLBAR_HEIGHT));
-                egui::ScrollArea::horizontal()
-                    .id_salt("buttons-layer-bar")
-                    .max_width(width)
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| {
-                        ui.set_min_height(TOOLBAR_HEIGHT);
-                        ui.horizontal_centered(|ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
-                            self.layer_bar_row(ui, width);
-                        });
-                    });
-            },
-        );
-        close_group(ui, group, response.response.rect);
-        if let Situation::Set(index) = self.buttons.situation {
-            self.show_errors_for_prefix(ui, &format!("gamepad.navi.modset.{index}"));
-        }
-        ui.add_space(self.lane_space());
-    }
-
-    fn layer_bar_row(&mut self, ui: &mut Ui, width: f32) {
-        if let Situation::Set(index) = self.buttons.situation {
-            self.modset_row(ui, index, width);
-        } else {
-            self.buttons.delete_layer = None;
-            ui.label(
-                RichText::new(i18n::label_for_key(
-                    "ui.modset.nothing_held",
-                    "Nothing Held",
-                ))
-                .color(TEXT)
-                .strong(),
-            );
-            ui.label(RichText::new("·").color(TEXT_DIM));
-            ui.label(
-                RichText::new(i18n::label_for_key(
-                    "ui.modset.inherit_base",
-                    "Modsets Inherit Base",
-                ))
-                .color(TEXT_MUTED),
-            );
-        }
-    }
-
-    fn modset_row(&mut self, ui: &mut Ui, index: usize, _width: f32) {
-        // The button that holds it. Moving it is a picker pick, like any
-        // other binding.
-        let inputs = codes(&self.model["gamepad"]["navi"]["modset"][index]["activator"]);
-        let held = inputs
-            .iter()
-            .map(|input| input_label(self.template, input))
-            .collect::<Vec<_>>()
-            .join("+");
-        ui.label(RichText::new(i18n::label_for_key("ui.modset.hold", "Hold")).color(TEXT_MUTED));
-        ui.label(RichText::new(held).color(TEXT).strong());
-        ui.add_space(8.0);
+    fn modset_inline_controls(&mut self, ui: &mut Ui, index: usize) {
         let path = format!("gamepad.navi.modset.{index}.name");
         self.inline_text(
             ui,
             &path,
             i18n::label_for_key("ui.modset.name", "Name"),
-            150.0,
+            116.0,
         );
-        ui.add_space(8.0);
+        ui.add_space(4.0);
         // Delete stays drawn while its confirmation is open, so the stops
         // after it keep their order.
         let confirming = self.buttons.delete_layer == Some(index);
@@ -515,13 +381,7 @@ impl StudioApp {
         }
         if self.buttons.delete_layer == Some(index) {
             self.delete_confirm(ui, index);
-            return;
         }
-        ui.add_space(6.0);
-        ui.label(RichText::new("·").color(TEXT_DIM));
-        ui.add_space(4.0);
-        let note = i18n::label_for_key("ui.modset.inherit_note", "Dimmed Buttons Use Base");
-        ui.label(RichText::new(note).color(TEXT_DIM));
     }
 
     fn delete_confirm(&mut self, ui: &mut Ui, index: usize) {
@@ -564,10 +424,6 @@ impl StudioApp {
         let editor = ui.add(
             egui::TextEdit::singleline(&mut value)
                 .id(egui::Id::new(("studio-text", path)))
-                .hint_text(
-                    RichText::new(i18n::label_for_key("ui.modset.name_hint", "Optional"))
-                        .color(TEXT_DIM),
-                )
                 .desired_width(width),
         );
         self.content_focus.push((editor.id, editor.rect));

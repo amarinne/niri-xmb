@@ -67,11 +67,9 @@ impl StudioApp {
                 let active = held == Some(role);
                 let chip = chip_button(ui, role, active);
                 let chip = if active {
-                    chip.on_hover_text(format!(
-                        "{role} is on this control; assign it to another control to move it"
-                    ))
+                    chip
                 } else {
-                    chip.on_hover_text(format!("Use this control as {role}"))
+                    chip.on_hover_text(format!("Move {role} here"))
                 };
                 self.note_content(&chip);
                 record_pick_rect(ui.ctx(), &format!("dock:pedal:{key}"), chip.rect);
@@ -332,13 +330,15 @@ fn panel_box(ui: &mut Ui, rect: Rect, title: &str) {
         Stroke::new(1.0_f32, BORDER),
         StrokeKind::Inside,
     );
-    painter.text(
-        Pos2::new(rect.left() + 8.0, rect.top() + 6.0),
-        egui::Align2::LEFT_TOP,
-        title,
-        egui::FontId::proportional(8.5),
-        TEXT_DIM,
-    );
+    if !title.is_empty() {
+        painter.text(
+            Pos2::new(rect.left() + 8.0, rect.top() + 6.0),
+            egui::Align2::LEFT_TOP,
+            title,
+            egui::FontId::proportional(8.5),
+            TEXT_DIM,
+        );
+    }
 }
 
 /// One cap of the dock's miniature ANSI board. Empty ids are layout gaps.
@@ -500,12 +500,6 @@ fn keyboard_min_width(_ui: &Ui, rows: &[Vec<DockKey>]) -> f32 {
     keyboard_columns(rows) * 16.0 + 20.0
 }
 
-/// Slightly larger square 1u caps when the dock row has spare width, still
-/// fitting inside the reserved dock height without scrolling.
-fn keyboard_preferred_width(rows: &[Vec<DockKey>]) -> f32 {
-    keyboard_columns(rows) * 17.0 + 20.0
-}
-
 fn keyboard_columns(rows: &[Vec<DockKey>]) -> f32 {
     rows.iter()
         .map(|row| row.iter().map(|key| f32::from(key.units) / 4.0).sum())
@@ -513,7 +507,7 @@ fn keyboard_columns(rows: &[Vec<DockKey>]) -> f32 {
 }
 
 fn fit_cap_font(ui: &Ui, label: &str, cap_width: f32, cell: f32) -> f32 {
-    let base = (cell * 0.38).clamp(5.0, 11.0);
+    let base = (cell * 0.36).clamp(5.0, 12.5);
     if label.is_empty() {
         return base;
     }
@@ -533,17 +527,17 @@ fn fit_cap_font(ui: &Ui, label: &str, cap_width: f32, cell: f32) -> f32 {
 fn keyboard_visual(
     ui: &mut Ui,
     width: f32,
+    avail_height: f32,
     current: &str,
     mods: &mut Vec<&'static str>,
 ) -> Option<DockPick> {
     let rows = keyboard_rows();
-    keyboard_visual_rows(
-        ui,
-        width.min(keyboard_min_width(ui, &rows)),
-        current,
-        &rows,
-        mods,
-    )
+    let cols = keyboard_columns(&rows).max(1.0);
+    let cell_w = (width.min(900.0) - 20.0) / cols;
+    let cell_h = (avail_height - 34.0) / rows.len().max(1) as f32;
+    let cell = cell_w.min(cell_h).clamp(16.0, 28.0);
+    let board_w = (cols * cell + 20.0).min(width);
+    keyboard_visual_rows(ui, board_w, current, &rows, mods)
 }
 
 fn keyboard_visual_rows(
@@ -558,12 +552,12 @@ fn keyboard_visual_rows(
     let cell = ((width - 20.0) / columns.max(1.0)).max(1.0);
     let height = rows.len() as f32 * cell + 34.0;
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
-    panel_box(ui, rect, "KEYBOARD");
+    panel_box(ui, rect, "");
     record_pick_rect(ui.ctx(), "keyboard-board", rect);
     super::key_mods::modifier_toggles(
         ui,
         Rect::from_min_max(
-            Pos2::new(rect.left() + 70.0, rect.top() + 3.0),
+            Pos2::new(rect.left() + 8.0, rect.top() + 3.0),
             Pos2::new(rect.right() - 6.0, rect.top() + 18.0),
         ),
         mods,
@@ -805,8 +799,101 @@ fn desktop_visual(ui: &mut Ui, current: &str) -> Option<DockPick> {
     picked
 }
 
-/// The dock picker. Search keeps a flat filtered list; otherwise the
-/// groups are visual: a mouse, a keyboard, and fixed desktop groups.
+/// Desktop / Niri panel sized for the right column of the wide 3-column dock:
+/// Focus, Move, and Popup/Other wrap cleanly inside `width` and stretch to
+/// align bottom-to-bottom with the Mouse and Keyboard panels.
+fn desktop_visual_column(
+    ui: &mut Ui,
+    width: f32,
+    min_height: f32,
+    current: &str,
+) -> Option<DockPick> {
+    let groups: [(&str, &[&str]); 2] = [
+        (
+            "Focus",
+            &[
+                "niri.focus-workspace-prev",
+                "niri.focus-workspace-next",
+                "niri.focus-window-prev",
+                "niri.focus-window-next",
+                "niri.focus-monitor-prev",
+                "niri.focus-monitor-next",
+                "niri.toggle-overview",
+            ],
+        ),
+        (
+            "Move",
+            &[
+                "niri.move-window-workspace-prev",
+                "niri.move-window-workspace-next",
+                "niri.move-column-left",
+                "niri.move-column-right",
+                "niri.move-window-monitor-prev",
+                "niri.move-window-monitor-next",
+            ],
+        ),
+    ];
+    let inner = (width - 16.0).max(120.0);
+    let wrapped_rows = |actions: &[&str]| -> usize {
+        let mut rows = 1usize;
+        let mut used = GROUP_LABEL;
+        for action in actions {
+            let chip = action_chip_width(ui, action, &action_cell_label(action));
+            if used > 0.0 && used + 3.0 + chip > inner {
+                rows += 1;
+                used = chip;
+            } else {
+                used += if used > 0.0 { 3.0 + chip } else { chip };
+            }
+        }
+        rows
+    };
+    let total_rows = wrapped_rows(groups[0].1) + wrapped_rows(groups[1].1) + 1;
+    let needed = 24.0 + total_rows as f32 * 25.0 + 6.0;
+    let height = needed.max(min_height);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+    panel_box(ui, rect, "DESKTOP / NIRI");
+    let mut picked = None;
+    let body = Rect::from_min_max(
+        rect.min + Vec2::new(8.0, 20.0),
+        rect.max - Vec2::new(8.0, 4.0),
+    );
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(body)
+            .layout(Layout::top_down(Align::Min)),
+    );
+    for (title, actions) in groups {
+        child.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(3.0, 3.0);
+            group_label(ui, title);
+            for action in actions {
+                let label = action_cell_label(action);
+                merge_pick(&mut picked, action_chip(ui, action, &label, current));
+            }
+        });
+        child.add_space(3.0);
+    }
+    child.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(3.0, 3.0);
+        group_label(ui, "Popup");
+        merge_pick(
+            &mut picked,
+            action_chip(ui, "xmb.toggle", "Toggle Popup", current),
+        );
+        ui.add_space(8.0);
+        group_label(ui, "Other");
+        merge_pick(
+            &mut picked,
+            action_chip(ui, "niri.close-window", "Close Window", current),
+        );
+    });
+    picked
+}
+
+/// The dock picker. Search keeps a flat filtered list; otherwise wide docks
+/// arrange Mouse | Keyboard | (Modsets + Desktop / Niri) across the full card,
+/// scaling square keycaps to fit both width and height with zero dock scroll.
 pub(super) fn dock_picker(
     ui: &mut Ui,
     situation: &Situation,
@@ -814,13 +901,14 @@ pub(super) fn dock_picker(
     needle: &str,
     mods: &mut Vec<&'static str>,
     modsets: &[(String, String)],
+    avail_height: f32,
 ) -> Option<DockPick> {
     let mut picked = None;
     if !needle.is_empty() {
         let columns = dock_columns(situation);
         egui::ScrollArea::vertical()
             .id_salt("dock-actions-search")
-            .max_height(DOCK_VISUAL_HEIGHT + 126.0)
+            .max_height(avail_height.max(180.0))
             .show(ui, |ui| {
                 for (title, items) in &columns {
                     let items: Vec<_> = items
@@ -853,28 +941,72 @@ pub(super) fn dock_picker(
     }
     let width = ui.available_width();
     let rows = keyboard_rows();
+    let cols = keyboard_columns(&rows).max(1.0);
     let board_min = keyboard_min_width(ui, &rows);
-    let board_pref = keyboard_preferred_width(&rows);
     let modset_width = modset_panel_width(ui, modsets);
+    // Wide 3-column bento: Mouse | full-scale ANSI Keyboard | Modsets + Desktop/Niri.
+    const BENTO_MIN_WIDTH: f32 = 1340.0;
+    const BENTO_RIGHT_MIN: f32 = 436.0;
+    if width >= BENTO_MIN_WIDTH && avail_height >= 230.0 {
+        const GAP: f32 = 8.0;
+        let kb_max_w = (width - MOUSE_WIDTH - BENTO_RIGHT_MIN - GAP * 2.0).min(900.0);
+        let cell_w = (kb_max_w - 20.0) / cols;
+        let cell_h = (avail_height - 34.0) / rows.len().max(1) as f32;
+        let cell = cell_w.min(cell_h).clamp(16.0, 36.0);
+        let board_w = (cols * cell + 20.0).min(kb_max_w);
+        let row_h = (rows.len() as f32 * cell + 34.0).max(DOCK_VISUAL_HEIGHT);
+        let right_w = (width - MOUSE_WIDTH - board_w - GAP * 2.0).max(BENTO_RIGHT_MIN);
+        let modset_h = modset_visual_height(ui, modsets, right_w);
+        let desktop_min_h = (row_h - modset_h - 6.0).max(120.0);
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = GAP;
+            merge_pick(&mut picked, mouse_visual(ui, MOUSE_WIDTH, row_h, current));
+            merge_pick(
+                &mut picked,
+                keyboard_visual_rows(ui, board_w, current, &rows, mods),
+            );
+            ui.allocate_ui_with_layout(
+                Vec2::new(right_w, row_h),
+                Layout::top_down(Align::Min),
+                |ui| {
+                    ui.set_width(right_w);
+                    merge_pick(
+                        &mut picked,
+                        modset_visual(ui, modsets, current, right_w, modset_h),
+                    );
+                    ui.add_space(6.0);
+                    merge_pick(
+                        &mut picked,
+                        desktop_visual_column(ui, right_w, desktop_min_h, current),
+                    );
+                },
+            );
+        });
+        return picked;
+    }
     let modsets_on_top_row = width >= MOUSE_WIDTH + 6.0 + board_min + 6.0 + modset_width;
     if modsets_on_top_row {
-        let board_width = if width >= MOUSE_WIDTH + 6.0 + board_pref + 6.0 + modset_width {
-            board_pref
-        } else {
-            board_min
-        };
-        let kb_cell = ((board_width - 20.0) / keyboard_columns(&rows).max(1.0)).max(1.0);
-        let top_row_height = (rows.len() as f32 * kb_cell + 34.0).max(DOCK_VISUAL_HEIGHT);
+        let kb_avail_w = (width - MOUSE_WIDTH - modset_width - 12.0).min(900.0);
+        let kb_avail_h = (avail_height - 84.0).max(130.0);
+        let cell_w = (kb_avail_w - 20.0) / cols;
+        let cell_h = (kb_avail_h - 34.0) / rows.len().max(1) as f32;
+        let cell = cell_w.min(cell_h).clamp(16.0, 30.0);
+        let board_width = (cols * cell + 20.0).min(kb_avail_w);
+        let top_row_height = (rows.len() as f32 * cell + 34.0).max(DOCK_VISUAL_HEIGHT);
+        let right_modset_w = (width - MOUSE_WIDTH - board_width - 12.0).max(modset_width);
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            merge_pick(&mut picked, mouse_visual(ui, MOUSE_WIDTH, current));
+            merge_pick(
+                &mut picked,
+                mouse_visual(ui, MOUSE_WIDTH, top_row_height, current),
+            );
             merge_pick(
                 &mut picked,
                 keyboard_visual_rows(ui, board_width, current, &rows, mods),
             );
             merge_pick(
                 &mut picked,
-                modset_visual(ui, modsets, current, modset_width, top_row_height),
+                modset_visual(ui, modsets, current, right_modset_w, top_row_height),
             );
         });
         ui.add_space(6.0);
@@ -884,19 +1016,28 @@ pub(super) fn dock_picker(
     if width < MOUSE_WIDTH + 6.0 + board_min {
         merge_pick(
             &mut picked,
-            mouse_visual(ui, width.min(MOUSE_WIDTH), current),
+            mouse_visual(ui, width.min(MOUSE_WIDTH), DOCK_VISUAL_HEIGHT, current),
         );
         ui.add_space(4.0);
         merge_pick(
             &mut picked,
-            keyboard_visual(ui, ui.available_width(), current, mods),
+            keyboard_visual(ui, ui.available_width(), avail_height, current, mods),
         );
     } else {
+        let kb_avail_h = (avail_height - 84.0).max(130.0);
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            merge_pick(&mut picked, mouse_visual(ui, MOUSE_WIDTH, current));
-            let rest = ui.available_width();
-            merge_pick(&mut picked, keyboard_visual(ui, rest, current, mods));
+            let rest = (width - MOUSE_WIDTH - 6.0).max(board_min);
+            let cell_w = (rest.min(900.0) - 20.0) / cols;
+            let cell_h = (kb_avail_h - 34.0) / rows.len().max(1) as f32;
+            let cell = cell_w.min(cell_h).clamp(16.0, 26.0);
+            let board_w = (cols * cell + 20.0).min(rest);
+            let row_h = (rows.len() as f32 * cell + 34.0).max(DOCK_VISUAL_HEIGHT);
+            merge_pick(&mut picked, mouse_visual(ui, MOUSE_WIDTH, row_h, current));
+            merge_pick(
+                &mut picked,
+                keyboard_visual_rows(ui, board_w, current, &rows, mods),
+            );
         });
     }
     ui.add_space(6.0);
@@ -939,6 +1080,21 @@ fn modset_panel_width(ui: &Ui, modsets: &[(String, String)]) -> f32 {
     (chips + 16.0).clamp(140.0, 260.0)
 }
 
+fn modset_visual_height(ui: &Ui, modsets: &[(String, String)], width: f32) -> f32 {
+    let inner = (width - 16.0).max(60.0);
+    let mut rows = 1usize;
+    let mut used = 0.0_f32;
+    for (action, label) in modsets {
+        let chip = action_chip_width(ui, action, label);
+        if used > 0.0 && used + 3.0 + chip > inner {
+            rows += 1;
+            used = 0.0;
+        }
+        used += chip + 3.0;
+    }
+    24.0 + rows as f32 * 25.0
+}
+
 /// Modsets are bindable like any action: each existing modset (binding it
 /// moves the modset to that button) and New Modset.
 fn modset_visual(
@@ -948,21 +1104,7 @@ fn modset_visual(
     width: f32,
     min_height: f32,
 ) -> Option<DockPick> {
-    let rows = {
-        let inner = width - 16.0;
-        let mut rows = 1;
-        let mut used = 0.0;
-        for (action, label) in modsets {
-            let chip = action_chip_width(ui, action, label);
-            if used > 0.0 && used + 3.0 + chip > inner {
-                rows += 1;
-                used = 0.0;
-            }
-            used += chip + 3.0;
-        }
-        rows
-    };
-    let height = (24.0 + rows as f32 * 25.0).max(min_height);
+    let height = modset_visual_height(ui, modsets, width).max(min_height);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
     panel_box(ui, rect, "MODSETS");
     let mut child = ui.new_child(

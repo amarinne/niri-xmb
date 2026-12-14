@@ -217,6 +217,7 @@ pub(super) fn default_removal_label(situation: &Situation) -> &'static str {
 
 /// What acts when the edited situation has no binding: the display action and
 /// its source, for example `("Left click", "Base")` or `("Scroll Up", "LB")`.
+#[cfg(test)]
 pub(super) fn fallback_text(
     model: &Value,
     _template: Template,
@@ -229,6 +230,7 @@ pub(super) fn fallback_text(
     }
 }
 
+#[cfg(test)]
 pub(super) fn base_fallback(model: &Value, code: &str) -> Option<(String, String)> {
     if let Some(action) = current_action(model, &Situation::Desktop, code) {
         return Some((action_label(&action), "Base".to_string()));
@@ -267,23 +269,19 @@ pub(super) fn stick_roles(model: &Value, _situation: &Situation, left: bool) -> 
     let pointer = pointer_enabled && pointer_source != "dpad" && pointer_stick == side;
     let scroll = scroll_enabled && scroll_source != "dpad" && scroll_stick == side;
     let mut main = Vec::new();
-    let mut tooltip = Vec::new();
     if pointer {
         main.push("Pointer".to_string());
-        tooltip.push("Pointer stays active in every situation.");
     }
     if scroll {
         main.push("Scroll".to_string());
-        tooltip.push("Scroll follows this stick outside the popup.");
     }
     if main.is_empty() {
         main.push("—".to_string());
-        tooltip.push("No pointer or scroll uses this stick.");
     }
     StickRoles {
         main: main.join(" + "),
         detail: String::new(),
-        tooltip: tooltip.join("\n"),
+        tooltip: String::new(),
         dimmed: !pointer && !scroll,
     }
 }

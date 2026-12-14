@@ -253,32 +253,17 @@ const PADDLES: [&str; 4] = [
 ];
 
 /// The dock below the drawing keeps this height whether or not a control is
-/// selected, so selecting or closing a button never moves the page.
-pub(crate) const DOCK_HEIGHT: f32 = 324.0;
+/// selected, so selecting a button or opening a utility panel never moves the page.
+pub(crate) const DOCK_HEIGHT: f32 = 356.0;
 /// The smallest dock height; a shorter window scrolls the dock contents.
 const DOCK_MIN_HEIGHT: f32 = 300.0;
 /// Page height below the dock: the gap, the card margin, the card spacing
 /// and the section's bottom space.
 const PAGE_TAIL: f32 = 50.0;
-/// The picker groups size to their chips, so the dock never needs the full
-/// page width; cap it to match the controller stage directly above it.
-const DOCK_MAX_WIDTH: f32 = 980.0;
-/// Above this content width, Layers, Layer details, and utility panels sit in
-/// a dedicated left control column beside the controller stage and dock so
-/// related controls stay together and opening a panel never pushes the dock.
-const SIDEBAR_SPLIT_MIN: f32 = 1320.0;
-/// Width of the left control column in the side-by-side workspace. Gives
-/// `field_row_tracked` enough room for capped sliders without widening the
-/// column when a panel opens.
-const SIDEBAR_WIDTH: f32 = 424.0;
-/// Horizontal gap between the left control column and the controller workspace.
-const SIDEBAR_GAP: f32 = 16.0;
-/// Reserved height for the active layer detail block inside the control column,
-/// so switching Base and Modsets never shifts the panel toggles below it.
-const LAYER_DETAIL_HEIGHT: f32 = 52.0;
-/// Height of the visual mouse/keyboard row inside the dock. The desktop
-/// groups, one error line, and the inspector fill the rest, so the dock
-/// never needs to grow.
+/// Full-width dock ceiling across canonical review widths (up to 3000 px at
+/// 1.5x zoom).
+const DOCK_MAX_WIDTH: f32 = 1760.0;
+/// Height of the visual mouse/keyboard row inside the dock on compact widths.
 const DOCK_VISUAL_HEIGHT: f32 = 128.0;
 /// The dock header is one fixed row of fixed slots. None of these widths
 /// depend on the selected control, its situation, or its default.
@@ -469,12 +454,11 @@ impl ButtonsPanel {
     }
 }
 
-/// The toolbar keeps one height whatever panel is open.
+/// The toolbar keeps one fixed height per row whatever layer or panel is open.
 const TOOLBAR_HEIGHT: f32 = 30.0;
-/// Below this page width the toolbar wraps the panel toggles onto a second
-/// row. Six modset chips plus the toggles need about 960 points at the
-/// 1920-point baseline; 1000 leaves the row a gap instead of an overlap.
-const TOOLBAR_WIDE_MIN: f32 = 1000.0;
+/// Below this page width the toolbar splits layer chips and panel toggles onto
+/// two fixed-height rows so switching Base and Modsets never shifts the drawing.
+const TOOLBAR_WIDE_MIN: f32 = 1200.0;
 
 /// The situation the callouts and picker show.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -630,6 +614,7 @@ impl PageState {
     /// Open the dock for a button without scrolling. Used by tests and the
     /// headless render, which cannot click.
     pub(crate) fn open_dock_code(&mut self, code: &str, target: Situation) {
+        self.panel = None;
         self.dock = Some(DockTarget::Button {
             code: code.to_string(),
             situation: target,
@@ -641,6 +626,7 @@ impl PageState {
     /// Move an open dock to the button a drop just edited. The situation and
     /// the search text stay as they are, so the dock keeps the same view.
     pub(crate) fn retarget_dock(&mut self, code: &str, situation: &Situation) {
+        self.panel = None;
         self.dock = Some(DockTarget::Button {
             code: code.to_string(),
             situation: situation.clone(),

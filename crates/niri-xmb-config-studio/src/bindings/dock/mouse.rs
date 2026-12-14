@@ -274,13 +274,21 @@ fn paint_cluster(painter: &egui::Painter, center: Pos2, title: &str) {
 /// The mouse panel. M1/M2 split the top of the body, M3 is the wheel, M4/M5
 /// are the side buttons (M4 above M5), and the two clusters carry the scroll
 /// and pointer-move directions.
-pub(super) fn mouse_visual(ui: &mut Ui, width: f32, current: &str) -> Option<DockPick> {
-    let (rect, _) = ui.allocate_exact_size(
-        Vec2::new(width.min(MOUSE_WIDTH), DOCK_VISUAL_HEIGHT),
-        Sense::hover(),
+pub(super) fn mouse_visual(
+    ui: &mut Ui,
+    width: f32,
+    height: f32,
+    current: &str,
+) -> Option<DockPick> {
+    let box_width = width.min(MOUSE_WIDTH);
+    let box_height = height.max(DOCK_VISUAL_HEIGHT);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(box_width, box_height), Sense::hover());
+    panel_box(ui, rect, "");
+    let content = Rect::from_center_size(
+        Pos2::new(rect.center().x, rect.center().y - 4.0),
+        Vec2::new(box_width, DOCK_VISUAL_HEIGHT),
     );
-    panel_box(ui, rect, "MOUSE");
-    let layout = mouse_layout(rect);
+    let layout = mouse_layout(content);
     let painter = ui.painter_at(rect);
     paint_body(&painter, layout);
     paint_cluster(&painter, layout.scroll, "SCROLL");
