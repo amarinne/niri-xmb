@@ -100,7 +100,7 @@ impl StudioApp {
 
     /// Draw the optional lines: callout row to controller button, and page
     /// tab to modifier row.
-    pub(super) fn draw_links(&self, ui: &Ui, map: &MapBody) {
+    pub(super) fn draw_links(&self, ui: &Ui, map: &MapBody, stage_origin: Pos2) {
         if !self.buttons.show_lines {
             return;
         }
@@ -212,19 +212,89 @@ impl StudioApp {
             };
             leader(from, target, neutral, false);
         }
-        self.draw_page_links(ui);
+        self.draw_page_links(ui, stage_origin);
     }
 
-    /// Tab to modifier row: down from the tab to the modifier's lane, along
-    /// the lane to the gutter beside the callout column, then to the tag.
-    fn draw_page_links(&self, ui: &Ui) {
+    /// Tab to modifier row: in stacked layout drop down into an overhead lane
+    /// above the drawing; in side-by-side layout exit the right side of the
+    /// sidebar card through the column gutter into the overhead lane or row.
+    fn draw_page_links(&self, ui: &Ui, stage_origin: Pos2) {
         let ctx = ui.ctx();
         let painter = ui.painter();
         let tabs = &self.buttons.tab_rects;
         let Some(strip_bottom) = tabs.iter().map(|(_, rect)| rect.bottom()).reduce(f32::max) else {
             return;
         };
+        let rects = page_rects(ctx);
+        let sidebar_toolbar = rects
+            .toolbar
+            .filter(|toolbar| toolbar.right() < stage_origin.x);
         let lanes = self.modifier_lanes();
+        if let Some(toolbar) = sidebar_toolbar {
+            let active_codes = page_modifiers(&self.model, &self.buttons.situation);
+            let dpad_rect = callout_rect(ctx, "D-pad");
+            for (lane, code) in lanes.iter().enumerate() {
+                let (Some(geometry), Some(row)) =
+                    (pod_geometry(ctx, code), callout_rect(ctx, code))
+                else {
+                    continue;
+                };
+                let Some(tag) = geometry.tag else { continue };
+                let toward_right = geometry.face.center().x > row.center().x;
+                let gutter_x = if toward_right {
+                    tag.right() + 10.0
+                } else {
+                    tag.left() - 10.0
+                };
+                let end = Pos2::new(
+                    if toward_right {
+                        tag.right()
+                    } else {
+                        tag.left()
+                    },
+                    tag.center().y,
+                );
+                let active = active_codes.contains(code);
+                let color = modifier_color(code);
+                let color = Color32::from_rgba_unmultiplied(
+                    color.r(),
+                    color.g(),
+                    color.b(),
+                    if active { 255 } else { 150 },
+                );
+                let stroke = Stroke::new(if active { 1.5_f32 } else { 1.1_f32 }, color);
+                // Spread modifier exit points evenly along the right edge of
+                // the layer chip band so lines never clump into a single dot.
+                let start = Pos2::new(toolbar.right(), toolbar.top() + 14.0 + (lane as f32) * 6.0);
+                let channel_x = toolbar.right() + 4.0 + (lane as f32) * 3.0;
+                let below_dpad =
+                    toward_right && dpad_rect.is_some_and(|dpad| row.top() > dpad.bottom());
+                let points = if below_dpad {
+                    let target_x = tag.left() - 2.0;
+                    vec![
+                        start,
+                        Pos2::new(channel_x, start.y),
+                        Pos2::new(channel_x, end.y),
+                        Pos2::new(target_x, end.y),
+                    ]
+                } else {
+                    let lane_y = stage_origin.y - 4.0 - LANE_STEP * (lane as f32);
+                    vec![
+                        start,
+                        Pos2::new(channel_x, start.y),
+                        Pos2::new(channel_x, lane_y),
+                        Pos2::new(gutter_x, lane_y),
+                        Pos2::new(gutter_x, end.y),
+                        end,
+                    ]
+                };
+                let tip = *points.last().unwrap_or(&end);
+                painter.add(egui::Shape::line(points, stroke));
+                painter.circle_filled(start, 2.0, color);
+                painter.circle_filled(tip, 2.2, color);
+            }
+            return;
+        }
         for (situation, tab) in tabs {
             let codes = page_modifiers(&self.model, situation);
             let active = *situation == self.buttons.situation;
@@ -242,9 +312,6 @@ impl StudioApp {
                 // row: the right end in the left column, the left end in the
                 // right one. Lines arrive from the drawing side.
                 let toward_right = geometry.face.center().x > row.center().x;
-                let start_x =
-                    tab.center().x + (index as f32 - (codes.len() as f32 - 1.0) * 0.5) * 3.0;
-                let lane_y = strip_bottom + 4.0 + LANE_STEP * lane as f32;
                 let gutter_x = if toward_right {
                     tag.right() + 10.0
                 } else {
@@ -266,6 +333,9 @@ impl StudioApp {
                     if active { 255 } else { 150 },
                 );
                 let stroke = Stroke::new(if active { 1.5_f32 } else { 1.1_f32 }, color);
+                let start_x =
+                    tab.center().x + (index as f32 - (codes.len() as f32 - 1.0) * 0.5) * 3.0;
+                let lane_y = strip_bottom + 4.0 + LANE_STEP * lane as f32;
                 painter.add(egui::Shape::line(
                     vec![
                         Pos2::new(start_x, tab.bottom()),

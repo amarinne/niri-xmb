@@ -138,6 +138,59 @@ fn buttons_toolbar_toggles_are_exclusive_and_keep_toolbar_and_drawing_still() {
 }
 
 #[test]
+fn buttons_control_rail_keeps_layers_toggles_and_open_panel_together_beside_stage() {
+    let mut harness = require_harness(BASELINE, journey_config("layout_rail_proximity"));
+    open_controller_tab(&mut harness, ControllerTab::Bindings);
+    harness.state_mut().buttons.situation = Situation::Set(0);
+    harness.step();
+    harness.step();
+
+    let closed = page_rects(&harness.ctx);
+    let toolbar = closed.toolbar.expect("toolbar rect");
+    let drawing = closed.drawing.expect("drawing rect");
+    let dock_before = closed.dock.expect("dock rect");
+    assert!(
+        toolbar.right() < drawing.left(),
+        "control rail sits beside the controller stage: {toolbar:?} vs {drawing:?}"
+    );
+    let pick = |rects: &crate::bindings::PageRects, key: &str| {
+        rects
+            .picks
+            .iter()
+            .find(|(name, _)| name == key)
+            .unwrap_or_else(|| panic!("{key} is drawn"))
+            .1
+    };
+    let layer_chip = pick(&closed, "layer:1");
+    let settings_btn = pick(&closed, "modset:settings");
+    assert!(
+        (settings_btn.left() - layer_chip.left()).abs() < toolbar.width(),
+        "Modset Settings stays in the same control column as the modset chips"
+    );
+
+    pointer(&mut harness, settings_btn.center(), true);
+    let open = page_rects(&harness.ctx);
+    let panel = open.panel.expect("Modset Settings panel opens");
+    assert!(
+        (panel.left() - toolbar.left()).abs() <= 1.0,
+        "panel aligns with its control rail: {panel:?} vs {toolbar:?}"
+    );
+    assert!(
+        panel.top() >= toolbar.bottom() && panel.top() - toolbar.bottom() <= 20.0,
+        "panel opens directly beneath its toggle: {panel:?} vs {toolbar:?}"
+    );
+    assert!(
+        panel.right() <= drawing.left(),
+        "panel stays in the left rail beside the stage: {panel:?} vs {drawing:?}"
+    );
+    assert_eq!(
+        open.dock,
+        Some(dock_before),
+        "opening a panel never pushes or shifts the bottom dock"
+    );
+}
+
+#[test]
 fn verbs_reach_each_toolbar_toggle_and_the_open_panel() {
     let mut harness = require_harness(BASELINE, journey_config("layout_panel_verbs"));
     open_controller_tab(&mut harness, ControllerTab::Bindings);
