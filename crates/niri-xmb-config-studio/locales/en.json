@@ -1349,6 +1349,9 @@
     "ui.modset.cancel": {
       "label": "Keep Modset"
     },
+    "ui.modset.cancel_add": {
+      "label": "Cancel"
+    },
     "ui.modset.confirm_delete": {
       "label": "Delete"
     },
@@ -1358,11 +1361,32 @@
     "ui.modset.delete_confirm": {
       "label": "Delete This Modset?"
     },
+    "ui.modset.hold": {
+      "label": "Hold"
+    },
     "ui.modset.hold_only": {
       "label": "Hold Only"
     },
+    "ui.modset.inherit_base": {
+      "label": "Modsets Inherit Base"
+    },
+    "ui.modset.inherit_note": {
+      "label": "Dimmed Buttons Use Base"
+    },
     "ui.modset.layers": {
       "label": "Modsets"
+    },
+    "ui.modset.name": {
+      "label": "Name"
+    },
+    "ui.modset.name_hint": {
+      "label": "Optional"
+    },
+    "ui.modset.new": {
+      "label": "New Modset"
+    },
+    "ui.modset.nothing_held": {
+      "label": "Nothing Held"
     },
     "ui.modset.press_together": {
       "label": "Press Together"

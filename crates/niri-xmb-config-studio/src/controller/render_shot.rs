@@ -50,7 +50,8 @@
 //! for the failed-open banner; combine with `SHOT_INPUT_STATE=down`),
 //! `SHOT_DOCK` (button code to open in the dock, or `STICK_L` / `STICK_R` to open that stick's menu), `SHOT_COMBO` (open | toggle),
 //! `SHOT_DOCK_DESKTOP` (scroll an open dock to Desktop / Niri),
-//! `SHOT_PANEL` (layers | press | display: open one Buttons panel),
+//! `SHOT_PANEL` (layers | press | display: open one Buttons panel;
+//! new-modset: start Add Modset),
 //! `SHOT_XHB_SETTINGS` (open Layer settings), `SHOT_XHB_MS` (window text),
 //! `SHOT_XHB_ACTIVATION` (hold | toggle | mixed),
 //! `SHOT_NIRI_XMB` (daemon binary that loads the config; default: the
@@ -408,9 +409,10 @@ fn render_studio_png() {
             app.buttons.panel = Some(crate::bindings::ButtonsPanel::Display);
         }
         if let Ok(panel) = std::env::var("SHOT_PANEL") {
+            app.buttons.adding_modset = panel == "new-modset";
             app.buttons.panel = match panel.as_str() {
+                "new-modset" => None,
                 "layers" | "layer-settings" => Some(crate::bindings::ButtonsPanel::LayerSettings),
-                "new-modset" => Some(crate::bindings::ButtonsPanel::NewModset),
                 "press" | "press-together" => Some(crate::bindings::ButtonsPanel::PressTogether),
                 "display" => Some(crate::bindings::ButtonsPanel::Display),
                 "none" | "" => None,

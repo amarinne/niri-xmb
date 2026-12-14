@@ -72,8 +72,8 @@ fn activator_inputs(held: &[String]) -> Vec<String> {
 }
 
 impl StudioApp {
-    /// One chip per input. Inputs the daemon would reject stay visible but
-    /// disabled, with the reason on hover. Returns the clicked input.
+    /// "Hold" and one chip per input the daemon accepts here, plus the held
+    /// one. Taken inputs stay off the row. Returns the clicked input.
     fn activator_chips(
         &mut self,
         ui: &mut Ui,
@@ -81,35 +81,34 @@ impl StudioApp {
         held: &[String],
         candidate: impl Fn(&str) -> Result<(), String>,
     ) -> Option<String> {
+        let caption = ui
+            .label(RichText::new(i18n::label_for_key("ui.modset.hold", "Hold")).color(TEXT_MUTED));
+        crate::focus::mark_row(ui, caption.rect, "Hold");
         let mut clicked = None;
-        ui.horizontal_wrapped(|ui| {
-            for input in activator_inputs(held) {
-                let parsed = niri_xmb::config::gamepad_modset_input(&input).ok();
-                let selected = held
-                    .iter()
-                    .any(|existing| matches_input(existing, &input, parsed));
-                let check = candidate(&input);
-                let response = ui.add_enabled(
-                    check.is_ok(),
-                    egui::Button::new(xhb::input_label(self.template, &input)).selected(selected),
-                );
-                if check.is_ok() {
-                    self.note_content(&response);
-                }
-                record_pick_rect(ui.ctx(), &format!("{pick_prefix}:{input}"), response.rect);
-                if response.clicked() && check.is_ok() {
-                    clicked = Some(input.clone());
-                }
-                if let Err(error) = check
-                    && response.contains_pointer()
-                {
-                    crate::widgets::warn_hover(ui, response.rect, error);
-                }
+        for input in activator_inputs(held) {
+            let parsed = niri_xmb::config::gamepad_modset_input(&input).ok();
+            let selected = held
+                .iter()
+                .any(|existing| matches_input(existing, &input, parsed));
+            if !selected && candidate(&input).is_err() {
+                continue;
             }
-        });
+            let response = chip_button(ui, &xhb::input_label(self.template, &input), selected);
+            self.note_content(&response);
+            // Add Modset rings its first choice.
+            if pick_prefix == "modset:new" && std::mem::take(&mut self.buttons.row_focus_pending) {
+                self.focus.sync(response.id);
+            }
+            record_pick_rect(ui.ctx(), &format!("{pick_prefix}:{input}"), response.rect);
+            if response.clicked() {
+                clicked = Some(input.clone());
+            }
+        }
         clicked
     }
 
+    /// The modset row's Hold chips: the lit chip is the button that holds
+    /// this modset; another chip moves the modset to that button.
     pub(super) fn modset_activator_field(&mut self, ui: &mut Ui, index: usize) {
         let path = format!("gamepad.navi.modset.{index}.activator");
         let sets = model_sets(&self.model);
@@ -117,12 +116,8 @@ impl StudioApp {
             return;
         };
         let held = set.activator.clone();
-        let mut picked = None;
-        crate::widgets::field_row_path(ui, Some(&path), "Activator", |ui| {
-            picked = self.activator_chips(ui, "modset:activator", &held, |input| {
-                select_candidate(&sets, index, input).map(|_| ())
-            });
-            false
+        let picked = self.activator_chips(ui, "modset:activator", &held, |input| {
+            select_candidate(&sets, index, input).map(|_| ())
         });
         // A click on the lone selected chip keeps the activator as it is.
         let already = held.len() == 1 && picked.as_deref() == held.first().map(String::as_str);
@@ -132,25 +127,32 @@ impl StudioApp {
         {
             set_json_path(&mut self.model, &path, json!(value));
         }
-        self.show_field_error(ui, &path);
     }
 
-    /// The Add Modset panel: pick the button to hold, and the modset is
-    /// created on it and selected.
-    pub(super) fn new_modset_body(&mut self, ui: &mut Ui) {
+    /// Add Modset: pick the button to hold, and the modset is created on it
+    /// and selected.
+    pub(super) fn new_modset_row(&mut self, ui: &mut Ui) {
+        ui.label(
+            RichText::new(i18n::label_for_key("ui.modset.new", "New Modset"))
+                .color(TEXT)
+                .strong(),
+        );
         let sets = model_sets(&self.model);
-        let mut picked = None;
-        crate::widgets::field_row_path(ui, None, "Activator", |ui| {
-            picked =
-                self.activator_chips(ui, "modset:new", &[], |input| new_candidate(&sets, input));
-            false
-        });
+        let picked =
+            self.activator_chips(ui, "modset:new", &[], |input| new_candidate(&sets, input));
+        ui.add_space(8.0);
+        let cancel = ui.button(i18n::label_for_key("ui.modset.cancel_add", "Cancel"));
+        self.note_content(&cancel);
+        record_pick_rect(ui.ctx(), "modset:cancel-add", cancel.rect);
+        if cancel.clicked() {
+            self.buttons.adding_modset = false;
+        }
         if let Some(input) = picked {
             let index = modset_count(&self.model);
             if let Some(list) = self.model["gamepad"]["navi"]["modset"].as_array_mut() {
                 list.push(json!({"activator": [input], "bindings": {}}));
                 self.buttons.situation = Situation::Set(index);
-                self.buttons.panel = None;
+                self.buttons.adding_modset = false;
                 self.buttons.close_dock();
             }
         }

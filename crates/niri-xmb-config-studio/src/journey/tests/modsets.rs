@@ -179,7 +179,11 @@ fn modset_chips_toggle_base_and_callout_confirm_targets_layer() {
         })
     );
     press_verb(&mut harness, Verb::Close);
+    // A second confirm keeps the layer; Base has its own chip.
     engine_goto(&mut harness, Region::Situations, 1, 20);
+    press_verb(&mut harness, Verb::Confirm);
+    assert_eq!(harness.state().buttons.situation, Situation::Set(0));
+    engine_goto(&mut harness, Region::Situations, 0, 20);
     press_verb(&mut harness, Verb::Confirm);
     assert_eq!(harness.state().buttons.situation, Situation::Desktop);
 }

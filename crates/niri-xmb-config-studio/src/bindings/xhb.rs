@@ -21,6 +21,11 @@ fn derived_label(template: Template, model: &Value, index: usize) -> String {
         .join("+")
 }
 
+/// What a mod button opens when held, for its Base callout.
+pub(super) fn hold_target(model: &Value, index: usize) -> String {
+    explicit_name(model, index).unwrap_or_else(|| "Modset".to_string())
+}
+
 fn explicit_name(model: &Value, index: usize) -> Option<String> {
     let name = model["gamepad"]["navi"]["modset"][index]["name"]
         .as_str()?
@@ -142,15 +147,18 @@ pub(super) fn selected_activator(model: &Value, index: usize, code: &str) -> boo
 }
 
 impl StudioApp {
+    /// Close cancels an open Delete confirmation or Add Modset first.
     pub(crate) fn cancel_layer_delete(&mut self) -> bool {
-        self.buttons.delete_layer.take().is_some()
+        let deleting = self.buttons.delete_layer.take().is_some();
+        deleting | std::mem::take(&mut self.buttons.adding_modset)
     }
 
-    /// Open or close the Add Modset panel, which asks for the button to hold.
-    pub(super) fn add_modset(&mut self) {
-        if new_modset_seed(&self.model, self.template).is_some() {
-            self.buttons.toggle_panel(ButtonsPanel::NewModset);
-        }
+    /// Start or cancel Add Modset. The modset row then asks for the button
+    /// to hold.
+    pub(super) fn add_modset(&mut self, was_adding: bool) {
+        self.buttons.adding_modset =
+            !was_adding && new_modset_seed(&self.model, self.template).is_some();
+        self.buttons.row_focus_pending = self.buttons.adding_modset;
     }
 
     /// One fixed-height row above the drawing: layer chips on the left, one
@@ -207,7 +215,8 @@ impl StudioApp {
         record_toolbar_rect(ui.ctx(), row);
         self.focus
             .register_items(ItemGroup::Situations, None, &items);
-        ui.add_space(self.lane_space());
+        // The layer row below belongs to the chips: no lane gap between.
+        ui.add_space(2.0);
     }
 
     fn toolbar_layers(
@@ -217,10 +226,11 @@ impl StudioApp {
         marks: &[Vec<Color32>],
         items: &mut Vec<(Rect, String)>,
     ) {
-        ui.label(
-            RichText::new(i18n::label_for_key("ui.modset.layers", "Modsets")).color(TEXT_MUTED),
-        );
         for (index, situation) in situations.iter().enumerate() {
+            // Base stands apart: modsets are what a held button switches to.
+            if index == 1 {
+                self.modsets_divider(ui);
+            }
             let label = match situation {
                 Situation::Desktop => "Base".to_string(),
                 Situation::Set(set) => layer_label(self.template, &self.model, *set),
@@ -247,19 +257,18 @@ impl StudioApp {
                 self.activate_situation_tab(index);
             }
         }
-        ui.add_space(2.0);
+        if situations.len() == 1 {
+            self.modsets_divider(ui);
+        }
         let can_add = new_modset_seed(&self.model, self.template).is_some();
+        let label = i18n::label_for_key("ui.modset.add", "Add Modset");
         let response = ui.add_enabled(
             can_add,
-            egui::Button::new(i18n::label_for_key("ui.modset.add", "Add Modset"))
-                .selected(self.buttons.panel == Some(ButtonsPanel::NewModset)),
+            egui::Button::new(label).selected(self.buttons.adding_modset),
         );
         record_pick_rect(ui.ctx(), "layer:add", response.rect);
         if can_add {
-            items.push((
-                response.rect,
-                i18n::label_for_key("ui.modset.add", "Add Modset").to_string(),
-            ));
+            items.push((response.rect, label.to_string()));
         }
         if self
             .focus
@@ -270,6 +279,14 @@ impl StudioApp {
         if response.clicked() {
             self.activate_situation_tab(situations.len());
         }
+    }
+
+    fn modsets_divider(&self, ui: &mut Ui) {
+        ui.add_space(4.0);
+        ui.separator();
+        ui.label(
+            RichText::new(i18n::label_for_key("ui.modset.layers", "Modsets")).color(TEXT_MUTED),
+        );
     }
 
     fn toolbar_panels(&mut self, ui: &mut Ui) {
@@ -324,53 +341,170 @@ impl StudioApp {
             "gamepad.navi.xhb.return_after_action",
             "Clear Latch After Action",
         );
-        if let Situation::Set(index) = self.buttons.situation {
-            let prefix = format!("gamepad.navi.modset.{index}");
-            self.text_field_row(ui, &format!("{prefix}.name"), "Modset Name", None);
-            self.modset_activator_field(ui, index);
-            let delete = ui.button(i18n::label_for_key("ui.modset.delete", "Delete Modset"));
-            self.note_content(&delete);
-            record_pick_rect(ui.ctx(), "modset:delete", delete.rect);
-            let opened = delete.clicked();
-            if opened {
-                self.buttons.delete_layer = Some(index);
-            }
-            if self.buttons.delete_layer == Some(index) {
-                let question =
-                    i18n::label_for_key("ui.modset.delete_confirm", "Delete This Modset?");
-                ui.horizontal(|ui| {
-                    let cancel = ui.button(i18n::label_for_key("ui.modset.cancel", "Keep Modset"));
-                    crate::widgets::warn_hover(ui, cancel.rect, question);
-                    self.note_content(&cancel);
-                    // The confirmation opens on its safe choice.
-                    if opened {
-                        self.focus.sync(cancel.id);
-                    }
-                    record_pick_rect(ui.ctx(), "modset:cancel", cancel.rect);
-                    if cancel.clicked() {
-                        self.buttons.delete_layer = None;
-                    }
-                    let confirm =
-                        ui.button(i18n::label_for_key("ui.modset.confirm_delete", "Delete"));
-                    self.note_content(&confirm);
-                    crate::widgets::warn_hover(ui, confirm.rect, question);
-                    record_pick_rect(ui.ctx(), "modset:confirm-delete", confirm.rect);
-                    if confirm.clicked() {
-                        if let Some(sets) = self.model["gamepad"]["navi"]["modset"].as_array_mut() {
-                            sets.remove(index);
-                        }
-                        self.buttons.delete_layer = None;
-                        self.buttons.situation = Situation::Desktop;
-                        self.buttons.close_dock();
-                    }
-                });
-                // Close (Esc or the pad) cancels in the verb close ladder.
-            }
-            self.show_errors_for_prefix(ui, &format!("{prefix}.bindings"));
+        self.show_exact_field_error(ui, "gamepad.navi.modset");
+    }
+
+    /// The row under the toolbar says what the selected layer is and holds
+    /// its own controls: Base explains itself; a modset shows the button
+    /// that holds it, its name, and Delete; Add Modset asks for the button.
+    /// One fixed height, so switching layers never moves the drawing.
+    pub(super) fn layer_bar(&mut self, ui: &mut Ui) {
+        let width = ui.available_width();
+        let group = open_group(ui, "buttons-layer", "Layer", false);
+        // A narrow page scrolls the row sideways instead of wrapping it, so
+        // the drawing below keeps its place for every layer.
+        let response = ui.allocate_ui_with_layout(
+            Vec2::new(width, TOOLBAR_HEIGHT),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                ui.set_min_size(Vec2::new(width, TOOLBAR_HEIGHT));
+                egui::ScrollArea::horizontal()
+                    .id_salt("buttons-layer-bar")
+                    .max_width(width)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        ui.set_min_height(TOOLBAR_HEIGHT);
+                        ui.horizontal_centered(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            self.layer_bar_row(ui, width);
+                        });
+                    });
+            },
+        );
+        close_group(ui, group, response.response.rect);
+        if let Situation::Set(index) = self.buttons.situation
+            && !self.buttons.adding_modset
+        {
+            self.show_errors_for_prefix(ui, &format!("gamepad.navi.modset.{index}"));
+        }
+        ui.add_space(self.lane_space());
+    }
+
+    fn layer_bar_row(&mut self, ui: &mut Ui, width: f32) {
+        if self.buttons.adding_modset {
+            self.new_modset_row(ui);
+        } else if let Situation::Set(index) = self.buttons.situation {
+            self.modset_row(ui, index, width);
         } else {
             self.buttons.delete_layer = None;
+            ui.label(
+                RichText::new(i18n::label_for_key(
+                    "ui.modset.nothing_held",
+                    "Nothing Held",
+                ))
+                .color(TEXT)
+                .strong(),
+            );
+            ui.label(RichText::new("·").color(TEXT_DIM));
+            ui.label(
+                RichText::new(i18n::label_for_key(
+                    "ui.modset.inherit_base",
+                    "Modsets Inherit Base",
+                ))
+                .color(TEXT_MUTED),
+            );
         }
-        self.show_exact_field_error(ui, "gamepad.navi.modset");
+    }
+
+    fn modset_row(&mut self, ui: &mut Ui, index: usize, width: f32) {
+        let left = ui.cursor().left();
+        self.modset_activator_field(ui, index);
+        ui.add_space(8.0);
+        let path = format!("gamepad.navi.modset.{index}.name");
+        self.inline_text(
+            ui,
+            &path,
+            i18n::label_for_key("ui.modset.name", "Name"),
+            150.0,
+        );
+        ui.add_space(8.0);
+        // Delete stays drawn while its confirmation is open, so the stops
+        // after it keep their order.
+        let confirming = self.buttons.delete_layer == Some(index);
+        let delete = ui.add(
+            egui::Button::new(i18n::label_for_key("ui.modset.delete", "Delete Modset"))
+                .selected(confirming),
+        );
+        self.note_content(&delete);
+        record_pick_rect(ui.ctx(), "modset:delete", delete.rect);
+        if delete.clicked() && !confirming {
+            self.buttons.delete_layer = Some(index);
+            self.buttons.row_focus_pending = true;
+        }
+        if self.buttons.delete_layer == Some(index) {
+            self.delete_confirm(ui, index);
+            return;
+        }
+        let note = i18n::label_for_key("ui.modset.inherit_note", "Dimmed Buttons Use Base");
+        let note_width = ui
+            .painter()
+            .layout_no_wrap(
+                note.to_string(),
+                egui::TextStyle::Body.resolve(ui.style()),
+                TEXT,
+            )
+            .size()
+            .x;
+        let room = left + width - ui.cursor().left();
+        if room > note_width + 12.0 {
+            ui.add_space(room - note_width - 6.0);
+            ui.label(RichText::new(note).color(TEXT_DIM));
+        }
+    }
+
+    fn delete_confirm(&mut self, ui: &mut Ui, index: usize) {
+        let question = i18n::label_for_key("ui.modset.delete_confirm", "Delete This Modset?");
+        let cancel = ui.button(i18n::label_for_key("ui.modset.cancel", "Keep Modset"));
+        crate::widgets::warn_hover(ui, cancel.rect, question);
+        self.note_content(&cancel);
+        // The confirmation opens on its safe choice.
+        if std::mem::take(&mut self.buttons.row_focus_pending) {
+            self.focus.sync(cancel.id);
+        }
+        record_pick_rect(ui.ctx(), "modset:cancel", cancel.rect);
+        if cancel.clicked() {
+            self.buttons.delete_layer = None;
+        }
+        let confirm = ui.button(i18n::label_for_key("ui.modset.confirm_delete", "Delete"));
+        crate::widgets::warn_hover(ui, confirm.rect, question);
+        self.note_content(&confirm);
+        record_pick_rect(ui.ctx(), "modset:confirm-delete", confirm.rect);
+        if confirm.clicked() {
+            if let Some(sets) = self.model["gamepad"]["navi"]["modset"].as_array_mut() {
+                sets.remove(index);
+            }
+            self.buttons.delete_layer = None;
+            self.buttons.situation = Situation::Desktop;
+            self.buttons.close_dock();
+        }
+        // Close (Esc or the pad) cancels in the verb close ladder.
+    }
+
+    /// A one-line text box for the bar, with the same Content stop and
+    /// on-screen keyboard target as a field row.
+    fn inline_text(&mut self, ui: &mut Ui, path: &str, label: &str, width: f32) {
+        let mut value = get_path(&self.model, path)
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let caption = ui.label(RichText::new(label).color(TEXT_MUTED));
+        crate::focus::mark_row(ui, caption.rect, label);
+        let stop = self.content_focus.len();
+        let editor = ui.add(
+            egui::TextEdit::singleline(&mut value)
+                .id(egui::Id::new(("studio-text", path)))
+                .hint_text(
+                    RichText::new(i18n::label_for_key("ui.modset.name_hint", "Optional"))
+                        .color(TEXT_DIM),
+                )
+                .desired_width(width),
+        );
+        self.content_focus.push((editor.id, editor.rect));
+        self.text_stops
+            .push((stop, crate::osk::OskTarget::Model(path.to_string())));
+        if editor.changed() {
+            self.set_text_path(path, value);
+        }
     }
 }
 
@@ -451,6 +585,15 @@ mod tests {
             other.badge.is_none(),
             "another layer's activator is inherited"
         );
+        // Base names what each mod button holds: the default name, or the
+        // user's own.
+        let base = callout_view(Template::Xbox, &model, &Situation::Desktop, "BTN_TL2");
+        assert!(base.detail.ends_with("Hold · Modset"), "{}", base.detail);
+        model["gamepad"]["navi"]["modset"][2]["name"] = json!("Browser");
+        let base = callout_view(Template::Xbox, &model, &Situation::Desktop, "BTN_TL2");
+        assert!(base.detail.ends_with("Hold · Browser"), "{}", base.detail);
+        let plain = callout_view(Template::Xbox, &model, &Situation::Desktop, "BTN_SOUTH");
+        assert!(!plain.detail.contains("Hold"));
         let trigger = callout_view(Template::Xbox, &model, &Situation::Set(2), "BTN_TL2");
         assert_eq!(trigger.badge.as_deref(), Some("Activator Pull"));
         assert_eq!(trigger.main, "Decel");

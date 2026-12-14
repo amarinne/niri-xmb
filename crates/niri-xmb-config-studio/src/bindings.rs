@@ -423,8 +423,6 @@ fn dock_icon_button(
 /// toolbar remembers the choice for the session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ButtonsPanel {
-    /// Opened by Add Modset: choose the button the new modset holds.
-    NewModset,
     LayerSettings,
     PressTogether,
     Display,
@@ -433,7 +431,6 @@ pub(crate) enum ButtonsPanel {
 impl ButtonsPanel {
     pub(super) const fn title(self) -> &'static str {
         match self {
-            Self::NewModset => "Add Modset",
             Self::LayerSettings => "Modset Settings",
             Self::PressTogether => "Press Together",
             Self::Display => "Display",
@@ -443,7 +440,6 @@ impl ButtonsPanel {
     /// Page-rect key of the toolbar toggle, so headless probes can find it.
     pub(super) const fn pick_key(self) -> &'static str {
         match self {
-            Self::NewModset => "layer:add",
             Self::LayerSettings => "modset:settings",
             Self::PressTogether => "modset:press-together",
             Self::Display => "display",
@@ -576,6 +572,11 @@ pub(crate) struct PageState {
     /// click that happened frames ago.
     explored_synced: Option<String>,
     delete_layer: Option<usize>,
+    /// Add Modset is asking for the button the new modset holds.
+    pub(crate) adding_modset: bool,
+    /// Delete or Add was just pressed: the ring moves to the row's first
+    /// choice (Keep Modset, or the first Hold chip).
+    row_focus_pending: bool,
     /// Modifiers lit on the dock keyboard, in stored order, and the control
     /// they were last synced to.
     key_mods: Vec<&'static str>,
@@ -1249,6 +1250,12 @@ pub(crate) fn callout_view(
             }
             if !combos.is_empty() {
                 detail.push(format!("Tap · {}", combos.join(" + ")));
+            }
+            // Base names the modset a mod button opens when held.
+            for set in 0..modset_count(model) {
+                if xhb::selected_activator(model, set, code) {
+                    detail.push(format!("Hold · {}", xhb::hold_target(model, set)));
+                }
             }
             view.detail = detail.join(" · ");
         }

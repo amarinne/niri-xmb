@@ -8,16 +8,14 @@ impl StudioApp {
     /// Select a situation tab by index, from a pointer click or Enter on a
     /// focused tab. The trailing "+ Modset" tab creates a valid modset. Out-of-range indices are ignored.
     pub(crate) fn activate_situation_tab(&mut self, index: usize) {
+        let was_adding = self.buttons.adding_modset;
         self.cancel_layer_delete();
         let situations = visible_situations(&self.model);
         if index == situations.len() {
-            self.add_modset();
+            self.add_modset(was_adding);
         } else if let Some(situation) = situations.get(index) {
-            self.buttons.situation = if self.buttons.situation == *situation {
-                Situation::Desktop
-            } else {
-                situation.clone()
-            };
+            // Base has its own chip, so a second click keeps the layer.
+            self.buttons.situation = situation.clone();
         }
         self.follow_dock_to_situation();
     }

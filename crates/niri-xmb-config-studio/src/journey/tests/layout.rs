@@ -84,18 +84,20 @@ fn buttons_toolbar_toggles_are_exclusive_and_keep_toolbar_and_drawing_still() {
         assert_eq!(rects.drawing, Some(drawing), "{key}: drawing stays put");
     };
 
+    let settings_open = |harness: &Harness<StudioApp>| {
+        harness
+            .state()
+            .focus
+            .nodes()
+            .iter()
+            .any(|node| node.label == "Enable Modsets")
+    };
     click(&mut harness, "modset:settings");
     assert_eq!(
         harness.state().buttons.panel,
         Some(ButtonsPanel::LayerSettings)
     );
-    assert!(
-        page_rects(&harness.ctx)
-            .picks
-            .iter()
-            .any(|(name, _)| name == "modset:delete"),
-        "Layer settings content is open"
-    );
+    assert!(settings_open(&harness), "Modset settings content is open");
 
     click(&mut harness, "modset:press-together");
     assert_eq!(
@@ -103,10 +105,7 @@ fn buttons_toolbar_toggles_are_exclusive_and_keep_toolbar_and_drawing_still() {
         Some(ButtonsPanel::PressTogether)
     );
     assert!(
-        !page_rects(&harness.ctx)
-            .picks
-            .iter()
-            .any(|(name, _)| name == "modset:delete"),
+        !settings_open(&harness),
         "opening one panel closes the other"
     );
     assert!(
@@ -435,11 +434,13 @@ fn pointer_on_partially_visible_text_field_does_not_reveal_its_cursor() {
         .unwrap()
         .1;
     pointer(&mut harness, settings.center(), true);
-    let id = analog::field(&harness, "Modset Name");
+    // The modset Name box sits near the page top: cut it at the viewport's
+    // top edge.
+    let id = analog::field(&harness, "Name");
     let rect = harness.state().focus.node(id).unwrap().rect;
     let scroll = harness.state().content_scroll_id.unwrap();
     let mut state = egui::scroll_area::State::load(&harness.ctx, scroll).unwrap();
-    state.offset.y = (offset(&harness) + rect.top() - viewport(&harness).bottom() + 5.0)
+    state.offset.y = (offset(&harness) + rect.center().y - viewport(&harness).top())
         .clamp(0.0, harness.state().content_scroll_max);
     state.store(&harness.ctx, scroll);
     harness.step();
