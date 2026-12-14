@@ -410,6 +410,7 @@ fn render_studio_png() {
         if let Ok(panel) = std::env::var("SHOT_PANEL") {
             app.buttons.panel = match panel.as_str() {
                 "layers" | "layer-settings" => Some(crate::bindings::ButtonsPanel::LayerSettings),
+                "new-modset" => Some(crate::bindings::ButtonsPanel::NewModset),
                 "press" | "press-together" => Some(crate::bindings::ButtonsPanel::PressTogether),
                 "display" => Some(crate::bindings::ButtonsPanel::Display),
                 "none" | "" => None,

@@ -324,6 +324,7 @@ BTN_DPAD_LEFT = "key.left"
 BTN_DPAD_RIGHT = "key.right"
 # Keyboard output uses Linux evdev names through the daemon's virtual keyboard.
 # Examples: key.esc, key.leftctrl, key.enter, key.space, key.a, key.f12.
+# Join up to 4 keys with + to hold them together: key.leftctrl+w, key.ctrl+shift+t.
 # An activator or combo member runs its own action on release when its modset
 # action was not used, so a plain tap of LB/RB still sends back/forward.
 # xmb.toggle opens the manual popup and closes it when it is already open.

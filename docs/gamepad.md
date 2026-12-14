@@ -39,7 +39,7 @@ Run `sudo ./scripts/install-udev-rule.sh` with no flags to install both the game
 
 ### 2. Synthetic keyboard bindings (`/dev/uinput`)
 
-Navi `key.*` bindings emit synthetic keyboard events through `/dev/uinput`. Your user needs write access to `/dev/uinput` and the `uinput` kernel module must be loaded.
+Navi `key.*` bindings emit synthetic keyboard events through `/dev/uinput`. Join up to 4 keys with `+` to hold them together, for example `key.leftctrl+w`. Your user needs write access to `/dev/uinput` and the `uinput` kernel module must be loaded.
 
 Most distributions grant this either through a `uinput` group or a `uaccess` udev rule for `KERNEL=="uinput"`:
 

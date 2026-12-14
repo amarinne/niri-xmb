@@ -58,10 +58,12 @@ fn modset_add_edit_validate_save_reload_delete_keys_only() {
         .len();
     engine_goto(&mut harness, Region::Situations, before + 1, 20);
     press_verb(&mut harness, Verb::Confirm);
+    // Add asks for the button to hold; picking one creates the modset on it.
+    activate(&mut harness, "new:BTN_THUMBR");
     assert_eq!(harness.state().buttons.situation, Situation::Set(before));
     assert!(
         harness.state().field_errors.is_empty(),
-        "Add seeds a valid entry"
+        "Add creates a valid entry"
     );
     activate(&mut harness, "settings");
     replace(&mut harness, "name", "Custom navigation");

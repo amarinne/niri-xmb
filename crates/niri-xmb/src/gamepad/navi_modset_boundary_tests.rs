@@ -157,7 +157,7 @@ fn desktop_keys_hold_modifiers_ignore_device_repeat_and_never_repeat_on_tick() {
     );
     assert_eq!(
         tracker.keyboard_hold.get(&K::BTN_EAST.0),
-        Some(&K::KEY_LEFTCTRL.0)
+        Some(&crate::config::KeyChord::single(K::KEY_LEFTCTRL.0))
     );
     assert_eq!(
         tracker.update(&key(K::BTN_EAST, 0)),

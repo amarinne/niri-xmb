@@ -187,7 +187,11 @@ pub fn run() -> Result<()> {
             .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(log_filter(cli.verbose))),
         None => tracing_subscriber::EnvFilter::new(log_filter(cli.verbose)),
     };
-    tracing_subscriber::fmt().with_env_filter(filter).init();
+    // Logs go to stderr: stdout carries machine output such as `config-json`.
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        .init();
 
     if cli.init_config {
         if cli.command.is_some() {

@@ -119,8 +119,8 @@ fn keyboard_codes(config: &GamepadConfig) -> Result<BTreeSet<u16>> {
                 .iter()
                 .flat_map(|set| set.bindings.values()),
         ) {
-            if let NaviAction::Key(code) = parse_navi_action(action)? {
-                codes.insert(code);
+            if let NaviAction::Key(chord) = parse_navi_action(action)? {
+                codes.extend(chord.codes());
             }
         }
     }

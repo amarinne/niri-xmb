@@ -62,6 +62,7 @@ impl StudioApp {
         let response = frame.show(ui, |ui| {
             ui.set_width((width - margin).max(0.0));
             match panel {
+                ButtonsPanel::NewModset => self.new_modset_body(ui),
                 ButtonsPanel::LayerSettings => self.layer_settings_body(ui),
                 ButtonsPanel::PressTogether => self.press_together_body(ui),
                 ButtonsPanel::Display => self.display_panel(ui),
@@ -908,7 +909,14 @@ impl StudioApp {
                 self.buttons.explored.clone().unwrap_or_default(),
             );
         });
-        match dock_picker(ui, situation, current.as_deref().unwrap_or(""), &needle) {
+        self.sync_key_modifiers(code, situation, current.as_deref().unwrap_or(""));
+        match dock_picker(
+            ui,
+            situation,
+            current.as_deref().unwrap_or(""),
+            &needle,
+            &mut self.buttons.key_mods,
+        ) {
             Some(DockPick::Explore(action)) => {
                 // A plain click only shows where the action is used.
                 self.buttons.explored = if self.buttons.explored.as_deref() == Some(&action) {

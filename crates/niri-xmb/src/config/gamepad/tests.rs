@@ -209,18 +209,46 @@ fn gamepad_navi_config_parses_and_validates() {
 }
 
 #[test]
+fn gamepad_navi_key_combos_parse_in_press_order() {
+    let NaviAction::Key(chord) = parse_navi_action("key.leftctrl+leftshift+t").unwrap() else {
+        panic!("combo parses as a key action");
+    };
+    assert_eq!(
+        chord.codes(),
+        [
+            KeyCode::KEY_LEFTCTRL.0,
+            KeyCode::KEY_LEFTSHIFT.0,
+            KeyCode::KEY_T.0
+        ]
+    );
+    assert_eq!(
+        parse_navi_action("key.ctrl+w").unwrap(),
+        parse_navi_action("key.leftctrl+w").unwrap()
+    );
+    for bad in [
+        "key.leftctrl+",
+        "key.+w",
+        "key.ctrl+leftctrl",
+        "key.ctrl+shift+alt+super+t",
+        "key.ctrl+nosuchkey",
+    ] {
+        assert!(parse_navi_action(bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
 fn gamepad_navi_keyboard_actions_parse() {
     assert_eq!(
         parse_navi_action("key.esc").unwrap(),
-        NaviAction::Key(KeyCode::KEY_ESC.0)
+        NaviAction::Key(KeyChord::single(KeyCode::KEY_ESC.0))
     );
     assert_eq!(
         parse_navi_action("keyboard.enter").unwrap(),
-        NaviAction::Key(KeyCode::KEY_ENTER.0)
+        NaviAction::Key(KeyChord::single(KeyCode::KEY_ENTER.0))
     );
     assert_eq!(
         parse_navi_action("key.leftctrl").unwrap(),
-        NaviAction::Key(KeyCode::KEY_LEFTCTRL.0)
+        NaviAction::Key(KeyChord::single(KeyCode::KEY_LEFTCTRL.0))
     );
     for (action, expected) in [
         ("key.home", KeyCode::KEY_HOME),
@@ -246,7 +274,7 @@ fn gamepad_navi_keyboard_actions_parse() {
     ] {
         assert_eq!(
             parse_navi_action(action).unwrap(),
-            NaviAction::Key(expected.0),
+            NaviAction::Key(KeyChord::single(expected.0)),
             "{action}"
         );
     }

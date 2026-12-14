@@ -129,8 +129,34 @@ pub enum NaviAction {
     Niri(NaviNiriAction),
     /// Open the manual popup, or close it when it is already open.
     XmbToggle,
-    /// Emit a Linux input key through the daemon's virtual keyboard device.
-    Key(u16),
+    /// Emit Linux input keys through the daemon's virtual keyboard device:
+    /// one key, or a combo such as Ctrl+W held and released together.
+    Key(KeyChord),
+}
+
+/// Most keys one keyboard action may hold at once, such as Ctrl+Shift+Alt+T.
+pub const KEY_CHORD_MAX: usize = 4;
+
+/// One to [`KEY_CHORD_MAX`] distinct evdev key codes. Keys press in order and
+/// release in reverse, so `key.leftctrl+w` sends Ctrl down, W down, W up,
+/// Ctrl up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct KeyChord {
+    codes: [u16; KEY_CHORD_MAX],
+    len: u8,
+}
+
+impl KeyChord {
+    pub const fn single(code: u16) -> Self {
+        let mut codes = [0; KEY_CHORD_MAX];
+        codes[0] = code;
+        Self { codes, len: 1 }
+    }
+
+    /// Keys in press order.
+    pub fn codes(&self) -> &[u16] {
+        &self.codes[..usize::from(self.len)]
+    }
 }
 
 /// Parse a navi action string from the config.
@@ -140,7 +166,7 @@ pub fn parse_navi_action(value: &str) -> Result<NaviAction> {
         .strip_prefix("key.")
         .or_else(|| value.strip_prefix("keyboard."))
     {
-        return Ok(NaviAction::Key(keyboard_key_code(name)?));
+        return Ok(NaviAction::Key(key_chord(name)?));
     }
     let action = match value.as_str() {
         "pointer.left" => NaviAction::Pointer(PointerButton::Left),
@@ -182,6 +208,29 @@ pub fn parse_navi_action(value: &str) -> Result<NaviAction> {
         ),
     };
     Ok(action)
+}
+
+/// Parse `esc` or a `+`-joined combo such as `leftctrl+leftshift+t`.
+fn key_chord(names: &str) -> Result<KeyChord> {
+    let mut chord = KeyChord {
+        codes: [0; KEY_CHORD_MAX],
+        len: 0,
+    };
+    for name in names.split('+') {
+        if name.trim().is_empty() {
+            anyhow::bail!("empty key in keyboard combo {names:?}");
+        }
+        let code = keyboard_key_code(name)?;
+        if chord.codes().contains(&code) {
+            anyhow::bail!("keyboard combo {names:?} repeats {name:?}");
+        }
+        if usize::from(chord.len) == KEY_CHORD_MAX {
+            anyhow::bail!("keyboard combo {names:?} has more than {KEY_CHORD_MAX} keys");
+        }
+        chord.codes[usize::from(chord.len)] = code;
+        chord.len += 1;
+    }
+    Ok(chord)
 }
 
 /// Parse a compact keyboard action name such as `key.esc`, `key.enter`, or
