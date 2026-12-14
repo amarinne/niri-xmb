@@ -222,6 +222,34 @@ fn gamepad_navi_keyboard_actions_parse() {
         parse_navi_action("key.leftctrl").unwrap(),
         NaviAction::Key(KeyCode::KEY_LEFTCTRL.0)
     );
+    for (action, expected) in [
+        ("key.home", KeyCode::KEY_HOME),
+        ("key.end", KeyCode::KEY_END),
+        ("key.pageup", KeyCode::KEY_PAGEUP),
+        ("key.pgup", KeyCode::KEY_PAGEUP),
+        ("key.pagedown", KeyCode::KEY_PAGEDOWN),
+        ("key.pgdn", KeyCode::KEY_PAGEDOWN),
+        ("key.insert", KeyCode::KEY_INSERT),
+        ("key.ins", KeyCode::KEY_INSERT),
+        ("key.sysrq", KeyCode::KEY_SYSRQ),
+        ("key.prtsc", KeyCode::KEY_SYSRQ),
+        ("key.scrolllock", KeyCode::KEY_SCROLLLOCK),
+        ("key.scrlk", KeyCode::KEY_SCROLLLOCK),
+        ("key.pause", KeyCode::KEY_PAUSE),
+        ("key.compose", KeyCode::KEY_COMPOSE),
+        ("key.capslock", KeyCode::KEY_CAPSLOCK),
+        ("key.numlock", KeyCode::KEY_NUMLOCK),
+        ("key.kpenter", KeyCode::KEY_KPENTER),
+        ("key.kpdot", KeyCode::KEY_KPDOT),
+        ("key.kpslash", KeyCode::KEY_KPSLASH),
+        ("key.kpasterisk", KeyCode::KEY_KPASTERISK),
+    ] {
+        assert_eq!(
+            parse_navi_action(action).unwrap(),
+            NaviAction::Key(expected.0),
+            "{action}"
+        );
+    }
 }
 
 #[test]
