@@ -43,7 +43,7 @@ Thumbs.db
 AGENTS.md
 CLAUDE.md
 AI-DECLARATION.md
-/scripts/papercut.sh
+/.private/
 
 # Machine-specific documents
 MACHINE_PROFILE.md
