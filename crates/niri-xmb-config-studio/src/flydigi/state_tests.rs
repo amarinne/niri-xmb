@@ -1923,3 +1923,157 @@ fn lighting_card_colour_controls_register_controller_operable_text_stops() {
         );
     });
 }
+
+/// Serves fixture data and reports the given link for its next session.
+struct LinkSource(Option<Link>);
+
+impl Source for LinkSource {
+    fn open_page(&mut self, _: OpenTarget) -> Result<PageLoad, String> {
+        Err("unused".into())
+    }
+    fn switch_controller(&mut self) -> Result<PageLoad, String> {
+        Err("unused".into())
+    }
+    fn load_slot(&mut self, slot: usize) -> Result<SlotLoad, String> {
+        match &self.0 {
+            Some(Link::Lost(error)) => Err(error.clone()),
+            _ => Ok(SlotLoad {
+                slot,
+                profile: fixture::config(slot),
+                lighting: fixture::led(),
+                input: fixture::restored_input(),
+            }),
+        }
+    }
+    fn save(
+        &mut self,
+        _: usize,
+        _: Option<&ControllerConfig>,
+        _: Option<&LedConfigV2>,
+        _: &Snapshot,
+    ) -> Result<SaveReport, SaveFailure> {
+        Ok(SaveReport {
+            message: "Slot 1 saved and verified".into(),
+            backup: None,
+            input: RestoreReport {
+                state: RestoreState::Disconnected,
+                waited_ms: 0,
+                detail: String::new(),
+            },
+            stored: None,
+        })
+    }
+    fn take_link(&mut self) -> Option<Link> {
+        self.0.take()
+    }
+}
+
+/// A page on fixture data whose jobs run through the real worker.
+fn linked_page(link: Link) -> Page {
+    let (mut page, _, _) = manual();
+    let mut live = Page::with_source(LinkSource(Some(link)));
+    page.jobs = live.jobs.take();
+    page.events = live.events.take();
+    page.latest = std::sync::Arc::clone(&live.latest);
+    page
+}
+
+fn settle(page: &mut Page) {
+    for _ in 0..400 {
+        page.poll();
+        if !page.busy() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("the controller job did not finish");
+}
+
+#[test]
+fn reading_a_slot_refreshes_battery_connection_and_active_slot() {
+    let mut fresh = fixture::summary().unwrap();
+    fresh.battery = Battery::from_raw(0x12);
+    fresh.connect = ConnectType::Wireless;
+    fresh.active = 3;
+    let mut page = linked_page(Link::Seen(Box::new(fresh)));
+    let before = page.summary.clone().unwrap();
+    assert_ne!(before.battery, Battery::from_raw(0x12));
+
+    page.read_selected();
+    settle(&mut page);
+    let summary = page.summary.as_ref().expect("still connected");
+    assert_eq!(summary.battery.describe(), "charging (level 2/5)");
+    assert_eq!(summary.connect, ConnectType::Wireless);
+    assert_eq!(summary.active, 3);
+    assert_eq!(summary.slots[1].name, before.slots[1].name);
+    assert!(page.config.is_some());
+}
+
+#[test]
+fn a_read_that_finds_no_controller_shows_it_disconnected_and_keeps_edits() {
+    let mut page = linked_page(Link::Lost("FlyDigi Vader 4 not found".into()));
+    page.config.as_mut().unwrap().name = "Edited".into();
+    page.read_selected();
+    settle(&mut page);
+    assert!(page.summary.is_none(), "no stale battery or Connected chip");
+    assert_eq!(
+        page.summary_error.as_deref(),
+        Some("FlyDigi Vader 4 not found")
+    );
+    assert_eq!(page.config.as_ref().unwrap().name, "Edited");
+    assert!(!page.can_request_save());
+    assert_eq!(page.save_block_reason(), "Controller disconnected");
+}
+
+#[test]
+fn unplugging_after_a_verified_save_reports_both_facts() {
+    let mut page = linked_page(Link::Lost("controller disconnected".into()));
+    page.config.as_mut().unwrap().name = "Edited".into();
+    page.invalidate();
+    page.update_derived();
+    assert!(page.request_save());
+    page.confirm_save();
+    settle(&mut page);
+    assert!(page.summary.is_none());
+    assert!(!page.dirty(), "the save was verified before the unplug");
+    let notice = page.notice.as_ref().unwrap();
+    assert!(
+        notice.text.contains("saved and verified"),
+        "{}",
+        notice.text
+    );
+    assert!(notice.text.contains("disconnected"), "{}", notice.text);
+}
+
+#[test]
+fn only_leaving_the_bus_counts_as_a_lost_link() {
+    for (state, lost) in [
+        (RestoreState::Restored, false),
+        (RestoreState::Stalled, false),
+        (RestoreState::Disconnected, true),
+    ] {
+        let mut source = UsbSource::default();
+        source.note_release(&RestoreReport {
+            state,
+            waited_ms: 0,
+            detail: String::new(),
+        });
+        assert_eq!(matches!(source.take_link(), Some(Link::Lost(_))), lost);
+    }
+}
+
+#[test]
+fn a_link_from_an_abandoned_request_is_ignored() {
+    let (mut page, events, _jobs) = manual();
+    page.read_slot(1);
+    let old = page.request_id;
+    page.read_slot(2);
+    events
+        .send(Event::Link {
+            id: old,
+            link: Link::Lost("late".into()),
+        })
+        .unwrap();
+    page.poll();
+    assert!(page.summary.is_some());
+}

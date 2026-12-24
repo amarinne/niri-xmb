@@ -26,7 +26,7 @@ use niri_xmb::flydigi::cli::{
 use niri_xmb::flydigi::config::{ControllerConfig, PROFILE_SLOTS};
 use niri_xmb::flydigi::led::LedConfigV2;
 use niri_xmb::flydigi::protocol::{
-    Battery, ConfigReader, ConnectType, DeviceInfo, FlydigiTransport, RestoreReport,
+    Battery, ConfigReader, ConnectType, DeviceInfo, FlydigiTransport, RestoreReport, RestoreState,
 };
 use std::collections::BTreeMap;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -148,7 +148,17 @@ enum Job {
     },
 }
 
+/// What the latest USB session showed about the controller itself.
+pub(crate) enum Link {
+    /// It answered: battery, connection, and active slot are current.
+    Seen(Box<Summary>),
+    /// It did not answer, or it left the bus during the session.
+    Lost(String),
+}
+
 enum Event {
+    /// Sent before the result of a slot read or save from the same session.
+    Link { id: u64, link: Link },
     Summary {
         id: u64,
         result: Result<Box<PageLoad>, String>,
@@ -232,6 +242,10 @@ pub(crate) trait Source: Send + 'static {
         led: Option<&LedConfigV2>,
         original: &Snapshot,
     ) -> Result<SaveReport, SaveFailure>;
+    /// Take what the last `load_slot` or `save` session learned, if anything.
+    fn take_link(&mut self) -> Option<Link> {
+        None
+    }
 }
 
 const DIFFERENT_CONTROLLER_PREFIX: &str = "A different controller answered";
@@ -262,12 +276,17 @@ pub(crate) enum OpenTarget {
 #[derive(Default)]
 struct UsbSource {
     uid: Option<[u8; 4]>,
+    link: Option<Link>,
 }
 
 impl UsbSource {
-    fn open(&self) -> Result<(FlydigiTransport, DeviceInfo), String> {
-        let (transport, info) =
-            FlydigiTransport::open_and_identify().map_err(|error| format!("{error:#}"))?;
+    fn open(&mut self) -> Result<(FlydigiTransport, DeviceInfo), String> {
+        self.link = None;
+        let (transport, info) = FlydigiTransport::open_and_identify().map_err(|error| {
+            let error = format!("{error:#}");
+            self.link = Some(Link::Lost(error.clone()));
+            error
+        })?;
         if self.uid.is_some_and(|uid| uid != info.uid) {
             let input = transport.release();
             return Err(format!(
@@ -275,7 +294,22 @@ impl UsbSource {
                 input.message()
             ));
         }
+        self.link = summary_from(&info, transport.info().describe())
+            .ok()
+            .map(|summary| Link::Seen(Box::new(summary)));
         Ok((transport, info))
+    }
+
+    fn release(&mut self, transport: FlydigiTransport) -> RestoreReport {
+        let input = transport.release();
+        self.note_release(&input);
+        input
+    }
+
+    fn note_release(&mut self, input: &RestoreReport) {
+        if input.state == RestoreState::Disconnected {
+            self.link = Some(Link::Lost(input.message()));
+        }
     }
 }
 
@@ -323,7 +357,7 @@ impl Source for UsbSource {
         let (mut transport, _) = self.open()?;
         let profile = read_profile(&mut transport, slot);
         let lighting = read_lighting(&mut transport, slot);
-        let input = transport.release();
+        let input = self.release(transport);
         Ok(SlotLoad {
             slot,
             profile,
@@ -380,7 +414,7 @@ impl Source for UsbSource {
                             config: Some(config),
                             led: None,
                         });
-                    let input = transport.release();
+                    let input = self.release(transport);
                     let mut failed = failure(
                         format!("profile: {error:#}"),
                         false,
@@ -421,7 +455,7 @@ impl Source for UsbSource {
                             config: stored_config,
                             led: stored_led,
                         });
-                    let input = transport.release();
+                    let input = self.release(transport);
                     let mut failed = failure(
                         format!("lighting: {error:#}"),
                         profile_written,
@@ -436,7 +470,7 @@ impl Source for UsbSource {
             }
         }
         let stored = read_saved_sections(&mut transport, slot, profile_written, lighting_written);
-        let input = transport.release();
+        let input = self.release(transport);
         let stored = match stored {
             Ok(stored) => stored,
             Err((error, partial)) => {
@@ -468,6 +502,17 @@ impl Source for UsbSource {
             stored: Some(Box::new(stored)),
         })
     }
+
+    fn take_link(&mut self) -> Option<Link> {
+        self.link.take()
+    }
+}
+
+/// Report the session's link ahead of its result. False once the page is gone.
+fn send_link(id: u64, source: &mut dyn Source, events: &Sender<Event>) -> bool {
+    source
+        .take_link()
+        .is_none_or(|link| events.send(Event::Link { id, link }).is_ok())
 }
 
 fn send_page_load(
@@ -564,7 +609,11 @@ fn worker(
                 if id != latest.load(std::sync::atomic::Ordering::Relaxed) {
                     continue;
                 }
-                match source.load_slot(slot) {
+                let load = source.load_slot(slot);
+                if !send_link(id, source.as_mut(), &events) {
+                    break;
+                }
+                match load {
                     Ok(load) => {
                         let failed = load.profile.is_err();
                         if events
@@ -623,7 +672,11 @@ fn worker(
                     config: config.as_deref().cloned(),
                     led: led.as_deref().cloned(),
                 };
-                let result = match source.save(slot, config.as_deref(), led.as_deref(), &original) {
+                let saved = source.save(slot, config.as_deref(), led.as_deref(), &original);
+                if !send_link(id, source.as_mut(), &events) {
+                    break;
+                }
+                let result = match saved {
                     Ok(mut report) => match report
                         .stored
                         .take()
@@ -1356,6 +1409,11 @@ impl Page {
                 }
             };
             match event {
+                Event::Link { id, link } => {
+                    if id == self.request_id {
+                        self.apply_link(link);
+                    }
+                }
                 Event::Summary {
                     id,
                     result,
@@ -1618,6 +1676,28 @@ impl Page {
             } else {
                 "Controller read timed out; retry the read"
             });
+        }
+    }
+
+    /// Keep the status card on what the controller last said, so it cannot show
+    /// an old battery level or stay connected after a failed session.
+    fn apply_link(&mut self, link: Link) {
+        self.invalidate();
+        match link {
+            Link::Seen(mut summary) => {
+                if let Some(previous) = &self.summary
+                    && previous.uid == summary.uid
+                {
+                    summary.slots.clone_from(&previous.slots);
+                }
+                self.summary = Some(*summary);
+                self.summary_error = None;
+            }
+            Link::Lost(error) => {
+                self.summary = None;
+                self.summary_error = Some(error);
+                self.pending_write = None;
+            }
         }
     }
 
