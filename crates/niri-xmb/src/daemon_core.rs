@@ -200,6 +200,27 @@ impl DaemonCore {
         Ok(())
     }
 
+    /// Close a popup the user did not close, leaving a bar drag alone.
+    ///
+    /// A click on a peek overlay promotes it, and a panel that lost its surface
+    /// already cancelled its own press, so a window press here is from a bar.
+    fn dismiss_popup<S: SurfaceSink>(
+        &mut self,
+        surfaces: &mut S,
+        renderer: &mut Renderer,
+    ) -> Result<()> {
+        let bar_press = self
+            .panel
+            .take_press()
+            .filter(|press| matches!(press.target, PressTarget::Window { .. }));
+        self.close_popup(surfaces, renderer)?;
+        if let Some(press) = bar_press {
+            self.panel.begin_press(press);
+        }
+        self.dirty = true;
+        Ok(())
+    }
+
     /// Apply one event-stream snapshot update together with its reconnect epoch.
     pub(crate) fn sync_snapshot_update<S: SurfaceSink>(
         &mut self,
@@ -439,17 +460,7 @@ impl DaemonCore {
                         self.now,
                     )))
         {
-            // A click on the overlay promotes it, so a window press here came
-            // from a bar and outlives the overlay.
-            let bar_press = self
-                .panel
-                .take_press()
-                .filter(|press| matches!(press.target, PressTarget::Window { .. }));
-            self.close_popup(surfaces, renderer)?;
-            if let Some(press) = bar_press {
-                self.panel.begin_press(press);
-            }
-            self.dirty = true;
+            self.dismiss_popup(surfaces, renderer)?;
         }
         Ok(())
     }
@@ -478,8 +489,7 @@ impl DaemonCore {
         if self.now.duration_since(since) >= popup_lost_grace(config) {
             tracing::info!(outputs = ?self.panel.outputs(), "panel lost its outputs; closing it");
             self.popup_lost_since = None;
-            self.close_popup(surfaces, renderer)?;
-            self.dirty = true;
+            self.dismiss_popup(surfaces, renderer)?;
         }
         Ok(())
     }

@@ -1773,6 +1773,28 @@ fn a_panel_whose_output_vanished_closes_instead_of_staying_open_unseen() {
     }
 }
 
+/// The panel's display going away has nothing to do with a drag on a bar that
+/// is still there.
+#[test]
+fn a_bar_drag_survives_the_panel_losing_its_output() {
+    let config = Config::default();
+    let mut renderer = Renderer::new();
+    let mut surfaces = FakeSurfaceSink::new(&["DP-1", "DP-2"]);
+    let mut state = DaemonCore::new(build_sim_snapshot(1), Instant::now());
+    state
+        .panel
+        .open_peek(HashSet::from(["DP-2".to_string()]), None);
+    state.panel.begin_press(sim_window_drag());
+    for _ in 0..2 {
+        state
+            .close_lost_popup(&mut surfaces, &mut renderer, &config)
+            .unwrap();
+        state.now += Duration::from_secs(1);
+    }
+    assert_eq!(state.panel.mode(), PopupMode::Hidden);
+    assert!(state.panel.is_pressed(), "the bar drag was cancelled");
+}
+
 /// Follow-active moves to the output that took focus rather than closing.
 #[test]
 fn a_follow_active_panel_moves_when_its_output_vanishes() {

@@ -7,7 +7,7 @@ use std::os::unix::net::UnixListener;
 /// Subscribers order frames by `(epoch, generation, content_revision)`, so
 /// an urgency change that moves neither counter is dropped as a repeat.
 #[test]
-fn urgency_changes_advance_the_content_revision_only() {
+fn urgency_changes_advance_the_generation_once() {
     let dir = SocketTestDir::new("urg");
     let mut query = QuerySocket::for_path(dir.join("absent.sock"));
     let mut state = NiriState::default();
@@ -36,15 +36,15 @@ fn urgency_changes_advance_the_content_revision_only() {
         let before = state.snapshot();
         assert!(apply_event(&mut state, event.clone(), &mut query));
         let after = state.snapshot();
-        assert_eq!(after.generation, before.generation, "{event:?}");
+        assert_eq!(after.content_revision, before.content_revision, "{event:?}");
         assert_eq!(
-            after.content_revision,
-            before.content_revision + 1,
+            after.generation,
+            before.generation + 1,
             "{event:?} must reach subscribers"
         );
         // Repeating the same state is not a change.
         assert!(!apply_event(&mut state, event, &mut query));
-        assert_eq!(state.snapshot().content_revision, after.content_revision);
+        assert_eq!(state.snapshot().generation, after.generation);
     }
 }
 

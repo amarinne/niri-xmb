@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Fix urgent windows and workspaces not lighting up in the Noctalia strip until something else changed: urgency now advances `content_revision`, so stream subscribers no longer discard the frame as a repeat.
+- Fix urgent windows and workspaces not lighting up in the Noctalia strip or the built-in bar until something else changed: urgency now advances `generation`, so neither discards the update as a repeat.
 - Fix the daemon exiting when it starts with every display off or unplugged; it now waits for an output to attach.
 - Fix the panel staying open unseen after its display is unplugged or power-cycled, which made the next toggle do nothing and kept peek off.
 - Fix a drag surviving the loss of the surface it started on, where a later click could drop the window; and fix a bar drag being cancelled when the peek overlay timed out.
