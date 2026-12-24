@@ -2027,7 +2027,7 @@ fn a_read_that_finds_no_controller_shows_it_disconnected_and_keeps_edits() {
 }
 
 #[test]
-fn unplugging_after_a_verified_save_reports_both_facts() {
+fn unplugging_after_a_verified_save_reports_each_fact_in_one_place() {
     let mut page = linked_page(Link::Lost("controller disconnected".into()));
     page.config.as_mut().unwrap().name = "Edited".into();
     page.invalidate();
@@ -2038,12 +2038,12 @@ fn unplugging_after_a_verified_save_reports_both_facts() {
     assert!(page.summary.is_none());
     assert!(!page.dirty(), "the save was verified before the unplug");
     let notice = page.notice.as_ref().unwrap();
-    assert!(
-        notice.text.contains("saved and verified"),
-        "{}",
-        notice.text
+    assert_eq!(notice.text, "Slot 1 saved and verified");
+    assert!(!notice.error);
+    assert_eq!(
+        page.summary_error.as_deref(),
+        Some("controller disconnected")
     );
-    assert!(notice.text.contains("disconnected"), "{}", notice.text);
 }
 
 #[test]
@@ -2128,6 +2128,10 @@ fn a_failed_save_still_reports_what_the_status_card_cannot() {
     let text = &page.notice.as_ref().expect("uncertain write").text;
     assert!(text.contains("device state unknown"), "{text}");
     assert!(text.contains("/backups/slot0.bin"), "{text}");
+    assert_eq!(
+        page.summary_error.as_deref(),
+        Some("controller disconnected")
+    );
 }
 
 #[test]
@@ -2172,4 +2176,70 @@ fn unplugging_during_a_refresh_does_not_leave_the_card_connected() {
     assert!(page.summary.is_none());
     assert_eq!(page.summary_error, Some(unplugged().message()));
     assert!(page.notice.is_none(), "the status card carries the error");
+}
+
+/// Uses the strings the worker builds, through the page's own event handler.
+#[test]
+fn unplugging_in_the_middle_of_a_read_or_save_uses_only_the_status_card() {
+    for state in [FixtureState::ReadCut, FixtureState::SaveCut] {
+        let page = Page::fixture(FixtureOptions {
+            state,
+            slot: 0,
+            focus: None,
+        });
+        assert!(page.summary.is_none());
+        assert_eq!(
+            page.summary_error.as_deref(),
+            Some("profile: USB write failed: device disconnected; controller disconnected")
+        );
+        assert!(page.notice.is_none(), "{state:?}");
+        assert!(page.dirty(), "{state:?} keeps the edits");
+    }
+}
+
+#[test]
+fn reconnecting_the_same_controller_restores_slot_labels() {
+    let before = fixture::summary().unwrap().slots;
+    let page = Page::fixture(FixtureOptions {
+        state: FixtureState::Recovered,
+        slot: 0,
+        focus: None,
+    });
+    let after = &page.summary.as_ref().expect("connected again").slots;
+    for (before, after) in before.iter().zip(after) {
+        assert_eq!(after.name, before.name);
+        assert_eq!(after.version, before.version);
+    }
+    assert!(page.summary_error.is_none());
+    assert!(page.dirty(), "recovering keeps the edits");
+}
+
+#[test]
+fn slot_labels_follow_the_controller_they_were_read_from() {
+    let (mut page, _events, _jobs) = manual();
+    page.apply_link(Link::Lost("gone".into()));
+    page.slot_summary_mut(0).unwrap().name = "Renamed".into();
+    let mut same = fixture::summary().unwrap();
+    same.slots = vec![SlotSummary::default(); PROFILE_SLOTS];
+    let mut other = same.clone();
+    other.uid = "00:00:00:01".into();
+
+    page.apply_link(Link::Seen(Box::new(same)));
+    assert_eq!(page.summary.as_ref().unwrap().slots[0].name, "Renamed");
+    page.apply_link(Link::Lost("gone".into()));
+    page.apply_link(Link::Seen(Box::new(other)));
+    assert!(page.summary.as_ref().unwrap().slots[0].name.is_empty());
+}
+
+#[test]
+fn stalled_game_input_is_still_reported_beside_a_failed_read() {
+    let stalled = RestoreReport {
+        state: RestoreState::Stalled,
+        waited_ms: 1500,
+        detail: String::new(),
+    };
+    let text = with_stalled_input("USB timeout".into(), &stalled);
+    assert!(text.starts_with("USB timeout; "), "{text}");
+    assert!(text.contains("did not return"), "{text}");
+    assert_eq!(with_stalled_input("gone".into(), &unplugged()), "gone");
 }

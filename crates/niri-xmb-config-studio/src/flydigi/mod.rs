@@ -515,6 +515,15 @@ fn send_link(id: u64, source: &mut dyn Source, events: &Sender<Event>) -> bool {
         .is_none_or(|link| events.send(Event::Link { id, link }).is_ok())
 }
 
+/// Add that game input did not come back. A controller that left the bus is
+/// reported through [`Link::Lost`] instead.
+fn with_stalled_input(error: String, input: &RestoreReport) -> String {
+    match input.state {
+        RestoreState::Stalled => format!("{error}; {}", input.message()),
+        RestoreState::Restored | RestoreState::Disconnected => error,
+    }
+}
+
 fn send_page_load(
     id: u64,
     result: Result<PageLoad, String>,
@@ -547,13 +556,10 @@ fn send_page_load(
                 .send(Event::Profile {
                     id,
                     slot: slot.slot,
-                    result: slot.profile.map(Box::new).map_err(|error| {
-                        if slot.input.restored() {
-                            error
-                        } else {
-                            format!("{error}; {}", slot.input.message())
-                        }
-                    }),
+                    result: slot
+                        .profile
+                        .map(Box::new)
+                        .map_err(|error| with_stalled_input(error, &slot.input)),
                 })
                 .is_err()
             {
@@ -620,13 +626,10 @@ fn worker(
                             .send(Event::Profile {
                                 id,
                                 slot: load.slot,
-                                result: load.profile.map(Box::new).map_err(|error| {
-                                    if load.input.restored() {
-                                        error
-                                    } else {
-                                        format!("{error}; {}", load.input.message())
-                                    }
-                                }),
+                                result: load
+                                    .profile
+                                    .map(Box::new)
+                                    .map_err(|error| with_stalled_input(error, &load.input)),
                             })
                             .is_err()
                         {
@@ -735,6 +738,9 @@ pub(crate) struct Page {
     hardware_opted_in: bool,
     summary: Option<Summary>,
     summary_error: Option<String>,
+    /// UID and slot labels of a controller that stopped answering, for when
+    /// the same one comes back. Its identity reply does not carry them.
+    lost_slots: Option<(String, Vec<SlotSummary>)>,
     selected: usize,
     pub(crate) config: Option<ControllerConfig>,
     baseline_config: Option<ControllerConfig>,
@@ -862,6 +868,7 @@ impl Page {
             hardware_opted_in: false,
             summary: None,
             summary_error: None,
+            lost_slots: None,
             selected: 0,
             config: None,
             baseline_config: None,
@@ -1204,6 +1211,7 @@ impl Page {
         self.slots.fill(None);
         self.summary = None;
         self.summary_error = None;
+        self.lost_slots = None;
         self.config = None;
         self.baseline_config = None;
         self.led = None;
@@ -1424,26 +1432,12 @@ impl Page {
                     }
                     match result {
                         Ok(load) => {
-                            let mut summary = load.summary;
-                            // Keep names already learned from profile reads on the same controller.
-                            if let Some(previous) = &self.summary
-                                && previous.uid == summary.uid
-                            {
-                                summary.slots.clone_from(&previous.slots);
-                            }
-                            let active = usize::from(summary.active).min(PROFILE_SLOTS - 1);
+                            let active = usize::from(load.summary.active).min(PROFILE_SLOTS - 1);
                             self.slots.fill(None);
                             self.different_controller = false;
                             self.pending_switch = false;
-                            self.summary = Some(summary);
-                            self.summary_error = None;
-                            if load.input.state == RestoreState::Disconnected {
-                                self.apply_link(Link::Lost(load.input.message()));
-                            }
-                            self.notice = None;
-                            if !load.input.restored() {
-                                self.report_problem(load.input.message());
-                            }
+                            self.apply_link(Link::Seen(Box::new(load.summary)));
+                            self.notice = self.input_problem(&load.input).map(Notice::error);
                             if let Some(slot) = continues {
                                 let slot = slot.min(PROFILE_SLOTS - 1);
                                 if slot != self.selected || self.config.is_none() {
@@ -1473,12 +1467,10 @@ impl Page {
                         Err(error) => {
                             self.activity = None;
                             self.started = None;
-                            self.pending_write = None;
-                            self.summary = None;
                             if is_different_controller_error(&error) {
                                 self.different_controller = true;
                             }
-                            self.summary_error = Some(error);
+                            self.apply_link(Link::Lost(error));
                             self.notice = None;
                         }
                     }
@@ -1498,11 +1490,7 @@ impl Page {
                         Ok(config) => {
                             self.different_controller = false;
                             self.imported_profile = false;
-                            if let Some(summary) = self
-                                .summary
-                                .as_mut()
-                                .and_then(|summary| summary.slots.get_mut(slot))
-                            {
+                            if let Some(summary) = self.slot_summary_mut(slot) {
                                 summary.name.clone_from(&config.name);
                                 summary.version =
                                     format!("{}.{}", config.version[1], config.version[0]);
@@ -1524,9 +1512,7 @@ impl Page {
                                 self.different_controller = true;
                                 self.pending_write = None;
                             }
-                            if !self.on_status_card(&error) {
-                                self.report_problem(format!("profile: {error}"));
-                            }
+                            self.report_failure("profile: ", error);
                         }
                     }
                 }
@@ -1546,7 +1532,7 @@ impl Page {
                     self.activity = None;
                     self.started = None;
                     self.profile_loading = false;
-                    let mut problem = None;
+                    let mut failed = None;
                     match result {
                         Ok(led) => {
                             self.baseline_led = Some(*led.clone());
@@ -1556,22 +1542,16 @@ impl Page {
                                 led: self.baseline_led.clone(),
                             });
                         }
-                        Err(error) => {
-                            problem = Some(match self.notice.take() {
-                                Some(notice) => format!("{}; lighting: {error}", notice.text),
-                                None => format!("lighting: {error}"),
-                            });
+                        Err(error) => failed = Some(error),
+                    }
+                    let input = input.and_then(|report| self.input_problem(&report));
+                    match (failed, input) {
+                        (Some(error), Some(input)) => {
+                            self.report_failure("lighting: ", format!("{error}; {input}"));
                         }
-                    }
-                    if let Some(report) = input.filter(|report| !report.restored()) {
-                        let message = report.message();
-                        problem = Some(match problem {
-                            Some(problem) => format!("{problem}; {message}"),
-                            None => message,
-                        });
-                    }
-                    if let Some(problem) = problem {
-                        self.report_problem(problem);
+                        (Some(error), None) => self.report_failure("lighting: ", error),
+                        (None, Some(input)) => self.notice = Some(Notice::error(input)),
+                        (None, None) => {}
                     }
                 }
                 Event::Saved { id, slot, result } => {
@@ -1599,13 +1579,11 @@ impl Page {
                                     led: self.baseline_led.clone(),
                                 });
                             }
-                            let mut message = report.message;
-                            if !report.input.restored() {
-                                message.push_str(&format!("; {}", report.input.message()));
-                                self.notice = Some(Notice::error(message));
-                            } else {
-                                self.notice = Some(Notice::ok(message));
-                            }
+                            let message = report.message;
+                            self.notice = Some(match self.input_problem(&report.input) {
+                                Some(input) => Notice::error(format!("{message}; {input}")),
+                                None => Notice::ok(message),
+                            });
                         }
                         Err(failure) => {
                             if is_different_controller_error(&failure.error) {
@@ -1639,6 +1617,11 @@ impl Page {
                             if failure.lighting_written {
                                 saved_parts.push("lighting saved");
                             }
+                            // What reached the controller is news even when the
+                            // status card already explains the failure.
+                            let reached_controller = !saved_parts.is_empty()
+                                || failure.profile_uncertain
+                                || failure.lighting_uncertain;
                             let mut message = if saved_parts.is_empty() {
                                 failure.error
                             } else {
@@ -1661,10 +1644,16 @@ impl Page {
                                     "{message}; {part} device state unknown — re-read slot before retrying{backup_note}"
                                 );
                             }
-                            if let Some(input) = failure.input.filter(|input| !input.restored()) {
-                                message.push_str(&format!("; {}", input.message()));
+                            if let Some(input) =
+                                failure.input.and_then(|input| self.input_problem(&input))
+                            {
+                                message.push_str(&format!("; {input}"));
                             }
-                            self.report_problem(message);
+                            if reached_controller {
+                                self.notice = Some(Notice::error(message));
+                            } else {
+                                self.report_failure("", message);
+                            }
                         }
                     }
                 }
@@ -1686,16 +1675,41 @@ impl Page {
         }
     }
 
-    /// Whether the status card already shows this as the reason nothing answers.
-    fn on_status_card(&self, message: &str) -> bool {
-        self.summary_error.as_deref() == Some(message)
+    /// Show why an operation failed, in one place: on the status card while the
+    /// controller is not connected, otherwise in the notice strip.
+    fn report_failure(&mut self, part: &str, error: String) {
+        let text = format!("{part}{error}");
+        match (&self.summary, &mut self.summary_error) {
+            (None, Some(card)) if is_different_controller_error(&error) => *card = text,
+            (None, Some(card)) => {
+                if *card != error {
+                    *card = format!("{text}; {card}");
+                }
+            }
+            _ => self.notice = Some(Notice::error(text)),
+        }
     }
 
-    /// Show a controller error in the notice strip unless the status card
-    /// already carries exactly the same one.
-    fn report_problem(&mut self, message: String) {
-        if !self.on_status_card(&message) {
-            self.notice = Some(Notice::error(message));
+    /// Take in how a session ended and return what the notice strip should add.
+    /// A controller that left the bus belongs on the status card.
+    fn input_problem(&mut self, input: &RestoreReport) -> Option<String> {
+        match input.state {
+            RestoreState::Restored => None,
+            RestoreState::Stalled => Some(input.message()),
+            RestoreState::Disconnected => {
+                if self.summary.is_some() {
+                    self.apply_link(Link::Lost(input.message()));
+                }
+                None
+            }
+        }
+    }
+
+    /// Slot labels of the connected controller, or of the one that just left.
+    fn slot_summary_mut(&mut self, slot: usize) -> Option<&mut SlotSummary> {
+        match &mut self.summary {
+            Some(summary) => summary.slots.get_mut(slot),
+            None => self.lost_slots.as_mut()?.1.get_mut(slot),
         }
     }
 
@@ -1703,18 +1717,20 @@ impl Page {
     /// an old battery level or stay connected after a failed session.
     fn apply_link(&mut self, link: Link) {
         self.invalidate();
+        if let Some(previous) = self.summary.take() {
+            self.lost_slots = Some((previous.uid, previous.slots));
+        }
         match link {
             Link::Seen(mut summary) => {
-                if let Some(previous) = &self.summary
-                    && previous.uid == summary.uid
+                if let Some((uid, slots)) = self.lost_slots.take()
+                    && uid == summary.uid
                 {
-                    summary.slots.clone_from(&previous.slots);
+                    summary.slots = slots;
                 }
                 self.summary = Some(*summary);
                 self.summary_error = None;
             }
             Link::Lost(error) => {
-                self.summary = None;
                 self.summary_error = Some(error);
                 self.pending_write = None;
             }
@@ -1727,13 +1743,13 @@ impl Page {
         let updated_profile = written.config.is_some();
         self.apply_written(written);
         if updated_profile
-            && let Some(config) = &self.baseline_config
-            && let Some(summary) = self
-                .summary
-                .as_mut()
-                .and_then(|summary| summary.slots.get_mut(slot))
+            && let Some(name) = self
+                .baseline_config
+                .as_ref()
+                .map(|config| config.name.clone())
+            && let Some(summary) = self.slot_summary_mut(slot)
         {
-            summary.name.clone_from(&config.name);
+            summary.name = name;
         }
     }
 
