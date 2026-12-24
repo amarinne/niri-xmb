@@ -704,6 +704,11 @@ impl ControllerConfig {
     }
 
     /// Serialize the profile back to a 84-packet blob.
+    ///
+    /// Macros, the name, the switches, and the stick type copy can hold stored
+    /// values that decoding simplifies. Those are written only when the setting
+    /// differs from what the stored bytes decode to, so saving another setting
+    /// leaves them alone.
     pub fn to_bytes(&self) -> Result<Vec<u8>> {
         let mut out = if self.raw.len() >= PROFILE_BYTES {
             self.raw[..PROFILE_BYTES].to_vec()
@@ -732,11 +737,12 @@ impl ControllerConfig {
             .into_iter()
             .enumerate()
         {
-            stick
-                .curve
-                .write(&mut out[OFF_JOY + index * 7..OFF_JOY + index * 7 + 7]);
+            let base = OFF_JOY + index * 7;
             let ext = OFF_JOY_EXT + index * 12;
-            out[ext] = stick.curve.type_;
+            if self.raw.is_empty() || out[base] != stick.curve.type_ {
+                out[ext] = stick.curve.type_;
+            }
+            stick.curve.write(&mut out[base..base + 7]);
             out[ext + 1..ext + 10].copy_from_slice(&stick.points);
             out[ext + 10] = stick.round_type;
             out[ext + 11] = stick.edge;
@@ -766,7 +772,7 @@ impl ControllerConfig {
             curve.zero, curve.p0x, curve.p0y, curve.p1x, curve.p1y, curve.end,
         ]);
 
-        out[OFF_MOTOR] = u8::from(!self.vibration.main_switch);
+        write_switch(&mut out[OFF_MOTOR], self.vibration.main_switch);
         out[OFF_MOTOR + 1] = self.vibration.left.type_;
         out[OFF_MOTOR + 2] = self.vibration.left.min;
         out[OFF_MOTOR + 3] = self.vibration.left.max;
@@ -776,7 +782,7 @@ impl ControllerConfig {
         out[OFF_MOTOR + 7] = self.vibration.right.max;
         out[OFF_MOTOR + 8] = self.vibration.right.scale;
 
-        out[OFF_TRIGGER_MOTOR] = u8::from(!self.trigger_motors.main_switch);
+        write_switch(&mut out[OFF_TRIGGER_MOTOR], self.trigger_motors.main_switch);
         for (index, motor) in [
             &self.trigger_motors.left.line,
             &self.trigger_motors.left.micro,
@@ -812,10 +818,15 @@ impl ControllerConfig {
 
         out[PROFILE_REVISION_OFFSET..PROFILE_REVISION_OFFSET + 2]
             .copy_from_slice(&self.random.to_be_bytes());
-        let macro_region = encode_macros(&self.macros)?;
-        out[OFF_MACRO_REGION..OFF_MACRO_REGION + MACRO_REGION_BYTES].copy_from_slice(&macro_region);
+        let macro_region = &mut out[OFF_MACRO_REGION..OFF_MACRO_REGION + MACRO_REGION_BYTES];
+        if self.raw.is_empty() || self.macros != decode_macros(macro_region) {
+            macro_region.copy_from_slice(&encode_macros(&self.macros)?);
+        }
 
-        encode_name(&self.name, &mut out[OFF_NAME..OFF_NAME + NAME_BYTES])?;
+        let name = &mut out[OFF_NAME..OFF_NAME + NAME_BYTES];
+        if self.raw.is_empty() || self.name != decode_name(name) {
+            encode_name(&self.name, name)?;
+        }
 
         let reserved = super::hex_decode(&self.reserved_hex)
             .context("reserved_hex is not valid hexadecimal")?;
@@ -877,6 +888,13 @@ impl ControllerConfig {
         self.keys[index].target = target;
         self.keys[index].turbo = turbo;
         Ok(())
+    }
+}
+
+/// Main switches store 0 for on; any other value is off.
+fn write_switch(stored: &mut u8, on: bool) {
+    if (*stored == 0) != on {
+        *stored = u8::from(!on);
     }
 }
 
@@ -1245,5 +1263,66 @@ mod tests {
         );
         from_json.auto_triggers[0].scale ^= 1;
         assert!(!parsed.same_settings(&from_json));
+    }
+
+    /// Saving one setting rewrites the whole profile, so whatever the
+    /// controller stored elsewhere must come back byte for byte, including
+    /// values this model cannot represent.
+    #[test]
+    fn unedited_bytes_survive_a_round_trip_whatever_the_controller_stored() {
+        let mut state = 0x9e37_79b9_u32;
+        for case in 0..500 {
+            let mut blob: Vec<u8> = (0..PROFILE_BYTES)
+                .map(|_| {
+                    state ^= state << 13;
+                    state ^= state >> 17;
+                    state ^= state << 5;
+                    state as u8
+                })
+                .collect();
+            blob[OFF_PACKET_COUNT] = PROFILE_PACKETS as u8;
+            // Cover empty, plausible, and invalid macro counts evenly.
+            blob[OFF_MACRO_REGION] = (case % 7) as u8;
+            let config = ControllerConfig::parse(&blob).unwrap();
+            let written = config.to_bytes().unwrap();
+            let changed: Vec<usize> = (0..PROFILE_BYTES)
+                .filter(|&at| written[at] != blob[at])
+                .collect();
+            assert!(changed.is_empty(), "case {case} rewrote bytes {changed:?}");
+        }
+    }
+
+    #[test]
+    fn edits_to_preserved_regions_still_reach_the_controller() {
+        let mut blob = vec![0xFF; PROFILE_BYTES];
+        blob[OFF_PACKET_COUNT] = PROFILE_PACKETS as u8;
+        let mut config = ControllerConfig::parse(&blob).unwrap();
+        assert!(!config.vibration.main_switch && !config.trigger_motors.main_switch);
+        config.vibration.main_switch = true;
+        config.name = "Racing".into();
+        config.sticks.left.curve.type_ = 2;
+        config.macros = vec![Macro {
+            button: 18,
+            trigger_type: 1,
+            steps: vec![MacroStep {
+                time_ms: 50,
+                button: 4,
+                state: 1,
+            }],
+        }];
+        let stored = config.to_bytes().unwrap();
+        assert_eq!(stored[OFF_MOTOR], 0);
+        assert_eq!(stored[OFF_TRIGGER_MOTOR], 0xFF, "untouched switch");
+        assert_eq!(stored[OFF_JOY_EXT], 2);
+        let read = ControllerConfig::parse(&stored).unwrap();
+        assert!(read.same_settings(&config));
+
+        // Clearing the macros and switching off again must also stick.
+        let mut config = read;
+        config.macros.clear();
+        config.vibration.main_switch = false;
+        let read = ControllerConfig::parse(&config.to_bytes().unwrap()).unwrap();
+        assert!(read.macros.is_empty());
+        assert!(!read.vibration.main_switch);
     }
 }

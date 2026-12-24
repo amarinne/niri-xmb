@@ -9,6 +9,7 @@
 - Fix every workspace showing empty for one frame when the daemon connects or reconnects to Niri.
 - Fix a theme file with the deprecated `show_urgent_ring` key stopping the daemon from starting.
 - Fix Config Studio showing an old FlyDigi battery level, active slot, and `Connected` state: every slot read and save now refreshes them, and a controller that stopped answering shows as not connected with edits kept.
+- Fix FlyDigi saves rewriting stored bytes of settings that were not edited, which could drop macros the editor cannot represent when only a name or key mapping changed.
 - Fix `controller restore --slot` rejecting the automatic backup made before a lighting write.
 - Change Config Studio `Controller › Buttons` to a full-width single-column workspace: Base, modset chips, utility toggles, and selected-modset Name/Delete sit adjacent in one compact control band; **Modset Settings**, **Press Together**, and **Display · N Changes** open inside the full-width reserved dock without shifting layout; the dock scales its square ANSI keyboard and arranges Mouse, Keyboard, Modsets, and Desktop / Niri across the full width; and redundant explanatory labels are removed.
 - Add key combo bindings such as `key.leftctrl+w` and `key.ctrl+shift+t` (up to 4 keys, pressed in order and released in reverse), with **Modifiers** toggles on the Config Studio dock keyboard.

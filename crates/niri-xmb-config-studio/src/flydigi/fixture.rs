@@ -6,10 +6,10 @@
 //! returns these values.
 
 use crate::flydigi::{
-    Activity, CollapsePlan, ControllerConfig, LedConfigV2, OpenTarget, Page, PageLoad,
-    SECTION_BACKUPS, SECTION_LIGHTING, SECTION_MACROS, SECTION_MAPPING, SECTION_MOTION,
-    SECTION_PROFILE, SECTION_STICKS, SECTION_TRIGGERS, SECTION_VIBRATION, SaveFailure, SaveReport,
-    SlotLoad, SlotSummary, Source, Summary,
+    Activity, Battery, CollapsePlan, ConnectType, ControllerConfig, LedConfigV2, Link, OpenTarget,
+    Page, PageLoad, SECTION_BACKUPS, SECTION_LIGHTING, SECTION_MACROS, SECTION_MAPPING,
+    SECTION_MOTION, SECTION_PROFILE, SECTION_STICKS, SECTION_TRIGGERS, SECTION_VIBRATION,
+    SaveFailure, SaveReport, SlotLoad, SlotSummary, Source, Summary,
 };
 use niri_xmb::flydigi::config::{KeyTarget, PROFILE_SLOTS};
 use niri_xmb::flydigi::protocol::RestoreReport;
@@ -51,6 +51,10 @@ pub(crate) enum FixtureState {
     Disconnected,
     Dirty,
     Confirm,
+    /// A slot read found no controller while edits were unsaved.
+    Lost,
+    /// A slot read reported a new battery level and connection.
+    Refreshed,
 }
 
 impl FixtureState {
@@ -61,6 +65,8 @@ impl FixtureState {
             "disconnected" => Self::Disconnected,
             "dirty" => Self::Dirty,
             "confirm" => Self::Confirm,
+            "lost" => Self::Lost,
+            "refreshed" => Self::Refreshed,
             _ => Self::Idle,
         }
     }
@@ -237,6 +243,19 @@ impl Page {
                     FixtureState::Confirm => {
                         apply_sample_edits(&mut page);
                         page.pending_write = Some(page.selected);
+                    }
+                    FixtureState::Lost => {
+                        apply_sample_edits(&mut page);
+                        let error = "FlyDigi Vader 4 not found (045e:028e); connect it in \
+                                     XInput mode (USB cable or receiver)";
+                        page.apply_link(Link::Lost(error.to_string()));
+                    }
+                    FixtureState::Refreshed => {
+                        if let Some(mut fresh) = page.summary.clone() {
+                            fresh.battery = Battery::from_raw(0x12);
+                            fresh.connect = ConnectType::Wireless;
+                            page.apply_link(Link::Seen(Box::new(fresh)));
+                        }
                     }
                     FixtureState::Idle | FixtureState::Disconnected => {}
                 }

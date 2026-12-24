@@ -1519,7 +1519,9 @@ impl Page {
                                 self.different_controller = true;
                                 self.pending_write = None;
                             }
-                            self.notice = Some(Notice::error(format!("profile: {error}")));
+                            // The status card already shows why nothing answered.
+                            self.notice = (self.summary_error.as_ref() != Some(&error))
+                                .then(|| Notice::error(format!("profile: {error}")));
                         }
                     }
                 }

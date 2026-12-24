@@ -2020,6 +2020,7 @@ fn a_read_that_finds_no_controller_shows_it_disconnected_and_keeps_edits() {
         page.summary_error.as_deref(),
         Some("FlyDigi Vader 4 not found")
     );
+    assert!(page.notice.is_none(), "the status card carries the error");
     assert_eq!(page.config.as_ref().unwrap().name, "Edited");
     assert!(!page.can_request_save());
     assert_eq!(page.save_block_reason(), "Controller disconnected");
