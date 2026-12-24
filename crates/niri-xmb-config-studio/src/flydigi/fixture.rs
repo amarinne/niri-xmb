@@ -6,8 +6,8 @@
 //! returns these values.
 
 use crate::flydigi::{
-    Activity, Battery, CollapsePlan, ConnectType, ControllerConfig, LedConfigV2, Link, OpenTarget,
-    Page, PageLoad, SECTION_BACKUPS, SECTION_LIGHTING, SECTION_MACROS, SECTION_MAPPING,
+    Activity, Battery, CollapsePlan, ConnectType, ControllerConfig, Event, LedConfigV2, Link,
+    OpenTarget, Page, PageLoad, SECTION_BACKUPS, SECTION_LIGHTING, SECTION_MACROS, SECTION_MAPPING,
     SECTION_MOTION, SECTION_PROFILE, SECTION_STICKS, SECTION_TRIGGERS, SECTION_VIBRATION,
     SaveFailure, SaveReport, SlotLoad, SlotSummary, Source, Summary,
 };
@@ -53,6 +53,8 @@ pub(crate) enum FixtureState {
     Confirm,
     /// A slot read found no controller while edits were unsaved.
     Lost,
+    /// Save Slot was confirmed after the controller was unplugged.
+    SaveLost,
     /// A slot read reported a new battery level and connection.
     Refreshed,
 }
@@ -66,6 +68,7 @@ impl FixtureState {
             "dirty" => Self::Dirty,
             "confirm" => Self::Confirm,
             "lost" => Self::Lost,
+            "save-lost" => Self::SaveLost,
             "refreshed" => Self::Refreshed,
             _ => Self::Idle,
         }
@@ -249,6 +252,31 @@ impl Page {
                         let error = "FlyDigi Vader 4 not found (045e:028e); connect it in \
                                      XInput mode (USB cable or receiver)";
                         page.apply_link(Link::Lost(error.to_string()));
+                    }
+                    FixtureState::SaveLost => {
+                        apply_sample_edits(&mut page);
+                        let error = "FlyDigi Vader 4 not found (045e:028e); connect it in \
+                                     XInput mode (USB cable or receiver)";
+                        let (events, received) = std::sync::mpsc::channel();
+                        page.events = Some(received);
+                        page.begin(Activity::Write(page.selected));
+                        let (id, slot) = (page.request_id, page.selected);
+                        let link = Link::Lost(error.to_string());
+                        let result = Err(SaveFailure {
+                            error: error.to_string(),
+                            profile_written: false,
+                            lighting_written: false,
+                            profile_uncertain: false,
+                            lighting_uncertain: false,
+                            backup: None,
+                            input: None,
+                            written: None,
+                        });
+                        let _ = events.send(Event::Link { id, link });
+                        let _ = events.send(Event::Saved { id, slot, result });
+                        page.poll();
+                        // Stay idle once the sender is dropped.
+                        page.events = None;
                     }
                     FixtureState::Refreshed => {
                         if let Some(mut fresh) = page.summary.clone() {

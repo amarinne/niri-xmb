@@ -1437,8 +1437,13 @@ impl Page {
                             self.pending_switch = false;
                             self.summary = Some(summary);
                             self.summary_error = None;
-                            self.notice = (!load.input.restored())
-                                .then(|| Notice::error(load.input.message()));
+                            if load.input.state == RestoreState::Disconnected {
+                                self.apply_link(Link::Lost(load.input.message()));
+                            }
+                            self.notice = None;
+                            if !load.input.restored() {
+                                self.report_problem(load.input.message());
+                            }
                             if let Some(slot) = continues {
                                 let slot = slot.min(PROFILE_SLOTS - 1);
                                 if slot != self.selected || self.config.is_none() {
@@ -1519,9 +1524,9 @@ impl Page {
                                 self.different_controller = true;
                                 self.pending_write = None;
                             }
-                            // The status card already shows why nothing answered.
-                            self.notice = (self.summary_error.as_ref() != Some(&error))
-                                .then(|| Notice::error(format!("profile: {error}")));
+                            if !self.on_status_card(&error) {
+                                self.report_problem(format!("profile: {error}"));
+                            }
                         }
                     }
                 }
@@ -1566,7 +1571,7 @@ impl Page {
                         });
                     }
                     if let Some(problem) = problem {
-                        self.notice = Some(Notice::error(problem));
+                        self.report_problem(problem);
                     }
                 }
                 Event::Saved { id, slot, result } => {
@@ -1659,7 +1664,7 @@ impl Page {
                             if let Some(input) = failure.input.filter(|input| !input.restored()) {
                                 message.push_str(&format!("; {}", input.message()));
                             }
-                            self.notice = Some(Notice::error(message));
+                            self.report_problem(message);
                         }
                     }
                 }
@@ -1678,6 +1683,19 @@ impl Page {
             } else {
                 "Controller read timed out; retry the read"
             });
+        }
+    }
+
+    /// Whether the status card already shows this as the reason nothing answers.
+    fn on_status_card(&self, message: &str) -> bool {
+        self.summary_error.as_deref() == Some(message)
+    }
+
+    /// Show a controller error in the notice strip unless the status card
+    /// already carries exactly the same one.
+    fn report_problem(&mut self, message: String) {
+        if !self.on_status_card(&message) {
+            self.notice = Some(Notice::error(message));
         }
     }
 

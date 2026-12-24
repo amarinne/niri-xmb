@@ -21,7 +21,7 @@
 //! `change_theme`), `SHOT_SCROLL_BOTTOM` (1: scroll content area to bottom),
 //! `SHOT_POPUP_KEYS` (type the Up key list), `SHOT_POPUP_INVALID_KEY` (type the Down key list),
 //! `SHOT_FLYDIGI_STATE` (idle | busy | disconnected | dirty | confirm |
-//! lost | refreshed),
+//! lost | save-lost | refreshed),
 //! `SHOT_FLYDIGI_SLOT` (0..3), `SHOT_FLYDIGI_SECTION` (all | none | profile |
 //! mapping | sticks | triggers | motion | vibration | macros | lighting |
 //! backups; `all` expands every card and `none` collapses every card),

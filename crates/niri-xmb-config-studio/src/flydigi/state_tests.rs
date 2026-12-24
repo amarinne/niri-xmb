@@ -2078,3 +2078,98 @@ fn a_link_from_an_abandoned_request_is_ignored() {
     page.poll();
     assert!(page.summary.is_some());
 }
+
+fn unplugged() -> RestoreReport {
+    RestoreReport {
+        state: RestoreState::Disconnected,
+        waited_ms: 0,
+        detail: String::new(),
+    }
+}
+
+#[test]
+fn a_save_that_finds_no_controller_shows_the_error_once() {
+    let page = Page::fixture(FixtureOptions {
+        state: FixtureState::SaveLost,
+        slot: 0,
+        focus: None,
+    });
+    assert!(page.summary.is_none());
+    assert!(page.summary_error.as_ref().unwrap().contains("not found"));
+    assert!(page.notice.is_none(), "the status card carries the error");
+    assert!(page.dirty(), "the edits were not written");
+}
+
+#[test]
+fn a_failed_save_still_reports_what_the_status_card_cannot() {
+    let (mut page, events, _jobs) = manual();
+    page.config.as_mut().unwrap().name = "Edited".into();
+    page.begin(Activity::Write(0));
+    let id = page.request_id;
+    let link = Link::Lost("controller disconnected".into());
+    events.send(Event::Link { id, link }).unwrap();
+    events
+        .send(Event::Saved {
+            id,
+            slot: 0,
+            result: Err(SaveFailure {
+                error: "controller disconnected".into(),
+                profile_written: false,
+                lighting_written: false,
+                profile_uncertain: true,
+                lighting_uncertain: false,
+                backup: Some("/backups/slot0.bin".into()),
+                input: Some(unplugged()),
+                written: None,
+            }),
+        })
+        .unwrap();
+    page.poll();
+    let text = &page.notice.as_ref().expect("uncertain write").text;
+    assert!(text.contains("device state unknown"), "{text}");
+    assert!(text.contains("/backups/slot0.bin"), "{text}");
+}
+
+#[test]
+fn unplugging_right_after_a_read_shows_the_disconnect_once() {
+    let (mut page, events, _jobs) = manual();
+    page.read_selected();
+    let id = page.request_id;
+    let link = Link::Lost(unplugged().message());
+    events.send(Event::Link { id, link }).unwrap();
+    events.send(profile(id, 0)).unwrap();
+    events
+        .send(Event::Lighting {
+            id,
+            slot: 0,
+            result: fixture::led().map(Box::new),
+            input: Some(unplugged()),
+        })
+        .unwrap();
+    page.poll();
+    assert!(page.config.is_some() && page.led.is_some());
+    assert!(page.summary.is_none());
+    assert!(page.notice.is_none(), "the status card carries the error");
+}
+
+#[test]
+fn unplugging_during_a_refresh_does_not_leave_the_card_connected() {
+    let (mut page, events, _jobs) = manual();
+    page.refresh();
+    events
+        .send(Event::Summary {
+            id: page.request_id,
+            result: Ok(Box::new(PageLoad {
+                summary: fixture::summary().unwrap(),
+                input: unplugged(),
+                slot: None,
+            })),
+            continues: None,
+        })
+        .unwrap();
+    page.poll();
+    assert!(!page.busy());
+    assert!(page.summary.is_none());
+    assert_eq!(page.summary_error, Some(unplugged().message()));
+    assert!(page.notice.is_none(), "the status card carries the error");
+}
