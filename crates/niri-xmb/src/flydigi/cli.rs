@@ -1156,6 +1156,13 @@ fn preflight_restore(directory: &Path, only_slot: Option<u8>) -> Result<RestoreP
             leds.push((*slot, config));
         }
         let path = directory.join(format!("slot{slot}.bin"));
+        // The automatic backup made before a lighting write holds only that.
+        let lighting_only = only_slot.is_some()
+            && !path.exists()
+            && led_restore_path(directory, *slot) == Some(led_auto_backup_path(directory, *slot));
+        if lighting_only {
+            continue;
+        }
         let blob = std::fs::read(&path).with_context(|| format!("read {}", path.display()))?;
         if blob.len() != PROFILE_BYTES {
             bail!(
@@ -1264,7 +1271,7 @@ fn led_restore_path(directory: &Path, slot: u8) -> Option<PathBuf> {
     if per_slot.is_file() {
         return Some(per_slot);
     }
-    let auto_backup = directory.join(format!("slot{slot}-led.bin"));
+    let auto_backup = led_auto_backup_path(directory, slot);
     if auto_backup.is_file() {
         return Some(auto_backup);
     }
@@ -1628,6 +1635,10 @@ fn timestamped_backup_path(file_name: &str) -> PathBuf {
 /// Where `write_slot` stores the pre-write copy of one slot.
 pub fn profile_backup_path(slot: u8) -> PathBuf {
     timestamped_backup_path(&format!("slot{slot}.bin"))
+}
+
+fn led_auto_backup_path(directory: &Path, slot: u8) -> PathBuf {
+    directory.join(format!("slot{slot}-led.bin"))
 }
 
 fn led_backup_path(slot: u8) -> PathBuf {
@@ -2206,18 +2217,29 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
 
-        // Valid LED file + missing profile file must fail in preflight before any write.
+        // A full backup that lost its profile file must fail in preflight
+        // before any write.
         let led_raw = fixture("led0.bin");
         let slot0_raw = fixture("slot0.bin");
+        std::fs::write(root.join("led0.bin"), &led_raw).unwrap();
+        let err = preflight_restore(&root, Some(0))
+            .err()
+            .expect("missing slot0.bin must fail preflight");
+        assert!(err.to_string().contains("slot0.bin"), "{err:#}");
+        std::fs::remove_file(root.join("led0.bin")).unwrap();
+
+        // The automatic backup made before a lighting write holds lighting
+        // only, and is what a failed write tells the user to restore.
         std::fs::write(root.join("slot0-led.bin"), &led_raw).unwrap();
         assert_eq!(
             led_restore_path(&root, 0).as_deref(),
             Some(root.join("slot0-led.bin").as_path())
         );
-        let err = preflight_restore(&root, Some(0))
-            .err()
-            .expect("missing slot0.bin must fail preflight");
-        assert!(err.to_string().contains("slot0.bin"), "{err:#}");
+        let plan = preflight_restore(&root, Some(0)).expect("lighting-only backup restores");
+        assert_eq!(plan.leds.len(), 1);
+        assert!(plan.profiles.is_empty());
+        // Without a slot the caller asked for all four, which are not there.
+        assert!(preflight_restore(&root, None).is_err());
 
         // Corrupt profile file also fails preflight before any hardware write.
         std::fs::write(root.join("slot0.bin"), vec![0u8; 10]).unwrap();
