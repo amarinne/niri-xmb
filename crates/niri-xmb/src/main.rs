@@ -349,7 +349,9 @@ fn run_daemon(config_path: PathBuf) -> Result<()> {
 
     let output_names = connected_outputs()?;
     if output_names.is_empty() {
-        anyhow::bail!("Niri reported no connected outputs");
+        // Every display can be off or unplugged at login. Surfaces are added as
+        // outputs connect; exiting here would use up the unit's restart limit.
+        tracing::warn!("Niri reported no connected outputs; waiting for one to attach");
     }
     let auto_bars = config.bars_enabled && config.bars.is_empty();
     resolve_bars(&mut config, &output_names);
@@ -560,6 +562,7 @@ fn run_daemon(config_path: PathBuf) -> Result<()> {
             }
 
             state.finish_input_phase(&mut surfaces, &config)?;
+            state.close_lost_popup(&mut surfaces, &mut renderer, &config)?;
             state.flush_popup_publish(&subscriptions);
             let animating = state.draw(&mut surfaces, &mut renderer, &config)?;
             // Wayland frame callbacks and producer wakeups drive the loop. Timers

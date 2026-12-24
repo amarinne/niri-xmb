@@ -735,6 +735,9 @@ fn daemon_core_seeded_dst() {
             state.expire_peek(&mut surfaces, &mut renderer).unwrap();
             state.take_peek_pointer(&mut surfaces).unwrap();
             state.finish_input_phase(&mut surfaces, &config).unwrap();
+            state
+                .close_lost_popup(&mut surfaces, &mut renderer, &config)
+                .unwrap();
             let animating = state.draw(&mut surfaces, &mut renderer, &config).unwrap();
 
             assert_daemon_invariants(seed, step, &trace, &state, &surfaces, &config, animating);
@@ -1625,4 +1628,177 @@ fn perf_daemon_scoreboard() {
         "{:<34} {:>8.3}ms (1 run)",
         "startup_daemon_build_id", build_id_ms
     );
+}
+
+fn sim_ui_event(kind: SurfaceKind, output: &str, event: UiEventKind) -> UiEvent {
+    UiEvent {
+        surface_id: 1,
+        kind,
+        output: output.into(),
+        x: 5.0,
+        y: 5.0,
+        global_x: 5.0,
+        global_y: 5.0,
+        event,
+    }
+}
+
+fn sim_window_drag() -> crate::panel::PressState {
+    let mut press = crate::panel::PressState::window(11, "app-11".into(), 5.0, 5.0);
+    press.target = crate::panel::PressTarget::Window {
+        window_id: 11,
+        app_id: "app-11".into(),
+        drag: crate::panel::WindowDrag::Dragging {
+            preview: Some(crate::drag_preview::DragPreview {
+                target: DropTarget::Workspace { workspace_id: 2 },
+                allow_column_join: false,
+                target_workspace: Some(2),
+                outcome: crate::drag_preview::PreviewOutcome::Unchanged,
+            }),
+        },
+    };
+    press
+}
+
+/// The release that ends a drag never arrives once the pointer has left the
+/// pressed surface, such as when its output is unplugged. The next release
+/// belongs to another click and must not drop the window.
+#[test]
+fn losing_the_pressed_surface_cancels_the_drag() {
+    let config = Config::default();
+    let (niri_tx, niri_rx) = unbounded();
+    let mut renderer = Renderer::new();
+    let mut surfaces = FakeSurfaceSink::new(&["DP-1", "DP-2"]);
+    let mut state = DaemonCore::new(build_sim_snapshot(1), Instant::now());
+    state.panel.begin_press(sim_window_drag());
+
+    for event in [
+        UiEventKind::Leave,
+        UiEventKind::Release {
+            button: crate::daemon_core::BTN_LEFT,
+        },
+    ] {
+        state
+            .handle_ui_event(
+                sim_ui_event(SurfaceKind::Bar(0), "DP-1", event),
+                &mut surfaces,
+                &mut renderer,
+                &config,
+                &niri_tx,
+            )
+            .unwrap();
+        assert!(!state.panel.is_pressed(), "the drag outlived its surface");
+    }
+    assert!(niri_rx.try_recv().is_err(), "no window may move");
+}
+
+/// A bar drag has nothing to do with the peek overlay, so the overlay timing
+/// out must not cancel it.
+#[test]
+fn a_bar_drag_survives_the_peek_overlay_expiring() {
+    let now = Instant::now();
+    let mut renderer = Renderer::new();
+    let mut surfaces = FakeSurfaceSink::new(&["DP-1", "DP-2"]);
+    let mut state = DaemonCore::new(build_sim_snapshot(1), now);
+    let outputs = HashSet::from(["DP-1".to_string()]);
+    surfaces.visible_popups = outputs.clone();
+    state
+        .panel
+        .open_peek(outputs, Some(now + Duration::from_millis(100)));
+    state.panel.begin_press(sim_window_drag());
+
+    state.now = now + Duration::from_millis(101);
+    state.expire_peek(&mut surfaces, &mut renderer).unwrap();
+    assert_eq!(state.panel.mode(), PopupMode::Hidden);
+    assert!(state.panel.is_pressed(), "the bar drag was cancelled");
+
+    // A border drag moves the overlay itself, so it ends with the overlay.
+    state.panel.open_peek(
+        HashSet::from(["DP-1".to_string()]),
+        Some(now + Duration::from_millis(200)),
+    );
+    state
+        .panel
+        .begin_press(crate::panel::PressState::popup_move(
+            "DP-1".into(),
+            5.0,
+            5.0,
+        ));
+    state.now = now + Duration::from_millis(201);
+    state.expire_peek(&mut surfaces, &mut renderer).unwrap();
+    assert!(!state.panel.is_pressed());
+}
+
+/// A display power cycle destroys the panel's surface and brings the output
+/// back without it. The session must end, or the next toggle does nothing.
+#[test]
+fn a_panel_whose_output_vanished_closes_instead_of_staying_open_unseen() {
+    let now = Instant::now();
+    let mut renderer = Renderer::new();
+    for mode in [
+        PopupSurfaceMode::Mirror,
+        PopupSurfaceMode::Fixed,
+        PopupSurfaceMode::FollowActive,
+    ] {
+        let mut config = Config::default();
+        config.popup.surface_mode = mode;
+        let mut surfaces = FakeSurfaceSink::new(&["DP-1", "DP-2"]);
+        let mut state = DaemonCore::new(build_sim_snapshot(1), now);
+        state.niri_health.apply(NiriHealthUpdate::EventConnected);
+        state.dirty = false;
+        state
+            .show_manual_popup(&mut surfaces, &mut renderer, &config)
+            .unwrap();
+        state
+            .close_lost_popup(&mut surfaces, &mut renderer, &config)
+            .unwrap();
+        assert!(state.panel.is_open(), "a visible panel stays open");
+
+        surfaces.visible_popups.clear();
+        state
+            .close_lost_popup(&mut surfaces, &mut renderer, &config)
+            .unwrap();
+        assert!(state.panel.is_open(), "follow-active gets time to move");
+        let grace = state.next_wait(&config, false, state.now);
+        assert!(
+            grace <= Duration::from_secs(1),
+            "the loop must wake: {grace:?}"
+        );
+
+        state.now += grace;
+        state
+            .close_lost_popup(&mut surfaces, &mut renderer, &config)
+            .unwrap();
+        assert_eq!(state.panel.mode(), PopupMode::Hidden, "{mode:?}");
+    }
+}
+
+/// Follow-active moves to the output that took focus rather than closing.
+#[test]
+fn a_follow_active_panel_moves_when_its_output_vanishes() {
+    let mut config = Config::default();
+    config.popup.surface_mode = PopupSurfaceMode::FollowActive;
+    config.popup.outputs = PopupOutputs::Focused;
+    let mut renderer = Renderer::new();
+    let mut surfaces = FakeSurfaceSink::new(&["DP-1", "DP-2"]);
+    let mut state = DaemonCore::new(build_sim_snapshot(1), Instant::now());
+    state
+        .show_manual_popup(&mut surfaces, &mut renderer, &config)
+        .unwrap();
+    assert!(state.panel.outputs().contains("DP-1"));
+
+    surfaces.visible_popups.clear();
+    for step in 0..80 {
+        if step == 10 {
+            state.snapshot.outputs.remove("DP-1");
+            focus_workspace_in_snapshot(&mut state.snapshot, "DP-2", 4);
+        }
+        state.finish_input_phase(&mut surfaces, &config).unwrap();
+        state
+            .close_lost_popup(&mut surfaces, &mut renderer, &config)
+            .unwrap();
+        state.now += Duration::from_millis(16);
+    }
+    assert_eq!(state.panel.mode(), PopupMode::Manual);
+    assert_eq!(surfaces.visible_popups, HashSet::from(["DP-2".to_string()]));
 }

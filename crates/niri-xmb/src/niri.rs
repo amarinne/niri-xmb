@@ -432,6 +432,9 @@ fn connect_event_stream(health_tx: &Sender<NiriHealthUpdate>, wake: &WakeHandle)
 
 /// Read events until the stream drops, pushing a snapshot after any event
 /// that changed something.
+///
+/// Niri replays its state on connect, workspaces first. That one event is held
+/// back until the next so nobody sees every workspace empty for a frame.
 fn pump_event_stream(
     socket: Socket,
     state: &mut NiriState,
@@ -441,6 +444,8 @@ fn pump_event_stream(
     wake: &WakeHandle,
 ) {
     let mut read_event = socket.read_events();
+    let mut replaying = true;
+    let mut held_back = false;
     loop {
         let event = match read_event() {
             Ok(event) => event,
@@ -462,8 +467,11 @@ fn pump_event_stream(
                 break;
             }
         };
-        let refresh = apply_event(state, event, query);
+        replaying &= matches!(event, Event::WorkspacesChanged { .. });
+        let refresh = apply_event(state, event, query) || held_back;
+        held_back = refresh && replaying;
         if refresh
+            && !held_back
             && snapshot_tx
                 .try_send(SnapshotUpdate {
                     snapshot: state.snapshot(),
@@ -663,12 +671,7 @@ fn apply_event(state: &mut NiriState, event: Event, query: &mut QuerySocket) -> 
             refresh_outputs(state, query);
             true
         }
-        Event::WorkspaceUrgencyChanged { id, urgent } => {
-            if let Some(workspace) = state.workspace_mut(id) {
-                workspace.is_urgent = urgent;
-            }
-            true
-        }
+        Event::WorkspaceUrgencyChanged { id, urgent } => state.set_workspace_urgent(id, urgent),
         Event::WorkspaceActivated { id, focused } => {
             state.activate_workspace(id, focused);
             true
@@ -702,12 +705,7 @@ fn apply_event(state: &mut NiriState, event: Event, query: &mut QuerySocket) -> 
             }
             false
         }
-        Event::WindowUrgencyChanged { id, urgent } => {
-            if let Some(window) = state.window_mut(id) {
-                window.is_urgent = urgent;
-            }
-            true
-        }
+        Event::WindowUrgencyChanged { id, urgent } => state.set_window_urgent(id, urgent),
         Event::WindowLayoutsChanged { changes } => {
             let mut changed = false;
             for (id, layout) in changes {
@@ -2395,5 +2393,135 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Subscribers order frames by `(epoch, generation, content_revision)`, so
+    /// an urgency change that moves neither counter is dropped as a repeat.
+    #[test]
+    fn urgency_changes_advance_the_content_revision_only() {
+        use crate::test_fixtures::SocketTestDir;
+
+        let dir = SocketTestDir::new("urg");
+        let mut query = QuerySocket::for_path(dir.join("absent.sock"));
+        let mut state = NiriState::default();
+        for event in seed_events() {
+            apply_event(&mut state, event, &mut query);
+        }
+
+        for event in [
+            Event::WindowUrgencyChanged {
+                id: 10,
+                urgent: true,
+            },
+            Event::WorkspaceUrgencyChanged {
+                id: 1,
+                urgent: true,
+            },
+            Event::WorkspaceUrgencyChanged {
+                id: 1,
+                urgent: false,
+            },
+            Event::WindowUrgencyChanged {
+                id: 10,
+                urgent: false,
+            },
+        ] {
+            let before = state.snapshot();
+            assert!(apply_event(&mut state, event.clone(), &mut query));
+            let after = state.snapshot();
+            assert_eq!(after.generation, before.generation, "{event:?}");
+            assert_eq!(
+                after.content_revision,
+                before.content_revision + 1,
+                "{event:?} must reach subscribers"
+            );
+            // Repeating the same state is not a change.
+            assert!(!apply_event(&mut state, event, &mut query));
+            assert_eq!(state.snapshot().content_revision, after.content_revision);
+        }
+    }
+
+    fn seed_events() -> [Event; 2] {
+        let workspace = serde_json::json!({
+            "id": 1, "idx": 1, "name": null, "output": "DP-1", "is_urgent": false,
+            "is_active": true, "is_focused": true, "active_window_id": 10
+        });
+        let window = serde_json::json!({
+            "id": 10, "title": "t", "app_id": "a", "pid": 1, "workspace_id": 1,
+            "is_focused": true, "is_floating": false, "is_urgent": false,
+            "layout": {
+                "pos_in_scrolling_layout": [1, 1], "tile_size": [800.0, 600.0],
+                "window_size": [800, 600], "tile_pos_in_workspace_view": null,
+                "window_offset_in_tile": [0.0, 0.0]
+            },
+            "focus_timestamp": null
+        });
+        [
+            Event::WorkspacesChanged {
+                workspaces: vec![serde_json::from_value(workspace).unwrap()],
+            },
+            Event::WindowsChanged {
+                windows: vec![serde_json::from_value(window).unwrap()],
+            },
+        ]
+    }
+
+    /// Niri replays its state on connect as workspaces first, then windows.
+    /// Publishing between the two shows every workspace empty.
+    #[test]
+    fn a_new_event_stream_never_publishes_workspaces_without_their_windows() {
+        use crate::test_fixtures::SocketTestDir;
+        use std::os::unix::net::UnixListener;
+
+        let dir = SocketTestDir::new("seed");
+        let path = dir.join("niri.sock");
+        let listener = match UnixListener::bind(&path) {
+            Ok(listener) => listener,
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => return,
+            Err(error) => panic!("failed to bind fake Niri socket: {error}"),
+        };
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            for event in seed_events() {
+                writeln!(stream, "{}", serde_json::to_string(&event).unwrap()).unwrap();
+            }
+        });
+
+        let mut state = NiriState::default();
+        state.replace_outputs(
+            serde_json::from_value(serde_json::json!({ "DP-1": {
+                "name": "DP-1", "make": "", "model": "", "serial": null,
+                "physical_size": null, "modes": [], "current_mode": null,
+                "is_custom_mode": false, "vrr_supported": false, "vrr_enabled": false,
+                "logical": {
+                    "x": 0, "y": 0, "width": 1920, "height": 1080, "scale": 1.0,
+                    "transform": "Normal"
+                }
+            }}))
+            .unwrap(),
+        );
+        let mut query = QuerySocket::for_path(dir.join("absent.sock"));
+        let (snapshot_tx, snapshot_rx) = crossbeam_channel::unbounded();
+        let (health_tx, _health_rx) = crossbeam_channel::unbounded();
+        let wake = crate::wake::WakePipe::new().unwrap();
+        pump_event_stream(
+            Socket::connect_to(&path).unwrap(),
+            &mut state,
+            &mut query,
+            &snapshot_tx,
+            &health_tx,
+            &wake.handle(),
+        );
+        server.join().unwrap();
+
+        let windows: Vec<usize> = snapshot_rx
+            .try_iter()
+            .map(|update| {
+                update.snapshot.outputs["DP-1"].workspaces[0]
+                    .windows()
+                    .count()
+            })
+            .collect();
+        assert_eq!(windows, vec![1], "one complete first frame");
     }
 }

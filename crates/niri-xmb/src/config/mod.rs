@@ -351,8 +351,13 @@ fn validate_theme(theme: &toml::Value, path: &Path) -> Result<()> {
         .as_table()
         .with_context(|| format!("theme {} field style must be a table", path.display()))?;
 
-    let mut merged = toml::Value::try_from(StyleConfig::default())
-        .context("failed to build default style for theme validation")?;
+    // An unset optional key is absent from the serialized defaults, which
+    // would make it look unknown.
+    let mut merged = toml::Value::try_from(StyleConfig {
+        show_urgent_ring: Some(true),
+        ..StyleConfig::default()
+    })
+    .context("failed to build default style for theme validation")?;
     let known = merged
         .as_table()
         .expect("serialized StyleConfig is a table")

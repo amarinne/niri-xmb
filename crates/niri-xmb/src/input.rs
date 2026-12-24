@@ -302,7 +302,13 @@ impl DaemonCore {
                 Ok(renderer.update_hover(event.surface_id, event.x, event.y))
             }
             UiEventKind::Enter => Ok(renderer.update_hover(event.surface_id, event.x, event.y)),
-            UiEventKind::Leave => Ok(renderer.clear_hover(event.surface_id)),
+            UiEventKind::Leave => {
+                // The compositor keeps the pointer on the pressed surface until
+                // the button comes up. A leave during a press means the surface
+                // or the pointer is gone, and the release with it.
+                let cancelled = self.panel.take_press().is_some();
+                Ok(renderer.clear_hover(event.surface_id) || cancelled)
+            }
             UiEventKind::Release { button } if button == BTN_LEFT => {
                 let Some(released) = self.panel.take_press() else {
                     return Ok(false);

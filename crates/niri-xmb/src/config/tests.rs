@@ -1407,3 +1407,15 @@ fn top_level_unknown_fields_are_rejected_across_all_loaders() {
         );
     }
 }
+
+/// The deprecated switch still loads from `[style]`, so a theme file that
+/// carries it must not stop the daemon from starting.
+#[test]
+fn a_theme_may_carry_the_deprecated_urgent_ring_switch() {
+    let config = load_source(
+        "theme = \"theme.toml\"\n",
+        Some("[style]\nurgent_indicator = \"ring\"\nshow_urgent_ring = false\n"),
+    )
+    .expect("a deprecated theme key loads");
+    assert_eq!(config.style.urgent_indicator, UrgentIndicator::None);
+}

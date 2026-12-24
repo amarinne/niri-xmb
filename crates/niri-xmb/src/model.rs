@@ -9,7 +9,7 @@ pub struct Snapshot {
     pub overview_open: bool,
     pub generation: u64,
     /// Counts changes that alter what is written on screen without moving
-    /// anything: window titles today. Split from `generation` so a title
+    /// anything: window titles and urgency. Split from `generation` so a title
     /// churning at 10 Hz cannot drive relayouts and hit-test rebuilds,
     /// while still reaching consumers that display it.
     pub content_revision: u64,
@@ -224,8 +224,29 @@ impl NiriState {
         self.generation += 1;
     }
 
-    pub fn workspace_mut(&mut self, id: u64) -> Option<&mut Workspace> {
-        self.workspaces.get_mut(&id)
+    /// Urgency recolours what is on screen without moving it, so it counts as
+    /// a content change. Returns whether anything changed.
+    pub fn set_workspace_urgent(&mut self, id: u64, urgent: bool) -> bool {
+        match self.workspaces.get_mut(&id) {
+            Some(workspace) if workspace.is_urgent != urgent => {
+                workspace.is_urgent = urgent;
+                self.content_revision += 1;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Window counterpart of [`Self::set_workspace_urgent`].
+    pub fn set_window_urgent(&mut self, id: u64, urgent: bool) -> bool {
+        match self.windows.get_mut(&id) {
+            Some(window) if window.is_urgent != urgent => {
+                window.is_urgent = urgent;
+                self.content_revision += 1;
+                true
+            }
+            _ => false,
+        }
     }
 
     pub fn set_workspace_active_window(&mut self, id: u64, active_window_id: Option<u64>) {
