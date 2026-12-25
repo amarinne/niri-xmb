@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Fix the manual panel ignoring clicks, hover, drag, and scroll inside the panel when `behavior.close_on_outside_click` is `false`.
+- Fix the Noctalia v5 bar hiding urgent or focused empty workspaces when `hide_empty_workspaces` is enabled, guard poll and mirror JSON decoding against decoder exceptions, and skip wheel cycle commands when the target output is unknown.
+- Fix `niri-xmb subscribe` writing a truncated trailing line on mid-frame daemon disconnect that could merge with the following `connection` frame.
+- Fix inactive workspaces on the same output keeping stale `focused` state after an unfocused workspace activation.
 - Fix FlyDigi macro saves failing readback verification on Vader 4 hardware by syncing macro trigger keys to target `0x20` (`Macro`), showing `Macro` in Config Studio instead of `Unknown ID 32`, and rejecting conflicting `controller set-key` remaps on macro buttons.
 - Fix dropping a window between workspaces landing one row off, or reporting a failure after it worked, for users of Niri's `empty-workspace-above-first`.
 - Fix an app installed while the daemon runs showing a letter instead of its icon until a restart.

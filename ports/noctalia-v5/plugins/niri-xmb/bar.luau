@@ -1289,7 +1289,7 @@ render = function()
 
     for _, workspace in ipairs(output.workspaces or {}) do
         local windows = workspace.windows or {}
-        if not hideEmpty or workspace.active or #windows > 0 then
+        if not hideEmpty or workspace.active or workspace.focused or workspace.urgent or #windows > 0 then
             table.insert(children, workspaceNode(
                 workspace,
                 iconSize,
@@ -1902,6 +1902,14 @@ poll = function(force)
         return true
     end
 
+    local function decodeJson(raw)
+        local ok, decoded, errorMessage = pcall(noctalia.json.decode, raw)
+        if not ok then
+            return nil, decoded
+        end
+        return decoded, errorMessage
+    end
+
     local function pollByProcess()
         beginPoll(sequence)
         local started = noctalia.runAsync(command({ "snapshot" }), function(result)
@@ -1921,7 +1929,7 @@ poll = function(force)
                 )
                 return
             end
-            local decoded, errorMessage = noctalia.json.decode(result.stdout or "")
+            local decoded, errorMessage = decodeJson(result.stdout or "")
             handleDecoded(decoded, errorMessage)
         end)
         if not started then
@@ -1951,7 +1959,7 @@ poll = function(force)
             if not isActive or not acceptPoll() then
                 return
             end
-            local decoded, errorMessage = noctalia.json.decode(contents)
+            local decoded, errorMessage = decodeJson(contents)
             handleDecoded(decoded, errorMessage)
         end)
         if started then
@@ -2030,15 +2038,19 @@ local function maybeResyncStream(now)
 end
 
 local function dispatchCycle(kind, delta)
+    local outputName = targetOutput()
+    if outputName == "" then
+        return
+    end
     -- Register the expectation before the process starts, against the state
     -- the daemon will also see. A failure callback invalidates the queued
     -- target even if a newer burst has already moved the token.
     beginCycleIntent(kind, delta)
     local arguments
     if kind == "workspace" then
-        arguments = { "cycle-workspace", "--output", targetOutput(), "--delta", idString(delta) }
+        arguments = { "cycle-workspace", "--output", outputName, "--delta", idString(delta) }
     else
-        arguments = { "cycle-window", "--output", targetOutput(), "--delta", idString(delta) }
+        arguments = { "cycle-window", "--output", outputName, "--delta", idString(delta) }
     end
     local started = runAction(arguments, function(result)
         if actionFailed(result) then

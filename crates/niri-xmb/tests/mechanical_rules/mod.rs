@@ -111,20 +111,57 @@ fn collect_rust(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 pub fn assert_no_findings() {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     assert_registry();
     let sources = rust_sources();
-    let mut failures = Vec::new();
-    for (relative, source) in &sources {
-        let path = Path::new(relative);
-        for rule in all() {
-            for finding in (rule.check)(path, source) {
-                failures.push(format!(
-                    "{} {} line {}: {}",
-                    rule.name, relative, finding.line, finding.message
-                ));
-            }
+    let rules = all();
+    let per_file: Vec<Mutex<Vec<String>>> =
+        (0..sources.len()).map(|_| Mutex::new(Vec::new())).collect();
+    let next = AtomicUsize::new(0);
+    let workers = std::env::var("RUST_TEST_THREADS")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .filter(|&count| count > 0)
+        .unwrap_or_else(|| {
+            std::thread::available_parallelism()
+                .map_or(4, std::num::NonZeroUsize::get)
+                .min(4)
+        })
+        .min(sources.len().max(1));
+
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                loop {
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    if index >= sources.len() {
+                        break;
+                    }
+                    let (relative, source) = &sources[index];
+                    let path = Path::new(relative);
+                    let mut local = Vec::new();
+                    for rule in rules {
+                        for finding in (rule.check)(path, source) {
+                            local.push(format!(
+                                "{} {} line {}: {}",
+                                rule.name, relative, finding.line, finding.message
+                            ));
+                        }
+                    }
+                    if !local.is_empty() {
+                        *per_file[index].lock().expect("mechanical rules lock") = local;
+                    }
+                }
+            });
         }
-    }
+    });
+
+    let mut failures: Vec<String> = per_file
+        .into_iter()
+        .flat_map(|slot| slot.into_inner().expect("mechanical rules lock"))
+        .collect();
     for rule in all_workspace() {
         for finding in (rule.check)(&sources) {
             failures.push(format!(

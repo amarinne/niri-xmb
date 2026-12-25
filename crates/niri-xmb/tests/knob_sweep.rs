@@ -608,76 +608,6 @@ impl SweepContext {
         self.sweep_knob_with_rule(key, scene, DistinctRule::AllDistinct, variants)
     }
 
-    fn sweep_color(
-        &mut self,
-        key: &str,
-        scene: ProbeScene,
-        setup: impl Fn(&mut Config),
-        mutate: impl Fn(&mut Config, StyleColor),
-        perturbed_hex: &str,
-    ) -> KnobResult {
-        let mut default_cfg = base_config();
-        setup(&mut default_cfg);
-        let mut perturbed_cfg = default_cfg.clone();
-        mutate(
-            &mut perturbed_cfg,
-            StyleColor::parse(perturbed_hex).expect("perturbed hex"),
-        );
-        self.sweep_knob_with_rule(
-            key,
-            scene,
-            DistinctRule::AllDistinct,
-            vec![("default", default_cfg), ("perturbed", perturbed_cfg)],
-        )
-    }
-
-    fn sweep_triple<T: Copy>(
-        &mut self,
-        key: &str,
-        scene: ProbeScene,
-        setup: impl Fn(&mut Config),
-        mutate: impl Fn(&mut Config, T),
-        values: [T; 3],
-    ) -> KnobResult {
-        let make = |v: T| {
-            let mut cfg = base_config();
-            setup(&mut cfg);
-            mutate(&mut cfg, v);
-            cfg
-        };
-        self.sweep_knob_with_rule(
-            key,
-            scene,
-            DistinctRule::NumericTriple,
-            vec![
-                ("min", make(values[0])),
-                ("default", make(values[1])),
-                ("max", make(values[2])),
-            ],
-        )
-    }
-
-    fn sweep_bool(
-        &mut self,
-        key: &str,
-        scene: ProbeScene,
-        setup: impl Fn(&mut Config),
-        mutate: impl Fn(&mut Config, bool),
-    ) -> KnobResult {
-        let make = |v: bool| {
-            let mut cfg = base_config();
-            setup(&mut cfg);
-            mutate(&mut cfg, v);
-            cfg
-        };
-        self.sweep_knob_with_rule(
-            key,
-            scene,
-            DistinctRule::AllDistinct,
-            vec![("false", make(false)), ("true", make(true))],
-        )
-    }
-
     fn sweep_surface_mode_behavior(&mut self) -> KnobResult {
         let variants = [
             ("fixed", PopupSurfaceMode::Fixed),
@@ -797,13 +727,177 @@ fn base_config() -> Config {
     cfg
 }
 
+type SweepTask = Box<dyn FnOnce(&mut SweepContext) -> KnobResult + Send>;
+
+struct SweepPlan {
+    tasks: Vec<SweepTask>,
+}
+
+impl SweepPlan {
+    fn new() -> Self {
+        Self { tasks: Vec::new() }
+    }
+
+    fn sweep_knob_with_rule(
+        &mut self,
+        key: &'static str,
+        scene: ProbeScene,
+        rule: DistinctRule,
+        variants: Vec<(&'static str, Config)>,
+    ) -> SweepTask {
+        Box::new(move |ctx| ctx.sweep_knob_with_rule(key, scene, rule, variants))
+    }
+
+    fn sweep_knob(
+        &mut self,
+        key: &'static str,
+        scene: ProbeScene,
+        variants: Vec<(&'static str, Config)>,
+    ) -> SweepTask {
+        self.sweep_knob_with_rule(key, scene, DistinctRule::AllDistinct, variants)
+    }
+
+    fn sweep_color(
+        &mut self,
+        key: &'static str,
+        scene: ProbeScene,
+        setup: impl Fn(&mut Config),
+        mutate: impl Fn(&mut Config, StyleColor),
+        perturbed_hex: &str,
+    ) -> SweepTask {
+        let mut default_cfg = base_config();
+        setup(&mut default_cfg);
+        let mut perturbed_cfg = default_cfg.clone();
+        mutate(
+            &mut perturbed_cfg,
+            StyleColor::parse(perturbed_hex).expect("perturbed hex"),
+        );
+        self.sweep_knob_with_rule(
+            key,
+            scene,
+            DistinctRule::AllDistinct,
+            vec![("default", default_cfg), ("perturbed", perturbed_cfg)],
+        )
+    }
+
+    fn sweep_triple<T: Copy>(
+        &mut self,
+        key: &'static str,
+        scene: ProbeScene,
+        setup: impl Fn(&mut Config),
+        mutate: impl Fn(&mut Config, T),
+        values: [T; 3],
+    ) -> SweepTask {
+        let make = |v: T| {
+            let mut cfg = base_config();
+            setup(&mut cfg);
+            mutate(&mut cfg, v);
+            cfg
+        };
+        self.sweep_knob_with_rule(
+            key,
+            scene,
+            DistinctRule::NumericTriple,
+            vec![
+                ("min", make(values[0])),
+                ("default", make(values[1])),
+                ("max", make(values[2])),
+            ],
+        )
+    }
+
+    fn sweep_bool(
+        &mut self,
+        key: &'static str,
+        scene: ProbeScene,
+        setup: impl Fn(&mut Config),
+        mutate: impl Fn(&mut Config, bool),
+    ) -> SweepTask {
+        let make = |v: bool| {
+            let mut cfg = base_config();
+            setup(&mut cfg);
+            mutate(&mut cfg, v);
+            cfg
+        };
+        self.sweep_knob_with_rule(
+            key,
+            scene,
+            DistinctRule::AllDistinct,
+            vec![("false", make(false)), ("true", make(true))],
+        )
+    }
+
+    fn sweep_surface_mode_behavior(&mut self) -> SweepTask {
+        Box::new(SweepContext::sweep_surface_mode_behavior)
+    }
+
+    fn sweep_follow_delay_behavior(&mut self) -> SweepTask {
+        Box::new(SweepContext::sweep_follow_delay_behavior)
+    }
+
+    fn run(self) -> Vec<KnobResult> {
+        use std::sync::Mutex;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let count = self.tasks.len();
+        let slots: Vec<Mutex<Option<SweepTask>>> = self
+            .tasks
+            .into_iter()
+            .map(|task| Mutex::new(Some(task)))
+            .collect();
+        let outputs: Vec<Mutex<Option<KnobResult>>> =
+            (0..count).map(|_| Mutex::new(None)).collect();
+        let next = AtomicUsize::new(0);
+        let workers = std::env::var("RUST_TEST_THREADS")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .filter(|&n| n > 0)
+            .unwrap_or_else(|| {
+                std::thread::available_parallelism()
+                    .map_or(4, std::num::NonZeroUsize::get)
+                    .min(4)
+            })
+            .min(count.max(1));
+
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                scope.spawn(|| {
+                    let mut ctx = SweepContext::new();
+                    loop {
+                        let idx = next.fetch_add(1, Ordering::Relaxed);
+                        if idx >= count {
+                            break;
+                        }
+                        let task = slots[idx]
+                            .lock()
+                            .expect("knob task lock")
+                            .take()
+                            .expect("knob task once");
+                        let res = task(&mut ctx);
+                        *outputs[idx].lock().expect("knob output lock") = Some(res);
+                    }
+                });
+            }
+        });
+
+        outputs
+            .into_iter()
+            .map(|slot| {
+                slot.into_inner()
+                    .expect("knob output lock")
+                    .expect("knob result populated")
+            })
+            .collect()
+    }
+}
+
 fn run_full_knob_sweep() -> SweepReport {
-    let mut ctx = SweepContext::new();
+    let mut ctx = SweepPlan::new();
     let noop = |_: &mut Config| {};
-    let mut results = Vec::new();
+    let mut results: Vec<SweepTask> = Vec::new();
 
     // --- Popup enums & behavior ---
-    {
+    results.push(Box::new(|ctx: &mut SweepContext| {
         let mut outputs_res = ctx.sweep_knob_with_rule(
             "popup.outputs",
             ProbeScene::Rich,
@@ -832,8 +926,8 @@ fn run_full_knob_sweep() -> SweepReport {
             outputs_res.clean = false;
             outputs_res.notes = "popup.outputs=all failed multi-output host render check".into();
         }
-        results.push(outputs_res);
-    }
+        outputs_res
+    }));
     results.push(ctx.sweep_surface_mode_behavior());
     results.push(ctx.sweep_follow_delay_behavior());
     results.push(
@@ -931,7 +1025,7 @@ fn run_full_knob_sweep() -> SweepReport {
             ConfigLength::pixels(500.0),
         ],
     ));
-    {
+    results.push(Box::new(|ctx: &mut SweepContext| {
         let mut placement_output_res = ctx.sweep_knob(
             "popup.placements.0.output",
             ProbeScene::FullSurface,
@@ -960,8 +1054,8 @@ fn run_full_knob_sweep() -> SweepReport {
             placement_output_res.clean = false;
             placement_output_res.notes = "empty placement output was not rejected".into();
         }
-        results.push(placement_output_res);
-    }
+        placement_output_res
+    }));
     results.push(
         ctx.sweep_knob(
             "popup.placements.x",
@@ -1373,6 +1467,9 @@ fn run_full_knob_sweep() -> SweepReport {
         |c, v| c.style.title_font_size = v,
         [8.0, 12.0, 20.0],
     ));
+
+    ctx.tasks.extend(results);
+    let results = ctx.run();
 
     let total_knobs = results.len();
     let clean_knobs = results.iter().filter(|r| r.clean).count();

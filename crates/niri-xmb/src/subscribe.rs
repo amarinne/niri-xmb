@@ -560,6 +560,11 @@ fn connect_and_stream_to(
         match reader.read_line(&mut line) {
             Ok(0) | Err(_) => break,
             Ok(_) => {
+                if !line.ends_with('\n') {
+                    // Drop a partial trailing line when the daemon disconnects
+                    // mid-frame so the next connection frame stays valid NDJSON.
+                    break;
+                }
                 if let Err(error) = write_stream_line(out, &line) {
                     if error.kind() == std::io::ErrorKind::BrokenPipe {
                         return StreamOutcome::StdoutClosed;
@@ -1184,5 +1189,39 @@ mod tests {
             StreamOutcome::StdoutClosed
         );
         writer_thread.join().unwrap();
+    }
+
+    #[test]
+    fn connect_and_stream_drops_truncated_frame_without_corrupting_outage_ndjson() {
+        let (client, mut server) = UnixStream::pair().unwrap();
+        let writer_thread = thread::spawn(move || {
+            let mut req = String::new();
+            let _ = BufReader::new(&mut server).read_line(&mut req);
+            let _ = server.write_all(
+                b"{\"type\":\"hello\",\"protocol\":1,\"schema\":1,\"instance\":\"i\"}\n\
+                  {\"type\":\"snapshot\",\"partial\":",
+            );
+        });
+        let mut out = Vec::new();
+        let mut reported = false;
+        assert_eq!(
+            connect_and_stream_to(client, &mut out, &mut reported),
+            StreamOutcome::Delivered
+        );
+        writer_thread.join().unwrap();
+
+        assert!(report_outage_to(
+            &mut out,
+            &mut reported,
+            "daemon socket closed"
+        ));
+        let text = String::from_utf8(out).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 2);
+        let first: serde_json::Value = serde_json::from_str(lines[0]).unwrap();
+        let second: serde_json::Value = serde_json::from_str(lines[1]).unwrap();
+        assert_eq!(first["type"], "hello");
+        assert_eq!(second["type"], "connection");
+        assert_eq!(second["connected"], false);
     }
 }
