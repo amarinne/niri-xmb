@@ -753,6 +753,12 @@ binary_tmp=$(mktemp "$INSTALL_DIR/.niri-xmb.XXXXXX")
 install -m 0755 -- "$tmp_dir/package/niri-xmb" "$binary_tmp"
 mv -- "$binary_tmp" "$INSTALL_DIR/niri-xmb"
 
+# `update` keeps an install without Config Studio that way.
+if [ "$subcommand_is_update" = true ] && [ "$install_result" = Updated ] &&
+    [ ! -e "$INSTALL_DIR/niri-xmb-config-studio" ]; then
+    install_studio=false
+fi
+
 studio_installed=false
 if [ "$install_studio" = true ] && [ -x "$tmp_dir/package/bin/niri-xmb-config-studio" ]; then
     install -d -- "$DATA_DIR/applications" \
@@ -793,17 +799,26 @@ for theme in "$tmp_dir/package/themes/"*.toml; do
     fi
 done
 
+# An installed plugin has to match the daemon, so every update refreshes it.
+# A symlink is the user's own checkout; leave that alone.
+refresh_noctalia=false
 noctalia_plugins_dir="$DATA_DIR/niri-xmb/noctalia-v5/plugins"
 noctalia_dest="$noctalia_plugins_dir/niri-xmb"
 noctalia_config_created=false
 noctalia_config_reminder=false
-if [ "$install_noctalia" = true ]; then
+if [ "$install_noctalia" = false ] && [ -d "$noctalia_dest" ] && [ ! -L "$noctalia_dest" ] &&
+    [ -d "$tmp_dir/package/share/niri-xmb/noctalia-v5/plugins/niri-xmb" ]; then
+    refresh_noctalia=true
+fi
+if [ "$install_noctalia" = true ] || [ "$refresh_noctalia" = true ]; then
     install -d -- "$noctalia_plugins_dir"
     if [ -e "$noctalia_dest" ] || [ -L "$noctalia_dest" ]; then
         rm -r -- "$noctalia_dest"
     fi
     cp -r "$tmp_dir/package/share/niri-xmb/noctalia-v5/plugins/niri-xmb" "$noctalia_dest"
     echo "${install_result} Noctalia v5 plugin at $noctalia_dest"
+fi
+if [ "$install_noctalia" = true ]; then
     if [ ! -e "$CONFIG_DIR/config.toml" ]; then
         printf '%s\n' \
             '# Disable built-in bars when using the Noctalia v5 bar plugin.' \

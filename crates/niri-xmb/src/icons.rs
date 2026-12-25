@@ -6,14 +6,20 @@
 //!   3. Decode to RGBA bytes and scale to `icon_size × icon_size`
 //!   4. Cache result (None = not found — falls through to glyph / letter fallback)
 //!
-//! Desktop file scanning is deferred to first lookup. After that every hit and
-//! miss is cached so subsequent renders cost only a HashMap lookup.
+//! Desktop file scanning is deferred to first lookup. After that every hit is
+//! cached so subsequent renders cost only a HashMap lookup. A miss is looked up
+//! again once an application directory changes, so an app installed while the
+//! daemon runs gets its icon.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime};
 use tracing::debug;
+
+/// How often a missing icon may check whether an application was installed.
+const INSTALL_CHECK_INTERVAL: Duration = Duration::from_secs(2);
 
 /// Decoded icon: (width, height, RGBA bytes).
 pub type IconData = (u32, u32, Vec<u8>);
@@ -56,9 +62,8 @@ struct IconIndex {
 }
 
 impl IconIndex {
-    fn discover() -> Self {
+    fn discover(data_dirs: &[String]) -> Self {
         let home = home_dir();
-        let data_dirs = xdg_data_dirs(&home);
 
         let sizes = [
             "128x128",
@@ -96,7 +101,7 @@ impl IconIndex {
 
         let mut dirs = Vec::new();
         let mut seen_roots = Vec::new();
-        for directory in &data_dirs {
+        for directory in data_dirs {
             let icons_root = PathBuf::from(directory).join("icons");
             if seen_roots.contains(&icons_root) || !icons_root.is_dir() {
                 continue;
@@ -125,7 +130,7 @@ impl IconIndex {
             }
         }
 
-        for directory in &data_dirs {
+        for directory in data_dirs {
             let pixmaps = PathBuf::from(directory).join("pixmaps");
             if pixmaps.is_dir() {
                 dirs.push(IconDirEntry {
@@ -248,6 +253,10 @@ pub struct IconCache {
     desktop_scanned: bool,
     icon_index: Option<IconIndex>,
     icon_size: u32,
+    data_dirs: Vec<String>,
+    /// Modification times of the application directories at the last scan.
+    applications_seen: Vec<Option<SystemTime>>,
+    next_install_check: Option<Instant>,
 }
 
 impl Default for IconCache {
@@ -259,6 +268,9 @@ impl Default for IconCache {
             desktop_scanned: false,
             icon_index: None,
             icon_size: 128,
+            data_dirs: xdg_data_dirs(&home_dir()),
+            applications_seen: Vec::new(),
+            next_install_check: None,
         }
     }
 }
@@ -272,23 +284,46 @@ impl IconCache {
     /// Resolution order:
     ///   1. XDG .desktop + hicolor + pixmaps
     pub fn get(&mut self, app_id: &str) -> Option<&IconData> {
-        if app_id.bytes().all(|b| !b.is_ascii_uppercase()) && self.cache.contains_key(app_id) {
+        if app_id.bytes().all(|b| !b.is_ascii_uppercase())
+            && matches!(self.cache.get(app_id), Some(Some(_)))
+        {
             return self.cache.get(app_id).and_then(|v| v.as_deref());
         }
 
         let key = app_id.to_lowercase();
 
-        // Return cached result (including confirmed misses).
-        if self.cache.contains_key(&key) {
-            return self.cache.get(&key).and_then(|v| v.as_deref());
+        if !self.cache.contains_key(&key) {
+            self.resolve(&key);
         }
-
-        self.ensure_desktop_scanned();
-        let icon_name = self.resolve_icon_name(&key);
-        let data = icon_name.and_then(|name| self.load_icon(&name));
-
-        self.cache.insert(key.clone(), data);
+        if self.cache[&key].is_none() && self.applications_changed() {
+            self.resolve(&key);
+        }
         self.cache.get(&key).and_then(|v| v.as_deref())
+    }
+
+    fn resolve(&mut self, key: &str) {
+        self.ensure_desktop_scanned();
+        let icon_name = self.resolve_icon_name(key);
+        let data = icon_name.and_then(|name| self.load_icon(&name));
+        self.cache.insert(key.to_string(), data);
+    }
+
+    /// Forget every miss and the scanned entries when an application was
+    /// installed or removed since the last scan.
+    fn applications_changed(&mut self) -> bool {
+        let now = Instant::now();
+        if self.next_install_check.is_some_and(|next| now < next) {
+            return false;
+        }
+        self.next_install_check = Some(now + INSTALL_CHECK_INTERVAL);
+        if applications_modified(&self.data_dirs) == self.applications_seen {
+            return false;
+        }
+        self.cache.retain(|_, icon| icon.is_some());
+        self.file_cache.retain(|_, icon| icon.is_some());
+        self.icon_index = None;
+        self.desktop_scanned = false;
+        true
     }
 
     /// Human-readable application name from the matching desktop entry.
@@ -301,7 +336,8 @@ impl IconCache {
         if self.desktop_scanned {
             return;
         }
-        self.desktop_map = scan_desktop_files();
+        self.applications_seen = applications_modified(&self.data_dirs);
+        self.desktop_map = scan_desktop_files(&self.data_dirs);
         self.desktop_scanned = true;
         debug!("icons: scanned {} desktop entries", self.desktop_map.len());
     }
@@ -332,7 +368,10 @@ impl IconCache {
             return cached.clone();
         }
 
-        let index = self.icon_index.get_or_insert_with(IconIndex::discover);
+        let data_dirs = &self.data_dirs;
+        let index = self
+            .icon_index
+            .get_or_insert_with(|| IconIndex::discover(data_dirs));
         let result = index
             .find(icon_name)
             .and_then(|path| load_icon_rgba(&path, self.icon_size))
@@ -403,16 +442,22 @@ fn xdg_data_dirs(home: &str) -> Vec<String> {
     dirs
 }
 
-fn scan_desktop_files() -> HashMap<String, (Arc<DesktopApp>, u8)> {
+fn application_dirs(data_dirs: &[String]) -> impl Iterator<Item = PathBuf> {
+    data_dirs
+        .iter()
+        .map(|dir| Path::new(dir).join("applications"))
+}
+
+fn applications_modified(data_dirs: &[String]) -> Vec<Option<SystemTime>> {
+    application_dirs(data_dirs)
+        .map(|dir| std::fs::metadata(dir).and_then(|meta| meta.modified()).ok())
+        .collect()
+}
+
+fn scan_desktop_files(data_dirs: &[String]) -> HashMap<String, (Arc<DesktopApp>, u8)> {
     let mut map: HashMap<String, (Arc<DesktopApp>, u8)> = HashMap::new();
 
-    let home = home_dir();
-    let search_dirs: Vec<String> = xdg_data_dirs(&home)
-        .into_iter()
-        .map(|dir| format!("{dir}/applications"))
-        .collect();
-
-    for dir in &search_dirs {
+    for dir in application_dirs(data_dirs) {
         let Ok(entries) = std::fs::read_dir(dir) else {
             continue;
         };
@@ -1063,5 +1108,42 @@ mod tests {
         assert_eq!(index.find("missing"), None);
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Installing an app while the daemon runs must not leave its first window
+    /// on the letter fallback until a restart.
+    #[test]
+    fn an_app_installed_after_a_miss_gets_its_icon() {
+        let root = std::env::temp_dir().join(format!("niri-xmb-install-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let applications = root.join("applications");
+        let icons = root.join("icons/hicolor/48x48/apps");
+        std::fs::create_dir_all(&applications).unwrap();
+        std::fs::create_dir_all(&icons).unwrap();
+        let mut cache = IconCache {
+            data_dirs: vec![root.display().to_string()],
+            ..IconCache::default()
+        };
+        assert!(cache.get("org.example.New").is_none());
+
+        std::fs::write(
+            applications.join("org.example.New.desktop"),
+            "[Desktop Entry]\nName=New\nExec=new\nIcon=new-app\n",
+        )
+        .unwrap();
+        let mut icon = tiny_skia::Pixmap::new(48, 48).unwrap();
+        icon.fill(tiny_skia::Color::WHITE);
+        icon.save_png(icons.join("new-app.png")).unwrap();
+        // Directory times can share one clock tick with the first scan.
+        cache.applications_seen = vec![None];
+
+        assert!(
+            cache.get("org.example.New").is_none(),
+            "checks are spaced out while the icon keeps being drawn"
+        );
+        cache.next_install_check = None;
+        assert!(cache.get("org.example.New").is_some());
+        assert_eq!(cache.app_label("org.example.New").as_deref(), Some("New"));
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

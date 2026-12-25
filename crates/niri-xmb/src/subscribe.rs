@@ -670,6 +670,38 @@ mod tests {
         })
     }
 
+    /// Read frames, keeping the latest of each type, until `done`.
+    fn read_until(
+        read_frame: &mut impl FnMut() -> String,
+        done: impl Fn(&HashMap<String, serde_json::Value>) -> bool,
+    ) -> HashMap<String, serde_json::Value> {
+        let mut frames = HashMap::new();
+        while !done(&frames) {
+            let frame: serde_json::Value = serde_json::from_str(&read_frame()).unwrap();
+            frames.insert(frame["type"].as_str().unwrap().to_string(), frame);
+        }
+        frames
+    }
+
+    /// Read snapshots until `newest`. The writer may send any generation it
+    /// sees between publishes, but never an older one after a newer one.
+    fn read_until_generation(
+        read_frame: &mut impl FnMut() -> String,
+        newest: u64,
+    ) -> serde_json::Value {
+        let mut last = 0;
+        loop {
+            let frame: serde_json::Value = serde_json::from_str(&read_frame()).unwrap();
+            assert_eq!(frame["type"], "snapshot");
+            let generation = frame["generation"].as_u64().unwrap();
+            assert!(generation > last, "{generation} after {last}");
+            if generation == newest {
+                return frame;
+            }
+            last = generation;
+        }
+    }
+
     #[test]
     fn subscriber_receives_hello_then_newest_snapshot() {
         let hub = hub();
@@ -683,11 +715,8 @@ mod tests {
         assert_eq!(hello["schema"], 1);
         assert!(hello["instance"].is_string());
 
-        // Generations published before the writer ran collapse to the newest.
-        let frame: serde_json::Value = serde_json::from_str(&read_frame()).unwrap();
-        assert_eq!(frame["type"], "snapshot");
+        let frame = read_until_generation(&mut read_frame, 10);
         assert_eq!(frame["epoch"], 2);
-        assert_eq!(frame["generation"], 10);
         assert_eq!(frame["snapshot"]["generation"], 10);
     }
 
@@ -703,8 +732,7 @@ mod tests {
             serde_json::from_str::<serde_json::Value>(&read_frame()).unwrap()["type"],
             "hello"
         );
-        let frame: serde_json::Value = serde_json::from_str(&read_frame()).unwrap();
-        assert_eq!(frame["generation"], 43);
+        read_until_generation(&mut read_frame, 43);
     }
 
     #[test]
@@ -721,19 +749,14 @@ mod tests {
         );
         // Snapshot and gamepad sequences are independent: both newest
         // frames arrive, neither publish hides the other.
-        let mut types = Vec::new();
-        let mut gamepad = serde_json::Value::Null;
-        for _ in 0..2 {
-            let frame: serde_json::Value = serde_json::from_str(&read_frame()).unwrap();
-            types.push(frame["type"].as_str().unwrap_or("").to_string());
-            if frame["type"] == "gamepad" {
-                gamepad = frame;
-            }
-        }
-        assert!(types.contains(&"snapshot".to_string()), "{types:?}");
-        assert!(types.contains(&"gamepad".to_string()), "{types:?}");
+        let frames = read_until(&mut read_frame, |frames| {
+            frames.contains_key("snapshot")
+                && frames
+                    .get("gamepad")
+                    .is_some_and(|frame| frame["sequence"] == 2)
+        });
+        let gamepad = &frames["gamepad"];
         assert_eq!(gamepad["gamepad"]["live"][0]["path"], "/dev/input/event0");
-        assert!(gamepad["sequence"].as_u64().unwrap_or(0) >= 2);
     }
 
     #[test]
@@ -751,21 +774,16 @@ mod tests {
             serde_json::from_str::<serde_json::Value>(&read_frame()).unwrap()["type"],
             "hello"
         );
-        let mut types = Vec::new();
-        let mut popup = serde_json::Value::Null;
-        for _ in 0..3 {
-            let frame: serde_json::Value = serde_json::from_str(&read_frame()).unwrap();
-            types.push(frame["type"].as_str().unwrap_or("").to_string());
-            if frame["type"] == "popup" {
-                popup = frame;
-            }
-        }
-        assert!(types.contains(&"snapshot".to_string()), "{types:?}");
-        assert!(types.contains(&"gamepad".to_string()), "{types:?}");
-        assert!(types.contains(&"popup".to_string()), "{types:?}");
+        let frames = read_until(&mut read_frame, |frames| {
+            frames.contains_key("snapshot")
+                && frames.contains_key("gamepad")
+                && frames
+                    .get("popup")
+                    .is_some_and(|frame| frame["sequence"] == 2)
+        });
+        let popup = &frames["popup"];
         assert_eq!(popup["protocol"], STREAM_PROTOCOL);
         assert!(popup["instance"].is_string());
-        assert!(popup["sequence"].as_u64().unwrap_or(0) >= 2);
         assert_eq!(popup["popup"]["visible"], true);
         assert_eq!(popup["popup"]["mode"], "manual");
         assert_eq!(popup["popup"]["selection"]["window_id"], 42);

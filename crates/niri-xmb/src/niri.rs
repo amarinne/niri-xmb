@@ -2143,13 +2143,25 @@ mod tests {
             active_idx: usize,
             workspace_switch_animating: bool,
             animations_enabled: bool,
+            /// Niri's `empty-workspace-above-first` layout option.
+            empty_above_first: bool,
             next_ws_id: u64,
         }
 
         impl SimMonitor {
+            fn new_empty(&mut self) -> SimWs {
+                self.next_ws_id += 1;
+                SimWs {
+                    id: self.next_ws_id - 1,
+                    name: None,
+                    windows: Vec::new(),
+                }
+            }
+
             fn clean_up_workspaces(&mut self) {
                 assert!(!self.workspace_switch_animating);
-                for idx in (0..self.workspaces.len() - 1).rev() {
+                let start = usize::from(self.empty_above_first);
+                for idx in (start..self.workspaces.len() - 1).rev() {
                     if self.active_idx == idx {
                         continue;
                     }
@@ -2184,13 +2196,8 @@ mod tests {
                         self.workspaces[src_idx].windows.retain(|id| id != win);
                         self.workspaces[dst_idx].windows.push(*win);
                         if dst_idx == self.workspaces.len() - 1 {
-                            let id = self.next_ws_id;
-                            self.next_ws_id += 1;
-                            self.workspaces.push(SimWs {
-                                id,
-                                name: None,
-                                windows: Vec::new(),
-                            });
+                            let empty = self.new_empty();
+                            self.workspaces.push(empty);
                         }
                         if *focus && self.active_idx != dst_idx {
                             self.active_idx = dst_idx;
@@ -2226,12 +2233,18 @@ mod tests {
                             .iter()
                             .position(|ws| ws.id == *target_id)
                             .unwrap();
-                        let new_idx = index.saturating_sub(1).clamp(0, self.workspaces.len() - 1);
+                        let mut new_idx =
+                            index.saturating_sub(1).clamp(0, self.workspaces.len() - 1);
                         if old_idx == new_idx {
                             return;
                         }
                         let ws = self.workspaces.remove(old_idx);
                         self.workspaces.insert(new_idx, ws);
+                        if self.empty_above_first && new_idx == 0 {
+                            let empty = self.new_empty();
+                            self.workspaces.insert(0, empty);
+                            new_idx += 1;
+                        }
                         if self.active_idx == old_idx {
                             self.active_idx = new_idx;
                         } else if new_idx <= self.active_idx && old_idx > self.active_idx {
@@ -2309,92 +2322,123 @@ mod tests {
             }
         }
 
-        for animations_enabled in [false, true] {
-            for active_idx in [0usize, 1, 2] {
-                for source_named in [false, true] {
-                    for extra_window_on_source in [false, true] {
-                        for requested_index in 1..=5usize {
-                            let mut source_windows = vec![11];
-                            if extra_window_on_source {
-                                source_windows.push(12);
-                            }
-                            let mut monitor = SimMonitor {
-                                workspaces: vec![
-                                    SimWs {
-                                        id: 1,
-                                        name: source_named.then(|| "main".into()),
-                                        windows: source_windows,
-                                    },
-                                    SimWs {
-                                        id: 2,
-                                        name: None,
-                                        windows: vec![21, 22],
-                                    },
-                                    SimWs {
-                                        id: 3,
-                                        name: None,
-                                        windows: vec![31],
-                                    },
-                                    SimWs {
-                                        id: 4,
-                                        name: None,
-                                        windows: Vec::new(),
-                                    },
-                                ],
-                                active_idx,
-                                workspace_switch_animating: false,
-                                animations_enabled,
-                                next_ws_id: 5,
-                            };
+        let empty = |id| SimWs {
+            id,
+            name: None,
+            windows: Vec::new(),
+        };
+        let has_content = |ws: &&SimWs| ws.name.is_some() || !ws.windows.is_empty();
+        for case in 0..240usize {
+            let animations_enabled = case & 1 != 0;
+            let source_named = case & 2 != 0;
+            let extra_window_on_source = case & 4 != 0;
+            let empty_above_first = case & 8 != 0;
+            let active_idx = usize::from(empty_above_first) + (case / 16) % 3;
+            let requested_index = 1 + case / 48;
 
-                            let before = monitor.snapshot(1);
-                            let plan = plan_drop(
-                                &before,
-                                DropRequest {
-                                    source_window_id: 11,
-                                    target: DropTarget::WorkspaceInsert {
-                                        output: "DP-1".into(),
-                                        index: requested_index,
-                                    },
-                                    policy: DropPolicy {
-                                        allow_column_join: false,
-                                        empty_drop_floats: false,
-                                        floating_drop_tiles: true,
-                                        focus_after_drop: true,
-                                    },
-                                    preserved_focus: None,
-                                    restore_cursor: None,
-                                },
-                            )
-                            .unwrap();
-
-                            let cmd = plan.clone().into_command();
-                            for (_, action) in command_steps(&cmd) {
-                                monitor.apply(&action);
-                            }
-                            // Also simulate animation finishing afterwards, if still animating.
-                            if monitor.workspace_switch_animating {
-                                monitor.workspace_switch_animating = false;
-                                monitor.clean_up_workspaces();
-                            }
-
-                            let after = monitor.snapshot(2);
-                            assert!(
-                                plan.postcondition_matches(&after),
-                                "mismatch for anim={animations_enabled} active={active_idx} \
-                                 named={source_named} extra={extra_window_on_source} \
-                                 req={requested_index}: plan={:?}, after_ws={:?}",
-                                plan.confirmation,
-                                monitor
-                                    .workspaces
-                                    .iter()
-                                    .map(|ws| (ws.id, &ws.windows))
-                                    .collect::<Vec<_>>()
-                            );
-                        }
-                    }
-                }
+            let mut workspaces = vec![
+                SimWs {
+                    id: 1,
+                    name: source_named.then(|| "main".into()),
+                    windows: if extra_window_on_source {
+                        vec![11, 12]
+                    } else {
+                        vec![11]
+                    },
+                },
+                SimWs {
+                    id: 2,
+                    name: None,
+                    windows: vec![21, 22],
+                },
+                SimWs {
+                    id: 3,
+                    name: None,
+                    windows: vec![31],
+                },
+                empty(4),
+            ];
+            if empty_above_first {
+                workspaces.insert(0, empty(5));
             }
+            let mut monitor = SimMonitor {
+                workspaces: workspaces.clone(),
+                active_idx,
+                workspace_switch_animating: false,
+                animations_enabled,
+                empty_above_first,
+                next_ws_id: 6,
+            };
+
+            let before = monitor.snapshot(1);
+            let plan = plan_drop(
+                &before,
+                DropRequest {
+                    source_window_id: 11,
+                    target: DropTarget::WorkspaceInsert {
+                        output: "DP-1".into(),
+                        index: requested_index,
+                    },
+                    policy: DropPolicy {
+                        allow_column_join: false,
+                        empty_drop_floats: false,
+                        floating_drop_tiles: true,
+                        focus_after_drop: true,
+                    },
+                    preserved_focus: None,
+                    restore_cursor: None,
+                },
+            )
+            .unwrap();
+
+            let cmd = plan.clone().into_command();
+            for (_, action) in command_steps(&cmd) {
+                monitor.apply(&action);
+            }
+            // Also simulate animation finishing afterwards, if still animating.
+            if monitor.workspace_switch_animating {
+                monitor.workspace_switch_animating = false;
+                monitor.clean_up_workspaces();
+            }
+
+            let context = format!(
+                "anim={animations_enabled} active={active_idx} named={source_named} \
+                 extra={extra_window_on_source} above_first={empty_above_first} \
+                 req={requested_index}: plan={:?}, after_ws={:?}",
+                plan.confirmation,
+                monitor
+                    .workspaces
+                    .iter()
+                    .map(|ws| (ws.id, &ws.windows))
+                    .collect::<Vec<_>>()
+            );
+            // Where the user dropped it: right below the workspace that was
+            // above the gap and is still there.
+            let at = monitor
+                .workspaces
+                .iter()
+                .position(|ws| ws.windows == [11])
+                .expect("the window has a workspace of its own");
+            let above = |list: &[SimWs]| list.iter().rfind(has_content).map(|ws| ws.id);
+            let survivors: Vec<SimWs> = workspaces[..(requested_index - 1).min(workspaces.len())]
+                .iter()
+                .filter(|ws| {
+                    monitor
+                        .workspaces
+                        .iter()
+                        .any(|after| after.id == ws.id && has_content(&after))
+                })
+                .cloned()
+                .collect();
+            assert_eq!(
+                above(&monitor.workspaces[..at]),
+                above(&survivors),
+                "wrong place: {context}"
+            );
+            assert!(
+                plan.postcondition_matches(&monitor.snapshot(2)),
+                "not confirmed: {context}"
+            );
         }
     }
 }

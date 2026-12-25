@@ -144,6 +144,20 @@ impl InputGate {
         self.blocked.remove(&code);
     }
 
+    /// Pulled triggers that are members of `among`, with their pull.
+    pub fn pulled_among(&self, among: &HashSet<u16>) -> Vec<(u16, f32)> {
+        self.axes
+            .iter()
+            .filter(|(code, pull)| among.contains(code) && **pull > 0.0)
+            .map(|(code, pull)| (*code, *pull))
+            .collect()
+    }
+
+    /// Axis counterpart of [`Self::unblock`].
+    pub fn unblock_axis(&mut self, code: u16) {
+        self.blocked_axes.remove(&code);
+    }
+
     pub fn transition(&mut self) {
         self.blocked = self.down.clone();
         self.blocked_axes = self

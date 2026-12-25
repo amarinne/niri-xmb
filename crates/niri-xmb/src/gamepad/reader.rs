@@ -95,10 +95,14 @@ impl PadMapper {
             && self.context.default_controls == context.default_controls
             && popup_flip(self.context.verb_target())
             && popup_flip(context.verb_target());
-        let carried = if keeps_chord {
-            self.gate.held_among(self.tracker_runtime_mod_buttons())
+        let (carried, pulled) = if keeps_chord {
+            let runtime = self.tracker_runtime();
+            (
+                self.gate.held_among(runtime.mod_buttons()),
+                self.gate.pulled_among(&runtime.mod_triggers()),
+            )
         } else {
-            Vec::new()
+            (Vec::new(), Vec::new())
         };
         self.gate.transition();
         self.context = context;
@@ -112,19 +116,22 @@ impl PadMapper {
             self.gate.unblock(code);
             self.tracker.carry_held(code);
         }
+        for (code, pull) in pulled {
+            self.gate.unblock_axis(code);
+            self.tracker.carry_trigger(code, pull);
+        }
         self.popup.reset();
         self.popup = HatTracker::new(runtime.open_combo.clone(), runtime.mode_toggle.clone());
         self.mode_combo = ComboTracker::new(runtime.mode_toggle.clone());
         released
     }
 
-    fn tracker_runtime_mod_buttons(&self) -> &std::collections::HashSet<u16> {
-        let runtime = if self.context.default_controls {
+    fn tracker_runtime(&self) -> &NaviRuntime {
+        if self.context.default_controls {
             &self.defaults
         } else {
             &self.configured
-        };
-        runtime.mod_buttons()
+        }
     }
 
     pub fn rescue_feed(&mut self, event: &InputEvent, now: Instant) {
