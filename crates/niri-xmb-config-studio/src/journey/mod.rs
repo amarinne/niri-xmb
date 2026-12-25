@@ -1744,15 +1744,16 @@ mod tests {
         assert_eq!(harness.state().content_focus.len(), 282);
     }
 
-    /// D7 FlyDigi disconnected, verbs only: Retry, Refresh, Read slot, a
-    /// disabled Save and the four slot tabs stay reachable. The editor —
-    /// backups included — needs a loaded slot, so it builds nothing.
+    /// D7 FlyDigi disconnected, verbs only: Refresh, Read slot, a disabled
+    /// Save and the four slot tabs stay reachable without a duplicate Retry
+    /// button. The editor — backups included — needs a loaded slot, so it
+    /// builds nothing.
     #[test]
     fn flydigi_disconnected_keys_only() {
         let mut harness = open_flydigi(FixtureState::Disconnected);
-        assert_eq!(harness.state().content_focus.len(), 20);
+        assert_eq!(harness.state().content_focus.len(), 19);
 
-        for stop in [0, 7] {
+        for stop in [0, 6] {
             goto_stop(&mut harness, stop);
             assert_eq!(focused_stop(&harness), Some(stop));
         }

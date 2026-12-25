@@ -1146,9 +1146,6 @@
     "ui.flydigi.response_raw": {
       "label": "Response Bytes"
     },
-    "ui.flydigi.retry": {
-      "label": "Retry"
-    },
     "ui.flydigi.revert": {
       "label": "Revert"
     },

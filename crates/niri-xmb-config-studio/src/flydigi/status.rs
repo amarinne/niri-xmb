@@ -73,97 +73,99 @@ impl Page {
         let mut read = false;
         let mut discard = false;
         let mut save = false;
-        let mut retry = false;
         let mut switch_controller = false;
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal_wrapped(|ui| {
-                connection_chip(
-                    ui,
-                    connected,
-                    if connected {
-                        t("ui.flydigi.connected", "Connected")
+            let row_height = ui.spacing().interact_size.y;
+            ui.allocate_ui(Vec2::new(ui.available_width(), row_height), |ui| {
+                ui.set_min_height(row_height);
+                ui.horizontal_wrapped(|ui| {
+                    connection_chip(
+                        ui,
+                        connected,
+                        if connected {
+                            t("ui.flydigi.connected", "Connected")
+                        } else {
+                            t("ui.flydigi.not_connected", "Not Connected")
+                        },
+                    );
+                    if let Some(summary) = summary {
+                        ui.label(
+                            RichText::new(format!(
+                                "{} {}",
+                                t("ui.flydigi.firmware", "Firmware"),
+                                summary.firmware
+                            ))
+                            .size(10.5)
+                            .color(TEXT_MUTED),
+                        );
+                        let slot = summary.active.saturating_add(1).min(PROFILE_SLOTS as u8);
+                        let active_slot = ui.label(
+                            RichText::new(format!(
+                                "{} {slot}",
+                                t("ui.flydigi.active_slot", "Active Slot")
+                            ))
+                            .size(10.5)
+                            .color(TEXT_MUTED),
+                        );
+                        let _ = with_tip(active_slot, "ui.flydigi.active_slot");
+                        battery_gauge(ui, summary.battery);
+                    }
+                });
+            });
+            // Reserve the UID row height across connected/disconnected states
+            // so the slot bar and cards below never shift.
+            ui.allocate_ui(Vec2::new(ui.available_width(), row_height), |ui| {
+                ui.set_min_height(row_height);
+                ui.horizontal_wrapped(|ui| {
+                    if let Some(summary) = summary {
+                        ui.label(
+                            RichText::new(format!(
+                                "{} {}",
+                                t("ui.flydigi.uid", "UID"),
+                                summary.uid
+                            ))
+                            .monospace()
+                            .size(9.5)
+                            .color(TEXT_DIM),
+                        );
+                        let connect = ui.label(
+                            RichText::new(format!(
+                                "{} {}",
+                                t("ui.flydigi.connect_type", "Connection"),
+                                summary.connect.label()
+                            ))
+                            .monospace()
+                            .size(9.5)
+                            .color(TEXT_DIM),
+                        );
+                        let _ = with_tip(connect, "ui.flydigi.connect_type");
+                        ui.label(
+                            RichText::new(&summary.device)
+                                .monospace()
+                                .size(9.5)
+                                .color(TEXT_DIM),
+                        );
+                        if hot_save {
+                            let response = chip_button(
+                                ui,
+                                t("ui.flydigi.hot_save", "Hot Save: Config Only"),
+                                false,
+                            );
+                            let _ = with_tip(response, "ui.flydigi.hot_save");
+                        }
                     } else {
-                        t("ui.flydigi.not_connected", "Not Connected")
-                    },
-                );
-                if let Some(summary) = summary {
-                    ui.label(
-                        RichText::new(format!(
-                            "{} {}",
-                            t("ui.flydigi.firmware", "Firmware"),
-                            summary.firmware
-                        ))
-                        .size(10.5)
-                        .color(TEXT_MUTED),
-                    );
-                    let slot = summary.active.saturating_add(1).min(PROFILE_SLOTS as u8);
-                    let active_slot = ui.label(
-                        RichText::new(format!(
-                            "{} {slot}",
-                            t("ui.flydigi.active_slot", "Active Slot")
-                        ))
-                        .size(10.5)
-                        .color(TEXT_MUTED),
-                    );
-                    let _ = with_tip(active_slot, "ui.flydigi.active_slot");
-                    battery_gauge(ui, summary.battery);
-                }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if summary.is_none() {
-                        let retry_button =
-                            ui.add(egui::Button::new(t("ui.flydigi.retry", "Retry")));
-                        note_stop(stops, &retry_button);
-                        if retry_button.clicked() {
-                            retry = true;
+                        let disconnected = ui.label(
+                            RichText::new(t("ui.flydigi.no_controller", "Connect in XInput Mode"))
+                                .size(10.5)
+                                .color(TEXT_MUTED),
+                        );
+                        if let Some(error) = summary_error {
+                            crate::widgets::warn_hover(ui, disconnected.rect, error);
                         }
                     }
                 });
             });
-            if let Some(summary) = summary {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        RichText::new(format!("{} {}", t("ui.flydigi.uid", "UID"), summary.uid))
-                            .monospace()
-                            .size(9.5)
-                            .color(TEXT_DIM),
-                    );
-                    let connect = ui.label(
-                        RichText::new(format!(
-                            "{} {}",
-                            t("ui.flydigi.connect_type", "Connection"),
-                            summary.connect.label()
-                        ))
-                        .monospace()
-                        .size(9.5)
-                        .color(TEXT_DIM),
-                    );
-                    let _ = with_tip(connect, "ui.flydigi.connect_type");
-                    ui.label(
-                        RichText::new(&summary.device)
-                            .monospace()
-                            .size(9.5)
-                            .color(TEXT_DIM),
-                    );
-                    if hot_save {
-                        let response = chip_button(
-                            ui,
-                            t("ui.flydigi.hot_save", "Hot Save: Config Only"),
-                            false,
-                        );
-                        let _ = with_tip(response, "ui.flydigi.hot_save");
-                    }
-                });
-            } else {
-                let disconnected = ui.label(
-                    RichText::new(t("ui.flydigi.no_controller", "Connect in XInput Mode"))
-                        .size(10.5)
-                        .color(TEXT_MUTED),
-                );
-                if let Some(error) = summary_error {
-                    crate::widgets::warn_hover(ui, disconnected.rect, error);
-                }
-            }
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
                 let refresh_button = with_tip(
@@ -244,9 +246,6 @@ impl Page {
         }
         if discard {
             self.discard_edits();
-        }
-        if retry {
-            self.refresh();
         }
         if switch_controller {
             self.request_switch_controller();
@@ -623,11 +622,9 @@ impl Page {
 
 fn connection_chip(ui: &mut Ui, connected: bool, text: &str) {
     let color = if connected { OK } else { ERROR };
-    ui.horizontal(|ui| {
-        let (rect, _) = ui.allocate_exact_size(Vec2::splat(9.0), Sense::hover());
-        ui.painter().circle_filled(rect.center(), 3.5, color);
-        ui.label(RichText::new(text).size(11.0).color(color));
-    });
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(9.0), Sense::hover());
+    ui.painter().circle_filled(rect.center(), 3.5, color);
+    ui.label(RichText::new(text).size(11.0).color(color));
 }
 
 fn battery_gauge(ui: &mut Ui, battery: Battery) {
