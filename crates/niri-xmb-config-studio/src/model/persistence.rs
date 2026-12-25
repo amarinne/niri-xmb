@@ -725,8 +725,37 @@ fn resolve_panel_alias<'a>(path: &'a str, uses_panel_alias: bool) -> std::borrow
     std::borrow::Cow::Borrowed(path)
 }
 
+/// Tables the daemon reads as a whole: one in the file replaces every built-in
+/// entry instead of merging with them.
+const WHOLE_TABLES: [&str; 2] = ["gamepad.navi.bindings", "gamepad.popup"];
+
+/// Write out the built-in entries of each whole table that `patch` is about to
+/// create, so editing one entry does not drop the others.
+fn write_out_default_tables(document: &mut toml_edit::DocumentMut, patch: &Value) -> Result<()> {
+    let set = patch.get("set").and_then(Value::as_object);
+    let remove = patch.get("remove").and_then(Value::as_array);
+    for table in WHOLE_TABLES {
+        let edits_entry = |path: &str| {
+            path.strip_prefix(table)
+                .is_some_and(|rest| rest.starts_with('.'))
+        };
+        let edited = set.is_some_and(|set| set.keys().any(|path| edits_entry(path)))
+            || remove.is_some_and(|paths| paths.iter().filter_map(Value::as_str).any(edits_entry));
+        let parts = table.split('.').collect::<Vec<_>>();
+        let written = find_table_mut(TableRef::Standard(document.as_table_mut()), &parts).is_some();
+        if edited
+            && !written
+            && let Some(defaults) = super::patch::get_path(super::patch::template_model(), table)
+        {
+            set_path(document, table, defaults)?;
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn apply_patch(source: &str, patch: &Value) -> Result<String> {
     let mut document = source.parse::<toml_edit::DocumentMut>()?;
+    write_out_default_tables(&mut document, patch)?;
     let uses_panel_alias = document.contains_key("panel") && !document.contains_key("popup");
     if let Some(remove) = patch.get("remove").and_then(Value::as_array) {
         for path in remove.iter().filter_map(Value::as_str) {
@@ -1993,5 +2022,192 @@ panel_radius = 20.0
             "implicit [panel] must not emit [popup]:\n{implicit_written}"
         );
         fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Load `source`, apply `edit` to the model as the editor does, save, and
+    /// return what the daemon loads afterwards.
+    fn edit_and_reload(name: &str, source: &str, edit: impl FnOnce(&mut Value)) -> Value {
+        let niri = crate::journey::daemon_binary();
+        let dir = test_dir(name);
+        let path = dir.join("config.toml");
+        fs::write(&path, source).unwrap();
+        let payload = json!({"path": path.display().to_string()});
+        let loaded = load_config(&niri, &payload);
+        assert_eq!(loaded["ok"], true, "{loaded}");
+        let mut model = loaded["config"].clone();
+        edit(&mut model);
+        let saved = validate_patch(
+            &niri,
+            &json!({
+                "path": path.display().to_string(),
+                "sha256": loaded["sha256"],
+                "patch": compute_patch(&loaded["config"], &model).to_json(),
+            }),
+            true,
+        );
+        assert_eq!(saved["ok"], true, "{saved}");
+        let reloaded = load_config(&niri, &payload);
+        assert_eq!(reloaded["ok"], true, "{reloaded}");
+        assert_eq!(
+            reloaded["config"], model,
+            "the saved file must hold what the editor showed"
+        );
+        fs::remove_dir_all(dir).unwrap();
+        reloaded["config"].clone()
+    }
+
+    /// A binding table in the file replaces every built-in binding, so the
+    /// first edit has to write the ones the user did not touch as well.
+    #[test]
+    fn the_first_binding_edit_keeps_every_other_default_binding() {
+        const MINIMAL: &str = "[gamepad]\nenabled = true\n";
+        let base = "gamepad.navi.bindings";
+
+        let config = edit_and_reload("first-binding", MINIMAL, |model| {
+            set_map_value(model, base, "BTN_WEST", "key.f5");
+        });
+        let bindings = get_path(&config, base).unwrap();
+        assert_eq!(bindings["BTN_WEST"], "key.f5");
+        assert_eq!(bindings["BTN_SOUTH"], "pointer.left");
+
+        // Clearing a built-in binding has to survive the reload too.
+        let config = edit_and_reload("clear-binding", MINIMAL, |model| {
+            remove_map_key(model, base, "BTN_NORTH");
+        });
+        assert!(get_path(&config, base).unwrap().get("BTN_NORTH").is_none());
+
+        edit_and_reload("first-popup-key", MINIMAL, |model| {
+            set_json_path(model, "gamepad.popup.up.keys", json!(["Up", "w"]));
+        });
+    }
+
+    #[test]
+    fn an_existing_binding_table_gains_no_defaults() {
+        let source = "[gamepad]\nenabled = true\n[gamepad.navi.bindings]\nBTN_WEST = \"key.f5\"\n";
+        let config = edit_and_reload("own-bindings", source, |model| {
+            set_map_value(model, "gamepad.navi.bindings", "BTN_EAST", "key.f6");
+        });
+        let bindings = get_path(&config, "gamepad.navi.bindings").unwrap();
+        assert_eq!(map_len(bindings), 2, "{bindings}");
+    }
+
+    fn leaves(value: &Value, path: &str, out: &mut Vec<String>) {
+        match value {
+            Value::Object(map) => {
+                for (key, value) in map {
+                    let child = if path.is_empty() {
+                        key.clone()
+                    } else {
+                        format!("{path}.{key}")
+                    };
+                    leaves(value, &child, out);
+                }
+            }
+            Value::Array(items) if items.iter().any(Value::is_object) => {
+                for (index, value) in items.iter().enumerate() {
+                    leaves(value, &format!("{path}.{index}"), out);
+                }
+            }
+            _ => out.push(path.to_string()),
+        }
+    }
+
+    /// Other values to try for a leaf. The daemon's validator drops bad ones.
+    fn alternatives(value: &Value) -> Vec<Value> {
+        match value {
+            Value::Bool(on) => vec![json!(!on)],
+            Value::Number(number) => {
+                let number = number.as_f64().unwrap();
+                [
+                    number + 1.0,
+                    number - 1.0,
+                    number + 0.05,
+                    number - 0.05,
+                    0.5,
+                ]
+                .into_iter()
+                .flat_map(|next| [json!(next), json!(next.round() as i64)])
+                .collect()
+            }
+            Value::String(_) => ["key.f7", "BTN_THUMBL", "#ff112233", "25%", "none", "left"]
+                .map(|text| json!(text))
+                .to_vec(),
+            Value::Array(_) => vec![
+                json!([]),
+                json!(["BTN_THUMBL", "BTN_THUMBR"]),
+                json!(["F7"]),
+            ],
+            _ => Vec::new(),
+        }
+    }
+
+    /// Whatever the file looks like, a saved edit reloads as the editor
+    /// showed it: the edit is there and nothing else moved.
+    #[test]
+    fn every_setting_reloads_as_edited_from_every_config_style() {
+        let dir = Path::new(".");
+        let load = |source: &str| {
+            let config = niri_xmb::config::Config::from_toml_str(source, dir)?;
+            anyhow::Ok(serde_json::to_value(config)?)
+        };
+        let sources = [
+            ("empty", ""),
+            ("starter", MINIMAL_STARTER_CONFIG),
+            ("minimal gamepad", "[gamepad]\nenabled = true\n"),
+            (
+                "panel alias",
+                "[panel]\nwidth = 900\n[[bars]]\noutput = \"DP-1\"\n",
+            ),
+            (
+                "inline tables",
+                "popup = { width = 900 }\ngamepad = { enabled = true, navi = { pointer = { speed = 900.0 } } }\n",
+            ),
+            (
+                "dotted keys",
+                "gamepad.enabled = true\ngamepad.navi.pointer.speed = 900.0\nstyle.radius = 8.0\n",
+            ),
+            (
+                "example",
+                include_str!("../../../../config/niri-xmb.toml.example"),
+            ),
+        ];
+        let mut failures = Vec::new();
+        for (name, source) in sources {
+            let before = load(source).unwrap();
+            let mut paths = Vec::new();
+            leaves(&before, "", &mut paths);
+            let mut tried = 0;
+            for path in paths {
+                for next in alternatives(get_path(&before, &path).unwrap()) {
+                    let mut model = before.clone();
+                    set_json_path(&mut model, &path, next.clone());
+                    // Only edits the daemon accepts can be saved.
+                    let Ok(expected) = niri_xmb::config::Config::from_effective_json_value(&model)
+                    else {
+                        continue;
+                    };
+                    let expected = serde_json::to_value(expected).unwrap();
+                    if expected == before {
+                        continue;
+                    }
+                    tried += 1;
+                    let patch = compute_patch(&before, &expected).to_json();
+                    let result = apply_patch(source, &patch).and_then(|text| load(&text));
+                    match result {
+                        Ok(after) if after == expected => {}
+                        Ok(after) => failures.push(format!(
+                            "{name}: {path} = {next}: also changed {:?}",
+                            compute_patch(&expected, &after).to_json()
+                        )),
+                        Err(error) => {
+                            failures.push(format!("{name}: {path} = {next}: {error:#}"));
+                        }
+                    }
+                    break;
+                }
+            }
+            assert!(tried > 60, "{name}: only {tried} settings were tried");
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 }
