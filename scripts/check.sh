@@ -86,8 +86,9 @@ else
     step '3/7 cargo test (mechanical rules and UX lint included)'
     # A private runtime dir keeps the studio journeys away from a live daemon
     # socket, whose "daemon running" banner changes layouts and stop counts.
-    # Studio tests drive the debug daemon; build it so they never run a stale one.
-    cargo build --locked -p niri-xmb || fail 'step 3 (cargo build --locked -p niri-xmb).'
+    # `cargo test --locked --workspace` builds the `niri-xmb` debug binary under
+    # workspace feature unification before running tests, avoiding a second
+    # single-package compile of `niri-xmb` and its dependencies.
     test_runtime=$(mktemp -d)
     chmod 700 "$test_runtime"
     XDG_RUNTIME_DIR="$test_runtime" cargo test --locked --workspace ||

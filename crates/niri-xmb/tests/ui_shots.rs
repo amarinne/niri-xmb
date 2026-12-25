@@ -147,6 +147,16 @@ fn zone_center(renderer: &Renderer, pick: impl Fn(&HitTarget) -> bool) -> Option
 /// Renders one state, writes its PNG crop when `out` is set, and returns the
 /// final frame's hit zones (one line each) plus its RGBA pixels.
 fn render_state(config: &Config, state: State, out: Option<&Path>) -> (Vec<String>, Vec<u8>) {
+    let mut renderer = Renderer::new();
+    render_state_with(&mut renderer, config, state, out)
+}
+
+fn render_state_with(
+    renderer: &mut Renderer,
+    config: &Config,
+    state: State,
+    out: Option<&Path>,
+) -> (Vec<String>, Vec<u8>) {
     let mut config = config.clone();
     config.animation.enabled = false;
     if matches!(state, State::TitlesOff) {
@@ -185,7 +195,8 @@ fn render_state(config: &Config, state: State, out: Option<&Path>) -> (Vec<Strin
         scale_factor: scale as i32,
     };
 
-    let mut renderer = Renderer::new();
+    renderer.clear_hover(SURFACE);
+    renderer.clear_popup_offsets();
     renderer.set_panel_input_active(matches!(
         state,
         State::Manual
@@ -224,7 +235,7 @@ fn render_state(config: &Config, state: State, out: Option<&Path>) -> (Vec<Strin
         }
         State::HoverWindow => {
             let (x, y) = zone_center(
-                &renderer,
+                renderer,
                 |target| matches!(target, HitTarget::Window { window_id, .. } if *window_id == 4),
             )
             .expect("window 4 icon");
@@ -232,7 +243,7 @@ fn render_state(config: &Config, state: State, out: Option<&Path>) -> (Vec<Strin
             None
         }
         State::Drag => {
-            let (x, y) = zone_center(&renderer, other_workspace).expect("workspace 2 row");
+            let (x, y) = zone_center(renderer, other_workspace).expect("workspace 2 row");
             Some(DragVisual {
                 window_id: 2,
                 app_id: "firefox".into(),
@@ -245,7 +256,7 @@ fn render_state(config: &Config, state: State, out: Option<&Path>) -> (Vec<Strin
         }
         State::InsertLine => {
             let (x, y) = zone_center(
-                &renderer,
+                renderer,
                 |target| matches!(target, HitTarget::WorkspaceInsert { output, index } if output == HOST && *index == 2),
             )
             .expect("workspace insert slot 2");
@@ -263,7 +274,7 @@ fn render_state(config: &Config, state: State, out: Option<&Path>) -> (Vec<Strin
             })
         }
         State::DragInvalid => {
-            let (x, y) = zone_center(&renderer, other_workspace).expect("workspace 2 row");
+            let (x, y) = zone_center(renderer, other_workspace).expect("workspace 2 row");
             Some(DragVisual {
                 window_id: 2,
                 app_id: "firefox".into(),
@@ -387,13 +398,50 @@ fn render_popup_matrix_png() {
 
 #[test]
 fn popup_layout_matches_golden() {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let example = root.join("../../config/niri-xmb.toml.example");
     let source = std::fs::read_to_string(&example).expect("read example config");
     let config = Config::from_toml_str(&source, example.parent().unwrap()).expect("example config");
+    let per_state: Vec<Mutex<Option<Vec<String>>>> =
+        (0..STATES.len()).map(|_| Mutex::new(None)).collect();
+    let next = AtomicUsize::new(0);
+    let workers = std::env::var("RUST_TEST_THREADS")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or_else(|| {
+            std::thread::available_parallelism()
+                .map_or(4, std::num::NonZeroUsize::get)
+                .min(4)
+        })
+        .min(STATES.len().max(1));
+
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                let mut renderer = Renderer::new();
+                loop {
+                    let idx = next.fetch_add(1, Ordering::Relaxed);
+                    if idx >= STATES.len() {
+                        break;
+                    }
+                    let (_, state) = STATES[idx];
+                    let (zones, _) = render_state_with(&mut renderer, &config, state, None);
+                    *per_state[idx].lock().expect("ui_shots state lock") = Some(zones);
+                }
+            });
+        }
+    });
+
     let mut actual = String::new();
-    for (state_name, state) in STATES {
-        let (zones, _) = render_state(&config, state, None);
+    for ((state_name, _), slot) in STATES.iter().zip(per_state) {
+        let zones = slot
+            .into_inner()
+            .expect("ui_shots state lock")
+            .expect("ui_shots zones");
         for zone in zones {
             actual.push_str(&format!("{state_name}: {zone}\n"));
         }
@@ -418,8 +466,10 @@ fn floating_state_renders_visible_floating_window_distinct_from_peek_armed() {
     let source = std::fs::read_to_string(&example).expect("read example config");
     let config = Config::from_toml_str(&source, example.parent().unwrap()).expect("example config");
 
-    let (floating_zones, floating_pixels) = render_state(&config, State::Floating, None);
-    let (_, peek_armed_pixels) = render_state(&config, State::PeekArmed, None);
+    let mut renderer = Renderer::new();
+    let (floating_zones, floating_pixels) =
+        render_state_with(&mut renderer, &config, State::Floating, None);
+    let (_, peek_armed_pixels) = render_state_with(&mut renderer, &config, State::PeekArmed, None);
 
     assert!(
         floating_zones

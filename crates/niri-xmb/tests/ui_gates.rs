@@ -1838,6 +1838,7 @@ struct TitleOverlapReport {
 }
 
 fn check_title_overlap(
+    renderer: &mut Renderer,
     cell_name: &str,
     config: &Config,
     stacked: bool,
@@ -1875,14 +1876,18 @@ fn check_title_overlap(
     };
     let open: HashSet<String> = snapshot.outputs.keys().cloned().collect();
 
-    let render = |show_titles: bool, with_hover: bool, recolor: bool| -> (Vec<u8>, Vec<HitZone>) {
+    let mut render = |show_titles: bool,
+                      with_hover: bool,
+                      recolor: bool|
+     -> (Vec<u8>, Vec<HitZone>) {
         let mut cfg = if recolor {
             with_perturbed_text_colors(&base)
         } else {
             base.clone()
         };
         cfg.popup.show_titles = show_titles;
-        let mut renderer = Renderer::new();
+        renderer.clear_hover(SURFACE);
+        renderer.clear_popup_offsets();
         renderer.set_panel_input_active(true);
         for _ in 0..3 {
             renderer.update_animations(&snapshot, &cfg, Some(&visual), &open);
@@ -1997,6 +2002,9 @@ fn check_title_overlap_ceiling(
 
 #[test]
 fn popup_titles_do_not_overlap_window_icons() {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     let config = Config::default();
     let cases = [
         ("manual", false, false, false, (2, 12)),
@@ -2008,11 +2016,53 @@ fn popup_titles_do_not_overlap_window_icons() {
         ("narrow-stacked-upper", true, true, false, (1, 2)),
         ("hover-workspace", false, false, true, (1, 1)),
     ];
+    let reports: Vec<Mutex<Option<TitleOverlapReport>>> =
+        (0..cases.len()).map(|_| Mutex::new(None)).collect();
+    let next = AtomicUsize::new(0);
+    let workers = std::env::var("RUST_TEST_THREADS")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or_else(|| {
+            std::thread::available_parallelism()
+                .map_or(4, std::num::NonZeroUsize::get)
+                .min(4)
+        })
+        .min(cases.len().max(1));
+
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                let mut renderer = Renderer::new();
+                loop {
+                    let idx = next.fetch_add(1, Ordering::Relaxed);
+                    if idx >= cases.len() {
+                        break;
+                    }
+                    let (name, stacked, narrow, hover_ws, sel) = cases[idx];
+                    let report = check_title_overlap(
+                        &mut renderer,
+                        name,
+                        &config,
+                        stacked,
+                        narrow,
+                        hover_ws,
+                        sel,
+                    );
+                    *reports[idx].lock().expect("title overlap lock") = Some(report);
+                }
+            });
+        }
+    });
+
     let mut violations = Vec::new();
     let mut seen_cases = HashSet::new();
-    for (name, stacked, narrow, hover_ws, sel) in cases {
-        seen_cases.insert(name);
-        let report = check_title_overlap(name, &config, stacked, narrow, hover_ws, sel);
+    for ((name, _, _, _, _), slot) in cases.iter().zip(reports) {
+        seen_cases.insert(*name);
+        let report = slot
+            .into_inner()
+            .expect("title overlap lock")
+            .expect("title overlap report");
         println!("TITLE OVERLAP {name}: {} px", report.total_px);
         if let Some(msg) = check_title_overlap_ceiling(name, &report, KNOWN_TITLE_OVERLAP_CEILINGS)
         {
@@ -2090,48 +2140,52 @@ fn focus_rim_avoids_double_border_when_selected_window_is_hovered() {
     };
     let open: HashSet<String> = snapshot.outputs.keys().cloned().collect();
 
-    let render_case =
-        |base: &Config, focus_rim: bool, icon_outline: bool, hover_win: Option<u64>| {
-            let mut cfg = base.clone();
-            cfg.animation.enabled = false;
-            cfg.style.focus_rim = focus_rim;
-            cfg.style.icon_outline = icon_outline;
-            let mut renderer = Renderer::new();
-            renderer.set_panel_input_active(true);
+    let render_case = |renderer: &mut Renderer,
+                       base: &Config,
+                       focus_rim: bool,
+                       icon_outline: bool,
+                       hover_win: Option<u64>| {
+        let mut cfg = base.clone();
+        cfg.animation.enabled = false;
+        cfg.style.focus_rim = focus_rim;
+        cfg.style.icon_outline = icon_outline;
+        renderer.clear_hover(SURFACE);
+        renderer.clear_popup_offsets();
+        renderer.set_panel_input_active(true);
+        for _ in 0..3 {
+            renderer.update_animations(&snapshot, &cfg, Some(&visual), &open);
+        }
+        renderer
+            .render(&surface, &snapshot, &cfg, None, Some(&visual))
+            .expect("initial focus-rim render");
+        if let Some(target_id) = hover_win {
+            let rect = renderer
+                .hit_zones(SURFACE)
+                .iter()
+                .find_map(|zone| match zone.target {
+                    HitTarget::Window {
+                        window_id, rect, ..
+                    } if window_id == target_id => Some(rect),
+                    _ => None,
+                })
+                .expect("hovered window hit zone");
+            renderer.update_hover(
+                SURFACE,
+                f64::from(rect.x + rect.width * 0.5),
+                f64::from(rect.y + rect.height * 0.5),
+            );
             for _ in 0..3 {
                 renderer.update_animations(&snapshot, &cfg, Some(&visual), &open);
             }
-            renderer
-                .render(&surface, &snapshot, &cfg, None, Some(&visual))
-                .expect("initial focus-rim render");
-            if let Some(target_id) = hover_win {
-                let rect = renderer
-                    .hit_zones(SURFACE)
-                    .iter()
-                    .find_map(|zone| match zone.target {
-                        HitTarget::Window {
-                            window_id, rect, ..
-                        } if window_id == target_id => Some(rect),
-                        _ => None,
-                    })
-                    .expect("hovered window hit zone");
-                renderer.update_hover(
-                    SURFACE,
-                    f64::from(rect.x + rect.width * 0.5),
-                    f64::from(rect.y + rect.height * 0.5),
-                );
-                for _ in 0..3 {
-                    renderer.update_animations(&snapshot, &cfg, Some(&visual), &open);
-                }
-            }
-            let pixels = renderer
-                .render(&surface, &snapshot, &cfg, None, Some(&visual))
-                .expect("final focus-rim render")
-                .pixels
-                .to_vec();
-            let zones = renderer.hit_zones(SURFACE).to_vec();
-            (pixels, zones)
-        };
+        }
+        let pixels = renderer
+            .render(&surface, &snapshot, &cfg, None, Some(&visual))
+            .expect("final focus-rim render")
+            .pixels
+            .to_vec();
+        let zones = renderer.hit_zones(SURFACE).to_vec();
+        (pixels, zones)
+    };
 
     let expand = |rect: Rect, pad: f32| Rect {
         x: rect.x - pad,
@@ -2160,52 +2214,96 @@ fn focus_rim_avoids_double_border_when_selected_window_is_hovered() {
         "expected all four crisp presets with focus_rim=true"
     );
 
-    for (name, cfg) in crisp_configs {
-        let (unhovered_rim, zones) = render_case(&cfg, true, true, None);
-        let (unhovered_plain, _) = render_case(&cfg, false, true, None);
-        let sel_box = expand(find_rect(&zones, 1), 6.0);
-        let other_box = expand(find_rect(&zones, 4), 6.0);
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let next = AtomicUsize::new(0);
+    let workers = std::env::var("RUST_TEST_THREADS")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or_else(|| {
+            std::thread::available_parallelism()
+                .map_or(4, std::num::NonZeroUsize::get)
+                .min(4)
+        })
+        .min(crisp_configs.len().max(1));
 
-        assert!(
-            count_diff_pixels_in_rect(&unhovered_rim, &unhovered_plain, width, height, sel_box) > 0,
-            "{name}: focus_rim should render on selected unhovered window"
-        );
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                let mut renderer = Renderer::new();
+                loop {
+                    let idx = next.fetch_add(1, Ordering::Relaxed);
+                    if idx >= crisp_configs.len() {
+                        break;
+                    }
+                    let (ref name, ref cfg) = crisp_configs[idx];
+                    let (unhovered_rim, zones) = render_case(&mut renderer, cfg, true, true, None);
+                    let (unhovered_plain, _) = render_case(&mut renderer, cfg, false, true, None);
+                    let sel_box = expand(find_rect(&zones, 1), 6.0);
+                    let other_box = expand(find_rect(&zones, 4), 6.0);
 
-        // Selected + hovered with hover outline enabled: keep hover feedback, suppress focus_rim.
-        let (both_rim, _) = render_case(&cfg, true, true, Some(1));
-        let (both_plain, _) = render_case(&cfg, false, true, Some(1));
-        assert!(
-            count_diff_pixels_in_rect(&both_rim, &unhovered_rim, width, height, sel_box) > 0,
-            "{name}: hover feedback must remain visible when hovering the selected window"
-        );
-        assert_eq!(
-            count_diff_pixels_in_rect(&both_rim, &both_plain, width, height, sel_box),
-            0,
-            "{name}: selected+hovered window must not stack focus_rim inside the hover outline"
-        );
+                    assert!(
+                        count_diff_pixels_in_rect(
+                            &unhovered_rim,
+                            &unhovered_plain,
+                            width,
+                            height,
+                            sel_box
+                        ) > 0,
+                        "{name}: focus_rim should render on selected unhovered window"
+                    );
 
-        // Selected + hovered with hover outline disabled: focus_rim stays visible.
-        let (no_outline_rim, _) = render_case(&cfg, true, false, Some(1));
-        let (no_outline_plain, _) = render_case(&cfg, false, false, Some(1));
-        assert!(
-            count_diff_pixels_in_rect(&no_outline_rim, &no_outline_plain, width, height, sel_box)
-                > 0,
-            "{name}: focus_rim should stay visible when icon_outline is disabled"
-        );
+                    // Selected + hovered with hover outline enabled: keep hover feedback, suppress focus_rim.
+                    let (both_rim, _) = render_case(&mut renderer, cfg, true, true, Some(1));
+                    let (both_plain, _) = render_case(&mut renderer, cfg, false, true, Some(1));
+                    assert!(
+                        count_diff_pixels_in_rect(
+                            &both_rim,
+                            &unhovered_rim,
+                            width,
+                            height,
+                            sel_box
+                        ) > 0,
+                        "{name}: hover feedback must remain visible when hovering the selected window"
+                    );
+                    assert_eq!(
+                        count_diff_pixels_in_rect(&both_rim, &both_plain, width, height, sel_box),
+                        0,
+                        "{name}: selected+hovered window must not stack focus_rim inside the hover outline"
+                    );
 
-        // Unselected hovered window never receives focus_rim.
-        let (hover_other_rim, _) = render_case(&cfg, true, true, Some(4));
-        let (hover_other_plain, _) = render_case(&cfg, false, true, Some(4));
-        assert_eq!(
-            count_diff_pixels_in_rect(
-                &hover_other_rim,
-                &hover_other_plain,
-                width,
-                height,
-                other_box
-            ),
-            0,
-            "{name}: unselected hovered window must not receive focus_rim"
-        );
-    }
+                    // Selected + hovered with hover outline disabled: focus_rim stays visible.
+                    let (no_outline_rim, _) = render_case(&mut renderer, cfg, true, false, Some(1));
+                    let (no_outline_plain, _) =
+                        render_case(&mut renderer, cfg, false, false, Some(1));
+                    assert!(
+                        count_diff_pixels_in_rect(
+                            &no_outline_rim,
+                            &no_outline_plain,
+                            width,
+                            height,
+                            sel_box
+                        ) > 0,
+                        "{name}: focus_rim should stay visible when icon_outline is disabled"
+                    );
+
+                    // Unselected hovered window never receives focus_rim.
+                    let (hover_other_rim, _) = render_case(&mut renderer, cfg, true, true, Some(4));
+                    let (hover_other_plain, _) =
+                        render_case(&mut renderer, cfg, false, true, Some(4));
+                    assert_eq!(
+                        count_diff_pixels_in_rect(
+                            &hover_other_rim,
+                            &hover_other_plain,
+                            width,
+                            height,
+                            other_box
+                        ),
+                        0,
+                        "{name}: unselected hovered window must not receive focus_rim"
+                    );
+                }
+            });
+        }
+    });
 }
