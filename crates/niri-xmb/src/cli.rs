@@ -918,7 +918,7 @@ fn update_binary(
     let mut setup = ProcessCommand::new("sh");
     setup
         .arg(&setup_path)
-        .args(["install", "--install-dir"])
+        .args(["update", "--install-dir"])
         .arg(install_dir)
         .args(["--no-niri-config", "--no-service"])
         .args(["--version", &version_tag]);
