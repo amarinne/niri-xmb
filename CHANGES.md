@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fix dropping a window between workspaces landing one row off, or reporting a failure after it worked, for users of Niri's `empty-workspace-above-first`.
+- Fix an app installed while the daemon runs showing a letter instead of its icon until a restart.
 - Fix Config Studio losing every other default binding when the first one was changed in a config without a bindings table, never keeping a cleared default binding, and failing to save a first change to the panel keys: the untouched defaults are now written with the edit.
 - Fix a held gamepad button bound to horizontal scrolling moving one step and stopping.
 - Fix a modset held with a trigger letting go when the panel opens or closes, so a trigger chord can toggle the panel repeatedly like a button chord; and fix `trigger_threshold = 0` leaving a trigger modset stuck on.

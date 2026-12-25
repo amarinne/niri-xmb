@@ -2419,8 +2419,7 @@ mod tests {
                 .iter()
                 .position(|ws| ws.windows == [11])
                 .expect("the window has a workspace of its own");
-            let above =
-                |list: &[SimWs]| list.iter().filter(has_content).next_back().map(|ws| ws.id);
+            let above = |list: &[SimWs]| list.iter().rfind(has_content).map(|ws| ws.id);
             let survivors: Vec<SimWs> = workspaces[..(requested_index - 1).min(workspaces.len())]
                 .iter()
                 .filter(|ws| {
