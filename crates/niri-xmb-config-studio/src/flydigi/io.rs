@@ -88,7 +88,7 @@ pub(super) fn read_profile(path: &Path) -> Result<ControllerConfig, String> {
     }
     let mut profiles = decode_profile_file(&bytes, &path.display().to_string())
         .map_err(|error| format!("{error:#}"))?;
-    let config = match profiles.len() {
+    let mut config = match profiles.len() {
         1 => profiles.remove(0),
         0 => return Err(format!("{} contains no profiles", path.display())),
         count => {
@@ -98,6 +98,7 @@ pub(super) fn read_profile(path: &Path) -> Result<ControllerConfig, String> {
             ));
         }
     };
+    config.sync_macro_targets();
     // A parsed profile can still fail to encode (for example an over-long
     // name). Reject it before the editor is touched.
     config

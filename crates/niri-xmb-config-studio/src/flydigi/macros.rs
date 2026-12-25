@@ -18,6 +18,7 @@ impl Page {
         let Some(config) = self.config.as_mut() else {
             return;
         };
+        let baseline_keys = self.baseline_config.as_ref().map(|baseline| &baseline.keys);
         let stops = &mut self.content_stops;
         let macro_error = &mut self.macro_error;
         section_card_keyed(
@@ -25,10 +26,12 @@ impl Page {
             SECTION_MACROS,
             t("ui.flydigi.section.macros", "Macros"),
             |ui| {
+                let previous_macros = config.macros.clone();
                 let mut remove_macro = None;
                 let mut remove_step = None;
                 let mut add_step = None;
                 let mut edited = false;
+                let mut buttons_changed = false;
                 for index in 0..config.macros.len() {
                     let macro_ = &mut config.macros[index];
                     let macro_key = format!("flydigi.macro.{index}");
@@ -51,6 +54,7 @@ impl Page {
                                         &mut macro_.button,
                                     ) {
                                         edited = true;
+                                        buttons_changed = true;
                                     }
                                     if macro_trigger_picker(
                                         stops,
@@ -154,8 +158,12 @@ impl Page {
                 }
                 if let Some(index) = remove_macro {
                     config.macros.remove(index);
+                    buttons_changed = true;
                     *macro_error = None;
                     super::fields::mark_edit(ui.ctx());
+                }
+                if buttons_changed {
+                    config.sync_macro_targets_from(&previous_macros, baseline_keys);
                 }
                 if let Some((macro_index, step_index)) = remove_step
                     && let Some(macro_) = config.macros.get_mut(macro_index)
@@ -237,10 +245,13 @@ pub(super) fn try_add_step(
 pub(super) fn try_add_macro(
     config: &mut niri_xmb::flydigi::config::ControllerConfig,
 ) -> Result<usize, String> {
+    let seed = macro_seed_for(config);
     let mut trial = config.clone();
-    trial.macros.push(macro_seed());
+    trial.macros.push(seed.clone());
+    trial.sync_macro_targets();
     trial.to_bytes().map_err(|error| format!("{error:#}"))?;
-    config.macros.push(macro_seed());
+    config.macros.push(seed);
+    config.sync_macro_targets();
     Ok(config.macros.len() - 1)
 }
 
@@ -296,9 +307,23 @@ fn macro_trigger_picker(
     changed
 }
 
-fn macro_seed() -> Macro {
+/// Pick a trigger button for a new macro without clobbering an existing
+/// paddle remap when an unmapped paddle or extra button is free.
+fn macro_seed_for(config: &niri_xmb::flydigi::config::ControllerConfig) -> Macro {
+    let used = |button: u8| config.macros.iter().any(|macro_| macro_.button == button);
+    let button = [18_u8, 19, 20, 21, 22, 23]
+        .into_iter()
+        .find(|&id| {
+            !used(id)
+                && config
+                    .keys
+                    .get(usize::from(id))
+                    .is_some_and(|key| key.target == niri_xmb::flydigi::config::KeyTarget::Identity)
+        })
+        .or_else(|| (0..config.keys.len() as u8).find(|&id| !used(id)))
+        .unwrap_or(18);
     Macro {
-        button: 18,
+        button,
         trigger_type: 1,
         steps: vec![macro_step_seed()],
     }

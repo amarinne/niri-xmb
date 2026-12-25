@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fix FlyDigi macro saves failing readback verification on Vader 4 hardware by syncing macro trigger keys to target `0x20` (`Macro`), showing `Macro` in Config Studio instead of `Unknown ID 32`, and rejecting conflicting `controller set-key` remaps on macro buttons.
 - Fix dropping a window between workspaces landing one row off, or reporting a failure after it worked, for users of Niri's `empty-workspace-above-first`.
 - Fix an app installed while the daemon runs showing a letter instead of its icon until a restart.
 - Fix Config Studio losing every other default binding when the first one was changed in a config without a bindings table, never keeping a cleared default binding, and failing to save a first change to the panel keys: the untouched defaults are now written with the edit.

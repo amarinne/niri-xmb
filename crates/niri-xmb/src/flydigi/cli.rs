@@ -726,7 +726,9 @@ fn set_macros(slot: u8, file: &Path) -> Result<()> {
     }
     with_transport(|transport| {
         let mut config = read_slot(transport, slot)?;
+        let previous_macros = config.macros.clone();
         config.macros = macros;
+        config.sync_macro_targets_from(&previous_macros, None);
         // Validate the whole record area before touching the device.
         config.to_bytes()?;
         write_slot(transport, slot as usize, &config, true, Some(config.raw()))?;
@@ -1336,6 +1338,9 @@ pub fn read_led_stable(transport: &mut impl ConfigReader, slot: u8) -> Result<Ve
 fn prepare_profile_write(config: &ControllerConfig, original: &[u8]) -> Result<Option<Vec<u8>>> {
     let mut config = config.clone();
     config.rebase_raw(&ControllerConfig::parse(original)?);
+    // Vader 4 firmware forces 0x20 (KeyTarget::Macro) onto every macro trigger
+    // button at flash commit; match that before serializing so readback passes.
+    config.sync_macro_targets();
     let unchanged = config.to_bytes()?;
     if unchanged.len() != PROFILE_BYTES {
         bail!(
@@ -2299,6 +2304,29 @@ mod tests {
         );
         led.light_scale ^= 1;
         assert!(prepare_led_write(&led, &led_raw).unwrap().is_some());
+    }
+
+    #[test]
+    fn prepare_profile_write_aligns_macro_trigger_key_to_macro_target() {
+        let profile_raw = fixture("slot1.bin");
+        let mut profile = ControllerConfig::parse(&profile_raw).unwrap();
+        assert_eq!(profile.keys[22].target, KeyTarget::Identity);
+        profile.macros.push(Macro {
+            button: 22,
+            trigger_type: 1,
+            steps: vec![super::super::config::MacroStep {
+                time_ms: 50,
+                button: 4,
+                state: 1,
+            }],
+        });
+        let blob = prepare_profile_write(&profile, &profile_raw)
+            .unwrap()
+            .expect("adding a macro writes a new blob");
+        let parsed = ControllerConfig::parse(&blob).unwrap();
+        assert_eq!(parsed.keys[22].target, KeyTarget::Macro);
+        assert_eq!(blob[13 + 22 * 3], 0x20);
+        assert_eq!(parsed.macros.len(), 1);
     }
 
     #[test]
