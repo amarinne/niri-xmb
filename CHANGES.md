@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Fix urgent windows and workspaces not lighting up in the Noctalia strip or the built-in bar until something else changed: urgency now advances `generation`, so neither discards the update as a repeat.
+- Fix the daemon exiting when it starts with every display off or unplugged; it now waits for an output to attach.
+- Fix the panel staying open unseen after its display is unplugged or power-cycled, which made the next toggle do nothing and kept peek off.
+- Fix a drag surviving the loss of the surface it started on, where a later click could drop the window; and fix a bar drag being cancelled when the peek overlay timed out.
+- Fix every workspace showing empty for one frame when the daemon connects or reconnects to Niri.
+- Fix a theme file with the deprecated `show_urgent_ring` key stopping the daemon from starting.
+- Fix Config Studio showing an old FlyDigi battery level, active slot, and `Connected` state: every slot read and save now refreshes them, and a controller that stopped answering shows as not connected with edits kept.
+- Fix FlyDigi saves rewriting stored bytes of settings that were not edited, which could drop macros the editor cannot represent when only a name or key mapping changed.
+- Fix `controller restore --slot` rejecting the automatic backup made before a lighting write.
 - Change Config Studio `Controller › Buttons` to a full-width single-column workspace: Base, modset chips, utility toggles, and selected-modset Name/Delete sit adjacent in one compact control band; **Modset Settings**, **Press Together**, and **Display · N Changes** open inside the full-width reserved dock without shifting layout; the dock scales its square ANSI keyboard and arranges Mouse, Keyboard, Modsets, and Desktop / Niri across the full width; and redundant explanatory labels are removed.
 - Add key combo bindings such as `key.leftctrl+w` and `key.ctrl+shift+t` (up to 4 keys, pressed in order and released in reverse), with **Modifiers** toggles on the Config Studio dock keyboard.
 - Change Config Studio modsets into bindable modifier keys: drag **New Modset** (or an existing modset, to move it) from the dock's **Modsets** group onto a button, and that button holds the modset and nothing else. The dock shows every action to drag when no control is selected; a modset key's dock offers **Edit Modset**, **Delete Modset**, and **Chord With**; the row under the layer chips holds the selected modset's **Name** and **Delete Modset**.

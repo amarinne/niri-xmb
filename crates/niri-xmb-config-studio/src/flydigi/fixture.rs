@@ -6,13 +6,13 @@
 //! returns these values.
 
 use crate::flydigi::{
-    Activity, CollapsePlan, ControllerConfig, LedConfigV2, OpenTarget, Page, PageLoad,
-    SECTION_BACKUPS, SECTION_LIGHTING, SECTION_MACROS, SECTION_MAPPING, SECTION_MOTION,
-    SECTION_PROFILE, SECTION_STICKS, SECTION_TRIGGERS, SECTION_VIBRATION, SaveFailure, SaveReport,
-    SlotLoad, SlotSummary, Source, Summary,
+    Activity, Battery, CollapsePlan, ConnectType, ControllerConfig, Event, LedConfigV2, Link,
+    OpenTarget, Page, PageLoad, SECTION_BACKUPS, SECTION_LIGHTING, SECTION_MACROS, SECTION_MAPPING,
+    SECTION_MOTION, SECTION_PROFILE, SECTION_STICKS, SECTION_TRIGGERS, SECTION_VIBRATION,
+    SaveFailure, SaveReport, SlotLoad, SlotSummary, Source, Summary, with_stalled_input,
 };
 use niri_xmb::flydigi::config::{KeyTarget, PROFILE_SLOTS};
-use niri_xmb::flydigi::protocol::RestoreReport;
+use niri_xmb::flydigi::protocol::{RestoreReport, RestoreState};
 
 const SLOT_BLOBS: [&[u8]; PROFILE_SLOTS] = [
     include_bytes!(concat!(
@@ -51,6 +51,18 @@ pub(crate) enum FixtureState {
     Disconnected,
     Dirty,
     Confirm,
+    /// A slot read found no controller while edits were unsaved.
+    Lost,
+    /// Save Slot was confirmed after the controller was unplugged.
+    SaveLost,
+    /// The controller was unplugged in the middle of a slot read.
+    ReadCut,
+    /// The controller was unplugged in the middle of a save.
+    SaveCut,
+    /// The same controller answered again after `ReadCut`.
+    Recovered,
+    /// A slot read reported a new battery level and connection.
+    Refreshed,
 }
 
 impl FixtureState {
@@ -61,6 +73,12 @@ impl FixtureState {
             "disconnected" => Self::Disconnected,
             "dirty" => Self::Dirty,
             "confirm" => Self::Confirm,
+            "lost" => Self::Lost,
+            "save-lost" => Self::SaveLost,
+            "read-cut" => Self::ReadCut,
+            "save-cut" => Self::SaveCut,
+            "recovered" => Self::Recovered,
+            "refreshed" => Self::Refreshed,
             _ => Self::Idle,
         }
     }
@@ -238,6 +256,21 @@ impl Page {
                         apply_sample_edits(&mut page);
                         page.pending_write = Some(page.selected);
                     }
+                    FixtureState::Lost
+                    | FixtureState::SaveLost
+                    | FixtureState::ReadCut
+                    | FixtureState::SaveCut
+                    | FixtureState::Recovered => {
+                        apply_sample_edits(&mut page);
+                        replay_lost_controller(&mut page, state);
+                    }
+                    FixtureState::Refreshed => {
+                        if let Some(mut fresh) = page.summary.clone() {
+                            fresh.battery = Battery::from_raw(0x12);
+                            fresh.connect = ConnectType::Wireless;
+                            page.apply_link(Link::Seen(Box::new(fresh)));
+                        }
+                    }
                     FixtureState::Idle | FixtureState::Disconnected => {}
                 }
             }
@@ -255,6 +288,82 @@ impl Page {
         // The fixture page never sends its opening read jobs.
         page
     }
+}
+
+/// Send the page the events a failed session produces, through its own handler.
+fn replay_lost_controller(page: &mut Page, state: FixtureState) {
+    let saving = matches!(state, FixtureState::SaveLost | FixtureState::SaveCut);
+    let absent = matches!(state, FixtureState::Lost | FixtureState::SaveLost);
+    let gone = RestoreReport {
+        state: RestoreState::Disconnected,
+        waited_ms: 0,
+        detail: String::new(),
+    };
+    let (link, error) = if absent {
+        let error = "FlyDigi Vader 4 not found (045e:028e); connect it in XInput mode \
+                     (USB cable or receiver)";
+        (error.to_string(), error)
+    } else {
+        (gone.message(), "USB write failed: device disconnected")
+    };
+    let (events, received) = std::sync::mpsc::channel();
+    page.events = Some(received);
+    let slot = page.selected;
+    page.begin(if saving {
+        Activity::Write(slot)
+    } else {
+        Activity::Read(slot)
+    });
+    let id = page.request_id;
+    let link = Link::Lost(link);
+    let _ = events.send(Event::Link { id, link });
+    let _ = events.send(if saving {
+        Event::Saved {
+            id,
+            slot,
+            result: Err(SaveFailure {
+                error: if absent {
+                    error.to_string()
+                } else {
+                    format!("profile: {error}")
+                },
+                profile_written: false,
+                lighting_written: false,
+                profile_uncertain: false,
+                lighting_uncertain: false,
+                backup: None,
+                input: (!absent).then_some(gone),
+                written: None,
+            }),
+        }
+    } else {
+        let input = if absent { restored_input() } else { gone };
+        Event::Profile {
+            id,
+            slot,
+            result: Err(with_stalled_input(error.to_string(), &input)),
+        }
+    });
+    page.poll();
+    if state == FixtureState::Recovered
+        && let Ok(mut summary) = summary()
+    {
+        // An identity reply carries no slot labels.
+        summary.slots = vec![SlotSummary::default(); PROFILE_SLOTS];
+        page.begin(Activity::Refresh);
+        let _ = events.send(Event::Summary {
+            id: page.request_id,
+            result: Ok(Box::new(PageLoad {
+                summary,
+                input: restored_input(),
+                slot: None,
+            })),
+            continues: None,
+        });
+        page.poll();
+    }
+    // Stay idle once the sender is dropped.
+    page.events = None;
 }
 
 fn apply_sample_edits(page: &mut Page) {

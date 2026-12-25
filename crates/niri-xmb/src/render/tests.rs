@@ -1211,3 +1211,68 @@ fn popup_layout_clamps_short_surfaces_and_rejects_impossible_dimensions() {
         .expect("short surface still lays out with clamped positive height");
     assert!(panel.width > 0.0 && panel.height > 0.0, "panel={panel:?}");
 }
+
+/// The bar repaints only when its cache key moves, so an urgency change has to
+/// move it: the marks change, and an empty workspace may appear.
+#[test]
+fn urgency_changes_redraw_an_otherwise_unchanged_bar() {
+    let mut state = crate::model::NiriState::default();
+    state.replace_outputs(
+        serde_json::from_value(serde_json::json!({ "eDP-1": {
+            "name": "eDP-1", "make": "", "model": "", "serial": null,
+            "physical_size": null, "modes": [], "current_mode": null,
+            "is_custom_mode": false, "vrr_supported": false, "vrr_enabled": false,
+            "logical": {
+                "x": 0, "y": 0, "width": 1920, "height": 1080, "scale": 1.0,
+                "transform": "Normal"
+            }
+        }}))
+        .unwrap(),
+    );
+    let workspace = |id: u64, active: bool| {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "idx": id, "name": null, "output": "eDP-1", "is_urgent": false,
+            "is_active": active, "is_focused": active, "active_window_id": null
+        }))
+        .unwrap()
+    };
+    state.replace_workspaces(vec![workspace(1, true), workspace(2, false)]);
+    state.replace_windows(vec![
+        serde_json::from_value(serde_json::json!({
+            "id": 10, "title": "t", "app_id": "a", "pid": 1, "workspace_id": 1,
+            "is_focused": false, "is_floating": false, "is_urgent": false,
+            "layout": {
+                "pos_in_scrolling_layout": [1, 1], "tile_size": [800.0, 600.0],
+                "window_size": [800, 600], "tile_pos_in_workspace_view": null,
+                "window_offset_in_tile": [0.0, 0.0]
+            },
+            "focus_timestamp": null
+        }))
+        .unwrap(),
+    ]);
+
+    let mut renderer = Renderer::new();
+    let config = Config {
+        bars: vec![BarConfig {
+            output: "eDP-1".into(),
+            hide_empty_workspaces: true,
+            ..BarConfig::default()
+        }],
+        ..Config::default()
+    };
+    let surface = bar_surface(1, 0, "eDP-1", 420);
+    let mut redrawn = |state: &crate::model::NiriState| {
+        renderer
+            .render(&surface, &state.snapshot(), &config, None, None)
+            .is_some()
+    };
+    assert!(redrawn(&state));
+    assert!(!redrawn(&state));
+
+    assert!(state.set_window_urgent(10, true));
+    assert!(redrawn(&state), "urgent window");
+    assert!(state.set_workspace_urgent(2, true));
+    assert!(redrawn(&state), "urgent empty workspace");
+    assert!(!state.set_workspace_urgent(2, true));
+    assert!(!redrawn(&state), "nothing changed");
+}

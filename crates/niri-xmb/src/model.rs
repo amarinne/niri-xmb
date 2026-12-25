@@ -224,8 +224,30 @@ impl NiriState {
         self.generation += 1;
     }
 
-    pub fn workspace_mut(&mut self, id: u64) -> Option<&mut Workspace> {
-        self.workspaces.get_mut(&id)
+    /// Urgency is rare and can reveal a hidden empty workspace, so it counts as
+    /// a layout change. Consumers that cache or order frames by `generation`
+    /// would otherwise skip it. Returns whether anything changed.
+    pub fn set_workspace_urgent(&mut self, id: u64, urgent: bool) -> bool {
+        match self.workspaces.get_mut(&id) {
+            Some(workspace) if workspace.is_urgent != urgent => {
+                workspace.is_urgent = urgent;
+                self.generation += 1;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Window counterpart of [`Self::set_workspace_urgent`].
+    pub fn set_window_urgent(&mut self, id: u64, urgent: bool) -> bool {
+        match self.windows.get_mut(&id) {
+            Some(window) if window.is_urgent != urgent => {
+                window.is_urgent = urgent;
+                self.generation += 1;
+                true
+            }
+            _ => false,
+        }
     }
 
     pub fn set_workspace_active_window(&mut self, id: u64, active_window_id: Option<u64>) {

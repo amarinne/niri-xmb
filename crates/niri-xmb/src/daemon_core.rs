@@ -13,7 +13,9 @@ use crate::gamepad::GamepadService;
 use crate::mirror;
 use crate::model::Snapshot;
 use crate::niri::{NiriCommand, NiriHealth, NiriRequest, SnapshotUpdate};
-use crate::panel::{PanelState, PopupMode, gamepad_popup_owns_input, panel_input_active};
+use crate::panel::{
+    PanelState, PopupMode, PressTarget, gamepad_popup_owns_input, panel_input_active,
+};
 use crate::render::Renderer;
 use crate::selection::{
     Selection, normalize as normalize_selection, reset as reset_selection, selected_window,
@@ -31,6 +33,9 @@ use std::time::{Duration, Instant};
 /// How long after niri-xmb moves focus itself that the resulting snapshot is
 /// treated as our own echo rather than as external navigation.
 pub(crate) const SELF_FOCUS_GRACE: Duration = Duration::from_millis(400);
+
+/// Time for Niri to report where focus went after a display disappeared.
+pub(crate) const POPUP_LOST_GRACE: Duration = Duration::from_millis(500);
 
 /// Keep a bar wheel burst on its queued workspace target while Niri catches
 /// up. Without this, each high-resolution packet starts from an old snapshot
@@ -111,6 +116,8 @@ pub(crate) struct DaemonCore {
     /// the move so the layout does not snap back and forward again.
     pub(crate) pinned_preview: Option<DragPreview>,
     pub(crate) panel: PanelState,
+    /// Since when the open panel has had no surface to show on.
+    popup_lost_since: Option<Instant>,
     pub(crate) bar_scrolls: HashMap<String, BarScrollState>,
     pub(crate) cycle_workspace_targets: HashMap<String, QueuedCycleTarget>,
     pub(crate) cycle_window_targets: HashMap<String, QueuedCycleTarget>,
@@ -151,6 +158,7 @@ impl DaemonCore {
             drop_transactions: DropTransactionState::default(),
             pinned_preview: None,
             panel: PanelState::default(),
+            popup_lost_since: None,
             bar_scrolls: HashMap::new(),
             cycle_workspace_targets: HashMap::new(),
             cycle_window_targets: HashMap::new(),
@@ -189,6 +197,27 @@ impl DaemonCore {
             self.selection.clear_session();
             self.suppress_peek();
         }
+        Ok(())
+    }
+
+    /// Close a popup the user did not close, leaving a bar drag alone.
+    ///
+    /// A click on a peek overlay promotes it, and a panel that lost its surface
+    /// already cancelled its own press, so a window press here is from a bar.
+    fn dismiss_popup<S: SurfaceSink>(
+        &mut self,
+        surfaces: &mut S,
+        renderer: &mut Renderer,
+    ) -> Result<()> {
+        let bar_press = self
+            .panel
+            .take_press()
+            .filter(|press| matches!(press.target, PressTarget::Window { .. }));
+        self.close_popup(surfaces, renderer)?;
+        if let Some(press) = bar_press {
+            self.panel.begin_press(press);
+        }
+        self.dirty = true;
         Ok(())
     }
 
@@ -431,8 +460,36 @@ impl DaemonCore {
                         self.now,
                     )))
         {
-            self.close_popup(surfaces, renderer)?;
-            self.dirty = true;
+            self.dismiss_popup(surfaces, renderer)?;
+        }
+        Ok(())
+    }
+
+    /// Close a panel that no longer has a surface on any of its outputs.
+    ///
+    /// Unplugging or power-cycling a display destroys the panel's surface. The
+    /// session would otherwise stay open unseen: the next toggle would only
+    /// close it, and peek would stay off until then. The grace lets a
+    /// follow-active panel move to the output focus lands on instead.
+    pub(crate) fn close_lost_popup<S: SurfaceSink>(
+        &mut self,
+        surfaces: &mut S,
+        renderer: &mut Renderer,
+        config: &Config,
+    ) -> Result<()> {
+        let on_screen = !self.panel.is_open()
+            || surfaces.surfaces().iter().any(|surface| {
+                surface.kind == SurfaceKind::Popup && self.panel.outputs().contains(&surface.output)
+            });
+        if on_screen {
+            self.popup_lost_since = None;
+            return Ok(());
+        }
+        let since = *self.popup_lost_since.get_or_insert(self.now);
+        if self.now.duration_since(since) >= popup_lost_grace(config) {
+            tracing::info!(outputs = ?self.panel.outputs(), "panel lost its outputs; closing it");
+            self.popup_lost_since = None;
+            self.dismiss_popup(surfaces, renderer)?;
         }
         Ok(())
     }
@@ -709,6 +766,9 @@ impl DaemonCore {
         if let Some((_, since)) = self.panel.follow_candidate() {
             deadlines.after(*since, Duration::from_millis(config.popup.follow_delay_ms));
         }
+        if let Some(since) = self.popup_lost_since {
+            deadlines.after(since, popup_lost_grace(config));
+        }
         if let Some(deadline) = self.drop_transactions.next_deadline() {
             deadlines.at(deadline);
         }
@@ -739,6 +799,15 @@ impl DaemonCore {
             self.suppress_peek();
         }
     }
+}
+
+/// How long an open panel may go without a surface before it closes.
+fn popup_lost_grace(config: &Config) -> Duration {
+    let follow = match config.popup.surface_mode {
+        PopupSurfaceMode::FollowActive => config.popup.follow_delay_ms,
+        _ => 0,
+    };
+    POPUP_LOST_GRACE + Duration::from_millis(follow)
 }
 
 /// Whether a focus change should be ignored rather than raising a peek overlay.

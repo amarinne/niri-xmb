@@ -432,6 +432,9 @@ fn connect_event_stream(health_tx: &Sender<NiriHealthUpdate>, wake: &WakeHandle)
 
 /// Read events until the stream drops, pushing a snapshot after any event
 /// that changed something.
+///
+/// Niri replays its state on connect, workspaces first. That one event is held
+/// back until the next so nobody sees every workspace empty for a frame.
 fn pump_event_stream(
     socket: Socket,
     state: &mut NiriState,
@@ -441,6 +444,8 @@ fn pump_event_stream(
     wake: &WakeHandle,
 ) {
     let mut read_event = socket.read_events();
+    let mut replaying = true;
+    let mut held_back = false;
     loop {
         let event = match read_event() {
             Ok(event) => event,
@@ -462,8 +467,11 @@ fn pump_event_stream(
                 break;
             }
         };
-        let refresh = apply_event(state, event, query);
+        replaying &= matches!(event, Event::WorkspacesChanged { .. });
+        let refresh = apply_event(state, event, query) || held_back;
+        held_back = refresh && replaying;
         if refresh
+            && !held_back
             && snapshot_tx
                 .try_send(SnapshotUpdate {
                     snapshot: state.snapshot(),
@@ -663,12 +671,7 @@ fn apply_event(state: &mut NiriState, event: Event, query: &mut QuerySocket) -> 
             refresh_outputs(state, query);
             true
         }
-        Event::WorkspaceUrgencyChanged { id, urgent } => {
-            if let Some(workspace) = state.workspace_mut(id) {
-                workspace.is_urgent = urgent;
-            }
-            true
-        }
+        Event::WorkspaceUrgencyChanged { id, urgent } => state.set_workspace_urgent(id, urgent),
         Event::WorkspaceActivated { id, focused } => {
             state.activate_workspace(id, focused);
             true
@@ -702,12 +705,7 @@ fn apply_event(state: &mut NiriState, event: Event, query: &mut QuerySocket) -> 
             }
             false
         }
-        Event::WindowUrgencyChanged { id, urgent } => {
-            if let Some(window) = state.window_mut(id) {
-                window.is_urgent = urgent;
-            }
-            true
-        }
+        Event::WindowUrgencyChanged { id, urgent } => state.set_window_urgent(id, urgent),
         Event::WindowLayoutsChanged { changes } => {
             let mut changed = false;
             for (id, layout) in changes {
@@ -1291,6 +1289,9 @@ fn execute_command_with_deadline<T: ActionTransport>(
     }
     execution
 }
+
+#[cfg(test)]
+mod event_tests;
 
 #[cfg(test)]
 mod tests {
