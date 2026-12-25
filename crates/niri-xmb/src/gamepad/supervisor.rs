@@ -1844,7 +1844,15 @@ mod compatibility_tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
 
-        let mut watcher = InputDirWatcher::new(&[dir.as_path()]).expect("inotify watcher");
+        let Some(mut watcher) = InputDirWatcher::new(&[dir.as_path()]) else {
+            // Other programs can hold every instance the user is allowed
+            // (`fs.inotify.max_user_instances`). The daemon polls then.
+            let error = std::io::Error::last_os_error();
+            assert_eq!(error.raw_os_error(), Some(libc::EMFILE), "{error}");
+            eprintln!("skipped: no inotify instance is free");
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        };
         let pipe = WakePipe::new().unwrap();
         let stop = AtomicBool::new(false);
 
