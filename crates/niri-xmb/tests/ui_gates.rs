@@ -710,34 +710,59 @@ fn check_text_pixel_bounds(input: &TextBoundsInput<'_>) -> Vec<String> {
     let mut right_of_stacked_counts = vec![0usize; input.stacked_icons.len()];
     let s = input.scale as f32;
 
+    let row_bytes = device_w as usize * 4;
+    const CHUNK_PX: usize = 64;
+    const CHUNK_BYTES: usize = CHUNK_PX * 4;
+
     for y in 0..device_h {
-        let row_off = (y * device_w) as usize * 4;
-        for x in 0..device_w {
-            let off = row_off + x as usize * 4;
-            if input.with_text[off..off + 4] == input.without_text[off..off + 4] {
+        let row_off = y as usize * row_bytes;
+        let row_with = &input.with_text[row_off..row_off + row_bytes];
+        let row_without = &input.without_text[row_off..row_off + row_bytes];
+        if row_with == row_without {
+            continue;
+        }
+        let ly = y as f32 / s;
+        for (chunk_idx, (cw, cwo)) in row_with
+            .chunks(CHUNK_BYTES)
+            .zip(row_without.chunks(CHUNK_BYTES))
+            .enumerate()
+        {
+            if cw == cwo {
                 continue;
             }
-            let lx = x as f32 / s;
-            let ly = y as f32 / s;
-            if input
-                .ignore_rects
+            let base_x = (chunk_idx * CHUNK_PX) as u32;
+            for (px_idx, (pw, pwo)) in cw
+                .as_chunks::<4>()
+                .0
                 .iter()
-                .any(|rect| rect_contains_point(*rect, lx, ly))
+                .zip(cwo.as_chunks::<4>().0.iter())
+                .enumerate()
             {
-                continue;
-            }
-            diff_count += 1;
-            if !canvases.iter().any(|b| b.contains_pixel(x, y)) && outside_pixel.is_none() {
-                outside_pixel = Some((x, y));
-            }
-            for (idx, check) in input.stacked_icons.iter().enumerate() {
-                let icon = check.icon;
-                if lx > icon.x + icon.width
-                    && check.max_right_x.is_none_or(|limit| lx < limit)
-                    && ly >= icon.y - 2.0
-                    && ly <= icon.y + icon.height + 2.0
+                if pw == pwo {
+                    continue;
+                }
+                let x = base_x + px_idx as u32;
+                let lx = x as f32 / s;
+                if input
+                    .ignore_rects
+                    .iter()
+                    .any(|rect| rect_contains_point(*rect, lx, ly))
                 {
-                    right_of_stacked_counts[idx] += 1;
+                    continue;
+                }
+                diff_count += 1;
+                if !canvases.iter().any(|b| b.contains_pixel(x, y)) && outside_pixel.is_none() {
+                    outside_pixel = Some((x, y));
+                }
+                for (idx, check) in input.stacked_icons.iter().enumerate() {
+                    let icon = check.icon;
+                    if lx > icon.x + icon.width
+                        && check.max_right_x.is_none_or(|limit| lx < limit)
+                        && ly >= icon.y - 2.0
+                        && ly <= icon.y + icon.height + 2.0
+                    {
+                        right_of_stacked_counts[idx] += 1;
+                    }
                 }
             }
         }
@@ -912,23 +937,72 @@ fn check_frame_fit_and_clipping(input: &FrameGateInput<'_>) -> Vec<String> {
     let device_w = input.surface_width * input.scale;
     let device_h = input.surface_height * input.scale;
     let panel_env = panel_chrome_envelope(panel, input.style, input.scale, device_w, device_h);
+    let row_bytes = device_w as usize * 4;
+    let zero_row = vec![0u8; row_bytes];
     let mut visible_pixels = 0usize;
     let mut leaked_pixel: Option<(u32, u32, u8)> = None;
-    for y in 0..device_h {
-        let row_off = (y * device_w) as usize * 4;
-        for x in 0..device_w {
-            let alpha = input.pixels[row_off + x as usize * 4 + 3];
+    let check_span = |row: &[u8],
+                      y: u32,
+                      x0: u32,
+                      x1: u32,
+                      visible: &mut usize,
+                      leaked: &mut Option<(u32, u32, u8)>| {
+        if x0 >= x1 {
+            return;
+        }
+        let b0 = x0 as usize * 4;
+        let b1 = x1 as usize * 4;
+        let slice = &row[b0..b1];
+        if slice == &zero_row[..b1 - b0] {
+            return;
+        }
+        for (idx, px) in slice.as_chunks::<4>().0.iter().enumerate() {
+            let alpha = px[3];
             if alpha == 0 {
                 continue;
             }
-            visible_pixels += 1;
-            let in_panel = panel_env.contains_pixel(x, y);
+            *visible += 1;
+            let x = x0 + idx as u32;
             let in_ghost = input
                 .ghost_envelope
                 .is_some_and(|env| env.contains_pixel(x, y));
-            if !in_panel && !in_ghost && leaked_pixel.is_none() {
-                leaked_pixel = Some((x, y, alpha));
+            if !in_ghost && leaked.is_none() {
+                *leaked = Some((x, y, alpha));
             }
+        }
+    };
+    for y in 0..device_h {
+        let row_off = y as usize * row_bytes;
+        let row = &input.pixels[row_off..row_off + row_bytes];
+        if row == zero_row.as_slice() {
+            continue;
+        }
+        if y >= panel_env.y0 && y < panel_env.y1 {
+            check_span(
+                row,
+                y,
+                0,
+                panel_env.x0,
+                &mut visible_pixels,
+                &mut leaked_pixel,
+            );
+            if visible_pixels == 0 && panel_env.x0 < panel_env.x1 {
+                let b0 = panel_env.x0 as usize * 4;
+                let b1 = panel_env.x1 as usize * 4;
+                if row[b0..b1].as_chunks::<4>().0.iter().any(|px| px[3] != 0) {
+                    visible_pixels += 1;
+                }
+            }
+            check_span(
+                row,
+                y,
+                panel_env.x1,
+                device_w,
+                &mut visible_pixels,
+                &mut leaked_pixel,
+            );
+        } else {
+            check_span(row, y, 0, device_w, &mut visible_pixels, &mut leaked_pixel);
         }
     }
     if visible_pixels == 0 {
@@ -1317,19 +1391,53 @@ fn evaluate_matrix_cell(
 
 #[test]
 fn popup_matrix_fits_without_clipping_or_overflow() {
-    let mut renderer = Renderer::new();
-    let mut violations = Vec::new();
-    for (theme_name, config) in load_all_theme_configs() {
-        for (cell_name, cell) in MATRIX_CELLS {
-            violations.extend(evaluate_matrix_cell(
-                &mut renderer,
-                &theme_name,
-                &config,
-                cell_name,
-                cell,
-            ));
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let themes = load_all_theme_configs();
+    let jobs: Vec<(usize, usize)> = (0..themes.len())
+        .flat_map(|ti| (0..MATRIX_CELLS.len()).map(move |ci| (ti, ci)))
+        .collect();
+    let workers = std::env::var("RUST_TEST_THREADS")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or_else(|| {
+            std::thread::available_parallelism()
+                .map_or(4, std::num::NonZeroUsize::get)
+                .min(4)
+        })
+        .min(jobs.len().max(1));
+    let next_job = AtomicUsize::new(0);
+    let per_job: Vec<std::sync::Mutex<Vec<String>>> = (0..jobs.len())
+        .map(|_| std::sync::Mutex::new(Vec::new()))
+        .collect();
+
+    std::thread::scope(|s| {
+        for _ in 0..workers {
+            s.spawn(|| {
+                let mut renderer = Renderer::new();
+                loop {
+                    let idx = next_job.fetch_add(1, Ordering::Relaxed);
+                    if idx >= jobs.len() {
+                        break;
+                    }
+                    let (ti, ci) = jobs[idx];
+                    let (ref theme_name, ref config) = themes[ti];
+                    let (cell_name, cell) = MATRIX_CELLS[ci];
+                    let res =
+                        evaluate_matrix_cell(&mut renderer, theme_name, config, cell_name, cell);
+                    if !res.is_empty() {
+                        *per_job[idx].lock().expect("matrix lock") = res;
+                    }
+                }
+            });
         }
-    }
+    });
+
+    let violations: Vec<String> = per_job
+        .into_iter()
+        .flat_map(|m| m.into_inner().expect("matrix lock"))
+        .collect();
     assert!(
         violations.is_empty(),
         "popup fit & clipping gate failed with {} violation(s):\n{}",
@@ -1634,13 +1742,22 @@ fn count_diff_pixels_in_rect(
 }
 
 fn count_dual_diff_pixels(a: &[u8], b: &[u8], c: &[u8]) -> usize {
-    a.as_chunks::<4>()
-        .0
-        .iter()
-        .zip(b.as_chunks::<4>().0.iter())
-        .zip(c.as_chunks::<4>().0.iter())
-        .filter(|((pa, pb), pc)| pa != pb && pb != pc)
-        .count()
+    const CHUNK: usize = 4096;
+    let mut count = 0usize;
+    for ((ca, cb), cc) in a.chunks(CHUNK).zip(b.chunks(CHUNK)).zip(c.chunks(CHUNK)) {
+        if ca == cb || cb == cc {
+            continue;
+        }
+        count += ca
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(cb.as_chunks::<4>().0.iter())
+            .zip(cc.as_chunks::<4>().0.iter())
+            .filter(|((pa, pb), pc)| pa != pb && pb != pc)
+            .count();
+    }
+    count
 }
 
 fn rects_match(a: Rect, b: Rect) -> bool {
