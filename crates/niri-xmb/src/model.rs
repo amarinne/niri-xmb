@@ -272,6 +272,7 @@ impl NiriState {
         for workspace in self.workspaces.values_mut() {
             if workspace.output.as_deref() == Some(output.as_str()) {
                 workspace.is_active = false;
+                workspace.is_focused = false;
             }
             if focused {
                 workspace.is_focused = false;
@@ -767,5 +768,74 @@ mod tests {
         assert_eq!(ids, vec![15, 27, 42]);
         assert!(floating.iter().all(|window| window.floating));
         assert!(floating.iter().all(|window| window.column.is_none()));
+    }
+
+    #[test]
+    fn activate_workspace_unfocused_clears_stale_focus_on_same_output() {
+        let output = |name: &str, x: i32| niri_ipc::Output {
+            name: name.into(),
+            make: String::new(),
+            model: String::new(),
+            serial: None,
+            physical_size: None,
+            modes: Vec::new(),
+            current_mode: None,
+            is_custom_mode: false,
+            vrr_supported: false,
+            vrr_enabled: false,
+            logical: Some(niri_ipc::LogicalOutput {
+                x,
+                y: 0,
+                width: 1920,
+                height: 1080,
+                scale: 1.0,
+                transform: niri_ipc::Transform::Normal,
+            }),
+        };
+        let mut state = NiriState::default();
+        state.replace_outputs(HashMap::from([
+            ("DP-1".to_string(), output("DP-1", 0)),
+            ("HDMI-A-1".to_string(), output("HDMI-A-1", 1920)),
+        ]));
+        state.replace_workspaces(vec![
+            Workspace {
+                id: 1,
+                idx: 1,
+                name: None,
+                output: Some("DP-1".into()),
+                is_urgent: false,
+                is_active: true,
+                is_focused: true,
+                active_window_id: None,
+            },
+            Workspace {
+                id: 2,
+                idx: 2,
+                name: None,
+                output: Some("DP-1".into()),
+                is_urgent: false,
+                is_active: false,
+                is_focused: false,
+                active_window_id: None,
+            },
+            Workspace {
+                id: 3,
+                idx: 1,
+                name: None,
+                output: Some("HDMI-A-1".into()),
+                is_urgent: false,
+                is_active: true,
+                is_focused: true,
+                active_window_id: None,
+            },
+        ]);
+
+        state.activate_workspace(2, false);
+        let snap = state.snapshot();
+        let dp1 = &snap.outputs["DP-1"].workspaces;
+        assert!(!dp1[0].active && !dp1[0].focused);
+        assert!(dp1[1].active && !dp1[1].focused);
+        // Other outputs keep their focused state when focused == false.
+        assert!(snap.outputs["HDMI-A-1"].workspaces[0].focused);
     }
 }

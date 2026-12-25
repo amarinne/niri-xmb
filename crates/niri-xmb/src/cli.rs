@@ -517,7 +517,7 @@ fn launch_gui(config: Option<PathBuf>) -> Result<()> {
     let studio = resolve_studio_binary(&executable, env_override.as_deref())?;
     let mut command = ProcessCommand::new(&studio);
     if let Some(config) = config {
-        command.args(["--config", &config.to_string_lossy()]);
+        command.arg("--config").arg(config);
     }
     command.arg("--niri-xmb").arg(executable);
     let status = command

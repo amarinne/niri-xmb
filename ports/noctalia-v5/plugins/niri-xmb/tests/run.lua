@@ -2396,6 +2396,86 @@ test("unset group_opacity defaults to 0.95 matching plugin.toml", function()
     assertEqual(findNode(env.lastTree, "workspace-auto-2").opacity, 0.95, "inactive workspace defaults to 0.95 opacity")
 end)
 
+test("hide_empty_workspaces keeps urgent and focused empty workspaces visible", function()
+    local env = newEnvironment()
+    env.settings.hide_empty_workspaces = true
+    local base = snapshot(1, 0, {
+        activeWorkspace = 1,
+        focusedWindow = 10,
+        workspaceIds = { 1, 2, 3, 4 },
+        windowsByWorkspace = {
+            [1] = { window(10, "alpha", true) },
+            [2] = {},
+            [3] = {},
+            [4] = {},
+        },
+    })
+    -- Workspace 2: idle empty (hidden); 3: urgent empty (visible); 4: focused empty (visible).
+    base.outputs[1].workspaces[3].urgent = true
+    base.outputs[1].workspaces[4].focused = true
+    setMirror(env, base)
+    loadPlugin(env)
+    update()
+    emitHello(env)
+    emitSnapshot(env, base)
+    update()
+
+    assertTrue(findNode(env.lastTree, "workspace-auto-1") ~= nil, "occupied workspace stays visible")
+    assertTrue(findNode(env.lastTree, "workspace-empty-2") == nil, "idle empty workspace is hidden")
+    assertTrue(findNode(env.lastTree, "workspace-empty-3") ~= nil, "urgent empty workspace stays visible")
+    assertTrue(findNode(env.lastTree, "workspace-empty-4") ~= nil, "focused empty workspace stays visible")
+end)
+
+test("poll and mirror JSON decode errors are caught without crashing callbacks", function()
+    -- Mirror read throwing inside json.decode logs once cleanly.
+    local env = newEnvironment()
+    env.noctalia.runStream = nil
+    env.mirrorContents = "{corrupt"
+    local origDecode = env.noctalia.json.decode
+    env.noctalia.json.decode = function(raw)
+        if raw == "{corrupt" then
+            error("unexpected token")
+        end
+        return origDecode(raw)
+    end
+    loadPlugin(env)
+    update()
+    assertTrue(hasLog(env, "niri-xmb snapshot JSON failed: "), "mirror decode error logged cleanly")
+
+    -- Process snapshot fallback throwing inside json.decode logs once cleanly.
+    local env2 = newEnvironment()
+    env2.noctalia.runStream = nil
+    env2.noctalia.readFileAsync = nil
+    env2.snapshotStdout = "{corrupt"
+    env2.noctalia.json.decode = function(raw)
+        if raw == "{corrupt" then
+            error("bad snapshot json")
+        end
+        return origDecode(raw)
+    end
+    loadPlugin(env2)
+    update()
+    assertTrue(hasLog(env2, "niri-xmb snapshot JSON failed: "), "process poll decode error logged cleanly")
+end)
+
+test("scroll cycle skips command dispatch when target output is unknown", function()
+    local env = newEnvironment()
+    env.settings.target_output = ""
+    env.outputName = nil
+    env.focusedOutput = nil
+    env.barWidget.outputName = function()
+        return nil
+    end
+    env.noctalia.focusedOutputName = function()
+        return nil
+    end
+    loadPlugin(env)
+    update()
+    onScroll("vertical", 1, true)
+    advance(env, 41)
+    assertEqual(countCommands(env, "cycle-workspace"), 0, "empty target output must not dispatch cycle-workspace")
+end)
+
 -- Run ------------------------------------------------------------------------
 
 for _, case in ipairs(tests) do

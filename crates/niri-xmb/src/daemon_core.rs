@@ -682,8 +682,11 @@ impl DaemonCore {
         // The panel rectangle is what a pointer region is built from. A peek
         // overlay needs it too, and needs it before the pointer arrives, so it
         // is published from the same place whichever mode asks for it.
+        // In manual mode without outside capture, Wayland restricts pointer
+        // input to `input_rect`, so publishing the panel rect keeps pointer
+        // events active inside the panel while letting outside clicks pass through.
         let panel_input_rect_wanted = match self.panel.mode() {
-            PopupMode::Manual => false,
+            PopupMode::Manual => !config.behavior.close_on_outside_click,
             PopupMode::Peek | PopupMode::PeekArmed => config.peek.pointer_takeover,
             PopupMode::Hidden => false,
         };
@@ -915,6 +918,7 @@ mod tests {
     struct DualSurfaceSink {
         surfaces: Vec<SurfaceInfo>,
         presented: Vec<usize>,
+        input_rects: Vec<(usize, DamageRect)>,
     }
 
     impl SurfaceSink for DualSurfaceSink {
@@ -947,7 +951,8 @@ mod tests {
             Ok(())
         }
 
-        fn set_popup_input_rect(&mut self, _surface_id: usize, _rect: DamageRect) -> Result<()> {
+        fn set_popup_input_rect(&mut self, surface_id: usize, rect: DamageRect) -> Result<()> {
+            self.input_rects.push((surface_id, rect));
             Ok(())
         }
 
@@ -1036,6 +1041,7 @@ mod tests {
                 },
             ],
             presented: Vec::new(),
+            input_rects: Vec::new(),
         };
 
         let mut animating = core.draw(&mut sink, &mut renderer, &config).unwrap();
@@ -1094,5 +1100,51 @@ mod tests {
             core.next_wait(&config, true, now),
             Duration::from_millis(16)
         );
+    }
+
+    #[test]
+    fn manual_popup_without_outside_capture_publishes_panel_input_rect() {
+        let now = Instant::now();
+        let mut config = Config::default();
+        config.animation.enabled = false;
+        config.behavior.close_on_outside_click = false;
+
+        let popup_surface = SurfaceInfo {
+            id: 10,
+            output: "DP-1".into(),
+            kind: SurfaceKind::Popup,
+            width: 1920,
+            height: 1080,
+            scale_factor: 1,
+            global_x: 0.0,
+            global_y: 0.0,
+            configured: true,
+            frame_ready: true,
+            needs_full_redraw: true,
+        };
+
+        let mut core = DaemonCore::new(snapshot(), now);
+        core.panel
+            .open_manual(HashSet::from(["DP-1".to_string()]), Some(1));
+        let mut renderer = Renderer::new();
+        let mut sink = DualSurfaceSink {
+            surfaces: vec![popup_surface.clone()],
+            presented: Vec::new(),
+            input_rects: Vec::new(),
+        };
+
+        core.draw(&mut sink, &mut renderer, &config).unwrap();
+        assert_eq!(sink.input_rects.len(), 1);
+        let (surface_id, rect) = sink.input_rects[0];
+        assert_eq!(surface_id, 10);
+        assert!(rect.width > 0 && rect.height > 0);
+
+        // When outside clicks close the manual popup, Wayland captures the whole
+        // output via `capture_outside = true` instead of a panel-only input rect.
+        config.behavior.close_on_outside_click = true;
+        core.dirty = true;
+        sink.input_rects.clear();
+        core.draw(&mut sink, &mut renderer, &config).unwrap();
+        assert!(sink.input_rects.is_empty());
     }
 }

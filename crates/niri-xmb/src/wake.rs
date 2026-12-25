@@ -57,6 +57,32 @@ impl WakePipe {
     pub(crate) fn drain(&self) {
         let mut reader = &self.reader;
         let mut bytes = [0; 64];
-        while reader.read(&mut bytes).is_ok() {}
+        loop {
+            match reader.read(&mut bytes) {
+                Ok(0) => break,
+                Ok(_) => {}
+                Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::Shutdown;
+
+    #[test]
+    fn drain_clears_pending_wakes_and_exits_on_eof() {
+        let pipe = WakePipe::new().unwrap();
+        let handle = pipe.handle();
+        handle.wake();
+        handle.wake();
+        pipe.drain();
+
+        // Closing the write half produces EOF (Ok(0)); drain must terminate cleanly.
+        handle.writer.shutdown(Shutdown::Both).unwrap();
+        pipe.drain();
     }
 }
