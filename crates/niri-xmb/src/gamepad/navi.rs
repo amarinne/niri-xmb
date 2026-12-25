@@ -157,6 +157,18 @@ impl NaviRuntime {
     pub(super) fn mod_buttons(&self) -> &HashSet<u16> {
         &self.mod_buttons
     }
+
+    /// Trigger axes that act as modset activators or chord members.
+    pub(super) fn mod_triggers(&self) -> HashSet<u16> {
+        self.activators
+            .iter()
+            .flatten()
+            .filter_map(|input| match *input {
+                GamepadModsetInput::Axis(code) => Some(code),
+                GamepadModsetInput::Button(_) => None,
+            })
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -772,6 +784,20 @@ impl NaviTracker {
         let _ = self.button_events(code, true, false);
     }
 
+    /// Trigger counterpart of [`Self::carry_held`].
+    pub(super) fn carry_trigger(&mut self, code: u16, normalized: f32) {
+        self.trigger_moved(code, normalized);
+    }
+
+    fn trigger_moved(&mut self, code: u16, normalized: f32) {
+        self.axes.insert(code, normalized);
+        if self.navi.xhb_enabled {
+            // A threshold of 0 means any pull; a released trigger never holds.
+            let held = normalized > 0.0 && normalized >= self.navi.trigger_threshold;
+            self.xhb.axis(code, held);
+        }
+    }
+
     /// The action the currently held modset binds to `code`, if any.
     pub(super) fn modset_action(&self, code: u16) -> Option<NaviAction> {
         self.set_action(code)
@@ -843,11 +869,7 @@ impl NaviTracker {
                     self.navi.pointer.scroll_trigger_deadzone,
                 );
             }
-            self.axes.insert(code, normalized);
-            if self.navi.xhb_enabled {
-                self.xhb
-                    .axis(code, normalized >= self.navi.trigger_threshold);
-            }
+            self.trigger_moved(code, normalized);
         } else if code == AbsoluteAxisCode::ABS_X.0
             || code == AbsoluteAxisCode::ABS_Y.0
             || code == AbsoluteAxisCode::ABS_RX.0
@@ -947,7 +969,7 @@ impl NaviTracker {
         self.pressed.iter().any(|code| {
             matches!(
                 self.held_actions.get(code),
-                Some(NaviAction::Move(..) | NaviAction::Scroll(..))
+                Some(NaviAction::Move(..) | NaviAction::Scroll(..) | NaviAction::ScrollH(..))
             )
         })
     }

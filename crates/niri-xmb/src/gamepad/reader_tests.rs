@@ -1,7 +1,7 @@
 //! Event-boundary fixtures: physical events enter the same mapper as evdev readers.
 use super::{GamepadEvent, context::PadContext, reader::PadMapper, test_support::*};
 use crate::config::{GamepadConfig, GamepadMode, GamepadModsetConfig, PopupVerb};
-use evdev::{AbsoluteAxisCode, InputEvent, KeyCode};
+use evdev::{AbsoluteAxisCode, EventType, InputEvent, KeyCode};
 use std::{collections::HashMap, time::Duration};
 
 fn mapper(config: &GamepadConfig, studio: bool, popup: bool, mode: GamepadMode) -> PadMapper {
@@ -854,4 +854,100 @@ fn event_boundary_popup_open_combo_and_mode_toggle_keep_precedence_with_held_mod
         assert!(feed(&mut mapper, key(KeyCode::BTN_NORTH, 0)).is_empty());
         assert!(feed(&mut mapper, key(KeyCode::BTN_TL, 0)).is_empty());
     }
+}
+
+/// The idle reader sleeps until the next event, so every held action that
+/// `tick` repeats has to keep it awake.
+#[test]
+fn every_held_continuous_action_keeps_the_reader_ticking() {
+    for action in [
+        "pointer.move-up",
+        "pointer.move-left",
+        "pointer.scroll-up",
+        "pointer.scroll-down",
+        "pointer.scroll-left",
+        "pointer.scroll-right",
+    ] {
+        let mut config = GamepadConfig::default();
+        config
+            .navi
+            .bindings
+            .insert("BTN_TRIGGER_HAPPY1".into(), action.into());
+        let mut mapper = mapper(&config, false, false, GamepadMode::Navi);
+        feed(&mut mapper, key(KeyCode::BTN_TRIGGER_HAPPY1, 1));
+        assert!(mapper.needs_tick(true), "{action} stops after one step");
+        feed(&mut mapper, key(KeyCode::BTN_TRIGGER_HAPPY1, 0));
+        assert!(!mapper.needs_tick(true), "{action} released");
+    }
+}
+
+/// Trigger counterpart of the L1 + X test above: a trigger activator that
+/// stays pulled holds its modset across the popup opening and closing.
+#[test]
+fn event_boundary_held_trigger_modset_toggles_the_popup_again_and_again() {
+    use crate::config::NaviAction;
+    let pull = |value| InputEvent::new(EventType::ABSOLUTE.0, AbsoluteAxisCode::ABS_Z.0, value);
+    let mut config = GamepadConfig::default();
+    config.navi.modset.push(GamepadModsetConfig {
+        name: "Trigger".into(),
+        activator: vec!["ABS_Z".into()],
+        bindings: [("BTN_SOUTH".into(), "xmb.toggle".into())].into(),
+    });
+    let mut context = PadContext::new(GamepadMode::Navi);
+    let mut mapper = PadMapper::new(&config, context.clone(), HashMap::new());
+    let toggle = vec![GamepadEvent::Navi(NaviAction::XmbToggle)];
+
+    feed(&mut mapper, pull(255));
+    assert_eq!(feed(&mut mapper, key(KeyCode::BTN_SOUTH, 1)), toggle);
+    feed(&mut mapper, key(KeyCode::BTN_SOUTH, 0));
+    for (popup, value) in [(true, 250), (false, 240), (true, 255), (false, 230)] {
+        context.focus(None, popup);
+        mapper.sync(context.clone());
+        // A held trigger keeps reporting small changes.
+        feed(&mut mapper, pull(value));
+        assert_eq!(
+            feed(&mut mapper, key(KeyCode::BTN_SOUTH, 1)),
+            toggle,
+            "popup open: {popup}"
+        );
+        feed(&mut mapper, key(KeyCode::BTN_SOUTH, 0));
+    }
+
+    // Letting go hands South back to the popup.
+    context.focus(None, true);
+    mapper.sync(context.clone());
+    feed(&mut mapper, pull(0));
+    assert_eq!(
+        feed(&mut mapper, key(KeyCode::BTN_SOUTH, 1)),
+        vec![GamepadEvent::Popup(PopupVerb::Confirm)]
+    );
+}
+
+/// Validation accepts a threshold of 0, which must mean any pull, not a
+/// released trigger.
+#[test]
+fn a_released_trigger_never_holds_its_modset() {
+    let pull = |value| InputEvent::new(EventType::ABSOLUTE.0, AbsoluteAxisCode::ABS_Z.0, value);
+    let mut config = GamepadConfig::default();
+    config.navi.pointer.trigger_threshold = 0.0;
+    config.navi.modset.push(GamepadModsetConfig {
+        name: "Trigger".into(),
+        activator: vec!["ABS_Z".into()],
+        bindings: [("BTN_SOUTH".into(), "key.f5".into())].into(),
+    });
+    let mut mapper = mapper(&config, false, false, GamepadMode::Navi);
+    feed(&mut mapper, pull(10));
+    assert_eq!(
+        feed(&mut mapper, key(KeyCode::BTN_SOUTH, 1)),
+        keyboard(KeyCode::KEY_F5, true)
+    );
+    feed(&mut mapper, key(KeyCode::BTN_SOUTH, 0));
+    feed(&mut mapper, pull(0));
+    assert_eq!(
+        feed(&mut mapper, key(KeyCode::BTN_SOUTH, 1)),
+        vec![GamepadEvent::PointerButton {
+            button: KeyCode::BTN_LEFT.0,
+            pressed: true
+        }]
+    );
 }

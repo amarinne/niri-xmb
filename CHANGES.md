@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Fix a held gamepad button bound to horizontal scrolling moving one step and stopping.
+- Fix a modset held with a trigger letting go when the panel opens or closes, so a trigger chord can toggle the panel repeatedly like a button chord; and fix `trigger_threshold = 0` leaving a trigger modset stuck on.
+- Fix `niri-xmb update` leaving an installed Noctalia v5 plugin at its old version, and installing Config Studio for users who set it up with `--no-studio`.
 - Fix FlyDigi Not Connected status card showing duplicate `Retry` beside `Refresh` and shifting cards below when the controller disconnects.
 - Fix urgent windows and workspaces not lighting up in the Noctalia strip or the built-in bar until something else changed: urgency now advances `generation`, so neither discards the update as a repeat.
 - Fix the daemon exiting when it starts with every display off or unplugged; it now waits for an output to attach.
