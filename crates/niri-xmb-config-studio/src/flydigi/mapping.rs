@@ -5,8 +5,8 @@ use crate::flydigi::fields::{RATE_SPEC, note_stop, target_combo, turbo_type_comb
 use crate::flydigi::labels::{KEY_GROUPS, key_name, target_label, turbo_type_name};
 use crate::flydigi::{ContentStops, Page, SECTION_MAPPING, t, with_tip};
 use crate::sections::list;
-use crate::widgets::{chip_button, responsive_group_columns_min, section_card_keyed};
-use crate::{ACCENT, TEXT, TEXT_DIM, TEXT_MUTED};
+use crate::widgets::{responsive_group_columns_min, section_card_keyed};
+use crate::{ACCENT, BORDER, FIELD_BG, TEXT, TEXT_DIM, TEXT_MUTED};
 use eframe::egui;
 use egui::{Align2, Color32, FontId, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
 use niri_xmb::flydigi::config::{ControllerConfig, KeyMapping, KeyTarget};
@@ -20,6 +20,30 @@ fn is_macro_owned(config: &ControllerConfig, index: usize) -> bool {
         .macros
         .iter()
         .any(|macro_| usize::from(macro_.button) == index)
+}
+
+/// Effective baseline key for key-mapping comparisons and reverts.
+///
+/// When a saved macro on `index` is deleted or reassigned in the current
+/// draft, `baseline.keys[index]` still holds `KeyTarget::Macro`; treating it
+/// as `Identity` prevents Revert / Revert All from restoring an orphaned `0x20`
+/// target onto a non-macro button and prevents Delete from stalling.
+pub(super) fn effective_stored_key(
+    config: &ControllerConfig,
+    baseline: &ControllerConfig,
+    index: usize,
+) -> KeyMapping {
+    let stored = &baseline.keys[index];
+    if stored.target == KeyTarget::Macro
+        && is_macro_owned(baseline, index)
+        && !is_macro_owned(config, index)
+    {
+        let mut clean = stored.clone();
+        clean.target = KeyTarget::Identity;
+        clean
+    } else {
+        stored.clone()
+    }
 }
 
 pub(super) fn key_changed(current: &KeyMapping, stored: &KeyMapping) -> bool {
@@ -57,11 +81,14 @@ impl Page {
 
     pub(super) fn count_key_changes(&self) -> usize {
         match (&self.config, &self.baseline_config) {
-            (Some(config), Some(baseline)) => config
-                .keys
-                .iter()
-                .zip(&baseline.keys)
-                .filter(|(current, stored)| key_changed(current, stored))
+            (Some(config), Some(baseline)) => (0..config.keys.len())
+                .filter(|&index| {
+                    !is_macro_owned(config, index)
+                        && key_changed(
+                            &config.keys[index],
+                            &effective_stored_key(config, baseline, index),
+                        )
+                })
                 .count(),
             _ => 0,
         }
@@ -82,13 +109,6 @@ impl Page {
             t("ui.flydigi.section.mapping", "Key Mapping"),
             |ui| {
                 let mut revert_all = false;
-                let revertable = baseline.is_some_and(|baseline| {
-                    config.keys.iter().zip(&baseline.keys).enumerate().any(
-                        |(index, (current, stored))| {
-                            !is_macro_owned(config, index) && key_changed(current, stored)
-                        },
-                    )
-                });
                 ui.horizontal_wrapped(|ui| {
                     if changes > 0 {
                         let text = if changes == 1 {
@@ -99,13 +119,11 @@ impl Page {
                                 t("ui.flydigi.changes_from_stored", "Unsaved Changes")
                             )
                         };
-                        let _ = chip_button(ui, &text, true);
-                        if revertable {
-                            let revert_button = ui.button(t("ui.flydigi.revert_all", "Revert All"));
-                            note_stop(stops, &revert_button);
-                            if revert_button.clicked() {
-                                revert_all = true;
-                            }
+                        status_pill(ui, &text, true);
+                        let revert_button = ui.button(t("ui.flydigi.revert_all", "Revert All"));
+                        note_stop(stops, &revert_button);
+                        if revert_button.clicked() {
+                            revert_all = true;
                         }
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -122,8 +140,10 @@ impl Page {
                     });
                 });
                 if revert_all && let Some(baseline) = baseline {
-                    for (key, stored) in config.keys.iter_mut().zip(&baseline.keys) {
-                        *key = stored.clone();
+                    for index in 0..config.keys.len() {
+                        if !is_macro_owned(config, index) {
+                            config.keys[index] = effective_stored_key(config, baseline, index);
+                        }
                     }
                     config.sync_macro_targets();
                 }
@@ -153,8 +173,9 @@ impl Page {
                         }
                         if let Some(index) = remove {
                             // Delete unmaps the key, clears turbo state, and drops its row.
-                            let stored = baseline.map(|baseline| &baseline.keys[index]);
-                            reset_deleted_key(&mut config.keys[index], stored);
+                            let stored = baseline
+                                .map(|baseline| effective_stored_key(config, baseline, index));
+                            reset_deleted_key(&mut config.keys[index], stored.as_ref());
                             pinned.remove(&index);
                             super::fields::mark_edit(ui.ctx());
                         }
@@ -211,7 +232,7 @@ impl Page {
     }
 }
 
-fn is_notable(
+pub(super) fn is_notable(
     config: &ControllerConfig,
     baseline: Option<&ControllerConfig>,
     index: usize,
@@ -220,7 +241,8 @@ fn is_notable(
     if key.target != KeyTarget::Identity || key.turbo > 0 {
         return true;
     }
-    baseline.is_some_and(|baseline| key_changed(key, &baseline.keys[index]))
+    baseline
+        .is_some_and(|baseline| key_changed(key, &effective_stored_key(config, baseline, index)))
 }
 
 fn key_row(
@@ -234,12 +256,12 @@ fn key_row(
     if is_macro_owned(config, index) {
         ui.horizontal_wrapped(|ui| {
             left_label(ui, 58.0, &key_name(index as u8), TEXT);
-            macro_badge(ui, &target_label(KeyTarget::Macro))
+            status_pill(ui, &target_label(KeyTarget::Macro), false)
                 .on_hover_text("Edit or delete in Macros");
         });
         return false;
     }
-    let stored = baseline.map(|baseline| baseline.keys[index].clone());
+    let stored = baseline.map(|baseline| effective_stored_key(config, baseline, index));
     let changed = stored
         .as_ref()
         .is_some_and(|stored| key_changed(&config.keys[index], stored));
@@ -350,24 +372,25 @@ fn stored_tooltip(stored: Option<&KeyMapping>) -> String {
     }
 }
 
-fn macro_badge(ui: &mut Ui, text: &str) -> egui::Response {
+fn status_pill(ui: &mut Ui, text: &str, accent: bool) -> egui::Response {
     let galley = ui
         .painter()
         .layout_no_wrap(text.to_string(), FontId::proportional(10.5), TEXT);
     let size = galley.size() + Vec2::new(18.0, 6.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
-    ui.painter().rect(
-        rect,
-        8.0,
-        crate::style::with_alpha(ACCENT, 30),
-        Stroke::new(1.2_f32, ACCENT),
-        StrokeKind::Inside,
-    );
-    ui.painter().galley(
-        rect.center() - galley.size() * 0.5,
-        galley,
-        crate::style::WHITE,
-    );
+    let (fill, stroke, text_color) = if accent {
+        (
+            crate::style::with_alpha(ACCENT, 30),
+            Stroke::new(1.2_f32, ACCENT),
+            crate::style::WHITE,
+        )
+    } else {
+        (FIELD_BG, Stroke::new(1.0_f32, BORDER), TEXT_MUTED)
+    };
+    ui.painter()
+        .rect(rect, 8.0, fill, stroke, StrokeKind::Inside);
+    ui.painter()
+        .galley(rect.center() - galley.size() * 0.5, galley, text_color);
     response
 }
 

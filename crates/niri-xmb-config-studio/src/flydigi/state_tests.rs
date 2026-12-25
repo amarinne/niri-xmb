@@ -2277,3 +2277,86 @@ fn macro_add_picks_free_button_and_keeps_key_target_synced_with_firmware() {
     page.update_derived();
     assert!(!page.dirty());
 }
+
+#[test]
+fn deleting_or_reassigning_a_saved_macro_never_reverts_to_an_orphaned_macro_target() {
+    use niri_xmb::flydigi::config::KeyTarget;
+    let (mut page, _events, _jobs) = manual();
+    // Simulate a slot already saved on hardware with a macro on M5 (22).
+    {
+        let config = page.config.as_mut().unwrap();
+        macros::try_add_macro(config).expect("add macro");
+        assert_eq!(config.macros[0].button, 22);
+        assert_eq!(config.keys[22].target, KeyTarget::Macro);
+    }
+    page.baseline_config = page.config.clone();
+    page.invalidate();
+    page.update_derived();
+    assert!(!page.dirty());
+    assert_eq!(page.count_key_changes(), 0);
+
+    // Delete the saved macro in the current draft (before saving).
+    let baseline_keys = page.baseline_config.as_ref().map(|c| &c.keys);
+    {
+        let config = page.config.as_mut().unwrap();
+        let prev = config.macros.clone();
+        config.macros.clear();
+        config.sync_macro_targets_from(&prev, baseline_keys);
+    }
+    page.invalidate();
+    page.update_derived();
+
+    let config = page.config.as_ref().unwrap();
+    let baseline = page.baseline_config.as_ref().unwrap();
+    assert_eq!(config.keys[22].target, KeyTarget::Identity);
+    assert!(page.dirty(), "macro deletion remains an unsaved edit");
+    assert_eq!(
+        page.count_key_changes(),
+        0,
+        "deleted macro button must not show an un-revertable key change"
+    );
+    assert!(
+        !mapping::is_notable(config, Some(baseline), 22),
+        "M5 must leave the mapped list cleanly instead of stalling on Identity"
+    );
+    assert_eq!(
+        mapping::effective_stored_key(config, baseline, 22).target,
+        KeyTarget::Identity,
+        "Revert / Revert All must not restore an orphaned KeyTarget::Macro"
+    );
+
+    // Remapping M5 after deleting the macro allows normal Revert and Delete back to Identity.
+    page.config.as_mut().unwrap().keys[22].target = KeyTarget::Button(4);
+    page.invalidate();
+    page.update_derived();
+    assert_eq!(page.count_key_changes(), 1);
+    assert!(mapping::is_notable(
+        page.config.as_ref().unwrap(),
+        Some(page.baseline_config.as_ref().unwrap()),
+        22
+    ));
+    let stored = mapping::effective_stored_key(
+        page.config.as_ref().unwrap(),
+        page.baseline_config.as_ref().unwrap(),
+        22,
+    );
+    mapping::reset_deleted_key(&mut page.config.as_mut().unwrap().keys[22], Some(&stored));
+    assert_eq!(
+        page.config.as_ref().unwrap().keys[22].target,
+        KeyTarget::Identity
+    );
+    assert!(!mapping::is_notable(
+        page.config.as_ref().unwrap(),
+        Some(page.baseline_config.as_ref().unwrap()),
+        22
+    ));
+
+    // Discard Edits restores both the saved macro and M5 -> Macro.
+    page.discard_edits();
+    assert!(!page.dirty());
+    assert_eq!(page.config.as_ref().unwrap().macros.len(), 1);
+    assert_eq!(
+        page.config.as_ref().unwrap().keys[22].target,
+        KeyTarget::Macro
+    );
+}
