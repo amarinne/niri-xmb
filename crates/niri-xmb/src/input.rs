@@ -206,6 +206,18 @@ impl DaemonCore {
                                     config.behavior.popup_grab_region,
                                 )
                             {
+                                if let Some(surface) = surfaces
+                                    .surfaces()
+                                    .iter()
+                                    .find(|surface| surface.id == event.surface_id)
+                                {
+                                    renderer.settle_popup_offset(
+                                        &event.output,
+                                        (surface.width, surface.height),
+                                        &self.snapshot,
+                                        config,
+                                    );
+                                }
                                 self.panel.begin_press(PressState::popup_move(
                                     event.output.clone(),
                                     event.global_x,

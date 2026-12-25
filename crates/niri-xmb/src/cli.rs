@@ -342,8 +342,7 @@ fn parse_niri_outputs_json(raw: &str) -> Vec<String> {
     let mut names: Vec<String> = map
         .into_iter()
         .filter(|(name, info)| {
-            !name.trim().is_empty()
-                && !name.chars().any(|ch| ch.is_whitespace() || ch.is_control())
+            crate::config::is_output_name(name)
                 && info
                     .get("logical")
                     .is_some_and(|logical| !logical.is_null())

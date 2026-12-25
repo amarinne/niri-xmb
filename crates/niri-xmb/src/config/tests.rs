@@ -1001,6 +1001,65 @@ BTN_SOUTH = "niri.focus-monitor-next"
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// v0.4.0 loaded a monitor's make and model as an output name and never
+/// matched it, so such an entry must not stop an upgraded daemon.
+#[test]
+fn load_drops_spaced_output_names_while_strict_parse_rejects_them() {
+    let source = r#"
+[[bars]]
+output = "Dell Inc. U2720Q"
+[[bars]]
+output = "DP-1"
+[[popup.placements]]
+output = "Dell Inc. U2720Q"
+[[popup.placements]]
+output = "DP-1"
+"#;
+    let loaded = load_source(source, None).expect("v0.4.0 config must load");
+    let bars: Vec<_> = loaded.bars.iter().map(|bar| &bar.output).collect();
+    let placements: Vec<_> = loaded.popup.placements.iter().map(|p| &p.output).collect();
+    assert_eq!(bars, ["DP-1"]);
+    assert_eq!(placements, ["DP-1"]);
+
+    let strict = toml::from_str::<Config>(source).unwrap().validate_all();
+    for field in ["bars[0].output", "popup.placements[0].output"] {
+        assert!(
+            strict
+                .iter()
+                .any(|error| error.starts_with(field) && error.contains("without whitespace")),
+            "{strict:?}"
+        );
+    }
+    assert!(load_source("[[bars]]\noutput = \" DP-1\"\n", None).is_err());
+}
+
+/// Config and control commands must agree on what names an output.
+#[test]
+fn config_and_control_commands_accept_the_same_output_names() {
+    use crate::control_protocol::{ControlCommand, validate_command};
+
+    let long = "x".repeat(255);
+    let too_long = "x".repeat(256);
+    for (name, accepted) in [
+        ("DP-1", true),
+        ("Virtual-1", true),
+        (long.as_str(), true),
+        ("", false),
+        (" DP-1", false),
+        ("DP 1", false),
+        ("DP\t1", false),
+        ("DP\u{a0}1", false),
+        ("DP\u{7}1", false),
+        (too_long.as_str(), false),
+    ] {
+        let command = ControlCommand::Snapshot {
+            output: Some(name.into()),
+        };
+        assert_eq!(is_output_name(name), accepted, "{name:?}");
+        assert_eq!(validate_command(&command).is_ok(), accepted, "{name:?}");
+    }
+}
+
 /// Colours are parsed once at load, so an invalid one is refused there
 /// rather than silently becoming black at render time.
 #[test]

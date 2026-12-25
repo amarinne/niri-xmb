@@ -184,6 +184,7 @@ impl Renderer {
         config: &Config,
     ) {
         let hovered = self.workspace_hovered(workspace.id);
+        let urgent = workspace.wants_attention();
         if bar.show_capsule {
             fill_rounded_rect(
                 pixmap,
@@ -204,7 +205,7 @@ impl Renderer {
                     rect.height - 1.0,
                     config.style.radius,
                 ),
-                if workspace.urgent {
+                if urgent {
                     config.style.urgent.get()
                 } else if workspace.active || workspace.focused {
                     config.style.selection_border.get()
@@ -219,15 +220,14 @@ impl Renderer {
                 self.render_scale,
             );
         }
-        if bar.show_active_indicator && (workspace.active || workspace.focused || workspace.urgent)
-        {
+        if bar.show_active_indicator && (workspace.active || workspace.focused || urgent) {
             let diameter = 4.0;
             fill_circle(
                 pixmap,
                 rect.x + rect.width * 0.5,
                 rect.y + rect.height - 2.5,
                 diameter * 0.5,
-                if workspace.urgent {
+                if urgent {
                     config.style.urgent.get()
                 } else {
                     config.style.accent.get()

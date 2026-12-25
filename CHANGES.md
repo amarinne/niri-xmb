@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Fix a window drop reporting `drop confirmation timeout` after it worked, when another layout change arrived in the same burst of Niri events.
+- Fix the daemon recreating closed bars and hidden panel surfaces in a loop while Niri removes an output.
+- Fix the panel not moving at the start of a border drag when an earlier drag had gone past a screen edge.
+- Fix gamepad pointer and scroll events repeating one timestamp after the daemon has run for 49.7 days.
+- Fix the built-in bar not marking a workspace as urgent when only a window on it is urgent.
+- Change `output` in `[[bars]]` and `[[popup.placements]]` to reject names with spaces, such as a monitor's make and model, which never matched an output. Config Studio marks the field; the daemon logs a warning and ignores the entry.
 - Fix the manual panel ignoring clicks, hover, drag, and scroll inside the panel when `behavior.close_on_outside_click` is `false`.
 - Fix the Noctalia v5 bar hiding urgent or focused empty workspaces when `hide_empty_workspaces` is enabled, guard poll and mirror JSON decoding against decoder exceptions, and skip wheel cycle commands when the target output is unknown.
 - Fix `niri-xmb subscribe` writing a truncated trailing line on mid-frame daemon disconnect that could merge with the following `connection` frame.

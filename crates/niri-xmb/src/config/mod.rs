@@ -15,7 +15,7 @@ pub use length::*;
 pub use limits::*;
 pub use popup::*;
 pub use style::*;
-pub use validate::{validate_length, validate_length_json, validate_output_name};
+pub use validate::{is_output_name, validate_length, validate_length_json, validate_output_name};
 
 #[cfg(test)]
 mod tests;
@@ -76,6 +76,7 @@ impl Config {
             .with_context(|| format!("while loading {}", path.display()))?;
         config.drop_legacy_multi_activator_modsets(path);
         config.warn_mod_button_base_bindings(path);
+        config.drop_spaced_output_names(path);
         config
             .validate()
             .context("invalid configuration")
@@ -187,6 +188,29 @@ impl Config {
                 }
             }
         }
+    }
+
+    /// Drop bars and placements whose output name contains spaces, such as a
+    /// monitor's make and model. v0.4.0 loaded them and never matched them to
+    /// an output, so existing configs keep starting. Strict validation still
+    /// rejects them.
+    fn drop_spaced_output_names(&mut self, path: &Path) {
+        let keep = |section: &str, output: &str| {
+            let spaced = output.trim() == output && output.contains(char::is_whitespace);
+            if spaced {
+                tracing::warn!(
+                    path = %path.display(),
+                    section,
+                    output,
+                    "ignoring an entry whose output is not a connector name such as DP-1"
+                );
+            }
+            !spaced
+        };
+        self.bars.retain(|bar| keep("bars", &bar.output));
+        self.popup
+            .placements
+            .retain(|placement| keep("popup.placements", &placement.output));
     }
 
     /// Drop chord modsets whose buttons are not all modset keys (such as

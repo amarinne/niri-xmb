@@ -103,6 +103,14 @@ impl WorkspaceModel {
             .chain(self.floating.iter())
     }
 
+    /// Whether the workspace or any window on it asks for attention.
+    ///
+    /// Niri reports the two in separate events, so a window can be urgent
+    /// before its workspace is.
+    pub fn wants_attention(&self) -> bool {
+        self.urgent || self.windows().any(|window| window.urgent)
+    }
+
     /// Position of [`WorkspaceModel::active_window`] within [`WorkspaceModel::windows`].
     ///
     /// The popup parks this window on the focal point, so the focal column

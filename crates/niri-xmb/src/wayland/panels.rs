@@ -50,17 +50,7 @@ impl SurfaceManager {
             {
                 let surface = &mut self.state.surfaces[index];
                 let surface_id = surface.id;
-                surface.visible = false;
-                surface.input = PopupInput::NONE;
-                surface.capture_outside = false;
-                surface.input_rect = None;
-                surface.configured = false;
-                surface.frame_ready = true;
-                surface.last_damage = None;
-                surface.preferred_scale_factor = None;
-                // Dropping the layer role also destroys its wl_surface. Keep
-                // the SHM pool and buffers in SurfaceEntry for a cheap remap.
-                surface.layer_surface.take();
+                release_layer_role(surface);
                 let _ = self.state.focus.on_surface_removed(surface_id);
             }
         }
@@ -75,7 +65,7 @@ impl SurfaceManager {
 }
 
 impl WaylandState {
-    fn map_panel_surface(&mut self, index: usize, qh: &QueueHandle<Self>) -> Result<()> {
+    pub(super) fn map_panel_surface(&mut self, index: usize, qh: &QueueHandle<Self>) -> Result<()> {
         let Some(entry) = self.surfaces.get(index) else {
             return Ok(());
         };

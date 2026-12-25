@@ -53,7 +53,8 @@ struct Model {
     phase: ModelPhase,
     submitted_at: Instant,
     result: Option<(bool, Instant)>,
-    confirms: bool,
+    /// A matching snapshot arrived at some point; later ones cannot undo it.
+    seen_match: bool,
     stream_up: bool,
     failure: Option<String>,
 }
@@ -64,7 +65,7 @@ impl Model {
             phase: ModelPhase::Idle,
             submitted_at: now,
             result: None,
-            confirms: false,
+            seen_match: false,
             stream_up: true,
             failure: None,
         }
@@ -86,7 +87,7 @@ impl Model {
     }
 
     fn observe(&mut self, confirms: bool, now: Instant) {
-        self.confirms = confirms;
+        self.seen_match |= confirms;
         self.reconcile(now);
     }
 
@@ -110,7 +111,7 @@ impl Model {
                 Some((false, at)) if now.duration_since(at) >= DROP_FAILURE_RECONCILE => Some(
                     DropOutcome::ActionFailed(self.failure.clone().unwrap_or_default()),
                 ),
-                Some((true, _)) if self.confirms => Some(DropOutcome::Confirmed),
+                Some((true, _)) if self.seen_match => Some(DropOutcome::Confirmed),
                 Some((true, _)) if !self.stream_up => Some(DropOutcome::EventStreamUnavailable),
                 Some((true, at)) if now.duration_since(at) >= ipc::DROP_CONFIRM_TIMEOUT => {
                     Some(DropOutcome::ConfirmationTimedOut)
