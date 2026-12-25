@@ -590,3 +590,95 @@ fn pointer_actions_keep_buttons_theme_and_flydigi_viewports_at_both_widths() {
         );
     }
 }
+
+#[test]
+fn flydigi_status_card_keeps_cards_below_stationary_across_disconnect() {
+    for size in [BASELINE, [1440.0, 920.0]] {
+        for hot_save in [false, true] {
+            let mut harness = require_harness(
+                size,
+                journey_config(&format!(
+                    "layout_flydigi_{}_{}",
+                    size[0] as u32,
+                    if hot_save { "hot" } else { "manual" }
+                )),
+            );
+            harness.state_mut().section = Section::FlyDigi;
+            harness.state_mut().hot_save = hot_save;
+
+            let load_state = |harness: &mut Harness<StudioApp>, state: FixtureState| {
+                harness.state_mut().flydigi = crate::flydigi::Page::fixture(FixtureOptions {
+                    state,
+                    slot: 0,
+                    focus: Some("none".into()),
+                });
+                harness.step();
+                harness.step();
+            };
+
+            load_state(&mut harness, FixtureState::Idle);
+            // Idle has 3 status buttons (Refresh, Read Slot, Save Slot),
+            // followed by Slot 1 at stop 3.
+            let idle_slot_bar = harness.state().content_focus[3].1;
+            let idle_profile_card = harness
+                .state()
+                .focus
+                .nodes()
+                .iter()
+                .find(|node| node.label == "Slot Profile")
+                .expect("Slot Profile card is drawn")
+                .rect;
+
+            load_state(&mut harness, FixtureState::Dirty);
+            // Dirty adds Discard Edits at stop 3, so Slot 1 sits at stop 4.
+            let dirty_slot_bar = harness.state().content_focus[4].1;
+            let dirty_profile_card = harness
+                .state()
+                .focus
+                .nodes()
+                .iter()
+                .find(|node| node.label == "Slot Profile")
+                .expect("Slot Profile card is drawn")
+                .rect;
+            assert_eq!(dirty_slot_bar.top(), idle_slot_bar.top());
+            assert_eq!(dirty_profile_card.top(), idle_profile_card.top());
+
+            for disconnected in [
+                FixtureState::Lost,
+                FixtureState::SaveLost,
+                FixtureState::ReadCut,
+                FixtureState::SaveCut,
+            ] {
+                load_state(&mut harness, disconnected);
+                let slot_bar_after = harness.state().content_focus[4].1;
+                let profile_card_after = harness
+                    .state()
+                    .focus
+                    .nodes()
+                    .iter()
+                    .find(|node| node.label == "Slot Profile")
+                    .expect("Slot Profile card stays drawn")
+                    .rect;
+                assert_eq!(
+                    slot_bar_after.top(),
+                    idle_slot_bar.top(),
+                    "size={size:?} hot_save={hot_save} {disconnected:?}: slot bar must stay put when connection is lost"
+                );
+                assert_eq!(
+                    profile_card_after.top(),
+                    idle_profile_card.top(),
+                    "size={size:?} hot_save={hot_save} {disconnected:?}: cards below status card must stay put when connection is lost"
+                );
+            }
+
+            // Disconnected without a loaded slot has 3 status buttons -> Slot 1 at stop 3.
+            load_state(&mut harness, FixtureState::Disconnected);
+            let disconnected_slot_bar = harness.state().content_focus[3].1;
+            assert_eq!(
+                disconnected_slot_bar.top(),
+                idle_slot_bar.top(),
+                "size={size:?} hot_save={hot_save}: slot bar must stay put between Idle and Disconnected"
+            );
+        }
+    }
+}

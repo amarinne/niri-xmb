@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fix FlyDigi Not Connected status card showing duplicate `Retry` beside `Refresh` and shifting cards below when the controller disconnects.
 - Fix urgent windows and workspaces not lighting up in the Noctalia strip or the built-in bar until something else changed: urgency now advances `generation`, so neither discards the update as a repeat.
 - Fix the daemon exiting when it starts with every display off or unplugged; it now waits for an output to attach.
 - Fix the panel staying open unseen after its display is unplugged or power-cycled, which made the next toggle do nothing and kept peek off.

@@ -352,7 +352,6 @@ pub static CATALOG: &[Entry] = &[
     e!("ui.flydigi.connected", "Connected"),
     e!("ui.flydigi.not_connected", "Not Connected"),
     e!("ui.flydigi.no_controller", "Connect in XInput Mode"),
-    e!("ui.flydigi.retry", "Retry"),
     e!("ui.flydigi.refresh", "Refresh"),
     e!("ui.flydigi.switch_controller", "Switch Controller"),
     e!("ui.flydigi.discard_and_switch", "Discard & Switch"),
