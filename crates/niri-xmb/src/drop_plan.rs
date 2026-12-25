@@ -1,4 +1,4 @@
-use crate::model::{Snapshot, WindowModel};
+use crate::model::{Snapshot, WindowModel, WorkspaceModel};
 use crate::niri::{JoinDirection, NiriCommand};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -105,6 +105,10 @@ pub enum DropConfirmation {
         output: String,
         holder_workspace_id: u64,
         index: usize,
+        /// The workspace directly above the gap that outlives the move. Niri
+        /// can add or drop empty rows around it, so this, not `index`, is what
+        /// proves the position.
+        above: Option<u64>,
     },
 }
 
@@ -194,11 +198,7 @@ impl DropConfirmation {
                 workspace_id,
                 target_window_id,
             } => format!("joined with window {target_window_id} in workspace {workspace_id}"),
-            Self::InsertedWorkspace {
-                output,
-                holder_workspace_id: _,
-                index,
-            } => {
+            Self::InsertedWorkspace { output, index, .. } => {
                 format!("inserted workspace at position {index} on {output}")
             }
         }
@@ -291,21 +291,27 @@ impl DropPlan {
             DropConfirmation::InsertedWorkspace {
                 output,
                 holder_workspace_id,
-                index,
+                index: _,
+                above,
             } => {
-                let Some(workspace) = snapshot
+                let Some(workspaces) = snapshot
                     .outputs
                     .get(output)
-                    .and_then(|output| output.workspaces.get(index.saturating_sub(1)))
+                    .map(|output| &output.workspaces)
                 else {
                     return false;
                 };
-                workspace.id == *holder_workspace_id
-                    && workspace.windows().count() == 1
-                    && workspace
-                        .windows()
-                        .next()
-                        .is_some_and(|window| window.id == self.source_window_id)
+                let Some(at) = workspaces
+                    .iter()
+                    .position(|workspace| workspace.id == *holder_workspace_id)
+                else {
+                    return false;
+                };
+                workspaces[at]
+                    .windows()
+                    .map(|window| window.id)
+                    .eq([self.source_window_id])
+                    && nearest_kept_above(&workspaces[..at], None) == *above
             }
         }
     }
@@ -456,13 +462,23 @@ pub fn plan_drop(snapshot: &Snapshot, request: DropRequest) -> Result<DropPlan, 
         index,
     } = &destination
     {
-        let DropTarget::WorkspaceInsert { output, .. } = &confirmation_target else {
+        let DropTarget::WorkspaceInsert {
+            output,
+            index: requested,
+        } = &confirmation_target
+        else {
             unreachable!("only an insert target plans a new workspace");
         };
+        let rows = snapshot
+            .outputs
+            .get(output)
+            .map_or(&[][..], |output| &output.workspaces);
+        let gap = (requested - 1).min(rows.len().saturating_sub(1));
         DropConfirmation::InsertedWorkspace {
             output: output.clone(),
             holder_workspace_id: *holder_workspace_id,
             index: *index,
+            above: nearest_kept_above(&rows[..gap], Some(request.source_window_id)),
         }
     } else {
         match (&projection, confirmation_target) {
@@ -525,6 +541,8 @@ fn insertion_destination(
     // Niri removes any non-trailing unnamed workspace that is empty once focus
     // leaves it (including the source row if this move takes its last window).
     // Every such row above the requested slot shifts the final slot up by one.
+    // An idle empty row at the very top is one Niri keeps on purpose
+    // (`empty-workspace-above-first`); without that option it would be gone.
     let disappearing_above = output
         .workspaces
         .iter()
@@ -532,6 +550,7 @@ fn insertion_destination(
         .take(len - 1)
         .filter(|(slot, workspace)| {
             slot + 1 < index
+                && !(*slot == 0 && !workspace.active && workspace.windows().next().is_none())
                 && workspace.name.is_none()
                 && (workspace.windows().next().is_none()
                     || (workspace.id == source_workspace_id && workspace.windows().count() == 1))
@@ -542,6 +561,16 @@ fn insertion_destination(
         holder_workspace_id: holder.id,
         index,
     })
+}
+
+/// The last of `rows` that Niri keeps once `leaving` has moved out: one with a
+/// name or another window.
+fn nearest_kept_above(rows: &[WorkspaceModel], leaving: Option<u64>) -> Option<u64> {
+    rows.iter()
+        .rfind(|workspace| {
+            workspace.name.is_some() || workspace.windows().any(|window| Some(window.id) != leaving)
+        })
+        .map(|workspace| workspace.id)
 }
 
 fn workspace_projection_matches(
@@ -1169,6 +1198,7 @@ mod tests {
                 output: "left".into(),
                 holder_workspace_id: 3,
                 index: 1,
+                above: None,
             }
         );
         assert_eq!(
@@ -1204,6 +1234,7 @@ mod tests {
                 output: "left".into(),
                 holder_workspace_id: 3,
                 index: 2,
+                above: Some(1),
             }
         );
     }
@@ -1729,6 +1760,7 @@ mod tests {
                 output: "DP-1".into(),
                 holder_workspace_id: 3,
                 index: 2,
+                above: None,
             }
             .describe(),
             "inserted workspace at position 2 on DP-1"
