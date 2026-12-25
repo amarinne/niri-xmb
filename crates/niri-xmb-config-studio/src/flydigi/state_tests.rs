@@ -2243,3 +2243,37 @@ fn stalled_game_input_is_still_reported_beside_a_failed_read() {
     assert!(text.contains("did not return"), "{text}");
     assert_eq!(with_stalled_input("gone".into(), &unplugged()), "gone");
 }
+
+#[test]
+fn macro_add_picks_free_button_and_keeps_key_target_synced_with_firmware() {
+    use niri_xmb::flydigi::config::KeyTarget;
+    let (mut page, _events, _jobs) = manual();
+    let config = page.config.as_mut().unwrap();
+    // Slot 0 maps M1..M4 (18..=21); M5 (22) is Identity.
+    assert_eq!(config.keys[18].target, KeyTarget::Button(5));
+    assert_eq!(config.keys[22].target, KeyTarget::Identity);
+
+    let index = macros::try_add_macro(config).expect("add macro");
+    assert_eq!(index, 0);
+    assert_eq!(
+        config.macros[0].button, 22,
+        "should pick unmapped M5 over mapped M1"
+    );
+    assert_eq!(config.keys[18].target, KeyTarget::Button(5), "M1 untouched");
+    assert_eq!(
+        config.keys[22].target,
+        KeyTarget::Macro,
+        "M5 synced to 0x20"
+    );
+
+    // Removing the macro restores M5 to Identity and leaves no stray edits.
+    let baseline_keys = page.baseline_config.as_ref().map(|c| &c.keys);
+    let config = page.config.as_mut().unwrap();
+    let prev = config.macros.clone();
+    config.macros.clear();
+    config.sync_macro_targets_from(&prev, baseline_keys);
+    assert_eq!(config.keys[22].target, KeyTarget::Identity);
+    page.invalidate();
+    page.update_derived();
+    assert!(!page.dirty());
+}

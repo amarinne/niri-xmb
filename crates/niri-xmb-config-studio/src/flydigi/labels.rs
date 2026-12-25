@@ -87,6 +87,7 @@ pub(crate) fn key_name(id: u8) -> String {
 pub(crate) fn target_label(target: KeyTarget) -> String {
     match target {
         KeyTarget::Identity => "Identity".to_string(),
+        KeyTarget::Macro => "Macro".to_string(),
         KeyTarget::KeyboardMouse => "Keyboard / Mouse".to_string(),
         KeyTarget::Button(id) => key_name(id),
         KeyTarget::Joy(id) => JOY_TARGETS
@@ -209,6 +210,7 @@ mod tests {
     #[test]
     fn target_labels_are_readable() {
         assert_eq!(target_label(KeyTarget::Identity), "Identity");
+        assert_eq!(target_label(KeyTarget::Macro), "Macro");
         assert_eq!(target_label(KeyTarget::KeyboardMouse), "Keyboard / Mouse");
         assert_eq!(target_label(KeyTarget::Button(4)), "Cross");
         assert_eq!(target_label(KeyTarget::Button(5)), "Circle");

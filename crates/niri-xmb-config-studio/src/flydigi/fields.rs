@@ -357,8 +357,8 @@ pub(crate) fn target_combo(
     let step = combo_arrow_step(ui, ("flydigi-target", index));
     if step != 0 {
         let mut options = vec![KeyTarget::Identity, KeyTarget::KeyboardMouse];
-        if let KeyTarget::Unknown(id) = current {
-            options.push(KeyTarget::Unknown(id));
+        if matches!(current, KeyTarget::Macro | KeyTarget::Unknown(_)) {
+            options.push(current);
         }
         options.extend(
             KEY_NAMES
@@ -400,10 +400,10 @@ pub(crate) fn target_combo(
                     changed = true;
                 }
             }
-            if let KeyTarget::Unknown(id) = current {
-                let option = KeyTarget::Unknown(id);
-                if ui.selectable_label(true, option.label()).clicked() {
-                    // Already selected; keep the stored id available.
+            if matches!(current, KeyTarget::Macro | KeyTarget::Unknown(_)) {
+                let label = crate::flydigi::labels::target_label(current);
+                if ui.selectable_label(true, label).clicked() {
+                    // Already selected; keep the stored target available.
                 }
             }
             ui.separator();

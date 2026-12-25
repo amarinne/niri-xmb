@@ -6,14 +6,21 @@ use crate::flydigi::labels::{KEY_GROUPS, key_name, target_label, turbo_type_name
 use crate::flydigi::{ContentStops, Page, SECTION_MAPPING, t, with_tip};
 use crate::sections::list;
 use crate::widgets::{chip_button, responsive_group_columns_min, section_card_keyed};
-use crate::{TEXT, TEXT_DIM, TEXT_MUTED};
+use crate::{ACCENT, TEXT, TEXT_DIM, TEXT_MUTED};
 use eframe::egui;
-use egui::{Align2, Color32, FontId, RichText, Sense, Ui, Vec2};
+use egui::{Align2, Color32, FontId, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
 use niri_xmb::flydigi::config::{ControllerConfig, KeyMapping, KeyTarget};
 
 /// Turbo a key gets when the toggle is switched on. This is the value found in
 /// the captured slot 0 mapping, so enabling turbo seeds a known-good byte.
 const TURBO_SEED: u8 = 15;
+
+fn is_macro_owned(config: &ControllerConfig, index: usize) -> bool {
+    config
+        .macros
+        .iter()
+        .any(|macro_| usize::from(macro_.button) == index)
+}
 
 pub(super) fn key_changed(current: &KeyMapping, stored: &KeyMapping) -> bool {
     current.target != stored.target
@@ -75,6 +82,13 @@ impl Page {
             t("ui.flydigi.section.mapping", "Key Mapping"),
             |ui| {
                 let mut revert_all = false;
+                let revertable = baseline.is_some_and(|baseline| {
+                    config.keys.iter().zip(&baseline.keys).enumerate().any(
+                        |(index, (current, stored))| {
+                            !is_macro_owned(config, index) && key_changed(current, stored)
+                        },
+                    )
+                });
                 ui.horizontal_wrapped(|ui| {
                     if changes > 0 {
                         let text = if changes == 1 {
@@ -86,10 +100,12 @@ impl Page {
                             )
                         };
                         let _ = chip_button(ui, &text, true);
-                        let revert_button = ui.button(t("ui.flydigi.revert_all", "Revert All"));
-                        note_stop(stops, &revert_button);
-                        if revert_button.clicked() {
-                            revert_all = true;
+                        if revertable {
+                            let revert_button = ui.button(t("ui.flydigi.revert_all", "Revert All"));
+                            note_stop(stops, &revert_button);
+                            if revert_button.clicked() {
+                                revert_all = true;
+                            }
                         }
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -109,6 +125,7 @@ impl Page {
                     for (key, stored) in config.keys.iter_mut().zip(&baseline.keys) {
                         *key = stored.clone();
                     }
+                    config.sync_macro_targets();
                 }
                 ui.add_space(6.0);
                 responsive_group_columns_min(
@@ -214,6 +231,14 @@ fn key_row(
     baseline: Option<&ControllerConfig>,
     notable: bool,
 ) -> bool {
+    if is_macro_owned(config, index) {
+        ui.horizontal_wrapped(|ui| {
+            left_label(ui, 58.0, &key_name(index as u8), TEXT);
+            macro_badge(ui, &target_label(KeyTarget::Macro))
+                .on_hover_text("Edit or delete in Macros");
+        });
+        return false;
+    }
     let stored = baseline.map(|baseline| baseline.keys[index].clone());
     let changed = stored
         .as_ref()
@@ -323,6 +348,27 @@ fn stored_tooltip(stored: Option<&KeyMapping>) -> String {
         ),
         None => t("ui.flydigi.no_stored", "No Stored Value").to_string(),
     }
+}
+
+fn macro_badge(ui: &mut Ui, text: &str) -> egui::Response {
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_string(), FontId::proportional(10.5), TEXT);
+    let size = galley.size() + Vec2::new(18.0, 6.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    ui.painter().rect(
+        rect,
+        8.0,
+        crate::style::with_alpha(ACCENT, 30),
+        Stroke::new(1.2_f32, ACCENT),
+        StrokeKind::Inside,
+    );
+    ui.painter().galley(
+        rect.center() - galley.size() * 0.5,
+        galley,
+        crate::style::WHITE,
+    );
+    response
 }
 
 fn left_label(ui: &mut Ui, width: f32, text: &str, color: Color32) {

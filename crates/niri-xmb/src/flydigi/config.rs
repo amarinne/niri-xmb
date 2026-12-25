@@ -67,11 +67,13 @@ pub const JOY_TARGETS: [(u8, &str); 9] = [
     (168, "JLU"),
 ];
 
-/// A mapping target: another controller button, a joystick direction, the
-/// host-side keyboard/mouse layer, or the controller's identity mapping.
+/// A mapping target: another controller button, a macro trigger (`0x20`), a
+/// joystick direction, the host-side keyboard/mouse layer, or the controller's
+/// identity mapping.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyTarget {
     Button(u8),
+    Macro,
     Joy(u8),
     KeyboardMouse,
     Identity,
@@ -82,6 +84,7 @@ impl KeyTarget {
     pub fn id(self) -> u8 {
         match self {
             Self::Button(id) | Self::Joy(id) | Self::Unknown(id) => id,
+            Self::Macro => 32,
             Self::KeyboardMouse => 254,
             Self::Identity => 255,
         }
@@ -90,6 +93,7 @@ impl KeyTarget {
     pub fn from_id(id: u8) -> Self {
         match id {
             0..=31 => Self::Button(id),
+            32 => Self::Macro,
             160..=168 => Self::Joy(id),
             254 => Self::KeyboardMouse,
             255 => Self::Identity,
@@ -100,6 +104,7 @@ impl KeyTarget {
     pub fn label(self) -> String {
         match self {
             Self::Button(id) => KEY_NAMES[id as usize].to_string(),
+            Self::Macro => "MACRO".to_string(),
             Self::Joy(id) => JOY_TARGETS
                 .iter()
                 .find(|(target, _)| *target == id)
@@ -114,6 +119,9 @@ impl KeyTarget {
     pub fn parse(value: &str) -> Result<Self> {
         let trimmed = value.trim();
         let upper = trimmed.to_ascii_uppercase();
+        if upper == "MACRO" {
+            return Ok(Self::Macro);
+        }
         if upper == "KEYBOARD_MOUSE" || upper == "KEYBOARD" || upper == "MOUSE" || upper == "KBM" {
             return Ok(Self::KeyboardMouse);
         }
@@ -885,9 +893,59 @@ impl ControllerConfig {
             .iter()
             .position(|name| *name == upper)
             .with_context(|| format!("unknown physical key {key:?}"))?;
+        if target != KeyTarget::Macro
+            && self
+                .macros
+                .iter()
+                .any(|macro_| usize::from(macro_.button) == index)
+        {
+            bail!(
+                "key {} triggers a macro; remove or reassign that macro first",
+                KEY_NAMES[index]
+            );
+        }
         self.keys[index].target = target;
         self.keys[index].turbo = turbo;
         Ok(())
+    }
+
+    /// Set every macro trigger button's key target to [`KeyTarget::Macro`]
+    /// (`0x20`), matching what Vader 4 firmware writes to flash on commit.
+    pub fn sync_macro_targets(&mut self) {
+        for macro_ in &self.macros {
+            if let Some(key) = self.keys.get_mut(usize::from(macro_.button)) {
+                key.target = KeyTarget::Macro;
+            }
+        }
+    }
+
+    /// Reconcile key targets after `self.macros` changed from `previous_macros`.
+    ///
+    /// Every button still referenced by `self.macros` gets [`KeyTarget::Macro`].
+    /// Any button that lost its last macro and still holds [`KeyTarget::Macro`]
+    /// returns to its `fallback_keys` target (when not `Macro`) or
+    /// [`KeyTarget::Identity`].
+    pub fn sync_macro_targets_from(
+        &mut self,
+        previous_macros: &[Macro],
+        fallback_keys: Option<&[KeyMapping; 32]>,
+    ) {
+        for old in previous_macros {
+            let button = usize::from(old.button);
+            if button < self.keys.len()
+                && self.keys[button].target == KeyTarget::Macro
+                && !self
+                    .macros
+                    .iter()
+                    .any(|current| usize::from(current.button) == button)
+            {
+                self.keys[button].target = fallback_keys
+                    .map(|keys| keys[button].target)
+                    .filter(|target| *target != KeyTarget::Macro)
+                    .unwrap_or(KeyTarget::Identity);
+            }
+        }
+        self.sync_macro_targets();
     }
 }
 
@@ -1153,11 +1211,54 @@ mod tests {
 
     #[test]
     fn target_names_round_trip() {
-        for id in [0, 14, 31, 160, 168, 254, 255, 99] {
+        for id in [0, 14, 31, 32, 160, 168, 254, 255, 99] {
             let target = KeyTarget::from_id(id);
             let parsed = KeyTarget::parse(&target.label()).expect("parse target");
             assert_eq!(parsed, target);
         }
+        assert_eq!(KeyTarget::from_id(32), KeyTarget::Macro);
+        assert_eq!(KeyTarget::parse("MACRO").unwrap(), KeyTarget::Macro);
+        assert_eq!(KeyTarget::parse("ID:32").unwrap(), KeyTarget::Macro);
+        assert_eq!(KeyTarget::Macro.id(), 32);
+    }
+
+    #[test]
+    fn sync_macro_targets_aligns_keys_and_blocks_conflicting_set_key() {
+        let raw = fixture("slot1.bin");
+        let mut config = ControllerConfig::parse(&raw).expect("parse");
+        let baseline_keys = config.keys.clone();
+        assert_eq!(config.keys[22].target, KeyTarget::Identity);
+        assert_eq!(config.keys[18].target, KeyTarget::Button(7));
+
+        let prev = config.macros.clone();
+        config.macros.push(Macro {
+            button: 22,
+            trigger_type: 1,
+            steps: vec![MacroStep {
+                time_ms: 50,
+                button: 4,
+                state: 1,
+            }],
+        });
+        config.sync_macro_targets_from(&prev, Some(&baseline_keys));
+        assert_eq!(config.keys[22].target, KeyTarget::Macro);
+
+        // Firmware forces 0x20 on macro buttons, so remapping M5 must fail upfront.
+        let err = config.set_key("M5", KeyTarget::Button(4), 0).unwrap_err();
+        assert!(err.to_string().contains("triggers a macro"), "{err}");
+
+        // Reassigning the macro to M1 restores M5 to Identity and marks M1 as Macro.
+        let prev = config.macros.clone();
+        config.macros[0].button = 18;
+        config.sync_macro_targets_from(&prev, Some(&baseline_keys));
+        assert_eq!(config.keys[22].target, KeyTarget::Identity);
+        assert_eq!(config.keys[18].target, KeyTarget::Macro);
+
+        // Removing the macro restores M1 to its baseline mapping (Square / id 7).
+        let prev = config.macros.clone();
+        config.macros.clear();
+        config.sync_macro_targets_from(&prev, Some(&baseline_keys));
+        assert_eq!(config.keys[18].target, KeyTarget::Button(7));
     }
 
     #[test]
