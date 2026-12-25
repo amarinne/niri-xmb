@@ -245,6 +245,7 @@ impl DaemonCore {
         renderer: &mut Renderer,
     ) -> Result<()> {
         self.snapshot = next;
+        self.drop_transactions.observe_snapshot(&self.snapshot);
         self.snapshot_publish_pending = true;
         normalize_selection(&mut self.selection, &self.snapshot);
         let changed = self.focus.observe(&self.snapshot, self.now);

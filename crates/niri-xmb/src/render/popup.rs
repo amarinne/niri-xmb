@@ -185,6 +185,8 @@ fn draw_panel_inner_bevel(pixmap: &mut Pixmap, panel: Rect, config: &Config, sca
 struct PopupLayout<'a> {
     outputs: Vec<&'a OutputModel>,
     panel: Rect,
+    /// Where the panel sits without the offset of a border drag.
+    configured_origin: (f32, f32),
     padding: f32,
     gap: f32,
     canvas_width: f32,
@@ -372,6 +374,36 @@ impl Renderer {
         Some(layout.panel)
     }
 
+    /// Drop the part of the drag offset that the screen edges hid, so a new
+    /// drag starts from where the panel is drawn.
+    ///
+    /// Within one drag the excess stays: it keeps the panel under the point
+    /// the pointer grabbed when the pointer comes back from beyond an edge.
+    pub fn settle_popup_offset(
+        &mut self,
+        output: &str,
+        logical_size: (u32, u32),
+        snapshot: &Snapshot,
+        config: &Config,
+    ) {
+        if !self.popup_offsets.contains_key(output) {
+            return;
+        }
+        let (width, height) = (logical_size.0 as f32, logical_size.1 as f32);
+        let Some(settled) = self
+            .popup_layout(width, height, output, snapshot, config)
+            .map(|layout| {
+                (
+                    layout.panel.x - layout.configured_origin.0,
+                    layout.panel.y - layout.configured_origin.1,
+                )
+            })
+        else {
+            return;
+        };
+        self.popup_offsets.insert(output.to_owned(), settled);
+    }
+
     fn popup_layout<'a>(
         &self,
         logical_width: f32,
@@ -434,7 +466,7 @@ impl Renderer {
         let panel_width = padding * 2.0 + canvas_width * count + gap * (count - 1.0);
         let panel_height = padding * 2.0 + canvas_height;
 
-        let (mut panel_x, mut panel_y) = match config.popup.position {
+        let (configured_x, configured_y) = match config.popup.position {
             PopupPosition::Center => (
                 (logical_width - panel_width) * 0.5,
                 (logical_height - panel_height) * 0.5,
@@ -469,14 +501,22 @@ impl Renderer {
                 )
             }
         };
-        panel_x = panel_x.clamp(12.0, (logical_width - panel_width - 12.0).max(12.0));
-        panel_y = panel_y.clamp(12.0, (logical_height - panel_height - 12.0).max(12.0));
-        if let Some((offset_x, offset_y)) = self.popup_offsets.get(host_output).copied() {
-            panel_x =
-                (panel_x + offset_x).clamp(12.0, (logical_width - panel_width - 12.0).max(12.0));
-            panel_y =
-                (panel_y + offset_y).clamp(12.0, (logical_height - panel_height - 12.0).max(12.0));
-        }
+        let on_screen = |x: f32, y: f32| {
+            (
+                x.clamp(12.0, (logical_width - panel_width - 12.0).max(12.0)),
+                y.clamp(12.0, (logical_height - panel_height - 12.0).max(12.0)),
+            )
+        };
+        let configured_origin = on_screen(configured_x, configured_y);
+        let (offset_x, offset_y) = self
+            .popup_offsets
+            .get(host_output)
+            .copied()
+            .unwrap_or_default();
+        let (panel_x, panel_y) = on_screen(
+            configured_origin.0 + offset_x,
+            configured_origin.1 + offset_y,
+        );
         Some(PopupLayout {
             outputs,
             panel: Rect {
@@ -485,6 +525,7 @@ impl Renderer {
                 width: panel_width,
                 height: panel_height,
             },
+            configured_origin,
             padding,
             gap,
             canvas_width,

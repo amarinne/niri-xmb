@@ -1276,3 +1276,69 @@ fn urgency_changes_redraw_an_otherwise_unchanged_bar() {
     assert!(!state.set_workspace_urgent(2, true));
     assert!(!redrawn(&state), "nothing changed");
 }
+
+/// Niri reports window and workspace urgency in separate events, so the
+/// capsule must light up for either one, as the Noctalia strip does.
+#[test]
+fn bar_capsule_marks_urgency_from_a_window_or_the_workspace() {
+    let config = Config {
+        bars: vec![BarConfig {
+            output: "eDP-1".into(),
+            show_capsule: true,
+            show_active_indicator: true,
+            ..BarConfig::default()
+        }],
+        ..Config::default()
+    };
+    let capsule = |active: bool, window_urgent: bool, workspace_urgent: bool| {
+        let mut snapshot = row_snapshot(&[1, 2]);
+        let output = snapshot.outputs.get_mut("eDP-1").unwrap();
+        let mut second = output.workspaces[0].clone();
+        second.id = 2;
+        second.index = 2;
+        second.active = false;
+        second.focused = false;
+        output.workspaces.push(second);
+        let workspace = &mut output.workspaces[usize::from(!active)];
+        workspace.urgent = workspace_urgent;
+        for window in workspace.columns.get_mut(&2).unwrap().values_mut() {
+            window.urgent = window_urgent;
+        }
+        let id = workspace.id;
+        let mut surface = bar_surface(1, 0, "eDP-1", 420);
+        surface.scale_factor = 2;
+        let mut renderer = Renderer::new();
+        let frame = renderer
+            .render(&surface, &snapshot, &config, None, None)
+            .expect("bar renders");
+        let pixmap = Pixmap::from_vec(
+            frame.pixels.to_vec(),
+            tiny_skia::IntSize::from_wh(840, 76).unwrap(),
+        )
+        .unwrap();
+        let rect = renderer
+            .hit_zones(1)
+            .iter()
+            .find_map(|zone| match zone.target {
+                HitTarget::Workspace { workspace_id } if workspace_id == id => Some(zone.rect),
+                _ => None,
+            })
+            .expect("workspace has a capsule");
+        // The active dot sits centred on the capsule's lower edge.
+        pixmap
+            .pixel(
+                ((rect.x + rect.width * 0.5) * 2.0) as u32,
+                ((rect.y + rect.height - 2.5) * 2.0) as u32,
+            )
+            .unwrap()
+    };
+
+    for active in [true, false] {
+        let state = if active { "active" } else { "inactive" };
+        let calm = capsule(active, false, false);
+        let window = capsule(active, true, false);
+        let workspace = capsule(active, false, true);
+        assert_ne!(calm, window, "{state}");
+        assert_eq!(window, workspace, "{state}");
+    }
+}

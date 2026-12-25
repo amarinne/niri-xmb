@@ -1507,6 +1507,191 @@ fn close_on_drop_waits_for_confirmation_and_stays_open_on_failure() {
     );
 }
 
+/// The loop drains every queued snapshot before it reads action results and
+/// reconciles, so a later change can already hide the drop's result.
+#[test]
+fn a_drop_confirms_when_a_later_snapshot_in_the_burst_hides_its_result() {
+    use crate::control::DropIntent;
+
+    let config = Config::default();
+    let now = Instant::now();
+    let target = DropTarget::Window {
+        workspace_id: 2,
+        window_id: 21,
+        fraction: 0.1,
+        canvas_point: None,
+    };
+    let base = build_sim_snapshot(1);
+    let plan = plan_drop(
+        &base,
+        DropRequest {
+            source_window_id: 11,
+            target: target.clone(),
+            policy: DropPolicy {
+                allow_column_join: false,
+                empty_drop_floats: config.behavior.empty_drop_floats,
+                floating_drop_tiles: config.behavior.floating_drop_tiles,
+                focus_after_drop: config.behavior.focus_after_drop,
+            },
+            preserved_focus: None,
+            restore_cursor: None,
+        },
+    )
+    .unwrap();
+    let mut moved = base.clone();
+    assert!(apply_exact_projection(&mut moved, &plan.projection));
+    moved.generation = base.generation + 1;
+    // The next event puts the window somewhere else.
+    let mut later = base.clone();
+    later.generation = base.generation + 2;
+    assert!(plan.postcondition_matches(&moved));
+    assert!(!plan.postcondition_matches(&later));
+
+    // The result can be read after the burst or before it.
+    for result_first in [false, true] {
+        let (niri_tx, niri_rx) = unbounded();
+        let (reply_tx, reply_rx) = bounded(1);
+        let mut renderer = Renderer::new();
+        let mut surfaces = FakeSurfaceSink::new(&["DP-1", "DP-2"]);
+        let mut state = DaemonCore::new(base.clone(), now);
+        state.niri_health.apply(NiriHealthUpdate::EventConnected);
+        assert!(state.dispatch_drop(
+            &config,
+            &niri_tx,
+            DropIntent {
+                source_window_id: 11,
+                target: target.clone(),
+                allow_column_join: false,
+                preserved_focus: None,
+                restore_cursor: None,
+                close_popup_on_confirm: false,
+            },
+            Some(reply_tx),
+        ));
+        let result = ActionTransactionResult {
+            request_id: niri_rx.try_recv().unwrap().request_id.unwrap(),
+            completed_steps: vec![ActionStep::MoveToWorkspace, ActionStep::MoveColumn],
+            failure: None,
+            focus_restoration: RestorationStatus::NotRequested,
+            cursor_restoration: RestorationStatus::NotRequested,
+        };
+        if result_first {
+            state
+                .drop_transactions
+                .record_action_result(result.clone(), now);
+            state.reconcile_drops(&mut surfaces, &mut renderer).unwrap();
+            assert!(state.drop_transactions.is_active());
+        }
+        for next in [&moved, &later] {
+            state
+                .sync_snapshot(next.clone(), &config, &mut surfaces, &mut renderer)
+                .unwrap();
+        }
+        if !result_first {
+            state.drop_transactions.record_action_result(result, now);
+        }
+        state.reconcile_drops(&mut surfaces, &mut renderer).unwrap();
+        assert_eq!(
+            reply_rx.try_recv().as_deref(),
+            Ok("ok\n"),
+            "result_first={result_first}"
+        );
+    }
+}
+
+/// Dragging the panel past a screen edge must not leave travel behind that the
+/// next drag has to undo before the panel moves.
+#[test]
+fn a_new_border_drag_moves_the_panel_at_once_after_an_overshoot() {
+    use crate::config::ConfigLength;
+
+    const LEFT: u32 = 0x110;
+    let mut config = Config::default();
+    config.animation.enabled = false;
+    config.behavior.border_drag = true;
+    config.popup.width = ConfigLength::Pixels(200.0);
+    config.popup.height = ConfigLength::Pixels(150.0);
+    let now = Instant::now();
+    let (niri_tx, _niri_rx) = unbounded();
+    let mut renderer = Renderer::new();
+    let mut surfaces = FakeSurfaceSink::new(&["DP-1"]);
+    let mut state = DaemonCore::new(build_sim_snapshot(1), now);
+    state
+        .show_manual_popup(&mut surfaces, &mut renderer, &config)
+        .unwrap();
+    let popup = surfaces
+        .surfaces()
+        .into_iter()
+        .find(|surface| surface.kind == SurfaceKind::Popup)
+        .expect("popup is shown");
+
+    let mut send = |renderer: &mut Renderer, x: f64, y: f64, event: UiEventKind| {
+        let event = UiEvent {
+            surface_id: popup.id,
+            kind: popup.kind,
+            output: popup.output.clone(),
+            x,
+            y,
+            global_x: x,
+            global_y: y,
+            event,
+        };
+        state
+            .handle_ui_event(event, &mut surfaces, renderer, &config, &niri_tx)
+            .unwrap();
+        state.dirty = true;
+        state.draw(&mut surfaces, renderer, &config).unwrap();
+        renderer
+            .panel_input_rect(popup.id, popup.width, popup.height)
+            .map(|rect| (f64::from(rect.x), f64::from(rect.y)))
+            .expect("panel is drawn")
+    };
+
+    let start = send(&mut renderer, 0.0, 0.0, UiEventKind::Motion);
+    // Grab the top border, throw the panel past the right and bottom edges.
+    let grab = (start.0 + 100.0, start.1 + 1.0);
+    send(
+        &mut renderer,
+        grab.0,
+        grab.1,
+        UiEventKind::Press { button: LEFT },
+    );
+    send(
+        &mut renderer,
+        grab.0 + 900.0,
+        grab.1 + 700.0,
+        UiEventKind::Motion,
+    );
+    let edge = send(
+        &mut renderer,
+        grab.0 + 900.0,
+        grab.1 + 700.0,
+        UiEventKind::Release { button: LEFT },
+    );
+    assert!(edge.0 > start.0 && edge.1 > start.1, "{start:?} {edge:?}");
+
+    // One drag keeps the panel under the point it grabbed, even after going
+    // past the edge; a second drag starts from where the panel is drawn.
+    let grab = (edge.0 + 100.0, edge.1 + 1.0);
+    send(
+        &mut renderer,
+        grab.0,
+        grab.1,
+        UiEventKind::Press { button: LEFT },
+    );
+    send(&mut renderer, grab.0 + 500.0, grab.1, UiEventKind::Motion);
+    let back = send(
+        &mut renderer,
+        grab.0 - 30.0,
+        grab.1 - 20.0,
+        UiEventKind::Motion,
+    );
+    assert!(
+        (edge.0 - back.0 - 30.0).abs() <= 1.0 && (edge.1 - back.1 - 20.0).abs() <= 1.0,
+        "edge {edge:?}, after moving back by (30, 20): {back:?}"
+    );
+}
+
 /// Binary-internal performance scoreboard for daemon loop, idle wakeups,
 /// SHM swizzle, and startup identity hash.
 ///

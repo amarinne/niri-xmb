@@ -32,7 +32,7 @@ use smithay_client_toolkit::{
         slot::{Buffer, SlotPool},
     },
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 use wayland_client::{
     Connection, EventQueue, Proxy, QueueHandle,
@@ -164,6 +164,34 @@ fn ensure_auto_bar_spec(specs: &mut Vec<SurfaceSpec>, output: &str, auto_bars: b
     true
 }
 
+/// Bars whose layer surface the compositor closed, by output and bar index.
+///
+/// Niri closes every layer surface of an output it is removing, and closes a
+/// new one on that output at once. Recreating the bar on each dispatch would
+/// loop until the output is gone, so a closed bar waits for the next event
+/// about its output.
+#[derive(Default)]
+struct ClosedBars(HashSet<(String, usize)>);
+
+impl ClosedBars {
+    fn close(&mut self, output: &str, kind: SurfaceKind) {
+        if let SurfaceKind::Bar(index) = kind {
+            self.0.insert((output.to_string(), index));
+        }
+    }
+
+    fn contains(&self, spec: &SurfaceSpec) -> bool {
+        matches!(
+            &spec.kind,
+            SurfaceSpecKind::Bar { index, .. } if self.0.contains(&(spec.output.clone(), *index))
+        )
+    }
+
+    fn output_changed(&mut self, output: &str) {
+        self.0.retain(|(closed, _)| closed != output);
+    }
+}
+
 fn sync_bar_specs(specs: &[SurfaceSpec], bars: &mut Vec<BarConfig>) {
     for spec in specs {
         let SurfaceSpecKind::Bar { index, config } = &spec.kind else {
@@ -262,6 +290,20 @@ fn invalidate_surface_resources(surface: &mut SurfaceEntry) {
     surface.last_damage = None;
     surface.input_rect = None;
     surface.needs_full_redraw = true;
+}
+
+/// Hide a surface and drop its layer role, which also destroys its
+/// `wl_surface`. The SHM pool and buffers stay for a cheap remap.
+fn release_layer_role(surface: &mut SurfaceEntry) {
+    surface.visible = false;
+    surface.input = PopupInput::NONE;
+    surface.capture_outside = false;
+    surface.input_rect = None;
+    surface.configured = false;
+    surface.frame_ready = true;
+    surface.last_damage = None;
+    surface.preferred_scale_factor = None;
+    surface.layer_surface.take();
 }
 
 fn can_prime_popup_buffer(kind: SurfaceKind, configured: bool, width: u32, height: u32) -> bool {
@@ -483,6 +525,7 @@ impl SurfaceManager {
             auto_bars,
             outputs: HashMap::new(),
             surfaces: Vec::new(),
+            closed_bars: ClosedBars::default(),
             next_surface_id: 1,
             pointer: None,
             keyboard: None,
@@ -500,6 +543,13 @@ impl SurfaceManager {
         manager.queue.roundtrip(&mut manager.state)?;
         manager.queue.roundtrip(&mut manager.state)?;
         manager.state.sync_surfaces(&manager.queue.handle());
+        // Sizes for the popup buffers come from a configure, so each popup is
+        // given its layer role once here and loses it again below.
+        for index in 0..manager.state.surfaces.len() {
+            manager
+                .state
+                .map_panel_surface(index, &manager.queue.handle())?;
+        }
         manager.queue.roundtrip(&mut manager.state)?;
         manager.prime_popup_buffers()?;
         manager.hide_all_popups()?;
@@ -879,18 +929,13 @@ impl SurfaceManager {
         let height = (max_y - min_y).max(1) as u32;
         let x = (global_x - min_x as f64).round().clamp(0.0, width as f64) as u32;
         let y = (global_y - min_y as f64).round().clamp(0.0, height as f64) as u32;
-        let time = self
-            .state
-            .started_at
-            .elapsed()
-            .as_millis()
-            .min(u32::MAX as u128) as u32;
+        let time = self.virtual_pointer_time();
 
         pointer.motion_absolute(time, x, y, width, height);
         pointer.button(time, button, wl_pointer::ButtonState::Pressed);
         pointer.frame();
         pointer.button(
-            time.saturating_add(1),
+            time.wrapping_add(1),
             button,
             wl_pointer::ButtonState::Released,
         );
@@ -930,23 +975,14 @@ impl SurfaceManager {
         let height = (max_y - min_y).max(1) as u32;
         let x = (global_x - min_x as f64).round().clamp(0.0, width as f64) as u32;
         let y = (global_y - min_y as f64).round().clamp(0.0, height as f64) as u32;
-        let time = self
-            .state
-            .started_at
-            .elapsed()
-            .as_millis()
-            .min(u32::MAX as u128) as u32;
+        let time = self.virtual_pointer_time();
         pointer.motion_absolute(time, x, y, width, height);
         pointer.frame();
         self.queue.flush().is_ok()
     }
 
     fn virtual_pointer_time(&self) -> u32 {
-        self.state
-            .started_at
-            .elapsed()
-            .as_millis()
-            .min(u32::MAX as u128) as u32
+        pointer_event_time(self.state.started_at.elapsed())
     }
 
     /// Move the desktop pointer by a relative amount.
@@ -995,6 +1031,12 @@ impl SurfaceManager {
         pointer.frame();
         self.queue.flush().is_ok()
     }
+}
+
+/// Milliseconds for a Wayland input event. The protocol's 32-bit clock wraps
+/// about every 49.7 days, and clients compare events by wrapping difference.
+fn pointer_event_time(elapsed: Duration) -> u32 {
+    elapsed.as_millis() as u32
 }
 
 fn allocate_surface_buffer(surface: &mut SurfaceEntry) -> Result<()> {
@@ -1059,6 +1101,7 @@ struct WaylandState {
     auto_bars: bool,
     outputs: HashMap<u32, OutputRecord>,
     surfaces: Vec<SurfaceEntry>,
+    closed_bars: ClosedBars,
     next_surface_id: usize,
     pointer: Option<ThemedPointer>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
@@ -1092,6 +1135,7 @@ impl WaylandState {
         if ensure_auto_bar_spec(&mut self.specs, &name, self.auto_bars) {
             tracing::info!(output = %name, "registered automatic bar surface for connected output");
         }
+        self.closed_bars.output_changed(&name);
         let (x, y) = info.logical_position.unwrap_or((0, 0));
         let (width, height) = info.logical_size.unwrap_or((1920, 1080));
         let output_scale = info.scale_factor.max(1);
@@ -1157,7 +1201,7 @@ impl WaylandState {
                         _ => true,
                     }
             });
-            if exists {
+            if exists || self.closed_bars.contains(&spec) {
                 continue;
             }
             let Some(output) = self
@@ -1168,35 +1212,26 @@ impl WaylandState {
                 continue;
             };
 
-            let surface = self.compositor.create_surface(qh);
-            let (kind, layer, namespace) = match &spec.kind {
-                SurfaceSpecKind::Bar { index, .. } => {
-                    (SurfaceKind::Bar(*index), Layer::Overlay, "niri-xmb-bar")
-                }
-                SurfaceSpecKind::Popup => (SurfaceKind::Popup, Layer::Overlay, "niri-xmb-popup"),
-            };
-            let layer_surface = self.layer_shell.create_layer_surface(
-                qh,
-                surface,
-                layer,
-                Some(namespace),
-                Some(&output.output),
-            );
-
-            match &spec.kind {
-                SurfaceSpecKind::Bar { config, .. } => configure_bar(&layer_surface, config),
-                SurfaceSpecKind::Popup => {
-                    layer_surface.set_anchor(Anchor::all());
-                    layer_surface.set_size(0, 0);
-                    layer_surface.set_exclusive_zone(-1);
-                    layer_surface.set_keyboard_interactivity(KeyboardInteractivity::None);
-                }
-            }
-            layer_surface.commit();
-
             let Ok(pool) = SlotPool::new(8 * 1024 * 1024, &self.shm) else {
                 tracing::warn!(output = %output.name, "failed to create SHM pool");
                 continue;
+            };
+            let (kind, layer_surface) = match &spec.kind {
+                SurfaceSpecKind::Bar { index, config } => {
+                    let layer_surface = self.layer_shell.create_layer_surface(
+                        qh,
+                        self.compositor.create_surface(qh),
+                        Layer::Overlay,
+                        Some("niri-xmb-bar"),
+                        Some(&output.output),
+                    );
+                    configure_bar(&layer_surface, config);
+                    layer_surface.commit();
+                    (SurfaceKind::Bar(*index), Some(layer_surface))
+                }
+                // `map_panel_surface` gives a popup its layer role when it is
+                // shown; a hidden one has nothing to map.
+                SurfaceSpecKind::Popup => (SurfaceKind::Popup, None),
             };
             let id = self.next_surface_id;
             self.next_surface_id += 1;
@@ -1208,7 +1243,7 @@ impl WaylandState {
                 output_y: output.y,
                 output_width: output.width,
                 output_height: output.height,
-                layer_surface: Some(layer_surface),
+                layer_surface,
                 pool,
                 width: 0,
                 height: 0,
@@ -1496,6 +1531,7 @@ impl OutputHandler for WaylandState {
     ) {
         let id = output.id().protocol_id();
         if let Some(record) = self.outputs.remove(&id) {
+            self.closed_bars.output_changed(&record.name);
             let removed_ids: Vec<usize> = self
                 .surfaces
                 .iter()
@@ -1756,11 +1792,16 @@ impl LayerShellHandler for WaylandState {
         for surface_id in closed_ids {
             self.clear_surface_focus(surface_id);
         }
-        self.surfaces.retain(|surface| {
-            !surface
-                .layer_surface
-                .as_ref()
-                .is_some_and(|candidate| candidate == layer_surface)
+        let closed_bars = &mut self.closed_bars;
+        self.surfaces.retain_mut(|surface| {
+            if surface.layer_surface.as_ref() != Some(layer_surface) {
+                return true;
+            }
+            tracing::debug!(output = %surface.output, kind = ?surface.kind, "layer surface closed");
+            closed_bars.close(&surface.output, surface.kind);
+            // A closed popup stays as a hidden entry for the next show.
+            release_layer_role(surface);
+            surface.kind == SurfaceKind::Popup
         });
     }
 
@@ -1839,11 +1880,11 @@ wayland_client::delegate_noop!(WaylandState: ignore ZwlrVirtualPointerV1);
 #[cfg(test)]
 mod tests {
     use super::{
-        Anchor, AxisScroll, PointerFrameAxes, PollDisposition, ScrollAxis, SeatFocusState,
-        SurfaceKind, SurfaceSpec, SurfaceSpecKind, WaylandIoDisposition, WheelStepAccumulators,
-        apply_layer_configure, apply_output_scale, apply_preferred_scale, bar_placement,
-        can_prime_popup_buffer, classify_wayland_error, classify_wayland_poll,
-        ensure_auto_bar_spec, ensure_popup_spec, sync_bar_specs,
+        Anchor, AxisScroll, ClosedBars, PointerFrameAxes, PollDisposition, ScrollAxis,
+        SeatFocusState, SurfaceKind, SurfaceSpec, SurfaceSpecKind, WaylandIoDisposition,
+        WheelStepAccumulators, apply_layer_configure, apply_output_scale, apply_preferred_scale,
+        bar_placement, can_prime_popup_buffer, classify_wayland_error, classify_wayland_poll,
+        ensure_auto_bar_spec, ensure_popup_spec, pointer_event_time, sync_bar_specs,
     };
 
     #[test]
@@ -1861,6 +1902,43 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(popup_outputs, ["Virtual-1", "HDMI-A-1"]);
         assert_eq!(specs.len(), 2);
+    }
+
+    #[test]
+    fn a_closed_bar_waits_for_an_event_about_its_output() {
+        let bar = |output: &str, index| SurfaceSpec {
+            output: output.into(),
+            kind: SurfaceSpecKind::Bar {
+                index,
+                config: crate::config::BarConfig::default(),
+            },
+        };
+        let popup = SurfaceSpec {
+            output: "DP-1".into(),
+            kind: SurfaceSpecKind::Popup,
+        };
+        let mut closed = ClosedBars::default();
+        closed.close("DP-1", SurfaceKind::Bar(0));
+        closed.close("DP-1", SurfaceKind::Popup);
+        closed.close("DP-2", SurfaceKind::Bar(1));
+
+        assert!(closed.contains(&bar("DP-1", 0)));
+        assert!(!closed.contains(&bar("DP-1", 2)));
+        assert!(!closed.contains(&popup));
+
+        closed.output_changed("DP-1");
+        assert!(!closed.contains(&bar("DP-1", 0)));
+        assert!(closed.contains(&bar("DP-2", 1)));
+    }
+
+    #[test]
+    fn pointer_event_time_wraps_instead_of_stopping() {
+        use std::time::Duration;
+
+        let last = Duration::from_millis(u64::from(u32::MAX));
+        assert_eq!(pointer_event_time(last), u32::MAX);
+        assert_eq!(pointer_event_time(last + Duration::from_millis(1)), 0);
+        assert_eq!(pointer_event_time(last + Duration::from_millis(251)), 250);
     }
 
     #[test]

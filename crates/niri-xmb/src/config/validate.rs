@@ -204,9 +204,17 @@ pub(super) fn collect(errors: &mut Vec<String>, result: Result<()>) {
     }
 }
 
+/// Whether `value` can name a Niri output.
+///
+/// Niri reports outputs by connector name, such as `DP-1`. Control commands
+/// are split on whitespace, so a name that contains any could not be sent.
+pub fn is_output_name(value: &str) -> bool {
+    validate_output_name(value, "output").is_ok()
+}
+
 pub fn validate_output_name(value: &str, field: &str) -> Result<()> {
-    if value.is_empty() || value.trim() != value {
-        anyhow::bail!("{field} must be a nonempty output name without surrounding whitespace");
+    if value.is_empty() || value.chars().any(char::is_whitespace) {
+        anyhow::bail!("{field} must be a nonempty output name without whitespace, such as DP-1");
     }
     if value.len() > 255 || value.chars().any(char::is_control) {
         anyhow::bail!("{field} must be at most 255 bytes and contain no control characters");

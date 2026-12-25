@@ -83,6 +83,11 @@ struct PendingDropTransaction {
     phase: PendingPhase,
     reply: Option<crossbeam_channel::Sender<String>>,
     close_popup_on_confirm: bool,
+    /// Whether the layout already satisfied the postcondition at submit. A
+    /// match seen while the actions still run then proves nothing.
+    satisfied_at_submit: bool,
+    /// Generation of the first snapshot that showed the drop's result.
+    matched_generation: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -150,6 +155,8 @@ impl DropTransactionState {
         self.pending_cursor_restoration = None;
         self.pending = Some(PendingDropTransaction {
             request_id,
+            satisfied_at_submit: plan.postcondition_matches(snapshot),
+            matched_generation: None,
             plan,
             phase: PendingPhase::Executing { submitted_at: now },
             reply,
@@ -261,12 +268,32 @@ impl DropTransactionState {
         };
     }
 
+    /// Look for the drop's result in one snapshot from the event stream.
+    ///
+    /// Every snapshot must pass through here. Several can arrive between two
+    /// [`Self::reconcile`] calls, and before the action result does, so the
+    /// newest one alone can already show a later change.
+    pub(crate) fn observe_snapshot(&mut self, snapshot: &Snapshot) {
+        let Some(pending) = self.pending.as_mut() else {
+            return;
+        };
+        let executing = matches!(pending.phase, PendingPhase::Executing { .. });
+        if pending.matched_generation.is_none()
+            && !(executing && pending.satisfied_at_submit)
+            && snapshot.generation > pending.plan.base_generation
+            && pending.plan.postcondition_matches(snapshot)
+        {
+            pending.matched_generation = Some(snapshot.generation);
+        }
+    }
+
     pub(crate) fn reconcile(
         &mut self,
         snapshot: &Snapshot,
         event_stream_connected: bool,
         now: Instant,
     ) -> Option<DropFinished> {
+        self.observe_snapshot(snapshot);
         let pending = self.pending.as_ref()?;
         let outcome = match &pending.phase {
             PendingPhase::Executing { submitted_at } => (now.duration_since(*submitted_at)
@@ -285,9 +312,7 @@ impl DropTransactionState {
                 })
             }
             PendingPhase::Confirming { result_at, .. } => {
-                if snapshot.generation > pending.plan.base_generation
-                    && pending.plan.postcondition_matches(snapshot)
-                {
+                if pending.matched_generation.is_some() {
                     Some(DropOutcome::Confirmed)
                 } else if !event_stream_connected {
                     Some(DropOutcome::EventStreamUnavailable)
@@ -527,6 +552,40 @@ mod tests {
         assert!(!finished.close_popup_on_confirm);
         assert_eq!(reply_rx.try_recv().unwrap(), "ok\n");
         assert!(state.next_deadline().is_none());
+    }
+
+    /// A match seen before the actions return counts only when the drop could
+    /// have caused it.
+    #[test]
+    fn an_early_match_counts_only_if_the_layout_had_to_change() {
+        let base = protocol_snapshot();
+        let (niri_tx, _niri_rx) = crossbeam_channel::unbounded();
+        let mut state = DropTransactionState::default();
+        let now = Instant::now();
+        let request_id = state
+            .submit(
+                confirmed_plan(base.generation),
+                &base,
+                None,
+                &niri_tx,
+                now,
+                false,
+            )
+            .unwrap();
+
+        let mut unrelated = base.clone();
+        unrelated.generation += 1;
+        state.observe_snapshot(&unrelated);
+        assert_eq!(state.pending.as_ref().unwrap().matched_generation, None);
+
+        let mut result = failed_result(request_id);
+        result.failure = None;
+        state.record_action_result(result, now);
+        state.observe_snapshot(&unrelated);
+        assert_eq!(
+            state.pending.as_ref().unwrap().matched_generation,
+            Some(unrelated.generation)
+        );
     }
 
     #[test]

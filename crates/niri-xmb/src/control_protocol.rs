@@ -125,14 +125,7 @@ pub fn validate_command(command: &ControlCommand) -> Result<()> {
 }
 
 fn validate_output_name(output: &str) -> Result<()> {
-    if output.is_empty()
-        || output
-            .chars()
-            .any(|ch| ch.is_whitespace() || ch.is_control())
-    {
-        anyhow::bail!("--output must be a non-empty name without whitespace or control characters");
-    }
-    Ok(())
+    crate::config::validate_output_name(output, "--output")
 }
 
 /// Parse one line-oriented request received on the control socket.
