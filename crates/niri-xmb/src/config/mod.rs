@@ -196,7 +196,11 @@ impl Config {
     /// rejects them.
     fn drop_spaced_output_names(&mut self, path: &Path) {
         let keep = |section: &str, output: &str| {
-            let spaced = output.trim() == output && output.contains(char::is_whitespace);
+            // Only what v0.4.0 accepted; it already refused the rest.
+            let spaced = output.trim() == output
+                && output.len() <= 255
+                && !output.contains(char::is_control)
+                && output.contains(char::is_whitespace);
             if spaced {
                 tracing::warn!(
                     path = %path.display(),

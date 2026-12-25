@@ -1030,7 +1030,16 @@ output = "DP-1"
             "{strict:?}"
         );
     }
-    assert!(load_source("[[bars]]\noutput = \" DP-1\"\n", None).is_err());
+
+    // Names v0.4.0 refused still stop the load.
+    let too_long = format!("{} 1", "x".repeat(254));
+    for name in [" DP-1", "DP\\t1", "DP\\n1", "DP\\u0007 1", &too_long] {
+        for section in ["bars", "popup.placements"] {
+            let source = format!("[[{section}]]\noutput = \"{name}\"\n");
+            let error = format!("{:#}", load_source(&source, None).expect_err(name));
+            assert!(error.contains(&format!("{section}[0].output")), "{error}");
+        }
+    }
 }
 
 /// Config and control commands must agree on what names an output.
