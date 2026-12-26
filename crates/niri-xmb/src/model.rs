@@ -404,14 +404,31 @@ impl NiriState {
             );
         }
 
-        let mut workspaces: Vec<_> = self.workspaces.values().cloned().collect();
-        workspaces.sort_by_key(|workspace| (workspace.output.clone(), workspace.idx, workspace.id));
+        let mut workspaces: Vec<&Workspace> = self.workspaces.values().collect();
+        workspaces.sort_unstable_by(|a, b| {
+            a.output
+                .as_deref()
+                .cmp(&b.output.as_deref())
+                .then_with(|| a.idx.cmp(&b.idx))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+
+        let mut windows_by_workspace: HashMap<u64, Vec<&Window>> =
+            HashMap::with_capacity(workspaces.len());
+        for window in self.windows.values() {
+            if let Some(workspace_id) = window.workspace_id {
+                windows_by_workspace
+                    .entry(workspace_id)
+                    .or_default()
+                    .push(window);
+            }
+        }
 
         for workspace in workspaces {
-            let Some(output_name) = workspace.output.clone() else {
+            let Some(output_name) = workspace.output.as_deref() else {
                 continue;
             };
-            let Some(output) = outputs.get_mut(&output_name) else {
+            let Some(output) = outputs.get_mut(output_name) else {
                 continue;
             };
 
@@ -427,56 +444,52 @@ impl NiriState {
                 floating: Vec::new(),
             };
 
-            let mut workspace_windows: Vec<_> = self
-                .windows
-                .values()
-                .filter(|window| window.workspace_id == Some(workspace.id))
-                .cloned()
-                .collect();
-            workspace_windows.sort_by_key(|window| {
-                (
-                    window
-                        .layout
-                        .pos_in_scrolling_layout
-                        .unwrap_or((usize::MAX, usize::MAX)),
-                    window.id,
-                )
-            });
+            if let Some(mut workspace_windows) = windows_by_workspace.remove(&workspace.id) {
+                workspace_windows.sort_unstable_by_key(|window| {
+                    (
+                        window
+                            .layout
+                            .pos_in_scrolling_layout
+                            .unwrap_or((usize::MAX, usize::MAX)),
+                        window.id,
+                    )
+                });
 
-            for window in workspace_windows {
-                let position = window.layout.pos_in_scrolling_layout;
-                let floating = window.is_floating || position.is_none();
-                let window_model = WindowModel {
-                    id: window.id,
-                    workspace_id: workspace.id,
-                    app_id: window.app_id.unwrap_or_default(),
-                    title: window.title.unwrap_or_default(),
-                    focused: focused_window == Some(window.id),
-                    urgent: window.is_urgent,
-                    floating,
-                    column: (!floating)
-                        .then(|| position.map(|position| position.0))
-                        .flatten(),
-                    tile_width: window.layout.tile_size.0,
-                    tile_height: window.layout.tile_size.1,
-                    x: window
-                        .layout
-                        .tile_pos_in_workspace_view
-                        .map(|position| position.0),
-                    y: window
-                        .layout
-                        .tile_pos_in_workspace_view
-                        .map(|position| position.1),
-                };
+                for window in workspace_windows {
+                    let position = window.layout.pos_in_scrolling_layout;
+                    let floating = window.is_floating || position.is_none();
+                    let window_model = WindowModel {
+                        id: window.id,
+                        workspace_id: workspace.id,
+                        app_id: window.app_id.clone().unwrap_or_default(),
+                        title: window.title.clone().unwrap_or_default(),
+                        focused: focused_window == Some(window.id),
+                        urgent: window.is_urgent,
+                        floating,
+                        column: (!floating)
+                            .then(|| position.map(|position| position.0))
+                            .flatten(),
+                        tile_width: window.layout.tile_size.0,
+                        tile_height: window.layout.tile_size.1,
+                        x: window
+                            .layout
+                            .tile_pos_in_workspace_view
+                            .map(|position| position.0),
+                        y: window
+                            .layout
+                            .tile_pos_in_workspace_view
+                            .map(|position| position.1),
+                    };
 
-                if floating {
-                    model.floating.push(window_model);
-                } else if let Some((column, row)) = position {
-                    model
-                        .columns
-                        .entry(column)
-                        .or_default()
-                        .insert(row, window_model);
+                    if floating {
+                        model.floating.push(window_model);
+                    } else if let Some((column, row)) = position {
+                        model
+                            .columns
+                            .entry(column)
+                            .or_default()
+                            .insert(row, window_model);
+                    }
                 }
             }
 

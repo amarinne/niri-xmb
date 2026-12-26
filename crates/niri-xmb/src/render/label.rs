@@ -1,32 +1,41 @@
 use crate::text::TextRenderer;
+use std::borrow::Cow;
 
-pub(super) fn truncate_label(label: &str, max_chars: usize) -> String {
-    let mut chars = label.chars();
-    let mut truncated = chars.by_ref().take(max_chars).collect::<String>();
-    if chars.next().is_some() {
-        truncated.push('…');
+pub(super) fn truncate_label(label: &str, max_chars: usize) -> Cow<'_, str> {
+    let mut chars = label.char_indices();
+    for _ in 0..max_chars {
+        if chars.next().is_none() {
+            return Cow::Borrowed(label);
+        }
     }
-    truncated
+    if let Some((byte_idx, _)) = chars.next() {
+        let mut truncated = String::with_capacity(byte_idx + '…'.len_utf8());
+        truncated.push_str(&label[..byte_idx]);
+        truncated.push('…');
+        Cow::Owned(truncated)
+    } else {
+        Cow::Borrowed(label)
+    }
 }
 
 /// Truncate a title to the space available beside a vertically stacked icon.
 /// Text is measured with the active font because character count alone does
 /// not keep wide glyphs inside a compact portrait canvas.
-pub(super) fn truncate_label_to_width(
+pub(super) fn truncate_label_to_width<'a>(
     text: &mut TextRenderer,
-    label: &str,
+    label: &'a str,
     max_width: f32,
     size: f32,
-) -> String {
+) -> Cow<'a, str> {
     if max_width <= 0.0 || label.is_empty() {
-        return String::new();
+        return Cow::Borrowed("");
     }
     if text.measure(label, size) <= max_width {
-        return label.to_string();
+        return Cow::Borrowed(label);
     }
     const ELLIPSIS: &str = "…";
     if text.measure(ELLIPSIS, size) > max_width {
-        return String::new();
+        return Cow::Borrowed("");
     }
 
     let mut boundaries: Vec<usize> = label.char_indices().map(|(at, _)| at).collect();
@@ -47,11 +56,11 @@ pub(super) fn truncate_label_to_width(
     }
 
     if fits == 0 {
-        ELLIPSIS.into()
+        Cow::Borrowed(ELLIPSIS)
     } else {
         let mut result = String::with_capacity(boundaries[fits] + ELLIPSIS.len());
         result.push_str(&label[..boundaries[fits]]);
         result.push_str(ELLIPSIS);
-        result
+        Cow::Owned(result)
     }
 }

@@ -11,8 +11,7 @@ use niri_xmb::model::Snapshot;
 use niri_xmb::wire;
 
 fn snapshot_json(snapshot: &Snapshot, output_filter: Option<&str>) -> String {
-    serde_json::to_string(&wire::SnapshotJson::from_snapshot(snapshot, output_filter))
-        .expect("snapshot JSON is serializable")
+    wire::snapshot_to_json(snapshot, output_filter)
 }
 
 pub(super) fn snapshot_response(snapshot: &Snapshot, output_filter: Option<&str>) -> String {

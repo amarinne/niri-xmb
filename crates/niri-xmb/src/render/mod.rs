@@ -68,6 +68,10 @@ pub struct Renderer {
     canvas_scratch: Option<Pixmap>,
     /// Cached pre-rendered panel chrome (shadows, gradient fill, border).
     panel_chrome: Option<popup::CachedPanelChrome>,
+    /// Bounded cache of pre-rendered floating-window backing discs + dashed rings.
+    floating_backings: HashMap<icon::FloatingBackingKey, Pixmap>,
+    /// Bounded cache of pre-rendered bar workspace capsules.
+    bar_capsules: HashMap<bar::BarCapsuleKey, Pixmap>,
 }
 
 #[derive(Default)]
@@ -93,6 +97,7 @@ struct DragRenderKey {
     window_id: u64,
     x_bits: u64,
     y_bits: u64,
+    invalid: bool,
 }
 
 impl Default for Renderer {
@@ -125,6 +130,8 @@ impl Renderer {
             live_workspaces: std::collections::HashSet::new(),
             canvas_scratch: None,
             panel_chrome: None,
+            floating_backings: HashMap::new(),
+            bar_capsules: HashMap::new(),
         }
     }
 
@@ -297,6 +304,13 @@ impl Renderer {
         {
             self.canvas_scratch = None;
             self.panel_chrome = None;
+            self.floating_backings.clear();
+        }
+        if !surfaces
+            .iter()
+            .any(|surface| matches!(surface.kind, SurfaceKind::Bar(_)))
+        {
+            self.bar_capsules.clear();
         }
     }
 
@@ -334,6 +348,7 @@ impl Renderer {
                 window_id: drag.window_id,
                 x_bits: drag.global_x.to_bits(),
                 y_bits: drag.global_y.to_bits(),
+                invalid: drag.invalid,
             }),
         });
         if let Some(key) = bar_key
@@ -389,14 +404,24 @@ impl Renderer {
                 if let (Some(bar), Some(output)) = (
                     config.bars.get(index),
                     snapshot.outputs.get(&surface.output),
-                ) {
-                    self.render_bar(&mut pixmap, output, bar, config, &mut zones);
-                    damage = Some(DamageRect {
-                        x: 0,
-                        y: 0,
-                        width: device_width,
-                        height: device_height,
-                    });
+                ) && let Some(bounds) =
+                    self.render_bar(&mut pixmap, output, bar, config, &mut zones)
+                {
+                    let urgent_pad = config
+                        .style
+                        .urgent_glow_spread
+                        .max(config.style.urgent_ring_padding + config.style.urgent_ring_width);
+                    let pad = (config.style.border_width.max(1.25)
+                        + urgent_pad.max(config.style.urgent_badge_radius + 2.0)
+                        + 4.0)
+                        * self.render_scale;
+                    let device_bounds = Rect {
+                        x: bounds.x * self.render_scale,
+                        y: bounds.y * self.render_scale,
+                        width: bounds.width * self.render_scale,
+                        height: bounds.height * self.render_scale,
+                    };
+                    damage = damage_for_rect(device_bounds, pad, device_width, device_height);
                 }
             }
             SurfaceKind::Popup => {

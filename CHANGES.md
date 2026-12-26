@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Fix stale pixels appearing outside the popup after a display resize or scale change when Wayland SHM buffers reuse freed pool slots.
+- Fix deferred Wayland flushes waiting on idle poll timeouts instead of retrying as soon as the socket becomes writable, release `wl_keyboard` objects on capability removal, and avoid redrawing every surface while an unconfigured surface awaits its first configure.
+- Fix initial Niri event-stream replay publishing an empty-workspace frame when non-window events arrive before `WindowsChanged`.
+- Fix thick popup borders clipping during open animations or leaving uncleared trails when shadow spread is small, and redraw the built-in bar when drag-ghost validity changes without cursor movement.
+- Speed up popup navigation, open/close animation scaling, built-in bar rendering, icon blitting, text drawing, and snapshot serialization through steady-size premultiplied icon and sprite caches, SSE2 separable animation scaling, SWAR blending, and zero-clone snapshot projection.
 - Fix a window drop reporting `drop confirmation timeout` after it worked, when another layout change arrived in the same burst of Niri events.
 - Fix the daemon recreating closed bars and hidden panel surfaces in a loop while Niri removes an output.
 - Fix the panel not moving at the start of a border drag when an earlier drag had gone past a screen edge.

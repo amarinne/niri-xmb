@@ -20,9 +20,13 @@ use tracing::debug;
 
 /// How often a missing icon may check whether an application was installed.
 const INSTALL_CHECK_INTERVAL: Duration = Duration::from_secs(2);
+/// Upper bound on cached pre-scaled premultiplied icon bitmaps.
+const SCALED_ICON_CACHE_CAPACITY: usize = 256;
 
 /// Decoded icon: (width, height, RGBA bytes).
 pub type IconData = (u32, u32, Vec<u8>);
+/// Pre-scaled premultiplied icon bitmap ready for 1:1 compositing.
+pub type ScaledIconData = Arc<[tiny_skia::PremultipliedColorU8]>;
 
 #[derive(Debug, Clone)]
 struct DesktopApp {
@@ -212,8 +216,12 @@ impl IconIndex {
             insert_if_better(&mut self.exact, stem, exact_rank, dir_idx, file_name);
 
             let lower_rank = base_rank + 4 + ext_rank;
-            let stem_lower = stem.to_lowercase();
-            insert_if_better(&mut self.lower, &stem_lower, lower_rank, dir_idx, file_name);
+            if stem.bytes().all(|b| !b.is_ascii_uppercase()) && stem.is_ascii() {
+                insert_if_better(&mut self.lower, stem, lower_rank, dir_idx, file_name);
+            } else {
+                let stem_lower = stem.to_lowercase();
+                insert_if_better(&mut self.lower, &stem_lower, lower_rank, dir_idx, file_name);
+            }
         }
     }
 }
@@ -248,6 +256,10 @@ pub struct IconCache {
     cache: HashMap<String, Option<Arc<IconData>>>,
     /// icon_name (lowercase) → shared pixel data across apps using the same icon
     file_cache: HashMap<String, Option<Arc<IconData>>>,
+    /// `(dst_size -> app_id_lowercase -> (premultiplied pixels, lru_tick))` for 1:1 frame blits.
+    scaled_cache: HashMap<u32, HashMap<Box<str>, (ScaledIconData, u64)>>,
+    scaled_cache_count: usize,
+    scaled_cache_clock: u64,
     /// Keys that map to icon names: wm_class, exec_basename, desktop_name, etc.
     desktop_map: HashMap<String, (Arc<DesktopApp>, u8)>,
     desktop_scanned: bool,
@@ -264,6 +276,9 @@ impl Default for IconCache {
         Self {
             cache: HashMap::new(),
             file_cache: HashMap::new(),
+            scaled_cache: HashMap::new(),
+            scaled_cache_count: 0,
+            scaled_cache_clock: 0,
             desktop_map: HashMap::new(),
             desktop_scanned: false,
             icon_index: None,
@@ -284,9 +299,15 @@ impl IconCache {
     /// Resolution order:
     ///   1. XDG .desktop + hicolor + pixmaps
     pub fn get(&mut self, app_id: &str) -> Option<&IconData> {
-        if app_id.bytes().all(|b| !b.is_ascii_uppercase())
-            && matches!(self.cache.get(app_id), Some(Some(_)))
-        {
+        if app_id.is_ascii() && app_id.bytes().all(|b| !b.is_ascii_uppercase()) {
+            let needs_resolve = match self.cache.get(app_id) {
+                None => true,
+                Some(None) => self.applications_changed(),
+                Some(Some(_)) => false,
+            };
+            if needs_resolve {
+                self.resolve(app_id);
+            }
             return self.cache.get(app_id).and_then(|v| v.as_deref());
         }
 
@@ -299,6 +320,79 @@ impl IconCache {
             self.resolve(&key);
         }
         self.cache.get(&key).and_then(|v| v.as_deref())
+    }
+
+    /// Return a cached `size × size` premultiplied bitmap for `app_id`,
+    /// resampling once per `(app_id, size)` so steady-state bar and popup
+    /// frames perform 1:1 compositing instead of per-frame bilinear filtering.
+    pub fn get_scaled_premult(&mut self, app_id: &str, size: u32) -> Option<ScaledIconData> {
+        if size == 0 {
+            return None;
+        }
+        self.scaled_cache_clock += 1;
+        let clock = self.scaled_cache_clock;
+        let ascii_lower = app_id.is_ascii() && app_id.bytes().all(|b| !b.is_ascii_uppercase());
+        if ascii_lower
+            && let Some(bucket) = self.scaled_cache.get_mut(&size)
+            && let Some((hit, used)) = bucket.get_mut(app_id)
+        {
+            *used = clock;
+            return Some(Arc::clone(hit));
+        }
+
+        let key_owned;
+        let key: &str = if ascii_lower {
+            app_id
+        } else {
+            key_owned = app_id.to_lowercase();
+            &key_owned
+        };
+        if !ascii_lower
+            && let Some(bucket) = self.scaled_cache.get_mut(&size)
+            && let Some((hit, used)) = bucket.get_mut(key)
+        {
+            *used = clock;
+            return Some(Arc::clone(hit));
+        }
+
+        let (width, height, rgba) = self.get(key)?;
+        let resampled = crate::draw::resample_icon_premult(
+            crate::draw::IconBitmap {
+                rgba,
+                width: *width,
+                height: *height,
+            },
+            size,
+        );
+        if resampled.is_empty() {
+            return None;
+        }
+        let shared: ScaledIconData = Arc::from(resampled);
+        let bucket = self.scaled_cache.entry(size).or_default();
+        if bucket
+            .insert(key.into(), (Arc::clone(&shared), clock))
+            .is_none()
+        {
+            self.scaled_cache_count += 1;
+        }
+        if self.scaled_cache_count > SCALED_ICON_CACHE_CAPACITY {
+            let mut stamps: Vec<u64> = self
+                .scaled_cache
+                .values()
+                .flat_map(|b| b.values().map(|(_, used)| *used))
+                .collect();
+            let keep = SCALED_ICON_CACHE_CAPACITY / 2;
+            stamps.sort_unstable();
+            let cutoff = stamps[stamps.len() - keep];
+            let mut remaining = 0usize;
+            self.scaled_cache.retain(|_, b| {
+                b.retain(|_, (_, used)| *used >= cutoff);
+                remaining += b.len();
+                !b.is_empty()
+            });
+            self.scaled_cache_count = remaining;
+        }
+        Some(shared)
     }
 
     fn resolve(&mut self, key: &str) {
@@ -321,6 +415,8 @@ impl IconCache {
         }
         self.cache.retain(|_, icon| icon.is_some());
         self.file_cache.retain(|_, icon| icon.is_some());
+        self.scaled_cache.clear();
+        self.scaled_cache_count = 0;
         self.icon_index = None;
         self.desktop_scanned = false;
         true
@@ -328,8 +424,14 @@ impl IconCache {
 
     /// Human-readable application name from the matching desktop entry.
     pub fn app_label(&mut self, app_id: &str) -> Option<String> {
+        self.app_label_str(app_id).map(str::to_owned)
+    }
+
+    /// Borrow the human-readable application name without allocating.
+    pub fn app_label_str(&mut self, app_id: &str) -> Option<&str> {
         self.ensure_desktop_scanned();
-        self.resolve_desktop_app(app_id).map(|app| app.name.clone())
+        self.resolve_desktop_app(app_id)
+            .map(|app| app.name.as_str())
     }
 
     fn ensure_desktop_scanned(&mut self) {
@@ -456,6 +558,7 @@ fn applications_modified(data_dirs: &[String]) -> Vec<Option<SystemTime>> {
 
 fn scan_desktop_files(data_dirs: &[String]) -> HashMap<String, (Arc<DesktopApp>, u8)> {
     let mut map: HashMap<String, (Arc<DesktopApp>, u8)> = HashMap::new();
+    let mut read_buf = String::with_capacity(4096);
 
     for dir in application_dirs(data_dirs) {
         let Ok(entries) = std::fs::read_dir(dir) else {
@@ -466,17 +569,32 @@ fn scan_desktop_files(data_dirs: &[String]) -> HashMap<String, (Arc<DesktopApp>,
             if path.extension().and_then(|e| e.to_str()) != Some("desktop") {
                 continue;
             }
-            parse_desktop_file(&path, &mut map);
+            parse_desktop_file_with_buf(&path, &mut read_buf, &mut map);
         }
     }
 
     map
 }
 
+#[cfg(test)]
 fn parse_desktop_file(path: &Path, map: &mut HashMap<String, (Arc<DesktopApp>, u8)>) {
-    let Ok(content) = std::fs::read_to_string(path) else {
+    let mut buf = String::new();
+    parse_desktop_file_with_buf(path, &mut buf, map);
+}
+
+fn parse_desktop_file_with_buf(
+    path: &Path,
+    content: &mut String,
+    map: &mut HashMap<String, (Arc<DesktopApp>, u8)>,
+) {
+    use std::io::Read;
+    content.clear();
+    let Ok(mut file) = std::fs::File::open(path) else {
         return;
     };
+    if file.read_to_string(content).is_err() {
+        return;
+    }
 
     let mut in_entry = false;
     let mut saw_entry = false;
@@ -704,6 +822,114 @@ fn downscale_rgba_box(src: &[u8], src_w: u32, src_h: u32, max_dim: u32) -> IconD
     let dw = dst_w as usize;
     let dh = dst_h as usize;
 
+    // Specialized exact 2×2 (256->128) and 4×4 (512->128) box downscale fast paths.
+    if sw == dw * 2 && sh == dh * 2 {
+        let (src_px, _) = src.as_chunks::<4>();
+        let (dst_px, _) = out.as_chunks_mut::<4>();
+        for dy in 0..dh {
+            let r0 = &src_px[(dy * 2) * sw..(dy * 2 + 1) * sw];
+            let r1 = &src_px[(dy * 2 + 1) * sw..(dy * 2 + 2) * sw];
+            let dst_row = &mut dst_px[dy * dw..(dy + 1) * dw];
+            for (dx, dst) in dst_row.iter_mut().enumerate() {
+                let sx = dx * 2;
+                let p0 = r0[sx];
+                let p1 = r0[sx + 1];
+                let p2 = r1[sx];
+                let p3 = r1[sx + 1];
+                let a0 = u32::from(p0[3]);
+                let a1 = u32::from(p1[3]);
+                let a2 = u32::from(p2[3]);
+                let a3 = u32::from(p3[3]);
+                let sum_a = a0 + a1 + a2 + a3;
+                if sum_a == 0 {
+                    continue;
+                }
+                if sum_a == 1020 {
+                    *dst = [
+                        ((u32::from(p0[0])
+                            + u32::from(p1[0])
+                            + u32::from(p2[0])
+                            + u32::from(p3[0])
+                            + 2)
+                            >> 2) as u8,
+                        ((u32::from(p0[1])
+                            + u32::from(p1[1])
+                            + u32::from(p2[1])
+                            + u32::from(p3[1])
+                            + 2)
+                            >> 2) as u8,
+                        ((u32::from(p0[2])
+                            + u32::from(p1[2])
+                            + u32::from(p2[2])
+                            + u32::from(p3[2])
+                            + 2)
+                            >> 2) as u8,
+                        255,
+                    ];
+                } else {
+                    let sum_r = u32::from(p0[0]) * a0
+                        + u32::from(p1[0]) * a1
+                        + u32::from(p2[0]) * a2
+                        + u32::from(p3[0]) * a3;
+                    let sum_g = u32::from(p0[1]) * a0
+                        + u32::from(p1[1]) * a1
+                        + u32::from(p2[1]) * a2
+                        + u32::from(p3[1]) * a3;
+                    let sum_b = u32::from(p0[2]) * a0
+                        + u32::from(p1[2]) * a1
+                        + u32::from(p2[2]) * a2
+                        + u32::from(p3[2]) * a3;
+                    *dst = [
+                        ((sum_r + sum_a / 2) / sum_a).min(255) as u8,
+                        ((sum_g + sum_a / 2) / sum_a).min(255) as u8,
+                        ((sum_b + sum_a / 2) / sum_a).min(255) as u8,
+                        ((sum_a + 2) >> 2).min(255) as u8,
+                    ];
+                }
+            }
+        }
+        return (dst_w, dst_h, out);
+    }
+
+    if sw == dw * 4 && sh == dh * 4 {
+        let (src_px, _) = src.as_chunks::<4>();
+        let (dst_px, _) = out.as_chunks_mut::<4>();
+        for dy in 0..dh {
+            let y0 = dy * 4;
+            let dst_row = &mut dst_px[dy * dw..(dy + 1) * dw];
+            for (dx, dst) in dst_row.iter_mut().enumerate() {
+                let x0 = dx * 4;
+                let mut sum_r = 0u32;
+                let mut sum_g = 0u32;
+                let mut sum_b = 0u32;
+                let mut sum_a = 0u32;
+                for sy in y0..y0 + 4 {
+                    let row = &src_px[sy * sw + x0..sy * sw + x0 + 4];
+                    for &p in row {
+                        let a = u32::from(p[3]);
+                        if a == 0 {
+                            continue;
+                        }
+                        sum_a += a;
+                        sum_r += u32::from(p[0]) * a;
+                        sum_g += u32::from(p[1]) * a;
+                        sum_b += u32::from(p[2]) * a;
+                    }
+                }
+                if sum_a == 0 {
+                    continue;
+                }
+                *dst = [
+                    ((sum_r + sum_a / 2) / sum_a).min(255) as u8,
+                    ((sum_g + sum_a / 2) / sum_a).min(255) as u8,
+                    ((sum_b + sum_a / 2) / sum_a).min(255) as u8,
+                    ((sum_a + 8) >> 4).min(255) as u8,
+                ];
+            }
+        }
+        return (dst_w, dst_h, out);
+    }
+
     // Fast path for exact integer ratios (256->128, 512->128, 1024->128).
     let max_block = (sw.div_ceil(dw)).saturating_mul(sh.div_ceil(dh));
     let use_u32 = max_block <= 65_536;
@@ -801,7 +1027,11 @@ fn decode_png_rgba(reader: impl std::io::Read) -> Option<(u32, u32, Vec<u8>)> {
     let rgba: Vec<u8> = match info.color_type {
         png::ColorType::Rgba => {
             let required = pixels.checked_mul(4)?;
-            frame.get(..required)?.to_vec()
+            if frame.len() < required {
+                return None;
+            }
+            buf.truncate(required);
+            buf
         }
         png::ColorType::Rgb => {
             let required = pixels.checked_mul(3)?;

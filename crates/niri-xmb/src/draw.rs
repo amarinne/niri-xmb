@@ -446,6 +446,72 @@ fn div255(x: u32) -> u32 {
 }
 
 #[inline(always)]
+fn unpack64_bytes(p: [u8; 4]) -> u64 {
+    (p[0] as u64) | ((p[1] as u64) << 16) | ((p[2] as u64) << 32) | ((p[3] as u64) << 48)
+}
+
+#[inline(always)]
+fn unpack64_premult(p: tiny_skia::PremultipliedColorU8) -> u64 {
+    (p.red() as u64)
+        | ((p.green() as u64) << 16)
+        | ((p.blue() as u64) << 32)
+        | ((p.alpha() as u64) << 48)
+}
+
+#[inline(always)]
+fn pack_premult_from_u64(
+    v: u64,
+    fallback: tiny_skia::PremultipliedColorU8,
+) -> tiny_skia::PremultipliedColorU8 {
+    let a = (v >> 48) as u8;
+    let r = (v as u8).min(a);
+    let g = ((v >> 16) as u8).min(a);
+    let b = ((v >> 32) as u8).min(a);
+    tiny_skia::PremultipliedColorU8::from_rgba(r, g, b, a).unwrap_or(fallback)
+}
+
+/// Exact `floor(x / 255)` across four 16-bit lanes (`0 <= lane <= 65025`).
+#[inline(always)]
+fn div255_u64(x: u64) -> u64 {
+    const ONE_16: u64 = 0x0001_0001_0001_0001;
+    const MASK_8: u64 = 0x00FF_00FF_00FF_00FF;
+    ((x + ONE_16 + ((x >> 8) & MASK_8)) >> 8) & MASK_8
+}
+
+/// Exact `SourceOver` of an unpremultiplied opaque RGB pixel (`rgb_64` with alpha
+/// lane = 255) scaled by `src_a` (`0..=255`) over premultiplied `dst`.
+#[inline(always)]
+fn blend_opaque_rgb_swar(
+    dst: tiny_skia::PremultipliedColorU8,
+    rgb_with_255a: u64,
+    src_a: u64,
+) -> tiny_skia::PremultipliedColorU8 {
+    let dst_a = dst.alpha();
+    if dst_a == 0 {
+        let out = div255_u64(rgb_with_255a * src_a);
+        return pack_premult_from_u64(out, dst);
+    }
+    let inv_a = 255 - src_a;
+    let x = rgb_with_255a * src_a + unpack64_premult(dst) * inv_a;
+    pack_premult_from_u64(div255_u64(x), dst)
+}
+
+/// Exact `SourceOver` of a premultiplied `src_64` pixel (alpha = `src_a`) over `dst`.
+#[inline(always)]
+fn blend_premult_u64_over(
+    dst: tiny_skia::PremultipliedColorU8,
+    src_64: u64,
+    src_a: u64,
+) -> tiny_skia::PremultipliedColorU8 {
+    if dst.alpha() == 0 || src_a == 255 {
+        return pack_premult_from_u64(src_64, dst);
+    }
+    let inv_a = 255 - src_a;
+    let out = src_64 + div255_u64(unpack64_premult(dst) * inv_a);
+    pack_premult_from_u64(out, dst)
+}
+
+#[inline(always)]
 fn blend_premult_over(
     dst: tiny_skia::PremultipliedColorU8,
     sr_pre: u32,
@@ -453,13 +519,263 @@ fn blend_premult_over(
     sb_pre: u32,
     src_a: u32,
 ) -> tiny_skia::PremultipliedColorU8 {
+    let dst_a = dst.alpha() as u32;
+    if dst_a == 0 || src_a == 255 {
+        let da = src_a.min(255);
+        return tiny_skia::PremultipliedColorU8::from_rgba(
+            sr_pre.min(da) as u8,
+            sg_pre.min(da) as u8,
+            sb_pre.min(da) as u8,
+            da as u8,
+        )
+        .unwrap_or(dst);
+    }
     let inv_a = 255 - src_a;
-    let da = (src_a + div255(dst.alpha() as u32 * inv_a)).min(255);
+    let da = (src_a + div255(dst_a * inv_a)).min(255);
     let dr = (sr_pre + div255(dst.red() as u32 * inv_a)).min(da);
     let dg = (sg_pre + div255(dst.green() as u32 * inv_a)).min(da);
     let db = (sb_pre + div255(dst.blue() as u32 * inv_a)).min(da);
     tiny_skia::PremultipliedColorU8::from_rgba(dr as u8, dg as u8, db as u8, da as u8)
         .unwrap_or(dst)
+}
+
+#[inline(always)]
+fn sample_bilinear_x_table(
+    dx_start: i32,
+    dx_end: i32,
+    src_w: u32,
+    size: u32,
+    out: &mut [(usize, usize, u32, u32)],
+) {
+    let inv_size = 1.0 / size as f32;
+    let src_w_f = src_w as f32;
+    let max_sx = (src_w - 1) as f32;
+    let max_x_idx = src_w as usize - 1;
+    for (slot, dx) in out.iter_mut().zip(dx_start..dx_end) {
+        let sx = ((dx as f32 + 0.5) * src_w_f * inv_size - 0.5).clamp(0.0, max_sx);
+        let x0 = sx as usize;
+        let x1 = (x0 + 1).min(max_x_idx);
+        let wx1 = ((sx - x0 as f32) * 256.0 + 0.5) as u32;
+        let wx0 = 256 - wx1;
+        *slot = (x0, x1, wx0, wx1);
+    }
+}
+
+/// Resample an unpremultiplied RGBA icon into a `size × size` premultiplied
+/// pixel buffer using the same premultiplied bilinear filter as [`blit_icon_alpha`].
+pub fn resample_icon_premult(
+    bitmap: IconBitmap<'_>,
+    size: u32,
+) -> Vec<tiny_skia::PremultipliedColorU8> {
+    let IconBitmap {
+        rgba,
+        width: src_w,
+        height: src_h,
+    } = bitmap;
+    if size == 0 || src_w == 0 || src_h == 0 {
+        return Vec::new();
+    }
+    let expected_len = (src_w as usize)
+        .saturating_mul(src_h as usize)
+        .saturating_mul(4);
+    if rgba.len() < expected_len {
+        return Vec::new();
+    }
+    let size_usize = size as usize;
+    let mut out = vec![tiny_skia::PremultipliedColorU8::TRANSPARENT; size_usize * size_usize];
+    let src_w_usize = src_w as usize;
+    let (src_px, _) = rgba[..expected_len].as_chunks::<4>();
+
+    if size == src_w && size == src_h {
+        for (dst, &s) in out.iter_mut().zip(src_px) {
+            let sa = s[3] as u32;
+            if sa == 0 {
+                continue;
+            }
+            if sa == 255 {
+                *dst = tiny_skia::PremultipliedColorU8::from_rgba(s[0], s[1], s[2], 255)
+                    .unwrap_or(*dst);
+            } else {
+                let sr = div255(s[0] as u32 * sa) as u8;
+                let sg = div255(s[1] as u32 * sa) as u8;
+                let sb = div255(s[2] as u32 * sa) as u8;
+                *dst = tiny_skia::PremultipliedColorU8::from_rgba(sr, sg, sb, sa as u8)
+                    .unwrap_or(*dst);
+            }
+        }
+        return out;
+    }
+
+    let mut stack_x = [(0usize, 0usize, 0u32, 0u32); 256];
+    let mut heap_x = Vec::new();
+    let x_table: &mut [(usize, usize, u32, u32)] = if size_usize <= stack_x.len() {
+        &mut stack_x[..size_usize]
+    } else {
+        heap_x.resize(size_usize, (0, 0, 0, 0));
+        &mut heap_x[..]
+    };
+    sample_bilinear_x_table(0, size as i32, src_w, size, x_table);
+
+    let inv_size = 1.0 / size as f32;
+    let src_h_f = src_h as f32;
+    let max_sy = (src_h - 1) as f32;
+    let max_y_idx = src_h as usize - 1;
+    const MASK_8: u64 = 0x00FF_00FF_00FF_00FF;
+    const ROUND_8: u64 = 0x0080_0080_0080_0080;
+
+    for dy in 0..size_usize {
+        let sy = ((dy as f32 + 0.5) * src_h_f * inv_size - 0.5).clamp(0.0, max_sy);
+        let y0 = sy as usize;
+        let y1 = (y0 + 1).min(max_y_idx);
+        let wy1 = ((sy - y0 as f32) * 256.0 + 0.5) as u32;
+        let wy0 = 256 - wy1;
+        let wy0_64 = wy0 as u64;
+        let wy1_64 = wy1 as u64;
+
+        let row0 = &src_px[y0 * src_w_usize..(y0 + 1) * src_w_usize];
+        let row1 = &src_px[y1 * src_w_usize..(y1 + 1) * src_w_usize];
+        let dst_row = &mut out[dy * size_usize..(dy + 1) * size_usize];
+
+        for (dst, &(x0, x1, wx0, wx1)) in dst_row.iter_mut().zip(x_table.iter()) {
+            let p00 = row0[x0];
+            let p10 = row0[x1];
+            let p01 = row1[x0];
+            let p11 = row1[x1];
+            let a_or = p00[3] | p10[3] | p01[3] | p11[3];
+            if a_or == 0 {
+                continue;
+            }
+            if (p00[3] & p10[3] & p01[3] & p11[3]) == 255 {
+                let wx0_64 = wx0 as u64;
+                let wx1_64 = wx1 as u64;
+                let top = ((unpack64_bytes(p00) * wx0_64 + unpack64_bytes(p10) * wx1_64 + ROUND_8)
+                    >> 8)
+                    & MASK_8;
+                let bot = ((unpack64_bytes(p01) * wx0_64 + unpack64_bytes(p11) * wx1_64 + ROUND_8)
+                    >> 8)
+                    & MASK_8;
+                let mid = ((top * wy0_64 + bot * wy1_64 + ROUND_8) >> 8) & MASK_8;
+                *dst = tiny_skia::PremultipliedColorU8::from_rgba(
+                    mid as u8,
+                    (mid >> 16) as u8,
+                    (mid >> 32) as u8,
+                    255,
+                )
+                .unwrap_or(*dst);
+                continue;
+            }
+            let wa00 = (wx0 * wy0) * p00[3] as u32;
+            let wa10 = (wx1 * wy0) * p10[3] as u32;
+            let wa01 = (wx0 * wy1) * p01[3] as u32;
+            let wa11 = (wx1 * wy1) * p11[3] as u32;
+            let sa = (wa00 + wa10 + wa01 + wa11 + 32768) >> 16;
+            if sa == 0 {
+                continue;
+            }
+            let pr = wa00 * p00[0] as u32
+                + wa10 * p10[0] as u32
+                + wa01 * p01[0] as u32
+                + wa11 * p11[0] as u32;
+            let pg = wa00 * p00[1] as u32
+                + wa10 * p10[1] as u32
+                + wa01 * p01[1] as u32
+                + wa11 * p11[1] as u32;
+            let pb = wa00 * p00[2] as u32
+                + wa10 * p10[2] as u32
+                + wa01 * p01[2] as u32
+                + wa11 * p11[2] as u32;
+            let sr = div255((pr + 32768) >> 16).min(sa) as u8;
+            let sg = div255((pg + 32768) >> 16).min(sa) as u8;
+            let sb = div255((pb + 32768) >> 16).min(sa) as u8;
+            *dst = tiny_skia::PremultipliedColorU8::from_rgba(sr, sg, sb, sa as u8).unwrap_or(*dst);
+        }
+    }
+    out
+}
+
+/// Blit a pre-scaled premultiplied `size × size` icon onto `pixmap` with opacity `alpha`.
+pub fn blit_premult_icon_alpha(
+    pixmap: &mut Pixmap,
+    x: i32,
+    y: i32,
+    size: u32,
+    src_pixels: &[tiny_skia::PremultipliedColorU8],
+    alpha: f32,
+) {
+    let alpha = alpha.clamp(0.0, 1.0);
+    if alpha <= 0.0 || size == 0 {
+        return;
+    }
+    let size_usize = size as usize;
+    if src_pixels.len() < size_usize.saturating_mul(size_usize) {
+        return;
+    }
+    let alpha_scale = (alpha * 255.0).round() as u32;
+    if alpha_scale == 0 {
+        return;
+    }
+    let pw = pixmap.width() as i32;
+    let ph = pixmap.height() as i32;
+    let size_i = size as i32;
+
+    let dx_start = (-x).max(0);
+    let dy_start = (-y).max(0);
+    let dx_end = (pw - x).min(size_i);
+    let dy_end = (ph - y).min(size_i);
+    if dx_start >= dx_end || dy_start >= dy_end {
+        return;
+    }
+
+    let cols = (dx_end - dx_start) as usize;
+    let src_x_off = dx_start as usize;
+    let dst_x_off = (x + dx_start) as usize;
+    let pw_usize = pw as usize;
+    let dst_pixels = pixmap.pixels_mut();
+
+    if alpha_scale == 255 {
+        for dy in dy_start..dy_end {
+            let src_start = dy as usize * size_usize + src_x_off;
+            let dst_start = (y + dy) as usize * pw_usize + dst_x_off;
+            let src_row = &src_pixels[src_start..src_start + cols];
+            let dst_row = &mut dst_pixels[dst_start..dst_start + cols];
+            for (d, &s) in dst_row.iter_mut().zip(src_row) {
+                let sa = s.alpha();
+                if sa == 0 {
+                    continue;
+                }
+                if sa == 255 || d.alpha() == 0 {
+                    *d = s;
+                    continue;
+                }
+                *d = blend_premult_over(
+                    *d,
+                    s.red() as u32,
+                    s.green() as u32,
+                    s.blue() as u32,
+                    sa as u32,
+                );
+            }
+        }
+    } else {
+        let alpha_64 = alpha_scale as u64;
+        for dy in dy_start..dy_end {
+            let src_start = dy as usize * size_usize + src_x_off;
+            let dst_start = (y + dy) as usize * pw_usize + dst_x_off;
+            let src_row = &src_pixels[src_start..src_start + cols];
+            let dst_row = &mut dst_pixels[dst_start..dst_start + cols];
+            for (d, &s) in dst_row.iter_mut().zip(src_row) {
+                if s.alpha() == 0 {
+                    continue;
+                }
+                let scaled = div255_u64(unpack64_premult(s) * alpha_64);
+                let src_a = scaled >> 48;
+                if src_a == 0 {
+                    continue;
+                }
+                *d = blend_premult_u64_over(*d, scaled, src_a);
+            }
+        }
+    }
 }
 
 /// Blit an icon with its alpha scaled by `alpha` (0.0..=1.0).
@@ -508,16 +824,20 @@ pub fn blit_icon_alpha(
     let pixels = pixmap.pixels_mut();
     let pw_usize = pw as usize;
     let src_w_usize = src_w as usize;
-    let src_stride = src_w_usize * 4;
+    let (src_px, _) = rgba[..expected_len].as_chunks::<4>();
+    let col_count = (dx_end - dx_start) as usize;
+    let dst_x_base = (x + dx_start) as usize;
 
     // 1:1 fast path: exact pixel center match, no bilinear resampling needed.
     if size == src_w && size == src_h {
+        let src_x_off = dx_start as usize;
         for dy in dy_start..dy_end {
-            let src_row = &rgba[dy as usize * src_stride..];
-            let dst_row = &mut pixels[(y + dy) as usize * pw_usize..];
-            for dx in dx_start..dx_end {
-                let s_off = dx as usize * 4;
-                let sa = src_row[s_off + 3] as u32;
+            let src_row = &src_px[dy as usize * src_w_usize + src_x_off
+                ..dy as usize * src_w_usize + src_x_off + col_count];
+            let dst_start = (y + dy) as usize * pw_usize + dst_x_base;
+            let dst_row = &mut pixels[dst_start..dst_start + col_count];
+            for (dst, &s) in dst_row.iter_mut().zip(src_row) {
+                let sa = s[3] as u32;
                 if sa == 0 {
                     continue;
                 }
@@ -525,62 +845,81 @@ pub fn blit_icon_alpha(
                 if src_a == 0 {
                     continue;
                 }
-                let sr_pre = div255(src_row[s_off] as u32 * src_a);
-                let sg_pre = div255(src_row[s_off + 1] as u32 * src_a);
-                let sb_pre = div255(src_row[s_off + 2] as u32 * src_a);
-                let dst = &mut dst_row[(x + dx) as usize];
+                let sr_pre = div255(s[0] as u32 * src_a);
+                let sg_pre = div255(s[1] as u32 * src_a);
+                let sb_pre = div255(s[2] as u32 * src_a);
                 *dst = blend_premult_over(*dst, sr_pre, sg_pre, sb_pre, src_a);
             }
         }
         return;
     }
 
-    // Precompute horizontal sample indices and 8-bit fractional weights once.
+    // Precompute horizontal sample indices and 8-bit fractional weights on the stack.
+    let mut stack_x = [(0usize, 0usize, 0u32, 0u32); 256];
+    let mut heap_x = Vec::new();
+    let x_table: &mut [(usize, usize, u32, u32)] = if col_count <= stack_x.len() {
+        &mut stack_x[..col_count]
+    } else {
+        heap_x.resize(col_count, (0, 0, 0, 0));
+        &mut heap_x[..]
+    };
+    sample_bilinear_x_table(dx_start, dx_end, src_w, size, x_table);
+
     let inv_size = 1.0 / size as f32;
-    let src_w_f = src_w as f32;
     let src_h_f = src_h as f32;
-    let max_sx = (src_w - 1) as f32;
     let max_sy = (src_h - 1) as f32;
-    let max_x_idx = src_w_usize - 1;
     let max_y_idx = src_h as usize - 1;
+    const MASK_8: u64 = 0x00FF_00FF_00FF_00FF;
+    const ROUND_8: u64 = 0x0080_0080_0080_0080;
 
-    let col_count = (dx_end - dx_start) as usize;
-    let mut x_table = Vec::with_capacity(col_count);
-    for dx in dx_start..dx_end {
-        let sx = ((dx as f32 + 0.5) * src_w_f * inv_size - 0.5).clamp(0.0, max_sx);
-        let x0 = sx as usize;
-        let x1 = (x0 + 1).min(max_x_idx);
-        let wx1 = ((sx - x0 as f32) * 256.0 + 0.5) as u32;
-        let wx0 = 256 - wx1;
-        x_table.push((x0 * 4, x1 * 4, wx0, wx1));
-    }
-
-    let dst_x_base = (x + dx_start) as usize;
     for dy in dy_start..dy_end {
         let sy = ((dy as f32 + 0.5) * src_h_f * inv_size - 0.5).clamp(0.0, max_sy);
         let y0 = sy as usize;
         let y1 = (y0 + 1).min(max_y_idx);
         let wy1 = ((sy - y0 as f32) * 256.0 + 0.5) as u32;
         let wy0 = 256 - wy1;
+        let wy0_64 = wy0 as u64;
+        let wy1_64 = wy1 as u64;
 
-        let row0 = &rgba[y0 * src_stride..(y0 + 1) * src_stride];
-        let row1 = &rgba[y1 * src_stride..(y1 + 1) * src_stride];
+        let row0 = &src_px[y0 * src_w_usize..(y0 + 1) * src_w_usize];
+        let row1 = &src_px[y1 * src_w_usize..(y1 + 1) * src_w_usize];
         let dst_row_start = (y + dy) as usize * pw_usize + dst_x_base;
         let dst_slice = &mut pixels[dst_row_start..dst_row_start + col_count];
 
-        for (dst, &(x0_off, x1_off, wx0, wx1)) in dst_slice.iter_mut().zip(&x_table) {
-            let a00 = row0[x0_off + 3] as u32;
-            let a10 = row0[x1_off + 3] as u32;
-            let a01 = row1[x0_off + 3] as u32;
-            let a11 = row1[x1_off + 3] as u32;
-            if (a00 | a10 | a01 | a11) == 0 {
+        for (dst, &(x0, x1, wx0, wx1)) in dst_slice.iter_mut().zip(x_table.iter()) {
+            let p00 = row0[x0];
+            let p10 = row0[x1];
+            let p01 = row1[x0];
+            let p11 = row1[x1];
+            if (p00[3] | p10[3] | p01[3] | p11[3]) == 0 {
                 continue;
             }
 
-            let wa00 = (wx0 * wy0) * a00;
-            let wa10 = (wx1 * wy0) * a10;
-            let wa01 = (wx0 * wy1) * a01;
-            let wa11 = (wx1 * wy1) * a11;
+            // Opaque 2×2 interior fast path: all four alphas are 255, so RGB
+            // interpolates directly in packed 16-bit SWAR lanes without
+            // premultiplying each corner separately.
+            if (p00[3] & p10[3] & p01[3] & p11[3]) == 255 {
+                let wx0_64 = wx0 as u64;
+                let wx1_64 = wx1 as u64;
+                let top = ((unpack64_bytes(p00) * wx0_64 + unpack64_bytes(p10) * wx1_64 + ROUND_8)
+                    >> 8)
+                    & MASK_8;
+                let bot = ((unpack64_bytes(p01) * wx0_64 + unpack64_bytes(p11) * wx1_64 + ROUND_8)
+                    >> 8)
+                    & MASK_8;
+                let mid = ((top * wy0_64 + bot * wy1_64 + ROUND_8) >> 8) & MASK_8;
+                if alpha_scale == 255 {
+                    *dst = pack_premult_from_u64(mid | (255u64 << 48), *dst);
+                } else {
+                    *dst = blend_opaque_rgb_swar(*dst, mid | (255u64 << 48), alpha_scale as u64);
+                }
+                continue;
+            }
+
+            let wa00 = (wx0 * wy0) * p00[3] as u32;
+            let wa10 = (wx1 * wy0) * p10[3] as u32;
+            let wa01 = (wx0 * wy1) * p01[3] as u32;
+            let wa11 = (wx1 * wy1) * p11[3] as u32;
             let wa_sum = wa00 + wa10 + wa01 + wa11;
             let sa = (wa_sum + 32768) >> 16;
             if sa == 0 {
@@ -592,18 +931,18 @@ pub fn blit_icon_alpha(
             }
 
             // Premultiplied bilinear RGB: sum(w_ij * a_ij * c_ij) <= 65536 * 255 * 255 < u32::MAX.
-            let pr = wa00 * row0[x0_off] as u32
-                + wa10 * row0[x1_off] as u32
-                + wa01 * row1[x0_off] as u32
-                + wa11 * row1[x1_off] as u32;
-            let pg = wa00 * row0[x0_off + 1] as u32
-                + wa10 * row0[x1_off + 1] as u32
-                + wa01 * row1[x0_off + 1] as u32
-                + wa11 * row1[x1_off + 1] as u32;
-            let pb = wa00 * row0[x0_off + 2] as u32
-                + wa10 * row0[x1_off + 2] as u32
-                + wa01 * row1[x0_off + 2] as u32
-                + wa11 * row1[x1_off + 2] as u32;
+            let pr = wa00 * p00[0] as u32
+                + wa10 * p10[0] as u32
+                + wa01 * p01[0] as u32
+                + wa11 * p11[0] as u32;
+            let pg = wa00 * p00[1] as u32
+                + wa10 * p10[1] as u32
+                + wa01 * p01[1] as u32
+                + wa11 * p11[1] as u32;
+            let pb = wa00 * p00[2] as u32
+                + wa10 * p10[2] as u32
+                + wa01 * p01[2] as u32
+                + wa11 * p11[2] as u32;
 
             // Convert 16.8*8 premultiplied sum to 8-bit premultiplied channel scaled by alpha_scale.
             let sr_pre = div255(div255((pr + 32768) >> 16) * alpha_scale);
@@ -616,7 +955,7 @@ pub fn blit_icon_alpha(
 }
 
 /// Composite a premultiplied `src` pixmap onto `dst` at `(dst_x, dst_y)`
-/// using `SourceOver`, skipping fully transparent source pixels and directly
+/// using `SourceOver`, skipping fully transparent source spans and directly
 /// copying fully opaque pixels.
 pub fn composite_pixmap_over(dst: &mut Pixmap, src: &Pixmap, dst_x: i32, dst_y: i32) {
     let dst_w = dst.width() as i32;
@@ -646,12 +985,37 @@ pub fn composite_pixmap_over(dst: &mut Pixmap, src: &Pixmap, dst_x: i32, dst_y: 
         let src_row = &src_pixels[sy * src_stride + src_x_off..sy * src_stride + src_x_off + cols];
         let dst_row =
             &mut dst_pixels[dy * dst_stride + dst_x_off..dy * dst_stride + dst_x_off + cols];
-        for (d, &s) in dst_row.iter_mut().zip(src_row) {
+        let (src_chunks, src_tail) = src_row.as_chunks::<4>();
+        let (dst_chunks, dst_tail) = dst_row.as_chunks_mut::<4>();
+        for (d4, s4) in dst_chunks.iter_mut().zip(src_chunks) {
+            if (s4[0].alpha() | s4[1].alpha() | s4[2].alpha() | s4[3].alpha()) == 0 {
+                continue;
+            }
+            for i in 0..4 {
+                let s = s4[i];
+                let sa = s.alpha();
+                if sa == 0 {
+                    continue;
+                }
+                if sa == 255 || d4[i].alpha() == 0 {
+                    d4[i] = s;
+                    continue;
+                }
+                d4[i] = blend_premult_over(
+                    d4[i],
+                    s.red() as u32,
+                    s.green() as u32,
+                    s.blue() as u32,
+                    sa as u32,
+                );
+            }
+        }
+        for (d, &s) in dst_tail.iter_mut().zip(src_tail) {
             let sa = s.alpha();
             if sa == 0 {
                 continue;
             }
-            if sa == 255 {
+            if sa == 255 || d.alpha() == 0 {
                 *d = s;
                 continue;
             }
@@ -723,69 +1087,237 @@ pub fn blit_scaled_premult_to_clear(dst: &mut Pixmap, src: &Pixmap, params: Scal
     // Separable 8-bit horizontal + vertical weights (0..=256) pack all 4
     // channels into 16-bit lanes of a single u64: 256 * 255 + 128 = 65408 <= 0xFFFF.
     let cols = (x_end - x_start) as usize;
-    let mut x_table = Vec::with_capacity(cols);
-    for px in x_start..x_end {
+    let mut stack_x = [(0u32, 0u32, 0u16, 0u16); 2048];
+    let mut heap_x = Vec::new();
+    let x_table: &mut [(u32, u32, u16, u16)] = if cols <= stack_x.len() {
+        &mut stack_x[..cols]
+    } else {
+        heap_x.resize(cols, (0, 0, 0, 0));
+        &mut heap_x[..]
+    };
+    for (slot, px) in x_table.iter_mut().zip(x_start..x_end) {
         let sx = ((px as f32 + 0.5 - pivot_x) * inv_scale + pivot_x - src_origin_x - 0.5)
             .clamp(0.0, max_sx);
         let x0 = sx as usize;
         let x1 = (x0 + 1).min(max_x_idx);
-        let wx1 = ((sx - x0 as f32) * 256.0 + 0.5) as u64;
+        let wx1 = ((sx - x0 as f32) * 256.0 + 0.5) as u16;
         let wx0 = 256 - wx1;
-        x_table.push((x0 * 4, x1 * 4, wx0, wx1));
+        *slot = (x0 as u32, x1 as u32, wx0, wx1);
     }
 
     let dst_stride = dst.width() as usize * 4;
-    let src_stride = src_w * 4;
-    let src_data = src.data();
+    let (src_px, _) = src.data().as_chunks::<4>();
     let dst_data = dst.data_mut();
     let dst_x_off = x_start as usize * 4;
     let row_bytes = cols * 4;
-    let opacity_scale = opacity_scale as u64;
+    let opacity_scale = opacity_scale as u16;
 
-    const MASK_8: u64 = 0x00FF_00FF_00FF_00FF;
-    const ROUND_8: u64 = 0x0080_0080_0080_0080;
+    // Two L1-resident horizontally resampled scanlines (`[u16; 4]` per pixel).
+    // Adjacent output rows almost always share `y0`/`y1`, so caching the last
+    // two source rows halves horizontal resampling and lets LLVM auto-vectorize
+    // the branchless 16-bit vertical multiply-add pass with SSE2/AVX2.
+    let mut stack_top = [[0u16; 4]; 2048];
+    let mut stack_bot = [[0u16; 4]; 2048];
+    let mut heap_top = Vec::new();
+    let mut heap_bot = Vec::new();
+    let (mut top_buf, mut bot_buf): (&mut [[u16; 4]], &mut [[u16; 4]]) = if cols <= stack_top.len()
+    {
+        (&mut stack_top[..cols], &mut stack_bot[..cols])
+    } else {
+        heap_top.resize(cols, [0; 4]);
+        heap_bot.resize(cols, [0; 4]);
+        (&mut heap_top[..], &mut heap_bot[..])
+    };
+    let mut cached_top_y = usize::MAX;
+    let mut cached_bot_y = usize::MAX;
 
-    #[inline(always)]
-    fn unpack64(row: &[u8], off: usize) -> u64 {
-        (row[off] as u64)
-            | ((row[off + 1] as u64) << 16)
-            | ((row[off + 2] as u64) << 32)
-            | ((row[off + 3] as u64) << 48)
-    }
+    let resample_row = |sy_idx: usize, out_buf: &mut [[u16; 4]]| {
+        let row = &src_px[sy_idx * src_w..(sy_idx + 1) * src_w];
+        #[cfg(target_arch = "x86_64")]
+        // SAFETY: SSE2 is guaranteed on all x86_64 targets; all indices into
+        // `row` come from `x_table` clamped to `0..src_w` and `out_buf.len() == x_table.len()`.
+        unsafe {
+            use std::arch::x86_64::*;
+            let zero = _mm_setzero_si128();
+            let v128 = _mm_set1_epi16(128);
+            let pairs = out_buf.len() / 2;
+            let row_ptr = row.as_ptr();
+            let out_ptr = out_buf.as_mut_ptr();
+            for i in 0..pairs {
+                let (x0a, x1a, wx0a, wx1a) = *x_table.get_unchecked(i * 2);
+                let (x0b, x1b, wx0b, wx1b) = *x_table.get_unchecked(i * 2 + 1);
+                let c0a = u32::from_ne_bytes(*row_ptr.add(x0a as usize)) as i32;
+                let c1a = u32::from_ne_bytes(*row_ptr.add(x1a as usize)) as i32;
+                let c0b = u32::from_ne_bytes(*row_ptr.add(x0b as usize)) as i32;
+                let c1b = u32::from_ne_bytes(*row_ptr.add(x1b as usize)) as i32;
+                let p0 = _mm_unpacklo_epi8(_mm_set_epi32(0, 0, c0b, c0a), zero);
+                let p1 = _mm_unpacklo_epi8(_mm_set_epi32(0, 0, c1b, c1a), zero);
+                let w0 = _mm_set_epi16(
+                    wx0b as i16,
+                    wx0b as i16,
+                    wx0b as i16,
+                    wx0b as i16,
+                    wx0a as i16,
+                    wx0a as i16,
+                    wx0a as i16,
+                    wx0a as i16,
+                );
+                let w1 = _mm_set_epi16(
+                    wx1b as i16,
+                    wx1b as i16,
+                    wx1b as i16,
+                    wx1b as i16,
+                    wx1a as i16,
+                    wx1a as i16,
+                    wx1a as i16,
+                    wx1a as i16,
+                );
+                let sum = _mm_add_epi16(
+                    _mm_add_epi16(_mm_mullo_epi16(p0, w0), _mm_mullo_epi16(p1, w1)),
+                    v128,
+                );
+                let res = _mm_srli_epi16(sum, 8);
+                _mm_storeu_si128(out_ptr.add(i * 2).cast(), res);
+            }
+            if pairs * 2 < out_buf.len() {
+                let idx = pairs * 2;
+                let (x0, x1, wx0, wx1) = x_table[idx];
+                let b0 = row[x0 as usize];
+                let b1 = row[x1 as usize];
+                out_buf[idx] = [
+                    (b0[0] as u16 * wx0 + b1[0] as u16 * wx1 + 128) >> 8,
+                    (b0[1] as u16 * wx0 + b1[1] as u16 * wx1 + 128) >> 8,
+                    (b0[2] as u16 * wx0 + b1[2] as u16 * wx1 + 128) >> 8,
+                    (b0[3] as u16 * wx0 + b1[3] as u16 * wx1 + 128) >> 8,
+                ];
+            }
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        for (dst_px, &(x0, x1, wx0, wx1)) in out_buf.iter_mut().zip(x_table.iter()) {
+            let b0 = row[x0 as usize];
+            let b1 = row[x1 as usize];
+            dst_px[0] = (b0[0] as u16 * wx0 + b1[0] as u16 * wx1 + 128) >> 8;
+            dst_px[1] = (b0[1] as u16 * wx0 + b1[1] as u16 * wx1 + 128) >> 8;
+            dst_px[2] = (b0[2] as u16 * wx0 + b1[2] as u16 * wx1 + 128) >> 8;
+            dst_px[3] = (b0[3] as u16 * wx0 + b1[3] as u16 * wx1 + 128) >> 8;
+        }
+    };
 
     for py in y_start..y_end {
         let sy = ((py as f32 + 0.5 - pivot_y) * inv_scale + pivot_y - src_origin_y - 0.5)
             .clamp(0.0, max_sy);
         let y0 = sy as usize;
         let y1 = (y0 + 1).min(max_y_idx);
-        let wy1 = ((sy - y0 as f32) * 256.0 + 0.5) as u64;
+        let wy1 = ((sy - y0 as f32) * 256.0 + 0.5) as u32;
         let wy0 = 256 - wy1;
 
-        let row0 = &src_data[y0 * src_stride..(y0 + 1) * src_stride];
-        let row1 = &src_data[y1 * src_stride..(y1 + 1) * src_stride];
+        if y0 != cached_top_y {
+            if y0 == cached_bot_y {
+                std::mem::swap(&mut top_buf, &mut bot_buf);
+                std::mem::swap(&mut cached_top_y, &mut cached_bot_y);
+            } else {
+                resample_row(y0, top_buf);
+                cached_top_y = y0;
+            }
+        }
+        if y1 != cached_bot_y && y1 != y0 {
+            resample_row(y1, bot_buf);
+            cached_bot_y = y1;
+        }
+
         let dst_row_start = py as usize * dst_stride + dst_x_off;
         let (dst_chunks, _) =
             dst_data[dst_row_start..dst_row_start + row_bytes].as_chunks_mut::<4>();
 
-        for (d, &(x0, x1, wx0, wx1)) in dst_chunks.iter_mut().zip(&x_table) {
-            let p00 = unpack64(row0, x0);
-            let p10 = unpack64(row0, x1);
-            let p01 = unpack64(row1, x0);
-            let p11 = unpack64(row1, x1);
-            if (p00 | p10 | p01 | p11) == 0 {
-                continue;
+        if y0 == y1 {
+            #[cfg(target_arch = "x86_64")]
+            // SAFETY: SSE2 is guaranteed on x86_64; `dst_chunks.len() == top_buf.len() == cols`.
+            unsafe {
+                use std::arch::x86_64::*;
+                let vop = _mm_set1_epi16(opacity_scale as i16);
+                let v128 = _mm_set1_epi16(128);
+                let quads = cols / 4;
+                let top_ptr = top_buf.as_ptr();
+                let dst_ptr = dst_chunks.as_mut_ptr();
+                for i in 0..quads {
+                    let t0 = _mm_loadu_si128(top_ptr.add(i * 4).cast());
+                    let t1 = _mm_loadu_si128(top_ptr.add(i * 4 + 2).cast());
+                    let p0 = _mm_srli_epi16(_mm_add_epi16(_mm_mullo_epi16(t0, vop), v128), 8);
+                    let p1 = _mm_srli_epi16(_mm_add_epi16(_mm_mullo_epi16(t1, vop), v128), 8);
+                    _mm_storeu_si128(dst_ptr.add(i * 4).cast(), _mm_packus_epi16(p0, p1));
+                }
+                for i in quads * 4..cols {
+                    let top = top_buf[i];
+                    dst_chunks[i] = [
+                        ((top[0] * opacity_scale + 128) >> 8) as u8,
+                        ((top[1] * opacity_scale + 128) >> 8) as u8,
+                        ((top[2] * opacity_scale + 128) >> 8) as u8,
+                        ((top[3] * opacity_scale + 128) >> 8) as u8,
+                    ];
+                }
             }
-
-            let top = ((p00 * wx0 + p10 * wx1 + ROUND_8) >> 8) & MASK_8;
-            let bot = ((p01 * wx0 + p11 * wx1 + ROUND_8) >> 8) & MASK_8;
-            let mid = ((top * wy0 + bot * wy1 + ROUND_8) >> 8) & MASK_8;
-            let out = ((mid * opacity_scale + ROUND_8) >> 8) & MASK_8;
-            *d = [
-                out as u8,
-                (out >> 16) as u8,
-                (out >> 32) as u8,
-                (out >> 48) as u8,
-            ];
+            #[cfg(not(target_arch = "x86_64"))]
+            for (d, top) in dst_chunks.iter_mut().zip(top_buf.iter()) {
+                d[0] = ((top[0] * opacity_scale + 128) >> 8) as u8;
+                d[1] = ((top[1] * opacity_scale + 128) >> 8) as u8;
+                d[2] = ((top[2] * opacity_scale + 128) >> 8) as u8;
+                d[3] = ((top[3] * opacity_scale + 128) >> 8) as u8;
+            }
+        } else {
+            // Fold `opacity_scale` into vertical weights once per row:
+            // wy0_op + wy1_op <= 256 so 255 * 256 + 128 = 65408 fits in u16.
+            let wy0_op = ((wy0 * opacity_scale as u32 + 128) >> 8) as u16;
+            let wy1_op = ((wy1 * opacity_scale as u32 + 128) >> 8) as u16;
+            #[cfg(target_arch = "x86_64")]
+            // SAFETY: SSE2 is guaranteed on x86_64; all three buffers have length `cols`.
+            unsafe {
+                use std::arch::x86_64::*;
+                let vw0 = _mm_set1_epi16(wy0_op as i16);
+                let vw1 = _mm_set1_epi16(wy1_op as i16);
+                let v128 = _mm_set1_epi16(128);
+                let quads = cols / 4;
+                let top_ptr = top_buf.as_ptr();
+                let bot_ptr = bot_buf.as_ptr();
+                let dst_ptr = dst_chunks.as_mut_ptr();
+                for i in 0..quads {
+                    let t0 = _mm_loadu_si128(top_ptr.add(i * 4).cast());
+                    let b0 = _mm_loadu_si128(bot_ptr.add(i * 4).cast());
+                    let t1 = _mm_loadu_si128(top_ptr.add(i * 4 + 2).cast());
+                    let b1 = _mm_loadu_si128(bot_ptr.add(i * 4 + 2).cast());
+                    let s0 = _mm_add_epi16(
+                        _mm_add_epi16(_mm_mullo_epi16(t0, vw0), _mm_mullo_epi16(b0, vw1)),
+                        v128,
+                    );
+                    let s1 = _mm_add_epi16(
+                        _mm_add_epi16(_mm_mullo_epi16(t1, vw0), _mm_mullo_epi16(b1, vw1)),
+                        v128,
+                    );
+                    let p0 = _mm_srli_epi16(s0, 8);
+                    let p1 = _mm_srli_epi16(s1, 8);
+                    _mm_storeu_si128(dst_ptr.add(i * 4).cast(), _mm_packus_epi16(p0, p1));
+                }
+                for i in quads * 4..cols {
+                    let top = top_buf[i];
+                    let bot = bot_buf[i];
+                    dst_chunks[i] = [
+                        ((top[0] * wy0_op + bot[0] * wy1_op + 128) >> 8) as u8,
+                        ((top[1] * wy0_op + bot[1] * wy1_op + 128) >> 8) as u8,
+                        ((top[2] * wy0_op + bot[2] * wy1_op + 128) >> 8) as u8,
+                        ((top[3] * wy0_op + bot[3] * wy1_op + 128) >> 8) as u8,
+                    ];
+                }
+            }
+            #[cfg(not(target_arch = "x86_64"))]
+            for ((d, top), bot) in dst_chunks
+                .iter_mut()
+                .zip(top_buf.iter())
+                .zip(bot_buf.iter())
+            {
+                d[0] = ((top[0] * wy0_op + bot[0] * wy1_op + 128) >> 8) as u8;
+                d[1] = ((top[1] * wy0_op + bot[1] * wy1_op + 128) >> 8) as u8;
+                d[2] = ((top[2] * wy0_op + bot[2] * wy1_op + 128) >> 8) as u8;
+                d[3] = ((top[3] * wy0_op + bot[3] * wy1_op + 128) >> 8) as u8;
+            }
         }
     }
 }
@@ -1113,5 +1645,55 @@ mod tests {
             1.0,
         );
         assert!(empty.data().iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn premult_resampled_icon_blit_matches_direct_bilinear_blit() {
+        let src_w = 64u32;
+        let src_h = 64u32;
+        let mut rgba = vec![0u8; (src_w * src_h * 4) as usize];
+        for y in 0..src_h {
+            for x in 0..src_w {
+                let idx = ((y * src_w + x) * 4) as usize;
+                let inside = x >= 4 && y >= 4 && x < src_w - 4 && y < src_h - 4;
+                rgba[idx] = (x * 4).min(255) as u8;
+                rgba[idx + 1] = (y * 4).min(255) as u8;
+                rgba[idx + 2] = ((x + y) * 2).min(255) as u8;
+                rgba[idx + 3] = if !inside {
+                    0
+                } else if x < 12 {
+                    140
+                } else {
+                    255
+                };
+            }
+        }
+        let bitmap = IconBitmap {
+            rgba: &rgba,
+            width: src_w,
+            height: src_h,
+        };
+        for (dst_size, x, y, alpha) in [(44, 4, 4, 1.0), (64, -6, 5, 0.55), (80, 3, -4, 0.75)] {
+            let mut direct = Pixmap::new(96, 96).unwrap();
+            fill_rect(
+                &mut direct,
+                0.0,
+                0.0,
+                96.0,
+                96.0,
+                Color::from_rgba8(24, 32, 44, 230),
+                1.0,
+            );
+            let mut cached = direct.clone();
+            blit_icon_alpha(&mut direct, x, y, dst_size, bitmap, alpha);
+            let resampled = resample_icon_premult(bitmap, dst_size);
+            blit_premult_icon_alpha(&mut cached, x, y, dst_size, &resampled, alpha);
+            for (idx, (&a, &b)) in cached.data().iter().zip(direct.data()).enumerate() {
+                assert!(
+                    a.abs_diff(b) <= 1,
+                    "byte {idx} differed for size={dst_size} alpha={alpha}: cached={a} direct={b}"
+                );
+            }
+        }
     }
 }

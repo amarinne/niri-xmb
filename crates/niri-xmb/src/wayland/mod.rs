@@ -63,6 +63,10 @@ struct SurfaceBuffer {
     width: u32,
     height: u32,
     content: Option<DamageRect>,
+    /// True when this buffer was allocated from a pool that previously freed
+    /// slots, so bytes outside `content` may hold stale pixels from an earlier
+    /// size or scale until a full-surface copy overwrites them once.
+    needs_full_copy: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -234,6 +238,37 @@ enum PollDisposition {
     Hangup,
 }
 
+fn wayland_poll_events(flush_pending: bool) -> rustix::event::PollFlags {
+    use rustix::event::PollFlags;
+    if flush_pending {
+        PollFlags::IN | PollFlags::OUT
+    } else {
+        PollFlags::IN
+    }
+}
+
+fn surface_needs_redraw(visible: bool, configured: bool, needs_full_redraw: bool) -> bool {
+    visible && configured && needs_full_redraw
+}
+
+fn buffer_copy_damage(
+    device_width: u32,
+    device_height: u32,
+    buffer_content: Option<DamageRect>,
+    display_damage: DamageRect,
+    needs_full_copy: bool,
+) -> DamageRect {
+    if needs_full_copy {
+        return DamageRect {
+            x: 0,
+            y: 0,
+            width: device_width,
+            height: device_height,
+        };
+    }
+    buffer_content.map_or(display_damage, |content| content.union(display_damage))
+}
+
 fn classify_wayland_poll(revents: rustix::event::PollFlags) -> PollDisposition {
     use rustix::event::PollFlags;
     let has_in = revents.contains(PollFlags::IN);
@@ -277,6 +312,10 @@ struct SurfaceEntry {
     input_rect: Option<DamageRect>,
     frame_ready: bool,
     buffers: Vec<SurfaceBuffer>,
+    /// Set once any buffer has been released back to `pool`; SCTK `SlotPool`
+    /// reuses freed byte ranges without zeroing them, so subsequent newly
+    /// allocated buffers must receive one full-surface copy.
+    pool_reused: bool,
     last_damage: Option<DamageRect>,
     scale_factor: i32,
     /// Per-surface `wl_surface.preferred_buffer_scale`, which takes precedence
@@ -286,6 +325,9 @@ struct SurfaceEntry {
 }
 
 fn invalidate_surface_resources(surface: &mut SurfaceEntry) {
+    if !surface.buffers.is_empty() {
+        surface.pool_reused = true;
+    }
     surface.buffers.clear();
     surface.last_damage = None;
     surface.input_rect = None;
@@ -583,9 +625,11 @@ impl SurfaceManager {
     }
 
     pub fn dispatch(&mut self, wake: &WakePipe, timeout: Duration) -> Result<()> {
+        let mut flush_pending = false;
         if let Err(error) = self.queue.flush() {
             match classify_wayland_error(&error) {
                 WaylandIoDisposition::Transient => {
+                    flush_pending = true;
                     tracing::debug!(%error, "Wayland flush deferred");
                 }
                 WaylandIoDisposition::Fatal => {
@@ -594,6 +638,7 @@ impl SurfaceManager {
             }
         }
         let mut hangup = false;
+        let mut retry_flush = false;
         if let Some(guard) = self.queue.prepare_read() {
             use rustix::event::{PollFd, PollFlags, poll};
             use rustix::fd::{AsFd, BorrowedFd};
@@ -604,7 +649,7 @@ impl SurfaceManager {
             let borrowed = unsafe { BorrowedFd::borrow_raw(raw) };
             let wake_fd = wake.as_fd();
             let mut fds = [
-                PollFd::new(&borrowed, PollFlags::IN),
+                PollFd::new(&borrowed, wayland_poll_events(flush_pending)),
                 PollFd::new(&wake_fd, PollFlags::IN),
             ];
             let timeout = Timespec {
@@ -627,7 +672,9 @@ impl SurfaceManager {
             if fds[1].revents().contains(PollFlags::IN) {
                 wake.drain();
             }
-            match classify_wayland_poll(fds[0].revents()) {
+            let wayland_revents = fds[0].revents();
+            retry_flush = flush_pending && wayland_revents.contains(PollFlags::OUT);
+            match classify_wayland_poll(wayland_revents) {
                 PollDisposition::Read => {
                     if let Err(error) = guard.read()
                         && classify_wayland_error(&error) == WaylandIoDisposition::Fatal
@@ -645,12 +692,18 @@ impl SurfaceManager {
                 }
                 PollDisposition::Hangup => {
                     drop(guard);
-                    anyhow::bail!("Wayland display connection closed ({:?})", fds[0].revents());
+                    anyhow::bail!("Wayland display connection closed ({wayland_revents:?})");
                 }
                 PollDisposition::Idle => {
                     drop(guard);
                 }
             }
+        }
+        if retry_flush
+            && let Err(error) = self.queue.flush()
+            && classify_wayland_error(&error) == WaylandIoDisposition::Fatal
+        {
+            return Err(error).context("Wayland flush failed");
         }
         self.queue.dispatch_pending(&mut self.state)?;
         if hangup {
@@ -695,10 +748,13 @@ impl SurfaceManager {
     }
 
     pub fn needs_redraw(&self) -> bool {
-        self.state
-            .surfaces
-            .iter()
-            .any(|surface| surface.visible && surface.needs_full_redraw)
+        self.state.surfaces.iter().any(|surface| {
+            surface_needs_redraw(
+                surface.visible,
+                surface.configured,
+                surface.needs_full_redraw,
+            )
+        })
     }
 
     pub fn present(
@@ -718,6 +774,7 @@ impl SurfaceManager {
         if !surface.visible
             || !surface.configured
             || !surface.frame_ready
+            || surface.layer_surface.is_none()
             || surface.width == 0
             || surface.height == 0
         {
@@ -753,32 +810,46 @@ impl SurfaceManager {
             }
             if !size_matches && released {
                 surface.buffers.swap_remove(index);
+                surface.pool_reused = true;
                 continue;
             }
             index += 1;
         }
 
         let (buffer_index, submitted_damage) = if let Some(index) = available {
-            let submitted_damage = surface.buffers[index]
-                .content
-                .map_or(display_damage, |content| content.union(display_damage));
+            let submitted_damage = buffer_copy_damage(
+                device_width,
+                device_height,
+                surface.buffers[index].content,
+                display_damage,
+                surface.buffers[index].needs_full_copy,
+            );
             let canvas = surface
                 .pool
                 .canvas(&surface.buffers[index].buffer)
                 .context("reusable SHM buffer became unavailable")?;
             copy_rgba_to_argb8888_region(canvas, pixels, device_width, submitted_damage);
             surface.buffers[index].content = current_damage;
+            surface.buffers[index].needs_full_copy = false;
             (index, submitted_damage)
         } else {
             allocate_surface_buffer(surface)?;
             let index = surface.buffers.len() - 1;
+            let submitted_damage = buffer_copy_damage(
+                device_width,
+                device_height,
+                None,
+                display_damage,
+                surface.buffers[index].needs_full_copy,
+            );
             let canvas = surface
                 .pool
                 .canvas(&surface.buffers[index].buffer)
                 .context("new SHM buffer became unavailable")?;
-            copy_rgba_to_argb8888_region(canvas, pixels, device_width, display_damage);
+            copy_rgba_to_argb8888_region(canvas, pixels, device_width, submitted_damage);
             surface.buffers[index].content = current_damage;
-            (index, display_damage)
+            surface.buffers[index].needs_full_copy = false;
+            (index, submitted_damage)
         };
 
         let Some(layer_surface) = &surface.layer_surface else {
@@ -1058,6 +1129,7 @@ fn allocate_surface_buffer(surface: &mut SurfaceEntry) -> Result<()> {
         width,
         height,
         content: None,
+        needs_full_copy: surface.pool_reused,
     });
     Ok(())
 }
@@ -1254,6 +1326,7 @@ impl WaylandState {
                 input_rect: None,
                 frame_ready: true,
                 buffers: Vec::new(),
+                pool_reused: false,
                 last_damage: None,
                 scale_factor: output.scale_factor.max(1),
                 preferred_scale_factor: None,
@@ -1593,7 +1666,9 @@ impl SeatHandler for WaylandState {
             }
         }
         if capability == Capability::Keyboard {
-            self.keyboard = None;
+            if let Some(keyboard) = self.keyboard.take() {
+                keyboard.release();
+            }
             self.focus.on_keyboard_capability_removed();
         }
     }
@@ -2277,5 +2352,54 @@ mod tests {
         assert!(apply_output_scale(&mut fallback_scale, None, 2));
         assert_eq!(fallback_scale, 2);
         assert!(!apply_output_scale(&mut fallback_scale, None, 2));
+    }
+
+    #[test]
+    fn reused_shm_buffer_forces_full_copy_to_clear_stale_pool_bytes() {
+        use super::{DamageRect, buffer_copy_damage, copy_rgba_to_argb8888_region};
+
+        let partial = DamageRect {
+            x: 1,
+            y: 1,
+            width: 1,
+            height: 1,
+        };
+        // Fresh pool memory (OS-zeroed) only needs the damaged rectangle.
+        assert_eq!(buffer_copy_damage(4, 4, None, partial, false), partial);
+
+        // A buffer allocated after SlotPool freed earlier slots must overwrite
+        // the entire surface once so pixels outside `partial` cannot leak.
+        let full = buffer_copy_damage(4, 4, None, partial, true);
+        assert_eq!(
+            full,
+            DamageRect {
+                x: 0,
+                y: 0,
+                width: 4,
+                height: 4,
+            }
+        );
+
+        let mut reused_canvas = vec![0xdd; 4 * 4 * 4];
+        let mut clean_frame = vec![0u8; 4 * 4 * 4];
+        clean_frame[(4 + 1) * 4..][..4].copy_from_slice(&[10, 20, 30, 255]);
+        copy_rgba_to_argb8888_region(&mut reused_canvas, &clean_frame, 4, full);
+        assert_eq!(&reused_canvas[..4], &[0, 0, 0, 0]);
+        assert_eq!(&reused_canvas[(4 + 1) * 4..][..4], &[30, 20, 10, 255]);
+        assert_eq!(&reused_canvas[15 * 4..], &[0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn deferred_wayland_flush_polls_for_writability_and_unconfigured_surfaces_do_not_spin_redraw() {
+        use super::{surface_needs_redraw, wayland_poll_events};
+        use rustix::event::PollFlags;
+
+        assert_eq!(wayland_poll_events(false), PollFlags::IN);
+        assert_eq!(wayland_poll_events(true), PollFlags::IN | PollFlags::OUT);
+
+        assert!(!surface_needs_redraw(true, false, true));
+        assert!(!surface_needs_redraw(false, true, true));
+        assert!(!surface_needs_redraw(true, true, false));
+        assert!(surface_needs_redraw(true, true, true));
     }
 }

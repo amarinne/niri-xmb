@@ -50,6 +50,15 @@ pub struct PreviewFrame {
     pub zones: Vec<PreviewZone>,
 }
 
+/// Crop margin around the popup panel covering shadow and border strokes.
+fn preview_crop_padding(config: &Config) -> f32 {
+    (config.style.shadow_spread.max(0.0)
+        + config.style.shadow_offset.abs()
+        + config.style.border_width.max(0.0)
+        + 4.0)
+        .clamp(0.0, 64.0)
+}
+
 /// Topmost zone under a point in preview-bitmap coordinates.
 ///
 /// Zones use half-open bounds: the left and top edges belong to the zone, the
@@ -220,8 +229,7 @@ impl PopupPreview {
             .iter()
             .find(|zone| matches!(zone.target, HitTarget::Panel))?
             .rect;
-        let padding =
-            (still.style.shadow_spread + still.style.shadow_offset.abs() + 4.0).clamp(0.0, 64.0);
+        let padding = preview_crop_padding(&still);
         let x0 = (panel.x - padding).floor().clamp(0.0, width as f32);
         let y0 = (panel.y - padding).floor().clamp(0.0, height as f32);
         let x1 = (panel.x + panel.width + padding)
@@ -721,8 +729,7 @@ mod tests {
             .find(|zone| matches!(zone.target, crate::render::HitTarget::Panel))
             .expect("reference panel zone")
             .rect;
-        let padding =
-            (still.style.shadow_spread + still.style.shadow_offset.abs() + 4.0).clamp(0.0, 64.0);
+        let padding = preview_crop_padding(&still);
         let x0 = (panel.x - padding).floor().clamp(0.0, width as f32);
         let y0 = (panel.y - padding).floor().clamp(0.0, height as f32);
         let x1 = (panel.x + panel.width + padding)
@@ -843,8 +850,7 @@ mod tests {
                 .find(|zone| matches!(zone.target, crate::render::HitTarget::Panel))
                 .unwrap()
                 .rect;
-            let padding = (config.style.shadow_spread + config.style.shadow_offset.abs() + 4.0)
-                .clamp(0.0, 64.0);
+            let padding = preview_crop_padding(&config);
             let x0 = (panel.x - padding).floor().clamp(0.0, 2560.0);
             let y0 = (panel.y - padding).floor().clamp(0.0, 1440.0);
             let x1 = (panel.x + panel.width + padding).ceil().clamp(0.0, 2560.0);
